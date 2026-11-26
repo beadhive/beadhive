@@ -888,6 +888,16 @@ signed proposal, and 0.22.8 let a frame resolve it from its own proposals at the
   does: authenticated stale liveness evidence older than `host.lease.evict_after_s`, a
   quarantined or retired holder, a release, a director `place`, or `--force`. On Git HQ (no
   signed liveness) expiry is still real and a past lease is adopted without `--force`.
+- `--force` re-reads placement before it compares the expectation (`bh-lnd5t`), so a forced
+  adopt reaches the takeover path (logged `host_lease_forced_takeover`) instead of failing as
+  "placement moved since it was read". It still loses when the fresh placement is already at
+  or past the adopt's epoch (a real concurrent adopt), and the CAS still loses to any change
+  after the re-read.
+- **`--force` cannot help on `hq.route: api`.** hq-service decides every hive-lease request
+  unforced and refuses a forced one, so bh refuses `--force` there before either remote is
+  touched. The recovery on `api` is to retire or quarantine the dead holder
+  (`bh host frame-retire` / `bh host quarantine`, plan then apply) and adopt again without
+  `--force`: a retired or quarantined holder's lease is taken unforced.
 - A **session-only** frame (session rows, no signed inbox) cannot publish its own hive-lease
   proposal, so `bh host lease release` on it refuses and names the director verb instead:
   `bh hq placement release <prefix> --expected-revision <R> --confirm` from a host whose

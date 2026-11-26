@@ -1357,7 +1357,10 @@ def adopt_cmd(
     force: bool = typer.Option(
         False,
         "--force",
-        help="seize an unexpired lease held by another host (dangerous — logged loudly).",
+        help="seize an unexpired lease held by another host (dangerous — logged loudly). "
+        "Works on Git and SQL HQ only: on hq.route api hq-service refuses every forced "
+        "request, so --force is refused there up front — retire or quarantine a dead holder "
+        "(`bh host frame-retire` / `bh host quarantine`) and adopt without --force instead.",
     ),
 ):
     """Become primary for `hive`: the two-phase, fail-closed adopt
@@ -1370,7 +1373,11 @@ def adopt_cmd(
     real (a dead host would otherwise block the fleet until its lease's natural expiry) and
     using it is exactly how split-brain happens — a forced takeover is logged loudly at the
     primitive level (``host_lease.adopt``'s ``host_lease_forced_takeover`` warning); this
-    command surfaces it, it never swallows it."""
+    command surfaces it, it never swallows it.
+
+    ``--force`` cannot help on an ``hq.route: api`` host (bh-lnd5t): hq-service decides every
+    hive-lease request unforced, so it is refused before either remote is touched, naming the
+    recovery that works there (retire or quarantine the dead holder, then adopt unforced)."""
     cfg = config.load()
     entry = registry.resolve_hive(cfg, hive)
     prefix = str(entry["prefix"])
