@@ -125,8 +125,8 @@ def test_prior_incarnations_are_the_same_frames_other_holders_only():
 @pytest.mark.parametrize(
     "state,expect",
     [
-        ("retired", "a retired holder's placement is taken without --force"),
-        ("quarantined", "a quarantined holder's placement is taken without --force"),
+        ("retired", "a retired holder's placement is taken by a plain, unforced adopt"),
+        ("quarantined", "a quarantined holder's placement is taken by a plain, unforced adopt"),
         ("active", "if it is gone, retire it (`bh host frame-retire plan xeno-mac`"),
         ("unknown", "no HQ authority record names"),
     ],

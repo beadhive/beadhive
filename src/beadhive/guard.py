@@ -295,6 +295,31 @@ def _primary_refusal(hive_label: str, lease, source: str = SOURCE_CACHED) -> str
         f"anywhere.\n"
         f"  Decided from {source}.\n"
         f"{remedy}"
+        f"{'' if free else _holder_status(hive_label, lease.host_id)}"
+    )
+
+
+def _holder_status(prefix: str, holder: str) -> str:
+    """The refusal's account of the holder named by the fence (bh-uhfec): its incarnation's
+    state in the HQ authority (active, retired or unknown), when it was last seen, and the verb
+    that recovers a hive held in that state — so an operator can tell a live writer from a
+    retired incarnation whose home is gone, and is not sent to an adopt that cannot work.
+
+    Read ONLY on the refusal path, after the decision was made from local data; it never
+    changes the decision. Best-effort: an unreadable authority reads as ``unknown``."""
+    from . import writer_placement  # lazy: keep guard import-light + cycle-free
+
+    if not holder:
+        return ""
+    try:
+        status = writer_placement.incarnation_status(holder, hq_dir=config.hq_dir())
+    except Exception:  # noqa: BLE001 - a status line for a refusal; never fails it
+        status = writer_placement.IncarnationStatus(host_id=holder)
+    return (
+        f"\n  The writer: {status.describe()}.\n"
+        f"  Recovery for {'an' if status.category[0] in 'aeiou' else 'a'} {status.category} "
+        "writer: "
+        f"{writer_placement.recovery(prefix, status, new_holder='this host')}."
     )
 
 
@@ -453,6 +478,7 @@ def _writer_refusal_text(prefix: str, this_frame: str, writer) -> str:
         f"  Run the write on the writer frame, or have placement moved to THIS frame and adopt "
         f"here:\n"
         f"      {config.BINARY_ALIAS} host adopt {prefix}"
+        f"{_holder_status(prefix, writer.frame)}"
     )
 
 

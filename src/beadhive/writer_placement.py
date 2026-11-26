@@ -185,7 +185,10 @@ def recovery(prefix: str, status: IncarnationStatus, *, new_holder: str = "") ->
     frame = status.frame_id or "<frame>"
     retire = f"`{_alias()} host frame-retire plan {frame}`, then its `apply`"
     if status.state in EVICTABLE_STATES:
-        return f"run {adopt}{where} — a {status.state} holder's placement is taken without --force"
+        return (
+            f"run {adopt}{where} — a {status.state} holder's placement is taken by a plain, "
+            "unforced adopt"
+        )
     if status.category == "active":
         return (
             f"if {status.host_id} is alive, run the write there or have it run "
@@ -195,8 +198,7 @@ def recovery(prefix: str, status: IncarnationStatus, *, new_holder: str = "") ->
     return (
         f"no HQ authority record names {status.host_id or 'the holder'}: check "
         f"`{_alias()} host list --lease-hive {prefix}`; if that incarnation is gone, have the "
-        f"operator retire or quarantine it, then run {adopt}{where} (on Git/SQL HQ "
-        f"`{adopt[1:-1]} --force` also takes it, logged as a forced takeover)"
+        f"operator retire or quarantine it, then run {adopt}{where}"
     )
 
 

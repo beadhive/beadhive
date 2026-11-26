@@ -182,6 +182,14 @@ verbs:
   gate), and cut-over hives do not renew the lease at all. Legacy hives still renew it best-effort
   as a liveness hint, and a failed renewal is logged, never refused.
 - **Managed push diverts a superseded writer.** See [Orphans](#orphans-after-a-partitioned-writer-rejoins).
+- **The refusal says who the writer is and how to recover it** (`bh-uhfec`). After the local
+  decision refuses, the refusal reads the HQ authority once to name the writer's incarnation
+  state (`active`, `retired` or `unknown`, with the exact record state such as `quarantined`),
+  when it was last seen, and the verb that recovers a hive held in that state: a retired or
+  quarantined writer is taken by a plain `bh host lease adopt <hive>` on this host; a live one
+  means running the write there, or having it release; an unrecorded one is retired or
+  quarantined first. That read never changes the decision, and an unreadable HQ reads as
+  `unknown`. A legacy (lease-gated) hive's refusal names its holder the same way.
 
 #### Break-glass paths
 
