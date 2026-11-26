@@ -220,6 +220,10 @@ def authority_cmd(
                 state_dir=config.home() / "state",
             )
             typer.echo(json.dumps(result, sort_keys=True))
+            from . import hq_open_admission
+
+            for line in hq_open_admission.placement_lines(result):
+                typer.echo(f"⚠ {line}", err=True)
             return
         if action == "sign-admission":
             # The operator's half of the route=api signed admission (bh-j7pdz): review the

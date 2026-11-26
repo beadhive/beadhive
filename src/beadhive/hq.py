@@ -627,7 +627,9 @@ def _open_admission(host_id: str) -> None:
         if host.host_id() != host_id:
             return
         plane = hq_operator_settings.select_plane()
-        hq_open_admission.join(plane, host_id, hq_authority_fleet_mode._local_public_key())
+        result = hq_open_admission.join(plane, host_id, hq_authority_fleet_mode._local_public_key())
+        for line in hq_open_admission.placement_lines(result):
+            typer.echo(f"⚠ {line}", err=True)
     except (ValueError, OSError, RuntimeError) as exc:
         typer.echo(
             f"⚠ open admission skipped for {host_id}: {exc} (trusted fleet: give this frame HQ "
@@ -672,6 +674,8 @@ def publish_host_manifest(hq_dir: Path, host_id: str, *, attempts: int = 3) -> b
         from . import hq_authority_fleet_mode
 
         result = hq_open_admission.join(plane, host_id, hq_authority_fleet_mode._local_public_key())
+        for line in hq_open_admission.placement_lines(result):
+            typer.echo(f"⚠ {line}", err=True)
         return bool(result.get("changed"))
     _open_admission(host_id)
     return control_plane(hq_dir).publish_registration(host_id, attempts=attempts)

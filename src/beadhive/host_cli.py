@@ -2045,7 +2045,11 @@ def _frame_lifecycle(
         # `bh hq authority` does: --operator-settings, else $BH_HQ_OPERATOR_SETTINGS, else
         # this host's config; hq.authority_mode follows the same file.
         with hq_authority_enforce.operator_settings(operator_settings):
-            result = select_plane(operator_settings).lifecycle(
+            plane = select_plane(operator_settings)
+            if verb == "retire" and action == "apply":
+                # Before the write: what this retirement leaves on the incarnation (bh-7e01c).
+                _warn_writer_placements(plane, expected_host_id, action)
+            result = plane.lifecycle(
                 verb,
                 frame_id,
                 action,
@@ -2058,6 +2062,10 @@ def _frame_lifecycle(
                 deadline=deadline,
                 **(emergency_options or {}),
             )
+            if verb == "retire" and action != "apply":
+                placements = _warn_writer_placements(plane, result.get("host_id", ""), action)
+                if placements:
+                    result["writer_placements"] = placements
         if verb == "emergency-admit" and action == "plan":
             try:
                 from .heartbeat_report import installed_release
@@ -2080,6 +2088,42 @@ def _frame_lifecycle(
     except (ValueError, OSError, RuntimeError) as exc:
         typer.echo(f"{verb} refused: {exc}", err=True)
         raise typer.Exit(1) from exc
+
+
+def _warn_writer_placements(plane, holder: str, action: str) -> list[dict]:
+    """Warn that retiring incarnation `holder` leaves hive writer placements on it (bh-7e01c).
+
+    A retirement does not move or release a placement: it names a host_id, and only the new
+    holder's own two-phase adopt moves it. Retiring is still allowed — it is what makes the
+    placement adoptable without --force (a retired holder is evictable) — but it must not be
+    silent, so the plan, the check and the apply each name every placement it leaves behind and
+    the adopt that carries it over. Returns the placements as JSON records."""
+    from . import writer_placement
+
+    if not holder:
+        return []
+    try:
+        placements, unreadable = writer_placement.held_by({holder}, plane=plane)
+    except Exception as exc:  # noqa: BLE001 - advisory: never turns a retirement into a refusal
+        typer.echo(f"⚠ could not check {holder}'s hive writer placements: {exc}", err=True)
+        return []
+    status = writer_placement.IncarnationStatus(host_id=holder, state="retired")
+    statuses = {holder: status}
+    if placements:
+        typer.echo(
+            f"⚠ incarnation {holder} still holds {len(placements)} hive writer placement(s); "
+            f"retiring it ({action}) does not move them — adopt each on its new holder:",
+            err=True,
+        )
+        for line in writer_placement.handover_lines(placements, statuses):
+            typer.echo(f"  {line}", err=True)
+    for prefix, detail in unreadable:
+        typer.echo(
+            f"⚠ could not read {prefix}'s writer placement to check it is not on {holder}: "
+            f"{detail}",
+            err=True,
+        )
+    return writer_placement.as_records(placements, statuses)
 
 
 def _lifecycle_command(verb: str, *, operation: str | None = None):
