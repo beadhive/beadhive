@@ -48,6 +48,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .heartbeat_diagnostics import with_origin
 from .hq_port import (
     CAN_SIGN_DROPPED,
     AdmissionRequest,
@@ -55,6 +56,7 @@ from .hq_port import (
     FrameAnchor,
     HistorySinceFloor,
     HqDeadline,
+    HqError,
     HqGatewayForbidden,
     HqNoCurrentBeat,
     HqOutcomeUnknown,
@@ -148,6 +150,22 @@ EVIDENCE_REFUSALS = frozenset(
 _DEFINITE_OTHER_4XX = frozenset(
     {"caller_not_bound", "operator_apply_disabled", "unknown_frame", "unknown_prefix"}
 )
+
+
+def _tag_envelope(error: HqError, response: httpx.Response) -> None:
+    """Keep the code and status of an hq-service error envelope on *error*, whatever class it
+    maps to, so a diagnostic can name them without printing the body (bh-y65wd)."""
+    if 200 <= response.status_code < 300:
+        return
+    try:
+        payload = response.json()
+    except ValueError:
+        return
+    envelope = payload.get("error") if isinstance(payload, dict) else None
+    code = envelope.get("code") if isinstance(envelope, dict) else None
+    if isinstance(code, str) and code:
+        error.service_code = code  # type: ignore[attr-defined]
+        error.service_status = response.status_code  # type: ignore[attr-defined]
 
 
 def _unknown_can_sign(error: HqRefused) -> bool:
@@ -255,11 +273,15 @@ class HqServiceAdapter:
             if write:
                 raise HqOutcomeUnknown(expected_revision, f"connection lost: {exc}") from exc
             raise HqUnavailable(f"hq-service read failed: {exc}") from exc
-        if envelope_errors and not 200 <= response.status_code < 300:
-            self._raise_envelope(response, commit_write=commit_write, definite=definite)
-        return response.status_code, self._decode(
-            response, commit_write=commit_write, expected_revision=expected_revision
-        )
+        try:
+            if envelope_errors and not 200 <= response.status_code < 300:
+                self._raise_envelope(response, commit_write=commit_write, definite=definite)
+            return response.status_code, self._decode(
+                response, commit_write=commit_write, expected_revision=expected_revision
+            )
+        except HqError as exc:
+            _tag_envelope(exc, response)
+            raise
 
     @staticmethod
     def _raise_envelope(
@@ -1263,7 +1285,9 @@ def _frame_beat_source(anchor: FrameAnchor, port: HqPort | None = None) -> Any:
     /release-catalog/{catalog}``: design gaps G1 and G3, bh-65s71); see
     :class:`beadhive.hq_frame_grant.ApiFrameAuthority`. No SQL frame runtime is read. With no
     port, or any failure building the beat, this is :class:`HqUnavailable` carrying only a fixed
-    category (the underlying text can hold credential references). ``seq`` is NOT taken from
+    category and the failure's secret-free description
+    (:mod:`beadhive.heartbeat_diagnostics`; the underlying text can hold credential
+    references). ``seq`` is NOT taken from
     here: it is only a lower bound, see :mod:`beadhive.hq_renew_seq`. Retry caching of a built
     beat (:meth:`HqServiceAdapter.renew_session`) needs no read at all.
     """
@@ -1275,9 +1299,10 @@ def _frame_beat_source(anchor: FrameAnchor, port: HqPort | None = None) -> Any:
     try:
         return heartbeat_report.generate(ApiFrameAuthority(port, anchor.frame), cached=True)
     except Exception as exc:  # noqa: BLE001
-        raise HqUnavailable(
+        error = HqUnavailable(
             f"renew_session: no beat available ({heartbeat_report.refusal_category(exc)})"
-        ) from None
+        )
+        raise with_origin(error, exc) from None
 
 
 def _load_sql_adapter() -> None:

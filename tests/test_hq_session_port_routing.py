@@ -341,7 +341,8 @@ def test_sender_loop_reports_each_failed_port_renewal_by_class(monkeypatch, caps
     ticks = iter([False, True])
     monkeypatch.setattr("threading.Event.wait", lambda self, timeout=None: next(ticks))
     assert heartbeat_sender._renew(loop=True, interval=60.0) == 0
-    assert capsys.readouterr().err.count("session renewal failed (HqOutcomeUnknown); retrying") == 2
+    line = "session renewal failed (HqOutcomeUnknown: the write may have committed); retrying"
+    assert capsys.readouterr().err.count(line) == 2
     assert len(port.calls) == 2
 
 
