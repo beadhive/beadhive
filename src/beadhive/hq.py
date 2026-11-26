@@ -627,7 +627,12 @@ def _open_admission(host_id: str) -> None:
         if host.host_id() != host_id:
             return
         plane = hq_operator_settings.select_plane()
-        result = hq_open_admission.join(plane, host_id, hq_authority_fleet_mode._local_public_key())
+        result = hq_open_admission.join(
+            plane,
+            host_id,
+            hq_authority_fleet_mode._local_public_key(),
+            hive_targets=_hive_targets(),
+        )
         for line in hq_open_admission.placement_lines(result):
             typer.echo(f"⚠ {line}", err=True)
     except (ValueError, OSError, RuntimeError) as exc:
@@ -637,6 +642,15 @@ def _open_admission(host_id: str) -> None:
             f"--frame {host_id} --public-key <key.pub> --confirm` where HQ is writable)",
             err=True,
         )
+
+
+def _hive_targets():
+    """Every registered hive, for a join's writer-placement report (bh-7e01c); ``None`` (no
+    report) when the config cannot be read — the report never fails a join."""
+    try:
+        return registry.all_hive_targets(config.load())
+    except Exception:  # noqa: BLE001 - advisory report only
+        return None
 
 
 def _api_route() -> bool:
@@ -673,7 +687,12 @@ def publish_host_manifest(hq_dir: Path, host_id: str, *, attempts: int = 3) -> b
             return plane.publish_registration(host_id, attempts=attempts)
         from . import hq_authority_fleet_mode
 
-        result = hq_open_admission.join(plane, host_id, hq_authority_fleet_mode._local_public_key())
+        result = hq_open_admission.join(
+            plane,
+            host_id,
+            hq_authority_fleet_mode._local_public_key(),
+            hive_targets=_hive_targets(),
+        )
         for line in hq_open_admission.placement_lines(result):
             typer.echo(f"⚠ {line}", err=True)
         return bool(result.get("changed"))

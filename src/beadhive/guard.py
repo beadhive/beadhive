@@ -307,12 +307,14 @@ def _holder_status(prefix: str, holder: str) -> str:
 
     Read ONLY on the refusal path, after the decision was made from local data; it never
     changes the decision. Best-effort: an unreadable authority reads as ``unknown``."""
-    from . import writer_placement  # lazy: keep guard import-light + cycle-free
+    from . import frame_eligibility, writer_placement  # lazy: keep guard import-light
 
     if not holder:
         return ""
     try:
-        status = writer_placement.incarnation_status(holder, hq_dir=config.hq_dir())
+        status = writer_placement.incarnation_status(
+            holder, plane=lambda: frame_eligibility.authority_plane(config.hq_dir())
+        )
     except Exception:  # noqa: BLE001 - a status line for a refusal; never fails it
         status = writer_placement.IncarnationStatus(host_id=holder)
     return (

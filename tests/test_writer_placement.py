@@ -96,14 +96,14 @@ def test_held_by_finds_only_the_named_incarnations_placements(hives):
         leases={"hl": _lease(OLD, 3), "bh": _lease(OTHER, 9), "aa": None},
         unreadable=(),
     )
-    found, unreadable = writer_placement.held_by({OLD}, plane=plane, cfg={})
+    found, unreadable = writer_placement.held_by({OLD}, plane=plane, targets=hives)
     assert found == [writer_placement.HeldPlacement("hl", OLD, 3)]
     assert unreadable == []
 
 
 def test_held_by_reports_an_unreadable_hive_instead_of_skipping_it(hives):
     plane = Plane(frames=_frames(), leases={"hl": _lease(OLD, 3)}, unreadable=("bh",))
-    found, unreadable = writer_placement.held_by({OLD}, plane=plane, cfg={})
+    found, unreadable = writer_placement.held_by({OLD}, plane=plane, targets=hives)
     assert [h.prefix for h in found] == ["hl"]
     assert unreadable == [("bh", "HQ unreachable")]
 
@@ -111,7 +111,7 @@ def test_held_by_reports_an_unreadable_hive_instead_of_skipping_it(hives):
 def test_a_tombstone_is_not_a_placement(hives):
     tomb = HostLease(host_id="", label="", epoch=3, adopted_at="x", expires_at="x")
     plane = Plane(frames=_frames(), leases={"hl": tomb})
-    assert writer_placement.held_by({OLD, ""}, plane=plane, cfg={}) == ([], [])
+    assert writer_placement.held_by({OLD, ""}, plane=plane, targets=hives) == ([], [])
 
 
 def test_prior_incarnations_are_the_same_frames_other_holders_only():
@@ -144,7 +144,7 @@ def test_the_recovery_matches_the_holders_state(state, expect):
 def test_a_new_incarnation_join_names_the_old_incarnations_placements(monkeypatch, hives):
     monkeypatch.setattr(hq_open_admission, "open_admission_guard", lambda desired: desired)
     plane = Plane(frames=_frames(), leases={"hl": _lease(OLD, 3), "bh": _lease(OTHER, 9)})
-    result = hq_open_admission.join(plane, NEW, "ssh-ed25519 AAAA")
+    result = hq_open_admission.join(plane, NEW, "ssh-ed25519 AAAA", hive_targets=hives)
     assert result["admitted"] is True  # the join itself is unchanged
     [row] = result["writer_placements"]
     assert (row["hive"], row["holder"], row["epoch"], row["holder_state"]) == (
@@ -161,7 +161,7 @@ def test_a_new_incarnation_join_names_the_old_incarnations_placements(monkeypatc
 def test_a_join_with_no_prior_placements_is_unchanged(monkeypatch, hives):
     monkeypatch.setattr(hq_open_admission, "open_admission_guard", lambda desired: desired)
     plane = Plane(frames=_frames(), leases={"hl": _lease(NEW, 4)})
-    result = hq_open_admission.join(plane, NEW, "ssh-ed25519 AAAA")
+    result = hq_open_admission.join(plane, NEW, "ssh-ed25519 AAAA", hive_targets=hives)
     assert "writer_placements" not in result
     assert hq_open_admission.placement_lines(result) == []
 
@@ -179,7 +179,7 @@ def test_an_unreadable_authority_never_fails_the_join(monkeypatch, hives):
         return real(p)
 
     monkeypatch.setattr(hq_open_admission, "operator_state", flaky)
-    result = hq_open_admission.join(plane, NEW, "ssh-ed25519 AAAA")
+    result = hq_open_admission.join(plane, NEW, "ssh-ed25519 AAAA", hive_targets=hives)
     assert result == {"host_id": NEW, "admitted": True, "changed": False}
 
 
@@ -224,3 +224,14 @@ def test_a_placement_read_failure_never_blocks_the_retirement(monkeypatch, hives
     result = _retire(monkeypatch, plane, "plan", FRAME)
     assert result.exit_code == 0, result.output
     assert "could not read hl's writer placement" in result.stderr
+
+
+def test_a_join_without_hive_targets_reports_nothing(monkeypatch, hives):
+    monkeypatch.setattr(hq_open_admission, "open_admission_guard", lambda desired: desired)
+    plane = Plane(frames=_frames(), leases={"hl": _lease(OLD, 3)})
+    result = hq_open_admission.join(plane, NEW, "ssh-ed25519 AAAA")
+    assert "writer_placements" not in result and plane.calls == []
+
+
+def test_placement_lines_tolerate_a_result_that_is_not_a_dict():
+    assert hq_open_admission.placement_lines(None) == []

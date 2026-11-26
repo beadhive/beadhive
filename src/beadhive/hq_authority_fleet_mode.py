@@ -191,6 +191,7 @@ def join_cmd(
     confirm=False,
     record=None,
     state_dir=None,
+    hive_targets=None,
 ):
     """``bh hq authority join [--frame <host_id> --public-key <path>] [--record <file>]
     --confirm``. ``--record`` names the signed admission hand-off of an ``hq.route: api`` frame
@@ -219,6 +220,7 @@ def join_cmd(
         operator=operator,
         handoff=record
         or (hq_admission_signing.default_path(frame, state_dir) if state_dir else None),
+        hive_targets=hive_targets,
     )
 
 

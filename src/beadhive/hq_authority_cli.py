@@ -24,6 +24,17 @@ DURATION_METAVAR = "INTEGER"
 """Help type for :func:`duration_seconds` options: the wire value is integer seconds."""
 
 
+def _hive_targets():
+    """Every registered hive, for the join's writer-placement report (bh-7e01c); ``None``
+    (no report) when the config cannot be read — the report never fails a join."""
+    from . import registry
+
+    try:
+        return registry.all_hive_targets(config.load())
+    except Exception:  # noqa: BLE001 - advisory report only
+        return None
+
+
 def duration_seconds(value) -> int:
     """Typer ``parser=`` for integer-seconds options that also accept ``36h`` / ``7d``.
 
@@ -218,6 +229,7 @@ def authority_cmd(
                 confirm=confirm,
                 record=record,
                 state_dir=config.home() / "state",
+                hive_targets=_hive_targets(),
             )
             typer.echo(json.dumps(result, sort_keys=True))
             from . import hq_open_admission

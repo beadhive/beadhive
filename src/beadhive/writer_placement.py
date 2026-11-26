@@ -22,13 +22,19 @@ incarnation's behalf: release is a CAS from the holder's own record, by design.
 
 Every read here is best-effort and bounded to the operation that asked: a failure is reported
 (``unreadable`` / ``"unknown"``), never raised into the join, the retirement or a refusal.
+
+Import-free on purpose: the write guard renders its refusal from here, so this module takes the
+HQ plane and the hive targets from its caller and imports nothing of bh's own — it adds no edge
+to the reviewed import-cycle snapshot (``docs/design/import-boundary-exceptions.toml``).
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
-from . import config
+#: The CLI name the recovery verbs are spelled with (as :func:`beadhive.host_lease.held_refusal`).
+BINARY = "bh"
 
 #: The incarnation states (``hq_authority_guard`` records) whose holder cannot come back.
 RETIRED_STATES = frozenset({"retired"})
@@ -66,9 +72,14 @@ class IncarnationStatus:
 
 
 def _state_records(state):
-    from . import hq_authority_guard as guard
-
-    return list(guard.records({"frames": (state or {}).get("frames") or {}}))
+    """``(frame, record)`` for every incarnation record in authority `state` (the shape
+    :func:`beadhive.hq_authority_guard.records` walks: active, candidate, then retired)."""
+    out = []
+    for frame, entry in ((state or {}).get("frames") or {}).items():
+        for record in (entry.get("active"), entry.get("candidate"), *(entry.get("retired") or [])):
+            if record is not None:
+                out.append((frame, record))
+    return out
 
 
 def _records(plane):
@@ -87,16 +98,15 @@ def _last_seen(plane, host_id: str) -> str:
     return str(seen) if seen else "unknown"
 
 
-def incarnation_status(host_id: str, *, plane=None, hq_dir=None) -> IncarnationStatus:
-    """The authority's view of incarnation `host_id`. Never raises: any failure is
+def incarnation_status(host_id: str, *, plane) -> IncarnationStatus:
+    """The authority's view of incarnation `host_id` through `plane` (a callable returning
+    the plane is accepted too, so building it counts as a read). Never raises: any failure is
     ``"unknown"`` (state) or ``"unknown"`` (last seen), so a refusal can always be printed."""
     if not host_id:
         return IncarnationStatus(host_id="")
     try:
-        if plane is None:
-            from .hq_control_plane import control_plane
-
-            plane = control_plane(hq_dir)
+        if callable(plane) and not hasattr(plane, "eligibility_authority_status"):
+            plane = plane()
         matching = [
             (frame, record)
             for frame, record in _records(plane)
@@ -149,21 +159,21 @@ class HeldPlacement:
     epoch: int
 
 
-def held_by(holders, *, plane, cfg=None) -> tuple[list[HeldPlacement], list[tuple[str, str]]]:
-    """``(placements, unreadable)``: every registered hive whose placement names one of
-    `holders`, plus ``(prefix, detail)`` for each hive whose placement could not be read.
+def held_by(
+    holders, *, plane, targets: Iterable
+) -> tuple[list[HeldPlacement], list[tuple[str, str]]]:
+    """``(placements, unreadable)``: every hive in `targets` (``registry.all_hive_targets``'s
+    ``(prefix, dir)`` pairs) whose placement names one of `holders`, plus ``(prefix, detail)``
+    for each hive whose placement could not be read.
 
     Reads each placement UNQUALIFIED (``read_hive_lease_record(prefix)``): a holder-qualified
     read hides exactly the stale incumbent this looks for. A tombstone names nobody."""
-    from . import registry
-
     holders = {h for h in holders if h}
     if not holders:
         return [], []
-    cfg = cfg if cfg is not None else config.load()
     found: list[HeldPlacement] = []
     unreadable: list[tuple[str, str]] = []
-    for prefix, _hive_dir in registry.all_hive_targets(cfg):
+    for prefix, _hive_dir in targets:
         try:
             _token, lease = plane.read_hive_lease_record(prefix)
         except Exception as exc:  # noqa: BLE001 - reported per hive, never silently skipped
@@ -174,16 +184,12 @@ def held_by(holders, *, plane, cfg=None) -> tuple[list[HeldPlacement], list[tupl
     return found, unreadable
 
 
-def _alias() -> str:
-    return config.BINARY_ALIAS
-
-
 def recovery(prefix: str, status: IncarnationStatus, *, new_holder: str = "") -> str:
     """The verb that moves `prefix`'s placement off `status`'s incarnation, for its state."""
-    adopt = f"`{_alias()} host lease adopt {prefix}`"
+    adopt = f"`{BINARY} host lease adopt {prefix}`"
     where = f" on {new_holder}" if new_holder else " on the host that should write it"
     frame = status.frame_id or "<frame>"
-    retire = f"`{_alias()} host frame-retire plan {frame}`, then its `apply`"
+    retire = f"`{BINARY} host frame-retire plan {frame}`, then its `apply`"
     if status.state in EVICTABLE_STATES:
         return (
             f"run {adopt}{where} — a {status.state} holder's placement is taken by a plain, "
@@ -192,12 +198,12 @@ def recovery(prefix: str, status: IncarnationStatus, *, new_holder: str = "") ->
     if status.category == "active":
         return (
             f"if {status.host_id} is alive, run the write there or have it run "
-            f"`{_alias()} host lease release {prefix}`; if it is gone, retire it ({retire}, or "
-            f"`{_alias()} host quarantine`), then run {adopt}{where}"
+            f"`{BINARY} host lease release {prefix}`; if it is gone, retire it ({retire}, or "
+            f"`{BINARY} host quarantine`), then run {adopt}{where}"
         )
     return (
         f"no HQ authority record names {status.host_id or 'the holder'}: check "
-        f"`{_alias()} host list --lease-hive {prefix}`; if that incarnation is gone, have the "
+        f"`{BINARY} host list --lease-hive {prefix}`; if that incarnation is gone, have the "
         f"operator retire or quarantine it, then run {adopt}{where}"
     )
 

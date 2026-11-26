@@ -2103,7 +2103,9 @@ def _warn_writer_placements(plane, holder: str, action: str) -> list[dict]:
     if not holder:
         return []
     try:
-        placements, unreadable = writer_placement.held_by({holder}, plane=plane)
+        placements, unreadable = writer_placement.held_by(
+            {holder}, plane=plane, targets=registry.all_hive_targets(config.load())
+        )
     except Exception as exc:  # noqa: BLE001 - advisory: never turns a retirement into a refusal
         typer.echo(f"⚠ could not check {holder}'s hive writer placements: {exc}", err=True)
         return []

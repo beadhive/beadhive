@@ -510,7 +510,6 @@ def test_a_legacy_lease_refusal_names_the_holders_state_too(
 
     _clock(monkeypatch, T0 + 1)
     _cache(hq, _lease(OTHER))
-    monkeypatch.setattr(config, "fleet_sql_selected", lambda: False)
     monkeypatch.setattr(frame_eligibility, "require_intake", lambda *_a, **_k: None)
     plane = _AuthorityPlane(_frame_entry("retired"))
     monkeypatch.setattr(hq_control_plane, "control_plane", lambda *_a, **_k: plane)
