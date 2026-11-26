@@ -741,6 +741,19 @@ thing a host without the lease can have to push is a new top-level bead with a r
 `refs/dolt/data` is a git ref, so a push that is not a fast-forward is rejected outright
 rather than silently interleaved.
 
+**The fence applies to every create path alike** (`bh-phghi`): `bh bd create`, `bh bd create
+--json <file>` and the MCP `bd_create` tool all decide on the arguments each bead is actually
+created with, so a `parent` inside a `--json` payload or an MCP item needs the lease exactly
+like `--parent` on the command line. The read verbs a subcommand or flag turns into a write are
+writes too: `bh bd comments add`, `bh bd ready --claim` (and `bh work ready --claim`) and
+`bh bd duplicates --auto-merge`.
+
+**A cut-over hive has no intake tier.** On a hive whose data carries `bh_writer` (the in-data
+writer fence) every bd write, a top-level `create` included, is the writer frame's alone: the
+data's own guard refuses a non-writer replica's write, and `bh bd` refuses it first with the
+writer-fence refusal. File into such a hive from its writer frame. The table above describes a
+legacy, lease-gated hive.
+
 **Still convention, not mechanism:** "the executor owns execution" is enforced only by who
 holds the lease. It is mutual exclusion, not a permission grade — a host either holds the
 lease or it does not, and any non-`viewer` host may take it when it is free.

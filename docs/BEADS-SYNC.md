@@ -176,6 +176,10 @@ verbs:
 
 - **`bh bd dolt push|sync` are lifted.** On a cut-over hive they pass for the writer frame only
   (`src/beadhive/guard.py`, `bd_write_refusal`). Legacy hives keep the refusal below.
+- **Every bd write is the writer frame's** (`bh-phghi`): `create` (parentless included),
+  `create --json`, the MCP `bd_create` tool, `update`, `close`, `comments add`, `ready --claim`
+  and `duplicates --auto-merge` alike. The lease model's parentless-create intake tier does not
+  apply to a cut-over hive.
 - **The write gate is clock-free.** On a cut-over hive "may this frame write?" is answered by the
   local `bh_writer` row and nothing else: no clock, no HQ read. An established writer keeps
   writing while HQ is down. Lease expiry is advisory everywhere (a failover hint, never a write

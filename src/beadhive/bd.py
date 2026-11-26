@@ -497,8 +497,17 @@ def create(create_args, cwd) -> tuple[int, str]:
     labels) have violations, returns `(1, msg)` listing that bead's problems and runs
     nothing; otherwise `(bd's exit code, "")`. The gate is per-bead — pre-existing label
     debt elsewhere in the hive never blocks an unrelated create. Callers render `error`.
-    `--help`/`-h` always falls through — usage should print even with label violations."""
+    `--help`/`-h` always falls through — usage should print even with label violations.
+
+    THE WRITER FENCE IS HERE TOO (bh-phghi). This is the one core every create path shares —
+    `bh bd create`, `bh bd create --json` and the MCP `bd_create` tool — so the fence is decided
+    on the args this bead is ACTUALLY created with. Gating only the outer argv let
+    `create --json <file>` through as a parentless "intake" create while its payload carried
+    `parent`, and the MCP tool reached bd with no gate at all."""
     if not _is_help(create_args):
+        refusal = guard.bd_write_refusal(["create", *create_args], cwd)
+        if refusal:
+            return 1, refusal.removeprefix("✗ ")
         problems = new_bead_problems(
             config.load(), workspace_identity(cwd), _user_labels(create_args)
         )

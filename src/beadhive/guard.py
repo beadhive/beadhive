@@ -1132,6 +1132,14 @@ BD_READ_VERBS = frozenset(
 # the listed subcommands stay reads; anything else under that verb is a write.
 _BD_READ_SUBCOMMANDS = {"dep": frozenset({"list", "show", "tree"})}
 
+# Read verbs with a WRITING subcommand whose read form takes an issue id rather than a
+# subcommand (`bd comments <id>` reads, `bd comments add <id> ...` writes; bh-phghi).
+_BD_WRITE_SUBCOMMANDS = {"comments": frozenset({"add"})}
+
+# Read verbs that a flag turns into a write (bh-phghi): `bd ready --claim` atomically claims the
+# first ready issue, `bd duplicates --auto-merge` merges every duplicate group it finds.
+_BD_WRITE_FLAGS = {"ready": frozenset({"--claim"}), "duplicates": frozenset({"--auto-merge"})}
+
 
 def bd_verb(args) -> str:
     """The bd subcommand in `args`, ignoring leading global flags (`-C <dir>`, `--actor x`).
@@ -1302,10 +1310,15 @@ def is_bd_write(args) -> bool:
         return False  # moving the store, not authoring in it (see is_store_sync)
     if verb not in BD_READ_VERBS:
         return True
+    rest = list(args)[list(args).index(verb) + 1 :]
+    flags = {a.split("=", 1)[0] for a in rest if a.startswith("--")}
+    if flags & _BD_WRITE_FLAGS.get(verb, frozenset()):
+        return True
+    if bd_verb(rest) in _BD_WRITE_SUBCOMMANDS.get(verb, frozenset()):
+        return True
     subs = _BD_READ_SUBCOMMANDS.get(verb)
     if subs is None:
         return False
-    rest = list(args)[list(args).index(verb) + 1 :]
     return bd_verb(rest) not in subs
 
 
@@ -1357,7 +1370,10 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
     ``Engine.push_state``'s remote reservation. That managed reservation is sequenced rather
     than atomic with current bd; doctor exposes the residual window and raw bypass."""
     break_glass = break_glass_form(args)
-    if not is_bd_write(args) and not break_glass:
+    # A parentless create is the lease model's intake tier (bh-lkbas), not a read: on a
+    # cut-over hive it is a write like any other, gated by the in-data writer fence (bh-phghi).
+    intake = is_intake_create(args)
+    if not is_bd_write(args) and not break_glass and not intake:
         return ""
     # `passthrough` deliberately passes an EMPTY cfg in cwd mode (the common case) to skip a
     # config load on a plain forward. An empty cfg has no `managed_repos`, so `primary_state`
@@ -1376,9 +1392,12 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
             return _break_glass_refusal(cut_over[0], break_glass)
         # `dolt push|sync` are LIFTED here (bh-9c9hh, ADR §2): the in-data fence refuses a stale
         # publish, so the passthrough is safe. They stay writes: only the writer frame passes.
+        # A parentless create is fenced here too (bh-phghi): the data's own guard trigger
+        # refuses a non-writer replica's write, so the intake tier never applies to a cut-over
+        # hive — this refusal is the legible one, before bd runs.
         return writer_refusal(cut_over)
     if not is_bd_write(args):
-        return ""
+        return ""  # a legacy (lease-gated) hive keeps the intake tier (bh-lkbas)
     from . import frame_eligibility
 
     try:
