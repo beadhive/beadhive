@@ -13,7 +13,9 @@ entries only (no Sigstore, PyPI or GitHub), that:
 
 from __future__ import annotations
 
+import contextlib
 import json
+import types
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,7 @@ from beadhive.hq_release_catalog import (
     ReleaseCatalogStore,
 )
 from beadhive.hq_sql_placement import check_grants
-from beadhive.hq_sql_runtime import SqlRuntimeError
+from beadhive.hq_sql_runtime import SqlRuntimeAuthority, SqlRuntimeError
 from beadhive.hq_sql_runtime_schema import RELEASE_CATALOG_SCHEMA
 from beadhive.hq_sql_session_provision import (
     check_provisioning,
@@ -335,4 +337,25 @@ def test_release_rows_for_a_digest_are_read_as_of_the_head_not_the_working_set(
         assert verdict(added) is True  # the dirty working set is invisible AS OF the head
         revoked = _commit(cursor)
         assert verdict(revoked) is False and verdict(added) is True
+
+        # `bh host release-check` lists the catalog through the runtime authority (bh-vw6x2):
+        # whole rows AS OF the head asked for, on the real statement and its column names.
+        borrowed = types.SimpleNamespace(
+            cursor=lambda: contextlib.nullcontext(cursor), close=lambda: None
+        )
+        runtime = SqlRuntimeAuthority(
+            {"runtime": {"user": "root", "database": DB}}, broker=object()
+        )
+        monkeypatch.setattr(runtime, "_open", lambda **_: (borrowed, None))
+
+        def listed(head):
+            rows = runtime.read_release_catalog_listing(head, "beadhive")
+            return sorted((r["version"], r["measured_digest"], r["status"]) for r in rows)
+
+        assert listed(created) == []
+        assert listed(added) == [("0.28.5", measured["digest"], "active")]
+        assert listed(revoked) == [
+            ("0.28.5", measured["digest"], "active"),
+            ("0.28.5", measured["digest"], "revoked"),
+        ]
         root.close()

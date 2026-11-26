@@ -400,6 +400,25 @@ class SqlRuntimeAuthority:
         check as the composite guards the connection. ``None`` when the digest is unknown."""
         from .release_policy import catalog_row_for
 
+        def read(sql):
+            rows = sql.release_catalog_rows(head, catalog, measured.get("digest", ""))
+            return catalog_row_for(rows, catalog, measured)
+
+        return self._catalog_read(read, deadline=deadline)
+
+    def read_release_catalog_listing(self, head: str, catalog: str, *, deadline=None) -> list[dict]:
+        """Every row of ``catalog`` ``AS OF head`` as column mappings. ``bh host
+        release-check`` uses it only to find which release a bare version or digest names; the
+        verdict is still judged on :meth:`read_release_catalog_row`."""
+
+        def read(sql):
+            rows, columns = sql.catalog_at(head)
+            listed = [dict(zip(columns, row, strict=True)) for row in rows]
+            return [row for row in listed if row["catalog"] == catalog]
+
+        return self._catalog_read(read, deadline=deadline)
+
+    def _catalog_read(self, read, *, deadline=None):
         binding = self.settings["runtime"]
         connection, deadline = self._open(deadline=deadline)
         try:
@@ -413,8 +432,7 @@ class SqlRuntimeAuthority:
                     or version != "2.3.5"
                 ):
                     raise SqlRuntimeError("release catalog endpoint identity mismatch")
-                rows = sql.release_catalog_rows(head, catalog, measured.get("digest", ""))
-            return catalog_row_for(rows, catalog, measured)
+                return read(sql)
         except SqlRuntimeError:
             raise
         except Exception:

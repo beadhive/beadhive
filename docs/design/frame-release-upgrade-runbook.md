@@ -174,9 +174,12 @@ then ineligible, so move it back to the reference first, or rotate.
 
 ### Upgrade within the range
 
-On the frame host, with the new release already imported:
+On the frame host, with the new release already imported, first ask the running `bh` whether the
+grant admits it, and continue only on exit 0
+([what that does and does not prove](../FRAME-FLEET-MEMBERSHIP.md#ask-before-switching-bh-host-release-check)):
 
 ```sh
+bh host release-check 0.29.1         # add --digest sha256:<measured> to judge the exact artifact
 uv tool install 'beadhive==0.29.1'   # then restart the host daemon the way this host does
 bh host eligible <frame> --hive <hive>
 ```
