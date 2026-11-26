@@ -16,7 +16,7 @@ Prereleases are admitted only when the spec names one (the ``packaging`` default
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
@@ -254,3 +254,38 @@ def admits(measured, desired, catalog_row) -> bool:
         )
     except (TypeError, ValueError):
         return False
+
+
+#: ``read_row(catalog, release)``: the folded catalog row (:func:`catalog_row_for`) for
+#: ``release`` (``{id, digest}``) AS OF the caller's verified authority head.
+CatalogRowReader = Callable[[str, Mapping], "Mapping | None"]
+
+
+def beat_release_admission(measured, desired, read_row: CatalogRowReader):
+    """``(admitted, catalog_row)``: the rule a frame's beat applies to its measured release.
+
+    An exact pin compares the measured **digest** with the grant's release and reads no
+    catalog (the beat then reports the grant's own release).  Under a ``release_policy`` the
+    digest's catalog row is read and :func:`admits` judges it.  ``read_row``'s errors
+    propagate: an unread row is never a verdict.  Shared by
+    :func:`beadhive.heartbeat_report.generate` and ``bh host release-check``.
+    """
+    release = desired["release"]
+    policy = desired.get("release_policy")
+    if policy is None:
+        return measured["digest"] == release["digest"], None
+    row = read_row(policy["catalog"], measured)
+    return admits(measured, desired, row), row
+
+
+def manifest_release_admission(manifest_release, desired, read_row: CatalogRowReader) -> bool:
+    """Whether the committed manifest's release lets a beat be built: the grant's reference
+    exactly (an exact pin), or under a ``release_policy`` the reference or a release that is
+    itself admitted (ADR section 4)."""
+    if manifest_release == desired["release"]:
+        return True
+    policy = desired.get("release_policy")
+    if policy is None:
+        return False
+    row = read_row(policy["catalog"], manifest_release)
+    return admits(manifest_release, desired, row)

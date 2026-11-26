@@ -20,7 +20,7 @@ from . import config, heartbeat_conformance, host, hosts, registry
 from .config_validate import validate_config
 from .hq_framelease_contracts import DOMAIN_V2, HeartbeatError, HeartbeatLease
 from .release_measurement import installed_release
-from .release_policy import admits
+from .release_policy import beat_release_admission, manifest_release_admission
 
 _UNSET = object()
 
@@ -283,18 +283,81 @@ def refusal_category(exc: BaseException) -> str:
     return "configuration"
 
 
-def _manifest_release_ok(plane, head, manifest_release, measured, desired) -> bool:
-    """The committed manifest's release: the grant's reference exactly (an exact pin), or under
-    a ``release_policy`` the reference or a release that is itself admitted (ADR section 4)."""
-    if manifest_release == desired["release"]:
-        return True
+class AdmissionRefused(HeartbeatError):
+    """One admission rule of the beat refused. ``reason_code`` is a fixed word naming which
+    rule (``bh host release-check`` reports it); ``catalog_row`` is the row the release rule
+    judged, under a release policy."""
+
+    def __init__(self, reason_code: str, message: str, *, catalog_row=None):
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.catalog_row = catalog_row
+
+
+def catalog_row_reader(plane, head):
+    """``read_row(catalog, release)`` over *plane*'s runtime authority AS OF the verified
+    *head*. The authority is only asked for when a rule needs a row."""
+
+    def read_row(catalog, release):
+        return plane._runtime_authority().read_release_catalog_row(head, catalog, release)
+
+    return read_row
+
+
+def require_local_holder(route, local_id: str) -> None:
+    """The first admission rule: this host is the current grant's holder."""
+    if local_id != route.holder_identity:
+        raise AdmissionRefused(
+            "identity_mismatch", "local host identity differs from current grant"
+        )
+
+
+def require_release_admitted(measured, desired, read_row):
+    """The release rule of a beat (:func:`~beadhive.release_policy.beat_release_admission`),
+    raised as the beat's own refusal. Returns the judged catalog row (``None`` on an exact
+    pin)."""
+    admitted, catalog_row = beat_release_admission(measured, desired, read_row)
+    if admitted:
+        return catalog_row
     policy = desired.get("release_policy")
     if policy is None:
-        return False
-    row = plane._runtime_authority().read_release_catalog_row(
-        head, policy["catalog"], manifest_release
+        raise AdmissionRefused(
+            "pin_mismatch",
+            "installed release differs from reviewed grant; operator upgrade required",
+        )
+    # Under a release range the grant admits a catalogued version set, not one digest:
+    # refuse only when the measured release is outside it (catalog AS OF the verified head).
+    raise AdmissionRefused(
+        "outside_release_policy",
+        f"installed release {measured['id']} is outside the granted release policy "
+        f"{policy['spec']} or not an active catalogued release; "
+        "operator upgrade required",
+        catalog_row=catalog_row,
     )
-    return admits(manifest_release, desired, row)
+
+
+def require_committed_manifest(
+    snapshot, local_id: str, route, authority, desired, read_row
+) -> hosts.HostManifest:
+    """This host's committed manifest, which must name the granted incarnation and a release
+    the grant admits (:func:`~beadhive.release_policy.manifest_release_admission`)."""
+    documents = [item for item in snapshot.documents if item.path == f"hosts/{local_id}.yaml"]
+    if len(documents) != 1:
+        raise AdmissionRefused("manifest_unavailable", "committed host manifest unavailable")
+    manifest = hosts.HostManifest.model_validate(YAML(typ="safe").load(documents[0].content))
+    if (
+        manifest.host_id != local_id
+        or manifest.frame_id != route.frame_id
+        or manifest.instance_ref != route.instance_ref
+        or manifest.beadyard_id != authority.get("beadyard_id")
+        or not manifest.release
+        or not manifest_release_admission(manifest.release.model_dump(), desired, read_row)
+    ):
+        raise AdmissionRefused(
+            "manifest_mismatch",
+            "committed manifest differs from current grant or installed release",
+        )
+    return manifest
 
 
 REPORT_METHOD = "installed-package-v1"
@@ -362,45 +425,15 @@ def generate(
                 raise SessionOnlyIncarnation("session-only incarnation has no signed inbox")
         authority, desired = record["authority"], record["desired"]
         local_id = host.host_id()
-        if local_id != route.holder_identity:
-            raise HeartbeatError("local host identity differs from current grant")
+        require_local_holder(route, local_id)
         measured = installed_release()
         release = desired["release"]
         policy = desired.get("release_policy")
-        if policy is None:
-            if measured["digest"] != release["digest"]:
-                raise HeartbeatError(
-                    "installed release differs from reviewed grant; operator upgrade required"
-                )
-        else:
-            # Under a release range the grant admits a catalogued version set, not one digest:
-            # refuse only when the measured release is outside it (catalog AS OF the verified head).
-            catalog_row = plane._runtime_authority().read_release_catalog_row(
-                head, policy["catalog"], measured
-            )
-            if not admits(measured, desired, catalog_row):
-                raise HeartbeatError(
-                    f"installed release {measured['id']} is outside the granted release policy "
-                    f"{policy['spec']} or not an active catalogued release; "
-                    "operator upgrade required"
-                )
-        documents = [item for item in snapshot.documents if item.path == f"hosts/{local_id}.yaml"]
-        if len(documents) != 1:
-            raise HeartbeatError("committed host manifest unavailable")
-        manifest = hosts.HostManifest.model_validate(YAML(typ="safe").load(documents[0].content))
-        if (
-            manifest.host_id != local_id
-            or manifest.frame_id != route.frame_id
-            or manifest.instance_ref != route.instance_ref
-            or manifest.beadyard_id != authority.get("beadyard_id")
-            or not manifest.release
-            or not _manifest_release_ok(
-                plane, head, manifest.release.model_dump(), measured, desired
-            )
-        ):
-            raise HeartbeatError(
-                "committed manifest differs from current grant or installed release"
-            )
+        read_row = catalog_row_reader(plane, head)
+        require_release_admitted(measured, desired, read_row)
+        manifest = require_committed_manifest(
+            snapshot, local_id, route, authority, desired, read_row
+        )
         if free_sessions and (
             manifest.capabilities is None or free_sessions > manifest.capabilities.max_sessions
         ):
