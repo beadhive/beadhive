@@ -300,8 +300,9 @@ def test_every_projection_declares_granularity_progress_and_interactivity() -> N
     # and `triage` groups (bh-v3fe7), then `work outbox backfill-close` (bh-pr5ll) and
     # `work outbox send-approved` (bh-pc9rf), then `work outbox reopen` (bh-ih484), then
     # `work validation reindex` (bh-0qazu), then `work delivery sweep` (bh-qwv0t),
-    # then `backfill decide` and `backfill view decisions` (bh-2sicb)
-    assert len(cli) == 309
+    # then `backfill decide` and `backfill view decisions` (bh-2sicb), then
+    # `host release-check` (bh-vw6x2)
+    assert len(cli) == 310
     assert {
         "hq beadyard",
         "hq beadyard-adopt",
@@ -313,6 +314,7 @@ def test_every_projection_declares_granularity_progress_and_interactivity() -> N
     assert {
         "host heartbeat-report",
         "host heartbeat-send",
+        "host release-check",
         "host emergency-admit",
         "host emergency-revoke",
         "host release-upgrade",
@@ -653,7 +655,7 @@ def test_convention_8_scans_every_live_description_probe_and_test_filename() -> 
     scanned = {**cli_texts, **mcp_texts, **filename_texts}
 
     # Core catalog and package manifests are the two explicit CLI authorities.
-    assert len(cli_texts) == (309 - len(GROUP_DEFAULT_COMMANDS) + len(MANIFEST_CLI_COMMANDS)) * 2
+    assert len(cli_texts) == (310 - len(GROUP_DEFAULT_COMMANDS) + len(MANIFEST_CLI_COMMANDS)) * 2
     assert {"cli:host eligible:help", "cli:host eligible:docstring"} <= cli_texts.keys()
     assert mcp_counts == {"tools": 10, "resources": 21, "probes": 1}
     assert len(filename_texts) == len(test_files) > 0

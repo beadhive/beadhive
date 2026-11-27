@@ -35,7 +35,13 @@ from . import hq_authority_guard as guard
 from .hq_hive_policy import project_hive_policies, validate_sql_hive_policies
 from .hq_sql_deadline import flock_until
 from .hq_sql_runtime_schema import inbox_table, routed_table_valid, routed_to_inbox
-from .hq_sql_signatures import SqlSignatureError, canonical, verify_authority, verify_heartbeat
+from .hq_sql_signatures import (
+    SqlSignatureError,
+    authority_signature_report,
+    canonical,
+    verify_authority,
+    verify_heartbeat,
+)
 from .hq_sql_transport import FnoxBroker, SqlTransportError, connect
 from .hq_storage_composition import runtime_statements
 
@@ -400,6 +406,25 @@ class SqlRuntimeAuthority:
         check as the composite guards the connection. ``None`` when the digest is unknown."""
         from .release_policy import catalog_row_for
 
+        def read(sql):
+            rows = sql.release_catalog_rows(head, catalog, measured.get("digest", ""))
+            return catalog_row_for(rows, catalog, measured)
+
+        return self._catalog_read(read, deadline=deadline)
+
+    def read_release_catalog_listing(self, head: str, catalog: str, *, deadline=None) -> list[dict]:
+        """Every row of ``catalog`` ``AS OF head`` as column mappings. ``bh host
+        release-check`` uses it only to find which release a bare version or digest names; the
+        verdict is still judged on :meth:`read_release_catalog_row`."""
+
+        def read(sql):
+            rows, columns = sql.catalog_at(head)
+            listed = [dict(zip(columns, row, strict=True)) for row in rows]
+            return [row for row in listed if row["catalog"] == catalog]
+
+        return self._catalog_read(read, deadline=deadline)
+
+    def _catalog_read(self, read, *, deadline=None):
         binding = self.settings["runtime"]
         connection, deadline = self._open(deadline=deadline)
         try:
@@ -413,8 +438,7 @@ class SqlRuntimeAuthority:
                     or version != "2.3.5"
                 ):
                     raise SqlRuntimeError("release catalog endpoint identity mismatch")
-                rows = sql.release_catalog_rows(head, catalog, measured.get("digest", ""))
-            return catalog_row_for(rows, catalog, measured)
+                return read(sql)
         except SqlRuntimeError:
             raise
         except Exception:
@@ -1463,23 +1487,50 @@ class SqlRuntimeAuthority:
             tuple(rows), policies_at, registration[0] if registration else None
         )
 
+    def _require_runtime_identity(self, sql):
+        binding = self.settings["runtime"]
+        principal, database, branch, version = sql.identity()
+        if (
+            not principal.startswith(binding["user"] + "@")
+            or database != binding["database"]
+            or branch != "main"
+            or version != "2.3.5"
+        ):
+            raise SqlRuntimeError("HQ runtime principal, database, branch or version mismatch")
+
+    def signature_report_at(self, cursor, revision):
+        """The signature verdict of the authority row AS OF `revision`, in either authority
+        mode (:func:`beadhive.hq_sql_signatures.authority_signature_report`): the check is
+        :meth:`_signed_authority_at` with ``verify=True``, never the mode's waiver of it."""
+        sql = runtime_statements(cursor)
+        row = sql.authority_signature_at(revision)
+        return authority_signature_report(
+            row[0] if row else None,
+            public_key=self.settings.get("runtime_operator_public_key"),
+            verify=lambda: self._signed_authority_at(sql, revision, verify=True),
+        )
+
+    def head_signature(self, revision, *, deadline=None):
+        """:meth:`signature_report_at` on this frame's own read connection."""
+        connection, deadline = self._open(deadline=deadline)
+        try:
+            with connection.cursor() as cursor:
+                timed = runtime_statements(_DeadlineCursor(cursor, deadline))
+                self._require_runtime_identity(timed)
+                timed.begin()
+                report = self.signature_report_at(timed, revision)
+            connection.rollback()
+            return report
+        finally:
+            connection.close()
+
     def load_state(self, *, deadline=None, allow_expired=False):
         """Return (authority commit, validated state, exact config cross-reference)."""
         connection, deadline = self._open(deadline=deadline)
         try:
-            binding = self.settings["runtime"]
             with connection.cursor() as cursor:
                 timed = runtime_statements(_DeadlineCursor(cursor, deadline))
-                principal, database, branch, version = timed.identity()
-                if (
-                    not principal.startswith(binding["user"] + "@")
-                    or database != binding["database"]
-                    or branch != "main"
-                    or version != "2.3.5"
-                ):
-                    raise SqlRuntimeError(
-                        "HQ runtime principal, database, branch or version mismatch"
-                    )
+                self._require_runtime_identity(timed)
                 timed.begin()
                 head = timed.head()
                 state, crossref, policies = self.verified_state_at(

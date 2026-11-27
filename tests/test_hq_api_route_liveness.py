@@ -26,10 +26,12 @@ from tests.harness.fake_hq_service import FakeHqService
 from beadhive import (
     heartbeat_conformance,
     heartbeat_sender,
+    host_release_check,
     hq_control_plane,
     hq_frame_grant,
     hq_service_adapter,
     hq_sql_transport,
+    release_measurement,
 )
 from beadhive import heartbeat_report as report
 from beadhive.hq_frame_grant import ApiFrameAuthority, frame_grant
@@ -429,3 +431,129 @@ def test_the_catalog_row_is_read_through_the_port_at_the_verified_head():
 def test_port_errors_are_redacted_categories():
     assert report.refusal_category(HqUnavailable("db.internal password=x")) == "transport"
     assert report.refusal_category(HqRefused("no_current_grant")) == "grant"
+
+
+# ---- `bh host release-check` on the api route (bh-vw6x2) ---------------------------------
+
+NEXT = {"id": "0.40.1", "digest": "sha256:" + "b" * 64}
+
+
+def _catalog_entry(release: dict, status: str = "active") -> dict:
+    return {
+        "catalog": "beadhive",
+        "version": release["id"],
+        "measured_digest": release["digest"],
+        "status": status,
+        "algorithm": release_measurement.ALGORITHM,
+    }
+
+
+@pytest.fixture
+def release_check(api_host, monkeypatch):
+    """The verb over the real adapter and the fake hq-service. The installed release must not
+    be consulted."""
+
+    def select(host_config):
+        return adapter_from_config(
+            host_config,
+            verifier=lambda method, payload: payload,
+            transport=api_host.fake.transport(),
+        )
+
+    monkeypatch.setattr(hq_service_adapter, "select_hq_port", select)
+    monkeypatch.setattr(report, "installed_release", lambda: pytest.fail("not consulted"))
+
+    def ask(release: str, digest: str = "") -> dict:
+        return host_release_check.check(host_release_check.parse_release(release, digest))
+
+    def ranged(*rows: dict) -> None:
+        api_host.grant.active["desired"]["release_policy"] = {
+            "format": 1,
+            "spec": "==0.40.*",
+            "catalog": "beadhive",
+        }
+        # The committed manifest keeps the grant's reference release, as a real range does.
+        api_host.grant.serve(api_host.fake)
+        api_host.fake.catalog_rows = list(rows)
+
+    return types.SimpleNamespace(ask=ask, ranged=ranged, fake=api_host.fake, no_sql=api_host.no_sql)
+
+
+def _only_reads(run) -> set[str]:
+    assert {method for method, *_ in run.fake.requests} == {"GET"}, "the verb wrote"
+    assert run.no_sql == []
+    return {path for _m, path, _q, _b in run.fake.requests}
+
+
+def test_release_check_judges_an_api_hosts_exact_pin(release_check):
+    admitted = release_check.ask(RELEASE["digest"])
+    refused = release_check.ask(NEXT["digest"])
+
+    assert (admitted["outcome"], admitted["route"]) == ("admitted", "api")
+    assert (refused["outcome"], refused["reason"]) == ("refused", "pin_mismatch")
+    assert _only_reads(release_check) == {"/authority", f"/eligibility/{FRAME}", "/config"}
+
+
+@pytest.mark.parametrize("args", [(NEXT["id"],), (NEXT["digest"],), (NEXT["id"], NEXT["digest"])])
+def test_release_check_judges_an_api_hosts_release_policy(release_check, args):
+    release_check.ranged(_catalog_entry(NEXT))
+
+    payload = release_check.ask(*args)
+
+    assert (payload["outcome"], payload["reason"]) == ("admitted", "admitted"), payload
+    assert payload["catalog_row"]["active_digests"] == 1
+    assert "/release-catalog/beadhive" in _only_reads(release_check)
+
+
+def test_release_check_refuses_a_revoked_release_on_the_api_route(release_check):
+    release_check.ranged(_catalog_entry(NEXT), _catalog_entry(NEXT, "revoked"))
+
+    payload = release_check.ask(NEXT["id"])
+
+    assert (payload["outcome"], payload["reason"]) == ("refused", "outside_release_policy")
+
+
+def test_release_check_refuses_a_catalog_read_at_another_head(release_check):
+    release_check.ranged(_catalog_entry(NEXT))
+    release_check.fake.head = "b" * 32  # the catalog moved past the verified authority head
+
+    payload = release_check.ask(NEXT["id"], NEXT["digest"])
+
+    assert (payload["outcome"], payload["reason"]) == ("undetermined", "catalog_unavailable")
+
+
+@pytest.mark.parametrize("path", ["/authority", f"/eligibility/{FRAME}", "/config"])
+def test_release_check_fails_closed_without_each_api_read(release_check, path):
+    del release_check.fake.reads[path]
+
+    payload = release_check.ask(RELEASE["digest"])
+
+    assert payload["admitted"] is False
+    assert payload["outcome"] == "undetermined", payload
+
+
+def test_release_check_on_an_api_host_without_a_verifier_is_unverifiable(api_host, monkeypatch):
+    monkeypatch.setattr(
+        hq_service_adapter,
+        "select_hq_port",
+        lambda host_config: adapter_from_config(host_config, transport=api_host.fake.transport()),
+    )
+
+    payload = host_release_check.check(host_release_check.parse_release(RELEASE["digest"]))
+
+    assert (payload["admitted"], payload["reason"]) == (False, "authority_unavailable")
+
+
+def test_release_check_with_no_active_grant_is_refused(release_check, api_host):
+    api_host.grant.active = None
+    body = api_host.grant.authority_body()
+    body["record"]["state"]["frames"] = {FRAME: {}}
+    release_check.fake.reads["/authority"] = body
+    release_check.fake.reads[f"/eligibility/{FRAME}"] = {
+        **release_check.fake.reads[f"/eligibility/{FRAME}"],
+        "active": None,
+    }
+
+    payload = release_check.ask(RELEASE["digest"])
+
+    assert (payload["outcome"], payload["reason"]) == ("refused", "no_current_grant")

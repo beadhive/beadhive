@@ -125,6 +125,10 @@ bh host init|identity|list|show|remove|adopt|release|packup
                               (gated on live leases + self-removal); identity fills this
                               host's git name/email/signing-key GAPS from bh's own config
                               and never overwrites an existing value (WORK.md)
+bh host release-check <version|digest> [--digest D] [--json]
+                              read-only: would this frame's grant admit that release; exit
+                              0 admitted, 1 refused, 2 usage, 3 undetermined
+                              (FRAME-FLEET-MEMBERSHIP.md#ask-before-switching-bh-host-release-check)
 bh sync                       build/refresh the hub, the cross-hive aggregate (HUB.md)
 bh role [name]                launch claude in a seat role
 bh report <hive> <title>      file intake into a hive we own (REPORT-CHANNEL.md)

@@ -2423,6 +2423,35 @@ def _hive_policy_predicate(payload, hq_dir, prefix, identity):
         payload["reason"] += ", hive_policy_bound"
 
 
+@app.command("release-check")
+def release_check_cmd(
+    release: str = typer.Argument(
+        ..., metavar="<version|digest>", help="release version, or sha256:<64 hex> measured digest"
+    ),
+    digest: str = typer.Option(
+        "", "--digest", help="measured digest of the artifact to install, with a version"
+    ),
+    as_json: bool = _AS_JSON,
+):
+    """Read-only: would this frame's current grant admit a release? Exit 0 only if admitted.
+
+    Ask before switching a frame. Applies the frame beat's own admission rule (exact digest
+    pin, or release_policy plus an active release-catalog row at the verified authority head,
+    and the committed host manifest) on hq.route sql or api. Sends and publishes nothing; the
+    installed release is not consulted.
+
+    An exact pin needs a digest. A lone version or digest is completed from the catalog only
+    under a release policy; give both (VERSION --digest D) to judge the exact artifact.
+
+    Exit codes: 0 admitted; 1 refused (the grant would not admit it); 2 usage error;
+    3 undetermined (configuration, authority, catalog or manifest could not be read or
+    verified). Switch only on 0. Admission does not prove that the beat will succeed.
+    """
+    from . import host_release_check
+
+    raise typer.Exit(host_release_check.run(release, digest=digest, as_json=as_json))
+
+
 @app.command("eligible", help="explain frame eligibility and optional hive lease ownership")
 def eligible_cmd(
     identity: str = typer.Argument("", help="host or frame ID; defaults to this host"),

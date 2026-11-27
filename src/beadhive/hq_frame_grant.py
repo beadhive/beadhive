@@ -196,3 +196,9 @@ class ApiFrameAuthority:
         return self.port.read_release_catalog_row(
             head, catalog, measured, deadline=self._deadline()
         )
+
+    def read_release_catalog_listing(self, head: str, catalog: str) -> list[dict]:
+        """Every row of ``catalog`` (``GET /release-catalog/{catalog}``). The port drops the
+        read's own head, so this only finds which release a bare version or digest names: the
+        verdict is :meth:`read_release_catalog_row`'s, refused unless read at *head*."""
+        return self.port.read_release_catalog(catalog, deadline=self._deadline())

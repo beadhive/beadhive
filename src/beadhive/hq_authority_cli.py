@@ -98,9 +98,12 @@ def authority_cmd(
         "mode-signed / mode-trusted (set it), join (open admission in a trusted fleet; "
         "hq.route api: --record names the signed admission hand-off), sign-admission (hq.route "
         "api operator: review and, with --confirm, sign a frame's admission plan --record), "
-        "release-policy <plan|apply> (SQL HQ: reviewed per-frame release range, no epoch "
-        "advance), or publish-manifest (hq.route api: publish a host manifest and rebind onto "
-        "it in one signed operation, hq-service v0.1.3)",
+        "release-policy <plan|apply> (reviewed per-frame release range, no epoch advance; two "
+        "routes, picked by this host's hq.route: api, through hq-service, which verifies the "
+        "operator signature before it publishes - for signed publication use this, from the api "
+        "operator seat with --operator-key - or sql, with the SQL HQ authority-writer binding; "
+        "a Git HQ refuses it), or publish-manifest (hq.route api: publish a host manifest and "
+        "rebind onto it in one signed operation, hq-service v0.1.3)",
     ),
     record: Annotated[Path | None, typer.Option("--record")] = None,
     frame: str = typer.Option("", "--frame"),
@@ -154,7 +157,8 @@ def authority_cmd(
         "",
         "--spec",
         help="release-policy: range, e.g. 0.28.x, ~0.28, ^0.28.2, 1.x, '0.27 - 0.29' or PEP 440; "
-        "normalised before signing and echoed as stored. 'none' drops the policy",
+        "normalised before signing; the output shows it as proposed_spec beside the grant's "
+        "current_spec. 'none' drops the policy",
     ),
     allow_downgrade: bool = typer.Option(
         False,
@@ -164,8 +168,9 @@ def authority_cmd(
     allow_unknown_readers: bool = typer.Option(
         False,
         "--allow-unknown-readers",
-        help="release-policy: waive frames with no (or an unparseable) attested release; a "
-        "release below 0.29.0 can never be waived",
+        help="release-policy: waive ALL frames with no (or an unparseable) attested release, "
+        "after checking what each one runs: a frame older than 0.29.0 cannot read an authority "
+        "that holds a policy. A release attested below 0.29.0 can never be waived",
     ),
     plan_sha256: str = typer.Option(
         "", "--plan-sha256", help="release-policy apply: exact reviewed plan digest"
@@ -248,8 +253,11 @@ def authority_cmd(
         plane = hq_operator_settings.select_plane(operator_settings)
         if action == "status":
             # Per-host, per-process: BH_HQ_AUTHORITY_ENFORCE=false (UNSUPPORTED, bh-6pqul).
+            result = hq_authority_expiry.authority_status(plane)
             result = {
-                **hq_authority_expiry.authority_status(plane),
+                **result,
+                # signed is true only when the head's signature verified (docs/HQ.md).
+                **hq_authority_expiry.head_signature(plane, result),
                 "enforcement": hq_authority_enforce.status(),
             }
         elif action == "check":
