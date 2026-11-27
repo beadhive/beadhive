@@ -281,6 +281,40 @@ def refuse_local_only(prefix: str, host_id: str) -> None:
         raise HostLeaseRejected(refusal)
 
 
+#: The HQ planes that never take a forced hive-lease request (bh-lnd5t). hq-service decides
+#: every request unforced (``lease/decide.go`` refuses ``force != false``) and
+#: :meth:`~beadhive.hq_control_plane.ApiControlPlane.publish_hive_lease` refuses ``force=True``,
+#: so a ``--force`` on such a host can only fail late, after the epoch fence may have moved.
+FORCELESS_BACKENDS = frozenset({"api"})
+
+
+def force_unsupported_refusal(prefix: str) -> str:
+    """Why ``bh host lease adopt <prefix> --force`` cannot help on an ``hq.route: api`` host,
+    and the recovery that does work there."""
+    return (
+        f"{prefix}: --force cannot take over a host lease on hq.route api — hq-service decides "
+        "every hive-lease request unforced and refuses a forced one, so a forced takeover is "
+        "not possible on this route. Nothing was changed.\n"
+        "  If the holder is dead or a retired incarnation: retire or quarantine it "
+        "(`bh host frame-retire plan <frame>` / `bh host quarantine plan <frame>`, then the "
+        "verb's `apply`), and re-run `bh host lease adopt "
+        f"{prefix}` WITHOUT --force: adopt takes a retired or quarantined holder's lease "
+        "unforced.\n"
+        f"  If the holder is alive: run `bh host lease release {prefix}` on it, or run the "
+        "write there."
+    )
+
+
+def refuse_unsupported_force(prefix: str, *, cwd: Path) -> None:
+    """Refuse ``force`` up front on an HQ plane that never takes a forced request (bh-lnd5t).
+
+    Called before anything is read or written, so the refusal is early and names the recovery
+    instead of surfacing as the plane's late, generic "requires bound unforced operation"."""
+    plane = _frame_plane(cwd)
+    if getattr(plane, "config_backend", None) in FORCELESS_BACKENDS:
+        raise HostLeaseRejected(force_unsupported_refusal(prefix))
+
+
 def adopt(
     remote: str,
     prefix: str,
@@ -317,6 +351,13 @@ def adopt(
     is :func:`takeover`'s, and it needs `force`. `force=True` here is exactly that escape
     hatch (see :func:`takeover`, which is the spelling call sites should use).
 
+    `force` is decided BEFORE `expected` (bh-lnd5t): a forced adopt whose expectation is stale
+    re-reads placement and CASes against that fresh record, so it reaches the takeover branch
+    instead of failing exactly like the unforced call. It still loses when the fresh record is
+    already at or past `epoch` (a real concurrent adopt), and the CAS still loses to any change
+    after the re-read. On a plane that takes no forced request (``hq.route: api``,
+    :data:`FORCELESS_BACKENDS`) `force` is refused before anything is read.
+
     Raises :class:`beadhive.gitref.RemoteUnreachable` when HQ cannot be read — adopting needs
     the remote by construction (Limitation 1), and guessing offline is the one thing this
     design must never do."""
@@ -324,12 +365,33 @@ def adopt(
 
     frame_eligibility.require_eligible(host_id, {"prefix": prefix}, hq_dir=cwd, at=at)
     refuse_local_only(prefix, host_id)
+    if force:
+        refuse_unsupported_force(prefix, cwd=cwd)
     sha, current = _read(remote, prefix, cwd=cwd)
     if expected is not None and sha != expected:
-        raise HostLeaseRejected(
-            f"host-lease adopt for {prefix} lost: placement moved since it was read "
-            f"(now {current.describe() if current is not None else 'absent'}). Re-read and "
-            f"decide again; this is NOT retried with the same expectation."
+        if not force or (epoch is not None and current is not None and current.epoch >= epoch):
+            raise HostLeaseRejected(
+                f"host-lease adopt for {prefix} lost: placement moved since it was read "
+                f"(now {current.describe() if current is not None else 'absent'}). Re-read and "
+                f"decide again; this is NOT retried with the same expectation."
+            )
+        # --force is the dead-host escape hatch (bh-lnd5t): the caller's expectation is stale,
+        # so take it from THIS fresh read instead of failing like the unforced call. Still
+        # fail-closed where it matters: a placement that moved to this adopt's epoch or past
+        # it is a real concurrent adopt and lost above, and the CAS below expects the fresh
+        # sha, so any change after this read still loses.
+        log.get_logger(__name__).warning(
+            "host_lease_forced_reread",
+            hive_prefix=prefix,
+            stale_expectation=expected,
+            fresh_expectation=sha,
+            holder=current.host_id if current is not None else "",
+            holder_epoch=current.epoch if current is not None else 0,
+            epoch=epoch,
+            reason=(
+                "FORCED adopt over a stale placement expectation — re-read placement and "
+                "CAS against the fresh record (the epoch still has to advance past it)"
+            ),
         )
     if current is not None and not current.is_expired(at) and current.host_id != host_id:
         if not force and not frame_eligibility.evictable(current.host_id, hq_dir=cwd, at=at):

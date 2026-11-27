@@ -176,12 +176,24 @@ verbs:
 
 - **`bh bd dolt push|sync` are lifted.** On a cut-over hive they pass for the writer frame only
   (`src/beadhive/guard.py`, `bd_write_refusal`). Legacy hives keep the refusal below.
+- **Every bd write is the writer frame's** (`bh-phghi`): `create` (parentless included),
+  `create --json`, the MCP `bd_create` tool, `update`, `close`, `comments add`, `ready --claim`
+  and `duplicates --auto-merge` alike. The lease model's parentless-create intake tier does not
+  apply to a cut-over hive.
 - **The write gate is clock-free.** On a cut-over hive "may this frame write?" is answered by the
   local `bh_writer` row and nothing else: no clock, no HQ read. An established writer keeps
   writing while HQ is down. Lease expiry is advisory everywhere (a failover hint, never a write
   gate), and cut-over hives do not renew the lease at all. Legacy hives still renew it best-effort
   as a liveness hint, and a failed renewal is logged, never refused.
 - **Managed push diverts a superseded writer.** See [Orphans](#orphans-after-a-partitioned-writer-rejoins).
+- **The refusal says who the writer is and how to recover it** (`bh-uhfec`). After the local
+  decision refuses, the refusal reads the HQ authority once to name the writer's incarnation
+  state (`active`, `retired` or `unknown`, with the exact record state such as `quarantined`),
+  when it was last seen, and the verb that recovers a hive held in that state: a retired or
+  quarantined writer is taken by a plain `bh host lease adopt <hive>` on this host; a live one
+  means running the write there, or having it release; an unrecorded one is retired or
+  quarantined first. That read never changes the decision, and an unreadable HQ reads as
+  `unknown`. A legacy (lease-gated) hive's refusal names its holder the same way.
 
 #### Break-glass paths
 

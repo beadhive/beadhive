@@ -626,6 +626,15 @@ def require_local(hive="", *, cfg=None, hive_dir=None):
     return decision
 
 
+def authority_plane(hq_dir=None):
+    """The HQ control plane this host reads incarnation authority through (the same plane
+    :func:`evictable` reads). For callers that render authority state in a message, e.g. the
+    write guard's refusal (bh-uhfec); building it may read config and fail."""
+    from .hq_control_plane import control_plane
+
+    return control_plane(hq_dir)
+
+
 def evictable(host_id, *, hq_dir, at=None, evict_after_s=None):
     """Only authenticated stale evidence or protected quarantine/retirement permits eviction.
 

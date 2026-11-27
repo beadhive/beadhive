@@ -405,6 +405,14 @@ def ready(ctx: typer.Context, hive: str = ""):
     cfg = config.load()
     cwd = registry.hive_dir_for(cfg, hive)
     args = widen_narrowed_ready_args(list(ctx.args))
+    # `--claim` forwards to `bd ready --claim`, an atomic CLAIM: a write, fenced like every
+    # other bd write path (bh-phghi). Plain reads never reach the fence.
+    from . import guard
+
+    refusal = guard.bd_write_refusal(["ready", *args], cwd, cfg=cfg)
+    if refusal:
+        typer.echo(refusal, err=True)
+        raise typer.Exit(1)
     if "--json" in args and "--gated" not in args:
         entry = registry.entry_for_dir(cfg, cwd) or {}
         if str(config.release_value(cfg, entry, "strategy", "") or ""):
