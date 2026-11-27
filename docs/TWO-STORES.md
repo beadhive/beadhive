@@ -54,7 +54,7 @@ internal descriptor, two descriptors sharing one location, and an internal remot
 code checkout.
 
 **Credentials.** None go into fleet config, a repository, `.beads/config.yaml` or output. For
-an `s3://` remote on the pinned bd 1.3.0 the **shared dolt sql-server** performs the transfer
+an `s3://` remote on bd 1.3.0 (where measured) the **shared dolt sql-server** performs the transfer
 and sees only its own start-up environment; credentials on the `bh`/bd process alone fail with
 `get credentials: failed to refresh cached credentials` (`bh-pphik`). An `s3://` internal store
 needs **server mode**; bd's embedded engine cannot open `s3://`. Two ways to get credentials
@@ -111,7 +111,7 @@ file and `exec`s `dolt sql-server`, then `launchctl kickstart -k` the job.
 ## Garage (S3-compatible, LAN) — proven bh-w235a
 
 The private internal store may live on [Garage](https://garagehq.deuxfleurs.fr/) rather than AWS
-S3. Proven 2026-10-19 on the pinned Dolt 2.3.5 / bd 1.3.0, server mode, against Garage on
+S3. Proven 2026-10-19 on Dolt 2.3.5 / bd 1.3.0, server mode, against Garage on
 pve-03 (CT 121). The shared Dolt sql-server runs on the factory, HQ SQL on xeno-code and Garage
 on pve-03, so HQ SQL and the object store are separate hosts. The `S3_COMPATIBLE` family needed no Garage-specific
 URL setting, but multipart objects need the checksum opt-in below (bh-81gpj).
