@@ -97,7 +97,8 @@ hung test. Pick the clock by where the time is read:
 `scripts/check_test_wall_clock.py` (run by `architecture-check` and the concurrent
 `architecture-structural-check` pool, so inside the gate) parses `tests/**` with the stdlib AST and
 fails on any `time.sleep` / `asyncio.sleep` with a non-zero wait, and on an `assert` comparing a
-measured `time.monotonic()` / `time.time()` duration to a bound. Child programs inside string
+measured `time.monotonic()` / `time.time()` duration to a bound, including one bound by tuple
+unpacking or returned by a function defined earlier in the file. Child programs inside string
 literals are not parsed. An accepted wait needs a reasoned `[[allow]]` entry (path + function
 anchor + kind + reason) in `tests/wall_clock_allowlist.toml`; stale entries fail, so the list only
 shrinks. Latency or overlap budgets go under `@pytest.mark.perf`: exempt from the check and
