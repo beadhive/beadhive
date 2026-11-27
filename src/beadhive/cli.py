@@ -171,10 +171,7 @@ hive_app.add_typer(contrib_profile_app, name="contrib-profile")
 def _plugin_config_snapshot() -> dict:
     """Load optional-plugin policy once; a pre-setup host retains the legacy CLI inventory."""
 
-    try:
-        return config.load()
-    except FileNotFoundError:
-        return {}
+    return cli_root.strict_config_snapshot()
 
 
 # Mount each selected plugin's own Typer sub-app: `bh plugin <name> …` (e.g.

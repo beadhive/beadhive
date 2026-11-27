@@ -53,6 +53,22 @@ def _is_help_invocation(ctx: typer.Context) -> bool:
     return any(arg in ("--help", "-h") for arg in sys.argv[1:])
 
 
+# ---- the full tree's import-time config reads -------------------------------------
+
+
+def strict_config_snapshot() -> dict:
+    """The effective config, ``{}`` before ``bh config init``; any other failure raises.
+
+    The full command tree reads it this way while importing (its plugin mounts), so a ``bh``
+    process on that tree does not start while the effective config cannot be loaded. The ``bd``
+    fast path repeats the same read for a write (:func:`beadhive.cli_fastpath.prepare`, bh-zlsng).
+    """
+    try:
+        return config.load()
+    except FileNotFoundError:
+        return {}
+
+
 # ---- setup gate ---------------------------------------------------------------
 
 # Subcommands exempt from the setup-complete gate.  The gate guards every OTHER
