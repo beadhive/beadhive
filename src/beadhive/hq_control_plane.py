@@ -1736,6 +1736,13 @@ class SqlControlPlane:
         ready = enforce or self.clock() < state["expires_at"]
         return {"revision": revision, "state": state, "authority_ready": ready}
 
+    def authority_signature(self, revision, state):
+        """The signature verdict of the committed authority at `revision`, read AS OF that
+        commit (so `state` needs no second comparison), over the binding that reads status."""
+        if self.settings.get("runtime") is not None:
+            return self._runtime_authority().head_signature(revision)
+        return self._operator().head_signature(revision)
+
     def eligibility_authority_status(self):
         if self.settings.get("runtime") is None:
             return self.authority_status()
@@ -3450,8 +3457,12 @@ def api_control_plane(host_config):
 
     hq = host_config.get("hq") if isinstance(host_config, Mapping) else None
     api = hq.get("api") if isinstance(hq, Mapping) else None
-    floor = str(api.get("floor_path") or "") if isinstance(api, Mapping) else ""
-    return ApiControlPlane(_api_port(host_config), floor_path=floor or None)
+    api = api if isinstance(api, Mapping) else {}
+    return ApiControlPlane(
+        _api_port(host_config),
+        floor_path=str(api.get("floor_path") or "") or None,
+        operator_public_key=str(api.get("operator_public_key") or ""),
+    )
 
 
 def host_api_plane():
@@ -3529,10 +3540,19 @@ class ApiControlPlane:
     #: (the hive-lease row through the port), as the SQL session reader does (bh-h9dn1).
     session_liveness_reader = True
 
-    def __init__(self, port, *, clock=time.time, deadline_s=API_DEADLINE_S, floor_path=None):
+    def __init__(
+        self,
+        port,
+        *,
+        clock=time.time,
+        deadline_s=API_DEADLINE_S,
+        floor_path=None,
+        operator_public_key="",
+    ):
         self.port, self.clock = port, clock
         self._deadline_s = deadline_s
         self._floor_path = floor_path
+        self._operator_public_key = operator_public_key
 
     def _port_call(self, method, *args, deadline=None, **kwargs):
         """``port.<method>(...)`` under one bounded deadline. An unavailable service is an
@@ -3873,6 +3893,35 @@ class ApiControlPlane:
         revision, state, *_ = self.authority_state(allow_expired=not enforce)
         ready = enforce or self.clock() < state["expires_at"]
         return {"revision": revision, "state": state, "authority_ready": ready}
+
+    def authority_signature(self, revision, state):
+        """The signature verdict of the authority at `revision`, verified here in either
+        authority mode (trusted mode's response verifier checks no signature).
+
+        hq-service ``GET /authority`` is ``{head, record, signature}``: the signed record and
+        the committed ``operator_signature`` column. The verdict is ``unavailable`` unless
+        this read's head and state are the ones the status printed."""
+        from .hq_sql_signatures import (
+            authority_signature_report,
+            signature_report,
+            verify_authority,
+        )
+
+        envelope = self._signed_authority()
+        try:
+            head, record, signature = (envelope[k] for k in ("head", "record", "signature"))
+            same = head == revision and record["state"] == state
+        except (KeyError, TypeError):
+            return signature_report("unavailable")
+        if not same:
+            return signature_report("unavailable")
+        return authority_signature_report(
+            signature,
+            public_key=self._operator_public_key,
+            verify=lambda: verify_authority(
+                record, signature, granted_public_key=self._operator_public_key
+            ),
+        )
 
     def eligibility_authority_status(self):
         """The verified authority status (``revision``, ``state``, ``authority_ready``)."""

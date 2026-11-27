@@ -253,8 +253,11 @@ def authority_cmd(
         plane = hq_operator_settings.select_plane(operator_settings)
         if action == "status":
             # Per-host, per-process: BH_HQ_AUTHORITY_ENFORCE=false (UNSUPPORTED, bh-6pqul).
+            result = hq_authority_expiry.authority_status(plane)
             result = {
-                **hq_authority_expiry.authority_status(plane),
+                **result,
+                # signed is true only when the head's signature verified (docs/HQ.md).
+                **hq_authority_expiry.head_signature(plane, result),
                 "enforcement": hq_authority_enforce.status(),
             }
         elif action == "check":

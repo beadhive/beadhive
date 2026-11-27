@@ -402,7 +402,7 @@ Read-only surfaces:
 - `bh hq authority status` reports `mode` and its source, plus `expires_at`, `expires_in_s`,
   `expires_in`, `revision`, `config_bound` and `expiring_soon`. It works on a runtime host and
   with `BH_HQ_OPERATOR_SETTINGS`, on the SQL and Git backends, and still reports once the
-  authority has expired.
+  authority has expired. It also reports [whether the head is signed](#authority-signed).
 - `bh hq authority check` (floor from `--min-remaining` or `BH_HQ_AUTHORITY_MIN_REMAINING`)
   exits non-zero, with the exact rebind command, when an expiring authority is expired, not
   bound to the latest config head, or has less than the floor left. It exits 0 when healthy. In
@@ -415,6 +415,36 @@ Read-only surfaces:
   authority prints nothing, and a warning never fails a command.
 - `bh doctor` reports the mode, and an `HQ authority expiry` section: WARN inside the lead time,
   FAIL when expired or config-unbound.
+
+#### Is the head signed? {#authority-signed}
+
+`bh hq authority status` reports on the head it prints in `revision`. Run it before and after a
+signed publication:
+
+| Field | Meaning |
+|---|---|
+| `signed` | `true` only when this command **verified** the head's operator signature against this host's pinned operator key. A signature that is merely present is `false`. |
+| `signature_status` | `verified` (the only `signed: true` value), or why not (below). |
+| `signer_fingerprint` | The `SHA256:...` fingerprint of the key that made the signature, or `null` unless `verified`. |
+
+| `signature_status` when `signed` is `false` | Meaning |
+|---|---|
+| `unsigned` | The head carries the key-less `unsigned:trusted` marker. |
+| `invalid` | A signature is present and does not verify under the pinned key: another key signed it, or the signed record differs. |
+| `no_pinned_key` | This host pins no usable operator key, so nothing was checked. Set `hq.api.operator_public_key` (`hq.route: api`) or `hq.sql.runtime_operator_public_key` (SQL). |
+| `unavailable` | The check could not be completed, for example a failed read or a head that moved on the api route. Run `status` again. |
+| `unsupported_backend` | A Git HQ, where `status` has no head-signature check. It does not mean the head is unsigned. |
+
+- The check does not depend on the authority mode. A trusted host reports `signed: false` for the
+  unsigned head that key-less publication leaves, and verifies a signed head as any host does.
+- An Ed25519 signature does not name its signer, so the fingerprint is known only when the
+  signature verifies. For any other signer it is `null`; the pinned key's fingerprint is never
+  shown in its place.
+- On the SQL route the signature is read from the committed row at `revision`. On `hq.route: api`
+  it is verified from `GET /authority`, and the verdict counts only if that read still has the
+  head and state `status` printed.
+- A host in `signed` mode still refuses to read an unsigned or wrongly signed authority: `status`
+  then exits non-zero and prints no JSON. Treat that as not signed.
 
 ### Rebind {#authority-rebind}
 
