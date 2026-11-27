@@ -810,3 +810,27 @@ path = "tests/unit/kernel/operations/test_executor.py"
 anchor = "test_async_cancellation_emits_completion_and_propagates_cancellation.slow"
 kind = "sleep"
 reason = "in-task or in-child blocker/keep-alive that the test cancels, kills or times out; it never runs to completion and nothing asserts on its duration"
+
+[[allow]]
+path = "tests/test_frame_bridge_upstream.py"
+anchor = "test_private_directory_serves_cached_daemon_summaries_with_slow_hive_sources"
+kind = "elapsed-assert"
+reason = "temporary (bh-ptoze): elapsed-time bound the guard did not see until bh-2dau0 widened it; bh-ptoze removes the bound and this entry"
+
+[[allow]]
+path = "tests/test_operator_api.py"
+anchor = "test_factory_directory_never_waits_on_slow_hive_sources"
+kind = "elapsed-assert"
+reason = "temporary (bh-ptoze): elapsed-time bound the guard did not see until bh-2dau0 widened it; bh-ptoze removes the bound and this entry"
+
+[[allow]]
+path = "tests/test_operator_api.py"
+anchor = "test_gateway_and_frame_bridge_directory_relays_return_promptly_with_slow_sources"
+kind = "elapsed-assert"
+reason = "temporary (bh-ptoze): elapsed-time bound the guard did not see until bh-2dau0 widened it; bh-ptoze removes the bound and this entry"
+
+[[allow]]
+path = "tests/test_operator_sse.py"
+anchor = "test_production_process_owner_terminates_blocked_backend_within_shutdown_budget"
+kind = "elapsed-assert"
+reason = "temporary (bh-ptoze): elapsed-time bound the guard did not see until bh-2dau0 widened it; bh-ptoze removes the bound and this entry"

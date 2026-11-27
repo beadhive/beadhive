@@ -6,6 +6,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).parents[1] / "scripts" / "check_test_wall_clock.py"
 SPEC = importlib.util.spec_from_file_location("check_test_wall_clock", SCRIPT)
 assert SPEC and SPEC.loader
@@ -59,6 +61,58 @@ def test_measured_duration_assert_fails_but_plain_timestamp_does_not(tmp_path: P
     )
     _tree(tmp_path, source)
     assert [(f.anchor, f.kind) for f in MODULE.scan(tmp_path)] == [("test_a", "elapsed-assert")]
+
+
+def test_measured_duration_returned_through_a_runner_and_unpacked_fails(tmp_path: Path) -> None:
+    # bh-2dau0: measured in a nested coroutine, returned in a tuple, asserted by the caller.
+    source = (
+        "import time\n\n"
+        "def test_a():\n"
+        "    async def action(client):\n"
+        "        started = time.monotonic()\n"
+        "        reply = await client.get()\n"
+        "        elapsed = time.monotonic() - started\n"
+        "        return reply, elapsed\n"
+        "    reply, elapsed = _exercise(app, action)\n"
+        "    assert reply.ok\n"
+        "    assert elapsed < 0.25\n"
+    )
+    _tree(tmp_path, source)
+    assert [(f.line, f.anchor) for f in MODULE.scan(tmp_path)] == [(11, "test_a")]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    s = time.monotonic()\n    reply, took = 1, time.monotonic() - s\n",
+        "    def measure():\n        return time.monotonic() - 0\n    took = measure()\n",
+        "    def measure():\n        return time.monotonic() - 0\n    took = run(measure())\n",
+        "    def measure():\n        s = time.monotonic()\n"
+        "        return time.monotonic() - s\n    reply, took = run(measure)\n",
+    ],
+)
+def test_measured_duration_is_followed_into_the_asserted_name(tmp_path: Path, body: str) -> None:
+    _tree(tmp_path, f"import time\n\ndef test_a():\n{body}    assert took < 1\n")
+    assert [f.kind for f in MODULE.scan(tmp_path)] == ["elapsed-assert"]
+
+
+def test_values_returned_beside_a_duration_are_not_flagged(tmp_path: Path) -> None:
+    source = (
+        "import time\n\n"
+        "def test_a():\n"
+        "    def measure():\n"
+        "        s = time.monotonic()\n"
+        "        return 1, time.monotonic() - s\n"
+        "    count, _took = run(measure)\n"
+        "    first, second = 2, time.monotonic() - 0\n"
+        "    assert count < 2\n"
+        "    assert first < 3\n"
+        "def test_b():\n"
+        "    took = run(measure)\n"
+        "    assert took < 1\n"
+    )
+    _tree(tmp_path, source)
+    assert MODULE.scan(tmp_path) == []
 
 
 def test_sleep_inside_a_child_program_string_is_not_parsed(tmp_path: Path) -> None:

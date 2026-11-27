@@ -7,7 +7,10 @@ tests"). This stdlib-AST check flags, in `tests/**/*.py`:
   whose first argument is not the literal `0`; and
 - `elapsed-assert` — an `assert` comparing a measured wall duration (a `time.monotonic()` /
   `time.time()` / `time.perf_counter()` difference, directly or through a local assigned from
-  one) to a bound. Plain timestamps (`time.time()` as "now" for an expiry fixture) are not flagged.
+  one) to a bound. The local may be bound by tuple unpacking, and the difference may arrive as
+  the return value of a function defined earlier in the file, including one passed to a runner
+  (`elapsed = run(measure)`). Plain timestamps (`time.time()` as "now" for an expiry fixture) are
+  not flagged.
 
 A function (or class) decorated `@pytest.mark.perf` is exempt: such tests are deselected from
 every gate lane and run only on a quiet host (`-m perf` or `BH_PERF_TESTS=1`).
@@ -74,12 +77,46 @@ def _measures_duration(node: ast.AST, tainted: set[str]) -> bool:
     return False
 
 
+# Which parts of a value hold a duration: `None` for the value as a whole, otherwise the
+# positions of a tuple. An empty set means none of it.
+_Positions = frozenset[int] | None
+_CLEAN: _Positions = frozenset()
+
+
+def _merge(left: _Positions, right: _Positions) -> _Positions:
+    return None if left is None or right is None else left | right
+
+
+def _tuple_positions(node: ast.expr, tainted: set[str]) -> _Positions:
+    if isinstance(node, ast.Tuple):
+        return frozenset(i for i, e in enumerate(node.elts) if _measures_duration(e, tainted))
+    return None if _measures_duration(node, tainted) else _CLEAN
+
+
+def _target_names(target: ast.expr, positions: _Positions) -> set[str]:
+    """The names in `target` that receive a duration from a value tainted at `positions`."""
+    if positions is not None:
+        if not positions:
+            return set()
+        unpacks = isinstance(target, ast.Tuple | ast.List) and not any(
+            isinstance(e, ast.Starred) for e in target.elts
+        )
+        if unpacks:
+            target = ast.Tuple([e for i, e in enumerate(target.elts) if i in positions])
+    return {
+        n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    }
+
+
 class _Visitor(ast.NodeVisitor):
     def __init__(self, rel: str, sleep_names: set[str]) -> None:
         self.rel = rel
         self.sleep_names = sleep_names
         self.scope: list[str] = []
         self.taint: list[set[str]] = [set()]
+        # Per scope: functions defined there that return a duration, and what of it does.
+        self.returners: list[dict[str, _Positions]] = [{}]
+        self.returned: list[_Positions] = [_CLEAN]
         self.perf = 0
         self._found: list[Finding] = []
 
@@ -103,9 +140,15 @@ class _Visitor(ast.NodeVisitor):
         self.perf += perf
         if fn:
             self.taint.append(set())
+            self.returners.append({})
+            self.returned.append(_CLEAN)
         self.generic_visit(node)
         if fn:
             self.taint.pop()
+            self.returners.pop()
+            returned = self.returned.pop()
+            if returned != _CLEAN:
+                self.returners[-1][name] = returned
         self.perf -= perf
         self.scope.pop()
 
@@ -117,11 +160,30 @@ class _Visitor(ast.NodeVisitor):
 
     visit_AsyncFunctionDef = visit_FunctionDef  # type: ignore[assignment]
 
+    def visit_Return(self, node: ast.Return) -> None:
+        if node.value is not None:
+            positions = _tuple_positions(node.value, self.taint[-1])
+            self.returned[-1] = _merge(self.returned[-1], positions)
+        self.generic_visit(node)
+
+    def _value_positions(self, value: ast.expr) -> _Positions:
+        positions = _tuple_positions(value, self.taint[-1])
+        if positions != _CLEAN:
+            return positions
+        # A duration-returning function that is called, or handed to a runner that calls it.
+        for call in (n for n in ast.walk(value) if isinstance(n, ast.Call)):
+            for ref in (call.func, *call.args):
+                if isinstance(ref, ast.Name):
+                    for scope in reversed(self.returners):
+                        if ref.id in scope:
+                            positions = _merge(positions, scope[ref.id])
+                            break
+        return positions
+
     def visit_Assign(self, node: ast.Assign) -> None:
-        if _measures_duration(node.value, self.taint[-1]):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    self.taint[-1].add(target.id)
+        positions = self._value_positions(node.value)
+        for target in node.targets:
+            self.taint[-1].update(_target_names(target, positions))
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
