@@ -137,10 +137,37 @@ class RepositoryRelease:
 
 
 def _load_json(reader: Reader, path: Path) -> Any:
+    return _load_json_bytes(reader, path)[1]
+
+
+def _load_json_bytes(reader: Reader, path: Path) -> tuple[bytes, Any]:
+    """Return a file's exact bytes and the JSON value parsed from those same bytes."""
     try:
-        return json.loads(reader.read(path))
+        raw = reader.read(path)
+        return raw, json.loads(raw)
     except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot load {path}: {exc}") from exc
+
+
+# Exact schema bytes that already passed ``check_schema`` in this process. Supported releases
+# repeat the same few schema files (640 schema artifacts across 40 releases, 16 distinct contents,
+# when this cache was added), so the gate would otherwise re-check identical bytes hundreds of
+# times per load. Only a pass is remembered, and only for byte-identical content: a schema that
+# differs by a single byte is checked again, and a schema that fails is never recorded, so it
+# fails again every time it is read. The set lives in this module object, so it never outlives
+# the process and is never shared between processes.
+_VALID_SCHEMA_CONTENT: set[bytes] = set()
+
+
+def _check_schema(raw: bytes, document: Any) -> None:
+    """``Draft202012Validator.check_schema(document)``, reusing a pass for identical bytes.
+
+    ``document`` must be the value parsed from exactly ``raw`` (see ``_load_json_bytes``).
+    """
+    if raw in _VALID_SCHEMA_CONTENT:
+        return
+    Draft202012Validator.check_schema(document)
+    _VALID_SCHEMA_CONTENT.add(raw)
 
 
 def _artifact_type(artifact_id: str) -> str:
@@ -202,10 +229,10 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
         for item in manifest_artifacts:
             artifact_id = str(item.get("id", ""))
             artifact_path = release_dir / str(item.get("path", ""))
-            document = _load_json(reader, artifact_path)
+            raw, document = _load_json_bytes(reader, artifact_path)
             artifact_type = _artifact_type(artifact_id)
             if artifact_type == JSON_SCHEMA_ARTIFACT:
-                Draft202012Validator.check_schema(document)
+                _check_schema(raw, document)
             if document.get("$id") != artifact_id:
                 raise ValueError(f"{artifact_path}: $id does not match manifest id")
             if artifact_id in artifacts:
