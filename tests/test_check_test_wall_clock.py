@@ -30,10 +30,6 @@ ENTRY = (
 )
 
 
-def test_repository_tests_are_clean() -> None:
-    assert MODULE.check() == []
-
-
 def test_a_new_unallowlisted_sleep_fails(tmp_path: Path) -> None:
     _tree(tmp_path, "import time\n\ndef test_a():\n    time.sleep(0.5)\n")
     errors = MODULE.check(tmp_path)

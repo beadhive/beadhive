@@ -135,6 +135,26 @@ def test_stateful_attestation_does_not_rerun_the_structural_check() -> None:
     assert "validation-evidence-refresh" not in stateful
 
 
+def test_every_profile_that_runs_stateful_also_runs_the_structural_gate() -> None:
+    """The real-tree structural assertions left the stateful suite (bh-w2zi5).
+
+    Each gate profile that reaches ``stateful-native`` must therefore also reach
+    ``architecture-structural-check``, which runs the commands those assertions duplicated. The
+    path-selector half of the guarantee lives in ``scripts/check_native_impact_map.py``.
+    """
+    justfile = (ROOT / "justfile").read_text(encoding="utf-8")
+    profiles = {
+        "check-native": set(fast_gate_leaves(justfile)),
+        "check-all-native": set(native_gate_leaves(justfile)),
+        "check-all-pants": _dependencies(justfile, "check-all-pants"),
+    }
+    for name, leaves in profiles.items():
+        assert "stateful-native" in leaves, name
+        assert "architecture-structural-check" in leaves, name
+    assert "architecture-structural-check" in _dependencies(justfile, "check-pants")
+    assert {"architecture-contracts", "stateful"} <= set(fast_keys(justfile))
+
+
 def test_recursive_pants_artifact_is_excluded_only_from_native_profile() -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     native = "\n".join(_recipe_body(justfile, "stateful-native"))

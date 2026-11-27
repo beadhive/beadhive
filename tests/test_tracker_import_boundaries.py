@@ -203,13 +203,3 @@ def test_g3_tracker_may_import_its_own_contracts(scratch: Path) -> None:
     )
 
     assert errors == ()
-
-
-def test_real_tree_passes_the_extended_checker() -> None:
-    result = boundaries.check(
-        _REPO_ROOT / "src", _REPO_ROOT / "docs/design/import-boundary-exceptions.toml"
-    )
-
-    assert result.errors == ()
-    assert (_REPO_ROOT / "src" / _CONTRACTS).is_file()
-    assert (_REPO_ROOT / "src" / _APPLICATION).is_file()
