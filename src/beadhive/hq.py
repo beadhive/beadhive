@@ -665,7 +665,33 @@ def _api_route() -> bool:
         return configured_route({}) == "api"
 
 
+@dataclass(frozen=True)
+class HostPublication:
+    """What :func:`publish_host_manifest_report` did this run.
+
+    ``changed``: anything was written now (SQL: the registration was written to the inbox;
+    api: the join admitted the frame, or the registration was accepted). ``registration`` is
+    ``"published"`` (api, accepted now), ``"not-published"`` (api, with ``reason``) or
+    ``"submitted"`` (the Git and SQL planes, as before: ``changed`` is their own answer)."""
+
+    changed: bool
+    registration: str
+    reason: str = ""
+    joined: bool = False
+
+
 def publish_host_manifest(hq_dir: Path, host_id: str, *, attempts: int = 3) -> bool:
+    """:func:`publish_host_manifest_report`, reported as whether anything changed; a
+    registration this run did not publish is said on stderr."""
+    report = publish_host_manifest_report(hq_dir, host_id, attempts=attempts)
+    if report.reason:
+        typer.echo(f"⚠ registration not published by this run: {report.reason}", err=True)
+    return report.changed
+
+
+def publish_host_manifest_report(
+    hq_dir: Path, host_id: str, *, attempts: int = 3
+) -> HostPublication:
     """Publish through the selected HQ control-plane binding; in a trusted fleet the frame is
     open-admitted first (:func:`_open_admission`).
 
@@ -673,66 +699,78 @@ def publish_host_manifest(hq_dir: Path, host_id: str, *, attempts: int = 3) -> b
     publishes it through the port), so this is the join: open admission in a trusted fleet,
     reporting whether the frame was admitted now. Then, as on SQL, this incarnation's signed
     registration is published through hq-service (``POST /registrations``, bh-igd1m), which a
-    beadyard-bound hive adopt requires (:func:`_api_register`)."""
-    from .hq_control_plane import control_plane
+    beadyard-bound hive adopt requires (:func:`_api_register`). An api-plane error is raised
+    with its allow-list description only (:func:`~beadhive.hq_control_plane.safe_plane_error`),
+    never the adapter's text."""
+    from .hq_control_plane import (
+        HqPlaneRefused,
+        HqPlaneUnavailable,
+        control_plane,
+        safe_plane_error,
+    )
 
-    if _api_route():
-        plane = control_plane()
-        from . import hq_open_admission
+    if not _api_route():
+        _open_admission(host_id)
+        changed = control_plane(hq_dir).publish_registration(host_id, attempts=attempts)
+        return HostPublication(changed=bool(changed), registration="submitted")
+    plane = control_plane()
+    from . import hq_authority_enforce, hq_open_admission
 
+    try:
         # committed, or refused naming the host and the operator publication that serves it
         hq_open_admission.committed_manifest(plane, host_id)
-        from . import hq_authority_enforce
+        joined = False
+        trusted = hq_authority_enforce.fleet_trusted()
+        if trusted:
+            from . import hq_authority_fleet_mode
 
-        if not hq_authority_enforce.fleet_trusted():
-            return _api_register(plane, host_id, attempts=attempts, trusted=False)
-        from . import hq_authority_fleet_mode
+            result = hq_open_admission.join(
+                plane,
+                host_id,
+                hq_authority_fleet_mode._local_public_key(),
+                hive_targets=_hive_targets(),
+            )
+            for line in hq_open_admission.placement_lines(result):
+                typer.echo(f"⚠ {line}", err=True)
+            joined = bool(result.get("changed"))
+    except (HqPlaneUnavailable, HqPlaneRefused) as exc:
+        raise safe_plane_error("hq publish", exc) from None
+    reason = _api_register(plane, host_id, attempts=attempts, trusted=trusted)
+    if reason:
+        return HostPublication(joined, "not-published", reason, joined=joined)
+    return HostPublication(True, "published", joined=joined)
 
-        result = hq_open_admission.join(
-            plane,
-            host_id,
-            hq_authority_fleet_mode._local_public_key(),
-            hive_targets=_hive_targets(),
-        )
-        for line in hq_open_admission.placement_lines(result):
-            typer.echo(f"⚠ {line}", err=True)
-        registered = _api_register(plane, host_id, attempts=attempts, trusted=True)
-        return bool(result.get("changed")) or registered
-    _open_admission(host_id)
-    return control_plane(hq_dir).publish_registration(host_id, attempts=attempts)
 
-
-def _api_register(plane, host_id: str, *, attempts: int, trusted: bool) -> bool:
-    """Publish this incarnation's registration on an api host; whether it was accepted now.
+def _api_register(plane, host_id: str, *, attempts: int, trusted: bool) -> str:
+    """Publish this incarnation's registration on an api host: ``""`` when accepted now, else
+    why this run did not publish it.
 
     hq-service keeps ONE registration per incarnation and decides at once, where the SQL
-    receiver decides later and drops a repeat there. So a repeat here (the incarnation is
-    already registered: ``evidence_conflict``) is reported, not a failure, which keeps a re-run
-    of ``bh host provision --push`` idempotent as on SQL. In a trusted fleet a frame the join
-    left unadmitted (``no_current_grant``) is reported too, as the join itself reports it; the
-    next run after admission registers. Every other refusal raises with the service's code."""
+    receiver decides later and drops a repeat there. So a repeat here (``evidence_conflict``)
+    is reported, not a failure, which keeps a re-run of ``bh host provision --push`` exiting as
+    on SQL. bh cannot read the evidence the service holds, so the report does not call it
+    usable. In a trusted fleet a frame the join left unadmitted (``no_current_grant``) is
+    reported too; the next run after admission registers. Every other refusal raises with the
+    service's code, ``no_current_grant`` in a signed fleet included."""
     from .hq_control_plane import HqPlaneRefused
 
     try:
-        return bool(plane.publish_registration(host_id, attempts=attempts))
+        plane.publish_registration(host_id, attempts=attempts)
+        return ""
     except HqPlaneRefused as exc:
         if exc.code == "evidence_conflict":
-            typer.echo(
-                f"⚠ registration not replaced: {host_id}'s incarnation already has registration "
-                "evidence at hq-service (refusal code=evidence_conflict). A bound adopt reads "
-                "that one; if it is refused bound_registration_required, the registered "
-                "manifest is not the committed one and only a new incarnation (epoch) can "
-                "register again",
-                err=True,
+            return (
+                "hq-service refused it (code=evidence_conflict): this incarnation already holds "
+                "registration evidence, which bh cannot read or check. If `bh host adopt` is "
+                "refused bound_registration_required, compare the committed "
+                f"hosts/{host_id}.yaml with the grant's desired release and caps; only a new "
+                "incarnation (epoch) can register again"
             )
-            return False
         if exc.code == "no_current_grant" and trusted:
-            typer.echo(
-                f"⚠ registration skipped: {host_id} has no active grant yet (refusal "
-                "code=no_current_grant); run this again once the frame is admitted",
-                err=True,
+            return (
+                f"{host_id} has no active grant yet (code=no_current_grant); run "
+                "`bh host provision --push` again once the frame is admitted"
             )
-            return False
         raise
 
 

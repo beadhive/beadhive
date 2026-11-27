@@ -1035,11 +1035,22 @@ def _step_hq_publish(*, push: bool, dry_run: bool, prior: list[StepResult]) -> S
         return StepResult("hq publish", "skipped", "prior failure — publishing NOTHING")
     if dry_run:
         return StepResult("hq publish", "would", "would publish only this host's manifest")
-    published = hq.publish_host_manifest(config.hq_dir(), host.host_id())
+    report = hq.publish_host_manifest_report(config.hq_dir(), host.host_id())
+    if report.registration == "submitted":  # the Git and SQL planes, unchanged
+        return StepResult(
+            "hq publish",
+            "done" if report.changed else "skipped",
+            "host manifest published" if report.changed else "remote already has host manifest",
+        )
+    # hq.route api (bh-igd1m): say what this run did, and when the registration a bound adopt
+    # needs was NOT published by it, why. Neither outcome fails the step.
+    joined = "the join wrote to HQ; " if report.joined else ""
+    if report.registration == "published":
+        return StepResult("hq publish", "done", f"{joined}registration published")
     return StepResult(
         "hq publish",
-        "done" if published else "skipped",
-        "host manifest published" if published else "remote already has host manifest",
+        "done" if report.changed else "skipped",
+        f"{joined}registration NOT published by this run: {report.reason}",
     )
 
 

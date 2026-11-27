@@ -3377,6 +3377,22 @@ class HqPlaneRefused(HqRefused, ControlPlaneError):
     :class:`HqPlaneUnavailable`."""
 
 
+def safe_plane_error(method, exc):
+    """A copy of the api plane error *exc* whose text is ``<method>: `` plus its allow-list
+    description (:func:`beadhive.heartbeat_diagnostics.describe`, over the adapter error it
+    wraps when there is one): the class and a refusal's code are kept, raw exception text is
+    not (bh-igd1m)."""
+    from . import heartbeat_diagnostics
+
+    source = exc.__cause__ if isinstance(exc.__cause__, Exception) else exc
+    text = f"{method}: {heartbeat_diagnostics.describe(source)}"
+    if isinstance(exc, HqPlaneRefused):
+        return HqPlaneRefused(exc.code, text)
+    if isinstance(exc, HqPlaneUnavailable):
+        return HqPlaneUnavailable(text)
+    return ControlPlaneError(text)
+
+
 def _service_signs(_record):
     """The ``signer`` an api-plane admission passes: hq-service builds and signs the grant
     itself, so a call here is a defect, never a local signature."""
@@ -4186,8 +4202,13 @@ class ApiControlPlane:
 
         hq-service decides at once (``store/registration.go``): the answer is the accepted
         revision ``sha256:<request digest>``. A refusal is :class:`HqPlaneRefused` with the
-        service's code; an unknown outcome is a :class:`ControlPlaneError` naming the request.
-        Error text is fixed and carries no key material or response body. Never SQL."""
+        service's code. A timeout or lost connection after the request was sent is a
+        :class:`ControlPlaneError` naming the request (the outcome is unknown). A 5xx answer is
+        :class:`HqPlaneUnavailable`, but the adapter cannot tell a failure before the commit
+        from one after it, so the registration MAY be stored then too; both messages say so
+        (a repeat is then refused ``evidence_conflict``). Every error's text is bh's fixed text
+        or the :mod:`~beadhive.heartbeat_diagnostics` allow-list description: never exception
+        text, key material or a response body. Never SQL."""
         import importlib
         import uuid
 
@@ -4213,7 +4234,7 @@ class ApiControlPlane:
         except (HqUnavailable, HqDeadline) as exc:
             raise HqPlaneUnavailable(f"{method}: {heartbeat_diagnostics.describe(exc)}") from None
         if snapshot is None:
-            snapshot = self._bound_snapshot()
+            snapshot = self._registration_snapshot()
         if snapshot.commit_revision != grant.config_head:
             raise ControlPlaneError(
                 f"{method}: authority moved between the eligibility and config reads"
@@ -4270,7 +4291,11 @@ class ApiControlPlane:
                 exc.code, f"{method}: {heartbeat_diagnostics.describe(exc)}"
             ) from None
         except (HqUnavailable, HqDeadline) as exc:
-            raise HqPlaneUnavailable(f"{method}: {heartbeat_diagnostics.describe(exc)}") from None
+            raise HqPlaneUnavailable(
+                f"{method}: {heartbeat_diagnostics.describe(exc)}. If hq-service answered 5xx, "
+                f"registration {request_id} may still have been stored; a repeat for this "
+                "incarnation is refused evidence_conflict if it was"
+            ) from None
         if submission.outcome == "refused":
             code = submission.refusal or "refused"
             raise HqPlaneRefused(
@@ -4282,6 +4307,15 @@ class ApiControlPlane:
         if not submission.revision:
             raise HqPlaneUnavailable(f"{method}: hq-service response carries no revision")
         return submission.revision
+
+    def _registration_snapshot(self):
+        """The bound config snapshot for a registration, its read errors described through the
+        allow-list (:func:`safe_plane_error`): ``_port_call`` keeps the adapter's text, which
+        can carry URLs and credential references."""
+        try:
+            return self._bound_snapshot()
+        except (HqPlaneUnavailable, HqPlaneRefused) as exc:
+            raise safe_plane_error("publish_registration", exc) from None
 
     def publish_registration(self, manifest, *, attempts=3):
         """The SQL plane's :meth:`SqlControlPlane.publish_registration` on hq-service: the
@@ -4296,7 +4330,7 @@ class ApiControlPlane:
         if isinstance(manifest, hosts.HostManifest):
             record = manifest
         elif isinstance(manifest, str):
-            snapshot = self.config_store().load_snapshot()
+            snapshot = self._registration_snapshot()
             try:
                 record = _committed_host_manifest(snapshot, manifest)
             except CommittedManifestAbsent:
