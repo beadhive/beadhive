@@ -96,6 +96,9 @@ def prepare(
 ):
     """Return ``(new_state, plan)`` for setting (or dropping) ``frame``'s policy.
 
+    ``plan["proposed_spec"]`` is the requested ``spec``, normalised; ``plan["current_spec"]`` is
+    the spec the grant holds in ``original``. Either is ``None`` for no policy.
+
     ``evidence`` maps ``(frame, slot)`` to the release each frame attests on the evidence
     carrier, gathered by the caller from verified reads; this function stays pure."""
     evidence = evidence or {}
@@ -157,10 +160,14 @@ def prepare(
             json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
     )
+    previous = plan["previous_policy"]
+    # The two spec fields the operator compares (bh-mxv7o). Both sit outside the digest, as
+    # everything below ``plan_sha256`` does; ``None`` means "no release policy".
     return state, {
         **plan,
         "plan_sha256": digest,
-        "stored_spec": None if new_policy is None else new_policy["spec"],
+        "proposed_spec": None if new_policy is None else new_policy["spec"],
+        "current_spec": None if previous is None else previous["spec"],
         "attested_release": attested,
         "downgrade": downgrade,
         "epoch_advanced": False,

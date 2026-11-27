@@ -154,7 +154,8 @@ def authority_cmd(
         "",
         "--spec",
         help="release-policy: range, e.g. 0.28.x, ~0.28, ^0.28.2, 1.x, '0.27 - 0.29' or PEP 440; "
-        "normalised before signing and echoed as stored. 'none' drops the policy",
+        "normalised before signing; the output shows it as proposed_spec beside the grant's "
+        "current_spec. 'none' drops the policy",
     ),
     allow_downgrade: bool = typer.Option(
         False,

@@ -163,7 +163,23 @@ bh hq authority release-policy apply --frame <frame> --spec '0.29.x' \
 ```
 
 `--spec` takes PEP 440 or shorthand (`0.29.x`, `~0.29`, `^0.29.2`, `0.28.2 - 0.28.6`, `1.x`) and is
-normalised before signing; the plan echoes the stored form (`stored_spec`). Read it: npm's caret on
+normalised before signing. The plan JSON prints two separate fields (`bh-mxv7o`; they replace
+`stored_spec`):
+
+| Field | Meaning |
+|---|---|
+| `proposed_spec` | Your `--spec`, normalised: what `apply` **would** publish. It says nothing about the grant today. `null` means the plan drops the policy. |
+| `current_spec` | The spec the grant **holds now**, read from verified authority at the plan's head. `null` means the grant has no release policy. `"unknown"` means bh could not read it; `current_spec_unknown_reason` says why. `unknown` is not `null`. |
+
+`apply` prints the same two fields, still describing the plan you reviewed: there `current_spec` is
+the spec **before** this publication, and `revision` is the new head. On the SQL route the plan also
+carries `release_policy` and `previous_policy`, the whole policy objects the plan digest covers.
+On the api route it carries `release_policy` (the proposed object) only, and bh reads
+`current_spec` from the signed authority that `GET /config` returns (`lifecycle:read`). In
+trusted authority mode that read, like every other, is checked against the restore floor but not
+the signature.
+
+Read `proposed_spec`: npm's caret on
 `0.x` fixes the minor. The frame's current `desired.release` becomes the policy's **reference
 release** and must satisfy the spec. Prereleases are never admitted unless the spec names one.
 
@@ -235,7 +251,8 @@ minor, both built by the attested release workflow, with `A` at least 0.29.0.
 4. **Import `A`, then `B`.** `bh hq release-catalog import A`, `import B`, then `verify --all`.
    Evidence: two `inserted` results and a clean verify.
 5. **Set the range on the factory frame only.** `release-policy plan --spec '<minor>.x'`; review
-   `stored_spec`, `epoch_advanced: false`, `downgrade: false`; `apply` with the digest.
+   `proposed_spec`, `current_spec` (`null` on a frame with no range yet),
+   `epoch_advanced: false`, `downgrade: false`; `apply` with the digest.
    Evidence: epoch unchanged in `release-upgrade check`, and the frame still `ELIGIBLE`.
 6. **Upgrade the factory to `B` in place.** `uv tool install 'beadhive==B'`, restart the daemon.
    Evidence: `bh host eligible <frame> --hive <hive>` is `ELIGIBLE` with measured release `B`;
