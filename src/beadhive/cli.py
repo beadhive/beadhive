@@ -22,6 +22,7 @@ from typer.core import TyperGroup
 from . import (
     alerts,
     backfill_cli,
+    bd_passthrough_cli,
     checkpoint,
     cli_root,
     complexity_backfill,
@@ -1519,30 +1520,8 @@ def contrib_publish(
 # ---- bd / git (passthrough) -------------------------------------------------
 
 
-@app.command(
-    "bd",
-    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
-    add_help_option=False,
-    rich_help_panel=PASSTHROUGH_PANEL,
-    help="Passthrough to bd; `bd create` auto-applies provider/org/repo "
-    "(`create --json <path>|-` takes a whole bead as one document — no prose through the shell).",
-)
-def bd_passthrough(ctx: typer.Context):
-    if not config.bd_pass_enabled():
-        otel.count_passthrough("bd", allowed=False)
-        typer.echo(
-            f"✗ `{config.BINARY_ALIAS} bd` passthrough is disabled "
-            "(default off; passthrough.bd_enabled).\n"
-            f"  Read beads with `{config.BINARY_ALIAS} work ready|issue|list`; "
-            f"file plans with `{config.BINARY_ALIAS} plan file`;\n"
-            f"  drive beads with `{config.BINARY_ALIAS} work`. "
-            "Set BH_BD_PASS_ENABLED=1 (or BH_DEBUG=1) to override.",
-            err=True,
-        )
-        raise typer.Exit(1)
-    otel.count_passthrough("bd", allowed=True)
-    mode, target = ctx.obj or ("cwd", None)
-    bd_mod.passthrough(mode, target, ctx.args)
+# One handler and registration for this tree and the `bd` fast path (bh-zlsng).
+bd_passthrough = bd_passthrough_cli.register(app, rich_help_panel=PASSTHROUGH_PANEL)
 
 
 @app.command(
