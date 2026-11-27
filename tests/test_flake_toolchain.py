@@ -72,21 +72,22 @@ def test_the_flake_points_at_deps_py_rather_than_annotating_each_line():
     assert "PROBE_TABLE" not in match.group(1)
 
 
-def test_beads_is_the_final_immutable_130_release_archive():
+def test_beads_is_the_final_immutable_134_release_archive():
     text = FLAKE.read_text()
-    assert 'version = "1.3.0";' in text
-    assert 'beadsReleaseCommit = "f45b249ce6b40ba62aecc03949e6371e8f7c79d8";' in text
-    assert 'asset = "beads_1.3.0_linux_amd64.tar.gz";' in text
-    assert 'hash = "sha256-L5K5BOzzW2B+RNxcOSKRc69pxU8Rg+jXCfF3NUDNzzs=";' in text
-    assert "github.com/gastownhall/beads/releases/download/v1.3.0/" in text
+    assert 'version = "1.3.4";' in text
+    assert 'beadsReleaseCommit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";' in text
+    assert 'asset = "beads_1.3.4_linux_amd64.tar.gz";' in text
+    assert 'hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";' in text
+    assert "github.com/gastownhall/beads/releases/download/v1.3.4/" in text
     assert "fetchFromGitHub" not in text
     assert "vendorHash" not in text
-    assert "1.3.0-rc" not in text
+    assert "1.3.4-rc" not in text
+    assert "beads_1.3.0_" not in text
     assert "beadsRc" not in text
     for asset, hash_ in {
-        "beads_1.3.0_linux_amd64.tar.gz": "sha256-L5K5BOzzW2B+RNxcOSKRc69pxU8Rg+jXCfF3NUDNzzs=",
-        "beads_1.3.0_linux_arm64.tar.gz": "sha256-TOlEamjtwTICt2yEpH1m+z2tJ4e2RkyVIqEI+vnBxgg=",
-        "beads_1.3.0_darwin_arm64.tar.gz": "sha256-fMdzZ9C4TFAkOhEIvB9zZIaZIRJX1BS5F1QL+Gjmu4U=",
+        "beads_1.3.4_linux_amd64.tar.gz": "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=",
+        "beads_1.3.4_linux_arm64.tar.gz": "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=",
+        "beads_1.3.4_darwin_arm64.tar.gz": "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=",
     }.items():
         assert f'asset = "{asset}";' in text
         assert f'hash = "{hash_}";' in text
@@ -119,7 +120,7 @@ def test_toolchain_uses_release_asset_derivations_and_metadata_matches():
 
     rows = {row["name"]: row for row in json.loads(METADATA.read_text())}
     assert rows["bd"]["package"] == "beads"
-    assert rows["bd"]["version"] == "1.3.0"
+    assert rows["bd"]["version"] == "1.3.4"
     assert rows["dolt"]["package"] == "dolt"
     assert rows["dolt"]["version"] == "2.3.5"
 

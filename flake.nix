@@ -66,9 +66,12 @@
 
       # Package the immutable upstream release archives, rather than rebuilding either CLI from
       # source. The version, release commit and GitHub-published archive digests are kept together
-      # here so the binary that is qualified is exactly the binary installed. Beads v1.3.0 was
-      # cut at f45b249ce6b40ba62aecc03949e6371e8f7c79d8 and supports this hive's v62 -> v66
-      # migration; that migration remains a later, explicitly gated operation.
+      # here so the binary that is qualified is exactly the binary installed. Beads v1.3.4 was
+      # cut at 7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde. It adds no schema migration over 1.3.0
+      # (both are at schema v66; bh-tc117 qualification), so it still supports this hive's
+      # v62 -> v66 migration; that migration remains a later, explicitly gated operation.
+      # 1.3.0 stays the supported floor (bd_floor.MIN_ATOMIC_CLAIM_BD and the channel minimum in
+      # scripts/check-channel-toolchain.py): this pin is what the flake installs, not the minimum.
       #
       # PIN BUMP => TRIGGER CANARY (ADR condition 9, bh-p07dv). The hive write guard is shaped by
       # Dolt/bd trigger behaviour measured on exactly these binaries. Moving the bd version here
@@ -77,28 +80,28 @@
       # dolt >=2.3.5,<2.4 and bd >=1.3.0,<1.4; docs/CONFIGURATION.md). Then run `just fence-canary`
       # on the new binary and widen the range deliberately. A bump inside the range needs no test
       # edit; the canary still runs on every integration land and prints the versions it proved.
-      beadsReleaseCommit = "f45b249ce6b40ba62aecc03949e6371e8f7c79d8";
+      beadsReleaseCommit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";
       beadsReleaseAssets = {
         x86_64-linux = {
-          asset = "beads_1.3.0_linux_amd64.tar.gz";
-          hash = "sha256-L5K5BOzzW2B+RNxcOSKRc69pxU8Rg+jXCfF3NUDNzzs=";
+          asset = "beads_1.3.4_linux_amd64.tar.gz";
+          hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";
         };
         aarch64-linux = {
-          asset = "beads_1.3.0_linux_arm64.tar.gz";
-          hash = "sha256-TOlEamjtwTICt2yEpH1m+z2tJ4e2RkyVIqEI+vnBxgg=";
+          asset = "beads_1.3.4_linux_arm64.tar.gz";
+          hash = "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=";
         };
         aarch64-darwin = {
-          asset = "beads_1.3.0_darwin_arm64.tar.gz";
-          hash = "sha256-fMdzZ9C4TFAkOhEIvB9zZIaZIRJX1BS5F1QL+Gjmu4U=";
+          asset = "beads_1.3.4_darwin_arm64.tar.gz";
+          hash = "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=";
         };
       };
       beadsRelease = pkgs:
         let release = beadsReleaseAssets.${pkgs.stdenv.hostPlatform.system}; in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "beads";
-          version = "1.3.0";
+          version = "1.3.4";
           src = pkgs.fetchurl {
-            url = "https://github.com/gastownhall/beads/releases/download/v1.3.0/${release.asset}";
+            url = "https://github.com/gastownhall/beads/releases/download/v1.3.4/${release.asset}";
             inherit (release) hash;
           };
           sourceRoot = ".";

@@ -3333,7 +3333,7 @@
 "tests.test_fifo_reads_degrade::test_other_unreadable_verdict_paths_also_degrade[a dangling symlink]": 0.04,
 "tests.test_fifo_reads_degrade::test_other_unreadable_verdict_paths_also_degrade[a directory]": 0.04,
 "tests.test_fifo_reads_degrade::test_the_deadline_helper_actually_catches_a_blocking_read": 1.03,
-"tests.test_flake_toolchain::test_beads_is_the_final_immutable_130_release_archive": 0.04,
+"tests.test_flake_toolchain::test_beads_is_the_final_immutable_134_release_archive": 0.04,
 "tests.test_flake_toolchain::test_dolt_is_the_immutable_235_release_archive": 0.03,
 "tests.test_flake_toolchain::test_every_always_required_dep_is_supplied_by_the_flake": 0.03,
 "tests.test_flake_toolchain::test_linux_beads_is_relocated_and_proven_without_nix_ld": 0.03,
