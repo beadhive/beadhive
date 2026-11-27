@@ -2107,7 +2107,11 @@ def _warn_writer_placements(plane, holder: str, action: str) -> list[dict]:
             {holder}, plane=plane, targets=registry.all_hive_targets(config.load())
         )
     except Exception as exc:  # noqa: BLE001 - advisory: never turns a retirement into a refusal
-        typer.echo(f"⚠ could not check {holder}'s hive writer placements: {exc}", err=True)
+        typer.echo(
+            f"⚠ could not check {holder}'s hive writer placements: "
+            f"{writer_placement.failure_detail(exc)}",
+            err=True,
+        )
         return []
     status = writer_placement.IncarnationStatus(host_id=holder, state="retired")
     statuses = {holder: status}

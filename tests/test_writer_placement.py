@@ -43,6 +43,7 @@ class Plane:
         self.state = {"frames": frames}
         self.leases = leases
         self.unreadable = set(unreadable)
+        self.error_text = "HQ unreachable"
         self.calls: list[str] = []
 
     # authority reads
@@ -56,7 +57,7 @@ class Plane:
     def read_hive_lease_record(self, prefix, **_kw):
         self.calls.append(f"read:{prefix}")
         if prefix in self.unreadable:
-            raise ValueError("HQ unreachable")
+            raise ValueError(self.error_text)
         lease = self.leases.get(prefix)
         return ("rev-" + prefix if lease else ""), lease
 
@@ -105,7 +106,8 @@ def test_held_by_reports_an_unreadable_hive_instead_of_skipping_it(hives):
     plane = Plane(frames=_frames(), leases={"hl": _lease(OLD, 3)}, unreadable=("bh",))
     found, unreadable = writer_placement.held_by({OLD}, plane=plane, targets=hives)
     assert [h.prefix for h in found] == ["hl"]
-    assert unreadable == [("bh", "HQ unreachable")]
+    assert unreadable == [("bh", writer_placement.failure_detail(ValueError()))]
+    assert unreadable[0][1].startswith("ValueError ")
 
 
 def test_a_tombstone_is_not_a_placement(hives):
@@ -224,6 +226,33 @@ def test_a_placement_read_failure_never_blocks_the_retirement(monkeypatch, hives
     result = _retire(monkeypatch, plane, "plan", FRAME)
     assert result.exit_code == 0, result.output
     assert "could not read hl's writer placement" in result.stderr
+
+
+SECRET_URL = "https://operator:ghp_s3cr3tT0ken@github.com/acme/hq.git"
+
+
+def test_a_placement_read_failure_never_prints_the_remote_url_it_carries(monkeypatch, hives):
+    # A git error names the remote it failed against, credentials and all; the warning names
+    # the failure's class only (review of bh-7e01c).
+    plane = Plane(frames=_frames(), leases={}, unreadable=("hl",))
+    plane.error_text = f"fatal: unable to access '{SECRET_URL}': Could not resolve host"
+    result = _retire(monkeypatch, plane, "plan", FRAME)
+    assert result.exit_code == 0, result.output
+    assert "could not read hl's writer placement" in result.stderr
+    assert "ValueError" in result.stderr
+    assert "ghp_s3cr3tT0ken" not in result.output and "operator:" not in result.output
+
+
+def test_a_failed_placement_check_never_prints_the_remote_url_it_carries(monkeypatch, hives):
+    def broken(_cfg):
+        raise RuntimeError(f"git ls-remote {SECRET_URL} failed")
+
+    monkeypatch.setattr(registry, "all_hive_targets", broken)
+    plane = Plane(frames=_frames(), leases={})
+    result = _retire(monkeypatch, plane, "plan", FRAME)
+    assert result.exit_code == 0, result.output
+    assert f"could not check {OLD}'s hive writer placements: RuntimeError" in result.stderr
+    assert "ghp_s3cr3tT0ken" not in result.output
 
 
 def test_a_join_without_hive_targets_reports_nothing(monkeypatch, hives):

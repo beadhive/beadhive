@@ -159,12 +159,19 @@ class HeldPlacement:
     epoch: int
 
 
+def failure_detail(exc: BaseException) -> str:
+    """An operator-safe name for a read failure: the exception CLASS only. The message is
+    dropped on purpose — a git or HTTP error can carry the HQ remote URL with credentials
+    embedded (``https://user:token@host/...``), and these lines go to stderr and verb output."""
+    return f"{type(exc).__name__} (detail withheld: it may name a credentialed remote)"
+
+
 def held_by(
     holders, *, plane, targets: Iterable
 ) -> tuple[list[HeldPlacement], list[tuple[str, str]]]:
     """``(placements, unreadable)``: every hive in `targets` (``registry.all_hive_targets``'s
     ``(prefix, dir)`` pairs) whose placement names one of `holders`, plus ``(prefix, detail)``
-    for each hive whose placement could not be read.
+    for each hive whose placement could not be read (``detail`` is :func:`failure_detail`'s).
 
     Reads each placement UNQUALIFIED (``read_hive_lease_record(prefix)``): a holder-qualified
     read hides exactly the stale incumbent this looks for. A tombstone names nobody."""
@@ -177,7 +184,7 @@ def held_by(
         try:
             _token, lease = plane.read_hive_lease_record(prefix)
         except Exception as exc:  # noqa: BLE001 - reported per hive, never silently skipped
-            unreadable.append((prefix, str(exc) or type(exc).__name__))
+            unreadable.append((prefix, failure_detail(exc)))
             continue
         if lease is not None and not lease.is_tombstone and lease.host_id in holders:
             found.append(HeldPlacement(prefix=prefix, holder=lease.host_id, epoch=lease.epoch))
