@@ -388,6 +388,8 @@ def test_root_tests_may_patch_root_private_names_and_plugin_packages(tmp_path: P
 
 
 def test_real_repository_packages_classify_and_pass() -> None:
+    # The whole-tree pass/fail is the command's job (`architecture-structural-check`, run by the
+    # architecture-contracts key); this keeps only the classification assertions (bh-w2zi5).
     packages = {pkg.name: pkg for pkg in MODULE._discover_packages(MODULE.ROOT)}
 
     assert packages["beadhive-pants"].is_plugin is True
@@ -399,9 +401,6 @@ def test_real_repository_packages_classify_and_pass() -> None:
     # The backfill platform's three library packages (backfill-platform-adr.md section 2).
     for name in ("beadlog", "beadlog-sources", "beadhive-backfill", "beadlog-xtdb"):
         assert packages[name].is_plugin is False, name
-
-    assert MODULE.check(MODULE.ROOT) == ()
-    assert MODULE.check_root_tests(MODULE.ROOT) == ()
 
 
 # --- HQ storage packages (bh-wnhkn, docs/design/hq-storage-port-adr.md section 7) ----------

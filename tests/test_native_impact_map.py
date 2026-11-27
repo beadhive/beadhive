@@ -493,3 +493,34 @@ def test_catalog_key_set_must_match_attest_recipes() -> None:
     without = [name for name in KEY_RECIPES if name != "hq-storage"]
     assert any("hq-storage" in error for error in catalog_key_errors(without))
     assert any("extra" in error for error in catalog_key_errors([*KEY_RECIPES, "extra"]))
+
+
+def _structural_attest(structural_paths: str) -> AttestConfig:
+    return AttestConfig.model_validate(
+        {
+            "impact": {"backend": "paths"},
+            "keys": [
+                {
+                    "name": "stateful",
+                    "cmd": "just attest-stateful",
+                    "selectors": {"paths": "src/*\ntests/*\nscripts/*"},
+                },
+                {
+                    "name": "architecture-contracts",
+                    "cmd": "just attest-architecture-contracts",
+                    "selectors": {"paths": structural_paths},
+                },
+            ],
+        }
+    )
+
+
+def test_architecture_contracts_must_cover_every_stateful_selector(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, root_depends_on_core=False)
+    covered = check(repo, _structural_attest("src/*\ntests/*\nscripts/*\njustfile"), ())
+    assert not [error for error in covered if "architecture-contracts" in error]
+
+    drifted = check(repo, _structural_attest("src/*\ntests/*"), ())
+    assert any(
+        "'scripts/*' is not covered by architecture-contracts" in error for error in drifted
+    ), drifted
