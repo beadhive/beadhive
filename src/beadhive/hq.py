@@ -671,8 +671,9 @@ def publish_host_manifest(hq_dir: Path, host_id: str, *, attempts: int = 3) -> b
 
     On ``hq.route: api`` (bh-obhfx) the manifest is already committed (``bh host init``
     publishes it through the port), so this is the join: open admission in a trusted fleet,
-    reporting whether the frame was admitted now. A signed fleet's registration evidence has
-    no hq-service route on this path, so it raises naming ``publish_registration``."""
+    reporting whether the frame was admitted now. Then, as on SQL, this incarnation's signed
+    registration is published through hq-service (``POST /registrations``, bh-igd1m), which a
+    beadyard-bound hive adopt requires (:func:`_api_register`)."""
     from .hq_control_plane import control_plane
 
     if _api_route():
@@ -684,7 +685,7 @@ def publish_host_manifest(hq_dir: Path, host_id: str, *, attempts: int = 3) -> b
         from . import hq_authority_enforce
 
         if not hq_authority_enforce.fleet_trusted():
-            return plane.publish_registration(host_id, attempts=attempts)
+            return _api_register(plane, host_id, attempts=attempts, trusted=False)
         from . import hq_authority_fleet_mode
 
         result = hq_open_admission.join(
@@ -695,9 +696,44 @@ def publish_host_manifest(hq_dir: Path, host_id: str, *, attempts: int = 3) -> b
         )
         for line in hq_open_admission.placement_lines(result):
             typer.echo(f"⚠ {line}", err=True)
-        return bool(result.get("changed"))
+        registered = _api_register(plane, host_id, attempts=attempts, trusted=True)
+        return bool(result.get("changed")) or registered
     _open_admission(host_id)
     return control_plane(hq_dir).publish_registration(host_id, attempts=attempts)
+
+
+def _api_register(plane, host_id: str, *, attempts: int, trusted: bool) -> bool:
+    """Publish this incarnation's registration on an api host; whether it was accepted now.
+
+    hq-service keeps ONE registration per incarnation and decides at once, where the SQL
+    receiver decides later and drops a repeat there. So a repeat here (the incarnation is
+    already registered: ``evidence_conflict``) is reported, not a failure, which keeps a re-run
+    of ``bh host provision --push`` idempotent as on SQL. In a trusted fleet a frame the join
+    left unadmitted (``no_current_grant``) is reported too, as the join itself reports it; the
+    next run after admission registers. Every other refusal raises with the service's code."""
+    from .hq_control_plane import HqPlaneRefused
+
+    try:
+        return bool(plane.publish_registration(host_id, attempts=attempts))
+    except HqPlaneRefused as exc:
+        if exc.code == "evidence_conflict":
+            typer.echo(
+                f"⚠ registration not replaced: {host_id}'s incarnation already has registration "
+                "evidence at hq-service (refusal code=evidence_conflict). A bound adopt reads "
+                "that one; if it is refused bound_registration_required, the registered "
+                "manifest is not the committed one and only a new incarnation (epoch) can "
+                "register again",
+                err=True,
+            )
+            return False
+        if exc.code == "no_current_grant" and trusted:
+            typer.echo(
+                f"⚠ registration skipped: {host_id} has no active grant yet (refusal "
+                "code=no_current_grant); run this again once the frame is admitted",
+                err=True,
+            )
+            return False
+        raise
 
 
 def push(*, dry_run: bool = False) -> None:
