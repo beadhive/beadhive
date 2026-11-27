@@ -66,7 +66,7 @@ CONDITION = "ADR condition 9 (bh-sieai R5, bh-jbb6r E6)"
 
 #: Default PEP 440 ranges of the Dolt and bd versions the canary has been proved on. Each is
 #: overridable by the environment variable below; widen a range ONLY after ``just fence-canary``
-#: is green on the newly installed binaries. Today's pins (2.3.5 / 1.3.0) are inside both.
+#: is green on the newly installed binaries. Today's pins (2.3.5 / 1.3.4) are inside both.
 DEFAULT_RANGES: dict[str, str] = {"dolt": ">=2.3.5,<2.4", "bd": ">=1.3.0,<1.4"}
 RANGE_ENV: dict[str, str] = {
     "dolt": "BH_FENCE_CANARY_DOLT_RANGE",

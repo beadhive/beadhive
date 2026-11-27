@@ -49,7 +49,7 @@ def test_every_pin_source_is_inside_the_configured_ranges():
 def test_the_default_ranges_are_pinned_and_admit_todays_pins():
     assert tc.DEFAULT_RANGES == {"dolt": ">=2.3.5,<2.4", "bd": ">=1.3.0,<1.4"}
     assert tc.canary_ranges({}) == {k: SpecifierSet(v) for k, v in tc.DEFAULT_RANGES.items()}
-    assert not _outside({"today": {"dolt": "2.3.5", "bd": "1.3.0"}}, tc.canary_ranges({}))
+    assert not _outside({"today": {"dolt": "2.3.5", "bd": "1.3.4"}}, tc.canary_ranges({}))
 
 
 def test_every_default_is_configurable_through_its_environment_variable():

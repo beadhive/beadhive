@@ -1196,7 +1196,7 @@ _BD_WRITE_SUBCOMMANDS = {"comments": frozenset({"add"})}
 _BD_WRITE_FLAGS = {"ready": frozenset({"--claim"}), "duplicates": frozenset({"--auto-merge"})}
 
 # The boolean LOCAL flags of the verbs above whose subcommand slot is classified (`bd comments
-# --help`, `bd dep --help` on the pinned bd 1.3.0): they may precede the subcommand without
+# --help`, `bd dep --help` on bd 1.3.0): they may precede the subcommand without
 # shifting it. Any other flag there fails closed (see :func:`is_bd_write`).
 _BD_LOCAL_BOOL_FLAGS = {
     "comments": frozenset({"--local-time"}),
@@ -1205,7 +1205,7 @@ _BD_LOCAL_BOOL_FLAGS = {
 
 
 # bd's Cobra PERSISTENT (global) flags, exactly as `bd --help` lists them under "Flags:" for the
-# bd floor this repo pins (1.3.0, :mod:`beadhive.bd_floor`). A persistent flag is valid before,
+# bd floor this repo requires (1.3.0, :mod:`beadhive.bd_floor`). A persistent flag is valid before,
 # between or after subcommands, and a value-taking one CONSUMES the next token — so a classifier
 # that does not know one reads its value as the verb: `bd --mem-profile show update <id>` is an
 # `update` (the profile goes to a file named `show`), not a `show` (bh-phghi). Keep these in step

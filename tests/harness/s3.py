@@ -11,7 +11,7 @@ One fixture serves both proofs that need an object store — the HQ Dolt remote 
 * **Skip, never fail, without moto.** ``moto[server]`` is a dev-only dependency; a checkout
   without it skips every test that asks for :func:`moto_s3` with :data:`MOTO_MISSING`.
 
-Measured against the pinned Dolt 2.3.5 / bd 1.3.0 (2026-10-17), which is why the fixture looks
+Measured against Dolt 2.3.5 / bd 1.3.0, the pins on 2026-10-17, which is why the fixture looks
 the way it does:
 
 * Dolt's S3 client speaks to moto through ``s3://<bucket>/<db>?endpoint=<url>&path-style=true
