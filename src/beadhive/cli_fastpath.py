@@ -1,4 +1,4 @@
-"""Import-lazy command tree for the external-report verbs (bh-lwz8a).
+"""Import-lazy command trees for the external-report verbs (bh-lwz8a) and ``bh bd`` (bh-zlsng).
 
 ``bh work outbox <verb>``, ``bh work thread <verb>`` and ``bh work labels <verb>`` run once per
 operator step, and a single ``outbox send`` used to spend about 2.5 s importing the whole command
@@ -7,6 +7,14 @@ this tree instead: the same root callback and process boundary (:mod:`beadhive.c
 same catalog-projected leaves (:mod:`beadhive.work_intake_cli`, the handlers ``bh work`` itself
 projects), and nothing else. Help, shell completion and every other verb, including these groups'
 own ``--help``, keep going through :mod:`beadhive.cli`.
+
+``bh bd <verb> ...`` gets the same treatment: a tree holding the root callback and the one ``bd``
+command (:mod:`beadhive.bd_passthrough_cli`, the handler the full tree registers too), rebound
+from its catalog declaration. Every guard, the hive routing, the timeouts and the exit codes live
+in that shared handler and :func:`beadhive.bd.passthrough`; this module only decides, from raw
+argv, whether the invocation is one it positively recognises (:func:`selects_bd`). Anything else
+(a root option, help, ``--``, a flag bd does not declare globally, a verb outside
+:func:`bd_verbs`) composes the full tree, which applies the same handler.
 """
 
 from __future__ import annotations
@@ -67,8 +75,118 @@ def build_app() -> typer.Typer:
     return app
 
 
+# ---- bh bd ------------------------------------------------------------------------------------
+
+BD = "bd"
+
+#: Tokens after ``bd`` that send the invocation to the full tree: help (the root callback treats
+#: it as informational) and an end-of-options marker.
+_BD_FULL_TREE_TOKENS = frozenset({"--help", "-h", "--"})
+
+#: bd verbs the fast path recognises besides :data:`beadhive.guard.BD_READ_VERBS`: the writes
+#: agents run through ``bh bd``, including every verb the passthrough handles specially
+#: (``create`` / ``import`` labelling, ``dolt push|pull`` timeouts, ``mol`` cleanup and
+#: ``github`` publish refusals). This list only routes: a verb missing from it is still guarded,
+#: by the same handler, on the full tree.
+_BD_WRITE_VERBS = frozenset(
+    {
+        "assign",
+        "close",
+        "comment",
+        "create",
+        "defer",
+        "delete",
+        "dolt",
+        "gate",
+        "github",
+        "heartbeat",
+        "import",
+        "label",
+        "merge-slot",
+        "mol",
+        "note",
+        "priority",
+        "reopen",
+        "set-state",
+        "tag",
+        "unclaim",
+        "undefer",
+        "update",
+    }
+)
+
+#: bd verbs that stay on the full tree even though bd has them: help and shell completion.
+_BD_FULL_TREE_VERBS = frozenset({"help", "completion", "__complete", "__completeNoDesc"})
+
+
+def bd_verbs() -> frozenset[str]:
+    """The bd subcommands whose ``bh bd`` invocations the fast path carries."""
+    from . import guard
+
+    return (guard.BD_READ_VERBS | _BD_WRITE_VERBS) - _BD_FULL_TREE_VERBS
+
+
+def selects_bd(argv: Sequence[str]) -> bool:
+    """Whether *argv* (without the program name) is ``bd <verb> ...`` with no root option in
+    front, no help or ``--`` token anywhere, and a verb — found by the guard's own bd-argv
+    parser, :func:`beadhive.guard.bd_verb` — in :func:`bd_verbs`. A flag before the verb that is
+    not one of bd's global flags parses as :data:`beadhive.guard.UNPARSED_VERB` and so declines."""
+    if len(argv) < 2 or argv[0] != BD:
+        return False
+    rest = [str(token) for token in argv[1:]]
+    if any(token in _BD_FULL_TREE_TOKENS or token.startswith("--help=") for token in rest):
+        return False
+    from . import guard
+
+    return guard.bd_verb(rest) in bd_verbs()
+
+
+def bd_is_read(argv: Sequence[str]) -> bool:
+    """Whether the guard classes ``bd <args>`` as a plain read: a read verb that
+    :func:`beadhive.guard.is_bd_write` does not turn into a write, no break-glass form and no
+    intake create. Everything else counts as a write here."""
+    from . import guard
+
+    rest = [str(token) for token in argv[1:]]
+    return (
+        guard.bd_verb(rest) in guard.BD_READ_VERBS
+        and not guard.is_bd_write(rest)
+        and not guard.break_glass_form(rest)
+        and not guard.is_intake_create(rest)
+    )
+
+
+def prepare(argv: Sequence[str]) -> None:
+    """Before a fast-path ``bd`` WRITE runs, make the config reads the full tree makes while it
+    imports, in the same order and outside the hive-local scope: logging (best effort), then
+    :func:`beadhive.cli_root.strict_config_snapshot`, which raises when the effective config
+    cannot be loaded. A write therefore needs every config read the full tree would need before
+    bd can run: the startup read here and the guard's own read later, since the hive-local reads
+    inside the command do not reuse this one (bh-zlsng review). A read skips this."""
+    if not selects_bd(argv) or bd_is_read(argv):
+        return
+    from . import cli_root, log
+
+    log.ensure_configured()
+    cli_root.strict_config_snapshot()
+
+
+def build_bd_app() -> typer.Typer:
+    """The root Typer app holding only ``bd``, bound exactly as the full tree binds it."""
+    from . import bd_passthrough_cli, cli_root
+    from .adapters.cli.tree import project_cli_leaf
+
+    app = typer.Typer(no_args_is_help=True, help="Workspace CLI.")
+    app.callback()(cli_root._root)
+    bd_passthrough_cli.register(app)
+    project_cli_leaf(app, BD)
+    return app
+
+
 def app_for(argv: Sequence[str]) -> typer.Typer | None:
     """The fast-path app when *argv* selects one of its leaves, else ``None`` (full tree)."""
+    if selects_bd(argv):
+        return build_bd_app()
     if not selects(argv) or " ".join(argv[:3]) not in leaf_paths():
         return None
     return build_app()
