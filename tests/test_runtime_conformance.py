@@ -18,6 +18,7 @@ from beadhive.runtime import RoleHandle, RoleOutcome
 from beadhive.runtime.conformance import (
     BH_SIDE,
     GC_FIXABLE,
+    HIVE_SIDE,
     LOOP_CHECKS,
     STRUCTURAL,
     BdHive,
@@ -27,6 +28,7 @@ from beadhive.runtime.conformance import (
     RuntimeConformanceSuite,
     RuntimeEnv,
     run_conformance,
+    runner,
     verdict,
 )
 from beadhive.runtime.conformance import seat as kit_seat
@@ -967,17 +969,7 @@ def test_a_hive_whose_seat_still_records_cannot_give_a_go(tmp_path):
     with pytest.raises(HiveContractError, match="the seat must only print") as caught:
         check_observe_running_to_terminal(_env(hive, tmp_path), _DiscardsAndNeverRecords)
     assert "not the runtime" in str(caught.value) and "bh.outcome." in str(caught.value)
-
-    results = run_conformance(_Recording, hive=hive, timeout=60.0)
-    # Every check that tests the seat catches it. Not crashed_seat_signal: this seat dies
-    # inside seat.main on that turn, before it reaches its own record.
-    assert {r.check for r in results if not r.passed} == {
-        "observe_running_to_terminal",
-        "verdict_comes_from_the_seat",
-        "crashed_seat_nonzero_exit",
-    }
-    assert all(r.message.startswith("HiveContractError: ") for r in results if not r.passed)
-    assert not verdict(results).startswith("GO")
+    assert "the whole run is invalid" in str(caught.value)
 
 
 @pytest.mark.parametrize("check", [check_verdict_comes_from_the_seat, *_CRASH_CHECKS])
@@ -985,6 +977,103 @@ def test_a_hive_whose_seat_ignores_the_scripted_turn_is_blamed_not_the_runtime(t
     hive = _CustomSeatHive(tmp_path / "h", _IGNORES_THE_TURN)
     with pytest.raises(HiveContractError, match="must honor --conformance-turn"):
         check(_env(hive, tmp_path), _Recording)
+
+
+_BROKEN_SEATS = {
+    "records": (_RECORDS_LIKE_THE_OLD_STAND_IN, "the seat must only print"),
+    "ignores-the-turn": (_IGNORES_THE_TURN, "must honor --conformance-turn"),
+}
+
+
+def _assert_invalid_run(results, needle):
+    """The run judges the hive and nothing else."""
+    (only,) = results
+    assert only.check == "hive_seat_contract" and not only.passed
+    assert only.fix_class == HIVE_SIDE
+    assert only.fix_class not in (GC_FIXABLE, STRUCTURAL, BH_SIDE)
+    assert only.message.startswith("HiveContractError: ") and needle in only.message
+    text = verdict(results)
+    assert text.startswith("INVALID RUN: "), text
+    assert "proves nothing about the runtime" in text and "fix the DisposableHive" in text
+    assert "fix the runtime" not in text and "Mode " not in text
+
+
+@pytest.mark.parametrize("loop", [False, True])
+@pytest.mark.parametrize("breakage", list(_BROKEN_SEATS))
+def test_a_broken_hive_makes_the_run_invalid_without_judging_the_runtime(tmp_path, breakage, loop):
+    body, needle = _BROKEN_SEATS[breakage]
+    built = []
+
+    def correct_runtime(env):
+        built.append(env)
+        return _Recording(env)
+
+    hive = _CustomSeatHive(tmp_path / "h", body)
+    results = run_conformance(correct_runtime, hive=hive, timeout=60.0, loop=loop)
+    _assert_invalid_run(results, needle)
+    assert built == [], "the hive is judged before any runtime exists"
+
+
+@pytest.mark.parametrize("breakage", list(_BROKEN_SEATS))
+def test_the_command_line_reports_an_invalid_run_and_exits_non_zero(
+    tmp_path, monkeypatch, capsys, breakage
+):
+    body, needle = _BROKEN_SEATS[breakage]
+    monkeypatch.setattr(runner, "default_hive", lambda root: _CustomSeatHive(tmp_path / "h", body))
+    monkeypatch.setattr(runner, "_load_factory", lambda spec: _Recording)
+
+    assert runner.main(["goodrt:make"]) == 1
+
+    out = capsys.readouterr().out
+    first, *_rest, last = out.strip().splitlines()
+    assert first == "INVALID hive_seat_contract"
+    assert last.startswith("INVALID RUN: ") and "proves nothing about the runtime" in last
+    assert needle in out
+    for judgement in ("PASS ", "FAIL ", "GC-fixable", "fix the runtime", "NOT YET", "GO:"):
+        assert judgement not in out, judgement
+
+
+class _UnlaunchableSeatHive(FileHive):
+    def seat_command(self):
+        return str(self.root / "no-such-seat")
+
+
+def test_a_hive_whose_seat_cannot_even_launch_is_an_invalid_run_too(tmp_path):
+    hive = _UnlaunchableSeatHive(tmp_path / "h")
+    _assert_invalid_run(run_conformance(_Recording, hive=hive), "FileNotFoundError")
+
+
+def test_the_runner_runs_the_hives_seat_before_any_runtime_and_not_between_checks(
+    tmp_path, monkeypatch
+):
+    """A probe between checks could see the writes of a runtime that is still running (an
+    orphan sweep, say) and blame the hive for them."""
+    from beadhive.runtime.conformance import checks as kit_checks
+
+    events = []
+    real_probe = kit_checks._probe_hive_seat
+
+    def probe(env, turn):
+        events.append(turn)
+        real_probe(env, turn)
+
+    def factory(env):
+        events.append("runtime")
+        return _FakeRuntime(env)
+
+    monkeypatch.setattr(kit_checks, "_probe_hive_seat", probe)
+    assert verdict(_run(factory, tmp_path)).startswith("GO")
+    assert events[: len(kit_seat.TURNS)] == list(kit_seat.TURNS)
+    assert set(events[len(kit_seat.TURNS) :]) == {"runtime"}
+
+
+@pytest.mark.parametrize("other", [GC_FIXABLE, STRUCTURAL, BH_SIDE, ""])
+def test_a_broken_hive_outranks_every_other_verdict(other):
+    from beadhive.runtime.conformance import CheckResult
+
+    hive = CheckResult("hive_seat_contract", False, "x", HIVE_SIDE, "custom")
+    rest = CheckResult("no_lifecycle_writes", not other, "x", other, "custom")
+    assert verdict([rest, hive]).startswith("INVALID RUN: ")
 
 
 class _ShellWrappedHive(FileHive):

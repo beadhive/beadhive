@@ -6,7 +6,7 @@ import argparse
 import importlib
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .bdhive import default_hive
@@ -14,12 +14,18 @@ from .checks import (
     BH_SIDE,
     CHECKS,
     GC_FIXABLE,
+    HIVE_SIDE,
     STRUCTURAL,
     ConformanceFailure,
+    HiveContractError,
     RuntimeEnv,
     RuntimeFactory,
+    verify_hive_seat,
 )
 from .hive import DisposableHive
+
+#: The one result of an invalid run: the hive failed before anything judged the runtime.
+HIVE_CHECK = "hive_seat_contract"
 
 
 @dataclass(frozen=True)
@@ -41,6 +47,10 @@ def run_conformance(
 ) -> list[CheckResult]:
     """Run every check against *factory* and return one result per check.
 
+    The hive's seat is verified first, with no runtime involved. If it breaks its contract no
+    check runs and *factory* is never called: the only result is :data:`HIVE_CHECK`, classed
+    :data:`~.checks.HIVE_SIDE`.
+
     ``loop=True`` adds the opt-in loop probe (:mod:`.loop`): BeadHive's real dispatcher loop
     drives one turn through the runtime. It needs a real scratch bd store (the default hive when
     ``bd`` is on ``PATH``); on another hive it fails as ``bh-loop``."""
@@ -60,6 +70,12 @@ def run_conformance(
 
             checks.update(LOOP_CHECKS)
         try:
+            try:
+                verify_hive_seat(env)
+            except HiveContractError as exc:
+                msg = f"{type(exc).__name__}: {exc}"
+                return [CheckResult(HIVE_CHECK, False, msg, HIVE_SIDE, kind)]
+            env = replace(env, seat_verified=True)
             for name, check in checks.items():
                 try:
                     check(env, factory)
@@ -81,8 +97,14 @@ def run_conformance(
 
 
 def verdict(results: list[CheckResult]) -> str:
-    """The ADR Decision 6 reading of a run: GO, fix and re-run, or Mode 2."""
+    """The ADR Decision 6 reading of a run: GO, fix and re-run, or Mode 2; or that the run
+    is invalid because the hive broke, which outranks all of those."""
     failed = [r for r in results if not r.passed]
+    if any(r.fix_class == HIVE_SIDE for r in failed):
+        return (
+            "INVALID RUN: the DisposableHive broke its seat contract, so this run proves "
+            "nothing about the runtime; fix the DisposableHive and re-run the kit"
+        )
     if not failed:
         if any(r.hive_kind == "file" for r in results):
             return (
@@ -125,7 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     results = run_conformance(_load_factory(args.factory), timeout=args.timeout, loop=args.loop)
     for r in results:
-        print(f"{'PASS' if r.passed else 'FAIL'} {r.check}")
+        label = "PASS" if r.passed else "INVALID" if r.fix_class == HIVE_SIDE else "FAIL"
+        print(f"{label} {r.check}")
         if not r.passed:
             print(f"     {r.message}")
     print(verdict(results))

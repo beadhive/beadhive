@@ -880,15 +880,23 @@ stand-in: wait for `release_turn()`, print one `SeatRun` line, **record nothing*
 appended `--conformance-turn <turn>` (`done`, the default, or `blocked`: print that status and
 exit 0; `exit-nonzero`, `exit-silent`, `signal`: print nothing and exit non-zero, exit 0, or die
 on a signal). Wrapping the kit's own `seat.py` and passing the arguments through satisfies it.
-The kit runs the seat directly, with no runtime, in `observe_running_to_terminal` and the last
-three checks. A seat that writes to the bead or ends a turn some other way fails the check with
-`HiveContractError`, which names the hive, not the runtime. The runner lists it as GC-fixable
-because it blocks the verdict until it is fixed.
+**A hive that breaks this contract makes the run invalid.** Before it runs any check or calls
+your factory, the runner runs the seat directly through all five turns, with no runtime
+involved. A seat that writes to the bead, ends a turn some other way or cannot run raises
+`HiveContractError`. The run stops there: its only result is `hive_seat_contract`, classed
+`hive-side` (never GC-fixable, structural or BH-side), the command line prints it as `INVALID`
+and exits 1, and the verdict is `INVALID RUN`: it proves nothing about the runtime, so fix the
+hive and re-run. That verdict outranks every other one, including a structural failure, because
+under a seat that records for the runtime the other checks' passes mean nothing either. Under
+pytest there is no combined verdict: `observe_running_to_terminal` and the last three checks
+verify the turns they use and raise `HiveContractError`, and any such failure voids the whole
+suite run, the tests that passed included.
 
 Two things the kit does not do, stated plainly. The restart check
 (`same-session-id`) re-schedules a *finished* session under the same `session_id`; it does not
 restart a live one. And the runner maps any exception a check raises (a crash in the runtime,
-a factory error) to a GC-fixable failure, so a crash reads as NOT YET, never NO-GO. Polling uses
+a factory error) to a GC-fixable failure, so a crash reads as NOT YET, never NO-GO. A broken
+hive seat is not one of these: it is found before the checks and invalidates the run. Polling uses
 `RuntimeEnv.clock` / `RuntimeEnv.sleep`, which a test can replace. Each attempt uses a fresh
 session id, because session ids are write-once.
 

@@ -294,10 +294,12 @@ reports `done` or stays `running` there fails. See
 
 ### Reading the verdict
 
-The runner prints a PASS or FAIL line per check, then one verdict:
+The runner prints a PASS or FAIL line per check, then one verdict (an invalid run prints one
+`INVALID hive_seat_contract` line instead of the check lines):
 
 | Verdict | Meaning | Next step |
 |---|---|---|
+| `INVALID RUN` | The `DisposableHive` broke its seat contract (`hive-side`), so the run **proves nothing about the runtime**. No check ran. It outranks every other verdict. | Fix the hive's `seat_command()` and re-run. Choose no mode from this run. |
 | `GO` | Every check passed. | Mode 1: register the runtime and set `work.runtime`. |
 | `NOT YET` | One or more checks failed, and every failure is GC-fixable. | Fix the runtime and re-run. |
 | `INCONCLUSIVE` | At least one failure is **BH-side** (`bh-loop`: BeadHive's own loop mishandled a turn the runtime ran correctly) and none is structural. GC-fixable failures may be present too. | The BH-side failure is not the runtime's to fix: report it to BeadHive and re-run. Fix any GC-fixable failures as for `NOT YET`. |

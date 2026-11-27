@@ -34,8 +34,11 @@ printing its `SeatRun`. A real seat only prints, so a runtime that sent the seat
 - **Custom `DisposableHive` implementations: the `seat_command()` contract changed**, though no
   method signature did. A seat of your own must now record nothing and honor
   `--conformance-turn` (before, it had to record). One that still records, or ignores the flag,
-  fails with `HiveContractError`. A hive that reuses the kit's `FileHive` / `BdHive` seat command
-  needs no change.
+  makes the run invalid: the runner finds it before any check, reports only
+  `hive_seat_contract` (`HiveContractError`, class `hive-side`), gives the verdict
+  `INVALID RUN` and exits 1. That says nothing about the runtime; fix the hive and re-run.
+  Under pytest the checks that verify the seat raise `HiveContractError`, which voids the whole
+  suite run. A hive that reuses the kit's `FileHive` / `BdHive` seat command needs no change.
 - `scrubbed_env` moved from `conformance.seat` to `conformance.bdhive`, and `seat.write_outcome`,
   `seat.write_outcome_bd` and the seat's `--bd-store` option are gone. None was exported by the
   package. `record_outcome` on `FileHive` and `BdHive` behaves as before.

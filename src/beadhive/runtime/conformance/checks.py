@@ -7,7 +7,8 @@ uses a fresh bead and a fresh session id per attempt (session ids are write-once
 The stand-in seat only prints, like a real one (:mod:`.seat`), so every terminal answer a check
 accepts is one the runtime got there itself. Before relying on that, the kit runs the hive's seat
 command directly and raises :class:`HiveContractError` if the seat records anything or ends a
-scripted turn some other way (a custom :class:`~.hive.DisposableHive` brings its own).
+scripted turn some other way (a custom :class:`~.hive.DisposableHive` brings its own). Such a
+failure is the hive's (:data:`HIVE_SIDE`) and invalidates the run.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from .seat import (
     TURN_EXIT_SILENT,
     TURN_FLAG,
     TURN_SIGNAL,
+    TURNS,
 )
 from .state import BeadState
 
@@ -39,6 +41,9 @@ STRUCTURAL = "structural"
 #: A loop-probe failure in BeadHive's own loop (claim, decide, heartbeat, reclaim, harvest
 #: bookkeeping) rather than in the runtime: never the runtime author's to fix (bh-lxv3v).
 BH_SIDE = "bh-side"
+#: The DisposableHive broke its seat contract (:class:`HiveContractError`). Not a judgement of
+#: anything but the hive: the whole run is invalid and says nothing about the runtime.
+HIVE_SIDE = "hive-side"
 
 TERMINAL = frozenset({"done", "blocked", "handoff", "failed"})
 ROLE = "developer"
@@ -155,8 +160,10 @@ class ConformanceFailure(AssertionError):
 
 class HiveContractError(RuntimeError):
     """The hive's own seat command broke the contract of
-    :meth:`~.hive.DisposableHive.seat_command`. The hive's fault, not the runtime's: until it is
-    fixed the kit's verdict on the runtime would mean nothing."""
+    :meth:`~.hive.DisposableHive.seat_command`. The hive's fault, not the runtime's, so it has
+    no ADR invariant: the whole run is invalid, and no other result from it, pass or fail, says
+    anything about the runtime. :func:`~.runner.run_conformance` reports it alone, classed
+    :data:`HIVE_SIDE`."""
 
 
 @dataclass(frozen=True)
@@ -176,6 +183,9 @@ class RuntimeEnv:
     #: Injectable time source and sleeper for the kit's polling loops (tests pass fakes).
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
+    #: Every turn of the hive's seat has already been verified (:func:`verify_hive_seat`), so
+    #: the checks do not run it again. Otherwise each check verifies the turns it relies on.
+    seat_verified: bool = False
 
     @property
     def hive_kind(self) -> str:
@@ -260,9 +270,36 @@ def _ended_as_scripted(turn: str, session_id: str, code: int, stdout: str) -> bo
     return code > 0
 
 
+_HIVE_BLAME = (
+    "This is the DisposableHive's seat_command, not the runtime, so the whole run is invalid"
+)
+
+
+def verify_hive_seat(env: RuntimeEnv) -> None:
+    """Run every turn of the hive's seat with no runtime involved, or raise
+    :class:`HiveContractError`. The runner does this before it runs any check or builds any
+    runtime, so nothing it then reports rests on a broken hive."""
+    for turn in TURNS:
+        _verify_hive_seat(env, turn)
+
+
 def _verify_hive_seat(env: RuntimeEnv, turn: str) -> None:
-    """Run the hive's seat for one *turn* with no runtime involved: it must record nothing and
-    end the turn as scripted, or the check built on it proves nothing about the runtime."""
+    """One *turn* of the hive's seat: it must record nothing and end as scripted, or a check
+    built on it proves nothing about the runtime. No runtime code runs here, so whatever else
+    goes wrong (a seat that cannot launch, a hive method that raises) is the hive's too."""
+    if env.seat_verified:
+        return
+    try:
+        _probe_hive_seat(env, turn)
+    except HiveContractError:
+        raise
+    except Exception as exc:
+        raise HiveContractError(
+            f"{_HIVE_BLAME}: running its {turn!r} turn raised {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _probe_hive_seat(env: RuntimeEnv, turn: str) -> None:
     bead, session_id = env.hive.create_bead(), new_session_id()
     before = env.hive.snapshot(bead)
     command = _seat_command_for(env, turn)
@@ -277,7 +314,6 @@ def _verify_hive_seat(env: RuntimeEnv, turn: str) -> None:
         "--session_id",
         session_id,
     ]
-    blame = "This is the DisposableHive's seat_command, not the runtime"
     with subprocess.Popen(
         argv,
         cwd=str(env.workspace),
@@ -291,7 +327,7 @@ def _verify_hive_seat(env: RuntimeEnv, turn: str) -> None:
             stdout, stderr = seat.communicate(timeout=_SEAT_PROBE_TIMEOUT)
         except subprocess.TimeoutExpired as exc:
             raise HiveContractError(
-                f"{blame}: the {turn!r} turn never ended after release_turn()"
+                f"{_HIVE_BLAME}: the {turn!r} turn never ended after release_turn()"
             ) from exc
         finally:
             if seat.poll() is None:
@@ -299,13 +335,13 @@ def _verify_hive_seat(env: RuntimeEnv, turn: str) -> None:
     changes = _lifecycle_diff(before, env.hive.snapshot(bead), set())
     if changes:
         raise HiveContractError(
-            f"{blame}: the seat must only print, like a real one, but its {turn!r} turn wrote "
-            f"to the bead ({'; '.join(changes)}). A seat that records for the runtime lets a "
-            "runtime that never records a result pass"
+            f"{_HIVE_BLAME}: the seat must only print, like a real one, but its {turn!r} "
+            f"turn wrote to the bead ({'; '.join(changes)}). A seat that records for the "
+            "runtime lets a runtime that never records a result pass"
         )
     if not _ended_as_scripted(turn, session_id, seat.returncode, stdout):
         raise HiveContractError(
-            f"{blame}: it must honor {TURN_FLAG} (see DisposableHive.seat_command), but the "
+            f"{_HIVE_BLAME}: it must honor {TURN_FLAG} (see DisposableHive.seat_command), but the "
             f"{turn!r} turn exited {seat.returncode} with stdout {stdout[:200]!r} and stderr "
             f"{stderr[-500:]!r}"
         )
