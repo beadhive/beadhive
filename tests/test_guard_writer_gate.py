@@ -519,3 +519,88 @@ def test_a_legacy_lease_refusal_names_the_holders_state_too(
     assert "held by" in err and OTHER in err
     assert f"incarnation {OTHER} of frame frame-old is retired" in err
     assert "run `bh host lease adopt tt` on this host" in err
+
+
+# ---- the refusal-path HQ read is bounded and never decides (bh-uhfec review) ---------------
+
+
+class _StalledPlane(_AuthorityPlane):
+    """An HQ authority that never answers until the test releases it (an offline remote)."""
+
+    def __init__(self):
+        super().__init__(_frame_entry("active"))
+        import threading
+
+        self.release = threading.Event()
+
+    def eligibility_authority_status(self):
+        self.reads += 1
+        self.release.wait()
+        return super().eligibility_authority_status()
+
+
+@pytest.fixture
+def fresh_backoff(monkeypatch):
+    monkeypatch.setattr(guard, "_holder_status_skip_until", 0.0)
+
+
+def test_a_stalled_hq_read_reads_as_unknown_and_never_changes_the_refusal(
+    hq, hive, this_host, data, monkeypatch, capsys, fresh_backoff
+):
+    # An injected zero deadline: the stalled read is abandoned at once, no real wait.
+    monkeypatch.setattr(guard, "HOLDER_STATUS_DEADLINE_S", 0.0)
+    data.local = WriterRow(OTHER, 3, "r")
+    plane = _StalledPlane()
+    try:
+        err = _refusal_with(monkeypatch, capsys, plane)
+        assert guard.PRIMARY_REFUSAL_MARKER in err
+        assert f"incarnation {OTHER} is unknown in the HQ authority, last seen unknown" in err
+        # The next refusal in this process skips the read entirely (one deadline, not N).
+        err = _refusal_with(monkeypatch, capsys, plane)
+        assert guard.PRIMARY_REFUSAL_MARKER in err and "is unknown in the HQ authority" in err
+        assert plane.reads == 1
+    finally:
+        plane.release.set()
+
+
+def test_the_backoff_after_a_missed_deadline_expires_on_the_clock(fresh_backoff):
+    import threading
+
+    now = [100.0]
+    stalled = threading.Event()
+    try:
+        assert (
+            guard._bounded_status(
+                stalled.wait, lambda: "unknown", deadline_s=0.0, clock=lambda: now[0]
+            )
+            == "unknown"
+        )
+        assert guard._holder_status_skip_until == 100.0 + guard.HOLDER_STATUS_BACKOFF_S
+        calls = []
+        read = lambda: calls.append(1) or "read"  # noqa: E731
+        now[0] += guard.HOLDER_STATUS_BACKOFF_S - 1
+        assert guard._bounded_status(read, lambda: "unknown", clock=lambda: now[0]) == "unknown"
+        assert calls == []  # still backing off: HQ is not read
+        now[0] += 1
+        assert guard._bounded_status(read, lambda: "unknown", clock=lambda: now[0]) == "read"
+        assert calls == [1]
+    finally:
+        stalled.set()
+
+
+def test_a_failing_hq_read_is_unknown_without_a_backoff(fresh_backoff):
+    def boom():
+        raise RuntimeError("fatal: unable to access 'https://u:tok@host/hq.git'")
+
+    assert guard._bounded_status(boom, lambda: "unknown") == "unknown"
+    assert guard._holder_status_skip_until == 0.0  # a fast failure is not a stalled HQ
+
+
+def test_the_refusal_says_the_decision_read_no_hq_but_the_message_does(
+    hq, hive, this_host, data, monkeypatch, capsys
+):
+    data.local = WriterRow(OTHER, 3, "r")
+    err = _refusal_with(monkeypatch, capsys, _AuthorityPlane(_frame_entry("active")))
+    assert "no clock and no HQ read is consulted" not in err
+    assert "alone — no clock and no HQ read" in err
+    assert "read from HQ after the decision, bounded, and never changes it" in err

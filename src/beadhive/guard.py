@@ -27,7 +27,10 @@ allowed, and never reimplements bd behavior.
 
 from __future__ import annotations
 
+import contextvars
 import re
+import threading
+import time
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -299,6 +302,44 @@ def _primary_refusal(hive_label: str, lease, source: str = SOURCE_CACHED) -> str
     )
 
 
+#: Wall-clock bound on the refusal path's HQ status read (bh-uhfec review). The Git binding's
+#: read is an `ls-remote` plus a `fetch` against the HQ remote, each with its own long timeout,
+#: so on an offline host (or in the prepush hook) an unbounded read stalled a refusal 30-60s or
+#: more per hive. A read that misses the bound reads as ``unknown``.
+HOLDER_STATUS_DEADLINE_S = 5.0
+#: After a read misses its deadline, later refusals in this process skip the read for this long:
+#: a fan-out over N hives on an offline host pays one deadline, not N.
+HOLDER_STATUS_BACKOFF_S = 60.0
+_holder_status_skip_until = 0.0  # monotonic; module state, reset by tests
+
+
+def _bounded_status(read, unknown, *, deadline_s=None, clock=time.monotonic):
+    """``read()`` if it returns within `deadline_s` (default :data:`HOLDER_STATUS_DEADLINE_S`),
+    else ``unknown()`` — and ``unknown()`` too when `read` raises, or while a previous miss's
+    backoff is in force. The read runs on a daemon thread so the refusal never waits on it past
+    the bound; a missed read is abandoned (its transport subprocess ends on its own timeout and
+    dies with the process). Message-only: it never changes a decision already made."""
+    global _holder_status_skip_until
+    if clock() < _holder_status_skip_until:
+        return unknown()
+    box: list = []
+    context = contextvars.copy_context()
+
+    def run() -> None:
+        try:
+            box.append(context.run(read))
+        except Exception:  # noqa: BLE001 - a status line for a refusal; never fails it
+            pass
+
+    worker = threading.Thread(target=run, name="bh-refusal-hq-status", daemon=True)
+    worker.start()
+    worker.join(HOLDER_STATUS_DEADLINE_S if deadline_s is None else deadline_s)
+    if worker.is_alive():
+        _holder_status_skip_until = clock() + HOLDER_STATUS_BACKOFF_S
+        return unknown()
+    return box[0] if box else unknown()
+
+
 def _holder_status(prefix: str, holder: str) -> str:
     """The refusal's account of the holder named by the fence (bh-uhfec): its incarnation's
     state in the HQ authority (active, retired or unknown), when it was last seen, and the verb
@@ -306,17 +347,18 @@ def _holder_status(prefix: str, holder: str) -> str:
     retired incarnation whose home is gone, and is not sent to an adopt that cannot work.
 
     Read ONLY on the refusal path, after the decision was made from local data; it never
-    changes the decision. Best-effort: an unreadable authority reads as ``unknown``."""
+    changes the decision. Best-effort and BOUNDED (:func:`_bounded_status`): an unreadable or
+    slow authority reads as ``unknown``."""
     from . import frame_eligibility, writer_placement  # lazy: keep guard import-light
 
     if not holder:
         return ""
-    try:
-        status = writer_placement.incarnation_status(
+    status = _bounded_status(
+        lambda: writer_placement.incarnation_status(
             holder, plane=lambda: frame_eligibility.authority_plane(config.hq_dir())
-        )
-    except Exception:  # noqa: BLE001 - a status line for a refusal; never fails it
-        status = writer_placement.IncarnationStatus(host_id=holder)
+        ),
+        lambda: writer_placement.IncarnationStatus(host_id=holder),
+    )
     return (
         f"\n  The writer: {status.describe()}.\n"
         f"  Recovery for {'an' if status.category[0] in 'aeiou' else 'a'} {status.category} "
@@ -476,7 +518,8 @@ def _writer_refusal_text(prefix: str, this_frame: str, writer) -> str:
         f"  Writes (assign/claim/submit/merge, and `{config.BINARY_ALIAS} plan file`) are "
         f"restricted to the writer frame; reads (ready/list/show/brief/sync) work from "
         f"anywhere.\n"
-        f"  Decided from {WRITER_REFUSAL_SOURCE}; no clock and no HQ read is consulted.\n"
+        f"  Decided from {WRITER_REFUSAL_SOURCE} alone — no clock and no HQ read; the writer "
+        f"status below is read from HQ after the decision, bounded, and never changes it.\n"
         f"  Run the write on the writer frame, or have placement moved to THIS frame and adopt "
         f"here:\n"
         f"      {config.BINARY_ALIAS} host adopt {prefix}"
