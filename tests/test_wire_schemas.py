@@ -576,7 +576,7 @@ def test_compatibility_gate_rejects_removal_retyping_and_requiredness_changes() 
 
 def test_same_major_release_gate_rejects_not_constraint_mutation() -> None:
     """Review regression: valid JSON Schema keywords must never be silently ignored."""
-    release = load_repository(FilesystemReader(ROOT)).latest
+    release = _latest_release()
     artifact_id = "urn:beadhive:wire-schema:factory.snapshot:1"
     old_artifact = release.artifacts[artifact_id]
     candidate_schema = deepcopy(old_artifact.schema)
@@ -789,52 +789,28 @@ def test_same_major_release_comparison_reports_each_gate_not_mutation(
     ), errors
 
 
-@pytest.mark.parametrize(
-    ("mutation", "diagnostic_path"),
-    [
-        ("root-not", "$"),
-        ("ref-sibling-not", "$.coverage"),
-        ("allof-changed-def", "$.allOf[0]->$ref"),
-        ("dynamicref-changed-def", "$.$defs.CompatGuard"),
-    ],
-)
 def test_actual_gate_cli_rejects_same_major_not_mutations(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], mutation: str, diagnostic_path: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Exercise run(), baseline loading, release validation, and the exit status together.
 
-    The baseline is a plain directory read through ``FilesystemReader`` (no git); the real
-    git-backed CLI path is ``test_actual_gate_cli_allows_additive_catalog_operation``.
+    The baseline is a plain directory read through ``FilesystemReader`` (no git) holding only
+    the latest release; the real git-backed CLI path over the full tree is
+    ``test_actual_gate_cli_allows_additive_catalog_operation``. The other ``not`` mutations are
+    compared in memory by ``test_same_major_release_comparison_reports_each_gate_not_mutation``.
     """
     repo = tmp_path / "wire-gate-repo"
-    shutil.copytree(ROOT / "docs" / "schemas" / "wire", repo / "docs" / "schemas" / "wire")
-    if mutation in {"allof-changed-def", "dynamicref-changed-def"}:
-        baseline_schema_path = (
-            repo / "docs" / "schemas" / "wire" / f"v{LATEST}" / "factory-snapshot-v1.schema.json"
-        )
-        baseline_schema = json.loads(baseline_schema_path.read_text())
-        baseline_schema["$defs"]["CompatGuard"] = {
-            "$dynamicAnchor": "compat-guard",
-            "type": "object",
-        }
-        if mutation == "allof-changed-def":
-            baseline_schema["allOf"] = [{"$ref": "#/$defs/CompatGuard"}]
-        else:
-            baseline_schema["$dynamicRef"] = "#compat-guard"
-        baseline_schema_path.write_text(json.dumps(baseline_schema, indent=2) + "\n")
+    wire = _minimal_wire_tree(repo)
     baseline = tmp_path / "wire-gate-baseline"
     shutil.copytree(repo, baseline)
 
-    wire = repo / "docs" / "schemas" / "wire"
     candidate_release = wire / f"v{NEXT_PATCH}"
     shutil.copytree(wire / f"v{LATEST}", candidate_release)
     _rewrite_json(candidate_release / "release.json", release_version=NEXT_PATCH)
     fixtures = _rewrite_json(candidate_release / "conformance.json", release_version=NEXT_PATCH)
-    artifact_id = "urn:beadhive:wire-schema:factory.snapshot:1"
-    for case in fixtures["cases"]:
-        if case["artifact_id"] == artifact_id:
-            case["schema_valid"] = False
-    (candidate_release / "conformance.json").write_text(json.dumps(fixtures, indent=2) + "\n")
+    (candidate_release / "conformance.json").write_text(
+        json.dumps(_snapshot_fixtures_rejected(fixtures), indent=2) + "\n"
+    )
     index = json.loads((wire / "index.json").read_text())
     index["latest"] = NEXT_PATCH
     index["releases"].append(
@@ -843,141 +819,20 @@ def test_actual_gate_cli_rejects_same_major_not_mutations(
     (wire / "index.json").write_text(json.dumps(index, indent=2) + "\n")
 
     schema_path = candidate_release / "factory-snapshot-v1.schema.json"
-    schema = json.loads(schema_path.read_text())
-    if mutation == "root-not":
-        schema["not"] = {}
-    elif mutation == "ref-sibling-not":
-        schema["properties"]["coverage"]["not"] = {}
-    elif mutation == "allof-changed-def":
-        schema["$defs"]["CompatGuard"] = {"not": {}}
-    else:
-        schema["$defs"]["CompatGuard"] = {
-            "$dynamicAnchor": "compat-guard",
-            "not": {},
-        }
+    schema = _not_mutation_candidate(json.loads(schema_path.read_text()), "root-not")
     schema_path.write_text(json.dumps(schema, indent=2) + "\n")
 
     status = _COMPAT.run(repo, "baseline", baseline_reader=FilesystemReader(baseline))
     result = capsys.readouterr()
 
     assert status == 1, result.out + result.err
-    assert "wire-schema-compat: incompatible change:" in result.err
-    assert (
-        f"{artifact_id} {diagnostic_path}: unsupported compatibility keyword 'not' changed"
-        in result.err
-    )
+    assert result.out == ""
+    assert result.err.startswith("wire-schema-compat: incompatible change:\n")
+    assert f"  - {SNAPSHOT_ID} $: unsupported compatibility keyword 'not' changed" in result.err
     assert "initial release validated" not in result.out
     assert (baseline / "docs/schemas/wire/index.json").read_bytes() != (
         repo / "docs/schemas/wire/index.json"
     ).read_bytes()
-
-
-def _catalog_gate_candidate(
-    tmp_path: Path, mutation: str, *, use_git: bool = False
-) -> tuple[Path, Path | str, str]:
-    """Build a candidate tree; the baseline is a git branch or, by default, a plain directory."""
-    repo = tmp_path / f"catalog-gate-{mutation}"
-    wire = repo / "docs" / "schemas" / "wire"
-    shutil.copytree(ROOT / "docs" / "schemas" / "wire", wire)
-    baseline: Path | str = tmp_path / f"catalog-baseline-{mutation}"
-    if use_git:
-        (repo / "scripts").mkdir()
-        shutil.copy2(
-            ROOT / "scripts" / "check_wire_schema_compat.py",
-            repo / "scripts" / "check_wire_schema_compat.py",
-        )
-        _git(repo, "init", "-q")
-        _git(repo, "config", "user.name", "Catalog Gate Test")
-        _git(repo, "config", "user.email", "catalog-gate@example.invalid")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-qm", "immutable supported baseline")
-        _git(repo, "branch", "baseline")
-        baseline = _git(repo, "rev-parse", "baseline").stdout.strip()
-    else:
-        shutil.copytree(repo, baseline)
-
-    candidate_release = wire / f"v{NEXT_PATCH}"
-    shutil.copytree(wire / f"v{LATEST}", candidate_release)
-    _rewrite_json(candidate_release / "release.json", release_version=NEXT_PATCH)
-    _rewrite_json(candidate_release / "conformance.json", release_version=NEXT_PATCH)
-    index = json.loads((wire / "index.json").read_text())
-    index["latest"] = NEXT_PATCH
-    index["releases"].append(
-        {"version": NEXT_PATCH, "major": _MAJOR, "manifest": f"v{NEXT_PATCH}/release.json"}
-    )
-    (wire / "index.json").write_text(json.dumps(index, indent=2) + "\n")
-
-    catalog_path = candidate_release / "operation-catalog-v1.json"
-    catalog = json.loads(catalog_path.read_text())
-    catalog["catalog_version"] = f"{_MAJOR}.{_MINOR + 1}.0"
-    probe = _operation(catalog, "probe.health")
-    if mutation == "add":
-        added = deepcopy(probe)
-        added["name"] = "probe.version"
-        added["surfaces"]["mcp"]["resource"] = "beadhive://probe/version"
-        catalog["operations"].append(added)
-        diagnostic = ""
-    elif mutation == "remove":
-        catalog["operations"].remove(probe)
-        diagnostic = "$.operations[name='probe.health']: canonical operation was removed"
-    elif mutation == "identity":
-        probe["name"] = "probe.status"
-        diagnostic = "$.operations[name='probe.health']: canonical operation was removed"
-    elif mutation == "signature":
-        _operation(catalog, "config.set")["parameters"][0]["schema"]["type"] = "integer"
-        diagnostic = "$.operations[name='config.set'].parameters[0].schema.type: value changed"
-    elif mutation == "result":
-        probe["result_schema"] = "urn:beadhive:wire-schema:bh.hive-status:1"
-        diagnostic = "$.operations[name='probe.health'].result_schema: value changed"
-    elif mutation == "projection":
-        probe["surfaces"]["mcp"]["resource"] = "beadhive://probe/status"
-        diagnostic = "$.operations[name='probe.health'].surfaces.mcp.resource: value changed"
-    else:
-        catalog["policy"]["catalog_role"] = "runtime dispatcher"
-        diagnostic = "$.policy.catalog_role: value changed"
-    catalog_path.write_text(json.dumps(catalog, indent=2) + "\n")
-
-    if use_git:
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-qm", f"candidate catalog {mutation}")
-    return repo, baseline, diagnostic
-
-
-@pytest.mark.integration
-def test_actual_gate_cli_allows_additive_catalog_operation(tmp_path: Path) -> None:
-    repo, baseline, _diagnostic = _catalog_gate_candidate(tmp_path, "add", use_git=True)
-    result = subprocess.run(
-        [sys.executable, "scripts/check_wire_schema_compat.py"],
-        cwd=repo,
-        env={**os.environ, "BH_WIRE_SCHEMA_BASE_REF": "baseline"},
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert baseline != _git(repo, "rev-parse", "HEAD").stdout.strip()
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"wire-schema-compat: {LATEST} -> {NEXT_PATCH} is fully compatible" in result.stdout
-
-
-@pytest.mark.parametrize(
-    "mutation", ["remove", "identity", "signature", "result", "projection", "policy"]
-)
-def test_actual_gate_cli_rejects_breaking_catalog_changes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], mutation: str
-) -> None:
-    repo, baseline, diagnostic = _catalog_gate_candidate(tmp_path, mutation)
-    assert isinstance(baseline, Path)
-
-    status = _COMPAT.run(repo, "baseline", baseline_reader=FilesystemReader(baseline))
-    result = capsys.readouterr()
-
-    assert (baseline / "docs/schemas/wire/index.json").read_bytes() != (
-        repo / "docs/schemas/wire/index.json"
-    ).read_bytes()
-    assert status == 1, result.out + result.err
-    assert "urn:beadhive:wire-catalog:operations:1" in result.err
-    assert diagnostic in result.err
 
 
 CATALOG_GATE_MUTATIONS = {
@@ -1014,6 +869,97 @@ def _mutate_gate_catalog(catalog: dict, mutation: str) -> str:
         assert mutation == "policy"
         catalog["policy"]["catalog_role"] = "runtime dispatcher"
     return CATALOG_GATE_MUTATIONS[mutation]
+
+
+def _catalog_gate_candidate(
+    tmp_path: Path, mutation: str, *, use_git: bool = False
+) -> tuple[Path, Path | str, str]:
+    """Build a candidate tree; the baseline is a git branch or, by default, a plain directory.
+
+    The git case copies the full real wire tree (every supported release); the plain-directory
+    case holds only the latest release, which is all the same-major catalog rules compare.
+    """
+    repo = tmp_path / f"catalog-gate-{mutation}"
+    wire = repo / "docs" / "schemas" / "wire"
+    baseline: Path | str = tmp_path / f"catalog-baseline-{mutation}"
+    if use_git:
+        shutil.copytree(ROOT / "docs" / "schemas" / "wire", wire)
+        (repo / "scripts").mkdir()
+        shutil.copy2(
+            ROOT / "scripts" / "check_wire_schema_compat.py",
+            repo / "scripts" / "check_wire_schema_compat.py",
+        )
+        _git(repo, "init", "-q")
+        _git(repo, "config", "user.name", "Catalog Gate Test")
+        _git(repo, "config", "user.email", "catalog-gate@example.invalid")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", "immutable supported baseline")
+        _git(repo, "branch", "baseline")
+        baseline = _git(repo, "rev-parse", "baseline").stdout.strip()
+    else:
+        _minimal_wire_tree(repo)
+        shutil.copytree(repo, baseline)
+
+    candidate_release = wire / f"v{NEXT_PATCH}"
+    shutil.copytree(wire / f"v{LATEST}", candidate_release)
+    _rewrite_json(candidate_release / "release.json", release_version=NEXT_PATCH)
+    _rewrite_json(candidate_release / "conformance.json", release_version=NEXT_PATCH)
+    index = json.loads((wire / "index.json").read_text())
+    index["latest"] = NEXT_PATCH
+    index["releases"].append(
+        {"version": NEXT_PATCH, "major": _MAJOR, "manifest": f"v{NEXT_PATCH}/release.json"}
+    )
+    (wire / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+
+    catalog_path = candidate_release / "operation-catalog-v1.json"
+    catalog = json.loads(catalog_path.read_text())
+    diagnostic = _mutate_gate_catalog(catalog, mutation)
+    catalog_path.write_text(json.dumps(catalog, indent=2) + "\n")
+
+    if use_git:
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", f"candidate catalog {mutation}")
+    return repo, baseline, diagnostic
+
+
+@pytest.mark.integration
+def test_actual_gate_cli_allows_additive_catalog_operation(tmp_path: Path) -> None:
+    repo, baseline, _diagnostic = _catalog_gate_candidate(tmp_path, "add", use_git=True)
+    result = subprocess.run(
+        [sys.executable, "scripts/check_wire_schema_compat.py"],
+        cwd=repo,
+        env={**os.environ, "BH_WIRE_SCHEMA_BASE_REF": "baseline"},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert baseline != _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"wire-schema-compat: {LATEST} -> {NEXT_PATCH} is fully compatible" in result.stdout
+
+
+def test_actual_gate_cli_rejects_breaking_catalog_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One breaking catalog change through ``run()``: exit status 1 and the stderr report.
+
+    The other five former cases (identity, signature, result, projection, policy) are compared
+    in memory by ``test_same_major_release_comparison_reports_each_gate_catalog_mutation``.
+    """
+    repo, baseline, diagnostic = _catalog_gate_candidate(tmp_path, "remove")
+    assert isinstance(baseline, Path)
+
+    status = _COMPAT.run(repo, "baseline", baseline_reader=FilesystemReader(baseline))
+    result = capsys.readouterr()
+
+    assert (baseline / "docs/schemas/wire/index.json").read_bytes() != (
+        repo / "docs/schemas/wire/index.json"
+    ).read_bytes()
+    assert status == 1, result.out + result.err
+    assert result.out == ""
+    assert result.err.startswith("wire-schema-compat: incompatible change:\n")
+    assert f"  - {CATALOG_ID} {diagnostic}" in result.err
 
 
 @pytest.mark.parametrize("mutation", [name for name in CATALOG_GATE_MUTATIONS if name != "add"])
