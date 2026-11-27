@@ -27,11 +27,12 @@ pytest_plugins = tuple(_plugins)
 
 @pytest.fixture(autouse=True)
 def _outer_broker_environment_removed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Root tests never depend on whether the outer gate ran under slots or the local engine:
-    the broker's engine selector, lease and every grant variable are removed from the process
-    (a test that needs one sets it itself)."""
+    """Root tests never depend on whether the outer gate ran under slots or the local engine, or
+    with fail-fast: the broker's engine selector, lease, every grant variable and the caller's
+    fail-fast opt-in are removed from the process (a test that needs one sets it itself)."""
     for name in list(os.environ):
         if name.startswith("BH_GRANT_") or name in {
+            "BH_VALIDATION_FAIL_FAST",
             "BH_VALIDATION_BROKER_ENGINE",
             "BH_VALIDATION_LEASE",
         }:

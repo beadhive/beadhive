@@ -14,6 +14,7 @@ still run in their lanes. On drift it names the generator to re-run, so the fix 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import time
@@ -27,6 +28,12 @@ DESIGN = Path("docs/design")
 LEDGER = DESIGN / "config-consumer-migration-ledger.json"
 METRICS = DESIGN / "config-module-structural-metrics.json"
 EVIDENCE = DESIGN / "config-module-evidence.json"
+#: The authoritative config evidence tests. They only read the checkout (and its git history).
+EVIDENCE_TESTS = (
+    "tests/unit/modules/config/test_dependency_ledger.py",
+    "tests/unit/modules/config/test_structural_metrics.py",
+    "tests/unit/modules/config/test_module_evidence.py",
+)
 
 
 @dataclass(frozen=True)
@@ -62,6 +69,48 @@ def _command(*argv: str) -> Callable[[Path], Outcome]:
         return Outcome(result.returncode == 0, detail)
 
     return run
+
+
+#: The first ``E`` line of a failure (the assertion or exception), not the diff under it.
+_ASSERTION_HEADLINE = re.compile(r"E +(assert |[\w.]*(Error|Exception)\b)")
+
+
+def pytest_failure_detail(output: str) -> str:
+    """The failing test ids, then one headline per failure, from ``pytest --tb=short`` output.
+
+    The ledger diffs run to thousands of lines and :func:`report` prints only the first few, so
+    the diffs are dropped. Output with neither (pytest did not get as far as a test) is
+    returned whole.
+    """
+    lines = [line for line in output.splitlines() if line.strip()]
+    failed = [line for line in lines if line.startswith(("FAILED ", "ERROR "))]
+    headlines = [line for line in lines if _ASSERTION_HEADLINE.match(line)]
+    return "\n".join(failed + headlines or lines)
+
+
+def _evidence_tests(root: Path) -> Outcome:
+    """Run :data:`EVIDENCE_TESTS` in the hermetic fence, like every other test run here."""
+    result = subprocess.run(
+        [
+            "bash",
+            "scripts/hermetic.sh",
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:cacheprovider",
+            *EVIDENCE_TESTS,
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return Outcome(result.returncode == 0, pytest_failure_detail(result.stdout + result.stderr))
 
 
 def module_evidence_errors(evidence: dict, ledger: dict, metrics: dict) -> list[str]:
@@ -125,6 +174,15 @@ CHECKS: tuple[Check, ...] = (
         str(EVIDENCE),
         f"regenerate {LEDGER} first, then copy its current counts into {EVIDENCE} by hand",
         _module_evidence,
+    ),
+    Check(
+        "config evidence assertions",
+        "literals pinned by the config evidence tests (counts, line numbers, fan-in ceiling)",
+        "any generator named above first. If this is still red, edit the pinned literal the "
+        "failing assertion names, as a reviewed change. Do not raise the production config "
+        "importer ceiling to fit: use beadhive.config_consumer_ports instead of importing "
+        "beadhive.config",
+        _evidence_tests,
     ),
     Check(
         "native impact map",

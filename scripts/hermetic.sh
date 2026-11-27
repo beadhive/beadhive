@@ -40,6 +40,12 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# The caller's validation policy is not part of the tree under test (bh-c23lc). bwrap passes the
+# environment through, so without this a seat that opts its own gate into fail-fast would also
+# change how every selective run started INSIDE the suite or the demos behaves. Stripped before
+# the first exit path, so the unfenced ones (BH_HERMETIC=0, no bwrap) get the same environment.
+unset BH_VALIDATION_FAIL_FAST
+
 if [ "${BH_HERMETIC:-1}" = "0" ]; then
     echo "⚠ hermetic: DISABLED by BH_HERMETIC=0 — this run may write outside ${REPO}" >&2
     exec "$@"
