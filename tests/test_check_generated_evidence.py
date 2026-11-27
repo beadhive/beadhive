@@ -97,9 +97,56 @@ def test_every_shipped_check_names_a_generator_and_an_artifact() -> None:
     names = [check.name for check in MODULE.CHECKS]
 
     assert len(names) == len(set(names))
-    assert {"config dependency ledger", "config module evidence", "native impact map"} <= set(names)
+    assert {
+        "config dependency ledger",
+        "config module evidence",
+        "config evidence assertions",
+        "native impact map",
+    } <= set(names)
     assert all(check.artifact and check.regenerate for check in MODULE.CHECKS)
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     assert "generated-evidence-check:\n    uv run python scripts/check_generated_evidence.py" in (
         justfile
+    )
+
+
+def test_evidence_assertions_cover_every_config_evidence_test_file() -> None:
+    """A currency-only precheck passed a regenerated tree that its pinned literals fail
+    (bh-c23lc), so each of those test files must run in the precheck."""
+    assert all((ROOT / path).is_file() for path in MODULE.EVIDENCE_TESTS)
+    on_disk = {
+        path.relative_to(ROOT).as_posix()
+        for pattern in ("test_dependency_ledger.py", "test_structural_metrics.py")
+        for path in (ROOT / "tests/unit/modules/config").glob(pattern)
+    }
+    assert on_disk | {"tests/unit/modules/config/test_module_evidence.py"} == set(
+        MODULE.EVIDENCE_TESTS
+    )
+
+
+def test_pytest_failure_detail_is_the_failed_tests_then_one_headline_each() -> None:
+    output = (
+        "FF\n___ t ___\nx.py:1: in t\n"
+        "E   assert 95 < 95\n"
+        "___ u ___\n"
+        "E   AssertionError: assert {1} == {2}\n"
+        "E     Extra items in the left set:\n"
+        "E     ?           ^\n"
+        "FAILED x.py::t - assert 95 < 95\n"
+        "FAILED x.py::u - AssertionError\n"
+    )
+
+    assert MODULE.pytest_failure_detail(output).splitlines() == [
+        "FAILED x.py::t - assert 95 < 95",
+        "FAILED x.py::u - AssertionError",
+        "E   assert 95 < 95",
+        "E   AssertionError: assert {1} == {2}",
+    ]
+
+
+def test_pytest_failure_detail_keeps_everything_when_no_test_was_reached() -> None:
+    output = "\nbash: scripts/hermetic.sh: No such file or directory\n"
+
+    assert MODULE.pytest_failure_detail(output) == (
+        "bash: scripts/hermetic.sh: No such file or directory"
     )
