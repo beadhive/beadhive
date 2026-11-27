@@ -320,6 +320,87 @@ authority, original compare-and-swap and expiry policy. Preserve the same host,
 frame, actor, key, branches and leases across config cutover; do not reset or
 re-enroll an incumbent as a migration shortcut.
 
+### Ask before switching: `bh host release-check`
+
+A grant that does not admit a new release lets every build, copy and switch step pass and then
+refuses each beat, so the frame's session lapses. Ask first, on the frame, with the `bh` that is
+running now:
+
+```sh
+bh host release-check <version|digest> [--digest sha256:…] [--json]
+```
+
+**Switch only on exit 0.** It reads this frame's verified authority and applies the beat's own
+rules, the same functions `heartbeat_report.generate` calls: this host is the grant's holder,
+the release passes (exact digest pin, or `release_policy` plus an active release-catalog row `AS
+OF` the verified head), and the committed host manifest matches the grant and names a release the
+grant admits. The installed release is never consulted.
+
+Best is to judge the exact artifact. Build the new environment, measure it with its own
+interpreter, then ask with both halves:
+
+```sh
+<new-env>/bin/python -c 'from beadhive.release_measurement import installed_release as m; print(m())'
+bh host release-check 0.41.1 --digest sha256:<measured>
+```
+
+(`scripts/release-manifest.py` computes the same digest from a wheel.)
+
+| What you pass | Exact pin | `release_policy` |
+|---|---|---|
+| `VERSION --digest D` | the digest decides; the version is not part of the rule (`id_checked: false`) | that exact pair is judged |
+| `D` alone | judged | the version is taken from the catalog; refused `ambiguous_digest` if several versions hold `D` |
+| `VERSION` alone | refused `digest_required`, even for the grant's own reference version | the catalog's active digest for the version is judged and reported; compare it with what you will install |
+
+A version must be written as an install reports it (`0.41.1`, not `v0.41.1`); a digest is
+`sha256:` and 64 lowercase hex digits.
+
+| Exit | `outcome` | `reason` values |
+|---|---|---|
+| 0 | `admitted` | `admitted` |
+| 1 | `refused`: the grant was read and would not admit it here | `pin_mismatch`, `digest_required`, `release_not_catalogued`, `outside_release_policy`, `ambiguous_digest`, `identity_mismatch`, `manifest_unavailable`, `manifest_mismatch`, `no_current_grant`, `unprovisioned_principal`, `grant_retired` |
+| 2 | (CLI usage error, no payload) | a malformed argument |
+| 3 | `undetermined`: something could not be read or verified | `configuration_unavailable`, `unsupported_hq`, `authority_unavailable`, `authority_unverified`, `authority_refused`, `unknown_catalog`, `unsupported_policy`, `catalog_unavailable`, `manifest_unreadable`, `check_failed` |
+
+`--json` prints one document with every key always present (`schema_version` 1, `command`
+`host release-check`):
+
+| Key | Value |
+|---|---|
+| `admitted`, `outcome`, `reason`, `detail` | the verdict; `detail` is fixed bh text, never transport or config error text |
+| `release` | `{requested, id, digest, id_checked}`: what you passed and what was judged; unknown halves are `null` |
+| `route` | `sql`, `api` or `null` (configuration unreadable) |
+| `authority` | `{head, mode}` (`mode`: `signed` or `trusted`), or `null` if none was read |
+| `grant` | `{frame_id, epoch, state, basis, release, release_policy}` (`basis`: `pin` or `release_policy`), or `null` |
+| `catalog_row` | the row that judged the asked release (`{catalog, version, measured_digest, status, algorithm, active_digests}`), or `null` |
+| `not_proven` | the limits below, as strings |
+
+**Routes.** Both `hq.route: sql` (this host's SQL frame runtime) and `hq.route: api`
+(hq-service). On `api` it uses only `GET /authority`, `GET /eligibility/{frame}`, `GET /config`
+and `GET /release-catalog/{catalog}` (with a measured release for the verdict row, without one to
+complete a lone version or digest). It never reads `/hive-leases`. As for the beat on this route,
+the client verifies the authority signature (in `signed` mode) and restore floor, authority
+expiry is hq-service's check, and the catalog row is as hq-service serves it. A Git HQ host has
+no such admission to ask about and gets `unsupported_hq`.
+
+**No writes.** It sends no beat, session renewal, evidence or HQ write. Like every verified
+authority read, it may advance this host's local restore floor and learned fleet authority mode.
+
+**`admitted` does not prove:**
+
+- that the grant, committed manifest or catalog stay as read until the switch and the next beat;
+- that the switched install measures that digest and reports that version (nothing is built or
+  measured here);
+- that the *target* release applies the same rule: the running `bh` judges. A downgrade to a
+  release older than `release_policy` support would apply an exact pin instead;
+- the rest of the beat: hive readiness and other conformance checks, session capacity, the
+  signing key, session renewal, transport and the receiver's or hq-service's acceptance;
+- the catalog row's Sigstore provenance, which is not re-verified here;
+- in `trusted` mode, the authority's signature or expiry.
+
+`BH_HQ_AUTHORITY_ENFORCE=false` waives eligibility predicates, not the beat's release rule, so
+the verb still applies the rule.
+
 ## Add another machine
 
 Git compatibility mode uses the Git HQ remote and its explicit clone path.
