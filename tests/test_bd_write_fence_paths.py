@@ -248,3 +248,165 @@ def test_a_parentless_create_keeps_the_intake_tier_on_a_legacy_hive(
     the lease model — on every create path alike."""
     assert WRITES[path](tmp_path) == 0
     assert leased_elsewhere
+
+
+# ---- a bd global flag cannot turn a write into a read (bh-phghi review) --------------------
+# bd's value-taking global flags CONSUME the next token, so `bd --mem-profile show update tt-1`
+# is an `update` (profile written to a file named `show`). Each spelling below hid the write
+# verb behind a read verb taken as the flag's value, or behind a flag the guard did not know.
+
+BYPASSES = [
+    ["--mem-profile", "show", "update", "tt-1", "--status", "closed"],
+    ["--mem-profile=heap", "update", "tt-1"],  # = form carries its value inline
+    ["--database", "list", "close", "tt-1"],
+    ["--database=x", "--db", "show", "update", "tt-1"],
+    ["--directory", "show", "update", "tt-1"],
+    ["--dolt-auto-commit", "list", "update", "tt-1"],
+    ["--actor", "show", "update", "tt-1"],
+    ["-C", "show", "update", "tt-1"],
+    ["-qC", "show", "update", "tt-1"],  # shorthand cluster ending in a value shorthand
+    ["-vqC", "show", "close", "tt-1"],
+    ["--mem-profile", "list", "create", "x", "--parent", "tt-1"],
+    ["--actor", "show", "comments", "add", "tt-1", "hi"],
+    ["--some-future-flag", "show", "update", "tt-1"],  # unknown leading flag: fail closed
+    ["--", "show", "update", "tt-1"],
+    ["-Z", "show", "update", "tt-1"],
+    ["-qZ", "show"],
+    ["dep", "-b", "tt-1", "tt-2"],  # `dep -b` is the `dep add` shorthand
+    ["dep", "--blocks=tt-1", "list", "tt-2"],
+    ["comments", "--local-time", "add", "tt-1", "hi"],
+]
+
+
+@pytest.mark.parametrize("args", BYPASSES, ids=[" ".join(a) for a in BYPASSES])
+def test_a_global_flag_cannot_hide_a_write_from_the_fence(args, non_writer, tmp_path):
+    assert guard.is_bd_write(args) or guard.is_intake_create(args)
+    assert guard.PRIMARY_REFUSAL_MARKER in guard.bd_write_refusal(args, tmp_path / "hive", cfg={})
+    assert _passthrough(args, tmp_path) == 1
+    assert non_writer == [], "bd ran despite the writer fence"
+
+
+GLOBAL_FLAG_READS = [
+    ["--json", "show", "tt-1"],
+    ["--json=true", "list"],
+    ["-q", "list"],
+    ["-qv", "show", "tt-1"],
+    ["-V"],
+    ["--help"],
+    ["--no-color", "--quiet", "--readonly", "--sandbox", "--global", "list"],
+    ["--ignore-schema-skew", "--cpu-profile", "--verbose", "ready"],
+    ["--actor", "ops/a", "show", "tt-1"],
+    ["--actor=ops/a", "list"],
+    ["--db", "/tmp/x.db", "--database", "beads", "show", "tt-1"],
+    ["--mem-profile", "/tmp/heap", "--dolt-auto-commit=off", "list"],
+    ["-C", "/hive", "show", "tt-1"],
+    ["-C/hive", "show", "tt-1"],
+    ["-C=/hive", "list"],
+    ["-qC", "/hive", "show", "tt-1"],
+    ["-qC/hive", "list"],
+    ["comments", "--local-time", "tt-1"],
+    ["dep", "--json", "list", "tt-1"],
+    ["dep", "--no-cycle-check", "tree", "tt-1"],
+    ["dolt", "--actor", "ops/a", "pull"],
+]
+
+
+@pytest.mark.parametrize("args", GLOBAL_FLAG_READS, ids=[" ".join(a) for a in GLOBAL_FLAG_READS])
+def test_known_global_flags_on_a_read_are_never_fenced(args, non_writer, tmp_path):
+    assert not guard.is_bd_write(args)
+    assert guard.bd_write_refusal(args, tmp_path / "hive", cfg={}) == ""
+
+
+@pytest.mark.parametrize(
+    ("args", "verb"),
+    [
+        (["--mem-profile", "show", "update"], "update"),
+        (["--mem-profile=show", "update"], "update"),
+        (["-C/x", "list"], "list"),
+        (["-qCdir", "list"], "list"),
+        (["-q=true", "list"], "list"),
+        (["--json", "--json"], ""),
+        ([], ""),
+        (["--bogus", "list"], guard.UNPARSED_VERB),
+        (["-", "list"], guard.UNPARSED_VERB),
+    ],
+)
+def test_bd_verb_skips_exactly_bds_global_flags(args, verb):
+    assert guard.bd_verb(args) == verb
+
+
+def test_the_flag_sets_match_the_pinned_bd_help():
+    """The sets are bd 1.3.0's `bd --help` "Flags:" block (the floor, :mod:`bd_floor`)."""
+    assert guard.BD_GLOBAL_VALUE_FLAGS == {
+        "--actor",
+        "--database",
+        "--db",
+        "--directory",
+        "--dolt-auto-commit",
+        "--mem-profile",
+    }
+    assert guard.BD_GLOBAL_BOOL_FLAGS == {
+        "--cpu-profile",
+        "--global",
+        "--help",
+        "--ignore-schema-skew",
+        "--json",
+        "--no-color",
+        "--quiet",
+        "--readonly",
+        "--sandbox",
+        "--verbose",
+        "--version",
+    }
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["dolt", "--actor", "ops/a", "push", "--force"],
+        ["--actor", "dolt", "dolt", "push", "-f"],
+        ["vc", "--db=x", "merge", "main"],
+    ],
+)
+def test_a_global_flag_value_cannot_hide_a_break_glass_form(args):
+    assert guard.break_glass_form(args)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["github", "--actor", "ops/a", "push", "--issues", "a,b"],
+        ["--actor", "x", "github", "sync"],
+        ["--bogus", "x", "github", "push", "--issues", "a"],
+    ],
+)
+def test_a_global_flag_cannot_hide_a_github_publish(args):
+    assert guard.publish_refusal(args, "dev/a") is not None
+    assert guard.publish_refusal(args, "contrib/a") is not None
+    assert guard.public_store_github_refusal(args) is not None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--mem-profile", "show", "create", "x"],
+        ["--bogus", "show"],
+        ["-qC", "list", "update", "tt-1"],
+    ],
+)
+def test_a_global_flag_cannot_smuggle_a_write_past_the_hub_guard(args):
+    with pytest.raises(typer.Exit):
+        guard.guard_hub(args)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-qC", "/hive", "mol", "squash", "x-wisp-1"],
+        ["--mem-profile=f", "mol", "squash", "x-wisp-1"],
+        ["--bogus", "value", "mol", "squash", "x-wisp-1"],
+        ["--directory", "squash", "mol", "wisp", "gc", "--closed"],
+    ],
+)
+def test_a_global_flag_cannot_hide_a_wisp_cleanup(args):
+    assert bd_mod._is_guarded_wisp_cleanup(args)

@@ -876,8 +876,10 @@ def guard_claim_epoch(record, hive: str = "", *, cfg=None, verb: str = "") -> No
 
 
 def _positionals(args) -> list[str]:
-    """The positional (non-flag) tokens of a bd arg vector, order-stable."""
-    return [a for a in args if not a.startswith("-")]
+    """The positional (non-flag) tokens of a bd arg vector, order-stable. A bd GLOBAL flag's
+    value is not a positional (`dolt --actor x push` is `dolt push`, bh-phghi); a subcommand's
+    own value flag still leaves its value here, which the callers' shape checks tolerate."""
+    return [a for a in strip_bd_global_flags(args) if not a.startswith("-")]
 
 
 def is_contributor(actor: str) -> bool:
@@ -965,8 +967,7 @@ def guard_hub(args, *, label: str = "hub") -> None:
     `report._target` creates a bead in an uncloned hive's cache and pushes it back to that
     hive's own remote (bh-3dyo9), which is correct and must keep working. It is only the
     AGGREGATE, where a created bead belongs to no hive at all, that issues nothing."""
-    positionals = _positionals(args)
-    verb = positionals[0] if positionals else ""
+    verb = bd_verb(args)  # UNPARSED_VERB (an unknown leading flag) is refused: fail closed
     if not verb or verb in READ_VERBS or verb in HYDRATION_VERBS:
         return
     typer.echo(_hub_refusal(args, verb, label), err=True)
@@ -998,6 +999,12 @@ def publish_refusal(args, actor: str) -> str | None:
     `contributor` seat's gated publish path reuses it so the write-guard is single-owned and the two
     can never disagree about who may publish or how (contributor seat + single-item only)."""
     positionals = _positionals(args)
+    if bd_verb(args) == UNPARSED_VERB and "github" in positionals:
+        return (
+            "a `bd github` invocation with a flag before the verb that is not one of bd's global "
+            "flags is refused — the guard cannot tell which token is the verb (bh-phghi). Put "
+            "command flags after the subcommand."
+        )
     if len(positionals) < 2 or positionals[0] != "github":
         return None
     sub = positionals[1]
@@ -1047,9 +1054,12 @@ def public_store_github_refusal(args) -> str | None:
     every other github sub-verb are refused regardless of seat — unlike
     :func:`publish_refusal`, no seat may publish from a projection store."""
     positionals = _positionals(args)
-    if not positionals or positionals[0] != "github":
+    unparsed = bd_verb(args) == UNPARSED_VERB  # an unknown leading flag fails closed (bh-phghi)
+    if not unparsed and (not positionals or positionals[0] != "github"):
         return None
-    sub = positionals[1] if len(positionals) > 1 else ""
+    if unparsed and "github" not in positionals:
+        return None
+    sub = positionals[1] if len(positionals) > 1 and not unparsed else ""
     flags = [a.split("=", 1)[0] for a in args if a.startswith("-")]
     if sub == "sync" and len(positionals) == 2 and "--pull-only" in flags:
         if set(flags) <= _PUBLIC_PULL_FLAGS:
@@ -1142,20 +1152,121 @@ _BD_WRITE_SUBCOMMANDS = {"comments": frozenset({"add"})}
 # first ready issue, `bd duplicates --auto-merge` merges every duplicate group it finds.
 _BD_WRITE_FLAGS = {"ready": frozenset({"--claim"}), "duplicates": frozenset({"--auto-merge"})}
 
+# The boolean LOCAL flags of the verbs above whose subcommand slot is classified (`bd comments
+# --help`, `bd dep --help` on the pinned bd 1.3.0): they may precede the subcommand without
+# shifting it. Any other flag there fails closed (see :func:`is_bd_write`).
+_BD_LOCAL_BOOL_FLAGS = {
+    "comments": frozenset({"--local-time"}),
+    "dep": frozenset({"--no-cycle-check"}),
+}
+
+
+# bd's Cobra PERSISTENT (global) flags, exactly as `bd --help` lists them under "Flags:" for the
+# bd floor this repo pins (1.3.0, :mod:`beadhive.bd_floor`). A persistent flag is valid before,
+# between or after subcommands, and a value-taking one CONSUMES the next token — so a classifier
+# that does not know one reads its value as the verb: `bd --mem-profile show update <id>` is an
+# `update` (the profile goes to a file named `show`), not a `show` (bh-phghi). Keep these in step
+# with `bd --help` when the floor moves; a flag bd adds later is unknown here, and an unknown
+# flag before the verb fails CLOSED (see :func:`bd_verb`).
+#
+# pflag spellings handled: `--flag value`, `--flag=value`, a bool `--flag` or `--flag=<bool>`,
+# the shorthand `-C value` / `-C=value` / `-Cvalue`, and a shorthand cluster (`-qv`, `-qC dir`,
+# `-qCdir`) where only the LAST shorthand may take a value.
+BD_GLOBAL_VALUE_FLAGS = frozenset(
+    {"--actor", "--database", "--db", "--directory", "--dolt-auto-commit", "--mem-profile"}
+)
+BD_GLOBAL_BOOL_FLAGS = frozenset(
+    {
+        "--cpu-profile",
+        "--global",
+        "--help",
+        "--ignore-schema-skew",
+        "--json",
+        "--no-color",
+        "--quiet",
+        "--readonly",
+        "--sandbox",
+        "--verbose",
+        "--version",
+    }
+)
+_BD_GLOBAL_VALUE_SHORTHANDS = frozenset({"C"})  # -C, --directory
+_BD_GLOBAL_BOOL_SHORTHANDS = frozenset({"h", "q", "v", "V"})  # --help --quiet --verbose --version
+
+#: What :func:`bd_verb` returns when a token before the verb is not one of bd's global flags.
+#: Never a read verb, never ``""`` (which means "no verb: bd prints help"), so every write
+#: predicate treats the invocation as a WRITE: an unrecognised flag cannot turn one into a read.
+UNPARSED_VERB = "<unparsed-bd-flag>"
+
+
+def _bd_global_flag_width(args: list[str], index: int) -> int:
+    """How many tokens the bd global flag at ``args[index]`` spans (1 or 2), or 0 when the
+    token is not one of bd's global flags (an unknown flag, ``--``, or a bare ``-``)."""
+    token = args[index]
+    if token.startswith("--"):
+        name, equals, _value = token.partition("=")
+        if name in BD_GLOBAL_BOOL_FLAGS:
+            return 1
+        if name in BD_GLOBAL_VALUE_FLAGS:
+            return 1 if equals or index + 1 >= len(args) else 2
+        return 0
+    cluster = token[1:]
+    if not cluster:
+        return 0
+    for position, letter in enumerate(cluster):
+        if letter in _BD_GLOBAL_VALUE_SHORTHANDS:
+            inline = position + 1 < len(cluster)  # -Cdir / -C=dir carry the value inline
+            return 1 if inline or index + 1 >= len(args) else 2
+        if letter not in _BD_GLOBAL_BOOL_SHORTHANDS:
+            return 0
+        if cluster[position + 1 : position + 2] == "=":
+            return 1  # -q=true: the rest of the token is the bool's value
+    return 1
+
+
+def _bd_command(args) -> tuple[int, str]:
+    """``(index, verb)`` of bd's subcommand in `args`, skipping leading global flags.
+
+    ``(len(args), "")`` when there is none (bare `bh bd`, or known global flags only);
+    ``(index, UNPARSED_VERB)`` when the token at ``index`` is a flag that is not one of bd's
+    global flags — fail closed: the classifier cannot know whether it takes a value."""
+    tokens = [str(token) for token in args or []]
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if not token.startswith("-"):
+            return index, token
+        width = _bd_global_flag_width(tokens, index)
+        if not width:
+            return index, UNPARSED_VERB
+        index += width
+    return len(tokens), ""
+
 
 def bd_verb(args) -> str:
-    """The bd subcommand in `args`, ignoring leading global flags (`-C <dir>`, `--actor x`).
-    Empty when there is none (a bare `bh bd`, or flags only)."""
-    skip_value = False
-    for token in args or []:
-        if skip_value:
-            skip_value = False
+    """The bd subcommand in `args`, skipping leading bd global flags and their values
+    (`-C <dir>`, `--actor=x`, `--mem-profile f`). Empty when there is none (a bare `bh bd`, or
+    known global flags only); :data:`UNPARSED_VERB` when a leading flag is not one of bd's
+    global flags, so the caller treats it as a write."""
+    return _bd_command(args)[1]
+
+
+def strip_bd_global_flags(args) -> list[str]:
+    """`args` with every bd global flag (and its value) removed, wherever it appears — a
+    persistent flag is valid between subcommands too (`mol --actor ops/a squash`). Any other
+    flag stays in the stream, so a shape the classifier does not know stays unrecognised."""
+    tokens = [str(token) for token in args or []]
+    out: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        width = _bd_global_flag_width(tokens, index) if token.startswith("-") else 0
+        if width:
+            index += width
             continue
-        if token.startswith("-"):
-            skip_value = token in ("-C", "--actor", "--db", "-r", "--repo")
-            continue
-        return token
-    return ""
+        out.append(token)
+        index += 1
+    return out
 
 
 # ---- the intake tier (bh-lkbas) --------------------------------------------------------
@@ -1303,25 +1414,31 @@ def is_bd_write(args) -> bool:
     to serialize — see :data:`BD_READ_VERBS` for why an unknown verb counts as a write,
     :func:`is_intake_create` for the one authoring write left ungated, and
     :func:`is_store_sync` for why moving the store is not authoring."""
-    verb = bd_verb(args)
+    index, verb = _bd_command(args)
     if not verb:
-        return False  # bare `bh bd` / flags only: bd prints help, writes nothing
+        return False  # bare `bh bd` / known global flags only: bd prints help, writes nothing
+    if verb == UNPARSED_VERB:
+        return True  # an unrecognised flag before the verb fails closed (bh-phghi)
     if is_intake_create(args):
         return False  # filing a fresh top-level bead cannot collide: no lease required
     if is_store_sync(args):
         return False  # moving the store, not authoring in it (see is_store_sync)
     if verb not in BD_READ_VERBS:
         return True
-    rest = list(args)[list(args).index(verb) + 1 :]
+    rest = [str(a) for a in args][index + 1 :]
     flags = {a.split("=", 1)[0] for a in rest if a.startswith("--")}
     if flags & _BD_WRITE_FLAGS.get(verb, frozenset()):
         return True
-    if bd_verb(rest) in _BD_WRITE_SUBCOMMANDS.get(verb, frozenset()):
+    if verb not in _BD_WRITE_SUBCOMMANDS and verb not in _BD_READ_SUBCOMMANDS:
+        return False
+    # The subcommand slot, past the verb's own boolean flags; any other flag there fails closed
+    # (`dep -b X Y` is the `dep add` shorthand, and an unknown flag may take the slot's value).
+    local = _BD_LOCAL_BOOL_FLAGS.get(verb, frozenset())
+    sub = bd_verb([a for a in rest if a.split("=", 1)[0] not in local])
+    if sub == UNPARSED_VERB or sub in _BD_WRITE_SUBCOMMANDS.get(verb, frozenset()):
         return True
     subs = _BD_READ_SUBCOMMANDS.get(verb)
-    if subs is None:
-        return False
-    return bd_verb(rest) not in subs
+    return subs is not None and sub not in subs
 
 
 def is_replica_bootstrap(args, cwd, *, cfg=None) -> bool:
