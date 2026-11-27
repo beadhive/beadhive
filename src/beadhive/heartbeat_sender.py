@@ -83,6 +83,7 @@ from pathlib import Path
 
 from . import heartbeat_conformance as hc
 from . import service_units
+from .heartbeat_diagnostics import describe
 
 SYSTEMD_BEAT = "beadhive-heartbeat"
 SYSTEMD_CONFORMANCE = "beadhive-heartbeat-conformance"
@@ -424,8 +425,8 @@ def _renew(*, loop: bool, interval: float) -> int:
         stop = threading.Event()
 
         def report(exc: BaseException) -> None:
-            # Transport exceptions may carry credential references: print the class only.
-            print(f"session renewal failed ({type(exc).__name__}); retrying", file=sys.stderr)
+            # Transport exceptions may carry credential references: allow-listed text only.
+            print(f"session renewal failed ({describe(exc)}); retrying", file=sys.stderr)
 
         renewer.run(interval_s=interval, stop=stop.wait, on_error=report)
         return 0
@@ -447,6 +448,14 @@ def _publish_evidence() -> None:
         publish_session_evidence(**kwargs)
     except NotSwitched:
         return
+
+
+def _print_refusal(what: str, exc: BaseException) -> None:
+    # Never ``str(exc)``: see heartbeat_diagnostics for what may be printed.
+    print(
+        f"{what} refused: {describe(exc)}; verify grant, configuration and runtime",
+        file=sys.stderr,
+    )
 
 
 def _free_sessions(value: str) -> int:
@@ -502,19 +511,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(status(), sort_keys=True))
         try:
             _publish_evidence()
-        except Exception:
-            print(
-                "session evidence refused; verify grant, configuration and runtime", file=sys.stderr
-            )
+        except Exception as exc:
+            _print_refusal("session evidence", exc)
             return 1
         return 0
     if args.verb == "renew":
         try:
             return _renew(loop=args.loop, interval=args.interval)
-        except Exception:
-            print(
-                "session renewal refused; verify grant, configuration and runtime", file=sys.stderr
-            )
+        except Exception as exc:
+            _print_refusal("session renewal", exc)
             return 1
     if args.verb == "beat":
         from .heartbeat_report import api_route

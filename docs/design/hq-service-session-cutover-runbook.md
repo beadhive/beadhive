@@ -249,18 +249,23 @@ the verification renew.
 
 ### What the operator sees on failure
 
-Both sender messages are generic, exit 1, and do **not** print the refusal code:
+Each sender message is one stderr line naming the failure, and exits 1:
 
-- `session renewal refused; verify grant, configuration and runtime` (renew verb).
-- `session evidence refused; verify grant, configuration and runtime` (conformance verb).
-- `renew --loop` instead prints `session renewal failed (<ExceptionClass>); retrying` and goes
-  on at the next interval.
+- `session renewal refused: <failure>; verify grant, configuration and runtime` (renew verb).
+- `session evidence refused: <failure>; verify grant, configuration and runtime` (conformance
+  verb).
+- `renew --loop` instead prints `session renewal failed (<failure>); retrying` and goes on at
+  the next interval.
 
-The sender never prints the refusal code, and **a production frame has no way to read it**:
-no verb shows it. The code is in the service's error envelope (`{"error":{"code",...}}`), so the
-source is the service side (its logs, or the envelope if you can see the response); this runbook
-did not verify what the service logs. The table below says what each code means once you have
-it. Registry: the corpus copy `tests/fixtures/hq_service_contract/session_v1/refusal-codes.json`
+`<failure>` is the exception class, bracketed facts, the message, then one `; caused by ...` per
+underlying failure (bh-y65wd). A refusal in the service's error envelope
+(`{"error":{"code",...}}`) shows `[hq-service refusal code=<code>, HTTP <status>]`; a refusal bh
+decided itself shows `[refusal code=<code>]`. A failure before any request, such as a local
+`HeartbeatError`, shows under `HqUnavailable: renew_session: no beat available (<category>)`.
+The text is never the raw exception (`beadhive.heartbeat_diagnostics`): only bh's own fixed
+messages are printed. `(detail withheld)` or `(message withheld)` stands for anything else,
+including the service's message and `details.reason`, which stay on the service side. The table
+below says what each code means. Registry: the corpus copy `tests/fixtures/hq_service_contract/session_v1/refusal-codes.json`
 (the service's `conformance/session/v1/refusal-codes.json`) and `conformance/http/v1/codes.json`;
 the adapter's `RENEW_REFUSALS` and `EVIDENCE_REFUSALS` carry most of the same names (not
 `upstream_authentication_failed`, 401, which is in neither set). All are non-retryable. HTTP

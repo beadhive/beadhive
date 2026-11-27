@@ -18,6 +18,7 @@ from ruamel.yaml import YAML
 
 from . import config, heartbeat_conformance, host, hosts, registry
 from .config_validate import validate_config
+from .heartbeat_diagnostics import with_origin
 from .hq_framelease_contracts import DOMAIN_V2, HeartbeatError, HeartbeatLease
 from .release_measurement import installed_release
 from .release_policy import admits
@@ -480,9 +481,12 @@ def generate(
 
         if isinstance(exc, SessionOnlyIncarnation):
             raise
-        raise CategorisedHeartbeatError(
-            refusal_category(exc),
-            "measured heartbeat unavailable; verify local configuration and SQL authority",
+        raise with_origin(
+            CategorisedHeartbeatError(
+                refusal_category(exc),
+                "measured heartbeat unavailable; verify local configuration and SQL authority",
+            ),
+            exc,
         ) from None
 
 
@@ -817,7 +821,8 @@ def port_evidence(plane, anchor, route: str, lease=None):
         )
     except HeartbeatError as exc:
         if route == "api":
-            raise HqUnavailable(f"no beat report to post ({refusal_category(exc)})") from None
+            error = HqUnavailable(f"no beat report to post ({refusal_category(exc)})")
+            raise with_origin(error, exc) from None
         measured = installed_release()
         return EvidenceReport(
             {
