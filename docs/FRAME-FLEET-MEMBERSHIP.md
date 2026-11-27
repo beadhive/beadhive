@@ -228,6 +228,23 @@ and `--confirm`; use `check` to read back protected state. `drain apply` also
 requires `--deadline`. `frame-retire` is frame lifecycle retirement; `bh host
 retire` is the separate host-local decommission workflow.
 
+**Writer placements stay on the incarnation** (`bh-7e01c`). A hive's writer placement (its HQ
+host lease) names a `host_id`, so a frame that joins with a new incarnation, for example on a
+route cut-over, leaves every placement on the old one. Neither the join nor the retirement
+moves or releases a placement: only the new holder's own two-phase adopt does. Both say so
+instead of staying silent:
+
+- `bh hq authority join` (and the join inside `bh host init` / `bh hq push`) reports each hive
+  whose placement still names an earlier incarnation of the same frame, under
+  `writer_placements` in its JSON and as a `⚠` line on stderr, with the command that carries it
+  over: `bh host lease adopt <hive>` on the new incarnation once the old one is retired or
+  quarantined (no `--force` needed), or the retirement to run first.
+- `bh host frame-retire plan|check|apply` warns when the incarnation it retires still holds a
+  placement, names each hive and the adopt to run on its new holder, and adds
+  `writer_placements` to the plan and check JSON. The retirement is not refused: retiring is
+  what lets the new holder adopt the placement without `--force`. A placement that could not be
+  read is named too; a read failure never blocks the retirement.
+
 An observation is not an admission. The sender publishes a signed bounded
 heartbeat, for example `bh host heartbeat /run/beadhive/heartbeat.json`. Its
 record binds frame ID, canonical HQ ID (v2), host incarnation, substrate

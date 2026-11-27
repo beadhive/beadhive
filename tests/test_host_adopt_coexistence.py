@@ -447,3 +447,59 @@ def test_a_released_primary_is_a_planned_handoff_and_reclaims_nothing(world):
     plan = outcome.coexistence.step2.reclaim
     assert plan is not None and not plan.applied and "planned handoff" in plan.skipped
     assert data.bumps[0].reclaim is None
+
+
+# ---- --force over a placement that moved between the read and the CAS (bh-lnd5t) ----------
+
+
+def _renew_after_first_read(world, monkeypatch, *, at):
+    """The holder renews right after the coexistence adopt's placement read: its CAS token is
+    then stale although nobody adopted (a renew keeps the epoch)."""
+    real = host_adopt.host_lease.read_record
+    moved = []
+
+    def read_then_renew(remote, prefix, *, cwd):
+        result = real(remote, prefix, cwd=cwd)
+        if not moved:
+            moved.append(True)
+            host_lease.renew(remote, prefix, host_id=HOST_A, cwd=cwd, ttl=TTL, at=at)
+        return result
+
+    monkeypatch.setattr(host_adopt.host_lease, "read_record", read_then_renew)
+
+
+def test_forced_adopt_reaches_takeover_when_placement_moved_after_its_read(world, monkeypatch):
+    data = _cut_over(world)
+    _renew_after_first_read(world, monkeypatch, at=T0 + 1)
+    outcome = _adopt(world, host_id=HOST_B, at=T0 + 2, fence_data=data, force=True)
+    assert outcome.epoch == 2 and outcome.coexistence is not None
+    assert (_lease(world).host_id, _lease(world).epoch) == (HOST_B, 2)
+    assert (_fence(world).host_id, _fence(world).epoch) == (HOST_B, 2)
+    assert (data.remote.frame, data.remote.epoch) == (HOST_B, 2)
+
+
+def test_unforced_adopt_still_loses_when_placement_moved_after_its_read(world, monkeypatch):
+    data = _cut_over(world)
+    # A's lease has expired, so the unforced adopt proceeds — until A renews under it.
+    _renew_after_first_read(world, monkeypatch, at=T0 + TTL + 1)
+    with pytest.raises(writer_adopt.PlacementLost, match="placement moved since it was read"):
+        _adopt(world, host_id=HOST_B, at=T0 + TTL + 2, fence_data=data)
+    assert (_lease(world).host_id, _lease(world).epoch) == (HOST_A, 1)
+    assert (_fence(world).host_id, _fence(world).epoch) == (HOST_A, 1)
+    assert data.remote == writer_adopt.WriterRow(HOST_A, 1, "seed")
+
+
+def test_forced_adopt_on_the_api_route_is_refused_before_either_remote_moves(world, monkeypatch):
+    data = _cut_over(world)
+
+    class ApiPlane:
+        config_backend = "api"
+
+    fence_before, lease_before = _fence(world), _lease(world)
+    with monkeypatch.context() as patch:  # NOT monkeypatch.undo(): that drops the BH_HOME sandbox
+        patch.setattr(host_lease, "_frame_plane", lambda _cwd: ApiPlane())
+        with pytest.raises(host_lease.HostLeaseRejected, match="cannot take over a host lease"):
+            _adopt(world, host_id=HOST_B, at=T0 + 1, fence_data=data, force=True)
+    assert _fence(world) == fence_before
+    assert _lease(world) == lease_before
+    assert data.calls == []  # the hive's data was never read or reset

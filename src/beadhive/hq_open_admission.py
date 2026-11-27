@@ -197,6 +197,7 @@ def join(
     operator_key: str = "",
     operator: bool = False,
     handoff=None,
+    hive_targets=None,
 ) -> dict:
     """Open-admit `host_id` (idempotent: an already-admitted holder is reported, not rewritten).
 
@@ -206,33 +207,94 @@ def join(
     frame (``bh hq authority join`` passes :func:`~beadhive.hq_admission_signing.default_path`
     unless ``--record`` names one); without it an admission that needs the operator's signature
     is refused, naming that command. Refused unless this process has learned a trusted fleet
-    default."""
+    default.
+
+    ``hive_targets`` (``registry.all_hive_targets``'s ``(prefix, dir)`` pairs) turns on the
+    writer-placement report (:func:`with_prior_placements`, bh-7e01c); ``None`` reports
+    nothing."""
     open_admission_guard({})
     if admitted(plane, host_id):
-        return {"host_id": host_id, "admitted": True, "changed": False}
-    authority, key, desired, expected = request(plane, host_id, public_key)
-    if _api(plane):
-        return _join_api(
+        return with_prior_placements(
             plane,
             host_id,
-            authority,
-            key,
-            desired,
-            expected,
-            operator=operator,
-            handoff=handoff,
+            {"host_id": host_id, "admitted": True, "changed": False},
+            hive_targets,
+        )
+    authority, key, desired, expected = request(plane, host_id, public_key)
+    if _api(plane):
+        return with_prior_placements(
+            plane,
+            host_id,
+            _join_api(
+                plane,
+                host_id,
+                authority,
+                key,
+                desired,
+                expected,
+                operator=operator,
+                handoff=handoff,
+            ),
+            hive_targets,
         )
     revision = plane.admit_open(
         authority, key, desired, expected=expected, operator_key=operator_key
     )
+    return with_prior_placements(
+        plane,
+        host_id,
+        {
+            "host_id": host_id,
+            "frame_id": authority.frame_id,
+            "admitted": True,
+            "changed": True,
+            "revision": revision,
+            "mode": hq_authority_enforce.mode(),
+        },
+        hive_targets,
+    )
+
+
+def with_prior_placements(plane, host_id: str, result: dict, hive_targets=None) -> dict:
+    """`result` plus ``writer_placements`` when an earlier incarnation of `host_id`'s frame
+    still holds hive writer placements (bh-7e01c).
+
+    A join registers a NEW incarnation (a new ``host_id``); every placement stays on the old
+    one, and nothing else in the join moves it. This does not move it either — moving a
+    placement is the new holder's own two-phase adopt — but it makes the join say so, naming per
+    hive the adopt (or the retirement first) that carries it over. Best-effort: a read failure
+    leaves `result` unchanged and never fails the join."""
+    from . import writer_placement
+
+    if hive_targets is None:
+        return result
+    try:
+        _head, state = operator_state(plane)
+        prior = writer_placement.prior_incarnations(state, host_id)
+        if not prior:
+            return result
+        placements, _unreadable = writer_placement.held_by(
+            set(prior), plane=plane, targets=hive_targets
+        )
+    except Exception:  # noqa: BLE001 - advisory: the join itself already happened
+        return result
+    if not placements:
+        return result
     return {
-        "host_id": host_id,
-        "frame_id": authority.frame_id,
-        "admitted": True,
-        "changed": True,
-        "revision": revision,
-        "mode": hq_authority_enforce.mode(),
+        **result,
+        "writer_placements": writer_placement.as_records(placements, prior, new_holder=host_id),
     }
+
+
+def placement_lines(result) -> list[str]:
+    """The operator-facing lines for a join result's ``writer_placements`` (bh-7e01c)."""
+    if not isinstance(result, dict):
+        return []
+    return [
+        f"writer placement for {row['hive']} still names prior incarnation {row['holder']} at "
+        f"epoch {row['epoch']} ({row['holder_state']}) — {row['recovery']}"
+        for row in result.get("writer_placements") or ()
+    ]
 
 
 def _wrong_seat(exc: Exception, method: str) -> bool:

@@ -497,8 +497,17 @@ def create(create_args, cwd) -> tuple[int, str]:
     labels) have violations, returns `(1, msg)` listing that bead's problems and runs
     nothing; otherwise `(bd's exit code, "")`. The gate is per-bead — pre-existing label
     debt elsewhere in the hive never blocks an unrelated create. Callers render `error`.
-    `--help`/`-h` always falls through — usage should print even with label violations."""
+    `--help`/`-h` always falls through — usage should print even with label violations.
+
+    THE WRITER FENCE IS HERE TOO (bh-phghi). This is the one core every create path shares —
+    `bh bd create`, `bh bd create --json` and the MCP `bd_create` tool — so the fence is decided
+    on the args this bead is ACTUALLY created with. Gating only the outer argv let
+    `create --json <file>` through as a parentless "intake" create while its payload carried
+    `parent`, and the MCP tool reached bd with no gate at all."""
     if not _is_help(create_args):
+        refusal = guard.bd_write_refusal(["create", *create_args], cwd)
+        if refusal:
+            return 1, refusal.removeprefix("✗ ")
         problems = new_bead_problems(
             config.load(), workspace_identity(cwd), _user_labels(create_args)
         )
@@ -797,63 +806,16 @@ def _import(import_args, cwd):
 
 _WISP_MOLECULE_QUERY = ["mol", "wisp", "list", "--all", "--json"]
 
-# Cobra persistent flags are valid before, between, or after subcommands. Classification cannot
-# simply discard tokens beginning with ``-``: a value such as ``ops/a`` would remain and shift the
-# command path in ``mol --actor ops/a squash``. Keep this list aligned with ``bd --help``. Unknown
-# flags stay in the token stream, making an unrecognised command shape fail harmlessly in bd.
-_BD_GLOBAL_VALUE_FLAGS = frozenset(
-    {
-        "--actor",
-        "--database",
-        "--db",
-        "--directory",
-        "--dolt-auto-commit",
-        "--mem-profile",
-        "-C",
-    }
-)
-_BD_GLOBAL_BOOL_FLAGS = frozenset(
-    {
-        "--cpu-profile",
-        "--global",
-        "--help",
-        "--ignore-schema-skew",
-        "--json",
-        "--no-color",
-        "--quiet",
-        "--readonly",
-        "--sandbox",
-        "--verbose",
-        "--version",
-        "-h",
-        "-q",
-        "-v",
-        "-V",
-    }
-)
-
 
 def _without_bd_global_flags(args) -> list[str]:
-    """Return bd's command tokens with Cobra persistent flags and their values removed."""
-    tokens = [str(token) for token in args]
-    command: list[str] = []
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        name, equals, _value = token.partition("=")
-        if name in _BD_GLOBAL_VALUE_FLAGS:
-            index += 1 if equals else 2
-            continue
-        if name in _BD_GLOBAL_BOOL_FLAGS:
-            index += 1
-            continue
-        # pflag accepts the short value form ``-C/path`` as well as ``-C /path``.
-        if token.startswith("-C") and token != "-C":
-            index += 1
-            continue
-        command.append(token)
-        index += 1
-    return command
+    """Return bd's command tokens with Cobra persistent flags and their values removed.
+
+    Cobra persistent flags are valid before, between, or after subcommands. Classification
+    cannot simply discard tokens beginning with ``-``: a value such as ``ops/a`` would remain and
+    shift the command path in ``mol --actor ops/a squash``. The flag set and the pflag spellings
+    are owned by :func:`beadhive.guard.strip_bd_global_flags` (one list, aligned with the pinned
+    ``bd --help``); unknown flags stay in the token stream."""
+    return guard.strip_bd_global_flags(args)
 
 
 def _is_guarded_wisp_cleanup(args) -> bool:
@@ -866,6 +828,10 @@ def _is_guarded_wisp_cleanup(args) -> bool:
     """
     command = _without_bd_global_flags(args)
     positionals = [token for token in command if not token.startswith("-")]
+    if guard.bd_verb(args) == guard.UNPARSED_VERB and "mol" in positionals:
+        # An unknown flag before the verb may have taken a value that now leads the stream:
+        # fail closed by classifying from the first `mol` (bh-phghi).
+        positionals = positionals[positionals.index("mol") :]
     closed = any(
         token == "--closed"
         or (

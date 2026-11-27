@@ -331,6 +331,11 @@ def adopt(
     # bh-sj2bf R5: a legacy host runs no eligibility predicate — refuse a non-owner of a
     # local-only hive here, before the fence moves (no --force override).
     host_lease.refuse_local_only(prefix, host_id)
+    # bh-lnd5t: a plane that takes no forced hive-lease request (hq.route api) refuses --force
+    # here, before either remote is touched — never after the legacy fence moved (a half-done
+    # adopt that burned an epoch on a lease that could never be forced).
+    if force:
+        host_lease.refuse_unsupported_force(prefix, cwd=hq_cwd)
 
     # ---- precondition: this host must actually CARRY the hive (bh-1atj) --------------
     # BEFORE phase 0, so a host with nothing on it cannot reach either CAS. A skip chain
