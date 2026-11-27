@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
+
+from harness.shared_build import build_count, build_once
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = ROOT / "scripts/config_dependency_ledger.py"
@@ -18,18 +21,31 @@ def _ledger_module():
     return module
 
 
-@pytest.fixture(scope="module")
-def built() -> tuple:
-    """Build the live ledger once per worker; the tests only read it."""
+LEDGER_BUILD = "config-dependency-ledger"
+
+
+@pytest.fixture(scope="session")
+def rendered_ledger(tmp_path_factory) -> str:
+    """Build the live ledger once per RUN (not per xdist worker); consumers only read the text."""
     module = _ledger_module()
-    return module, module.build_ledger()
+    return build_once(tmp_path_factory, LEDGER_BUILD, lambda: module._render(module.build_ledger()))
 
 
-def test_checked_config_dependency_ledger_is_current(built):
-    module, ledger = built
+@pytest.fixture
+def built(rendered_ledger) -> tuple:
+    """A private parsed copy per test, so no test can mutate the shared build."""
+    return _ledger_module(), json.loads(rendered_ledger)
+
+
+def test_checked_config_dependency_ledger_is_current(rendered_ledger):
+    module = _ledger_module()
     checked = module.DEFAULT_LEDGER.read_text(encoding="utf-8")
 
-    assert checked == module._render(ledger)
+    assert checked == rendered_ledger
+
+
+def test_dependency_ledger_is_built_once_per_run(rendered_ledger, tmp_path_factory):
+    assert build_count(tmp_path_factory, LEDGER_BUILD) == 1
 
 
 def test_dependency_ledger_records_honest_compatibility_and_no_ci_graduation(built):

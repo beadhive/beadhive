@@ -15,6 +15,7 @@ import pytest
 from beadhive import operation_catalog
 from beadhive.kernel import operations
 from beadhive.transport_inventory import document, registration_drift, validate_registration_drift
+from harness.shared_build import build_count, build_once
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "beadhive"
@@ -140,14 +141,10 @@ def test_checked_inventory_names_every_installed_composition_root() -> None:
             assert "tests/test_transport_inventory.py" in row["test_closure"]
 
 
-@pytest.fixture(scope="session")
-def composition_evidence(tmp_path_factory: pytest.TempPathFactory) -> dict:
-    """Render the live evidence once per worker, in-process, with a failing ``git`` first on PATH.
+COMPOSITION_BUILD = "transport-composition-evidence"
 
-    Rendering succeeding under the failing ``git`` proves the evidence needs no unreachable git
-    object; ``render()`` is the same live semantic validation ``--check`` performs.
-    """
-    fake_bin = tmp_path_factory.mktemp("failing-git")
+
+def _render_under_failing_git(fake_bin: Path) -> str:
     fake_git = fake_bin / "git"
     fake_git.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
     fake_git.chmod(0o755)
@@ -157,10 +154,23 @@ def composition_evidence(tmp_path_factory: pytest.TempPathFactory) -> dict:
 
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
-            rendered = composition_evidence_script.render()
+            return composition_evidence_script.render()
     finally:
         sys.path.remove(str(ROOT / "scripts"))
-    return json.loads(rendered)
+
+
+@pytest.fixture(scope="session")
+def composition_evidence(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    """Render the live evidence once per RUN, in-process, with a failing ``git`` first on PATH.
+
+    Rendering succeeding under the failing ``git`` proves the evidence needs no unreachable git
+    object; ``render()`` is the same live semantic validation ``--check`` performs. The render is
+    shared across xdist workers through ``build_once``; each test gets a private parsed copy.
+    """
+    fake_bin = tmp_path_factory.mktemp("failing-git")
+    return json.loads(
+        build_once(tmp_path_factory, COMPOSITION_BUILD, lambda: _render_under_failing_git(fake_bin))
+    )
 
 
 def test_live_composition_evidence_is_current_and_closes_every_root(composition_evidence) -> None:
@@ -189,10 +199,12 @@ def test_live_composition_evidence_is_current_and_closes_every_root(composition_
 
 
 def test_live_composition_evidence_does_not_require_an_unreachable_git_object(
-    composition_evidence,
+    composition_evidence, tmp_path_factory
 ) -> None:
-    # The session render ran with a failing ``git`` first on PATH and still succeeded.
+    # The shared render ran with a failing ``git`` first on PATH and still succeeded, and it was
+    # built exactly once for the whole run.
     assert composition_evidence["roots"]
+    assert build_count(tmp_path_factory, COMPOSITION_BUILD) == 1
 
 
 @pytest.mark.parametrize("surface", ROOTS)
