@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
+from . import hq_authority_enforce
 from .beadyard_identity import parse_id
 from .hq_authority_payload import authority_payload
 from .hq_framelease_contracts import DOMAIN_V2, HeartbeatLease
@@ -202,6 +203,51 @@ def verify_authority(
         raise
     except (ValueError, TypeError, InvalidSignature, binascii.Error):
         raise SqlSignatureError("protected SQL authority signature invalid") from None
+
+
+def signature_report(status: str, signer_fingerprint: str | None = None) -> dict:
+    """The signature fields of ``bh hq authority status``.
+
+    ``signed`` is derived from *status* alone: it is true only for ``verified``, and a signer
+    fingerprint is carried only then. The other statuses (``unsigned``, ``invalid``,
+    ``no_pinned_key``, ``unavailable``, ``unsupported_backend``) are all ``signed: false``.
+    """
+    verified = status == "verified"
+    return {
+        "signed": verified,
+        "signature_status": status,
+        "signer_fingerprint": signer_fingerprint if verified else None,
+    }
+
+
+def authority_signature_report(signature, *, public_key, verify) -> dict:
+    """Judge one committed authority *signature*; a signature that is only present is never
+    ``signed``.
+
+    *verify* is the route's existing signature check. It must verify under *public_key*, the
+    host-pinned operator key, and raise :class:`SqlSignatureError` for a bad signature. An
+    Ed25519 signature names no signer, so the signer is known only when that check passes: it
+    is then the holder of the key that verified. Nothing else reports a fingerprint.
+    """
+    if isinstance(signature, memoryview):
+        signature = signature.tobytes()
+    if not isinstance(signature, str | bytes) or not signature:
+        return signature_report("unavailable")
+    if hq_authority_enforce.unsigned_signature(signature):
+        return signature_report("unsigned")
+    if not public_key:
+        return signature_report("no_pinned_key")
+    try:
+        signer = fingerprint(public_key)
+    except SqlSignatureError:
+        return signature_report("no_pinned_key")
+    try:
+        verify()
+    except SqlSignatureError:
+        return signature_report("invalid")
+    except Exception:  # noqa: BLE001 - an incomplete check is never a verdict of "signed"
+        return signature_report("unavailable")
+    return signature_report("verified", signer)
 
 
 def sign_hive_request(request: dict, *, signing_key: str) -> dict:

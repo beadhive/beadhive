@@ -128,6 +128,21 @@ class SqlRuntimeOperator:
         finally:
             connection.close()
 
+    def head_signature(self, revision: str, *, deadline=None):
+        """The signature verdict of the authority row AS OF `revision`, read through the
+        authority writer (:meth:`SqlRuntimeAuthority.signature_report_at`). Read-only."""
+        connection, deadline = self._open(deadline=deadline)
+        try:
+            with connection.cursor() as cursor:
+                sql = runtime_statements(cursor)
+                self._identity(sql)
+                sql.begin()
+                report = self.authority.signature_report_at(sql, revision)
+            connection.rollback()
+            return report
+        finally:
+            connection.close()
+
     def evidence(self, frame: str, holder_identity: str, *, expected_revision: str, deadline=None):
         """Read protected registration and consecutive accepted observer receipts."""
         from .host_manifest_contracts import HostManifest

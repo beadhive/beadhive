@@ -201,6 +201,28 @@ def authority_status(plane, *, now=None, lead=None) -> dict:
     }
 
 
+def head_signature(plane, status) -> dict:
+    """``signed`` / ``signature_status`` / ``signer_fingerprint`` for the revision `status`
+    (:func:`authority_status`) reports.
+
+    Separate from :func:`authority_status` because it is one more read, which the ambient
+    warning and doctor do not need. Never raises: a failed read is ``unavailable``, and a
+    backend with no check (Git) is ``unsupported_backend``; both are ``signed: false``.
+    """
+    from .hq_sql_signatures import signature_report
+
+    revision, state = status.get("revision"), status.get("state")
+    reader = getattr(plane, "authority_signature", None)
+    if reader is None:
+        return signature_report("unsupported_backend")
+    if not revision:
+        return signature_report("unavailable")
+    try:
+        return reader(revision, state)
+    except Exception:  # noqa: BLE001 - reporting must never claim, or fail, a signature
+        return signature_report("unavailable")
+
+
 def warning_line(status, settings_file=None, plane=None) -> str:
     if status["expires_in_s"] <= 0:
         lead = f"HQ authority {status['expires_in']}; the fleet is fenced"

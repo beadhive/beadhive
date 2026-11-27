@@ -604,6 +604,13 @@ def test_committed_signed_runtime_authority_and_separate_frame_grants(tmp_path, 
             assert status["state"] == state
             assert status["authority_ready"] is True
             assert SqlControlPlane(settings, broker=Broker()).authority_status() == status
+            # bh-kpbte: the frame's runtime binding verifies the head's signature AS OF it.
+            verified = {
+                "signed": True,
+                "signature_status": "verified",
+                "signer_fingerprint": fingerprint(public),
+            }
+            assert plane.authority_signature(initial, state) == verified
             locked_settings = {
                 **settings,
                 "runtime": {**settings["runtime"], "operation_timeout": 1},
@@ -1070,6 +1077,8 @@ def test_committed_signed_runtime_authority_and_separate_frame_grants(tmp_path, 
                 ),
             }
             operator = SqlRuntimeOperator(operator_settings, broker=Broker())
+            writer_plane = SqlControlPlane(operator_settings, broker=Broker())
+            assert writer_plane.authority_signature(initial, state) == verified
             protected_record, protected_registration, protected_receipts = operator.evidence(
                 "frame-1", "host-1", expected_revision=initial
             )
