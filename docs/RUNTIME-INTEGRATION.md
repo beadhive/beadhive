@@ -271,7 +271,26 @@ The same probe is `run_conformance(factory, loop=True)` from Python, or `loop_pr
 is 0 only when every check passed. `--timeout` bounds each check (default 60 seconds). See
 [WORK.md](WORK.md#the-conformance-kit--beadhiveruntimeconformance).
 `env.seat_command` is a `work.dispatch.seat_command` template for a stand-in seat that the runtime
-must launch with the settled `bh-<role>` argv.
+must launch with the settled `bh-<role>` argv. Some checks pass the factory an env whose command
+ends with `--conformance-turn <turn>`, so launch the command of the env you are given.
+
+### Your runtime records the result
+
+Like a real seat, the stand-in only prints its `SeatRun` on stdout. It records nothing, so your
+runtime must get the result to `observe()` itself: hold the pipe and classify stdout (what
+`LocalRuntime` does), or capture it and store it through the outcome sink once the seat ends,
+including when it crashes and printed nothing. GC's subprocess provider discards stdout, so in
+production GC launches seats through `bh role --outcome-sink bead` ([above](#the-outcome-sink)),
+and that wrapper records. The kit's scratch workspace is not a registered hive, so `bh role`
+cannot run in it: GC's kit adapter must capture the stand-in's stdout itself and call
+`env.hive.record_outcome(bead_id, session_id, stdout)`. A GO therefore proves the adapter's
+launch and `observe()` mapping, not the `bh role` wrapper.
+
+Beyond the clean turns, the kit checks that the verdict is the one the seat printed (a `blocked`
+seat that exits 0 is `blocked`, and a silent exit 0 is not `done`) and that a seat which crashes
+without printing, by non-zero exit or by signal, ends terminal and not `done`. A runtime that
+reports `done` or stays `running` there fails. See
+[WORK.md](WORK.md#who-records-the-result).
 
 ### Reading the verdict
 
@@ -285,7 +304,7 @@ The runner prints a PASS or FAIL line per check, then one verdict:
 | `NO-GO` | At least one structural check failed (`same-session-id` or `no-lifecycle-writes`). | **This routes GC to Mode 2.** |
 
 Each failure names the ADR invariant it broke and its fix class: GC-fixable, structural or
-BH-side. A structural failure wins over a BH-side one, so a run with both reads `NO-GO`. The six
+BH-side. A structural failure wins over a BH-side one, so a run with both reads `NO-GO`. The nine
 checks and the loop probe's invariants, with their classes, are tabulated in
 [WORK.md](WORK.md#the-conformance-kit--beadhiveruntimeconformance). The
 outcome sink round trip is not one of them: it exercises BH's own writer and reader, never the
@@ -307,9 +326,11 @@ fails as `bh-loop`, and the pytest suite skips it.
 
 Without `bd`, the static kit falls back to a JSON `FileHive`, and a clean run prints `GO (FileHive:
 bd-level lifecycle writes NOT exercised)`. **A GO on FileHive does not exercise bd-level
-lifecycle writes**: a runtime never touches the hive's JSON files, so the check that separates
+lifecycle writes**: a runtime's `bd` writes never reach the hive's JSON files, so the check that separates
 Mode 1 from Mode 2 cannot fail there. Do not treat that verdict as the Mode 1 GO. Re-run where
-`bd` is available. To run over your own store, implement the `DisposableHive` protocol.
+`bd` is available. To run over your own store, implement the `DisposableHive` protocol; its seat
+must print only, record nothing and honor `--conformance-turn`
+([WORK.md](WORK.md#the-conformance-kit--beadhiveruntimeconformance)).
 
 ## Mode 2: the fallback
 
