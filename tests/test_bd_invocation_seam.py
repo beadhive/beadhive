@@ -113,7 +113,5 @@ def test_source_has_no_unjustified_raw_bd_invocations():
         ("registry.py", "report"),
         ("safety.py", "_bd_dolt_status_payload"),
         ("safety.py", "_bd_has_dolt_remote"),
-        ("seat.py", "write_outcome_bd"),
-        ("seat.py", "write_outcome_bd"),
         ("validate.py", "_issues_and_problems"),
     ]

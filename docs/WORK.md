@@ -838,6 +838,12 @@ Decisions 4 and 6). Every failure names the ADR invariant it broke and a fix cla
 | `on_gate_resolved` is idempotent and never re-dispatches | `gate-idempotent` | GC-fixable |
 | a restarted session answers for the same `session_id` | `same-session-id` | structural |
 | no claim, status, label, gate or other metadata write over a full turn (diffed in the bead store) | `no-lifecycle-writes` | structural |
+| `verdict_comes_from_the_seat`: a seat that prints `blocked` and exits 0 is observed `blocked`; one that exits 0 having printed nothing is not `done` | `observe-transitions` | GC-fixable |
+| `crashed_seat_nonzero_exit`: a seat that exits non-zero without printing is observed terminal and not `done` | `crashed-seat` | GC-fixable |
+| `crashed_seat_signal`: the same for a seat killed by a signal (SIGKILL) | `crashed-seat` | GC-fixable |
+
+The last three also diff the bead from the moment the held turn is released, so a lifecycle write
+made only when a seat crashes (reopening the bead, say) fails them as `no-lifecycle-writes`.
 
 The outcome sink round trip (`bh role --outcome-sink bead --session-id`) is not a kit check: it
 never calls the runtime (only the hive's writer and BH's reader), so no runtime can fail it. It is
@@ -856,24 +862,67 @@ class TestMyRuntime(RuntimeConformanceSuite):
 Or from the command line, with a factory `package.module:callable` that takes a `RuntimeEnv`:
 `python -m beadhive.runtime.conformance my_pkg.runtime:make_runtime` (exit 0 only on GO).
 `env.seat_command` is a `work.dispatch.seat_command` template for a stand-in seat that the
-runtime must launch with the settled `bh-<role>` argv.
+runtime must launch with the settled `bh-<role>` argv. The last three checks call the factory
+with their own env, whose `seat_command` ends with `--conformance-turn <turn>` to script how the
+turn ends, so the factory must launch the command of the env it is given and must not cache an
+earlier one.
 
 `env.hive` is a disposable hive. **By default, when `bd` is on `PATH`, it is a `BdHive`: a real
 scratch beads store (`bd init --server`) whose snapshot reads status, assignee, labels, metadata
 and gates from `bd` itself**, so a runtime that runs `bd update --claim`, `bd label add` or
 `bd gate resolve` is caught by `no-lifecycle-writes` (the Mode 1 versus Mode 2 split of ADR
-Decision 4). The JSON `FileHive` is for hermetic unit use only: a runtime never touches its
-files, so it cannot see bd-level writes, and a verdict obtained on one prints `GO (FileHive:
+Decision 4). The JSON `FileHive` is for hermetic unit use only: a runtime's `bd` writes never
+reach its files, so it cannot see them, and a verdict obtained on one prints `GO (FileHive:
 bd-level lifecycle writes NOT exercised)` rather than a plain `GO`. Do not treat that caveated
 verdict as the Mode 1 GO; re-run where `bd` is available. Implement the `DisposableHive`
-protocol to run over your own store.
+protocol to run over your own store. Its `seat_command()` carries the same contract as the
+stand-in: wait for `release_turn()`, print one `SeatRun` line, **record nothing**, and honor the
+appended `--conformance-turn <turn>` (`done`, the default, or `blocked`: print that status and
+exit 0; `exit-nonzero`, `exit-silent`, `signal`: print nothing and exit non-zero, exit 0, or die
+on a signal). Wrapping the kit's own `seat.py` and passing the arguments through satisfies it.
+**A hive that breaks this contract makes the run invalid.** Before it runs any check or calls
+your factory, the runner runs the seat directly through all five turns, with no runtime
+involved. A seat that writes to the bead, ends a turn some other way or cannot run raises
+`HiveContractError`. The run stops there: its only result is `hive_seat_contract`, classed
+`hive-side` (never GC-fixable, structural or BH-side), the command line prints it as `INVALID`
+and exits 1, and the verdict is `INVALID RUN`: it proves nothing about the runtime, so fix the
+hive and re-run. That verdict outranks every other one, including a structural failure, because
+under a seat that records for the runtime the other checks' passes mean nothing either. Under
+pytest there is no combined verdict: `observe_running_to_terminal` and the last three checks
+verify the turns they use and raise `HiveContractError`, and any such failure voids the whole
+suite run, the tests that passed included.
 
 Two things the kit does not do, stated plainly. The restart check
 (`same-session-id`) re-schedules a *finished* session under the same `session_id`; it does not
 restart a live one. And the runner maps any exception a check raises (a crash in the runtime,
-a factory error) to a GC-fixable failure, so a crash reads as NOT YET, never NO-GO. Polling uses
+a factory error) to a GC-fixable failure, so a crash reads as NOT YET, never NO-GO. A broken
+hive seat is not one of these: it is found before the checks and invalidates the run. Polling uses
 `RuntimeEnv.clock` / `RuntimeEnv.sleep`, which a test can replace. Each attempt uses a fresh
 session id, because session ids are write-once.
+
+##### Who records the result
+
+**The runtime does.** A seat only prints: one `SeatRun` JSON line on stdout. The kit's stand-in
+seat does exactly that and records nothing on the bead, so a runtime that starts the seat, drops
+its stdout and waits for a record never leaves `running` and fails. A runtime conforms in one of
+two ways:
+
+- **It holds the pipe.** It captures the seat's stdout and classifies it, as `LocalRuntime` does
+  with `seatrun.classify_run` (`RoleOutcome.from_classification`). Nothing is written to the bead.
+- **It goes through the outcome sink.** Whatever launched the seat captures its stdout and, once
+  the seat ends **however it ends**, stores it under `bh.outcome.<session_id>`; `observe()` reads
+  that record. Empty stdout is stored too: it reads back as `failed`, which is how a crashed
+  session stops reading `running`. In production the writer is the
+  [`bh role --outcome-sink bead`](#outcome-sink-in-bead-metadata--bh-role---outcome-sink-bead)
+  wrapper. In the kit, `bh role` cannot be the writer (it needs a registered hive workspace, which
+  the scratch workspace is not), so the runtime's kit adapter launches `env.seat_command`,
+  captures stdout and calls `env.hive.record_outcome(bead_id, session_id, stdout)`, which stores
+  the same document the wrapper does. A GO therefore does not exercise the `bh role` wrapper
+  itself. A wrapper in a separate process has no hive object; on a `BdHive` it can write
+  `beadhive.outcome.record_document(stdout, session_id, exit_code=code)` under that key with
+  `bd -C <env.hive.store>`.
+
+An exit status is never the verdict.
 
 ##### The loop probe (opt-in)
 

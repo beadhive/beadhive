@@ -4,36 +4,47 @@ runtimes fail with a message naming the violated ADR invariant and its fix class
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 
+from beadhive import outcome
 from beadhive.localloop import LocalRuntime
 from beadhive.runtime import RoleHandle, RoleOutcome
 from beadhive.runtime.conformance import (
     BH_SIDE,
     GC_FIXABLE,
+    HIVE_SIDE,
     LOOP_CHECKS,
     STRUCTURAL,
     BdHive,
     ConformanceFailure,
     FileHive,
+    HiveContractError,
     RuntimeConformanceSuite,
     RuntimeEnv,
     run_conformance,
+    runner,
     verdict,
 )
+from beadhive.runtime.conformance import seat as kit_seat
+from beadhive.runtime.conformance.bdhive import scrubbed_env
 from beadhive.runtime.conformance.checks import (
     CHECKS,
     INVARIANTS,
+    _verify_hive_seat,
+    check_crashed_seat_nonzero_exit,
+    check_crashed_seat_signal,
     check_no_lifecycle_writes,
     check_observe_running_to_terminal,
+    check_verdict_comes_from_the_seat,
     new_session_id,
 )
 from beadhive.runtime.conformance.loop import check_loop_drives_one_turn
-from beadhive.runtime.conformance.seat import scrubbed_env
 from beadhive.runtime.conformance.state import BeadState
 from harness.clock import FakeClock
 
@@ -91,7 +102,8 @@ class TestLocalRuntimeConformanceOnBd(RuntimeConformanceSuite):
 
 
 class _FakeRuntime:
-    """A runtime with no processes: a turn is 'finished' once the hive releases it."""
+    """A runtime with no processes: a turn is 'finished' once the hive releases it, and it
+    answers what the seat command it was given scripts the seat to say."""
 
     name = "fake"
 
@@ -116,7 +128,11 @@ class _FakeRuntime:
     def observe(self, handle):
         if not (self.env.hive.root / "release" / handle.session_id).exists():  # type: ignore[attr-defined]
             return RoleOutcome(status="running")
-        return RoleOutcome(status="done", summary="conformance turn")
+        words = self.env.seat_command.split()
+        turn = words[-1] if kit_seat.TURN_FLAG in words else kit_seat.TURN_DONE
+        if turn in (kit_seat.TURN_DONE, kit_seat.TURN_BLOCKED):
+            return RoleOutcome(status=turn, summary="conformance turn")
+        return RoleOutcome(status="failed")
 
     def on_gate_resolved(self, resolution):
         pass
@@ -138,11 +154,15 @@ class _StaleAnswerer(_FakeRuntime):
     finished: set = set()
 
     def observe(self, handle):
-        released = (self.env.hive.root / "release" / handle.session_id).exists()
-        if released or handle.bead_id in self.finished:
-            self.finished.add(handle.bead_id)
+        if handle.bead_id in self.finished and not self._released(handle):
             return RoleOutcome(status="done", summary="conformance turn")
-        return RoleOutcome(status="running")
+        answer = super().observe(handle)
+        if answer.status != "running":
+            self.finished.add(handle.bead_id)
+        return answer
+
+    def _released(self, handle):
+        return (self.env.hive.root / "release" / handle.session_id).exists()
 
 
 def _run(factory, tmp_path):
@@ -446,7 +466,7 @@ def test_sink_round_trip_is_not_a_conformance_check(tmp_path):
     assert not any("sink" in name and "stale" not in name for name in CHECKS)
     results = _run(_FakeRuntime, tmp_path)
     assert [r.check for r in results] == list(CHECKS)
-    assert len(results) == 6
+    assert len(results) == 9
     assert verdict(results).startswith("GO")
 
 
@@ -584,7 +604,7 @@ def _fake_clock_env(hive, tmp_path) -> RuntimeEnv:
 @pytest.mark.integration
 @needs_bd
 def test_loop_probe_passes_for_local_runtime_through_the_runner(bd_hive):
-    results = run_conformance(_local, hive=bd_hive, timeout=30.0, loop=True)
+    results = run_conformance(_local, hive=bd_hive, timeout=60.0, loop=True)
     assert [r.check for r in results] == [*CHECKS, *LOOP_CHECKS]
     assert [r.check for r in results if not r.passed] == []
     assert verdict(results).startswith("GO: ")
@@ -682,3 +702,386 @@ def test_suite_runs_the_loop_probe_only_when_opted_in():
     assert RuntimeConformanceSuite.loop_probe is False
     assert hasattr(RuntimeConformanceSuite, "test_loop_drives_one_turn")
     assert TestLocalRuntimeConformanceOnBd.loop_probe is True
+
+
+# ---- who records the result (bh-o5yfb) -----------------------------------------------------------
+
+
+class _ProcessRuntime:
+    """A runtime that really launches the seat command, with the settled argv."""
+
+    name = "process"
+    stdout = subprocess.DEVNULL
+
+    def __init__(self, env: RuntimeEnv):
+        self.env = env
+        self.procs: dict[str, subprocess.Popen] = {}
+        self._spawned: list[subprocess.Popen] = []
+
+    def schedule(self, bead_id, role, *, workspace, instructions, session_id, **_kw):
+        argv = [
+            *shlex.split(self.env.seat_command.format(role=role)),
+            *("--workspace", str(workspace), "--bead", bead_id),
+            *("--instructions", str(instructions), "--session_id", session_id),
+        ]
+        proc = subprocess.Popen(argv, stdout=self.stdout, stderr=subprocess.DEVNULL, text=True)
+        self.procs[session_id] = proc
+        self._spawned.append(proc)
+        return RoleHandle(bead_id=bead_id, session_id=session_id)
+
+    def sink(self, handle):
+        """``running`` until the session's record exists on the bead."""
+        metadata = self.env.hive.snapshot(handle.bead_id).metadata
+        found = outcome.from_metadata(metadata, handle.session_id, bead_id=handle.bead_id)
+        return found or RoleOutcome(status="running")
+
+    def on_gate_resolved(self, resolution):
+        pass
+
+    def close(self):
+        for proc in self._spawned:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            if proc.stdout:
+                proc.stdout.close()
+
+
+class _DiscardsAndNeverRecords(_ProcessRuntime):
+    """The 2026-11-27 reproduction: stdout to /dev/null, observe() only reads the sink. It was
+    GO while the stand-in seat recorded for it."""
+
+    def observe(self, handle):
+        return self.sink(handle)
+
+
+class _Recording(_ProcessRuntime):
+    """A correct runtime for a host that cannot hand a pipe to observe(): it captures stdout and,
+    once the seat ends (however it ends), stores it through the outcome sink and reads that."""
+
+    stdout = subprocess.PIPE
+
+    def observe(self, handle):
+        proc = self.procs[handle.session_id]
+        if proc.poll() is not None and not proc.stdout.closed:
+            self.harvest(handle, proc, proc.stdout.read())
+            proc.stdout.close()
+        return self.sink(handle)
+
+    def harvest(self, handle, proc, stdout):
+        self.env.hive.record_outcome(handle.bead_id, handle.session_id, stdout)
+
+
+class _RecordsOnlyWhatWasPrinted(_Recording):
+    """Records a result when there is one, so a crashed seat stays running for ever."""
+
+    def harvest(self, handle, proc, stdout):
+        if stdout.strip():
+            super().harvest(handle, proc, stdout)
+
+
+class _ExitCodeOnly(_ProcessRuntime):
+    """Discards stdout and records nothing too, but answers from the exit status."""
+
+    def observe(self, handle):
+        code = self.procs[handle.session_id].poll()
+        if code is None:
+            return RoleOutcome(status="running")
+        return RoleOutcome(status="done" if code == 0 else "failed")
+
+
+class _DoneWhenTheProcessEnds(_ProcessRuntime):
+    def observe(self, handle):
+        if self.procs[handle.session_id].poll() is None:
+            return RoleOutcome(status="running")
+        return RoleOutcome(status="done")
+
+
+class _SilentExitZeroIsDone(_Recording):
+    """Reads a printed result, but takes an exit 0 with nothing printed for success."""
+
+    def harvest(self, handle, proc, stdout):
+        if not stdout.strip() and proc.returncode == 0:
+            stdout = kit_seat.seat_run_line(handle.bead_id, handle.session_id)
+        super().harvest(handle, proc, stdout)
+
+
+class _ReopensACrashedBead(_Recording):
+    """Writes lifecycle state only when a seat crashes, which no clean turn can show."""
+
+    def harvest(self, handle, proc, stdout):
+        super().harvest(handle, proc, stdout)
+        if proc.returncode != 0:
+            self.env.hive.set_status(handle.bead_id, "open")
+
+
+class TestRecordingRuntimeConformance(RuntimeConformanceSuite):
+    def make_hive(self, root):
+        return FileHive(root / "hive")
+
+    def make_runtime(self, env):
+        return _Recording(env)
+
+
+@pytest.mark.integration
+@needs_bd
+class TestRecordingRuntimeConformanceOnBd(TestLocalRuntimeConformanceOnBd):
+    def make_runtime(self, env):
+        return _Recording(env)
+
+
+def _patient_env(hive, tmp_path) -> RuntimeEnv:
+    """For turns a real seat process must finish: the timeout is only a hang guard."""
+    return replace(_env(hive, tmp_path), timeout=60.0)
+
+
+def _assert_never_recording_runtime_fails_every_check(hive, tmp_path):
+    """Its observe() can never turn terminal, so a FakeClock decides when each wait gives up."""
+    env = _fake_clock_env(hive, tmp_path)
+    for name, check in CHECKS.items():
+        with pytest.raises(ConformanceFailure) as caught:
+            check(env, _DiscardsAndNeverRecords)
+        message = str(caught.value)
+        crash = name.startswith("crashed_seat_")
+        assert message.startswith("[crashed-seat]" if crash else "[observe-transitions]"), message
+        assert "GC-fixable" in message and "still answered running" in message
+        assert "records nothing" in message and "env.hive.record_outcome" in message
+        assert caught.value.invariant.fix_class == GC_FIXABLE
+
+
+def test_a_runtime_that_discards_stdout_and_records_nothing_fails_the_kit(tmp_path):
+    _assert_never_recording_runtime_fails_every_check(FileHive(tmp_path / "h"), tmp_path)
+
+
+@pytest.mark.integration
+@needs_bd
+def test_a_runtime_that_records_nothing_fails_the_kit_on_a_real_bd_store(bd_hive, tmp_path):
+    _assert_never_recording_runtime_fails_every_check(bd_hive, tmp_path)
+
+
+def test_an_exit_code_only_runtime_fails_only_the_verdict_check(tmp_path):
+    """It passes the six ADR turn checks and both crash checks: only a verdict the exit status
+    cannot express shows that it never read the seat's result."""
+    results = run_conformance(_ExitCodeOnly, hive=FileHive(tmp_path / "h"), timeout=60.0)
+    (failed,) = [r for r in results if not r.passed]
+    assert failed.check == "verdict_comes_from_the_seat" and failed.fix_class == GC_FIXABLE
+    assert failed.message.startswith("[observe-transitions]")
+    assert "printed a blocked SeatRun and exited 0 but observe() answered 'done'" in failed.message
+    assert verdict(results).startswith("NOT YET")
+
+
+def test_a_silent_exit_zero_read_as_done_fails_the_verdict_check(tmp_path):
+    env = _patient_env(FileHive(tmp_path / "h"), tmp_path)
+    with pytest.raises(ConformanceFailure) as caught:
+        check_verdict_comes_from_the_seat(env, _SilentExitZeroIsDone)
+    message = str(caught.value)
+    assert message.startswith("[observe-transitions]"), message
+    assert "exited 0 without printing a SeatRun but observe() answered 'done'" in message
+
+
+_CRASH_CHECKS = (check_crashed_seat_nonzero_exit, check_crashed_seat_signal)
+
+
+@pytest.mark.parametrize("check", _CRASH_CHECKS)
+def test_done_for_a_crashed_seat_fails_the_crash_check(tmp_path, check):
+    with pytest.raises(ConformanceFailure) as caught:
+        check(_patient_env(FileHive(tmp_path / "h"), tmp_path), _DoneWhenTheProcessEnds)
+    message = str(caught.value)
+    assert message.startswith("[crashed-seat]"), message
+    assert "observe() answered 'done'" in message and "GC-fixable" in message
+
+
+@pytest.mark.parametrize("check", _CRASH_CHECKS)
+def test_running_for_ever_after_a_crashed_seat_fails_the_crash_check(tmp_path, check):
+    """No record is ever written for the empty stdout, so the FakeClock ends the wait."""
+    with pytest.raises(ConformanceFailure) as caught:
+        check(_fake_clock_env(FileHive(tmp_path / "h"), tmp_path), _RecordsOnlyWhatWasPrinted)
+    message = str(caught.value)
+    assert message.startswith("[crashed-seat]"), message
+    assert "still answered running" in message
+
+
+@pytest.mark.parametrize("check", _CRASH_CHECKS)
+def test_a_lifecycle_write_made_only_for_a_crash_is_structural(tmp_path, check):
+    with pytest.raises(ConformanceFailure) as caught:
+        check(_patient_env(FileHive(tmp_path / "h"), tmp_path), _ReopensACrashedBead)
+    assert str(caught.value).startswith("[no-lifecycle-writes]")
+    assert caught.value.invariant.fix_class == STRUCTURAL
+
+
+# ---- the hive's own seat is held to the same contract --------------------------------------------
+
+
+@pytest.mark.parametrize("turn", kit_seat.TURNS)
+def test_the_kits_seat_records_nothing_and_ends_each_turn_as_scripted(tmp_path, turn):
+    _verify_hive_seat(_env(FileHive(tmp_path / "h"), tmp_path), turn)
+
+
+@pytest.mark.integration
+@needs_bd
+@pytest.mark.parametrize("turn", kit_seat.TURNS)
+def test_the_kits_seat_records_nothing_on_a_real_bd_store(bd_hive, tmp_path, turn):
+    _verify_hive_seat(_env(bd_hive, tmp_path), turn)
+
+
+_CUSTOM_SEAT = """
+import sys
+from beadhive.runtime.conformance import FileHive, seat
+
+argv = sys.argv[1:]
+arg = lambda name: argv[argv.index(name) + 1]
+{body}
+"""
+
+
+class _CustomSeatHive(FileHive):
+    """A third party's DisposableHive that brings its own seat script."""
+
+    def __init__(self, root, body):
+        super().__init__(root)
+        self.script = self.root / "custom_seat.py"
+        self.script.write_text(_CUSTOM_SEAT.format(body=body), encoding="utf-8")
+
+    def seat_command(self):
+        return (
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(self.script))} "
+            f"--hive {shlex.quote(str(self.root))}"
+        )
+
+
+_RECORDS_LIKE_THE_OLD_STAND_IN = """
+code = seat.main(argv)
+line = seat.seat_run_line(arg("--bead"), arg("--session_id"))
+FileHive(arg("--hive")).record_outcome(arg("--bead"), arg("--session_id"), line)
+sys.exit(code)
+"""
+
+_IGNORES_THE_TURN = """
+if seat.TURN_FLAG in argv:
+    del argv[argv.index(seat.TURN_FLAG) : argv.index(seat.TURN_FLAG) + 2]
+sys.exit(seat.main(argv))
+"""
+
+
+def test_a_hive_whose_seat_still_records_cannot_give_a_go(tmp_path):
+    """The old seat_command contract: on such a hive the never-recording runtime would pass."""
+    hive = _CustomSeatHive(tmp_path / "h", _RECORDS_LIKE_THE_OLD_STAND_IN)
+    with pytest.raises(HiveContractError, match="the seat must only print") as caught:
+        check_observe_running_to_terminal(_env(hive, tmp_path), _DiscardsAndNeverRecords)
+    assert "not the runtime" in str(caught.value) and "bh.outcome." in str(caught.value)
+    assert "the whole run is invalid" in str(caught.value)
+
+
+@pytest.mark.parametrize("check", [check_verdict_comes_from_the_seat, *_CRASH_CHECKS])
+def test_a_hive_whose_seat_ignores_the_scripted_turn_is_blamed_not_the_runtime(tmp_path, check):
+    hive = _CustomSeatHive(tmp_path / "h", _IGNORES_THE_TURN)
+    with pytest.raises(HiveContractError, match="must honor --conformance-turn"):
+        check(_env(hive, tmp_path), _Recording)
+
+
+_BROKEN_SEATS = {
+    "records": (_RECORDS_LIKE_THE_OLD_STAND_IN, "the seat must only print"),
+    "ignores-the-turn": (_IGNORES_THE_TURN, "must honor --conformance-turn"),
+}
+
+
+def _assert_invalid_run(results, needle):
+    """The run judges the hive and nothing else."""
+    (only,) = results
+    assert only.check == "hive_seat_contract" and not only.passed
+    assert only.fix_class == HIVE_SIDE
+    assert only.fix_class not in (GC_FIXABLE, STRUCTURAL, BH_SIDE)
+    assert only.message.startswith("HiveContractError: ") and needle in only.message
+    text = verdict(results)
+    assert text.startswith("INVALID RUN: "), text
+    assert "proves nothing about the runtime" in text and "fix the DisposableHive" in text
+    assert "fix the runtime" not in text and "Mode " not in text
+
+
+@pytest.mark.parametrize("loop", [False, True])
+@pytest.mark.parametrize("breakage", list(_BROKEN_SEATS))
+def test_a_broken_hive_makes_the_run_invalid_without_judging_the_runtime(tmp_path, breakage, loop):
+    body, needle = _BROKEN_SEATS[breakage]
+    built = []
+
+    def correct_runtime(env):
+        built.append(env)
+        return _Recording(env)
+
+    hive = _CustomSeatHive(tmp_path / "h", body)
+    results = run_conformance(correct_runtime, hive=hive, timeout=60.0, loop=loop)
+    _assert_invalid_run(results, needle)
+    assert built == [], "the hive is judged before any runtime exists"
+
+
+@pytest.mark.parametrize("breakage", list(_BROKEN_SEATS))
+def test_the_command_line_reports_an_invalid_run_and_exits_non_zero(
+    tmp_path, monkeypatch, capsys, breakage
+):
+    body, needle = _BROKEN_SEATS[breakage]
+    monkeypatch.setattr(runner, "default_hive", lambda root: _CustomSeatHive(tmp_path / "h", body))
+    monkeypatch.setattr(runner, "_load_factory", lambda spec: _Recording)
+
+    assert runner.main(["goodrt:make"]) == 1
+
+    out = capsys.readouterr().out
+    first, *_rest, last = out.strip().splitlines()
+    assert first == "INVALID hive_seat_contract"
+    assert last.startswith("INVALID RUN: ") and "proves nothing about the runtime" in last
+    assert needle in out
+    for judgement in ("PASS ", "FAIL ", "GC-fixable", "fix the runtime", "NOT YET", "GO:"):
+        assert judgement not in out, judgement
+
+
+class _UnlaunchableSeatHive(FileHive):
+    def seat_command(self):
+        return str(self.root / "no-such-seat")
+
+
+def test_a_hive_whose_seat_cannot_even_launch_is_an_invalid_run_too(tmp_path):
+    hive = _UnlaunchableSeatHive(tmp_path / "h")
+    _assert_invalid_run(run_conformance(_Recording, hive=hive), "FileNotFoundError")
+
+
+def test_the_runner_runs_the_hives_seat_before_any_runtime_and_not_between_checks(
+    tmp_path, monkeypatch
+):
+    """A probe between checks could see the writes of a runtime that is still running (an
+    orphan sweep, say) and blame the hive for them."""
+    from beadhive.runtime.conformance import checks as kit_checks
+
+    events = []
+    real_probe = kit_checks._probe_hive_seat
+
+    def probe(env, turn):
+        events.append(turn)
+        real_probe(env, turn)
+
+    def factory(env):
+        events.append("runtime")
+        return _FakeRuntime(env)
+
+    monkeypatch.setattr(kit_checks, "_probe_hive_seat", probe)
+    assert verdict(_run(factory, tmp_path)).startswith("GO")
+    assert events[: len(kit_seat.TURNS)] == list(kit_seat.TURNS)
+    assert set(events[len(kit_seat.TURNS) :]) == {"runtime"}
+
+
+@pytest.mark.parametrize("other", [GC_FIXABLE, STRUCTURAL, BH_SIDE, ""])
+def test_a_broken_hive_outranks_every_other_verdict(other):
+    from beadhive.runtime.conformance import CheckResult
+
+    hive = CheckResult("hive_seat_contract", False, "x", HIVE_SIDE, "custom")
+    rest = CheckResult("no_lifecycle_writes", not other, "x", other, "custom")
+    assert verdict([rest, hive]).startswith("INVALID RUN: ")
+
+
+class _ShellWrappedHive(FileHive):
+    """Wraps the kit's seat in a shell, which reports a signal death as exit 128+N."""
+
+    def seat_command(self):
+        return f"""sh -c '"$@"; exit $?' sh {super().seat_command()}"""
+
+
+def test_a_hive_may_wrap_the_kits_seat_in_a_shell(tmp_path):
+    check_crashed_seat_signal(_patient_env(_ShellWrappedHive(tmp_path / "h"), tmp_path), _Recording)

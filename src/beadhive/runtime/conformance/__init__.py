@@ -20,7 +20,9 @@ command line::
 
 where the factory takes a :class:`RuntimeEnv` and returns a ``Runtime``. ``env.seat_command`` is
 a ``work.dispatch.seat_command`` template for a stand-in seat: the runtime must launch it for
-``schedule()`` with the settled ``bh-<role>`` argv. ``env.hive`` is a throwaway
+``schedule()`` with the settled ``bh-<role>`` argv. Like a real seat it only prints its SeatRun;
+the runtime records the result itself (it holds the pipe and classifies stdout, or stores it
+through the outcome sink, ``env.hive.record_outcome``). ``env.hive`` is a throwaway
 :class:`DisposableHive`: a :class:`BdHive` (a real scratch beads store) by default when ``bd``
 is on PATH, so a runtime that writes lifecycle state through ``bd`` is caught by
 ``no-lifecycle-writes``. A :class:`FileHive` cannot see such writes; a verdict obtained on one
@@ -30,7 +32,8 @@ checks and what each invariant means.
 The opt-in loop probe (:mod:`.loop`; ``--loop``, ``run_conformance(..., loop=True)`` or
 ``loop_probe = True`` on the suite) also drives one turn through BeadHive's real dispatcher loop
 over the runtime, in a real scratch bd store. A fault it finds in BeadHive's own loop is classed
-``bh-side`` (:data:`BH_SIDE`), never GC-fixable.
+``bh-side`` (:data:`BH_SIDE`), never GC-fixable. A hive that breaks its own seat contract is
+``hive-side`` (:data:`HIVE_SIDE`): the run is invalid and judges nothing else.
 """
 
 from typing import TYPE_CHECKING, Any
@@ -40,9 +43,11 @@ from .checks import (
     BH_SIDE,
     CHECKS,
     GC_FIXABLE,
+    HIVE_SIDE,
     INVARIANTS,
     STRUCTURAL,
     ConformanceFailure,
+    HiveContractError,
     Invariant,
     RuntimeEnv,
     RuntimeFactory,
@@ -59,6 +64,7 @@ __all__ = [
     "BH_SIDE",
     "CHECKS",
     "GC_FIXABLE",
+    "HIVE_SIDE",
     "INVARIANTS",
     "LOOP_CHECKS",
     "STRUCTURAL",
@@ -69,6 +75,7 @@ __all__ = [
     "ConformanceFailure",
     "DisposableHive",
     "FileHive",
+    "HiveContractError",
     "Invariant",
     "RuntimeConformanceSuite",
     "RuntimeEnv",

@@ -20,8 +20,8 @@ import sys
 import time
 from pathlib import Path
 
-from .hive import FileHive
-from .seat import SEAT_SCRIPT_NAME, scrubbed_env, write_outcome_bd
+from .hive import OUTCOME_PREFIX, FileHive
+from .seat import SEAT_SCRIPT_NAME
 from .state import BeadState
 
 __all__ = ["BdHive", "BdHiveUnavailable", "default_hive"]
@@ -29,6 +29,15 @@ __all__ = ["BdHive", "BdHiveUnavailable", "default_hive"]
 ACTOR = "dev/conformance"
 PREFIX = "cf"
 _TIMEOUT = 120
+_SHARED_SERVER_ENV = frozenset(
+    {"BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"}
+)
+
+
+def scrubbed_env() -> dict[str, str]:
+    """The environment for ``bd`` against the kit's own scratch store: without the caller's
+    shared-server controls, which would point bd at a server that is not this store's."""
+    return {k: v for k, v in os.environ.items() if k not in _SHARED_SERVER_ENV}
 
 
 class BdHiveUnavailable(RuntimeError):
@@ -120,7 +129,7 @@ class BdHive:
         script = Path(__file__).with_name(SEAT_SCRIPT_NAME)
         return (
             f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} "
-            f"--hive {shlex.quote(str(self.root))} --bd-store {shlex.quote(str(self.store))}"
+            f"--hive {shlex.quote(str(self.root))}"
         )
 
     def release_turn(self, bead_id: str, session_id: str) -> None:
@@ -133,8 +142,12 @@ class BdHive:
     def record_outcome(self, bead_id: str, session_id: str, seat_stdout: str) -> bool:
         from ... import outcome
 
+        key = OUTCOME_PREFIX + session_id
+        if key in (self._show(bead_id).get("metadata") or {}):
+            return False
         document = outcome.record_document(seat_stdout, session_id, exit_code=None)
-        return write_outcome_bd(self.store, bead_id, session_id, json.dumps(document))
+        self.bd("update", bead_id, "--metadata", json.dumps({key: document}))
+        return True
 
     def add_label(self, bead_id: str, label: str) -> None:
         self.bd("update", bead_id, "--add-label", label)

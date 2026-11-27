@@ -7,6 +7,42 @@ exists for the releases where "read the changelog" isn't enough to act on.
 
 ## Unreleased
 
+### The runtime conformance kit is stricter: a runtime that passed 0.41.0 may now fail
+
+Only authors who run `beadhive.runtime.conformance` are affected; no host or hive state changes.
+
+In 0.41.0 the kit's stand-in seat wrote its own `bh.outcome.<session_id>` record as well as
+printing its `SeatRun`. A real seat only prints, so a runtime that sent the seat's stdout to
+`/dev/null` and recorded nothing was reported `GO`. **Re-run the kit.** What changed
+(bh-o5yfb; details in [WORK.md](WORK.md#the-conformance-kit--beadhiveruntimeconformance)):
+
+- **The stand-in only prints.** Your runtime gets the result recorded itself: hold the pipe and
+  classify stdout, or capture it and store it through the outcome sink
+  (`env.hive.record_outcome(bead_id, session_id, stdout)` in the kit) once the seat ends, even
+  when it printed nothing. Otherwise `observe()` stays `running` and the checks fail as
+  `observe-transitions`. This includes a runtime whose production path is
+  `bh role --outcome-sink bead`: its kit adapter must do the capture and the record, because
+  `bh role` cannot run in the kit's unregistered workspace. `LocalRuntime` needs no change.
+- **Three new checks**, nine in all. `verdict_comes_from_the_seat`: a `blocked` seat that exits 0
+  is `blocked`, and a silent exit 0 is not `done`. `crashed_seat_nonzero_exit` and
+  `crashed_seat_signal` (the new `crashed-seat` invariant, GC-fixable): a seat that crashes
+  without printing ends terminal and not `done`. Each also fails a lifecycle write made only
+  after the turn is released.
+- **Factories** are called by those checks with an env whose `seat_command` ends with
+  `--conformance-turn <turn>`. Launch the command of the env you are given; a factory that caches
+  the first `seat_command` fails.
+- **Custom `DisposableHive` implementations: the `seat_command()` contract changed**, though no
+  method signature did. A seat of your own must now record nothing and honor
+  `--conformance-turn` (before, it had to record). One that still records, or ignores the flag,
+  makes the run invalid: the runner finds it before any check, reports only
+  `hive_seat_contract` (`HiveContractError`, class `hive-side`), gives the verdict
+  `INVALID RUN` and exits 1. That says nothing about the runtime; fix the hive and re-run.
+  Under pytest the checks that verify the seat raise `HiveContractError`, which voids the whole
+  suite run. A hive that reuses the kit's `FileHive` / `BdHive` seat command needs no change.
+- `scrubbed_env` moved from `conformance.seat` to `conformance.bdhive`, and `seat.write_outcome`,
+  `seat.write_outcome_bd` and the seat's `--bd-store` option are gone. None was exported by the
+  package. `record_outcome` on `FileHive` and `BdHive` behaves as before.
+
 ### What changes
 
 - **Registration on `api` (bh-igd1m).** A beadyard-bound `bh host adopt` needs this
