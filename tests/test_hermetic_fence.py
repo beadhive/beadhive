@@ -223,6 +223,29 @@ def test_the_wrapper_degrades_loudly_rather_than_silently_when_disabled():
     assert "DISABLED" in result.stderr and "BH_HERMETIC=0" in result.stderr
 
 
+@pytest.mark.parametrize("fence", ["0", "1"])
+def test_the_wrapper_never_passes_the_callers_fail_fast_opt_in_to_a_run(fence):
+    """A seat that opts its own gate into fail-fast (bh-c23lc) must not change how selective
+    runs started inside the suite behave, fenced or not; other variables still pass through."""
+    result = subprocess.run(
+        [str(WRAPPER), "env"],
+        env={
+            **os.environ,
+            "BH_HERMETIC": fence,
+            "BH_VALIDATION_FAIL_FAST": "1",
+            "BH_TEST_SENTINEL": "kept",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode == 0, result.stderr
+    names = {line.partition("=")[0] for line in result.stdout.splitlines()}
+    assert "BH_TEST_SENTINEL" in names
+    assert "BH_VALIDATION_FAIL_FAST" not in names
+
+
 def test_the_wrapper_passes_the_command_through_and_preserves_its_exit_code():
     """Whatever else it does, it must be transparent: the gate reads pytest's exit code through
     it, so a swallowed failure would make the gate green on a red suite."""

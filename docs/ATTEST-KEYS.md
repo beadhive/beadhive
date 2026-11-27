@@ -504,23 +504,78 @@ catalog order. Ordering is a scheduling hint only; it never changes which keys r
 results combine.
 
 `work.validate.precheck` names an optional cheap command that runs before the first key
-whenever at least one key must execute. This repository uses it for
-`just generated-evidence-check` (`scripts/check_generated_evidence.py`, about 20 s), which checks
-that checked-in generated evidence is current: the config dependency ledger, structural metrics,
-module evidence counts, native impact owners, closure certification, and transport artifacts.
-On drift it names the artifact and the generator to re-run. A red precheck blocks the boundary.
-Unset, nothing extra runs.
+whenever at least one key must execute. This repository's command is
+`just generated-evidence-check` (`scripts/check_generated_evidence.py`). On the factory host it
+took 33 to 38 s as a command and 40 to 46 s inside `bh`, including checkout setup (measured for
+bh-c23lc). A green verdict is reused for the same tree, so a `submit` right after a green `check`
+paid about 5 s. It checks that checked-in generated evidence is current (the config
+dependency ledger, structural metrics, module evidence counts, native impact owners, operation
+catalog, transport inventory, daemon OpenAPI and gateway contract) and runs the config evidence
+tests themselves. On a red result it names the artifact and the fix. A red precheck blocks the
+boundary. Unset, nothing extra runs.
 
-```yaml
-work:
-  validate:
-    precheck: just generated-evidence-check
+The tests are part of it because currency is not enough. Besides the generated files, they pin
+literal values that no generator writes: the config patch point count, the line numbers of some
+patches, and the ceiling on production config importers. A correctly regenerated tree can still
+fail them.
+
+#### Where to set it
+
+`work.validate.precheck` is fleet-owned, so a host config that sets it is refused. Set it on
+the hive's own entry:
+
+```sh
+bh config set hives.bh.work.validate.precheck "just generated-evidence-check"
 ```
+
+Do not set the global `work.validate.precheck`. A hive's own `work.validate` map replaces the
+global map instead of merging with it, so the global key never reaches a hive that has one (as
+`bh` does), and it does reach every hive that has none, including hives with no such recipe.
+
+The command runs in the checkout under validation, so it takes effect at the next selective
+boundary of every branch of the hive, including work already in progress. A branch cut before
+the recipe existed fails its precheck until it is refreshed from the integration branch. To roll
+back, set the hive's value to an empty string, which reads as unset:
+
+```sh
+bh config set hives.bh.work.validate.precheck ""
+```
+
+`bh config unset` does not resolve `hives.<id>` paths and reports the key as not set.
+
+#### On a red precheck
+
+1. Run every generator the report names and commit the result.
+2. If `config evidence assertions` is still red, read the failing assertion. Update a pinned
+   count or line number in the named test as a reviewed change. Do not raise the production
+   config importer ceiling to make a new importer fit; use `beadhive.config_consumer_ports`.
+3. Run `just generated-evidence-check` until it is green, commit, and validate again.
+
+Developers and dispatchers can run that recipe by hand before `bh work check` or
+`bh work submit`.
+
+#### Fail-fast
 
 Fail-fast is opt-in per process: `BH_VALIDATION_FAIL_FAST=1` stops launching further keys after
 the first blocking result (a red precheck, a red key, or a required key's UNKNOWN). Keys not
 started are reported as `not run — fail-fast after <key>` and stay unproven, so the boundary
-still fails. Without the variable every key runs and reports, as before.
+still fails. Without the variable every key runs and reports, as before. A red precheck alone
+therefore still runs every pending key; the early exit needs the variable.
+
+A developer seat sets it on the validation command itself:
+
+```sh
+BH_VALIDATION_FAIL_FAST=1 bh work check <id>
+BH_VALIDATION_FAIL_FAST=1 bh work submit <id>
+```
+
+The cost is that one red result reports fewer failures: the keys after it do not run, so a second
+independent failure shows up only on a later run. Leave the variable unset when you want every
+failure from one run, for example when diagnosing a broad change, or at landing and release
+boundaries.
+
+`scripts/hermetic.sh` and the root `conftest.py` remove the variable, so a seat's choice never
+changes how a test or demo behaves.
 
 ## Docs-only timing example
 
