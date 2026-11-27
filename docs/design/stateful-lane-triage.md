@@ -511,6 +511,110 @@ case (`test_hq_authority_backend.py` 1,602 s, `test_epoch_fencing_int.py` 1,131 
 `test_fence_composed_int.py` 642 s, together 42% of its summed time) and is covered by the
 earlier recommendation to give the signed-HQ family its own attest key, not by a seam.
 
+## Wire gate rule tests over minimal fixtures (`bh-3k9l8`)
+
+Two changes, measured on the same host and the same way before (main `7e703196`) and after.
+
+- **Gate.** `load_repository` keeps the exact bytes of every schema that passed
+  `Draft202012Validator.check_schema`, in a module-level set (one process, never on disk), and
+  skips the re-check only for byte-identical content. A failure is never recorded. The 40
+  supported releases carry 640 schema artifacts with 16 distinct contents, and the gate loads
+  them twice (candidate and baseline). `SUPPORTED_FLOOR` is unchanged and every supported
+  release is still loaded and validated; the catalog-data and conformance-fixture validation
+  per release is not cached.
+- **Tests.** Rule tests use only the releases their rule needs. Two gate cases still run through
+  `run()` (one catalog, one `not`); the other eight are covered by in-memory twins added in a
+  separate, earlier commit. The publish-flow fixture holds the deprecated 1.4.0 entry, the 1.5.0
+  floor and the live latest release. Full-real-tree validation stays in
+  `test_release_manifest_schemas_and_conformance_fixtures_are_valid`, the integration case
+  `test_actual_gate_cli_allows_additive_catalog_operation` (real CLI, real git, full tree) and the
+  gate in `architecture-structural-check` / `wire-schema-compat`.
+
+### Removed cases and the test that now covers each rule
+
+The twins build the exact baseline and candidate the removed case wrote to disk (shared helpers
+`_mutate_gate_catalog`, `_not_mutation_baseline`, `_not_mutation_candidate`), compare them with
+`compare_releases`, and assert the artifact-prefixed diagnostic. They also assert what makes the
+gate's verdict 1 (incompatible) rather than 2 (invalid release): both schemas pass
+`check_schema`, the candidate catalog validates against the catalog schema, and the rewritten
+conformance fixtures validate.
+
+| Removed case | Rule | Now covered by | Verdict and diagnostic asserted |
+|---|---|---|---|
+| `test_actual_gate_cli_rejects_breaking_catalog_changes[identity]` | renamed operation counts as a removal | `test_same_major_release_comparison_reports_each_gate_catalog_mutation[identity]`; also `test_catalog_compatibility_rejects_existing_contract_changes[identity-…]` | catalog schema-valid; `urn:beadhive:wire-catalog:operations:1 $.operations[name='probe.health']: canonical operation was removed` |
+| `…_catalog_changes[signature]` | published parameter shape is immutable | `…_each_gate_catalog_mutation[signature]`; also `…_existing_contract_changes[signature-…]` | catalog schema-valid; `<catalog URN> $.operations[name='config.set'].parameters[0].schema.type: value changed` |
+| `…_catalog_changes[result]` | published result schema is immutable | `…_each_gate_catalog_mutation[result]`; also `…_existing_contract_changes[result-…]` | catalog schema-valid; `<catalog URN> $.operations[name='probe.health'].result_schema: value changed` |
+| `…_catalog_changes[projection]` | published MCP projection is immutable | `…_each_gate_catalog_mutation[projection]`; also `…_existing_contract_changes[projection-…]` | catalog schema-valid; `<catalog URN> $.operations[name='probe.health'].surfaces.mcp.resource: value changed` |
+| `…_catalog_changes[policy]` | top-level catalog policy is immutable | `…_each_gate_catalog_mutation[policy]`; also `…_existing_contract_changes[policy-…]` | catalog schema-valid; `<catalog URN> $.policy.catalog_role: value changed` |
+| `test_actual_gate_cli_rejects_same_major_not_mutations[ref-sibling-not-$.coverage]` | a constraint beside `$ref` is compared, not dropped | `test_same_major_release_comparison_reports_each_gate_not_mutation[ref-sibling-not-$.coverage]`; also `test_compatibility_gate_rejects_unsupported_ref_sibling_constraint` | both schemas pass `check_schema`, fixtures validate; `urn:beadhive:wire-schema:factory.snapshot:1 $.coverage: unsupported compatibility keyword 'not' changed` |
+| `…_not_mutations[allof-changed-def-$.allOf[0]->$ref]` | an unchanged `allOf` `$ref` is followed to its changed definition | `…_each_gate_not_mutation[allof-changed-def-…]`; also `test_compatibility_gate_follows_unchanged_allof_ref_to_changed_definition` (toy schema) | as above; `<snapshot URN> $.allOf[0]->$ref: unsupported compatibility keyword 'not' changed` |
+| `…_not_mutations[dynamicref-changed-def-$.$defs.CompatGuard]` | a `$defs` entry reached by `$dynamicRef` is compared | `…_each_gate_not_mutation[dynamicref-changed-def-…]` only. `test_compatibility_gate_follows_unchanged_dynamic_ref_to_changed_definition` changes `type`, not `not`, so it is not a twin | as above; `<snapshot URN> $.$defs.CompatGuard: unsupported compatibility keyword 'not' changed` |
+
+Kept through `run()` over a latest-release-only tree, and now also asserting an empty stdout, the
+stderr header and the indented `- <URN> <diagnostic>` line: `test_actual_gate_cli_rejects_breaking_catalog_changes`
+(`remove`) and `test_actual_gate_cli_rejects_same_major_not_mutations` (`root-not`). Both also
+have in-memory twins (`[remove]`, `[root-not-$]`).
+
+Moved to a minimal fixture, not removed: all nine `test_wire_release_publish.py` cases that copy
+the wire tree (same assertions; the gate still reads the baseline through real git), and
+`test_same_major_release_gate_rejects_not_constraint_mutation` (loads the latest release only,
+through the real `load_repository`). No case was kept for lack of an honest replacement.
+
+### Each rule disabled: which remaining tests fail
+
+Each row disables one rule in `scripts/check_wire_schema_compat.py`, runs the rejection tests of
+both files, and restores the script (`git status` clean afterwards). The unmutated run: 27 passed,
+0 failed.
+
+| Rule disabled | Failing tests |
+|---|---|
+| catalog: removed operation not reported | kept `run()` catalog case; twin `[remove]`, `[identity]`; `…_existing_contract_changes[remove]`, `[identity]`; publish `test_removing_or_changing_…[remove]` (6) |
+| catalog: common operations not compared | twin `[signature]`, `[result]`, `[projection]`; `…_existing_contract_changes` same three; publish `[change]` and `test_an_operation_added_after_the_baseline_is_immutable_once_published` (8) |
+| catalog: top-level fields not compared | twin `[policy]`; `…_existing_contract_changes[policy]` (2) |
+| `compare_releases` drops the artifact URN | both kept `run()` cases; all six catalog twins; all four `not` twins (12) |
+| unsupported keywords never compared | kept `run()` `not` case; all four `not` twins; `test_same_major_release_gate_rejects_not_constraint_mutation`; the ref-sibling and allOf toy tests (8) |
+| `$ref` resolved first, siblings dropped (the pre-`bh-j4gbx.2` behaviour) | twin `[ref-sibling-not]`; `test_compatibility_gate_rejects_unsupported_ref_sibling_constraint` (2) |
+| array applicators (`allOf` …) not traversed | twin `[allof-changed-def]`; the allOf toy test (2) |
+| `$defs` not traversed | twin `[dynamicref-changed-def]` (1) |
+| `run()` returns 0 on errors | both kept `run()` cases; publish `[remove]`, `[change]`, immutable-once-published, in-place edit (6) |
+| `run()` prints no error lines | the same six (6) |
+| `run()` prints the header to stdout | both kept `run()` cases (2) |
+| in-place edit of a published file not reported | `test_editing_a_published_supported_release_in_place_fails` (1) |
+| deprecation marks not required below the floor | `test_releases_below_the_supported_floor_must_be_marked_deprecated` (1) |
+| cache: content recorded before `check_schema` | `test_schema_check_reuse_is_keyed_by_exact_bytes_and_never_passes_an_invalid_schema` (1) |
+| cache: keyed by length, not bytes | the same test (1) |
+| cache: `check_schema` never called | the same test (1) |
+
+### Before and after
+
+One run of each on `beadhive-factory` (32 cores), serialized behind the shared validation lock
+so no other gate ran at the same time. The 1-minute load average is recorded around each run.
+"Summed" is the sum of per-test JUnit times; under 2 or 16 workers it is not wall time. Each
+figure is a single sample, so a few seconds of the lane difference may be noise.
+
+| Measure | Before (`7e703196`) | After | Load (1 min) before / after |
+|---|---:|---:|---|
+| Gate, `uv run python scripts/check_wire_schema_compat.py` (wall, 3 runs) | 48.9, 47.6, 44.6 s | 20.1, 19.8, 19.7 s | 1.4-2.2 / 3.4-6.9 |
+| Gate output | `2.37.0 -> 2.37.0 is fully compatible`, rc 0 | identical, rc 0 | |
+| Both files, `pytest -n 2` (wall) | 780.3 s (125 tests) | 72.7 s (128 tests) | 3.3-2.5 / 3.4-2.2 |
+| Both files, summed | 1,053.8 s (`test_wire_schemas.py` 582.3, `test_wire_release_publish.py` 471.5) | 77.6 s (48.9, 28.7) | as above |
+| Stateful lane, `just stateful-native` at 16 workers (wall) | 429.9 s (pytest 401.8 s) | 342.8 s (pytest 312.3 s) | 1.5 at start / 2.2 at start; about 14 at the end of both |
+| Stateful lane, summed (all tests) | 5,484.1 s (15,627 cases) | 4,410.9 s (15,630 cases) | |
+| Stateful lane, the two files summed | 1,130.2 s | 79.7 s | |
+
+The two files account for 1,050.5 of the 1,073.2 summed seconds the lane lost. The gate also
+runs inside `architecture-structural-check`, whose own wall time was not measured here.
+
+**What the gate still spends (profiled after the change).** Without a profiler, one load of the
+working tree takes 8.8 s and one load of the `main` baseline through `GitReader` 9.8 s. Under
+cProfile (53.8 s for the whole run, about 2.7 times the 19.7 s gate wall) validating each
+release's operation-catalog data against its catalog schema (`iter_errors`, 80 catalogs) is
+52.2 s, 97% of the run. `check_schema` is now 16 calls and 0.9 s, the conformance fixtures 0.8 s
+and reading files 1.3 s. The next saving would be reusing a catalog-data verdict keyed by the exact
+schema and data bytes; each supported release's catalog is identical on both sides, so that would
+roughly halve the gate again. It is not done here: it needs its own failure-handling proof, as
+the `check_schema` reuse had.
+
 ## Side findings (not filed)
 
 - `bh doctor`, when run from the beadhive checkout, spends about 13 s in the real Pants build
