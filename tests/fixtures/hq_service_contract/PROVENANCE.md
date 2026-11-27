@@ -39,3 +39,12 @@ Pinned to hq-service v0.1.0 (commit 4e0fc6b, which includes the bh-hq-91a molecu
   `test_hq_release_eligibility_conformance.py`) read the full corpora in place when
   `BH_HQ_SERVICE_CONFORMANCE` names an hq-service export root; without it the admission runner
   replays the pinned `admission_v1/` subset and the eligibility runner the pinned copy above.
+- `registration_v0.1.6.json` (bh-igd1m): one recorded run of bh's own api-route client
+  (`ApiControlPlane.publish_registration` / `publish_hive_lease`, `HqServiceAdapter`) against the
+  real hq-service v0.1.6 (tag v0.1.6 = 0b95216) `api.Handler` and `store.Store` on a throwaway
+  Dolt server, seeded from `conformance/hive-lease/v1/go-only/service-route-v2-adopt-without-registration.json`
+  plus the host's committed manifest and `beadyard.json`. Only the POST exchanges are kept: the
+  request body bh sent, the status and body the service answered. The harness (a Go test in an
+  export of v0.1.6 and a fenced bh client over a pipe) is not part of this repository; the frame
+  key is the corpus test key for `frame-a`. Regenerate from a new run, do not edit.
+  `tests/test_hq_api_registration.py` uses it.

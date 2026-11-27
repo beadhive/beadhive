@@ -3377,6 +3377,22 @@ class HqPlaneRefused(HqRefused, ControlPlaneError):
     :class:`HqPlaneUnavailable`."""
 
 
+def safe_plane_error(method, exc):
+    """A copy of the api plane error *exc* whose text is ``<method>: `` plus its allow-list
+    description (:func:`beadhive.heartbeat_diagnostics.describe`, over the adapter error it
+    wraps when there is one): the class and a refusal's code are kept, raw exception text is
+    not (bh-igd1m)."""
+    from . import heartbeat_diagnostics
+
+    source = exc.__cause__ if isinstance(exc.__cause__, Exception) else exc
+    text = f"{method}: {heartbeat_diagnostics.describe(source)}"
+    if isinstance(exc, HqPlaneRefused):
+        return HqPlaneRefused(exc.code, text)
+    if isinstance(exc, HqPlaneUnavailable):
+        return HqPlaneUnavailable(text)
+    return ControlPlaneError(text)
+
+
 def _service_signs(_record):
     """The ``signer`` an api-plane admission passes: hq-service builds and signs the grant
     itself, so a call here is a defect, never a local signature."""
@@ -3398,8 +3414,6 @@ API_UNROUTED = frozenset(
         "load_config_authority_snapshot",
         "propose_hive_lease",
         "prune_inbox",
-        "publish_registration",
-        "publish_registration_evidence",
         "read_placement",
         "release_upgrade",
         "require_frame_placeable",
@@ -4172,6 +4186,162 @@ class ApiControlPlane:
         if not submission.revision:
             raise HqLeaseUnknown(request_id, submission.digest, expected, "unknown")
         return submission.revision
+
+    # ---- registration evidence (bh-igd1m): the SQL plane's publish_registration(_evidence) --
+
+    def publish_registration_evidence(self, manifest, *, signing_key, snapshot=None):
+        """Submit this incarnation's signed registration through ``POST /registrations``.
+
+        The request is the SQL plane's (:meth:`SqlControlPlane.publish_registration_evidence`):
+        ``beadhive/sql-registration/v2`` when the manifest binds a beadyard (``v1`` otherwise),
+        the full manifest, and the grant's identity, audience and verified authority head,
+        signed by this frame's own key (:func:`~beadhive.hq_sql_signatures.sign_registration`).
+        The grant and route come from the verified eligibility read
+        (:func:`beadhive.hq_frame_grant.frame_grant`), the beadyard from the bound config
+        snapshot; the same client-side checks refuse a manifest that is not this grant's.
+
+        hq-service decides at once (``store/registration.go``): the answer is the accepted
+        revision ``sha256:<request digest>``. A refusal is :class:`HqPlaneRefused` with the
+        service's code. A timeout or lost connection after the request was sent is a
+        :class:`ControlPlaneError` naming the request (the outcome is unknown). A 5xx answer is
+        :class:`HqPlaneUnavailable`, but the adapter cannot tell a failure before the commit
+        from one after it, so the registration MAY be stored then too; both messages say so
+        (a repeat is then refused ``evidence_conflict``). Every error's text is bh's fixed text
+        or the :mod:`~beadhive.heartbeat_diagnostics` allow-list description: never exception
+        text, key material or a response body. Never SQL."""
+        import importlib
+        import uuid
+
+        from . import heartbeat_diagnostics, host, hosts
+        from .hq_sql_signatures import SqlSignatureError, sign_registration
+
+        method = "publish_registration"
+        manifest = hosts.HostManifest.model_validate(manifest)
+        # The manifest's frame, as the join before this reads it; an enrolled host.frame_id must
+        # agree. The Gateway binds the eligibility read to the caller's own frame anyway.
+        frame = manifest.frame_id
+        enrolled = host.enrolled_frame_id()
+        if not frame or (enrolled and enrolled != frame):
+            raise ControlPlaneError("registration manifest differs from this host's frame")
+        frame_grant = importlib.import_module(f"{__package__}.hq_frame_grant").frame_grant
+        try:
+            result = self.port.read_eligibility(frame, deadline=time.monotonic() + self._deadline_s)
+            grant = frame_grant(result, frame)
+        except HqRefused as exc:
+            raise HqPlaneRefused(
+                exc.code, f"{method}: {heartbeat_diagnostics.describe(exc)}"
+            ) from None
+        except (HqUnavailable, HqDeadline) as exc:
+            raise HqPlaneUnavailable(f"{method}: {heartbeat_diagnostics.describe(exc)}") from None
+        if snapshot is None:
+            snapshot = self._registration_snapshot()
+        if snapshot.commit_revision != grant.config_head:
+            raise ControlPlaneError(
+                f"{method}: authority moved between the eligibility and config reads"
+            )
+        record, route = grant.record, grant.route
+        authority = record["authority"]
+        if (
+            manifest.frame_id != route.frame_id
+            or manifest.host_id != route.holder_identity
+            or manifest.instance_ref != route.instance_ref
+            or authority["key_fingerprint"] != route.signer_fingerprint
+            or manifest.beadyard_id != snapshot.beadyard_id
+            or manifest.beadyard_id != authority.get("beadyard_id")
+        ):
+            raise ControlPlaneError("registration manifest differs from current grant")
+        request_id = str(uuid.uuid4())
+        request = {
+            "domain": (
+                "beadhive/sql-registration/v2"
+                if manifest.beadyard_id is not None
+                else "beadhive/sql-registration/v1"
+            ),
+            "request_id": request_id,
+            "principal": route.principal,
+            "frame_id": route.frame_id,
+            "holder_identity": route.holder_identity,
+            "instance_ref": route.instance_ref,
+            "epoch": route.epoch,
+            "key_fingerprint": route.signer_fingerprint,
+            "audience": authority["audience"],
+            "authority_revision": grant.head,
+            "manifest": manifest.model_dump(mode="json", exclude_none=True),
+        }
+        if manifest.beadyard_id is not None:
+            request["beadyard_id"] = manifest.beadyard_id
+        try:
+            envelope = sign_registration(request, signing_key=signing_key)
+        except SqlSignatureError as exc:
+            raise ControlPlaneError(
+                f"registration signing failed: {heartbeat_diagnostics.safe_message(str(exc))}"
+            ) from None
+        try:
+            submission = self.port.submit_registration(
+                grant.anchor, envelope, deadline=time.monotonic() + self._deadline_s
+            )
+        except HqOutcomeUnknown:
+            raise ControlPlaneError(
+                f"{method}: the outcome of registration {request_id} is unknown; it may have "
+                "been accepted. A repeat for this incarnation is refused evidence_conflict "
+                "if it was"
+            ) from None
+        except HqRefused as exc:  # a malformed call (bad_request) is not a Submission
+            raise HqPlaneRefused(
+                exc.code, f"{method}: {heartbeat_diagnostics.describe(exc)}"
+            ) from None
+        except (HqUnavailable, HqDeadline) as exc:
+            raise HqPlaneUnavailable(
+                f"{method}: {heartbeat_diagnostics.describe(exc)}. If hq-service answered 5xx, "
+                f"registration {request_id} may still have been stored; a repeat for this "
+                "incarnation is refused evidence_conflict if it was"
+            ) from None
+        if submission.outcome == "refused":
+            code = submission.refusal or "refused"
+            raise HqPlaneRefused(
+                code,
+                f"hq-service refused the registration of {route.holder_identity} epoch "
+                f"{route.epoch} (request {request_id}): code={code}. A definite refusal, NOT "
+                "an HQ outage",
+            )
+        if not submission.revision:
+            raise HqPlaneUnavailable(f"{method}: hq-service response carries no revision")
+        return submission.revision
+
+    def _registration_snapshot(self):
+        """The bound config snapshot for a registration, its read errors described through the
+        allow-list (:func:`safe_plane_error`): ``_port_call`` keeps the adapter's text, which
+        can carry URLs and credential references."""
+        try:
+            return self._bound_snapshot()
+        except (HqPlaneUnavailable, HqPlaneRefused) as exc:
+            raise safe_plane_error("publish_registration", exc) from None
+
+    def publish_registration(self, manifest, *, attempts=3):
+        """The SQL plane's :meth:`SqlControlPlane.publish_registration` on hq-service: the
+        committed manifest of ``manifest`` (a host id) or the given ``HostManifest``, signed
+        with this host's recorded frame key and submitted once. ``attempts`` is validated as
+        on SQL; nothing is retried (the service answers at once). Returns ``True``."""
+        from . import host, hosts
+
+        if type(attempts) is not int or attempts < 1:
+            raise ControlPlaneError("registration attempt bound invalid")
+        snapshot = None
+        if isinstance(manifest, hosts.HostManifest):
+            record = manifest
+        elif isinstance(manifest, str):
+            snapshot = self._registration_snapshot()
+            try:
+                record = _committed_host_manifest(snapshot, manifest)
+            except CommittedManifestAbsent:
+                raise ControlPlaneError("committed host manifest unavailable") from None
+        else:
+            raise ControlPlaneError("validated registration manifest required")
+        key = host.signing_key()
+        if not key:
+            raise ControlPlaneError("frame registration requires its own runtime signing key")
+        self.publish_registration_evidence(record, signing_key=key, snapshot=snapshot)
+        return True
 
     def hive_policy_binding(self, prefix, *, holder_identity=None):
         """Read-only: is ``holder_identity``'s grant bound to ``prefix``'s signed frame policy

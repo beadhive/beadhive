@@ -27,6 +27,7 @@ from typer.testing import CliRunner
 
 from beadhive import (
     config,
+    host_provision,
     hq,
     hq_control_plane,
     hq_sql_operator,
@@ -89,13 +90,16 @@ def _dump(body: dict) -> str:
     return stream.getvalue()
 
 
-def _config(service: FakeHqService, bodies: dict | None = None) -> dict:
+def _config(service: FakeHqService, bodies: dict | None = None, *, yard: bool = False) -> dict:
     """``GET /config`` over what the fake committed: fleet.yaml plus every PUT manifest (or
-    ``bodies``: the manifests the authority's pinned head serves)."""
+    ``bodies``: the manifests the authority's pinned head serves); ``yard`` adds the HQ's
+    ``beadyard.json`` (a registration binds it, bh-igd1m)."""
     bodies = service.manifest_bodies if bodies is None else bodies
-    documents = [("fleet.yaml", FLEET_YAML)] + [
-        (f"hosts/{host_id}.yaml", _dump(body)) for host_id, body in sorted(bodies.items())
-    ]
+    documents = (
+        ([("beadyard.json", json.dumps({"beadyard_id": YARD}))] if yard else [])
+        + [("fleet.yaml", FLEET_YAML)]
+        + [(f"hosts/{host_id}.yaml", _dump(body)) for host_id, body in sorted(bodies.items())]
+    )
     return {
         "authority": _authority(service),
         "documents_sha256": ordered_documents_digest(
@@ -104,7 +108,7 @@ def _config(service: FakeHqService, bodies: dict | None = None) -> dict:
         "documents": [
             {
                 "path": path,
-                "kind": "fleet" if path == "fleet.yaml" else "host",
+                "kind": {"fleet.yaml": "fleet", "beadyard.json": "beadyard"}.get(path, "host"),
                 "ordinal": ordinal,
                 "sha256": hashlib.sha256(content.encode()).hexdigest(),
                 "content": content,
@@ -342,11 +346,100 @@ def test_a_repeated_join_is_reported_not_rewritten(api_frame, service, tripwires
     assert tripwires == []
 
 
-def test_provision_push_joins_through_the_port(api_frame, service, tripwires):
-    """``bh host provision --push``'s publish step on an api host is the join."""
+def _registering(service: FakeHqService) -> None:
+    """Serve what a registration reads (bh-igd1m): the HQ's beadyard in the config, and the
+    eligibility read over the grant the fake's admission wrote."""
+    service.reads["/config"] = lambda: _config(service, yard=True)
+    service.reads[f"/eligibility/{FRAME}"] = lambda: _eligibility(service)
+
+
+def _registrations(service: FakeHqService) -> list[dict]:
+    return [body for method, path, _q, body in service.requests if path == "/registrations"]
+
+
+def test_provision_push_joins_through_the_port(api_frame, service, tripwires, frame_key):
+    """``bh host provision --push``'s publish step on an api host is the join, then, as on SQL,
+    this incarnation's signed registration (bh-igd1m)."""
+    from beadhive.hq_sql_signatures import verify_registration
+
+    _registering(service)
     roster.save(config.hq_dir(), _manifest())
     assert hq.publish_host_manifest(config.hq_dir(), HOST_ID) is True
-    assert service.authority_state["frames"][FRAME]["active"]["state"] == "active"
+    active = service.authority_state["frames"][FRAME]["active"]
+    assert active["state"] == "active"
+    assert _calls(service)[-1] == ("POST", "/registrations")
+    (envelope,) = _registrations(service)
+    request, _digest = verify_registration(envelope, granted_public_key=frame_key[1])
+    authority = active["authority"]
+    assert request == {
+        "domain": "beadhive/sql-registration/v2",
+        "request_id": request["request_id"],
+        "principal": _eligibility(service)["principal"],
+        "frame_id": FRAME,
+        "holder_identity": HOST_ID,
+        "instance_ref": "vm-1",
+        "epoch": authority["epoch"],
+        "key_fingerprint": authority["key_fingerprint"],
+        "audience": authority["audience"],
+        "authority_revision": service.head,
+        "manifest": service.manifest_bodies[HOST_ID],
+        "beadyard_id": YARD,
+    }
+    assert tripwires == []
+
+
+def test_a_provision_rerun_reports_the_existing_registration(api_frame, service, tripwires, capsys):
+    """One registration per incarnation: a repeat is ``evidence_conflict`` at hq-service, which
+    a re-run reports and does not fail on (the SQL receiver drops a repeat silently)."""
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert hq.publish_host_manifest(config.hq_dir(), HOST_ID) is True
+    capsys.readouterr()
+    assert hq.publish_host_manifest(config.hq_dir(), HOST_ID) is False
+    err = capsys.readouterr().err
+    assert "registration not published by this run" in err and "evidence_conflict" in err
+    assert len(_registrations(service)) == 2
+    assert len(service.registrations) == 1
+    assert tripwires == []
+
+
+def test_a_trusted_join_that_leaves_no_grant_skips_the_registration(
+    api_frame, service, tripwires, capsys
+):
+    """The join leaves the frame unadmitted (this credential is the operator's, so the Gateway
+    refuses the admit half): the registration is reported skipped, not a failure."""
+    service.reads["/config"] = lambda: _config(service, yard=True)
+    service.reads[f"/eligibility/{FRAME}"] = lambda: {
+        "head": service.head,
+        "config_head": service.config_head,
+        "frame_id": FRAME,
+        "active": None,
+        "principal": None,
+        "epoch": None,
+        "route": None,
+        "liveness": None,
+        "release": None,
+    }
+    roster.save(config.hq_dir(), _manifest())
+    service.gateway_kinds = True
+    service.caller = OPERATOR
+    assert hq.publish_host_manifest(config.hq_dir(), HOST_ID) is True  # registered, not admitted
+    assert service.authority_state["frames"] == {}
+    assert "code=no_current_grant" in capsys.readouterr().err
+    assert _registrations(service) == []
+    assert tripwires == []
+
+
+def test_a_refused_registration_fails_with_the_service_code(api_frame, service, tripwires):
+    _registering(service)
+    service.registration_desired = {"release": {"id": "0.40.1", "digest": "sha256:" + "1" * 64}}
+    roster.save(config.hq_dir(), _manifest())
+    with pytest.raises(hq_control_plane.HqPlaneRefused) as refused:
+        hq.publish_host_manifest(config.hq_dir(), HOST_ID)
+    assert refused.value.code == "desired_mismatch"
+    assert "code=desired_mismatch" in str(refused.value)
+    # the registry message the service answered is not echoed
+    assert "declared desired frame" not in str(refused.value)
     assert tripwires == []
 
 
@@ -469,14 +562,249 @@ def test_host_rm_without_force_refuses_an_unserved_manifest_with_a_hint(
     assert _calls(service) == [("PUT", f"/manifests/{HOST_ID}")]
 
 
-def test_a_signed_api_fleet_has_no_registration_route(api_frame, service, tripwires):
+def _failing_registrations(
+    monkeypatch, service: FakeHqService, error: Exception, path: str = "/registrations"
+) -> None:
+    """Route the port to the fake, except that a request to ``path`` raises ``error``."""
+    import httpx
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(path):
+            raise error
+        return service.handle(request)
+
+    monkeypatch.setattr(
+        hq_control_plane,
+        "_api_port",
+        lambda host_config: adapter_from_config(
+            host_config, verifier=_passthrough, transport=httpx.MockTransport(handle)
+        ),
+    )
+
+
+SECRET = "tok-3f9a7c1e5b"
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "shown"),
+    [
+        (
+            "connect",
+            hq_control_plane.HqPlaneUnavailable,
+            "publish_registration: HqUnavailable: hq-service unreachable (detail withheld)",
+        ),
+        ("timeout", hq_control_plane.ControlPlaneError, "the outcome of registration"),
+    ],
+)
+def test_a_failed_registration_shows_no_transport_text(
+    api_frame, service, tripwires, monkeypatch, error, kind, shown
+):
+    """Transport errors carry URLs and credential references: the plane reports the fixed,
+    allow-listed text (``heartbeat_diagnostics``), never the exception's."""
+    import httpx
+
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert _join().exit_code == 0
+    cause = (
+        httpx.ConnectError(f"https://operator:{SECRET}@hq.test refused")
+        if error == "connect"
+        else httpx.ReadTimeout(f"read timed out ({SECRET})")
+    )
+    _failing_registrations(monkeypatch, service, cause)
+    with pytest.raises(kind) as failed:
+        hq_control_plane.control_plane().publish_registration(HOST_ID)
+    assert shown in str(failed.value)
+    assert SECRET not in str(failed.value)
+    assert tripwires == []
+
+
+@pytest.mark.parametrize("path", ["/config", "/authority"])
+@pytest.mark.parametrize("entry", ["plane", "provision"])
+def test_a_failed_config_or_authority_read_shows_no_transport_text(
+    api_frame, service, tripwires, monkeypatch, path, entry
+):
+    """The config and authority reads behind a registration (and behind the provision step's
+    committed-manifest check) are described through the allow-list too (review of bh-igd1m)."""
+    import httpx
+
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert _join().exit_code == 0
+    _failing_registrations(
+        monkeypatch, service, httpx.ConnectError(f"https://operator:{SECRET}@hq.test refused"), path
+    )
+    with pytest.raises(hq_control_plane.HqPlaneUnavailable) as failed:
+        if entry == "plane":
+            hq_control_plane.control_plane().publish_registration(HOST_ID)
+        else:
+            hq.publish_host_manifest(config.hq_dir(), HOST_ID)
+    assert "hq-service unreachable (detail withheld)" in str(failed.value)
+    assert SECRET not in str(failed.value)
+    assert _registrations(service) == []
+    assert tripwires == []
+
+
+def test_a_5xx_registration_answer_says_it_may_be_stored(api_frame, service, tripwires):
+    """A 5xx cannot tell a failure before the commit from one after it: unavailable, and the
+    message says the registration may have been stored."""
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert _join().exit_code == 0
+    service.refusals[("POST", "/registrations")] = ("storage_unavailable", "")
+    with pytest.raises(hq_control_plane.HqPlaneUnavailable) as failed:
+        hq_control_plane.control_plane().publish_registration(HOST_ID)
+    assert "may still have been stored" in str(failed.value)
+    assert "storage is unavailable" not in str(failed.value)  # the service's message
+    assert tripwires == []
+
+
+def test_an_enrolled_frame_other_than_the_manifests_is_refused(api_frame, service, tripwires):
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert _join().exit_code == 0
+    (api_frame / "config.yaml").write_text("host:\n  frame_id: frame-2\n" + HOST_YAML)
+    with pytest.raises(hq_control_plane.ControlPlaneError, match="differs from this host's frame"):
+        hq_control_plane.control_plane().publish_registration(HOST_ID)
+    assert _registrations(service) == []
+    assert tripwires == []
+
+
+def test_a_config_without_the_grants_beadyard_is_refused(api_frame, service, tripwires):
+    """The grant and the manifest name YARD, but the bound config carries no beadyard.json."""
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert _join().exit_code == 0
+    service.reads["/config"] = lambda: _config(service)
+    with pytest.raises(hq_control_plane.ControlPlaneError, match="differs from current grant"):
+        hq_control_plane.control_plane().publish_registration(HOST_ID)
+    assert _registrations(service) == []
+    assert tripwires == []
+
+
+def test_a_config_head_other_than_the_grants_is_refused(api_frame, service, tripwires):
+    """The authority's config head moves after the bound config read and before the
+    eligibility read (each read is consistent in itself): the snapshot is not the grant's."""
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert _join().exit_code == 0
+    reads = []
+
+    def moving_authority():
+        body = _authority(service)
+        reads.append(body["record"]["config_head"])
+        if len(reads) == 1:  # the config read's binding; the eligibility read sees the move
+            service.config_head = "d" * 32
+        return body
+
+    service.reads["/authority"] = moving_authority
+    with pytest.raises(
+        hq_control_plane.ControlPlaneError,
+        match="authority moved between the eligibility and config reads",
+    ):
+        hq_control_plane.control_plane().publish_registration(HOST_ID)
+    assert _registrations(service) == []
+    assert tripwires == []
+
+
+def test_a_signed_fleet_frame_without_a_grant_fails(api_frame, service, tripwires):
+    """Only a TRUSTED join may leave the frame unadmitted and skip: in a signed fleet
+    ``no_current_grant`` is a failure (non-zero exit), not a warning."""
+    service.reads["/config"] = lambda: _config(service, yard=True)
+    service.reads[f"/eligibility/{FRAME}"] = lambda: {
+        "head": service.head,
+        "config_head": service.config_head,
+        "frame_id": FRAME,
+        "active": None,
+        "principal": None,
+        "epoch": None,
+        "route": None,
+        "liveness": None,
+        "release": None,
+    }
+    roster.save(config.hq_dir(), _manifest())
     (api_frame / "state" / "hq-fleet-authority-mode.json").write_text(
         json.dumps({"mode": "signed"})
     )
-    roster.save(config.hq_dir(), _manifest())
-    with pytest.raises(hq_control_plane.HqPlaneUnavailable, match="publish_registration"):
+    with pytest.raises(hq_control_plane.HqPlaneRefused) as refused:
         hq.publish_host_manifest(config.hq_dir(), HOST_ID)
-    assert _calls(service) == [("PUT", f"/manifests/{HOST_ID}")]
+    assert refused.value.code == "no_current_grant"
+    # the step raises too; provision() turns that into a failed step (non-zero exit)
+    with pytest.raises(hq_control_plane.HqPlaneRefused):
+        host_provision._step_hq_publish(push=True, dry_run=False, prior=[])
+    assert tripwires == []
+
+
+def test_the_provision_step_says_whether_this_run_published_the_registration(
+    api_frame, service, tripwires
+):
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    first = host_provision._step_hq_publish(push=True, dry_run=False, prior=[])
+    assert (first.status, first.detail) == (
+        "done",
+        "the join wrote to HQ; registration published",
+    )
+    again = host_provision._step_hq_publish(push=True, dry_run=False, prior=[])
+    assert again.status == "skipped"
+    assert again.detail.startswith("registration NOT published by this run: ")
+    assert "evidence_conflict" in again.detail and "bh cannot read" in again.detail
+    assert "remote already has" not in again.detail
+    assert tripwires == []
+
+
+def test_the_provision_step_reports_a_skip_after_a_join_that_changed_hq(
+    api_frame, service, tripwires
+):
+    """The join wrote (registered the incarnation) but left no grant: ``done``, and still says
+    the registration was not published by this run."""
+    service.reads["/config"] = lambda: _config(service, yard=True)
+    service.reads[f"/eligibility/{FRAME}"] = lambda: {
+        "head": service.head,
+        "config_head": service.config_head,
+        "frame_id": FRAME,
+        "active": None,
+        "principal": None,
+        "epoch": None,
+        "route": None,
+        "liveness": None,
+        "release": None,
+    }
+    roster.save(config.hq_dir(), _manifest())
+    service.gateway_kinds = True
+    service.caller = OPERATOR
+    result = host_provision._step_hq_publish(push=True, dry_run=False, prior=[])
+    assert result.status == "done"
+    assert result.detail.startswith(
+        "the join wrote to HQ; registration NOT published by this run: "
+    )
+    assert "no_current_grant" in result.detail
+    assert tripwires == []
+
+
+def test_a_manifest_of_another_incarnation_is_refused_before_sending(api_frame, service, tripwires):
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert _join().exit_code == 0
+    other = _manifest().model_copy(update={"instance_ref": "vm-2"})
+    with pytest.raises(hq_control_plane.ControlPlaneError, match="differs from current grant"):
+        hq_control_plane.control_plane().publish_registration(other)
+    assert _registrations(service) == []
+    assert tripwires == []
+
+
+def test_a_signed_api_fleet_publishes_only_the_registration(api_frame, service, tripwires):
+    """A signed fleet does not open-admit: an admitted frame publishes its registration alone
+    (bh-igd1m; it raised ``publish_registration: no hq-service route`` before)."""
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    assert _join().exit_code == 0  # admitted earlier, in the trusted fleet
+    (api_frame / "state" / "hq-fleet-authority-mode.json").write_text(
+        json.dumps({"mode": "signed"})
+    )
+    before = len(_calls(service))
+    assert hq.publish_host_manifest(config.hq_dir(), HOST_ID) is True
+    assert _calls(service)[before:] == [("POST", "/registrations")]
     assert tripwires == []
 
 

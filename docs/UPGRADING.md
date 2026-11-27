@@ -5,6 +5,31 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## Unreleased
+
+### What changes
+
+- **Registration on `api` (bh-igd1m).** A beadyard-bound `bh host adopt` needs this
+  incarnation's signed registration at hq-service; without it the adopt is refused
+  `bound_registration_required`. On `hq.route: api` the registration is now published to
+  `POST /registrations` by the `hq publish` step of **`bh host provision --role <role> --push`**
+  (after the join in a trusted fleet, on its own in a signed one), as the SQL route always did.
+  That is the command to run when an adopt is refused `bound_registration_required`; then adopt
+  again. The step says whether this run published the registration and, if not, why:
+  - `evidence_conflict`: hq-service already holds a registration for this incarnation (one per
+    incarnation). bh cannot read it. If the adopt is still refused, check that the committed
+    `hosts/<host_id>.yaml` names exactly the grant's `desired.release` and caps; only a new
+    incarnation (epoch) can register again.
+  - `no_current_grant` (trusted fleet): the frame is not admitted yet; run the step again after
+    admission. In a signed fleet this is a failure.
+- **The committed manifest names the reference release.** hq-service compares the registration
+  with the committed manifest and with `desired.release` exactly, whatever the
+  `release_policy` (frame-release-range ADR, section 4: in-range upgrades never rewrite the
+  committed manifest). A committed manifest rewritten to an in-range release is refused
+  `desired_mismatch`; restore the reference release in it through the operator's manifest
+  publication.
+- The frame's Gateway binding needs scope `lifecycle:registration`.
+
 ## 0.40.5 → 0.41.0 — a pluggable runtime seam, a hard `bd` floor, `hq.path`
 
 0.41.0 is mostly additive: the runtime seam (Gas City integration, see
@@ -133,8 +158,9 @@ beadhive-gateway `v0.1.0`, `docs/operations/hq-plane.md` ("Principal kinds" and 
   admission. `hq.session_via_port` and `hq.session_dual_write` are ignored on `api`.
 - **Join on `api` (bh-obhfx).** `bh host init` publishes the manifest, `bh hq authority join`
   registers the incarnation (operator-bound) and open-admits the frame (frame-bound). No SQL
-  login, grant or escrowed secret is created. Signed-mode fleets have no api join (it is refused
-  with `HqPlaneUnavailable` naming `publish_registration`).
+  login, grant or escrowed secret is created. Signed-mode fleets do not open-admit on `api`. In
+  0.40.0 to 0.41.0 the registration step was refused with `HqPlaneUnavailable` naming
+  `publish_registration`; from the next release it is published (see "Unreleased" above).
 - **Operator verbs on `api` (bh-lejfy).** `bh hq authority rebind`, `bh hq authority
   release-policy plan|apply`, `bh hq release-catalog verify` and `bh hq release-catalog import`
   go through hq-service. `import` signs with the key named by `BH_HQ_OPERATOR_KEY` (an

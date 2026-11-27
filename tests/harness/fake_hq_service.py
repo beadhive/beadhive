@@ -82,6 +82,13 @@ The write routes serve the bodies of hq-service v0.1.0 (``api/writes.go``, ``sto
   advance the epoch, a renew or release must come from the incumbent. Accepted, the row becomes
   the request's lease at revision ``sha256(canonical(request))``; the same request again is
   ``replayed``. Not modelled: hive policy, receipts and incumbent eviction (``lease.Decide``).
+* ``POST /registrations`` (bh-igd1m) takes the frame's signed registration envelope and keeps a
+  subset of ``store/registration.go``: the provisioned principal's granted key signed it
+  (``authority_failed``), it names that grant's incarnation and the current head
+  (``identity_mismatch``), its manifest names ``registration_desired``'s release and caps
+  (``desired_mismatch``) and is the committed one (``host_manifest_mismatch``); one registration
+  per incarnation (``evidence_conflict``), an identical repeat ``replayed``. The real rules are
+  pinned by ``tests/test_hq_api_registration.py`` against recorded hq-service answers.
 * With ``caller`` set (``{kind, frame_id, host_id}``) the write routes are caller-bound as at
   v0.1.0: a caller not bound to the path's frame or host, or to the body's host, is a 403
   ``caller_not_bound``.
@@ -128,6 +135,7 @@ from beadhive.hq_sql_signatures import (
     verify_authority,
     verify_heartbeat,
     verify_hive_request,
+    verify_registration,
 )
 
 #: ``(status, message)`` per refusal code the two session routes can answer.
@@ -234,6 +242,16 @@ HIVE_LEASE_CODES: dict[str, tuple[int, str]] = {
     "no_active_grant": (409, "no active operator-granted frame"),
 }
 
+#: ``(status, message)`` per ``conformance/registration/v1`` code ``POST /registrations``
+#: answers here (bh-igd1m): each a 409 rule refusal, messages from its ``refusal-codes.json``.
+REGISTRATION_CODES: dict[str, tuple[int, str]] = {
+    "authority_failed": (409, "registration authentication or acceptance unavailable"),
+    "identity_mismatch": (409, "registration identity differs from protected grant"),
+    "desired_mismatch": (409, "registration differs from declared desired frame"),
+    "host_manifest_mismatch": (409, "registration differs from committed host manifest"),
+    "evidence_conflict": (409, "registration incarnation already has different evidence"),
+}
+
 
 #: ``POST /admissions/{frame}``'s body (v0.1.0) and the signed admission's fields (v0.1.4).
 ADMISSION_FIELDS = frozenset({"kind", "expected_revision", "host_id", "public_key"})
@@ -246,7 +264,13 @@ def error_response(code: str, reason: str | None = None) -> httpx.Response:
     """The service's error envelope for *code* (ADR bh-hq-pio.5), as a response: the message
     is the registry's, and ``reason`` (the service's own, e.g. why a signature is required) is
     ``details.reason`` as hq-service ``api/errors.go`` carries it."""
-    status, message = {**CODES, **V0_CODES, **UNLISTED_CODES, **HIVE_LEASE_CODES}[code]
+    status, message = {
+        **CODES,
+        **V0_CODES,
+        **UNLISTED_CODES,
+        **HIVE_LEASE_CODES,
+        **REGISTRATION_CODES,
+    }[code]
     body = {
         "error": {
             "code": code,
@@ -340,6 +364,11 @@ class FakeHqService:
         #: ``(method, path under the plane prefix)`` -> ``(code, message)``: an envelope refusal
         #: the service answers whatever the body.
         self.refusals: dict[tuple[str, str], tuple[str, str]] = {}
+        #: Accepted registrations (bh-igd1m) by incarnation ``(frame, holder, instance,
+        #: epoch)``: ``(request_id, envelope digest)``. ``registration_desired`` is the grant's
+        #: ``desired`` the manifest must name (``None`` skips that rule).
+        self.registrations: dict[tuple[str, str, str, int], tuple[str, str]] = {}
+        self.registration_desired: dict[str, Any] | None = None
 
     def provision(self, principal: str, **kwargs: Any) -> Principal:
         record = Principal(**kwargs)
@@ -405,6 +434,8 @@ class FakeHqService:
         parts = plane.split("/")[1:]
         if method == "POST" and len(parts) == 2 and parts[0] == "hive-leases":
             return self._write(request, body, lambda b: self._submit_hive_lease(parts[1], b))
+        if method == "POST" and parts == ["registrations"]:
+            return self._write(request, body, self._submit_registration)
         if method == "GET" and len(parts) == 2 and parts[0] == "release-catalog":
             return self._catalog(request, parts[1])
         if method == "DELETE" and len(parts) == 2 and parts[0] == "manifests":
@@ -510,6 +541,52 @@ class FakeHqService:
             "held": bool(lease.get("host_id")),
         }
         return None, {"outcome": "accepted", "revision": revision}
+
+    def _submit_registration(self, envelope: dict):
+        """``POST /registrations`` (bh-igd1m), a subset of ``store/registration.go``: the
+        principal's granted key signed it, it names that grant's incarnation and the current
+        head, its manifest is the committed one (``manifest_bodies``) and the grant's desired
+        release and caps; one registration per incarnation, an identical repeat ``replayed``.
+        See the module docstring for what it keeps; the real rules are pinned against recorded
+        hq-service answers (``tests/test_hq_api_registration.py``)."""
+        request = envelope.get("request")
+        if not isinstance(request, dict):
+            return "request_malformed", None
+        record = self.principals.get(str(request.get("principal")))
+        if record is None:
+            return "unprovisioned_principal", None
+        try:
+            verify_registration(envelope, granted_public_key=record.public_key)
+        except SqlSignatureError:
+            return "authority_failed", None
+        if (
+            request.get("frame_id"),
+            request.get("holder_identity"),
+            request.get("instance_ref"),
+            request.get("epoch"),
+            request.get("authority_revision"),
+        ) != (record.frame_id, record.holder, record.instance, record.epoch, self.head):
+            return "identity_mismatch", None
+        manifest = request.get("manifest") or {}
+        if self.registration_desired is not None and (
+            manifest.get("release") != self.registration_desired.get("release")
+            or manifest.get("capabilities") != self.registration_desired.get("caps")
+        ):
+            return "desired_mismatch", None
+        committed = self.served_manifests.get(record.holder) or self.manifest_bodies.get(
+            record.holder
+        )
+        if committed is not None and committed != manifest:
+            return "host_manifest_mismatch", None
+        digest = hashlib.sha256(canonical(envelope)).hexdigest()
+        incarnation = (record.frame_id, record.holder, record.instance, record.epoch)
+        prior = self.registrations.get(incarnation)
+        if prior is not None:
+            if prior == (request["request_id"], digest):
+                return None, {"outcome": "replayed", "revision": "sha256:" + digest}
+            return "evidence_conflict", None
+        self.registrations[incarnation] = (request["request_id"], digest)
+        return None, {"outcome": "accepted", "revision": "sha256:" + digest}
 
     def _catalog(self, request: httpx.Request, catalog: str) -> httpx.Response:
         if not _FRAME.match(catalog):
