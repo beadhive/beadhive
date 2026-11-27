@@ -1,4 +1,7 @@
-"""Reviewed publication of a frame's optional release policy (SQL HQ only).
+"""Reviewed publication of a frame's optional release policy: the SQL HQ route.
+
+(``hq.route: api`` publishes the same record through hq-service:
+:func:`beadhive.hq_api_operator.release_policy`.)
 
 ``bh hq authority release-policy plan|apply`` changes ``desired.release_policy`` on one frame's
 grant through an operator-signed, CAS-guarded authority publication.  It never advances the frame
