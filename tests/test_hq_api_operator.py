@@ -25,6 +25,8 @@ from beadhive import (
 from beadhive.cli import app
 from beadhive.hq_release_catalog import CatalogEntry
 from beadhive.hq_service_adapter import HqServiceAdapter
+from beadhive.hq_service_verifier import ServiceResponseVerifier
+from beadhive.hq_sql_signatures import sign_authority
 
 FRAME = "frame-b"
 DIGEST = "sha256:" + "2" * 64
@@ -151,8 +153,10 @@ def test_a_stale_rebind_is_a_control_plane_refusal(fake, plane, key, monkeypatch
 
 def test_release_policy_plan_writes_nothing_and_reports_the_policy(fake, plane):
     result = plane.release_policy(FRAME, "plan", spec="^0.29")
-    assert [r[1] for r in fake.requests] == [f"/authority/release-policy/{FRAME}/plan"]
-    assert result["stored_spec"] == ">=0.29,==0.29.*"
+    posts = [r[1] for r in fake.requests if r[0] != "GET"]
+    assert posts == [f"/authority/release-policy/{FRAME}/plan"]
+    assert result["proposed_spec"] == ">=0.29,==0.29.*"
+    assert "stored_spec" not in result
     assert result["frame_id"] == FRAME and result["plan_sha256"].startswith("sha256:")
     assert result["epoch_advanced"] is False and result["revision"] == fake.head
 
@@ -168,7 +172,7 @@ def test_release_policy_apply_needs_the_reviewed_digest_and_confirm(fake, plane,
     ):
         with pytest.raises(hq_control_plane.ControlPlaneError, match=refusal):
             plane.release_policy(FRAME, "apply", spec="^0.29", **kwargs)
-    assert all(r[1].endswith("/plan") for r in fake.requests)  # nothing was applied
+    assert not any(r[1].endswith("/apply") for r in fake.requests)  # nothing was applied
     result = plane.release_policy(
         FRAME, "apply", spec="^0.29", plan_sha256=digest, confirm=True, operator_key=key[0]
     )
@@ -180,13 +184,151 @@ def test_release_policy_apply_needs_the_reviewed_digest_and_confirm(fake, plane,
 def test_a_dropped_policy_plans_as_none(fake, plane):
     fake.operator_record = _policy_record(None)
     result = plane.release_policy(FRAME, "plan", spec="none")
-    assert result["release_policy"] is None and result["stored_spec"] is None
+    assert result["release_policy"] is None and result["proposed_spec"] is None
 
 
 def test_the_plan_digest_ignores_the_plans_timestamps(fake, plane):
     first = plane.release_policy(FRAME, "plan", spec="^0.29")["plan_sha256"]
     fake.operator_record["revision"] = 3  # the plan's record moved on; the policy did not
     assert plane.release_policy(FRAME, "plan", spec="^0.29")["plan_sha256"] == first
+
+
+# -- release-policy: proposed_spec and current_spec (bh-mxv7o) ---------------------------------
+
+PROPOSED = ">=0.29,==0.29.*"
+CURRENT = "==0.29.0"
+
+
+@pytest.fixture
+def verified_plane(fake, key, tmp_path, monkeypatch):
+    """The api plane with the REAL response verifier: signature and restore floor."""
+    _signed(monkeypatch, True)
+
+    def build(*, floor_head=None):
+        verifier = ServiceResponseVerifier(
+            floor_path=str(tmp_path / "floor"),
+            initial_revision=floor_head or fake.head,
+            operator_public_key=key[1],
+        )
+        client = httpx.Client(transport=fake.transport(), base_url="http://hq")
+        return hq_control_plane.ApiControlPlane(HqServiceAdapter(client, verifier=verifier))
+
+    return build
+
+
+def _serve_current(fake, signing_key, spec, *, head=None, record=None):
+    """``GET /config`` with the signed CURRENT authority (revision 1; the plan's is 2)."""
+    current = record or {**_policy_record(spec), "revision": 1}
+    fake.reads["/config"] = {
+        "authority": {
+            "head": head or fake.head,
+            "record": current,
+            "signature": sign_authority(current, signing_key=signing_key),
+        }
+    }
+
+
+@pytest.mark.parametrize("current", [None, CURRENT, PROPOSED])
+def test_plan_shows_the_proposed_spec_beside_the_grants_current_spec(
+    fake, verified_plane, key, current
+):
+    _serve_current(fake, key[0], current)
+    result = verified_plane().release_policy(FRAME, "plan", spec="^0.29")
+    assert result["proposed_spec"] == PROPOSED
+    assert result["current_spec"] == current  # None only for a verified grant without a policy
+    assert "current_spec_unknown_reason" not in result and "stored_spec" not in result
+    assert [r[:2] for r in fake.requests] == [
+        ("POST", f"/authority/release-policy/{FRAME}/plan"),
+        ("GET", "/config"),  # lifecycle:read; GET /authority is never needed
+    ]
+
+
+def test_a_dropped_policy_still_shows_the_current_spec(fake, verified_plane, key):
+    fake.operator_record = _policy_record(None)
+    _serve_current(fake, key[0], CURRENT)
+    result = verified_plane().release_policy(FRAME, "plan", spec="none")
+    assert (result["proposed_spec"], result["current_spec"]) == (None, CURRENT)
+
+
+def _unknown(result, reason):
+    assert result["current_spec"] == "unknown"  # never None: None means "no policy"
+    assert reason in result["current_spec_unknown_reason"]
+    assert result["proposed_spec"] == PROPOSED
+
+
+def test_an_unserved_current_read_is_unknown_not_none(fake, verified_plane):
+    _unknown(verified_plane().release_policy(FRAME, "plan", spec="^0.29"), "could not be read")
+
+
+def test_a_host_without_a_response_verifier_reports_unknown(fake, plane, key):
+    _serve_current(fake, key[0], CURRENT)
+    _unknown(plane.release_policy(FRAME, "plan", spec="^0.29"), "no response verifier")
+
+
+def test_an_authority_signed_by_another_key_is_not_current_state(fake, verified_plane, tmp_path):
+    other = tmp_path / "other-operator"
+    other.write_bytes(
+        Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.OpenSSH,
+            serialization.NoEncryption(),
+        )
+    )
+    other.chmod(0o600)
+    _serve_current(fake, str(other), CURRENT)
+    _unknown(verified_plane().release_policy(FRAME, "plan", spec="^0.29"), "authority_signature")
+
+
+def test_a_moved_head_reports_unknown(fake, verified_plane, key):
+    moved = "m" * 32
+    _serve_current(fake, key[0], CURRENT, head=moved)
+    result = verified_plane(floor_head=moved).release_policy(FRAME, "plan", spec="^0.29")
+    _unknown(result, "moved between the plan and the read")
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [
+        {},
+        {FRAME: {"active": None, "candidate": None}},
+        {FRAME: {"active": {}, "candidate": None}},
+        {FRAME: {"active": {"desired": {"release_policy": {}}}, "candidate": None}},
+    ],
+)
+def test_an_authority_that_does_not_describe_the_grant_reports_unknown(
+    fake, verified_plane, key, frames
+):
+    _serve_current(
+        fake,
+        key[0],
+        None,
+        record={"revision": 1, "state": {"frames": frames}, "hive_policies": {}},
+    )
+    _unknown(verified_plane().release_policy(FRAME, "plan", spec="^0.29"), "does not describe")
+
+
+def test_the_current_read_leaves_the_plan_digest_and_the_signed_record_alone(
+    fake, verified_plane, key
+):
+    plane = verified_plane()
+    unread = plane.release_policy(FRAME, "plan", spec="^0.29")
+    _serve_current(fake, key[0], CURRENT)
+    read = plane.release_policy(FRAME, "plan", spec="^0.29")
+    assert (unread["current_spec"], read["current_spec"]) == ("unknown", CURRENT)
+    assert unread["plan_sha256"] == read["plan_sha256"]
+    result = plane.release_policy(
+        FRAME,
+        "apply",
+        spec="^0.29",
+        plan_sha256=read["plan_sha256"],
+        confirm=True,
+        operator_key=key[0],
+    )
+    applied = fake.requests[-1][3]
+    assert applied["record"] == fake.operator_record
+    assert "current_spec" not in applied and "proposed_spec" not in applied
+    # on an apply the two specs still describe the reviewed plan
+    assert (result["proposed_spec"], result["current_spec"]) == (PROPOSED, CURRENT)
 
 
 # -- release catalog ---------------------------------------------------------------------------

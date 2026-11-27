@@ -42,6 +42,10 @@ from .hq_sql_signatures import SqlSignatureError, sign_authority, sign_catalog_r
 
 DOMAIN = "beadhive/sql-release-policy/v1"
 
+#: ``current_spec`` when the grant's current policy could not be read from verified state. It is
+#: not a valid specifier, and it is never ``None``: ``None`` means "no release policy".
+UNKNOWN_SPEC = "unknown"
+
 
 class ApiOperatorError(ValueError):
     """An operator refusal on the api route. ``ApiControlPlane`` reports it as the control
@@ -371,13 +375,46 @@ def _plan_summary(frame, plan):
         "frame_id": frame,
         "slot": slot,
         "release_policy": policy,
-        "stored_spec": None if policy is None else policy.get("spec"),
+        "proposed_spec": None if policy is None else policy.get("spec"),
         "attested_release": summary.get("attested_release"),
         "downgrade": bool(summary.get("downgrade")),
         "epoch_advanced": bool(summary.get("epoch_advanced")),
         "signature_needed": plan.get("signature_needed") is not False,
         "plan_sha256": digest,
     }
+
+
+def _current_spec(plane, frame, slot, head) -> dict:
+    """``{"current_spec": ...}``: the spec ``frame``'s ``slot`` grant holds at the plan's
+    ``head``, ``None`` without a policy, or :data:`UNKNOWN_SPEC` with
+    ``current_spec_unknown_reason`` (bh-mxv7o).
+
+    Neither part of the service's plan says this: its ``record`` is the NEXT authority and its
+    ``summary`` is not signed. It is read from the signed authority envelope of ``GET /config``,
+    which the port verifies (signature in a signed fleet, restore floor always). ``GET
+    /authority`` carries the same envelope but needs ``lifecycle:authority``, which the
+    Gateway's operator binding recipe does not grant; ``/config`` needs ``lifecycle:read``.
+
+    A failed read only makes the field unknown: it neither fails the plan nor gates an apply."""
+
+    def unknown(reason):
+        return {"current_spec": UNKNOWN_SPEC, "current_spec_unknown_reason": reason}
+
+    try:
+        served = plane._port_call("read_config")
+        envelope = served["authority"]
+        if envelope["head"] != head:
+            return unknown(
+                "the authority head moved between the plan and the read of the current grant; "
+                "plan again"
+            )
+        policy = envelope["record"]["state"]["frames"][frame][slot]["desired"].get("release_policy")
+        spec = None if policy is None else policy["spec"]
+    except (HqError, OSError) as exc:
+        return unknown(f"the verified authority could not be read: {exc}")
+    except (KeyError, TypeError, AttributeError):
+        return unknown("the verified authority does not describe this frame's grant")
+    return {"current_spec": spec}
 
 
 def release_policy(
@@ -396,7 +433,11 @@ def release_policy(
 
     ``plan`` asks the service for its plan and writes nothing. ``apply`` plans again, refuses
     unless the plan's digest is the reviewed ``plan_sha256``, then signs and applies at the head
-    it planned."""
+    it planned.
+
+    ``proposed_spec`` is the policy in the plan's record (what an apply publishes);
+    ``current_spec`` is the grant's spec before it (:func:`_current_spec`). On an apply both
+    still describe the reviewed plan; ``revision`` is then the new head."""
     if action not in {"plan", "apply"}:
         raise ApiOperatorError("release-policy requires plan or apply")
     if not spec:
@@ -410,6 +451,7 @@ def release_policy(
     try:
         plan = plane._port_call("plan_release_policy", frame, request)
         result = _plan_summary(frame, plan)
+        result.update(_current_spec(plane, frame, result["slot"], result["revision"]))
         if action == "plan":
             return result
         if (

@@ -18,6 +18,11 @@ that the reviewed `--expected-revision` pins:
 Inside a release range an in-range upgrade needs none of this:
 see [Release ranges](#release-ranges-in-range-upgrades-without-rotation).
 
+**Routes.** Setting a release range (`bh hq authority release-policy`) works on both `hq.route:
+api` and `hq.route: sql`; see [Set a range on a frame](#set-a-range-on-a-frame). Rotation
+(`bh host release-upgrade`) has no api route: it needs the SQL operator binding, so on a host
+that is `hq.route: api` run it with `BH_HQ_ROUTE=sql` and the SQL operator settings.
+
 Quarantined, draining/drained/parked, live or unreviewed emergency, and
 coexisting active/candidate states are explicitly unsupported. Do not retire or
 remove identity records to evade this restriction.
@@ -108,15 +113,20 @@ workflow's GitHub attestation, so a frame cannot claim a version it did not buil
    record, so one policy on one frame makes the whole authority state unreadable to them. This is
    not per frame: upgrade **every** frame in the fleet first, by the ordinary rotation below.
    `release-policy plan` refuses while any frame attests an older release (no override) or an
-   unknown one (`--allow-unknown-readers` accepts that risk). The attested release is read from
-   the carrier your HQ uses, not from the authority record: the frame's session evidence row
-   (`hq-server-session-row`) or the newest verified signed beat in its inbox (signed liveness),
-   each only for the grant's current epoch and AS OF the verified runtime head; the legacy
-   receipt in the authority record is the fallback for the Git/receiver carrier. A frame is
-   `unknown` only when no verified evidence for its current epoch exists (never reported,
-   unmeasured, a previous epoch, or a beat that does not verify). The same read feeds the
-   downgrade guard.
-2. **A SQL (`dolt-server`) HQ.** The Git-backed HQ refuses `release_policy`.
+   unknown one (`--allow-unknown-readers` accepts that risk). Where the attested release comes
+   from depends on the route, and the same read feeds the downgrade guard:
+   - **SQL route:** the carrier your HQ uses, not the authority record: the frame's session
+     evidence row (`hq-server-session-row`) or the newest verified signed beat in its inbox
+     (signed liveness), each only for the grant's current epoch and AS OF the verified runtime
+     head; the legacy receipt in the authority record is the fallback for the Git/receiver
+     carrier. A frame is `unknown` only when none of these names a release (for the first two:
+     never reported, unmeasured, a previous epoch, or a beat that does not verify).
+   - **api route:** hq-service reads the newest verified signed beat of an inbox-routed
+     incarnation, then that legacy receipt. It does **not** yet attest session-only frames:
+     see [the current limitation](#release-policy-api-unknown-readers).
+2. **A SQL (`dolt-server`) HQ.** The Git-backed HQ refuses `release_policy`. Both routes publish
+   into the SQL HQ; on the api route hq-service holds the SQL access and the operator host needs
+   none.
 3. **The catalog is provisioned and has a writer** (next section).
 4. **`beadhive[release-verify]` on the host that imports**
    (`uv tool install 'beadhive[release-verify]'`). Frames never need it.
@@ -140,6 +150,11 @@ operator key. Details: [HQ: The signed release catalog](../HQ.md#release-catalog
 
 ### Import a release
 
+On an `hq.route: api` host, `import` and `verify` go through hq-service, and `import` is signed
+with the operator key named by `BH_HQ_OPERATOR_KEY`
+(`BH_HQ_OPERATOR_KEY=<key> bh hq release-catalog import 0.29.1`). `provision` and `revoke` have no
+api route. The SQL route form is:
+
 ```sh
 BH_HQ_OPERATOR_SETTINGS=<catalog-settings> bh hq release-catalog import 0.29.1
 ```
@@ -154,16 +169,122 @@ new PyPI release itself, but only after the first release was imported by hand.
 
 ### Set a range on a frame
 
-Reviewed and operator-signed, like a grant change, but it does **not** advance the epoch:
+Reviewed and operator-signed, like a grant change, but it does **not** advance the epoch. The
+command is the same on both routes:
 
 ```sh
-bh hq authority release-policy plan  --frame <frame> --spec '0.29.x'
+bh hq authority release-policy plan  --frame <frame> --spec '0.29.x' --operator-key <key>
 bh hq authority release-policy apply --frame <frame> --spec '0.29.x' \
   --plan-sha256 <digest from plan> --operator-key <key> --confirm
 ```
 
+`plan` writes nothing. `apply` computes the plan again, refuses unless its digest is the one you
+reviewed, then signs and publishes at that head; a head that moved means planning again. The
+two routes compute different digests, so plan and apply on the same one, with the same
+`--allow-downgrade` / `--allow-unknown-readers` flags.
+
+This host's `hq.route` picks the route (`BH_HQ_ROUTE`, then `hq.route`, then `hq.mode: api`,
+else `sql`). There is no fallback between them.
+
+| | `hq.route: api` (recommended for signed publication) | `hq.route: sql` |
+|---|---|---|
+| Builds the record | hq-service, from your plan request | `bh` on the operator host |
+| Checks your signature before publishing | hq-service, with its own operator public key, over the bytes of the record it built | the same `bh` process that signs, against `hq.sql.runtime_operator_public_key` |
+| Operator host holds | an `hq.api` client identity; no SQL credential | the SQL authority-writer credential |
+| No `--operator-key`, trusted mode | refused unless the fleet is trusted and, from hq-service v0.1.4, the current authority is not operator-signed | publishes unsigned, even over an operator-signed authority |
+
+Readers in signed authority mode verify the signature whichever route published it.
+
+#### The api operator seat (recommended) {#release-policy-api-route}
+
+Use this seat for signed publication: the signature is checked by the service that writes, not
+only by the process that holds the key, and the operator host needs no SQL write credential. It
+needs:
+
+- `hq.route: api`, or `BH_HQ_ROUTE=api` for one command (`bh config get hq.route --scope host`
+  shows the configured value);
+- `hq.api.url` or `hq.api.unix_socket`, and the client identity the Gateway binds as `kind:
+  operator` with `lifecycle:operator` (plan and apply) and `lifecycle:read` (the
+  `current_spec` read);
+- the `hq.api` trust pins `operator_public_key`, `floor_path`, `initial_revision`,
+  `backend_identity` and `generation` ([UPGRADING](../UPGRADING.md#new-and-changed-configuration-keys)).
+  bh verifies the current grant under them; if it cannot, `current_spec` is `"unknown"`;
+- hq-service v0.1.0 or later (v0.1.4 for the protection of an operator-signed authority in
+  the table), started with `-operator-apply` (without it every apply is refused
+  `operator_apply_disabled`);
+- `--operator-key`: the Ed25519 private key whose public half hq-service holds as
+  `-operator-key`. A signed fleet requires it. In a trusted fleet pass it too: the apply is then
+  signed, and the authority stays operator-signed ([HQ](../HQ.md#publish-manifest),
+  "Keeping a trusted fleet signed").
+
+On an api host `--operator-settings` only supplies `hq.authority_mode`; the SQL binding in the
+file is never opened. A refusal shows hq-service's code and reason. It does not name the frames
+that a reader guard counted.
+
+If `current_spec` is `"unknown"`, do not read it as "no policy". Fix what
+`current_spec_unknown_reason` names and plan again before you apply. `apply` does not require a
+known `current_spec`: it replaces whatever the grant holds.
+
+#### The SQL route
+
+With `hq.route: sql` (the default), the operator host needs the SQL authority-writer binding
+(`hq.sql.authority_writer`, usually in the file named by `--operator-settings` or
+`BH_HQ_OPERATOR_SETTINGS`). On a host that is `hq.route: api`, selecting SQL takes
+`BH_HQ_ROUTE=sql` as well as that file. In signed authority mode `apply` requires
+`--operator-key`.
+
+#### Current limitation: session-only frames on the api route {#release-policy-api-unknown-readers}
+
+**hq-service does not yet report an attested release for a session-only incarnation** (one with
+no signed inbox, which is what a fresh api join gets), however healthy the frame and its beats
+are. This is a server defect, reported to hq-service as `bh-hq-4ze`, and present through
+v0.1.6. Until the fix is released and deployed:
+
+- Such a frame is `unknown`. (If its grant record still carries a legacy receipt, the guard
+  judges the release recorded there instead, which may not be what the frame runs now.)
+- The reader guard covers every active and candidate grant, so one such frame anywhere in the
+  authority refuses any plan that sets a range, with `release_policy_reader_unknown`. On the api
+  route those plans still need `--allow-unknown-readers`. `--spec none` is not affected.
+
+**The waiver turns a safety guard off. Do not treat it as a routine flag.**
+
+- It waives **every** unknown frame at once, including one that is unknown for a real reason.
+- A frame that actually runs a release older than 0.29.0 cannot read an authority that holds
+  **any** `release_policy`. It loses the whole authority state, not just its own grant.
+- If the target frame is unknown, the downgrade guard does not run for it:
+  `attested_release: null` with `downgrade: false` means "not checked", not "safe".
+
+Before each use:
+
+1. Take every frame that holds an active or candidate grant, not only the target.
+2. On each frame host, read the release its `bh` services actually run (`bh --version` from the
+   environment those daemons use) and confirm it is 0.29.0 or later. If you cannot check a
+   frame, do not waive.
+3. Compare the target frame's release with `proposed_spec` yourself.
+4. Then plan **and** apply with `--allow-unknown-readers`, for that one publication.
+
+If a frame stops reading the authority afterwards, upgrade it, or drop the ranges with `--spec
+none` (no reader check). A reader that old stays unable to read it while **any** grant holds a
+policy.
+
 `--spec` takes PEP 440 or shorthand (`0.29.x`, `~0.29`, `^0.29.2`, `0.28.2 - 0.28.6`, `1.x`) and is
-normalised before signing; the plan echoes the stored form (`stored_spec`). Read it: npm's caret on
+normalised before signing. The plan JSON prints two separate fields (`bh-mxv7o`; they replace
+`stored_spec`):
+
+| Field | Meaning |
+|---|---|
+| `proposed_spec` | Your `--spec`, normalised: what `apply` **would** publish. It says nothing about the grant today. `null` means the plan drops the policy. |
+| `current_spec` | The spec the grant **holds now**, read from verified authority at the plan's head. `null` means the grant has no release policy. `"unknown"` means bh could not read it; `current_spec_unknown_reason` says why. `unknown` is not `null`. |
+
+`apply` prints the same two fields, still describing the plan you reviewed: there `current_spec` is
+the spec **before** this publication, and `revision` is the new head. On the SQL route the plan also
+carries `release_policy` and `previous_policy`, the whole policy objects the plan digest covers.
+On the api route it carries `release_policy` (the proposed object) only, and bh reads
+`current_spec` from the signed authority that `GET /config` returns (`lifecycle:read`). In
+trusted authority mode that read, like every other, is checked against the restore floor but not
+the signature.
+
+Read `proposed_spec`: npm's caret on
 `0.x` fixes the minor. The frame's current `desired.release` becomes the policy's **reference
 release** and must satisfy the spec. Prereleases are never admitted unless the spec names one.
 
@@ -235,7 +356,8 @@ minor, both built by the attested release workflow, with `A` at least 0.29.0.
 4. **Import `A`, then `B`.** `bh hq release-catalog import A`, `import B`, then `verify --all`.
    Evidence: two `inserted` results and a clean verify.
 5. **Set the range on the factory frame only.** `release-policy plan --spec '<minor>.x'`; review
-   `stored_spec`, `epoch_advanced: false`, `downgrade: false`; `apply` with the digest.
+   `proposed_spec`, `current_spec` (`null` on a frame with no range yet),
+   `epoch_advanced: false`, `downgrade: false`; `apply` with the digest.
    Evidence: epoch unchanged in `release-upgrade check`, and the frame still `ELIGIBLE`.
 6. **Upgrade the factory to `B` in place.** `uv tool install 'beadhive==B'`, restart the daemon.
    Evidence: `bh host eligible <frame> --hive <hive>` is `ELIGIBLE` with measured release `B`;

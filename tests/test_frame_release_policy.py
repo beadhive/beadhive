@@ -6,6 +6,7 @@ Fakes only: no live HQ, no network, a fixed clock.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -196,12 +197,14 @@ def test_git_hq_refuses_policy_fail_closed():
 # -- plan: echo, digest, downgrade guard ------------------------------------------------------
 
 
-def test_plan_echoes_stored_spec_and_does_not_advance_epoch():
+def test_plan_shows_the_proposed_spec_and_does_not_advance_epoch():
     original = make_state()
     before = copy.deepcopy(original)
     state, plan = prep(original, "frame", "head", "^0.28.2")
     assert original == before
-    assert plan["stored_spec"] == ">=0.28.2,==0.28.*"
+    assert plan["proposed_spec"] == ">=0.28.2,==0.28.*"
+    assert plan["current_spec"] is None  # no policy on the grant yet (bh-mxv7o)
+    assert "stored_spec" not in plan
     assert plan["epoch_advanced"] is False
     new = state["frames"]["frame"]["active"]
     assert new["authority"] == before["frames"]["frame"]["active"]["authority"]
@@ -210,6 +213,24 @@ def test_plan_echoes_stored_spec_and_does_not_advance_epoch():
     guard.validate_state(state)
     assert plan["plan_sha256"] == prep(original, "frame", "head", "^0.28.2")[1]["plan_sha256"]
     assert plan["plan_sha256"] != prep(original, "frame", "head2", "^0.28.2")[1]["plan_sha256"]
+
+
+def test_the_spec_fields_are_outside_the_plan_digest():
+    """bh-mxv7o: the digested plan is unchanged (hq-service computes the same one)."""
+    _state, plan = prep(make_state(spec="==0.28.*"), "frame", "head", "^0.28.2")
+    assert (plan["proposed_spec"], plan["current_spec"]) == (">=0.28.2,==0.28.*", "==0.28.*")
+    digested = (
+        "domain",
+        "head",
+        "frame_id",
+        "slot",
+        "epoch",
+        "reference_release",
+        "previous_policy",
+        "release_policy",
+    )
+    body = json.dumps({k: plan[k] for k in digested}, sort_keys=True, separators=(",", ":"))
+    assert plan["plan_sha256"] == "sha256:" + hashlib.sha256(body.encode()).hexdigest()
 
 
 def test_policy_must_admit_the_reference_release():
@@ -240,7 +261,7 @@ def test_policy_admitting_the_attested_release_is_not_a_downgrade():
 def test_drop_restores_exact_pin_and_unchanged_is_refused():
     state, plan = prep(make_state(spec="==0.28.*"), "frame", "head", "none")
     assert "release_policy" not in desired_of(state)
-    assert plan["stored_spec"] is None
+    assert (plan["proposed_spec"], plan["current_spec"]) == (None, "==0.28.*")
     with pytest.raises(ValueError, match="unchanged"):
         prep(make_state(), "frame", "head", "none")
     with pytest.raises(ValueError, match="unchanged"):
@@ -335,7 +356,7 @@ class CliPlane:
 
     def release_policy(self, frame, verb, **kwargs):
         self.calls.append((frame, verb, kwargs))
-        return {"stored_spec": "==0.28.*"}
+        return {"proposed_spec": "==0.28.*", "current_spec": None}
 
 
 def test_cli_plan_and_apply_route_to_the_plane(monkeypatch):
@@ -346,7 +367,7 @@ def test_cli_plan_and_apply_route_to_the_plane(monkeypatch):
         ["hq", "authority", "release-policy", "plan", "--frame", "frame", "--spec", "0.28.x"],
     )
     assert run.exit_code == 0, run.output
-    assert json.loads(run.stdout) == {"stored_spec": "==0.28.*"}
+    assert json.loads(run.stdout) == {"proposed_spec": "==0.28.*", "current_spec": None}
     run = CliRunner().invoke(
         app,
         [
@@ -423,7 +444,7 @@ def test_unparseable_release_is_unknown_and_waivable():
 
 def test_all_current_fleet_passes():
     _state, plan = policy.prepare(fleet("0.29.0", "0.30.1"), "f0", "head", ">=0.29")
-    assert plan["stored_spec"] == ">=0.29"
+    assert plan["proposed_spec"] == ">=0.29"
 
 
 def test_unknown_reader_refuses_without_the_flag_and_passes_with_it():
@@ -450,7 +471,7 @@ def test_dropping_a_policy_is_never_blocked_by_old_readers():
     desired_of_f0 = state["frames"]["f0"]["active"]["desired"]
     desired_of_f0["release_policy"] = release_policy.policy_for(">=0.29")
     new, plan = policy.prepare(state, "f0", "head", "none")
-    assert plan["stored_spec"] is None
+    assert plan["proposed_spec"] is None
     assert "release_policy" not in new["frames"]["f0"]["active"]["desired"]
 
 
