@@ -23,6 +23,7 @@ from beadhive_hq_storage_dolt import CONFLICT_CODES, DUPLICATE_KEY, error_code
 
 from . import hq_authority_enforce
 from . import hq_authority_guard as guard
+from .dolt_server_version import is_supported_dolt_version
 from .host_lease_contracts import HostLease, _parse_stamp
 from .hq_framelease_contracts import HeartbeatLease
 from .hq_hive_policy import project_hive_policies
@@ -319,7 +320,7 @@ class SqlTrustedReceiver:
                     not user.startswith(observer["user"] + "@")
                     or database != observer["database"]
                     or branch != "main"
-                    or version != "2.3.5"
+                    or not is_supported_dolt_version(version)
                 ):
                     raise ReceiverError("trusted observer principal or endpoint mismatch")
                 sql.begin()
@@ -722,7 +723,7 @@ class SqlTrustedReceiver:
                     not user.startswith(observer["user"] + "@")
                     or database != observer["database"]
                     or branch != "main"
-                    or version != "2.3.5"
+                    or not is_supported_dolt_version(version)
                 ):
                     raise ReceiverError("trusted registration observer mismatch")
                 sql.begin()
@@ -990,7 +991,7 @@ class SqlTrustedReceiver:
                     not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or version != "2.3.5"
+                    or not is_supported_dolt_version(version)
                 ):
                     raise ReceiverError("trusted observer recovery endpoint mismatch")
                 result = sql.result(request_id)
@@ -1037,7 +1038,7 @@ class SqlTrustedReceiver:
                     not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or version != "2.3.5"
+                    or not is_supported_dolt_version(version)
                 ):
                     raise ReceiverError("trusted observer principal or endpoint mismatch")
                 sql.begin()

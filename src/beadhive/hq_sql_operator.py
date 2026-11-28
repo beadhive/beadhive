@@ -20,6 +20,7 @@ import time
 
 from . import hq_authority_enforce
 from . import hq_authority_guard as guard
+from .dolt_server_version import is_supported_dolt_version
 from .hq_hive_policy import project_hive_policies
 from .hq_sql_runtime import (
     SqlRuntimeAuthority,
@@ -94,7 +95,7 @@ class SqlRuntimeOperator:
             not user.startswith(binding["user"] + "@")
             or database != binding["database"]
             or branch != "main"
-            or version != "2.3.5"
+            or not is_supported_dolt_version(version)
         ):
             raise SqlOperatorError("authority writer principal or endpoint mismatch")
 
