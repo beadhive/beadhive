@@ -5,6 +5,75 @@ does so correctly, and what to do when it cannot. Decisions and rationale live i
 [Gas City runtime seam ADR](design/gas-city-runtime-seam-adr.md); this guide is the how-to.
 Reference detail for each piece is in [WORK.md](WORK.md#the-runtime-seam).
 
+## Gas City: keep credentials out of Dolt remote URLs
+
+This applies to any Gas City city that uses a Dolt remote, with or without BeadHive.
+
+**Do not put a token or password in a Dolt remote URL** (no `user:token@` before the host). When a
+pull has to merge, Dolt writes the whole URL into the commit message
+(`Merge branch 'main' of <url> into main`), and the next push gives that commit to everyone who can
+read the remote. Changing the URL later does not remove it.
+
+**This includes the git `origin` of a repository you add as a rig.** On a gc-managed or
+`--beads-transport direct` city, `gc rig add` copied the token from the git `origin` URL into a
+Dolt remote and **committed it to your code repository** in `.beads/config.yaml`, so an ordinary
+`git push` of that commit publishes it. Remove the token from `origin` before `gc rig add`.
+
+Measured with gc 1.5.1, Dolt 2.3.5 and a fake token on a local git-over-HTTP remote
+([report](spikes/bh-kf8d3-gas-city-remote-url-token.md)). In `.beads/metadata.json`, `dolt_mode`
+is `proxied-server` on a default city and `server` on a gc-managed or direct one.
+
+- In a gc-managed city, a merging `gc dolt pull` or `bd dolt pull` (bd 1.3.0 and 1.3.4) wrote the
+  token into a commit message. `bd dolt push` published it, and so did `gc dolt sync` with
+  `GC_DOLT_REMOTE_<DB>` naming the remote. Switching to `bd dolt pull` is therefore not a fix. The
+  beads changelog says bd 1.4.0-rc.2 and later fix bd's own server-mode pulls but not
+  `gc dolt pull`; neither claim about 1.4 was tested.
+- We found no gc 1.5.1 operation that runs `gc dolt pull` by itself. A person or your own script
+  runs it, and the `gc dolt sync` script suggests it when the city is behind. **Publishing can be
+  automatic:** with `GC_DOLT_REMOTE_<DB>` set for the supervisor, the 15-minute
+  `dolt-remotes-patrol` order pushed a waiting merge commit with no further command.
+- `gc dolt pull` and `gc dolt sync` also print the full URL, even when `gc dolt pull` refuses a
+  remote that is not `file://`. bd and Dolt store it in plain text on disk.
+- A fresh default (proxied) city did not expose these routes: `gc dolt pull` and `sync` did
+  nothing, bd 1.3.4 refused to add, pull or push a remote, and `gc rig add` derived none. Other
+  city topologies behave differently, so still keep the token out.
+
+### Use a git credential helper
+
+For a git remote over HTTP, leave the credential out of the URL and let git supply it:
+
+```sh
+bd dolt remote add origin git+https://git.example.com/acme/city-beads.git
+```
+
+Dolt runs `git` for these remotes. Configure a
+[git credential helper](https://git-scm.com/docs/gitcredentials) for the user (and `HOME`) that
+runs gc, its Dolt server and bd. It must answer without prompting, or the transfer fails with
+`terminal prompts disabled`.
+
+Verified over `git+http://` against a local server that required a password, with git's `store`
+helper and with a custom shell (`!`) helper: `bd dolt push`, `bd dolt pull`, `gc dolt pull` and
+`gc dolt sync` worked, the pushed merge commits named the URL without the token, and with no helper
+the push was refused. `store` keeps the token in plain text in `~/.git-credentials`.
+
+Not tested: TLS (`git+https://`), keychain or secret-manager helpers, SSH keys, DoltHub, Dolt's
+own remote API and cloud-storage remotes. This section makes no claim about them.
+
+### If a URL already held a token
+
+1. **Revoke or rotate the token.** Treat it as known to everyone who can read the remote. The
+   steps below do not undo that.
+2. Find commits that name a URL with an `@`, in the city and in each rig:
+   `bd sql "SELECT commit_hash, message FROM dolt_log WHERE message LIKE '%://%@%'"`.
+   It searches only the current branch of that database. A match shows the token on screen.
+3. Set up the helper, then run `bd dolt remote remove origin` and
+   `bd dolt remote add origin <url without credentials>`. The next merge commit was clean, but old
+   commits stayed. With bd 1.3.4 the old URL also stayed on disk, in a commented-out line of
+   `.beads/config.yaml` and in
+   `.beads/dolt/<db>/.dolt/git-remote-cache/*/repo.git/config`. Check logs too.
+4. For a rig, also fix its git `origin`, then list code commits that put a URL with an `@` into the
+   bd config: `git log --all --oneline -G'://[^/"]*@' -- .beads/config.yaml`.
+
 ## Choosing a mode
 
 There are two supported integration modes, and the conformance kit makes the choice (ADR

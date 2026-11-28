@@ -135,6 +135,11 @@ and `git-workspace`. **That is the whole difference between these two routes.**
 The managed path installs and version-pins all five together. The PyPI route
 installs `bh` and leaves the other four to whatever your machine happens to have.
 
+### Supported Dolt version
+
+Beadhive supports Dolt 2.3.5, the version its toolchain pins. Other versions are not yet
+supported. Do not use Dolt 2.4.0 through 2.4.2.
+
 ### Managed path (recommended)
 
 Two commands, after a one-time nix install.
@@ -253,6 +258,8 @@ see exactly where you stand on your machine:
 ```sh
 bh setup check
 ```
+
+Also compare `dolt version` with the [supported Dolt version](#supported-dolt-version).
 
 On this route you also need to install `bd` yourself, from HEAD —
 `brew install --HEAD beads` — because every tagged release through v1.1.2 embeds

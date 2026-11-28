@@ -11,6 +11,11 @@ likely way to misread everything below:
 | module | `store_locator.py` / `dolt_health.py` | `dolt.py` |
 | section | [below](#the-store-engine) | [below](#the-optional-central-server) |
 
+## Supported Dolt version
+
+Beadhive supports Dolt 2.3.5, the version its toolchain pins. Other versions are not yet
+supported. Do not use Dolt 2.4.0 through 2.4.2.
+
 ## The store engine
 
 Every hive's issue data lives in a Dolt database. **Since 0.8.0, a newly onboarded hive lands
@@ -104,6 +109,17 @@ bh dolt logs | ps | sql
   image creates it *after* the server starts listening), then grants it privileges.
 - Config: `~/.beadhive/docker-compose.yml` + `~/.beadhive/.env` (database defaults to `workspace`, app
   user `beads`). Scaffold with `bh config init`.
+
+### Moving an existing central server
+
+The bundled compose template runs `dolthub/dolt-sql-server:2.3.5`, the
+[supported Dolt version](#supported-dolt-version). Earlier templates named `latest`.
+
+`bh` writes `docker-compose.yml` only when it is missing, so upgrading `bh` does not change a
+copy you already have. If yours names another image, follow
+[the upgrade note](UPGRADING.md#the-central-server-template-names-dolt-235-bh-ya8hk) **before**
+you edit it. A server that ran `latest` may have run a newer Dolt on its data, so the move can
+be a downgrade: check the version and back up first.
 
 ### Zombie servers, and which source of truth wins
 
