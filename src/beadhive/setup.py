@@ -88,6 +88,10 @@ RUNTIME_PROBES: dict[str, tuple[str, str, list[str]]] = {
 # tagged bd pins dolt >= 2.2.0 (see bh-bmsg for the re-check log).
 BD_LAST_RELEASE_WITHOUT_DOLT_FIX = (1, 1, 2)
 DOLT_FIX_VERSION = "2.2.0"
+# The one Dolt version Beadhive supports, and so the only one a message may tell a user to run.
+# Mirrors the toolchain pin in `flake.nix`; tests/test_flake_toolchain.py fails on drift.
+# `DOLT_FIX_VERSION` above only says where the fix landed: it is not a floor to install from.
+SUPPORTED_DOLT_VERSION = "2.3.5"
 
 
 def _bd_release_tuple(version_line: str | None) -> tuple[int, ...] | None:
@@ -127,9 +131,12 @@ def dolt_fix_advisory(bd_version: str | None) -> str | None:
         f"runs that pull.\n"
         f"    dolt is compiled into bd, so upgrading the standalone dolt CLI does NOT help.\n"
         f"    Escapes: install bd from HEAD (`brew install beads --HEAD`), or run bd against an\n"
-        f"    external dolt sql-server >= {DOLT_FIX_VERSION} (`bd init --server`), which takes "
-        f"the dolt\n"
-        f"    version out of bd's release cadence entirely."
+        f"    external dolt sql-server running Dolt {SUPPORTED_DOLT_VERSION} (`bd init --server`), "
+        f"which takes\n"
+        f"    the dolt version out of bd's release cadence entirely.\n"
+        f"    Beadhive supports Dolt {SUPPORTED_DOLT_VERSION}, the version its toolchain pins. "
+        f"Other versions are not\n"
+        f"    yet supported. Do not use Dolt 2.4.0 through 2.4.2."
     )
 
 

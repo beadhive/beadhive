@@ -69,6 +69,54 @@ supported. Do not use Dolt 2.4.0 through 2.4.2.
 On a host whose `dolt` does not come from the flake (for example Homebrew), check
 `dolt version`.
 
+### The central-server template names Dolt 2.3.5 (bh-ya8hk)
+
+The compose template for the [optional central server](DOLT.md#the-optional-central-server)
+(`bh dolt up`) now runs `dolthub/dolt-sql-server:2.3.5` instead of `latest`. The message `bh
+setup check` prints for an old `bd` now names Dolt 2.3.5 too, instead of any server from 2.2.0.
+Hives do not use the central server; `bd`'s own shared server is a separate thing and this
+change does not touch it. We have not started a server from the 2.3.5 image: we checked that
+the tag exists, and read its image metadata and the upstream 2.3.5 entrypoint script.
+
+**Upgrading `bh` does not change an existing `docker-compose.yml`.** `bh` writes it to
+`~/.beadhive/` (or `$BH_HOME`) only when it is missing. Do not use `bh config init --force` to
+refresh it: that also overwrites `config.yaml`, `docker-compose.otel.yml` and `.env.example`.
+
+You have nothing to do if you have no such file or it already names 2.3.5. If you have the
+file but never started the server, change only the `image:` line. If you have run the server,
+a copy that names `latest` may have run a Dolt **newer** than 2.3.5 on your data, so this move
+can be a downgrade. **It is not known to be safe for your data.** In this order:
+
+1. **Check the version, before you edit the file or pull any image.** With the container
+   running, use `docker exec beads-db dolt version` (`podman exec` for Podman). Write the
+   result down. It is the version in that container now, not proof that no newer one ever
+   wrote the data. If there is no running container, do not start one from `latest` to find
+   out: that can run a different version on your data. If you cannot tell which versions wrote
+   the data, assume one of them was newer than 2.3.5.
+2. **Stop the server** with `bh dolt down`.
+3. **Back up the whole data directory** while the server is stopped. It is `DOLT_DATA_DIR`
+   from `~/.beadhive/.env`; the default, `./.dolt-data`, is `.dolt-data` beside the compose
+   file. Copy everything, hidden directories included, to a new place, for example
+   `cp -a ~/.beadhive/.dolt-data ~/dolt-data-before-2.3.5`. The files may belong to root, so
+   you may need `sudo`. Check that the copy is complete, and leave it unchanged.
+4. **Decide whether to go on.** What we know about going back to 2.3.5 comes from one test
+   ([bh-2uwj1](spikes/bh-2uwj1-dolt-latest-stable.md#5-downgrade-can-235-open-what-277-wrote)):
+   the 2.3.5 binary opened throwaway stores that 2.7.7 had written, including after a 2.7.7
+   `dolt gc`, a `bd` 1.3.4 server-mode store and a Gas City city, and the checks it ran
+   passed. It did **not** cover any other newer version (2.4.x included), `dolt archive` chunk
+   files, a journal left half-written by a crash, remotes or backups pushed by 2.7.7, or
+   stores older than that test. It did not use this container image, and it does not report on
+   the users and grants of an existing server.
+5. **Edit one line.** In your `docker-compose.yml`, set
+   `image: dolthub/dolt-sql-server:2.3.5`. Keep the rest of your file.
+6. **Start and verify.** Run `bh dolt up`, check that `docker exec beads-db dolt version`
+   reports 2.3.5, and check your databases, the data you rely on and the login your clients
+   use. A server that starts does not show that all the data reads correctly.
+
+If it does not start or the data looks wrong, run `bh dolt down` and stop there. Move the data
+directory aside, put a copy of your backup in its place with `cp -a`, and keep the original
+backup. We have no tested way to carry such data to 2.3.5; report the problem.
+
 ## 0.40.5 → 0.41.0 — a pluggable runtime seam, a hard `bd` floor, `hq.path`
 
 0.41.0 is mostly additive: the runtime seam (Gas City integration, see
