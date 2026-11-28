@@ -195,7 +195,8 @@ runtime author needs to know:
 Everything the loop dispatches goes through `runtime.schedule` and `runtime.observe`. The one
 accepted exception is the foreground `bh role` (one seat in the operator's terminal, with live
 forwarding, signals and the outcome writer), which spawns its child directly. It runs locally even
-when `work.runtime` names a plugin runtime. A guard test pins exactly those two spawn callers.
+when `work.runtime` names a plugin runtime. A guard test pins the spawn callers: `LocalRuntime`,
+the foreground `bh role`, and the [seat manager](#the-seat-manager-run-a-loop-scheduled-seat-on-your-host).
 
 ### Ownership: process liveness only
 
@@ -234,6 +235,215 @@ know:
 - **Wire release 2.36.0** added the optional `outcome_sink` and `session_id` parameters to the
   role wire operation. A GC client driving `bh role` over the wire needs a bh at or past that
   release.
+- **`bh role` does not fit a seat the loop scheduled.** It claims the bead itself and writes its
+  own instructions. For a Mode 1 runtime, launch the seat manager below instead.
+
+### The seat manager: run a loop-scheduled seat on your host
+
+The seat manager is the one supported command for a runtime whose sessions are not the loop's
+child processes. The loop has already claimed the bead and called `schedule()`. The runtime
+starts the manager as its session program with `schedule()`'s own inputs, and reads the result
+back in `observe()`:
+
+```python
+from beadhive.runtime import RoleHandle, manager
+
+class GasCityRuntime:
+    name = "gascity"
+
+    def schedule(self, bead_id, role, *, workspace, instructions, session_id,
+                 model=None, decision=None):
+        argv = manager.command(bead_id, role, workspace=workspace, instructions=instructions,
+                               session_id=session_id, model=model, decision=decision)
+        start_gc_session(argv, key=session_id)   # your host's session start
+        return RoleHandle(bead_id=bead_id, session_id=session_id)
+
+    def observe(self, handle):
+        return manager.observe(handle, hive_dir=self.hive_dir)
+
+    def on_gate_resolved(self, resolution):
+        pass
+```
+
+`manager.command()` returns `<python> -m beadhive.runtime.manager --bead … --role …
+--workspace … --instructions … --session-id … [--model …] [--decision <json>]`. Every other
+flag is optional and defaults the way `LocalRuntime` does: `--seat-command`, `--bundle` and
+`--harness` from `work.dispatch.*` and `harness` for the workspace's hive; `--hive-dir` (where the
+outcome record is written) from the hive entry, else the workspace; `--actor` from the
+workspace's stamped identity; `--state-dir` `$BH_HOME/seat-manager`. A routing decision crosses
+the process boundary as `manager.decision_document(decision)`, and carries its own harness. A
+bare `model` is translated for `--harness`, else for the configured harness: when the loop was
+started with `bh work loop --harness X`, pass `harness="X"` too, or the manager translates the
+model for the configured harness instead.
+
+**What it does.** It launches the seat exactly as `LocalRuntime.schedule` does for the same
+inputs: the same launch checks, routing block, harness model translation, workspace validation,
+argv, `BAML_PROFILE_DIR`, run journal records and process group. A parity test pins this. It
+holds the seat's pipes, so the cancel steps that write to the seat's stdin are available, and it
+records the result through the outcome sink.
+
+**What it does not do.** It never claims, assigns or changes the status of a bead, writes a label
+or a cause, or resolves a gate. Its one bead write is `bh.outcome.<session_id>`. A refused launch
+is recorded as the turn's result (`blocked` for a strict routing block, `failed` otherwise), not
+written as a cause, because causes are the loop's.
+
+**Launch checks.** Pass `baml_required=True` (`--baml-required`) to get the per-role qualified
+launch checks of `bh work loop --baml-required`. The loop still refuses `--baml-required` for a
+plugin runtime (`runtime_conflict`), because the protocol has no way to pass it on, so the runtime
+decides this itself, for example from its own settings. Plugin settings are `bh-ztn8n`.
+
+**One seat per loop session.** Everything is keyed on the **loop's** session id, never on the
+host's session id or alias. The manager holds an exclusive lock for that id while it runs. A
+manager that finds the lock held, a result already recorded, or a seat already started by a
+manager that died, starts no seat: the last case records a crash instead. So a host that
+relaunches an exited session under the same id, or starts a second session with the same alias,
+never runs the seat twice.
+
+**Closing the host session.** Gas City relaunches a session whose program exited, so close the
+session once `observe()` returns a terminal answer (each relaunch only finds the result and
+exits). Start the manager with `hold_after_result` (`--hold-after-result <seconds>`) so the
+program is still running when you close it: then the close is an ordinary hard stop. Without it,
+`gc session close` of a session whose program had already exited failed in the sandbox with
+`unexpected pane process state` (rc 1), although `gc session list` showed the session gone
+afterwards. The hold ends at once on SIGHUP or SIGTERM; it is off by default. A second manager
+started for a session another one holds (a relaunch or a duplicate session with the same alias)
+holds too, so closing that session is an ordinary stop as well.
+
+**Recording.** The result goes first to a write-once local record (`<state dir>/<session>.record.json`,
+written with `fsync`), then to the bead. If the bead write is cut off (the host killed the manager,
+or the store was down), the local record stays. The next manager start for the session, or
+`manager.observe()` with a `hive_dir`, publishes it. `observe()` publishes only while it holds the
+session lock, that is once no manager is running, because the outcome sink assumes one writer per
+session; while a manager runs, it answers from the local record and leaves the write to the
+manager. So the manager itself retries a bead write that failed, once, after any hold or linger
+and before it releases the lock (on a hard stop that retry has the rest of the host's deadline:
+on tmux, about 4 s from the first signal less the stop). If the retry fails too, the result stays
+in the local record only. Any later `observe()` of the session with a `hive_dir` publishes it,
+and so does any later manager started for the session; a loop that has already settled the turn
+does not observe it again, so a runtime that wants the bead record should call `observe()` once
+more after the host session is gone. `observe()` answers from the local record when this host has
+one, else from the bead. It answers `failed` for a session whose manager started the seat and
+died without recording, and writes the crash record so the answer is stable. It answers `failed`
+from local state only once it holds the session lock, that is once it knows no manager is
+running; if it cannot find that out (the lock file cannot be opened, for example `EMFILE`), it
+raises, so the loop's runtime-error budget applies and a live seat is never settled as failed.
+Give the manager and the runtime the same `BH_HOME`: a runtime on another host sees only the bead
+record. The session files are owner-only (0600). The bead write is always made as a named actor
+(`--actor`, else the workspace's resolved identity), never bd's own default, which inside a Gas
+City session is the session's `BEADS_ACTOR`.
+
+If the local record cannot be written (a full disk, an unwritable state directory), the manager
+still writes the bead and exits with status 3. A manager whose own setup fails after its
+arguments are read (a `--decision` that is not JSON, config that will not load) records a refused
+launch, but only while it holds the session lock and only when the session has no record and no
+`.started` marker, so it never writes a result for a session another manager owns or already
+ran. It publishes to the same hive directory and as the same actor a normal run would, as far
+as they still resolve.
+
+**Output.** The manager reads nothing from stdin and writes nothing to stdout or stderr, so
+typed text, a closed stdin and a hung-up terminal (`EIO`) do not affect it. It keeps the
+descriptors it was started with open, unused: on tmux, closing the last descriptor on a pane's
+terminal makes tmux treat the pane as dead and hang it up (measured: SIGHUP 0.2 s later). Its log is
+`<state dir>/<session>.log`: one JSON line per event, with a monotonic `t`. Exit status 0 means
+a result is recorded for the session (or another manager owns it); it does not mean the seat
+succeeded. Status 3 means no local record could be written (the bead write was still tried); 2 is
+an argument error, with nothing recorded.
+
+#### Stopping a managed seat
+
+SIGINT, SIGHUP and SIGTERM are handled from before the seat is spawned. The first one starts one
+stop, and later ones can only make it harder. The cancel steps run in order, each only when it
+fits the signal received:
+
+| Step | First signal SIGINT | First signal SIGHUP or SIGTERM |
+|---|---|---|
+| cooperative (wrap-up line, up to 60 s) | skipped | skipped |
+| hard (control request on stdin), wait `--soft-grace` (1.0 s) | sent; a later SIGHUP or SIGTERM cuts the wait short | skipped |
+| signal: SIGTERM to the seat's direct child, hold the pipe `--envelope-grace` (0.6 s) for its envelope | if it is still running | if it is still running |
+| reaper: group SIGTERM, then group SIGKILL, `--terminate-grace` (0.25 s) each, polled until the group is empty | always | always |
+
+- **The cooperative step is always skipped.** The [stop spike](spikes/bh-4vcb2-gc-session-stop.md)
+  found no stop path that leaves time for it.
+- **A hard stop is the normal case.** Gas City pool sessions, `gc stop --force`, `gc session
+  close`, `kill`, `suspend`, `reset` and drain send no SIGINT. Only `gc stop`, `gc restart` and
+  `gc supervisor stop` of a manual session send SIGINT first, and the window after it has no
+  guaranteed length.
+- **SIGINT is treated as a stop.** Gas City's `gc session submit --intent interrupt_now` also
+  sends SIGINT, so it stops the seat.
+- **A seat is never sent SIGINT.** A SIGINT-cancelled run exits 0, which reads as done.
+- **The graces fit tmux.** There Gas City sends the seat SIGTERM itself at the manager's first
+  stop signal, SIGKILLs the seat 2.0 s later and the manager 4.0 s after its first signal. For a
+  seat that ignores SIGTERM, the manager's ladder empties the group within about 2.3 s and then
+  writes the local record. The manager's own SIGTERM to the seat is then a second one; whether
+  that disturbs a real seat's envelope is not verified.
+- **The manager never exits while the seat's process group is alive.** An early exit disables
+  Gas City's own cleanup.
+- **After a stop that only saw SIGINT, the manager waits for the hard stop.** The seat is reaped
+  and the result recorded, but the manager stays up for `--soft-linger` (6 s) or until SIGHUP or
+  SIGTERM. In the sandbox, a manager that exited inside the interrupt window made gc's following
+  stop fail ("unexpected pane process state"). With the wait, gc's stop succeeded and its SIGHUP
+  ended the wait 4.5 s after the SIGINT. gc's window is its `shutdown_timeout` (default 5 s):
+  raise `--soft-linger` with it.
+- **The result of a stop** is the seat's own envelope when it printed one, else a killed-run
+  envelope naming the signal and the rung. The local record also keeps the signals received, the
+  steps taken and the signals sent. `observe()` reports the rung in `RoleOutcome.cancel_rung`.
+
+#### What a Gas City run showed
+
+Measured on 2026-11-28 in the bwrap sandbox (Gas City 1.5.1, tmux provider, bd 1.3.0, a manual
+session per run, stand-in seats, no model). The build column says which code each row ran: "this"
+is the submitted code byte for byte; "round 1" is the build reviewed as 2fc58ecd, whose paths for
+those rows (a first bead write that lands, no second manager) the later changes do not alter; the
+kill row ran the build before the first review, whose stop path is the same. Each run recorded
+exactly one result, locally and on the bead, and left no seat, watchdog or manager process behind:
+
+| Run | Build | Signals the manager got | Steps | Local record after the first signal | Bead record after the first signal |
+|---|---|---|---|---|---|
+| seat finishes (`done`), `--hold-after-result 600`, then `gc session close` | this | SIGHUP and SIGTERM, from the close | none (the seat had finished) | 6 ms after the seat exited | 1.19 s after the seat exited |
+| seat finishes (`done`), no hold | round 1 | none | none | 6 ms after the seat exited | 0.92 s after the seat exited |
+| `gc session close` | round 1 | SIGHUP | hard skipped; SIGTERM to the child (gc had sent one too) | 0.04 s | 1.07 s |
+| `gc session kill`, seat ignores SIGTERM | before the first review | SIGHUP | SIGTERM to the child, group SIGTERM, group SIGKILL | 1.5 s | 2.4 s |
+| `gc stop` of a running manual session | round 1 | SIGINT, then SIGHUP and SIGTERM | control request, then SIGTERM after 1.0 s | 1.10 s | 2.11 s |
+
+- **Closing a finished session.** With the hold, `gc session close` succeeded (rc 0) and its
+  SIGHUP ended the hold. Without it, gc relaunched the exited session about 57 s later, the new
+  manager found the result and exited, and the following `gc session close` failed with
+  `unexpected pane process state` (rc 1), with the session gone from `gc session list` all the
+  same. This reproduced on the round 1 build.
+- **gc relaunches, and nothing runs twice.** After `close`, gc started a replacement session
+  about 3.5 s later (the spike's unexplained replacement). Every later manager found the result
+  and started no seat.
+- **The SIGINT stop.** gc logged its following stop as a success; its SIGHUP ended the manager's
+  wait 4.8 s after the SIGINT.
+- **gc's start call takes about 17 s.** A stop or a seat exit before it ends is logged by gc as a
+  failed start (`session died during startup`, or the stop is canceled into a hard stop with no
+  SIGINT). The manager records the result the same way.
+- **The late-publish path was not needed in any run.** The bead write took 0.9 to 1.4 s and
+  always finished before gc's 4 s SIGKILL. It is covered by tests, not by a Gas City run.
+
+#### Limits
+
+- **A SIGKILLed manager records nothing itself.** The manager starts `beadhive.process_watchdog`
+  for the seat's group in its own session. When the manager dies, the watchdog SIGTERMs the
+  group, then SIGKILLs it 2 s later. The next `observe()` or manager start records a crash. Not
+  covered: a whole-cgroup kill, OOM or reboot that also kills the watchdog, and the moment
+  between the seat's spawn and the watchdog's start. On tmux, a stop also kills the seat
+  directly.
+- **Some failures leave no record at all.** A manager killed before it takes the session lock, an
+  argument error (exit 2: without a session id and bead there is nowhere to record), and a state
+  directory that cannot be created all leave `observe()` answering `running`. A runtime's
+  `observe()` must also check that the host session is alive, and fail the turn when it is not.
+- **One session on two hosts is not covered.** The lock, the `.started` marker and the local
+  record keep one seat per session only among managers that share a `BH_HOME` on one host. Two
+  managers for the same session on two hosts can both start a seat, and only the first bead
+  write lands: the outcome key is write-once, so a manager on one host that only failed its setup
+  can take the key before the other host's real result. Start a session's manager on one host.
+- **Host launch form.** Start the manager so it is the host's tracked process. On Gas City's
+  tmux provider, use the provider `command` (gc runs it as `env -u … <command>`, so the program
+  is the pane process). A `start_command = "exec …"` fails there, because `env` cannot run the
+  shell's `exec`. On `subprocess`, the default `sh -c` wrapper leaks the session on stop; the
+  runtime package (`bh-1kvun`) decides which providers it supports.
+- **Not tested with a real model seat.** The graces are starting values from stand-in seats.
 
 ### Host requirements
 
