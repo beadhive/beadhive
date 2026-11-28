@@ -8654,10 +8654,24 @@ class _StubLocalLoop:
         return []
 
 
+def _seat_programs(directory: Path, names) -> Path:
+    """Executable stand-ins for seat programs, so `bh work loop`'s pre-claim check finds them
+    (bh-hywm7). Never run: the loop under test is a stub."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        program = directory / name
+        program.write_text("#!/bin/sh\nexit 99\n")
+        program.chmod(0o755)
+    return directory
+
+
 @pytest.fixture
-def stub_localloop(monkeypatch):
+def stub_localloop(monkeypatch, tmp_path):
     from beadhive import localloop
 
+    roles = set(localloop.ROLE_FOR_ACTION.values())
+    seats = _seat_programs(tmp_path / "seat-bin", [f"bh-{role}" for role in roles])
+    monkeypatch.setenv("PATH", f"{seats}{os.pathsep}{os.environ.get('PATH', '')}")
     _StubLocalLoop.instances = []
     monkeypatch.setattr(localloop, "LocalLoop", _StubLocalLoop)
     return _StubLocalLoop
@@ -8685,17 +8699,20 @@ def test_loop_without_dry_run_passes_through_the_requested_pass_count(hive, fake
     assert loop.run_calls == [{"max_passes": 3}]
 
 
-def test_loop_seat_binary_overrides_the_configured_role_binary(hive, fakebd, stub_localloop):
+def test_loop_seat_binary_overrides_the_configured_role_binary(
+    hive, fakebd, stub_localloop, tmp_path
+):
+    seat = _seat_programs(tmp_path / "harness", ["stub_seat.py"]) / "stub_seat.py"
     work.loop(
         epic="mr-1",
         as_="",
         hive="myrepo",
         passes=1,
         as_json=True,
-        seat_binary="/path/to/stub_seat.py",
+        seat_binary=str(seat),
     )
 
-    assert stub_localloop.instances[-1].kwargs["seat_command"] == "/path/to/stub_seat.py"
+    assert stub_localloop.instances[-1].kwargs["seat_command"] == str(seat)
 
 
 def test_loop_without_seat_binary_keeps_the_configured_role_binary(hive, fakebd, stub_localloop):
@@ -8705,7 +8722,7 @@ def test_loop_without_seat_binary_keeps_the_configured_role_binary(hive, fakebd,
 
 
 def test_baml_required_loop_consumes_descriptor_and_injects_qualified_contexts(
-    hive, fakebd, stub_localloop, monkeypatch
+    hive, fakebd, stub_localloop, monkeypatch, tmp_path
 ):
     from beadhive import localloop, role_execution, source_descriptors
 
@@ -8725,11 +8742,15 @@ def test_baml_required_loop_consumes_descriptor_and_injects_qualified_contexts(
         ),
     )
 
+    qualified = _seat_programs(
+        tmp_path / "qualified", [f"bh-{role}-codex" for role in localloop.ROLE_FOR_ACTION.values()]
+    )
+
     def plan(role, harness, *_args, **_kwargs):
         provider = "codex"
         return SimpleNamespace(
             artifact=SimpleNamespace(
-                binary=Path(f"/qualified/bh-{role}-{provider}"),
+                binary=qualified / f"bh-{role}-{provider}",
                 provider=provider,
                 manifest_digest="sha256:" + "a" * 64,
             )
@@ -8751,7 +8772,7 @@ def test_baml_required_loop_consumes_descriptor_and_injects_qualified_contexts(
     factory = stub_localloop.instances[-1].kwargs["launch_context"]
     for role in set(localloop.ROLE_FOR_ACTION.values()):
         context = factory(role)
-        assert context.command == f"/qualified/bh-{role}-codex"
+        assert context.command == str(qualified / f"bh-{role}-codex")
         assert context.hive == "github/myorg/myrepo"
         assert context.run_identity("mr-1.2").bead == "mr-1.2"
 
@@ -8793,6 +8814,81 @@ def test_baml_required_loop_refuses_invalid_artifact_before_loop_or_claim(
 
     assert stub_localloop.instances == []
     assert not fakebd.did("update", "--claim")
+
+
+def test_loop_refuses_a_missing_seat_program_before_the_loop_or_any_claim(
+    hive, fakebd, stub_localloop, monkeypatch, tmp_path, capsys
+):
+    """GitHub issue 39 (bh-hywm7): the default `bh-{role}` with no such program on PATH. The
+    loop is never built, so no pass runs: no claim, no reclaim, no worktree, no bead write."""
+    monkeypatch.setenv("PATH", f"{tmp_path / 'no-seats'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    with pytest.raises(typer.Exit) as exited:
+        work.loop(epic="mr-1", as_="", hive="myrepo", passes=1, as_json=True)
+
+    assert exited.value.exit_code == 1
+    assert stub_localloop.instances == []
+    assert not fakebd.did("update", "--claim")
+    err = capsys.readouterr().err
+    for role in ("dispatcher", "developer", "merger", "reviewer"):
+        assert f"✗ seat_program_missing: the {role} seat program 'bh-{role}'" in err
+    assert "work.dispatch.seat_command" in err and "beadhive/baml-harness" in err
+
+
+@pytest.fixture
+def dispatch_sink(tmp_path, monkeypatch):
+    """`BH_DISPATCH_LOG_SINK` as `bh host dispatch` sets it for a loop child, with the file
+    handler `impl_loop` adds removed again afterwards."""
+    import logging
+
+    sink = tmp_path / "dispatch.jsonl"
+    monkeypatch.setenv("BH_DISPATCH_LOG_SINK", str(sink))
+    root = logging.getLogger()
+    before = list(root.handlers)
+    yield sink
+    for handler in [h for h in root.handlers if h not in before]:
+        root.removeHandler(handler)
+        handler.close()
+
+
+def test_a_startup_seat_refusal_reaches_the_dispatch_sink_without_the_template(
+    hive, fakebd, stub_localloop, monkeypatch, tmp_path, capsys, dispatch_sink
+):
+    """`bh host dispatch` discards a loop child's stderr: the refusal must be in the sink. The
+    template (here a `--seat-binary` with a fake credential) appears in neither."""
+    secret = "FAKESECRET-loop-7a1"
+    monkeypatch.setenv("PATH", f"{tmp_path / 'no-seats'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    with pytest.raises(typer.Exit):
+        work.loop(
+            epic="mr-1",
+            as_="",
+            hive="myrepo",
+            passes=1,
+            as_json=True,
+            seat_binary=f"bh-missing-seat --api-key {secret}",
+        )
+
+    records = [json.loads(line) for line in dispatch_sink.read_text().splitlines()]
+    refused = [r for r in records if r.get("event") == "seat_launch_refused"]
+    assert sorted(r["role"] for r in refused) == ["developer", "dispatcher", "merger", "reviewer"]
+    assert all(r["stage"] == "startup" and r["epic"] == "mr-1" for r in refused)
+    assert "'bh-missing-seat'" in refused[0]["reason"]
+    assert secret not in dispatch_sink.read_text()
+    assert secret not in capsys.readouterr().err
+
+
+def test_a_dry_run_loop_warns_about_a_missing_seat_program_and_goes_on(
+    hive, fakebd, stub_localloop, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("PATH", f"{tmp_path / 'no-seats'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    work.loop(epic="mr-1", as_="", hive="myrepo", passes=1, as_json=True, dry_run=True)
+
+    assert stub_localloop.instances[-1].run_calls == [{"max_passes": 1}]
+    assert "⚠ seat_program_missing: the developer seat program 'bh-developer'" in (
+        capsys.readouterr().err
+    )
 
 
 # ---- bh-3d3jb: phase profiles and the work.gate.model switch (attest-keys ADR 3.2/3.3) -----

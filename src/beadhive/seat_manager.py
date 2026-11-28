@@ -632,12 +632,13 @@ class SeatManager:
             ):
                 seat = await self._spawn(plan, seat_process_id)
         except OSError as exc:
-            self._note("spawn_failed", error=str(exc))
+            reason = self._spawn_failure(plan, exc)
+            self._note("spawn_failed", error=reason)
             return self._finish(
                 make_record(
                     bead_id=req.bead_id,
                     session_id=req.session_id,
-                    document=_envelope(req.session_id, f"seat failed to start: {exc}"),
+                    document=_envelope(req.session_id, reason),
                     ended=ENDED_REFUSED,
                     actor=self.actor,
                 )
@@ -654,6 +655,28 @@ class SeatManager:
         code = self._finish(record)
         await self._await_watchdog()
         return code
+
+    def _spawn_failure(self, plan: localloop.LaunchPlan, exc: OSError) -> str:
+        """The recorded reason for a seat that did not start. When its program does not resolve
+        (judged after the fact, with the seat's own environment and working directory, so
+        nothing is guessed) the reason names the program and the config key and what provides
+        it, with only the error's ``strerror``: the full error quotes ``argv[0]``, which may be
+        an assignment carrying a secret, and this record is written to the bead (bh-hywm7).
+        Any other failure keeps the error text."""
+        from . import seat_program
+
+        req = self.request
+        program = plan.argv[0] if plan.argv else ""
+        resolution = seat_program.resolve(program, env=self.env, cwd=req.workspace)
+        if not resolution.refuses:
+            return f"seat failed to start: {exc}"
+        source = (
+            seat_program.BAML_ARTIFACT_SOURCE
+            if self._launch_context is not None
+            else seat_program.MANAGER_SOURCE
+        )
+        text = seat_program.refusal_text(resolution, role=req.role, source=source)
+        return f"seat failed to start: {text} ({exc.strerror or type(exc).__name__})"
 
     def _republish_before_release(self) -> None:
         """One more bead write, still holding the lock, when the first one did not land.

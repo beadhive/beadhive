@@ -549,3 +549,38 @@ def test_a_missing_ps_binary_is_named_not_left_to_an_exception_group(monkeypatch
         localloop.find_orphan_seats(["b1"], scope="/hives/a")
 
     assert "procps" in str(excinfo.value), "name the package, not only the binary"
+
+
+# ---- a missing seat program refuses before the claim (bh-hywm7) ------------------------------
+
+
+@async_test
+async def test_a_missing_seat_program_leaves_the_bead_unclaimed_in_a_real_store(tmp_path):
+    """GitHub issue 39 against real `bd`: with no `bh-developer` on the seat's PATH the pass
+    halts before `bd update --claim`, so the bead is still open, unassigned and unclaimed."""
+    main = _hive(tmp_path / "hive", "sp")
+    epic, (bead,) = _seed(main, ["needs a developer seat"])
+    before = _row(bead, main)
+    empty = tmp_path / "no-seats"
+    empty.mkdir()
+
+    loop = localloop.LocalLoop(
+        hive_dir=main,
+        epic=epic,
+        actor="dev/int",
+        seat_command="bh-{role}",
+        env={**os.environ, "PATH": str(empty)},
+        caps=localloop.Caps(max_concurrency=1),
+        claim=_claimer(main, "dev/int"),
+        instructions=lambda _a, b, _r: _brief(main, b, "STUB_STATUS=done"),
+    )
+    report = await loop.run_pass()
+    await loop.shutdown()
+
+    assert report.decision.action == "dispatch"
+    assert [role for role, _ in report.launch_refused] == ["developer"]
+    assert loop.halted and report.dispatched == ()
+    after = _row(bead, main)
+    assert after["status"] == before["status"] == "open"
+    assert not after.get("assignee") and after.get("assignee") == before.get("assignee")
+    assert after.get("updated_at") == before.get("updated_at"), "nothing was written to the bead"

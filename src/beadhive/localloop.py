@@ -129,6 +129,7 @@ from .runtime.protocol import (
     RoleHandle,
     RoleOutcome,
     can_cancel,
+    can_check_launch,
     can_close,
     can_notify,
     is_adoptable,
@@ -1544,6 +1545,10 @@ class PassReport:
     #: Reported only when non-empty, so a `local` hive's pass record is unchanged.
     adopted: tuple[str, ...] = ()
     causes: tuple[tuple[str, str], ...] = ()  # (bead, cause)
+    #: Seat launches the runtime refused BEFORE any claim (``check_launch``, bh-hywm7):
+    #: ``(role, refusal)``. Each one halts the loop with no bead written. Reported only when
+    #: non-empty, so an ordinary pass record is unchanged.
+    launch_refused: tuple[tuple[str, str], ...] = ()
     #: The beads whose SEATS are still running at the end of this pass. `bh host dispatch
     #: status` advertises "seats in flight?" and reads exactly this key off the sink, so it is
     #: part of the report's contract, not debug colour — without it that column was
@@ -1590,6 +1595,11 @@ class PassReport:
             "orphans_reaped": list(self.orphans_reaped),
             **({"adopted": list(self.adopted)} if self.adopted else {}),
             "causes": [list(c) for c in self.causes],
+            **(
+                {"launch_refused": [list(r) for r in self.launch_refused]}
+                if self.launch_refused
+                else {}
+            ),
             "in_flight": list(self.in_flight),
             "halted": self.halted,
             "done": self.done,
@@ -1749,6 +1759,26 @@ def bind_local_launch(
     if launch_context is not None:
         rt._launch_context = launch_context
     return True
+
+
+def check_launches(runtime, roles: Sequence[str] | None = None) -> tuple[tuple[str, str], ...]:
+    """``(role, refusal)`` for every role (default: each one the loop can spawn,
+    :data:`ROLE_FOR_ACTION`) whose launch *runtime* refuses up front through its optional
+    ``check_launch``. Empty for a runtime without it, which cannot be judged from here.
+    Read-only: nothing is run and nothing is written.
+
+    `bh work loop` calls this before it builds the loop, so a molecule that would need a missing
+    seat program refuses before any claim, reclaim or worktree; :class:`LocalLoop` calls it again
+    for one role before each claim and each spawn (bh-hywm7)."""
+    if not can_check_launch(runtime):
+        return ()
+    wanted = roles if roles is not None else sorted(set(ROLE_FOR_ACTION.values()))
+    refused = []
+    for role in wanted:
+        refusal = runtime.check_launch(role)
+        if refusal:
+            refused.append((role, refusal))
+    return tuple(refused)
 
 
 class LocalLoop:
@@ -2926,6 +2956,10 @@ class LocalLoop:
         # claim below.  A bad/missing BAML artifact can therefore never strand a claimed bead.
         if self._launch_context is not None:
             self._launch_context(role)
+        # Same rule for the seat program itself (bh-hywm7): a launch that cannot start must
+        # refuse here, before the claim, not as a spawn traceback with the bead in_progress.
+        if self._launch_refused(role, report):
+            return
         wanted = min(room, len(decision.beads))
         for _ in range(wanted):
             verdict = self._admit(
@@ -2953,6 +2987,22 @@ class LocalLoop:
                 report=report,
                 workspace=claimed.worktree or None,
             )
+
+    def _launch_refused(self, role: str, report: PassReport) -> bool:
+        """Halt, writing nothing, when the runtime says a *role* launch cannot start.
+
+        Halting rather than skipping the bead: the fix is the operator's (install the seat
+        program, or point ``work.dispatch.seat_command`` at one), and every later pass would
+        refuse the same launch. No cause is written and no claim is taken or released, so the
+        beads read exactly as they did before the pass."""
+        refused = check_launches(self.runtime, (role,))
+        if not refused:
+            return False
+        for _role, refusal in refused:
+            _LOG.error("seat_launch_refused", epic=self.epic, role=role, reason=refusal)
+        report.launch_refused += refused
+        self.halted = True
+        return True
 
     def _is_main_clone(self, ws: str) -> bool:
         """Whether *ws* IS the hive's main clone — i.e. the integration branch."""
@@ -3044,6 +3094,9 @@ class LocalLoop:
             # Launch-owner validation fails here, before admission and before any runtime call;
             # the runtime resolves the same context again for the launch itself.
             self._launch_context(role)
+        # Before provisioning, any cause write and the runtime call (bh-hywm7).
+        if self._launch_refused(role, report):
+            return
         verdict = self._admit(
             self.caps, in_flight=len(self.in_flight), lease_held=True, halted=self.halted
         )
@@ -3227,9 +3280,10 @@ class LocalRuntime:
     failures raise :class:`beadhive.runtime.ScheduleRefused` carrying the cause inputs the loop
     records, because writing a cause is a lifecycle write and a runtime makes none.
 
-    Optional capabilities: ``cancel(handle)``, ``notify(handle, message)`` and ``close()`` are
-    offered; ``adoptable`` is ``False`` because a seat here is a child of this process and dies
-    with it, so there is never a live session for a restarted loop to adopt.
+    Optional capabilities: ``cancel(handle)``, ``notify(handle, message)``, ``close()`` and
+    ``check_launch(role)`` (the seat program resolves, bh-hywm7) are offered; ``adoptable`` is
+    ``False`` because a seat here is a child of this process and dies with it, so there is never
+    a live session for a restarted loop to adopt.
     """
 
     name = "local"
@@ -3401,6 +3455,28 @@ class LocalRuntime:
         self.close()
 
     # ---- Runtime ---------------------------------------------------------------------------
+
+    def check_launch(self, role: str) -> str | None:
+        """Refuse a *role* launch whose seat program does not resolve, before any claim
+        (:class:`beadhive.runtime.protocol.LaunchCheckingRuntime`, bh-hywm7).
+
+        Checks the command :meth:`schedule` would exec (the launch context's, else
+        ``seat_command``) against the environment the child gets (``env``, else this process's).
+        The working directory is the bead's worktree, not known yet, so a relative program path
+        is not judged here. Never runs anything.
+
+        A subclass that replaces :meth:`schedule` launches its own way, so this check would
+        judge a command it never execs: it answers ``None`` unless the subclass also overrides
+        ``check_launch``."""
+        from . import seat_program
+
+        if type(self).schedule is not LocalRuntime.schedule:
+            return None
+        if self._launch_context is not None:
+            command, source = self._launch_context(role).command, seat_program.BAML_ARTIFACT_SOURCE
+        else:
+            command, source = self.seat_command, seat_program.SEAT_COMMAND_SOURCE
+        return seat_program.refusal(command, role, env=self.env, source=source)
 
     def schedule(
         self,

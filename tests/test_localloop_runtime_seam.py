@@ -703,12 +703,15 @@ def test_work_loop_hands_one_runtime_instance_to_the_gate_hook_and_the_loop(
 
 
 def test_work_loop_default_is_a_local_runtime_carrying_seat_binary(tmp_path, captured):
-    _impl_loop(_api(tmp_path, {}, {}), seat_binary="/bin/stub-seat")
+    seat = tmp_path / "stub-seat"
+    seat.write_text("#!/bin/sh\nexit 99\n")  # never run; it only has to resolve (bh-hywm7)
+    seat.chmod(0o755)
+    _impl_loop(_api(tmp_path, {}, {}), seat_binary=str(seat))
 
     (kwargs,) = captured
     rt = kwargs["runtime"]
     assert isinstance(rt, localloop.LocalRuntime)
-    assert (rt.seat_command, rt.seat_bundle) == ("/bin/stub-seat", "")
+    assert (rt.seat_command, rt.seat_bundle) == (str(seat), "")
     assert kwargs["on_gate_resolved"].__self__ is rt
 
 

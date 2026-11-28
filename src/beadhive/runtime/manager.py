@@ -178,6 +178,40 @@ def command(
     return argv
 
 
+# ---- the check a runtime's check_launch() makes ------------------------------------------------
+
+
+def check_launch(
+    role: str,
+    *,
+    hive_dir,
+    seat_command: str | None = None,
+    env: dict | None = None,
+) -> str | None:
+    """``check_launch(role)`` for a runtime whose managers start on THIS host with *env* (``None``:
+    this process's environment): a refusal naming the seat program when the manager's launch
+    for *role* would not find it, else ``None`` (bh-hywm7). The loop calls a runtime's
+    ``check_launch`` before each claim, so a missing program refuses with no bead written.
+
+    *seat_command* is what you pass to :func:`command`; ``None`` reads
+    ``work.dispatch.seat_command`` for *hive_dir*'s hive, as the manager does. The working
+    directory is the bead's worktree, not known before the claim, so a relative program path is
+    not judged. A runtime whose sessions start on another host, or with an environment this
+    process cannot see, should not offer ``check_launch`` at all: nothing here can know. Never
+    runs the seat program."""
+    from .. import registry, seat_program
+    from ..config_consumer_ports import work_settings as config
+
+    if seat_command is None:
+        try:
+            cfg = config.load()
+        except FileNotFoundError:
+            cfg = None
+        entry = registry.entry_for_dir(cfg, Path(hive_dir)) if cfg is not None else None
+        seat_command = config.dispatch_seat_command(cfg if cfg is not None else {}, entry)
+    return seat_program.refusal(seat_command, role, env=env, source=seat_program.MANAGER_SOURCE)
+
+
 # ---- the read a runtime's observe() makes ------------------------------------------------------
 
 

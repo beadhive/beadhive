@@ -404,6 +404,25 @@ def impl_loop(
             raise api.typer.Exit(1) from None
 
     rt = _loop_runtime(api, cfg, entry, seat_binary=seat_binary, launch_contexts=launch_contexts)
+    # Every seat program the molecule will need, before the first pass claims anything
+    # (bh-hywm7). A dry run spawns nothing, so it is told and goes on.
+    from . import log
+
+    refused = localloop.check_launches(rt)
+    for role, refusal in refused:
+        # Logged as well as echoed: `bh host dispatch` discards a loop child's stderr, so the
+        # event in the dispatch sink is how an operator learns why the loop exits 1.
+        log.get_logger(__name__).error(
+            "seat_launch_refused",
+            epic=epic,
+            role=role,
+            reason=refusal,
+            stage="startup",
+            dry_run=dry_run,
+        )
+        api.typer.echo(f"{'⚠' if dry_run else '✗'} {refusal}", err=True)
+    if refused and not dry_run:
+        raise api.typer.Exit(1)
     driver = localloop.LocalLoop(
         hive_dir=main,
         epic=epic,
@@ -446,6 +465,8 @@ def impl_loop(
             f"(dispatched {len(report.dispatched)}, harvested {len(report.harvested)}, "
             f"reclaimed {len(report.reclaimed)})"
         )
+        for _role, refusal in report.launch_refused:
+            api.typer.echo(f"✗ {refusal}", err=True)
         if report.dry_run and decision and (decision.action == "dispatch"):
             api.typer.echo(
                 f"{prefix}  would claim: "
