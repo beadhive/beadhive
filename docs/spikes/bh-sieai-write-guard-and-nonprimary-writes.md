@@ -83,6 +83,12 @@ out, since they never merge or push. `child_counters` and `metadata` are left ou
 
 ### 1. Dolt 2.3.5 trigger semantics decide the guard's shape (T1)
 
+> **Dolt 2.7 addendum (`bh-rvznw`, 2026-11-28).** Dolt 2.7.7 fixed three rows of this table: it
+> runs statements after a `CALL`, keeps procedure DML inside `BEGIN … COMMIT`, and runs every
+> row's trigger body, so the same guard leaves **one mark per row** there. Everything else here
+> still holds on 2.7.7, and the guard's shape is unchanged for every version. See
+> [bh-rvznw-write-guard-dolt-2.7.md](bh-rvznw-write-guard-dolt-2.7.md).
+
 | Probe | Result | Consequence |
 |---|---|---|
 | `IF @w <> @me THEN SIGNAL` with session `@`-variables set in the same trigger | **Write accepted** although the values differ | Fails open. Conditions use `DECLARE`d locals or inline subqueries, which refuse correctly. |
