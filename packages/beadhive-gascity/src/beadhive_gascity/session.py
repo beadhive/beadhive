@@ -15,9 +15,12 @@ program starts the manager or the runtime reports the turn over, never both. A p
 loses the gate runs nothing.
 
 Whenever it runs nothing (no inputs, a retired turn, a lost gate, an insecure spool, an alias
-that is not ours, a manager it could not exec) the program prints why on stderr, asks gc to close
-this session and waits for the stop. gc 1.5.1 sometimes starts a replacement session under the
-same alias after `gc session close`; this is what ends it. A refusal thus also ends the gc
+that is not ours, a manager it could not exec) the program prints why on stderr and, when it can
+show the session is its own, asks gc to close it and waits for the stop. It can show that only
+when `$GC_ALIAS` is a beadhive alias and this process is the tmux pane's own process (tmux's
+`pane_pid` for `$TMUX_PANE`); run by hand, from a seat that inherited `GC_*`, or inside another
+gc session, it closes nothing. gc 1.5.1 sometimes starts a replacement session under the same
+alias after `gc session close`; this is what ends it. A refusal thus also ends its own gc
 session, which the runtime reads as a turn that ended before a seat manager started.
 
 Standard library only, and it never imports beadhive: it must start in any interpreter that can
@@ -36,7 +39,7 @@ from pathlib import Path
 
 from . import spool
 
-__all__ = ["main", "session_env"]
+__all__ = ["main", "own_session", "session_env"]
 
 #: Kept from the environment gc gave the pane.
 _KEEP_PREFIXES = ("GC_",)
@@ -61,25 +64,53 @@ def session_env(gc_env: dict[str, str], recorded: dict[str, str]) -> dict[str, s
     return env
 
 
+def _pane_pid(pane: str) -> int | None:
+    """The pid tmux started for *pane* (the server is found through ``$TMUX``), or ``None``."""
+    try:
+        done = subprocess.run(
+            ["tmux", "display-message", "-p", "-t", pane, "#{pane_pid}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (done.stdout or "").strip()
+    return int(text) if done.returncode == 0 and text.isdigit() else None
+
+
+def own_session(gc_env: dict[str, str]) -> str | None:
+    """The alias of the gc session whose pane program this process is, or ``None`` when that
+    cannot be shown (and then nothing may be closed)."""
+    alias = gc_env.get("GC_ALIAS", "")
+    pane = gc_env.get("TMUX_PANE", "")
+    if not spool.is_alias(alias) or not pane or not gc_env.get("TMUX"):
+        return None
+    return alias if _pane_pid(pane) == os.getpid() else None
+
+
 def _retire_self(gc_env: dict[str, str], wait: float, code: int = 0) -> int:
+    alias = own_session(gc_env)
+    if alias is None:
+        return code  # not provably our own session: close nothing, and no stop will come
     gc_bin = gc_env.get("GC_BIN") or "gc"
-    session = gc_env.get("GC_SESSION_ID") or gc_env.get("GC_ALIAS") or ""
     city = gc_env.get("GC_CITY") or gc_env.get("GC_CITY_PATH") or ""
-    if session:
-        argv = [gc_bin, "session", "close", session]
-        if city:
-            argv += ["--city", city]
-        try:
-            # Its own session: the close stops this pane, and must outlive it.
-            subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except OSError:
-            pass
+    argv = [gc_bin, "session", "close", alias]
+    if city:
+        argv += ["--city", city]
+    try:
+        # Its own session: the close stops this pane, and must outlive it.
+        subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
     stopped: list[int] = []
     for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, lambda s, _f: stopped.append(s))

@@ -27,6 +27,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import stat
 from pathlib import Path
 
@@ -40,7 +41,10 @@ __all__ = [
     "check_dir",
     "default_dir",
     "ensure_dir",
+    "check_links",
     "fail_start",
+    "host_id",
+    "process_gone",
     "read",
     "read_gate",
     "retire",
@@ -249,6 +253,66 @@ def read_gate(spool_dir: Path, alias: str) -> dict | None:
     return doc if isinstance(doc, dict) and doc.get("state") else {"state": "unknown"}
 
 
+def host_id() -> str | None:
+    """Where a pid in a gate means something: host name, boot and pid namespace. ``None`` where
+    that cannot be established (not Linux, no /proc): a pid from such a gate is never trusted."""
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        pidns = os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+    if not boot or not pidns:
+        return None
+    return f"{socket.gethostname()}|{boot}|{pidns}"
+
+
+def _zombie(pid: int) -> bool:
+    """Has *pid* exited and only waits to be reaped? ``False`` when that cannot be read."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return False
+    fields = text[text.rfind(")") + 1 :].split()
+    return bool(fields) and fields[0] == "Z"
+
+
+def process_gone(gate: dict) -> bool:
+    """Is the process that took *gate* certainly gone? ``True`` only when the gate was taken on
+    this host (same boot, same pid namespace) and its pid no longer exists or is a zombie.
+
+    Everything unsure answers ``False``: another or unknown host, a missing or odd pid, a pid we
+    may not signal (someone else's, or reused by them). A pid reused by a live process of ours
+    also answers ``False``, so reuse can only keep a turn in flight, never end one."""
+    host = gate.get("host")
+    pid = gate.get("pid")
+    if not host or host != host_id():
+        return False
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return _zombie(pid)
+
+
+def check_links(spool_dir: Path) -> None:
+    """Raise ``OSError`` when the spool directory's filesystem cannot make hard links: the start
+    gate needs them, and without one neither side could ever take it."""
+    spool_dir = ensure_dir(spool_dir)
+    probe = spool_dir / f".link-probe.{secrets.token_hex(8)}"
+    fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+    linked = probe.with_name(probe.name + ".link")
+    try:
+        os.link(probe, linked)
+    finally:
+        probe.unlink(missing_ok=True)
+        linked.unlink(missing_ok=True)
+
+
 def take_gate(spool_dir: Path, alias: str, *, state: str, reason: str = "") -> tuple[bool, dict]:
     """Try to take the session's gate as *state*. ``(True, ours)`` when this call created it,
     ``(False, theirs)`` when it already existed (theirs is what the winner wrote).
@@ -257,7 +321,7 @@ def take_gate(spool_dir: Path, alias: str, *, state: str, reason: str = "") -> t
     gate's name; ``link`` fails with ``EEXIST`` when the name exists (even as a symlink), so
     there is no moment at which a reader sees a half-written gate or two callers both win."""
     path = gate_path(ensure_dir(spool_dir), alias)
-    doc = {"alias": alias, "state": state, "reason": reason, "pid": os.getpid()}
+    doc = {"alias": alias, "state": state, "reason": reason, "pid": os.getpid(), "host": host_id()}
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
@@ -284,5 +348,11 @@ def fail_start(spool_dir: Path, alias: str, reason: str) -> None:
     and, the gate being taken, never will. Only the gate's winner may call this."""
     _write_private(
         gate_path(spool_dir, alias),
-        {"alias": alias, "state": GATE_EXEC_FAILED, "reason": reason, "pid": os.getpid()},
+        {
+            "alias": alias,
+            "state": GATE_EXEC_FAILED,
+            "reason": reason,
+            "pid": os.getpid(),
+            "host": host_id(),
+        },
     )

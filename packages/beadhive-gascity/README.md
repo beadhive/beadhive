@@ -40,11 +40,13 @@ rig: gc and bd can commit the URL, token included, into a pushed commit. See
    launch it.
 3. Each pass, `observe()` reads the result back (`beadhive.runtime.manager.observe`). While
    there is none and a seat manager holds the session's lock, the turn is running, whatever gc
-   says. Only when no manager holds it does the runtime ask `gc session list`: a session gc no
-   longer lists fails the turn, and a gc that cannot answer leaves the turn running (a gc outage
-   never releases a claim while a seat may still run).
-   A turn whose seat manager never starts ends after `start_timeout` (300 s by default, with
-   the wall-time cap on or off); see [A turn that never starts](#a-turn-that-never-starts).
+   says. Without a result and a lock holder, the session's start gate (below) decides. If no
+   session program has taken it, the runtime asks `gc session list`: a session gc no longer
+   lists fails the turn, and a gc that cannot answer leaves the turn running (a gc outage never
+   releases a claim while a seat may still run); a turn whose seat manager never starts ends
+   after `start_timeout` (300 s by default, with the wall-time cap on or off). If a session
+   program took it, gc is not asked at all: the turn ends only once that program's process is
+   certainly gone. See [A turn that never starts](#a-turn-that-never-starts).
 4. On the first terminal answer the runtime closes the gc session and replaces the spool file
    with a tombstone. gc 1.5.1 sometimes starts a replacement session under the same alias after a
    close; that session finds the tombstone and closes itself, so nothing runs twice. If the close
@@ -54,8 +56,9 @@ rig: gc and bd can commit the URL, token included, into a pushed commit. See
    stop, the manager runs its stop ladder and records a killed run, and `cancel()` returns that
    record. It reports a stop only once it is confirmed: by the manager's record, or, when no
    manager ever started, by the runtime winning the start gate (no gc answer is needed, and no
-   session gc starts later can run the seat), or by gc no longer listing a session whose
-   program took the gate. If the manager may be running and gc cannot list or close the
+   session gc starts later can run the seat), or, for a session program that took the gate and
+   left no manager record, by its process being certainly gone. If the manager may be running
+   and gc cannot list or close the
    session, or no record appears within 10 s of the close, `cancel()` raises; the loop keeps the
    turn in flight (its `error` rung) and tries the cancel again on a later pass, which closes
    again if the session is still open. The spool tombstone is written before the close.
@@ -73,21 +76,35 @@ gc may keep listing such a session (the sandbox saw `creating`, `start-pending`,
 Each session therefore has one start gate, `<spool>/<alias>.gate`, created with a hard link so
 exactly one side can take it. The session program takes it before it execs the manager. The
 runtime takes it before it reports a turn that never started as over. Whoever is second loses:
-a session program that loses runs nothing and closes its own gc session; a runtime that loses
-keeps the turn in flight and waits for the manager. So a turn is reported over only when no seat
-manager runs for it and none can start later, in either order, and also while gc is down.
+a session program that loses runs nothing; a runtime that loses keeps the turn in flight and
+waits for the manager. So a turn whose manager never started is reported over only when none
+runs for it and none can start later, in either order, and also while gc is down.
+
+A session program that runs nothing closes its gc session only when it can show the session is
+its own: `$GC_ALIAS` is a `bh-…` alias and tmux names this process as the pane's own
+(`pane_pid` of `$TMUX_PANE`). Run by hand, from a seat that inherited the `GC_*` variables, or
+from inside another gc session, it closes nothing.
 
 The runtime takes the gate, and fails the turn, when:
 
 - `start_timeout` seconds (default 300, `0` waits for ever) passed since the session was
   requested (or since a restarted loop first saw it) and no manager has started. gc's own start
   took 14-17 s in the sandbox, so the default leaves plenty of room for a slow start;
-- gc no longer lists the session (the session program refused and closed itself, or the pane
-  died);
+- nobody took the gate and gc no longer lists the session (the session program refused and
+  closed itself, or the pane died);
 - the session program could not exec the manager (it marks the gate `exec-failed` with the
   error);
 - the loop cancels it (wall-time cap, lease loss) before a manager started;
 - `gc session new` failed.
+
+A session program that did take the gate (the gate records its pid, which `exec` keeps as the
+manager's, and its host: host name, boot id and pid namespace) ends the turn only when all of
+these hold: the gate was taken on this host, that pid no longer exists or is a zombie, no
+manager holds the lock, and the manager left no result and no started marker (written before
+any seat is spawned). Anything unsure keeps the turn in flight: another or unknown host, a pid
+that cannot be checked or belongs to another user, a pid reused by a live process. With a
+started marker the manager's own records decide, as before. The pid check needs Linux `/proc`;
+elsewhere such a turn waits for the wall-time cap.
 
 **What a tester sees.** The bead's turn ends (`harvested … incomplete` in the loop's pass
 record), the bead gets `dispatch:run_failed`, and its gc session is closed. The reason is in the
@@ -102,8 +119,9 @@ the session's pane output (gc session peek)
 ```
 
 Other reasons: `gc session … is gone and no seat manager ran for it: the session program
-refused or could not run`, `could not start the seat manager <path>: …` and `cancelled gc
-session … before a seat manager started`.
+refused or could not run`, `could not start the seat manager <path>: …`, `the seat manager
+process for gc session … (pid N) exited before it started a seat` and `cancelled gc session …
+before a seat manager started`.
 
 The session program's own words (for example `refusing to run: spool directory … is group- or
 world-accessible`) go to the pane's stderr; `gc session peek <alias>` shows the pane while it
@@ -184,8 +202,9 @@ Requirements: Gas City 1.5.1 (the only version tested), tmux, bd 1.3.0 or later 
 4. **Check it.** `bh hive ready` from the hive checkout reports whether `work.runtime` resolves.
    `bh work loop` also runs the runtime's pre-claim check, which refuses (with no bead written)
    when `city_path` has no `city.toml`, the city is not on tmux, the template directory is
-   missing, the spool directory exists but is not yours alone (0700), `gc` is not on `PATH`, or
-   the seat program is not on `PATH`.
+   missing, the spool directory exists but is not yours alone (0700), its filesystem cannot make
+   hard links (the start gate needs them), `gc` is not on `PATH`, or the seat program is not on
+   `PATH`.
 5. **Run a loop.** `bh work loop <epic>`. Watch `gc session list` in the city; each turn appears
    as a `bh-…` session and is closed when it ends.
 
@@ -255,7 +274,15 @@ fix, then with it:
 | Normal turn, stand-in seat finishes `done` (default `start_timeout`) | passed (table above) | **passed**: harvested `done` on pass 3; the gate reads `started` by the manager's pid |
 | Cancellation turn, `max_run_seconds: 40` | passed (table above) | **passed**: 5 turns cancelled at rung `signal`, each with a killed-run record (exit 143) and cause `run_cancelled`, each in its own session with its own `started` gate |
 
-The race between the end and a late start (both orders), a gc that is down at the deadline or
+After review, the stall, the normal turn and the cancellation were run again on the final code,
+with the same results (stall ended at 60 s; `done` on pass 3; 5 turns cancelled at `signal`). Two
+more runs: a provider command whose `--spool` names another, empty directory ended on pass 4
+(`gc session … is gone and no seat manager ran for it`); and a wrapper that records what the
+session program would decide showed that, in a real gc tmux pane, the pane's own process proves
+the session is its own while a child of it (as a seat would be) does not.
+
+A started session whose manager dies before it takes its lock, the pid checks (alive, zombie,
+reaped, another host, unknown pid), the race between the end and a late start (both orders), a gc that is down at the deadline or
 the cancel, an exec failure and `gc session new` failing after its session started are covered by
 unit tests only.
 

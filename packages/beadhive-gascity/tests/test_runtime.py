@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -254,14 +255,23 @@ def test_cancel_of_a_finished_turn_reports_exited(tmp_path: Path) -> None:
     assert rt.cancel(handle).cancel_rung == "exited"
 
 
-def test_cancel_without_a_record_gives_up_after_its_bound(tmp_path: Path) -> None:
-    rt = _runtime(tmp_path, FakeGc(), FakeManager(RUNNING))
+def test_cancel_without_a_record_confirms_only_a_gone_process(tmp_path: Path) -> None:
+    """After the close and the wait, no record: the stop is confirmed only by the gate's process
+    being gone (it never took the manager lock); while it may be alive, cancel raises."""
+    gone = {"answer": False}
+    rt = _runtime(
+        tmp_path, FakeGc(), FakeManager(RUNNING), process_gone=lambda gate: gone["answer"]
+    )
     handle = _schedule(rt, tmp_path)
     _started(tmp_path)
 
+    with pytest.raises(RuntimeError, match="no stop is recorded"):
+        rt.cancel(handle)
+    gone["answer"] = True
     seen = rt.cancel(handle)
 
     assert seen.status == "failed" and seen.cancel_rung == "signal"
+    assert "exited before it started a seat" in seen.detail
 
 
 def test_cancel_of_an_unknown_session_is_none(tmp_path: Path) -> None:
@@ -726,3 +736,136 @@ def test_factory_reads_the_start_timeout(tmp_path: Path) -> None:
     cfg = {"plugins": {"gascity": {"city_path": "/c", "start_timeout": 45}}}
     assert make_runtime(cfg, None).start_timeout == 45.0
     assert make_runtime({"plugins": {"gascity": {"city_path": "/c"}}}, None).start_timeout == 300.0
+
+
+# ---- a started gate ends a turn only with its process certainly gone (bh-u7ywc3 review) -----
+
+
+def _gone_runtime(tmp_path: Path, gc: FakeGc, answer: dict, **kw) -> GasCityRuntime:
+    seen: list[dict] = []
+
+    def process_gone(gate: dict) -> bool:
+        seen.append(gate)
+        return answer["gone"]
+
+    rt = _runtime(tmp_path, gc, FakeManager(RUNNING), process_gone=process_gone, **kw)
+    rt.checked = seen  # type: ignore[attr-defined]
+    return rt
+
+
+def test_a_started_session_gc_no_longer_lists_stays_running_while_its_process_lives(
+    tmp_path: Path,
+) -> None:
+    """The reviewer's reproduction: the session program won the gate and exec'd; the manager
+    is still loading config (no lock yet) and gc no longer lists the session."""
+    gc = FakeGc()
+    rt = _gone_runtime(tmp_path, gc, {"gone": False})
+    handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
+    gc.open.clear()
+
+    for _ in range(3):
+        assert rt.observe(handle).status == "running"
+    assert rt.checked[-1]["pid"] == os.getpid()  # the gate's own pid is what is checked
+    assert spool.read(tmp_path / "spool", ALIAS)["retired"] is False
+
+
+def test_a_started_session_whose_process_died_before_the_lock_ends(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The reviewer's item 2: gc still lists the session, the cap is off, the manager died after
+    the gate and before the lock. Its process gone and nothing recorded, the turn ends, and a
+    relaunched pane loses the gate."""
+    gc = FakeGc()
+    rt = _gone_runtime(tmp_path, gc, {"gone": True}, start_timeout=0.0)
+    handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
+
+    seen = rt.observe(handle)
+
+    assert seen.status == "failed"
+    assert f"pid {os.getpid()}" in seen.detail and "exited before it started a seat" in seen.detail
+    assert ALIAS not in gc.open
+    assert spool.read(tmp_path / "spool", ALIAS)["retired"] is True
+    assert _late_session(tmp_path, monkeypatch) == []
+
+
+def test_a_gone_process_with_a_started_marker_is_left_to_the_managers_records(
+    tmp_path: Path,
+) -> None:
+    """A seat could have been started: the manager's records decide (observe_session writes the
+    crash record), never the gate's pid."""
+    rt = _gone_runtime(tmp_path, FakeGc(), {"gone": True}, manager_records=lambda sid, **kw: True)
+    handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
+
+    assert rt.observe(handle).status == "running"  # FakeManager stands in for the records
+    assert rt.checked == []
+
+
+def _gate(**fields) -> dict:
+    return {"state": spool.GATE_STARTED, "pid": os.getpid(), "host": spool.host_id(), **fields}
+
+
+def test_process_gone_is_false_whenever_it_is_unsure(monkeypatch) -> None:
+    assert spool.process_gone(_gate()) is False  # alive: this process
+    assert spool.process_gone(_gate(host="elsewhere|boot|pid:[1]")) is False
+    assert spool.process_gone(_gate(host=None)) is False
+    for pid in (None, "123", True, 0, 1, -5):
+        assert spool.process_gone(_gate(pid=pid)) is False
+
+    def not_ours(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(spool.os, "kill", not_ours)
+    assert spool.process_gone(_gate(pid=99999)) is False
+    monkeypatch.undo()
+    monkeypatch.setattr(spool, "host_id", lambda: None)  # not Linux, or no /proc
+    assert spool.process_gone(_gate(host=None)) is False
+
+
+@pytest.mark.skipif(spool.host_id() is None, reason="needs /proc (Linux)")
+def test_process_gone_against_a_real_child_alive_zombie_and_reaped() -> None:
+    """No timing: the child blocks on its stdin until we close it, waitid(WNOWAIT) waits for its
+    exit without reaping it (a zombie), and wait() reaps it."""
+    import subprocess
+    import sys
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
+    )
+    gate = _gate(pid=child.pid)
+    try:
+        assert spool.process_gone(gate) is False  # alive
+        child.stdin.close()
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        assert spool._zombie(child.pid) is True
+        assert spool.process_gone(gate) is True  # exited, not yet reaped
+    finally:
+        child.wait()
+    assert spool.process_gone(gate) is True  # reaped: the pid no longer exists
+    # (a later reuse of that pid by a live process of ours would answer False: in flight)
+
+
+def test_the_gate_records_where_its_pid_means_something(tmp_path: Path) -> None:
+    won, doc = spool.take_gate(tmp_path, ALIAS, state=spool.GATE_STARTED)
+    assert won and doc["pid"] == os.getpid() and doc["host"] == spool.host_id()
+    assert spool.read_gate(tmp_path, ALIAS)["host"] == spool.host_id()
+
+
+def test_check_launch_refuses_a_spool_without_hard_links(tmp_path: Path, monkeypatch) -> None:
+    def no_links(src, dst, **kw):
+        raise OSError(1, "Operation not permitted")
+
+    monkeypatch.setattr(spool.os, "link", no_links)
+    rt = _runtime(tmp_path, FakeGc(), FakeManager())
+
+    refusal = rt.check_launch("developer")
+
+    assert refusal is not None and "refused a hard link" in refusal
+    assert not [p for p in (tmp_path / "spool").iterdir()]  # the probe left nothing behind
+
+
+def test_check_launch_link_probe_passes_and_cleans_up(tmp_path: Path) -> None:
+    spool.check_links(tmp_path / "spool")
+    assert list((tmp_path / "spool").iterdir()) == []

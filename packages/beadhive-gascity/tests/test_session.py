@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import tomllib
 from pathlib import Path
@@ -13,6 +14,7 @@ from beadhive_gascity import session, settings, spool
 
 SESSION = "provider-1111"
 ALIAS = spool.alias_for(SESSION)
+REAL_PANE_PID = session._pane_pid
 
 
 @pytest.fixture(autouse=True)
@@ -28,11 +30,20 @@ def closes(monkeypatch) -> list[list[str]]:
 
     monkeypatch.setattr(session.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(session, "RETIRE_WAIT_SECONDS", 0.0)
+    # tmux, faked: pane %7 is this test process's own pane; any other pane is someone else's.
+    monkeypatch.setattr(session, "_pane_pid", lambda pane: os.getpid() if pane == "%7" else 4242)
     return started
 
 
-GC_ENV = {"GC_ALIAS": ALIAS, "GC_SESSION_ID": "gcg-1", "GC_BIN": "/gc", "GC_CITY": "/city"}
-CLOSE_OWN = ["/gc", "session", "close", "gcg-1", "--city", "/city"]
+GC_ENV = {
+    "GC_ALIAS": ALIAS,
+    "GC_SESSION_ID": "gcg-1",
+    "GC_BIN": "/gc",
+    "GC_CITY": "/city",
+    "TMUX": "/tmp/tmux-1/default,99,0",
+    "TMUX_PANE": "%7",
+}
+CLOSE_OWN = ["/gc", "session", "close", ALIAS, "--city", "/city"]
 
 
 def test_alias_is_stable_and_shell_safe() -> None:
@@ -103,12 +114,80 @@ def test_a_retired_session_closes_itself_and_runs_nothing(
     assert closes == [CLOSE_OWN]
 
 
-def test_a_foreign_alias_runs_nothing_and_closes_its_session(
+def test_a_foreign_alias_runs_nothing_and_closes_nothing(
     tmp_path: Path, monkeypatch, closes
 ) -> None:
     monkeypatch.setattr(session.os, "environ", {**GC_ENV, "GC_ALIAS": "mayor"})
     assert session.main(["--spool", str(tmp_path)]) == session.EXIT_USAGE
-    assert closes == [CLOSE_OWN]
+    assert closes == []
+
+
+# ---- a refusal closes only a session it can show is its own (bh-u7ywc3 review) --------------
+
+
+def test_run_by_hand_inside_another_gc_session_closes_nothing(
+    tmp_path: Path, monkeypatch, closes
+) -> None:
+    """From a shell in the mayor's pane: gc's variables are the mayor's, there is no alias of
+    ours, and the pane's process is the mayor's shell."""
+    mayor = {**GC_ENV, "GC_SESSION_ID": "gcg-MAYOR", "TMUX_PANE": "%1"}
+    for env in (
+        {k: v for k, v in mayor.items() if k != "GC_ALIAS"},
+        {**mayor, "GC_ALIAS": "mayor"},
+    ):
+        monkeypatch.setattr(session.os, "environ", env)
+        assert session.main(["--spool", str(tmp_path)]) == session.EXIT_USAGE
+    assert closes == []
+
+
+def test_a_seat_that_inherited_our_gc_variables_closes_nothing(
+    tmp_path: Path, monkeypatch, closes
+) -> None:
+    """A seat (a child of the manager) has our alias and our pane, but is not the pane's
+    process; the turn's spool entry is still live, so nothing may stop it."""
+    _spooled(tmp_path)
+    spool.take_gate(tmp_path, ALIAS, state=spool.GATE_STARTED)  # the real session program
+    monkeypatch.setattr(session, "_pane_pid", lambda pane: os.getpid() + 1)
+    monkeypatch.setattr(session.os, "execve", lambda *a: pytest.fail("started twice"))
+    monkeypatch.setattr(session.os, "environ", dict(GC_ENV))
+
+    assert session.main(["--spool", str(tmp_path)]) == 0
+    assert closes == []
+
+
+def test_without_tmux_or_with_tmux_unanswered_nothing_is_closed(
+    tmp_path: Path, monkeypatch, closes
+) -> None:
+    spool.write(tmp_path, session_id=SESSION, bead_id="gt-1", argv=["/py"], env={}, workspace="/wt")
+    spool.retire(tmp_path, ALIAS)
+    monkeypatch.setattr(session.os, "environ", {k: v for k, v in GC_ENV.items() if k != "TMUX"})
+    assert session.main(["--spool", str(tmp_path)]) == 0
+    monkeypatch.setattr(session, "_pane_pid", lambda pane: None)
+    monkeypatch.setattr(session.os, "environ", dict(GC_ENV))
+    assert session.main(["--spool", str(tmp_path)]) == 0
+    assert closes == []
+
+
+def test_the_pane_pid_comes_from_tmux(monkeypatch) -> None:
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = "4321\n"
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        return Done()
+
+    monkeypatch.setattr(session.subprocess, "run", fake_run)
+    assert REAL_PANE_PID("%3") == 4321
+    assert seen["argv"] == ["tmux", "display-message", "-p", "-t", "%3", "#{pane_pid}"]
+
+    def no_tmux(argv, **kwargs):
+        raise FileNotFoundError("tmux")
+
+    monkeypatch.setattr(session.subprocess, "run", no_tmux)
+    assert REAL_PANE_PID("%3") is None
 
 
 def test_city_config_is_valid_toml_naming_this_interpreter() -> None:

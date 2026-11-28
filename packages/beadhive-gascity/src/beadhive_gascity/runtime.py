@@ -114,6 +114,8 @@ class GasCityRuntime:
         sleep: Callable[[float], None] = time.sleep,
         observer: Callable[..., RoleOutcome] = manager.observe,
         manager_running: Callable[..., bool] = manager.manager_running,
+        process_gone: Callable[[dict], bool] = spool.process_gone,
+        manager_records: Callable[..., bool] = manager.manager_left_records,
     ):
         self.city = Path(city_path)
         self.hive_dir = Path(hive_dir) if hive_dir is not None else None
@@ -134,6 +136,8 @@ class GasCityRuntime:
         self._sleep = sleep
         self._observe = observer
         self._running = manager_running
+        self._process_gone = process_gone
+        self._records = manager_records
         #: Sessions already closed by this process (observe is called again until harvest).
         self._retired: set[str] = set()
         #: When this process first knew of each session (its start deadline counts from there).
@@ -211,6 +215,44 @@ class GasCityRuntime:
         except GcError:
             self._retired.add(alias)
         return RoleOutcome(status="failed", summary=summary, detail=detail)
+
+    def _manager_left_files(self, handle: RoleHandle) -> bool:
+        """Did a seat manager for this session record anything (a result, or that it spawned a
+        seat)? Then the manager's own records decide, never the gate's pid."""
+        try:
+            return self._records(handle.session_id, state_dir=self.state_dir)
+        except OSError:
+            return True  # cannot tell: leave it to the manager's records, never to the pid
+
+    def _started_turn_gone(self, handle: RoleHandle, alias: str, gate: dict) -> RoleOutcome | None:
+        """End a turn whose session program took the gate (``started``) but whose manager left
+        no lock held, no record and no started marker, once the gate's process is certainly gone.
+        ``None`` (the turn stays in flight) whenever that is not certain.
+
+        The argument: the gate's pid is the session program's, and ``exec`` keeps it as the
+        manager's. That process gone, and no started marker (written before any seat is
+        spawned), no seat was ever started; the gate being taken, no relaunch can start one."""
+        if gate.get("state") != spool.GATE_STARTED or self._manager_left_files(handle):
+            return None
+        if not self._process_gone(gate):
+            return None
+        # The process is gone, so nothing below can change any more: read the records again.
+        seen = self._manager_answer(handle, alias)
+        if seen.status != "running":
+            self._retire(alias)
+            return seen
+        if self._manager_running(handle) or self._manager_left_files(handle):
+            return None
+        self._tombstone(alias)
+        try:
+            self._close_session(alias)
+        except GcError:
+            self._retired.add(alias)
+        detail = (
+            f"gascity: the seat manager process for gc session {alias} (pid {gate.get('pid')}) "
+            "exited before it started a seat"
+        )
+        return RoleOutcome(status="failed", summary=detail, detail=detail)
 
     def _never_started(self, alias: str, gate: dict) -> RoleOutcome:
         reason = str(gate.get("reason") or f"no seat manager started for gc session {alias}")
@@ -330,10 +372,13 @@ class GasCityRuntime:
         if gate is not None and gate.get("state") in _NEVER_STARTED:
             self._retire(alias)
             return self._never_started(alias, gate)
-        if gate is None:
-            ended = self._start_deadline(alias)
-            if ended is not None:
-                return ended
+        if gate is not None:
+            # A session program took the gate: only its process being gone ends the turn. gc's
+            # listing is not asked; a pane gc no longer lists may still be running it.
+            return self._started_turn_gone(handle, alias, gate) or seen
+        ended = self._start_deadline(alias)
+        if ended is not None:
+            return ended
         if alias in self._retired:
             return seen
         # No manager holds the session: it has not started yet, or gc never ran it. Only an
@@ -351,27 +396,16 @@ class GasCityRuntime:
             if seen.status != "running":
                 self._retire(alias)
             return seen
+        # Nobody took the gate: the session program refused or never ran. End only with the gate
+        # ours; a session program that takes it first makes this turn running again.
         summary = f"gascity: gc session {alias} is gone and no seat manager ran for it"
-        if gate is None:
-            # Nobody took the gate: the session program refused or never ran. End only with the
-            # gate ours; a session program that takes it first makes this turn running again.
-            ended = self._end_unstarted(
-                alias,
-                summary=summary,
-                detail=f"{summary}: the session program refused or could not run. "
-                f"{self._provider_hint()}",
-            )
-            return ended if ended is not None else seen
-        # A session program took the gate and its session is gone without a manager lock or a
-        # record: it ended before the manager started (bh-1kvun). The gate keeps any relaunch
-        # from starting one.
-        self._tombstone(alias)
-        self._retired.add(alias)
-        return RoleOutcome(
-            status="failed",
+        ended = self._end_unstarted(
+            alias,
             summary=summary,
-            detail="the host session ended before a seat manager started",
+            detail=f"{summary}: the session program refused or could not run. "
+            f"{self._provider_hint()}",
         )
+        return ended if ended is not None else seen
 
     def on_gate_resolved(self, resolution) -> None:
         """Nothing to do: a session ends with its turn, and re-dispatch is the loop's."""
@@ -383,8 +417,8 @@ class GasCityRuntime:
 
         Only a recorded result confirms the stop (the manager records once the seat's process
         group is gone), or, when no manager ever ran, the start gate taken as ``ended`` (no gc
-        needed: no manager can start after that), or gc's answer that a session whose program
-        took the gate is gone.
+        needed: no manager can start after that), or, for a session program that took the gate
+        and left no manager records, its process certainly gone.
         Anything less raises :class:`CancelUnconfirmed`, so the loop takes its ``error`` rung and
         keeps the turn in flight instead of releasing a claim the seat may still be using. Each
         call tries the close again; a failed close is never remembered as done."""
@@ -416,15 +450,12 @@ class GasCityRuntime:
             self._sleep(_CANCEL_POLL)
         if not self._manager_running(handle):
             try:
-                gone = not self._gc.live_sessions(alias)
-            except GcError:
-                gone = False
-            if gone:
-                return RoleOutcome(
-                    status="failed",
-                    summary=f"gascity: closed gc session {alias} before a seat manager ran",
-                    cancel_rung="signal",
-                )
+                gate = spool.read_gate(self.spool_dir, alias)
+            except (OSError, ValueError):
+                gate = None
+            ended = self._started_turn_gone(handle, alias, gate) if gate else None
+            if ended is not None:
+                return replace(ended, cancel_rung=ended.cancel_rung or "signal")
         raise CancelUnconfirmed(
             f"gascity: closed gc session {alias}, but no stop is recorded yet "
             f"after {CANCEL_WAIT_SECONDS:g}s"
@@ -451,6 +482,14 @@ class GasCityRuntime:
             spool.check_dir(self.spool_dir)
         except spool.InsecureSpool as exc:
             return f"gascity: {exc} (plugins.gascity.spool_dir); make it 0700 and your own"
+        try:
+            spool.check_links(self.spool_dir)
+        except OSError as exc:
+            return (
+                f"gascity: the spool directory {self.spool_dir} cannot hold the start gate: its "
+                f"filesystem refused a hard link ({type(exc).__name__}: {exc.strerror or exc}); "
+                "set plugins.gascity.spool_dir on a local filesystem"
+            )
         env = self._env()
         if shutil.which(self._gc.binary, path=env.get("PATH")) is None:
             return f"gascity: {self._gc.binary!r} is not on PATH (plugins.gascity.gc_binary)"
