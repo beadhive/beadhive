@@ -4,14 +4,38 @@ Covers the seam only: this bead does not implement the `local` or `temporal` tie
 (bh-c6dk.5 / bh-c6dk.4), so those two assert a loud `NotImplementedError` naming the bead that
 will land them, not working schedulers. `claude` is documented, not developed (ADR Decision 2)
 — its `ClaudeRuntime` anchor raises too, on purpose (see runtime.py's module docstring).
+
+The third-party runtime name used throughout is `toycity` (`FAKE_RUNTIME`), one no real package
+declares: a gate can run these tests with every workspace package installed, and
+`beadhive-gascity` declares `gascity`, which a name lookup would then load and register
+(bh-ckxwpy). The autouse guard below fails with one clear message if a package ever declares it,
+and every test restores the registry, so no test sees another's registration.
 """
 
 from __future__ import annotations
+
+import importlib.metadata
 
 import pytest
 
 from beadhive import config, config_schema, config_validate, runtime
 from beadhive.modules.config.domain import runtime_names
+
+FAKE_RUNTIME = "toycity"
+
+
+@pytest.fixture(autouse=True)
+def _fake_runtime_is_declared_by_no_installed_package():
+    """These tests own `FAKE_RUNTIME`: no installed distribution may declare it."""
+    group = runtime_names.ENTRY_POINT_GROUP
+    clash = sorted(
+        ep.value for ep in importlib.metadata.entry_points(group=group) if ep.name == FAKE_RUNTIME
+    )
+    assert not clash, (
+        f"an installed package declares {group} {FAKE_RUNTIME!r} ({clash}); "
+        "pick another fake runtime name for these tests"
+    )
+
 
 # ---- config: work.runtime section --------------------------------------------
 
@@ -239,7 +263,7 @@ def test_claude_runtime_on_gate_resolved_raises():
 # ---- the registry (bh-ubmts) ----------------------------------------------------------------
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def clean_registry():
     saved = dict(runtime._RUNTIMES)
     yield
@@ -254,8 +278,8 @@ def test_builtins_are_registered():
 
 def test_registered_runtime_resolves_from_work_runtime(clean_registry):
     marker = _FakeRuntime()
-    runtime.register_runtime("gascity", lambda cfg, entry: marker)
-    assert runtime.get_runtime({"work": {"runtime": "gascity"}}) is marker
+    runtime.register_runtime("toycity", lambda cfg, entry: marker)
+    assert runtime.get_runtime({"work": {"runtime": "toycity"}}) is marker
 
 
 def test_factory_receives_cfg_and_entry(clean_registry):
@@ -300,16 +324,16 @@ def test_config_validate_checks_the_registry_at_use(clean_registry):
             }
         )
 
-    assert any("unknown runtime 'gascity'" in p["message"] for p in problems("gascity"))
-    runtime.register_runtime("gascity", lambda cfg, entry: _FakeRuntime())
-    assert not any("runtime" in p["message"] for p in problems("gascity"))
+    assert any("unknown runtime 'toycity'" in p["message"] for p in problems("toycity"))
+    runtime.register_runtime("toycity", lambda cfg, entry: _FakeRuntime())
+    assert not any("runtime" in p["message"] for p in problems("toycity"))
 
 
 # ---- syntax at load, strict at use (bh-igvro) -------------------------------------------------
 
-_GASCITY_ENTRY = (
+_TOYCITY_ENTRY = (
     "  - provider: github\n    org: o\n    repo: r\n    prefix: r\n    kind: external\n"
-    "    work:\n      runtime: gascity\n"
+    "    work:\n      runtime: toycity\n"
 )
 
 
@@ -321,14 +345,14 @@ def _write_cfg(tmp_path, monkeypatch, body):
 
 
 def test_file_backed_load_accepts_unregistered_well_formed_host_runtime(tmp_path, monkeypatch):
-    _write_cfg(tmp_path, monkeypatch, "managed_repos: []\nwork:\n  runtime: gascity\n")
-    assert config.work_runtime(config.load(), None) == "gascity"
+    _write_cfg(tmp_path, monkeypatch, "managed_repos: []\nwork:\n  runtime: toycity\n")
+    assert config.work_runtime(config.load(), None) == "toycity"
 
 
 def test_file_backed_load_accepts_unregistered_well_formed_per_hive_runtime(tmp_path, monkeypatch):
-    _write_cfg(tmp_path, monkeypatch, f"managed_repos:\n{_GASCITY_ENTRY}")
+    _write_cfg(tmp_path, monkeypatch, f"managed_repos:\n{_TOYCITY_ENTRY}")
     cfg = config.load()
-    assert config.work_runtime(cfg, cfg["managed_repos"][0]) == "gascity"
+    assert config.work_runtime(cfg, cfg["managed_repos"][0]) == "toycity"
 
 
 @pytest.mark.parametrize("scope", ["host", "fleet"])
@@ -337,7 +361,7 @@ def test_raw_document_gate_accepts_unregistered_runtime_at_both_scopes(scope):
 
     doc = {
         "schema_version": config_schema.SCHEMA_VERSION,
-        "work": {"runtime": "gascity"},
+        "work": {"runtime": "toycity"},
         "managed_repos": [
             {
                 "provider": "github",
@@ -345,7 +369,7 @@ def test_raw_document_gate_accepts_unregistered_runtime_at_both_scopes(scope):
                 "repo": "r",
                 "prefix": "r",
                 "kind": "external",
-                "work": {"runtime": "gascity"},
+                "work": {"runtime": "toycity"},
             }
         ],
     }
@@ -368,17 +392,17 @@ def test_validate_config_refuses_unregistered_runtime_at_use_with_registered_nam
         "schema_version": config_schema.SCHEMA_VERSION,
         "providers": ["github"],
         "managed_repos": [],
-        "work": {"runtime": "gascity"},
+        "work": {"runtime": "toycity"},
     }
     msgs = [p["message"] for p in config_validate.validate_config(cfg) if p["level"] == "error"]
     assert any(
-        "unknown runtime 'gascity'" in m and "registered: " in m and "local" in m for m in msgs
+        "unknown runtime 'toycity'" in m and "registered: " in m and "local" in m for m in msgs
     )
 
 
 def test_get_runtime_raises_registered_names_message_at_use():
-    with pytest.raises(ValueError, match=r"unknown runtime 'gascity'; registered: .*local"):
-        runtime.get_runtime({"work": {"runtime": "gascity"}}, entry_points=lambda **kw: [])
+    with pytest.raises(ValueError, match=r"unknown runtime 'toycity'; registered: .*local"):
+        runtime.get_runtime({"work": {"runtime": "toycity"}}, entry_points=lambda **kw: [])
 
 
 # ---- `beadhive.runtimes` entry points, loaded lazily by name (bh-a68gk) -----------------------
@@ -406,9 +430,9 @@ def _eps(*eps):
 
 def test_entry_point_factory_resolves_and_only_that_entry_point_is_imported(clean_registry):
     marker = _FakeRuntime()
-    wanted = _EP("gascity", lambda cfg, entry: marker)
+    wanted = _EP("toycity", lambda cfg, entry: marker)
     other = _EP("other", lambda cfg, entry: None)
-    got = runtime.get_runtime({"work": {"runtime": "gascity"}}, entry_points=_eps(other, wanted))
+    got = runtime.get_runtime({"work": {"runtime": "toycity"}}, entry_points=_eps(other, wanted))
     assert got is marker
     assert wanted.loads == 1
     assert other.loads == 0
@@ -416,14 +440,14 @@ def test_entry_point_factory_resolves_and_only_that_entry_point_is_imported(clea
 
 def test_entry_point_register_callable_is_supported(clean_registry):
     marker = _FakeRuntime()
-    ep = _EP("gascity", lambda: runtime.register_runtime("gascity", lambda cfg, entry: marker))
-    assert runtime.get_runtime({"work": {"runtime": "gascity"}}, entry_points=_eps(ep)) is marker
+    ep = _EP("toycity", lambda: runtime.register_runtime("toycity", lambda cfg, entry: marker))
+    assert runtime.get_runtime({"work": {"runtime": "toycity"}}, entry_points=_eps(ep)) is marker
 
 
 def test_config_load_then_get_runtime_resolves_entry_point(tmp_path, monkeypatch, clean_registry):
-    _write_cfg(tmp_path, monkeypatch, "managed_repos: []\nwork:\n  runtime: gascity\n")
+    _write_cfg(tmp_path, monkeypatch, "managed_repos: []\nwork:\n  runtime: toycity\n")
     marker = _FakeRuntime()
-    ep = _EP("gascity", lambda cfg, entry: marker)
+    ep = _EP("toycity", lambda cfg, entry: marker)
     cfg = config.load()
     assert runtime.get_runtime(cfg, None, entry_points=_eps(ep)) is marker
 
@@ -440,26 +464,26 @@ def test_per_hive_runtime_selects_that_hives_runtime(clean_registry):
 
 def test_missing_package_message_names_runtime_and_group(clean_registry):
     with pytest.raises(ValueError) as ei:
-        runtime.get_runtime({"work": {"runtime": "gascity"}}, entry_points=_eps())
-    assert "'gascity'" in str(ei.value) and "beadhive.runtimes" in str(ei.value)
+        runtime.get_runtime({"work": {"runtime": "toycity"}}, entry_points=_eps())
+    assert "'toycity'" in str(ei.value) and "beadhive.runtimes" in str(ei.value)
     assert "install the package" in str(ei.value)
 
 
 def test_import_error_is_distinct(clean_registry):
-    ep = _EP("gascity", error=ImportError("no module gc"))
+    ep = _EP("toycity", error=ImportError("no module gc"))
     with pytest.raises(runtime_names.RuntimeEntryPointError) as ei:
-        runtime.get_runtime({"work": {"runtime": "gascity"}}, entry_points=_eps(ep))
+        runtime.get_runtime({"work": {"runtime": "toycity"}}, entry_points=_eps(ep))
     assert ei.value.kind == "import_error"
-    assert "'gascity'" in str(ei.value) and "beadhive.runtimes" in str(ei.value)
+    assert "'toycity'" in str(ei.value) and "beadhive.runtimes" in str(ei.value)
     assert "failed to import" in str(ei.value) and "gc-pkg" in str(ei.value)
 
 
 def test_name_mismatch_is_distinct(clean_registry):
-    ep = _EP("gascity", lambda: runtime.register_runtime("elsewhere", lambda c, e: None))
+    ep = _EP("toycity", lambda: runtime.register_runtime("elsewhere", lambda c, e: None))
     with pytest.raises(runtime_names.RuntimeEntryPointError) as ei:
-        runtime.get_runtime({"work": {"runtime": "gascity"}}, entry_points=_eps(ep))
+        runtime.get_runtime({"work": {"runtime": "toycity"}}, entry_points=_eps(ep))
     assert ei.value.kind == "name_mismatch"
-    assert "did not register a runtime named 'gascity'" in str(ei.value)
+    assert "did not register a runtime named 'toycity'" in str(ei.value)
     assert "beadhive.runtimes" in str(ei.value)
 
 
@@ -467,19 +491,19 @@ def test_three_failure_modes_have_distinct_messages(clean_registry):
     msgs = set()
     for ep in (
         None,
-        _EP("gascity", error=ImportError("x")),
-        _EP("gascity", lambda: None),
+        _EP("toycity", error=ImportError("x")),
+        _EP("toycity", lambda: None),
     ):
         eps = _eps(*([ep] if ep else []))
         with pytest.raises(ValueError) as ei:
-            runtime.validate_runtime_name("gascity", entry_points=eps)
+            runtime.validate_runtime_name("toycity", entry_points=eps)
         msgs.add(str(ei.value).split(":")[0] + str(ei.value)[-40:])
     assert len(msgs) == 3
 
 
 def test_validate_runtime_name_loads_entry_point_on_miss(clean_registry):
-    ep = _EP("gascity", lambda cfg, entry: _FakeRuntime())
-    assert runtime.validate_runtime_name("gascity", entry_points=_eps(ep)) == "gascity"
+    ep = _EP("toycity", lambda cfg, entry: _FakeRuntime())
+    assert runtime.validate_runtime_name("toycity", entry_points=_eps(ep)) == "toycity"
     # builtins validate without touching entry points
     assert runtime.validate_runtime_name("local", entry_points=_eps()) == "local"
 
@@ -492,7 +516,7 @@ def test_malformed_runtime_at_load_reports_the_syntax_message(tmp_path, monkeypa
     body = (
         "managed_repos: []\nwork:\n  runtime: 'bad name!'\n"
         if scope == "host"
-        else f"managed_repos:\n{_GASCITY_ENTRY.replace('gascity', repr('bad name!'))}"
+        else f"managed_repos:\n{_TOYCITY_ENTRY.replace('toycity', repr('bad name!'))}"
     )
     _write_cfg(tmp_path, monkeypatch, body)
     with pytest.raises(Exception) as captured:  # noqa: B017 - the loader's own error type
@@ -504,7 +528,7 @@ def test_malformed_runtime_at_load_reports_the_syntax_message(tmp_path, monkeypa
 
 
 def test_loading_a_runtime_entry_point_is_not_logged_at_info(caplog, clean_registry):
-    ep = _EP("gascity", lambda cfg, entry: _FakeRuntime())
+    ep = _EP("toycity", lambda cfg, entry: _FakeRuntime())
     with caplog.at_level("INFO"):
-        runtime.get_runtime({"work": {"runtime": "gascity"}}, entry_points=_eps(ep))
+        runtime.get_runtime({"work": {"runtime": "toycity"}}, entry_points=_eps(ep))
     assert not [r for r in caplog.records if "loading runtime" in r.getMessage()]
