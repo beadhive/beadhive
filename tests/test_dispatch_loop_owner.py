@@ -204,6 +204,9 @@ def test_lifecycle_verbs_do_not_consult_the_stand_down_predicate():
     assert readers == {
         "dispatch_hive_run.py",
         "dispatch_status.py",
+        # Read-only: `bh hive ready` says nothing about seat programs a gc-owned loop
+        # launches on its own host (bh-hywm7). Not a lifecycle verb.
+        "hive_ready.py",
         "host_cli.py",
         "localloop.py",
         "work_dispatch.py",

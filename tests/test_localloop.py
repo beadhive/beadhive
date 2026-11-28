@@ -2905,3 +2905,139 @@ def test_the_demo_reads_spawn_facts_from_the_runtime_not_the_in_flight_handle(tm
         assert seat.session_id.startswith("seat-"), "the trace shows the process-owner id"
     finally:
         loop.runtime.close()
+
+
+# ---- a missing seat program refuses before the claim (bh-hywm7) -------------------------------
+
+#: The `bd` verbs that change a bead: a refusal must issue none of them.
+_BEAD_WRITES = {"update", "set-state", "close", "reopen", "create", "label", "comments", "assign"}
+
+
+def _writes(fake) -> list:
+    return [c for c in fake.calls if c and c[0] in _BEAD_WRITES]
+
+
+def _missing_seat_loop(tmp_path, claims, **kw):
+    """A loop whose runtime execs `bh-{role}` with a PATH that holds no seat program."""
+    empty = tmp_path / "no-seats"
+    empty.mkdir(exist_ok=True)
+
+    def claim():
+        claims.append("claim")
+        return localloop.ClaimResult(claimed="b1", worktree=_ws(tmp_path, "b1"))
+
+    return _loop(
+        tmp_path,
+        seat_command="bh-{role}",
+        env={"PATH": str(empty)},
+        caps=localloop.Caps(max_concurrency=2),
+        claim=claim,
+        **kw,
+    )
+
+
+@async_test
+async def test_a_missing_seat_program_refuses_the_dispatch_before_any_claim(tmp_path, fakebd):
+    """GitHub issue 39: the claim came first and the spawn's FileNotFoundError second. Now the
+    pass halts before the claim verb runs, writes nothing, and says which program is missing."""
+    child = _child("b1")
+    fake = fakebd(FakeBd(children=[child]))
+    claims: list[str] = []
+    loop = _missing_seat_loop(tmp_path, claims)
+
+    report = await loop.run_pass()
+
+    assert report.decision.action == "dispatch"
+    assert claims == [], "the claim verb must not run"
+    assert _writes(fake) == [], "no bead may be written"
+    assert fake.children == [child], "status and assignee are as they were"
+    assert report.dispatched == () and loop.in_flight == {}
+    assert loop.runtime._runs == {}, "nothing was spawned"
+    assert loop.halted and report.halted
+    ((role, refusal),) = report.launch_refused
+    assert role == "developer"
+    assert "'bh-developer'" in refusal and "work.dispatch.seat_command" in refusal
+    assert report.as_dict()["launch_refused"] == [["developer", refusal]]
+    await loop.shutdown()
+
+
+@async_test
+async def test_a_missing_seat_program_refuses_a_spawn_for_an_owned_bead_without_writing(
+    tmp_path, fakebd, monkeypatch
+):
+    """`resume` / `review` / `merge` / `finish` / `start` spawn for a bead the loop already
+    drives, with no claim. The guard runs before provisioning, any cause write and the
+    runtime call, so nothing about the bead changes."""
+    fake = fakebd(FakeBd(children=[_child("b1", status="in_progress", assignee="dev/x")]))
+    claims: list[str] = []
+    loop = _missing_seat_loop(tmp_path, claims)
+    monkeypatch.setattr(
+        loop, "_provision", lambda bead: pytest.fail("provisioned past a refused launch")
+    )
+    for action, role in (("resume", "developer"), ("review", "reviewer"), ("merge", "merger")):
+        report = localloop.PassReport()
+        await loop._spawn_for("b1", action=action, role=role, report=report)
+        assert [r for r, _ in report.launch_refused] == [role]
+        assert report.causes == () and report.dispatched == ()
+    assert claims == [] and _writes(fake) == [] and loop.runtime._runs == {}
+    assert loop.halted
+    await loop.shutdown()
+
+
+@async_test
+async def test_a_seat_program_found_on_the_seats_path_dispatches_as_before(tmp_path, fakebd):
+    """No false refusal: a bare `bh-{role}` that resolves on the PATH the seat gets (not the
+    test process's) is claimed and spawned."""
+    bin_dir = tmp_path / "seats"
+    bin_dir.mkdir()
+    for role in ("developer", "dispatcher", "merger", "reviewer"):
+        wrapper = bin_dir / f"bh-{role}"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STUB_SEAT}" "$@"\n')
+        wrapper.chmod(0o755)
+    fakebd(FakeBd(children=[_child("b1")]))
+    claimed = iter([localloop.ClaimResult(claimed="b1", worktree=_ws(tmp_path, "b1"))])
+    loop = _loop(
+        tmp_path,
+        seat_command="bh-{role}",
+        env={**os.environ, "PATH": str(bin_dir)},
+        caps=localloop.Caps(max_concurrency=1),
+        claim=lambda: next(claimed, localloop.ClaimResult(reason="empty_queue")),
+    )
+    assert localloop.check_launches(loop.runtime) == ()
+
+    report = await loop.run_pass()
+
+    assert report.launch_refused == () and not loop.halted
+    assert report.dispatched == ("b1",)
+    await loop.shutdown()
+
+
+@async_test
+async def test_an_in_loop_seat_refusal_carries_no_template_into_the_report_or_the_log(
+    tmp_path, fakebd
+):
+    import logging
+
+    from beadhive import log
+
+    secret = "FAKESECRET-pass-2b9"
+    sink = tmp_path / "dispatch.jsonl"
+    root = logging.getLogger()
+    before = list(root.handlers)
+    log.add_file_sink(str(sink))
+    try:
+        fakebd(FakeBd(children=[_child("b1")]))
+        claims: list[str] = []
+        loop = _missing_seat_loop(tmp_path, claims)
+        loop.runtime.seat_command = f"API_KEY={secret} bh-{{role}} --api-key {secret}"
+        report = await loop.run_pass()
+        await loop.shutdown()
+    finally:
+        for handler in [h for h in root.handlers if h not in before]:
+            root.removeHandler(handler)
+            handler.close()
+
+    assert claims == [] and report.launch_refused
+    assert secret not in json.dumps(report.as_dict())
+    logged = sink.read_text()
+    assert "seat_launch_refused" in logged and secret not in logged

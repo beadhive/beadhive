@@ -224,6 +224,17 @@ operations is valid and passes the kit:
 - `close()` releases the runtime's own resources. The loop calls it on **every** shutdown, so an
   adoptable runtime's `close()` must not stop its sessions.
 - `adoptable = True` opts in to restart adoption, below.
+- `check_launch(role) -> str | None` refuses a launch that would certainly fail, before any claim.
+  `bh work loop` calls it for every role before its first pass and exits 1 on a refusal, and the
+  loop calls it again before each claim and each spawn, halting with no bead written. Return the
+  one-line reason (name the program and the config key), or `None` when the launch should work
+  or you cannot know. A runtime that starts sessions on another host, or with an environment the
+  loop cannot see, leaves it out. `LocalRuntime` offers it: it checks the first word of
+  `work.dispatch.seat_command` against the child's `PATH`. It never runs the program, and the
+  refusal names only the program and the key, never the template, whose arguments may hold a
+  credential. A `LocalRuntime` subclass that replaces `schedule()` is not checked unless it
+  overrides `check_launch` too. Not covered: a program removed between the pre-claim check and
+  the spawn still fails at spawn, with the bead claimed and no cause recorded.
 
 If `observe()` or `cancel()` raises, the loop logs it and retries, rather than crashing the pass.
 The limit, `LocalLoop(runtime_error_limit=...)`, defaults to 3 and counts consecutive raising
@@ -417,6 +428,22 @@ terminal makes tmux treat the pane as dead and hang it up (measured: SIGHUP 0.2 
 a result is recorded for the session (or another manager owns it); it does not mean the seat
 succeeded. Status 3 means no local record could be written (the bead write was still tried); 2 is
 an argument error, with nothing recorded.
+
+#### Checking the seat program before the claim
+
+The manager starts the seat program from `work.dispatch.seat_command` (`bh-{role}` by default),
+and the beadhive package installs none. When your managers start on the loop's host with an
+environment you know, offer `check_launch` so a missing program refuses before the claim:
+
+```python
+    def check_launch(self, role):
+        return manager.check_launch(role, hive_dir=self.hive_dir, env=self.session_env)
+```
+
+Pass the same `seat_command` you pass to `manager.command()`, if any. The check reads the
+program's place on that `PATH` and never runs it. A program path relative to the bead worktree is
+not judged, because the worktree is not known before the claim. If the seat still fails to
+start, the manager records a refusal that names the program and the config key.
 
 #### Stopping a managed seat
 

@@ -45,6 +45,9 @@ from .protocol import (
     ClosableRuntime as ClosableRuntime,
 )
 from .protocol import (
+    LaunchCheckingRuntime as LaunchCheckingRuntime,
+)
+from .protocol import (
     NotifiableRuntime as NotifiableRuntime,
 )
 from .protocol import (
@@ -58,6 +61,9 @@ from .protocol import (
 )
 from .protocol import (
     can_cancel as can_cancel,
+)
+from .protocol import (
+    can_check_launch as can_check_launch,
 )
 from .protocol import (
     can_close as can_close,
