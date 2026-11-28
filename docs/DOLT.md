@@ -110,6 +110,17 @@ bh dolt logs | ps | sql
 - Config: `~/.beadhive/docker-compose.yml` + `~/.beadhive/.env` (database defaults to `workspace`, app
   user `beads`). Scaffold with `bh config init`.
 
+### Moving an existing central server
+
+The bundled compose template runs `dolthub/dolt-sql-server:2.3.5`, the
+[supported Dolt version](#supported-dolt-version). Earlier templates named `latest`.
+
+`bh` writes `docker-compose.yml` only when it is missing, so upgrading `bh` does not change a
+copy you already have. If yours names another image, follow
+[the upgrade note](UPGRADING.md#the-central-server-template-names-dolt-235-bh-ya8hk) **before**
+you edit it. A server that ran `latest` may have run a newer Dolt on its data, so the move can
+be a downgrade: check the version and back up first.
+
 ### Zombie servers, and which source of truth wins
 
 A `dolt sql-server` whose datadir has been **unlinked underneath it** keeps listening and keeps

@@ -16,9 +16,13 @@ from __future__ import annotations
 
 import json
 import re
+from importlib.resources import files
 from pathlib import Path
 
+from ruamel.yaml import YAML
+
 from beadhive import deps
+from beadhive.setup import dolt_fix_advisory
 
 FLAKE = Path(__file__).resolve().parent.parent / "flake.nix"
 METADATA = FLAKE.parent / "docker" / "toolchain-metadata.json"
@@ -123,6 +127,44 @@ def test_toolchain_uses_release_asset_derivations_and_metadata_matches():
     assert rows["bd"]["version"] == "1.3.4"
     assert rows["dolt"]["package"] == "dolt"
     assert rows["dolt"]["version"] == "2.3.5"
+
+
+def _toolchain_dolt_pin() -> str:
+    """The Dolt version the toolchain pins, read from the metadata the test above holds in step
+    with `flake.nix`."""
+    rows = {row["name"]: row for row in json.loads(METADATA.read_text())}
+    return rows["dolt"]["version"]
+
+
+def test_the_central_server_template_runs_the_toolchain_dolt_pin():
+    """`bh dolt up` runs whatever this template names, so a floating tag such as `latest` can
+    start a Dolt that Beadhive does not support (bh-ya8hk)."""
+    source = files("beadhive.templates") / "docker-compose.yml"
+    template = YAML(typ="safe").load(source.read_text())
+
+    assert template["services"]["beads-db"]["image"] == (
+        f"dolthub/dolt-sql-server:{_toolchain_dolt_pin()}"
+    )
+
+
+def test_the_dolt_advisory_sends_users_only_to_the_toolchain_dolt_pin():
+    """An open-ended floor such as `>= 2.2.0` also admits unsupported releases (bh-ya8hk). The
+    external server the advisory suggests is the pinned one, with the same support statement the
+    docs publish."""
+    pin = _toolchain_dolt_pin()
+    statement = (
+        f"Beadhive supports Dolt {pin}, the version its toolchain pins. Other versions are not "
+        "yet supported. Do not use Dolt 2.4.0 through 2.4.2."
+    )
+    advisory = dolt_fix_advisory("bd version 1.1.2")
+    assert advisory is not None
+    words = " ".join(advisory.split())
+
+    assert f"external dolt sql-server running Dolt {pin} (`bd init --server`)" in words
+    assert statement in words
+    assert ">=" not in words
+    for doc in ("INSTALL.md", "docs/DOLT.md"):
+        assert statement in " ".join((FLAKE.parent / doc).read_text().split()), doc
 
 
 def test_no_group_member_is_supplied_by_the_flake():
