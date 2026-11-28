@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from ..contracts import SCHEMA_VERSION, BeadhiveConfig
+from ..contracts import HIVE_PLUGINS_HINT, SCHEMA_VERSION, BeadhiveConfig
 from ..domain.runtime_names import RUNTIME_NAME_SYNTAX_HINT
 from .partition import FLEET, is_host_overridable, partition_of
 
@@ -200,10 +200,13 @@ def _runtime_diagnostics(inputs: ResolutionInputs) -> tuple[ResolutionDiagnostic
 
 def _static_hint(error: Mapping[str, Any]) -> str:
     """Friendly remediation for the few fields whose syntax rule is worth stating
-    (`work.runtime`, host or per-hive). Never echoes the rejected value (diagnostics are
-    secret-safe)."""
+    (`work.runtime`, host or per-hive; the per-hive `plugins` keys). Never echoes the rejected
+    value (diagnostics are secret-safe)."""
     if tuple(error["loc"][-2:]) == ("work", "runtime") and error["type"] == "value_error":
         return RUNTIME_NAME_SYNTAX_HINT
+    loc = tuple(error["loc"])
+    if loc[:1] == ("managed_repos",) and loc[2:] == ("plugins",) and error["type"] == "value_error":
+        return HIVE_PLUGINS_HINT
     return ""
 
 

@@ -10,6 +10,8 @@ from pydantic import TypeAdapter
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
+from .modules.config.application import plugin_settings
+from .modules.config.application.resolution import deep_merge
 from .modules.config.contracts import (
     SUBSET_PLACEHOLDER,
     RoutingTierConfig,
@@ -64,10 +66,18 @@ def validate(api, parts: list[str], value) -> list[dict]:
             )
         )
         literal_checked = True
+    # A third-party plugin's own key may hold anything, so a refusal of it never repeats it.
+    plugin_key = (
+        len(parts) > 1 and parts[0] == "plugins" and plugin_settings.is_third_party(parts[1])
+    )
+
+    def got() -> str:
+        return "" if plugin_key else f", got {value!r}"
+
     if (parts[-1] == "enabled" or dotted == "work.validation_bypass") and not isinstance(
         value, bool
     ):
-        problems.append(problem("error", f"{dotted} must be a boolean (true|false), got {value!r}"))
+        problems.append(problem("error", f"{dotted} must be a boolean (true|false){got()}"))
     if dotted == "archive.window_days" and (not isinstance(value, int) or value <= 0):
         problems.append(
             problem("error", f"archive.window_days must be a positive integer, got {value!r}")
@@ -78,7 +88,7 @@ def validate(api, parts: list[str], value) -> list[dict]:
                 problem(
                     "error",
                     f"{dotted} must contain the {SUBSET_PLACEHOLDER} placeholder "
-                    f"(where bh substitutes the failing test names), got {value!r}",
+                    f"(where bh substitutes the failing test names){got()}",
                 )
             )
     if dotted == "work.runtime":
@@ -135,6 +145,32 @@ def _temporary_verifier_problems(parts: list[str], value) -> list[dict]:
             f"a reboot or upgrade may clear; {VERIFIER_RECIPE}",
         )
     ]
+
+
+def _plugin_write_problems(cfg, written: str, *, one_layer: bool) -> tuple[bool, list[dict]]:
+    """``(refused, problems)`` from the checks third-party plugins declare, for a write of
+    ``written`` whose result is ``cfg``. Messages name keys and never repeat a value."""
+    refused, noted = plugin_settings.write_problems(cfg, written, one_layer=one_layer)
+    return bool(refused), [
+        *(problem("error", row.render()) for row in refused),
+        *(problem("warning", row.render()) for row in noted),
+    ]
+
+
+def _edited_view(api, cfg, parts: list[str], scope: str):
+    """What a plugin's check judges for a persisted edit of ``cfg``: the FLEET document alone
+    (it is what every host receives), or a HOST edit over the fleet layer. Only an edit that can
+    reach a third-party ``plugins`` block reads the fleet layer."""
+    third_party = parts[0] == "managed_repos" or (
+        parts[0] == "plugins" and (len(parts) == 1 or plugin_settings.is_third_party(parts[1]))
+    )
+    if scope == api.SCOPE_FLEET or not third_party:
+        return cfg
+    try:
+        fleet = api.load_fleet()
+    except (api.ConfigError, OSError, YAMLError):
+        return cfg  # the save below reports an unusable fleet layer itself
+    return deep_merge(fleet or {}, cfg)
 
 
 def descend(cfg, parts: list[str]):
@@ -292,6 +328,15 @@ def _set_in(api, dotted: str, raw: str, as_json: bool, cfg, *, persist: bool, sc
     if api._has_errors(problems):
         return {"ok": False, "problems": problems, "old": old, "new": None}
     node[leaf] = value
+    if persist:
+        refused, found = _plugin_write_problems(
+            _edited_view(api, cfg, parts, scope),
+            ".".join(parts),
+            one_layer=scope == api.SCOPE_FLEET,
+        )
+        problems.extend(found)
+        if refused:
+            return {"ok": False, "problems": problems, "old": old, "new": None}
     if persist and scope == api.SCOPE_HOST and parts[0] == "hq" and _selects_api_route(cfg):
         # An api host reads fleet-wide truth through the hq-service, and a host config that
         # still carries the scaffolded fleet-only keys would fail every later command (bh-9ifub).
@@ -368,6 +413,12 @@ def set_hive_value(api, hive_id: str, dotted: str, raw: str, as_json: bool = Fal
             scope=api.SCOPE_FLEET,
         )
         if result["ok"]:
+            index = next(i for i, row in enumerate(cfg["managed_repos"]) if row is entry)
+            written = f"managed_repos[{index}]." + ".".join(api._split_key(dotted))
+            refused, found = _plugin_write_problems(cfg, written, one_layer=True)
+            result["problems"] = [*result["problems"], *found]
+            if refused:
+                return {**result, "ok": False, "new": None}
             try:
                 api.save_fleet(cfg)
             except api.ConfigError as exc:

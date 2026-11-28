@@ -17,6 +17,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from . import registry
+from .modules.config.application import plugin_settings
 from .modules.config.contracts import BackfillHiveOverlay
 
 HOST_LAYER = "host"
@@ -146,12 +147,16 @@ def effective_view(
     cfg: Mapping[str, Any], hive: str, parts: list[str]
 ) -> tuple[Mapping[str, Any], str]:
     """``(config view, layer)`` for ``bh config get <key> --hive <hive>``: a ``backfill.*`` key
-    reads the hive's effective block (layer ``host`` or ``backfill.hives.<prefix>``); any other
-    key reads ``cfg`` itself (layer ``config``). Raises :class:`BackfillHiveError`."""
+    reads the hive's effective block (layer ``host`` or ``backfill.hives.<prefix>``); a
+    ``plugins.*`` key sees the hive's third-party plugin settings merged over the top-level ones
+    (layer ``managed_repos[].plugins`` when the hive sets it); any other key reads ``cfg`` itself
+    (layer ``config``). Raises :class:`BackfillHiveError`."""
     try:
         entry = registry.resolve_hive(cfg, hive)
     except (KeyError, ValueError) as exc:
         raise BackfillHiveError(str(exc)) from None
+    if parts[0] == "plugins":
+        return plugin_settings.hive_view(cfg, entry, parts) or (cfg, "config")
     if parts[0] != "backfill":
         return cfg, "config"
     if not hive_prefix_of(cfg, entry):

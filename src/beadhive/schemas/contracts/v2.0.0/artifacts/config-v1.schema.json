@@ -4033,6 +4033,38 @@
           "title": "Org",
           "type": "string"
         },
+        "plugins": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "propertyNames": {
+                "not": {
+                  "enum": [
+                    "beadlog-xtdb",
+                    "herdr",
+                    "hitch",
+                    "observaloop",
+                    "orca",
+                    "pants",
+                    "repowise",
+                    "tracker-github"
+                  ]
+                },
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-hive settings of third-party plugins, `plugins.<plugin_id>`, merged over the top-level block (the hive value wins). Settings never enable a plugin. Built-in plugin ids are refused. No secrets. Absent = the top-level block alone.",
+          "title": "Plugins"
+        },
         "prefix": {
           "default": "",
           "description": "Short stable bead-id prefix for this hive.",
