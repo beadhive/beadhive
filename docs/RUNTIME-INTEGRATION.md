@@ -20,8 +20,11 @@ that is a release decision.
 - **What ran:** `bh work loop` turns in which bh claimed the bead, a gc tmux session hosted the
   seat manager and the stand-in seat, the result was recorded on the bead and the loop harvested
   it; a cancellation turn at the wall-time cap; a restarted loop adopting a live session; and the
-  strict conformance kit with `--loop` (`GO`). The package README has the evidence and what was
-  not verified. It is a functional loop, not a validated integration.
+  strict conformance kit with `--loop` (`GO`). A turn whose seat manager never starts (a broken
+  provider command) ends after `plugins.gascity.start_timeout` with its reason on the bead's
+  cause, decided through a start gate so a late session cannot start the seat (bh-u7ywc3). The
+  package README has the evidence and what was not verified. It is a functional loop, not a
+  validated integration.
 - **gc writes to bead stores by itself.** Gas City 1.5.1 runs `bd recompute-blocked` on `gc
   start` and `gc rig add` for each Dolt-backed bd scope it treats as its own (see
   [bh-kf8d3](spikes/bh-kf8d3-gas-city-remote-url-token.md) and bh-1kvun's notes). The runtime runs

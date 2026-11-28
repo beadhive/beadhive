@@ -21,6 +21,7 @@ DEFAULTS: dict[str, object] = {
     "gc_binary": "gc",
     "hold_after_result": 600.0,
     "gc_timeout": 120.0,
+    "start_timeout": 300.0,
     "baml_required": False,
     "pass_env": [],
 }
@@ -77,6 +78,13 @@ SCHEMA: dict[str, object] = {
             "exclusiveMinimum": 0,
             "default": DEFAULTS["gc_timeout"],
             "description": "seconds one gc command may take",
+        },
+        "start_timeout": {
+            "type": "number",
+            "minimum": 0,
+            "default": DEFAULTS["start_timeout"],
+            "description": "seconds a turn may wait for its seat manager to start before it "
+            "fails with the reason (a broken provider command); 0 waits for ever",
         },
         "baml_required": {
             "type": "boolean",

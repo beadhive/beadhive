@@ -86,7 +86,7 @@ def _city(tmp_path: Path, provider: str | None = None) -> Path:
 
 
 def _runtime(tmp_path: Path, gc: FakeGc, observer: FakeManager, **kw) -> GasCityRuntime:
-    clock = FakeClock()
+    clock = kw.pop("clock", None) or FakeClock()
     city = kw.pop("city", None) or _city(tmp_path)
     return GasCityRuntime(
         city_path=str(city),
@@ -114,6 +114,12 @@ def _schedule(rt: GasCityRuntime, tmp_path: Path) -> RoleHandle:
 
 DONE = RoleOutcome(status="done", summary="ok")
 RUNNING = RoleOutcome(status="running")
+
+
+def _started(tmp_path: Path) -> None:
+    """What the session program does before it execs the manager: take the start gate."""
+    won, _ = spool.take_gate(tmp_path / "spool", ALIAS, state=spool.GATE_STARTED)
+    assert won
 
 
 def test_schedule_spools_the_manager_command_then_asks_gc_for_a_session(tmp_path: Path) -> None:
@@ -235,6 +241,7 @@ def test_cancel_closes_the_session_and_reads_the_stop_record(tmp_path: Path) -> 
     killed = RoleOutcome(status="failed", summary="killed", cancel_rung="signal")
     rt = _runtime(tmp_path, gc, FakeManager(RUNNING, RUNNING, killed))
     handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
 
     assert rt.cancel(handle) == killed
     assert "session close" in gc.verbs()
@@ -250,6 +257,7 @@ def test_cancel_of_a_finished_turn_reports_exited(tmp_path: Path) -> None:
 def test_cancel_without_a_record_gives_up_after_its_bound(tmp_path: Path) -> None:
     rt = _runtime(tmp_path, FakeGc(), FakeManager(RUNNING))
     handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
 
     seen = rt.cancel(handle)
 
@@ -347,6 +355,7 @@ def test_cancel_with_a_failed_close_raises_and_keeps_the_turn(tmp_path: Path) ->
     gc = FakeGc()
     rt = _runtime(tmp_path, gc, FakeManager(RUNNING))
     handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
     gc.fail_close = True
 
     with pytest.raises(RuntimeError, match="could not close"):
@@ -362,6 +371,7 @@ def test_a_cancel_retried_after_a_failed_close_closes_again(tmp_path: Path) -> N
     observer = FakeManager(RUNNING)
     rt = _runtime(tmp_path, gc, observer)
     handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
     gc.fail_close = True
     with pytest.raises(RuntimeError):
         rt.cancel(handle)
@@ -377,6 +387,7 @@ def test_cancel_with_a_failed_list_raises(tmp_path: Path) -> None:
     gc = FakeGc()
     rt = _runtime(tmp_path, gc, FakeManager(RUNNING))
     handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
     gc.fail_list = True
 
     with pytest.raises(RuntimeError, match="could not close"):
@@ -429,3 +440,289 @@ def test_a_loose_spool_directory_is_refused(tmp_path: Path) -> None:
         _schedule(rt, tmp_path)
     assert stat.S_IMODE(loose.stat().st_mode) == 0o777
     assert not (loose / f"{ALIAS}.json").exists()
+
+
+def test_check_launch_refuses_a_loose_spool_directory_before_any_claim(tmp_path: Path) -> None:
+    loose = tmp_path / "spool"
+    loose.mkdir()
+    loose.chmod(0o770)
+    rt = _runtime(tmp_path, FakeGc(), FakeManager())
+
+    refusal = rt.check_launch("developer")
+
+    assert refusal is not None and "group- or world-accessible" in refusal
+    assert "plugins.gascity.spool_dir" in refusal
+
+
+# ---- a turn whose seat manager never starts (bh-u7ywc3) -----------------------------------
+#
+# The rule: a turn is reported over only when no seat manager runs for it AND none can start
+# later. Each "over" below is reached by taking the start gate, which the session program must
+# also take before it execs the manager; each test that ends a turn also runs the other order.
+
+
+def _late_session(tmp_path: Path, monkeypatch) -> list[str]:
+    """Run the real session program for ALIAS (gc, exec and the stop wait faked); returns what
+    it exec'd, if anything."""
+    from beadhive_gascity import session
+
+    execd: list[str] = []
+
+    def fake_execve(path, argv, env):
+        execd.append(path)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(session.os, "execve", fake_execve)
+    monkeypatch.setattr(session.subprocess, "Popen", lambda argv, **kw: None)
+    monkeypatch.setattr(session, "RETIRE_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(session.os, "environ", {"GC_ALIAS": ALIAS, "GC_BIN": "/gc"})
+    try:
+        session.main(["--spool", str(tmp_path / "spool")])
+    except SystemExit:
+        pass
+    return execd
+
+
+def test_a_session_that_never_starts_ends_at_the_start_deadline(tmp_path: Path) -> None:
+    gc = FakeGc()  # gc keeps listing the session (a pane whose command fails, start-pending)
+    clock = FakeClock()
+    rt = _runtime(tmp_path, gc, FakeManager(RUNNING), clock=clock, start_timeout=300.0)
+    handle = _schedule(rt, tmp_path)
+
+    clock.now = 299.0
+    assert rt.observe(handle).status == "running"
+    clock.now = 300.0
+    seen = rt.observe(handle)
+
+    assert seen.status == "failed"
+    assert "within 300s" in seen.detail and "plugins.gascity.start_timeout" in seen.detail
+    assert "gc lists it as active" in seen.detail
+    assert "[providers.bh-seat] command" in seen.detail
+    assert spool.read_gate(tmp_path / "spool", ALIAS)["state"] == spool.GATE_ENDED
+    assert spool.read(tmp_path / "spool", ALIAS)["retired"] is True
+    assert ALIAS not in gc.open
+    assert rt.observe(handle).status == "failed"  # settled: asked again, the same answer
+
+
+def test_after_the_deadline_a_late_session_runs_no_seat(tmp_path: Path, monkeypatch) -> None:
+    """Order 1: the runtime ends the turn, then gc finally runs the session program."""
+    clock = FakeClock()
+    rt = _runtime(tmp_path, FakeGc(), FakeManager(RUNNING), clock=clock, start_timeout=300.0)
+    handle = _schedule(rt, tmp_path)
+    clock.now = 301.0
+    assert rt.observe(handle).status == "failed"
+
+    assert _late_session(tmp_path, monkeypatch) == []
+
+
+def test_a_session_that_starts_first_keeps_its_turn_past_the_deadline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Order 2: the session program takes the gate just before the deadline; its manager has not
+    taken its lock yet. The turn stays running however late it gets."""
+    clock = FakeClock()
+    rt = _runtime(tmp_path, FakeGc(), FakeManager(RUNNING), clock=clock, start_timeout=300.0)
+    handle = _schedule(rt, tmp_path)
+    clock.now = 299.0
+    assert rt.observe(handle).status == "running"
+
+    assert _late_session(tmp_path, monkeypatch) != []
+    clock.now = 10_000.0
+
+    assert rt.observe(handle).status == "running"
+    assert spool.read_gate(tmp_path / "spool", ALIAS)["state"] == spool.GATE_STARTED
+    assert spool.read(tmp_path / "spool", ALIAS)["retired"] is False
+
+
+def test_the_start_deadline_ends_a_turn_while_gc_is_down(tmp_path: Path, monkeypatch) -> None:
+    """No gc answer is needed: the gate alone says nothing can start."""
+    gc = FakeGc()
+    clock = FakeClock()
+    rt = _runtime(tmp_path, gc, FakeManager(RUNNING), clock=clock, start_timeout=300.0)
+    handle = _schedule(rt, tmp_path)
+    gc.fail_list = gc.fail_close = True
+    clock.now = 300.0
+
+    seen = rt.observe(handle)
+
+    assert seen.status == "failed" and "gc could not list sessions" in seen.detail
+    gc.fail_list = gc.fail_close = False  # gc comes back and starts the session after all
+    assert _late_session(tmp_path, monkeypatch) == []
+
+
+def test_a_zero_start_timeout_waits_for_ever(tmp_path: Path) -> None:
+    clock = FakeClock()
+    rt = _runtime(tmp_path, FakeGc(), FakeManager(RUNNING), clock=clock, start_timeout=0.0)
+    handle = _schedule(rt, tmp_path)
+    clock.now = 1e9
+
+    assert rt.observe(handle).status == "running"
+    assert spool.read_gate(tmp_path / "spool", ALIAS) is None
+
+
+def test_a_live_manager_is_never_ended_by_the_deadline(tmp_path: Path) -> None:
+    clock = FakeClock()
+    rt = _runtime(
+        tmp_path,
+        FakeGc(),
+        FakeManager(RUNNING),
+        clock=clock,
+        start_timeout=300.0,
+        manager_running=Lock(running=True),
+    )
+    handle = _schedule(rt, tmp_path)
+    clock.now = 1e9
+
+    assert rt.observe(handle).status == "running"
+    assert spool.read_gate(tmp_path / "spool", ALIAS) is None
+
+
+def test_an_adopted_turn_counts_its_deadline_from_the_new_loop(tmp_path: Path) -> None:
+    gc = FakeGc()
+    first = _runtime(tmp_path, gc, FakeManager(RUNNING), start_timeout=300.0)
+    handle = _schedule(first, tmp_path)
+    clock = FakeClock()
+    clock.now = 5_000.0
+    second = _runtime(tmp_path, gc, FakeManager(RUNNING), clock=clock, start_timeout=300.0)
+
+    assert second.observe(handle).status == "running"
+    clock.now = 5_299.0
+    assert second.observe(handle).status == "running"
+    clock.now = 5_300.0
+    assert second.observe(handle).status == "failed"
+
+
+def test_a_manager_that_could_not_be_execd_ends_the_turn_with_its_reason(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from beadhive_gascity import session
+
+    rt = _runtime(tmp_path, FakeGc(), FakeManager(RUNNING))
+    handle = _schedule(rt, tmp_path)
+
+    def broken_execve(path, argv, env):
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(session.os, "execve", broken_execve)
+    monkeypatch.setattr(session.subprocess, "Popen", lambda argv, **kw: None)
+    monkeypatch.setattr(session, "RETIRE_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(session.os, "environ", {"GC_ALIAS": ALIAS})
+    assert session.main(["--spool", str(tmp_path / "spool")]) == session.EXIT_NO_START
+
+    seen = rt.observe(handle)
+
+    assert seen.status == "failed"
+    assert "could not start the seat manager" in seen.detail and "PermissionError" in seen.detail
+    assert _late_session(tmp_path, monkeypatch) == []  # a relaunch runs nothing either
+
+
+def test_a_vanished_session_nobody_started_cannot_start_later(tmp_path: Path, monkeypatch) -> None:
+    """The session program refused (and closed its own session) or gc lost it: gone, gate free.
+    Order 1: the runtime ends it, then a relaunch runs nothing."""
+    gc = FakeGc()
+    rt = _runtime(tmp_path, gc, FakeManager(RUNNING))
+    handle = _schedule(rt, tmp_path)
+    gc.open.clear()
+
+    seen = rt.observe(handle)
+
+    assert seen.status == "failed" and "refused or could not run" in seen.detail
+    assert "[providers.bh-seat] command" in seen.detail
+    assert _late_session(tmp_path, monkeypatch) == []
+
+
+def test_a_vanished_session_whose_program_just_took_the_gate_stays_running(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Order 2 of the same race: the session program wins the gate between gc's list and the
+    runtime's end. The runtime loses the gate and the turn stays in flight."""
+    gc = FakeGc()
+    observer = FakeManager(RUNNING)
+    rt = _runtime(tmp_path, gc, observer)
+    handle = _schedule(rt, tmp_path)
+    gc.open.clear()
+    real_take = spool.take_gate
+
+    def racing_take(spool_dir, alias, *, state, reason=""):
+        if state == spool.GATE_ENDED:
+            real_take(spool_dir, alias, state=spool.GATE_STARTED)  # the session program wins
+        return real_take(spool_dir, alias, state=state, reason=reason)
+
+    monkeypatch.setattr(spool, "take_gate", racing_take)
+    seen = rt.observe(handle)
+    monkeypatch.undo()
+
+    assert seen.status == "running"
+    assert spool.read(tmp_path / "spool", ALIAS)["retired"] is False
+
+
+def test_a_cancel_that_cannot_reach_gc_still_stops_a_turn_that_never_started(
+    tmp_path: Path, monkeypatch
+) -> None:
+    gc = FakeGc()
+    rt = _runtime(tmp_path, gc, FakeManager(RUNNING))
+    handle = _schedule(rt, tmp_path)
+    gc.fail_list = gc.fail_close = True
+
+    seen = rt.cancel(handle)
+
+    assert seen.status == "failed" and seen.cancel_rung == "signal"
+    assert "before a seat manager started" in seen.detail
+    gc.fail_list = gc.fail_close = False  # gc returns and starts the session
+    assert _late_session(tmp_path, monkeypatch) == []
+
+
+def test_a_cancel_after_the_session_started_still_needs_its_stop_record(tmp_path: Path) -> None:
+    """The other order: the session program took the gate first; gc is down, so the stop cannot
+    be confirmed and cancel raises, keeping the turn in flight (bh-1kvun)."""
+    gc = FakeGc()
+    rt = _runtime(tmp_path, gc, FakeManager(RUNNING))
+    handle = _schedule(rt, tmp_path)
+    _started(tmp_path)
+    gc.fail_list = gc.fail_close = True
+
+    with pytest.raises(RuntimeError, match="could not close"):
+        rt.cancel(handle)
+    # The tombstone went first, before the close was tried.
+    assert spool.read(tmp_path / "spool", ALIAS)["retired"] is True
+    assert rt.observe(handle).status == "running"
+
+
+def test_a_failed_session_start_refused_only_with_the_gate_taken(
+    tmp_path: Path, monkeypatch
+) -> None:
+    gc = FakeGc()
+    gc.fail_new = True
+    rt = _runtime(tmp_path, gc, FakeManager(RUNNING))
+
+    with pytest.raises(ScheduleRefused):
+        _schedule(rt, tmp_path)
+    assert _late_session(tmp_path, monkeypatch) == []
+
+
+def test_a_failed_session_start_whose_session_ran_anyway_keeps_the_turn(tmp_path: Path) -> None:
+    """gc reported an error, but its session already took the gate: refusing would release a
+    claim a seat is using, so schedule() returns the handle and observe() follows it."""
+    gc = FakeGc()
+    rt = _runtime(tmp_path, gc, FakeManager(RUNNING))
+    real_gc = gc.__call__
+
+    def new_then_fail(argv, timeout):
+        if list(argv[1:3]) == ["session", "new"]:
+            real_gc(argv, timeout)
+            _started(tmp_path)
+            return GcResult(1, "", "error: timed out waiting for the session\n")
+        return real_gc(argv, timeout)
+
+    rt._gc._run = new_then_fail
+
+    handle = _schedule(rt, tmp_path)
+
+    assert handle == RoleHandle(bead_id="gt-1", session_id=SESSION)
+    assert rt.observe(handle).status == "running"
+
+
+def test_factory_reads_the_start_timeout(tmp_path: Path) -> None:
+    cfg = {"plugins": {"gascity": {"city_path": "/c", "start_timeout": 45}}}
+    assert make_runtime(cfg, None).start_timeout == 45.0
+    assert make_runtime({"plugins": {"gascity": {"city_path": "/c"}}}, None).start_timeout == 300.0

@@ -9,6 +9,13 @@ session and the same files from its persisted handle. Once a turn is settled the
 replaced by a tombstone (no argv, no environment): a session gc starts again under that alias
 then has nothing to run and closes itself.
 
+Each session also has at most one gate, `<spool>/<alias>.gate`: the one decision of whether
+its seat manager may start. The session program takes it (``started``) before it execs the
+manager; the runtime takes it (``ended``) before it reports a turn that never started as over.
+The gate is created with a hard link, which either creates the name or fails because it exists,
+so exactly one side wins and the other side sees the winner's state. A session program that
+loses runs nothing; a runtime that loses leaves the turn in flight.
+
 Files are owner-only (0600 in a 0700 directory) because the environment may hold what a seat
 needs to run, and are written atomically.
 """
@@ -25,14 +32,28 @@ from pathlib import Path
 
 __all__ = [
     "ALIAS_PREFIX",
+    "GATE_ENDED",
+    "GATE_EXEC_FAILED",
+    "GATE_STARTED",
     "InsecureSpool",
-    "ensure_dir",
     "alias_for",
+    "check_dir",
     "default_dir",
+    "ensure_dir",
+    "fail_start",
     "read",
+    "read_gate",
     "retire",
+    "take_gate",
     "write",
 ]
+
+#: Gate states. ``started``: a session program won and execs the manager. ``exec-failed``: that
+#: program could not exec it (only the winner writes this). ``ended``: the runtime won, so no
+#: seat manager for the session ever starts.
+GATE_STARTED = "started"
+GATE_EXEC_FAILED = "exec-failed"
+GATE_ENDED = "ended"
 
 ALIAS_PREFIX = "bh-"
 _ALIAS_RE = re.compile(r"^bh-[0-9a-f]{20}$")
@@ -69,6 +90,19 @@ def _check_private(st: os.stat_result, what: str, path: Path, *, allowed: int) -
         raise InsecureSpool(f"{what} {path} is not owned by this user")
     if stat.S_IMODE(st.st_mode) & ~allowed:
         raise InsecureSpool(f"{what} {path} is group- or world-accessible")
+
+
+def check_dir(spool_dir: Path) -> None:
+    """Refuse (:class:`InsecureSpool`) an existing spool directory that :func:`ensure_dir` would
+    refuse. A directory that does not exist yet is fine: it is created 0700 on first use."""
+    spool_dir = Path(spool_dir)
+    try:
+        st = os.lstat(spool_dir)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        raise InsecureSpool(f"spool directory {spool_dir} is not a directory")
+    _check_private(st, "spool directory", spool_dir, allowed=0o700)
 
 
 def ensure_dir(spool_dir: Path) -> Path:
@@ -165,4 +199,90 @@ def retire(spool_dir: Path, alias: str) -> None:
             "workspace": current.get("workspace"),
             "retired": True,
         },
+    )
+
+
+# ---- the start gate -----------------------------------------------------------------------
+
+
+def gate_path(spool_dir: Path, alias: str) -> Path:
+    if not is_alias(alias):
+        raise ValueError("not a beadhive-gascity session alias")
+    return Path(spool_dir) / f"{alias}.gate"
+
+
+def _fsync_dir(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def read_gate(spool_dir: Path, alias: str) -> dict | None:
+    """The session's gate, or ``None`` when nobody took it yet. Raises :class:`InsecureSpool`
+    for a gate that is not a regular file owned by this user, or one in a loose directory."""
+    path = gate_path(spool_dir, alias)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise InsecureSpool(f"gate file {path} is not a regular file") from exc
+    with os.fdopen(fd, "r", encoding="utf-8") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise InsecureSpool(f"gate file {path} is not a regular file")
+        _check_private(st, "gate file", path, allowed=0o600)
+        check_dir(path.parent)
+        text = fh.read()
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError:
+        doc = None
+    # A gate that exists is taken, whatever it holds: an unreadable one is never "free".
+    return doc if isinstance(doc, dict) and doc.get("state") else {"state": "unknown"}
+
+
+def take_gate(spool_dir: Path, alias: str, *, state: str, reason: str = "") -> tuple[bool, dict]:
+    """Try to take the session's gate as *state*. ``(True, ours)`` when this call created it,
+    ``(False, theirs)`` when it already existed (theirs is what the winner wrote).
+
+    The gate document is written whole to a fresh temporary file and then hard-linked to the
+    gate's name; ``link`` fails with ``EEXIST`` when the name exists (even as a symlink), so
+    there is no moment at which a reader sees a half-written gate or two callers both win."""
+    path = gate_path(ensure_dir(spool_dir), alias)
+    doc = {"alias": alias, "state": state, "reason": reason, "pid": os.getpid()}
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            try:
+                theirs = read_gate(spool_dir, alias)
+            except OSError:  # planted or unreadable: taken all the same, by nobody we trust
+                theirs = None
+            return False, theirs or {"state": "unknown"}
+    finally:
+        tmp.unlink(missing_ok=True)
+    _fsync_dir(path.parent)
+    return True, doc
+
+
+def fail_start(spool_dir: Path, alias: str, reason: str) -> None:
+    """Mark a gate this process holds as ``started`` as ``exec-failed``: the manager never ran
+    and, the gate being taken, never will. Only the gate's winner may call this."""
+    _write_private(
+        gate_path(spool_dir, alias),
+        {"alias": alias, "state": GATE_EXEC_FAILED, "reason": reason, "pid": os.getpid()},
     )
