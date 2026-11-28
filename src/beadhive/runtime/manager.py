@@ -66,6 +66,15 @@ def default_state_dir() -> Path:
     return work_settings.home() / "seat-manager"
 
 
+def hive_dir(entry) -> Path:
+    """The directory of the hive *entry* (the ``entry`` a runtime factory is given): where the
+    manager publishes a result for that hive, and the ``hive_dir`` to pass to :func:`observe`
+    and :func:`check_launch`."""
+    from .. import registry
+
+    return Path(registry.hive_dir(entry))
+
+
 # ---- the routing decision, across the process boundary ------------------------------------------
 
 
@@ -248,6 +257,25 @@ def observe(
         publisher=publisher,
         read_bead=read_bead,
     )
+
+
+def manager_running(session_id: str, *, state_dir=None) -> bool:
+    """Is a seat manager for *session_id* running on this host right now (it holds the
+    session's lock)? ``False`` before any manager started and after the last one ended. A read
+    a runtime uses to tell "the host lost track of the session" from "the seat is still running"
+    (bh-1kvun). Raises ``OSError`` when the lock cannot be checked, never guesses."""
+    from .. import seat_manager
+
+    files = seat_manager.SessionFiles(
+        state_dir if state_dir is not None else default_state_dir(), session_id
+    )
+    if not files.lock_path.exists():
+        return False
+    fd = files.try_lock()
+    if fd is None:
+        return True
+    seat_manager.SessionFiles.unlock(fd)
+    return False
 
 
 # ---- the process -------------------------------------------------------------------------------

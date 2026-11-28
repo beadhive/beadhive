@@ -1,0 +1,27 @@
+[project]
+name = "beadhive-gascity"
+version = "0.1.0"
+description = "Optional Gas City runtime for bh work loop: gc's tmux sessions host loop-scheduled seats"
+requires-python = ">=3.11"
+# A RUNTIME package (bh-1kvun): it depends on beadhive and plugs into `bh work loop` through the
+# `beadhive.runtimes` entry point below. Root never imports it; `work.runtime: gascity` resolves
+# it by name (docs/RUNTIME-INTEGRATION.md). Core bh does not depend on this package or on Gas
+# City. Not published: publishing is a release decision (bh-6ypq2).
+dependencies = ["beadhive"]
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.uv.sources]
+beadhive = { workspace = true }
+
+[project.entry-points."beadhive.runtimes"]
+gascity = "beadhive_gascity.runtime:make_runtime"
+
+[project.entry-points."beadhive.plugin_settings"]
+gascity = "beadhive_gascity.settings:SCHEMA"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/beadhive_gascity"]

@@ -84,6 +84,12 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_intake_milestones_int.py",
         "tests/test_merge_slot.py",
     ),
+    # The optional Gas City runtime (bh-1kvun): root never imports it; these root tests pin its
+    # import-boundary class and its root-workspace-check wiring.
+    "beadhive-gascity": (
+        "tests/test_check_package_imports.py",
+        "tests/test_workspace_native_gate.py",
+    ),
     "beadhive-beads-client": (
         "tests/test_beads_routing.py",
         "tests/test_dispatch_state.py",
