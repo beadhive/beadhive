@@ -234,6 +234,26 @@ class ClosableRuntime(Protocol):
         ...
 
 
+@runtime_checkable
+class LaunchCheckingRuntime(Protocol):
+    """Can tell, before any claim, that a seat launch for a role would certainly fail."""
+
+    def check_launch(self, role: str) -> str | None:
+        """A one-line refusal when a seat for *role* cannot be launched (its program does not
+        resolve where the runtime would start it), else ``None``. ``None`` also when the runtime
+        cannot know in advance (a session started on another host): say nothing rather than
+        guess. Read-only: never runs the seat program, never writes. The loop calls it before
+        each claim and halts without a write on a refusal (bh-hywm7)."""
+        ...
+
+
+def can_check_launch(runtime: object) -> bool:
+    """Does *runtime* offer :class:`LaunchCheckingRuntime`'s ``check_launch(role)``?"""
+    return isinstance(runtime, LaunchCheckingRuntime) and callable(
+        getattr(runtime, "check_launch", None)
+    )
+
+
 def can_cancel(runtime: object) -> bool:
     """Does *runtime* offer :class:`CancellableRuntime`'s ``cancel(handle)``?"""
     return isinstance(runtime, CancellableRuntime) and callable(getattr(runtime, "cancel", None))

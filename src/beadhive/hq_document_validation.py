@@ -25,12 +25,14 @@ from .beadyard_identity import DOCUMENT_PATH, BeadyardIdentityError, parse_docum
 from .complexity import tier_names
 from .hive_schema_contracts import HiveSchemaRecord
 from .host_manifest_contracts import DEPRECATED_ROLE_ALIASES, HostManifest
+from .modules.config.application import plugin_settings
 from .modules.config.application.resolution import (
     ConfigResolutionError,
     ResolutionInputs,
     resolve_config,
 )
 from .modules.config.contracts import (
+    HIVE_PLUGINS_HINT,
     SCHEMA_VERSION,
     BeadhiveConfig,
     LegacyBeadsConfig,
@@ -104,10 +106,19 @@ def _hive_validator() -> Draft202012Validator:
     return Draft202012Validator(HiveSchemaRecord.model_json_schema())
 
 
+def _schema_hint(path: tuple) -> str:
+    """The value-free rule behind a refusal at ``path``, where it is worth stating."""
+    per_hive_plugins = len(path) == 3 and path[0] == "managed_repos" and path[2] == "plugins"
+    return HIVE_PLUGINS_HINT if per_hive_plugins else ""
+
+
 def _check_raw_schema(kind: str, validator: Draft202012Validator, raw: Mapping) -> None:
     for violation in validator.iter_errors(raw):
         raise DocumentValidationError(
-            kind, _safe_path(violation.absolute_path), f"schema_{violation.validator}"
+            kind,
+            _safe_path(violation.absolute_path),
+            f"schema_{violation.validator}",
+            _schema_hint(tuple(violation.absolute_path)),
         ) from None
 
 
@@ -384,6 +395,39 @@ def _check_fleet_json_matches(documents: tuple[FleetConfigDocument, ...]) -> Non
         raise DocumentValidationError("fleet_json", "<root>", "projection_mismatch")
 
 
+def _fleet_mapping(documents: tuple[FleetConfigDocument, ...]) -> Mapping[str, Any]:
+    content = next((doc.content for doc in documents if doc.path == "fleet.yaml"), None)
+    if content is None:
+        return {}
+    try:
+        return _parse_yaml(content, "fleet")
+    except DocumentValidationError:
+        return {}  # an unreadable previous carrier (repair): every setting counts as changed
+
+
+def check_publication_plugin_settings(
+    documents: tuple[FleetConfigDocument, ...],
+    previous: tuple[FleetConfigDocument, ...] = (),
+) -> None:
+    """Refuse a PUBLICATION whose changed third-party plugin settings fail the plugin's check.
+
+    Publication only, and beside :func:`validate_document` rather than inside it: reading a
+    committed document must stay a pure function of its bytes, so a plugin installed on a reader
+    can never make the fleet config unreadable. The check is the one the publisher has installed;
+    settings this publication leaves unchanged from ``previous`` are not judged again.
+    """
+    problems = plugin_settings.publication_problems(
+        _fleet_mapping(previous), _fleet_mapping(documents)
+    )
+    if problems:
+        raise DocumentValidationError(
+            "fleet",
+            problems[0].shown,
+            "plugin_settings_refused",
+            "; ".join(row.render() for row in problems),
+        )
+
+
 #: Ordered-snapshot digests that already passed :func:`validate_documents` in this process.
 #: Bounded: only the current committed revision (plus a few just-superseded ones) is useful.
 _VALIDATED_SNAPSHOTS_MAX = 8
@@ -492,6 +536,7 @@ __all__ = (
     "FLEET_JSON_PATH",
     "DocumentValidationError",
     "canonical_fleet_json",
+    "check_publication_plugin_settings",
     "with_fleet_json",
     "clear_validated_snapshots",
     "validate_document",

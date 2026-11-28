@@ -703,12 +703,15 @@ def test_work_loop_hands_one_runtime_instance_to_the_gate_hook_and_the_loop(
 
 
 def test_work_loop_default_is_a_local_runtime_carrying_seat_binary(tmp_path, captured):
-    _impl_loop(_api(tmp_path, {}, {}), seat_binary="/bin/stub-seat")
+    seat = tmp_path / "stub-seat"
+    seat.write_text("#!/bin/sh\nexit 99\n")  # never run; it only has to resolve (bh-hywm7)
+    seat.chmod(0o755)
+    _impl_loop(_api(tmp_path, {}, {}), seat_binary=str(seat))
 
     (kwargs,) = captured
     rt = kwargs["runtime"]
     assert isinstance(rt, localloop.LocalRuntime)
-    assert (rt.seat_command, rt.seat_bundle) == ("/bin/stub-seat", "")
+    assert (rt.seat_command, rt.seat_bundle) == (str(seat), "")
     assert kwargs["on_gate_resolved"].__self__ is rt
 
 
@@ -778,10 +781,17 @@ def test_spawn_seat_has_a_single_loop_side_caller_inside_local_runtime():
     ``role_process._run_foreground`` is the other production caller and is deliberately listed,
     not hidden: it is the foreground ``bh role`` owner, i.e. the INSIDE of one seat (the role
     binary a runtime launches, forwarding its own packed child's output live), not a second
-    scheduler. It never sees the loop, the in-flight map or a runtime handle."""
+    scheduler. It never sees the loop, the in-flight map or a runtime handle.
+
+    ``seat_manager.SeatManager._spawn`` is the third, added on purpose (bh-gp4mf): the seat
+    manager an OUTSIDE runtime's host starts for one turn the loop already scheduled. It is not a
+    scheduler either: it launches through the same ``plan_seat_launch`` as
+    ``LocalRuntime.schedule``, for one session, and the loop still reaches it only through that
+    runtime's ``schedule`` / ``observe``."""
     assert _spawn_seat_callers() == {
         ("localloop.py", "LocalRuntime.schedule"),
         ("role_process.py", "_run_foreground"),
+        ("seat_manager.py", "SeatManager._spawn"),
     }
 
 

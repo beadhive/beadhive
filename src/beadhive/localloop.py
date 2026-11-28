@@ -129,6 +129,7 @@ from .runtime.protocol import (
     RoleHandle,
     RoleOutcome,
     can_cancel,
+    can_check_launch,
     can_close,
     can_notify,
     is_adoptable,
@@ -744,32 +745,40 @@ async def cancel(
         group_gone=reap.group_gone,
         signals=list(result.signals),
     )
-    if seat.journal is not None:
-        outcome, usage, cost = run_journal.activity_outcome(classification)
-        process: dict[str, object] = {
-            "exit_code": exit_code,
-            # The journal contract spells a direct-child signal as ``SIGTERM`` and a group
-            # signal as ``SIGTERM(group)``.  SeatProcess keeps the more explicit internal
-            # ``SIGTERM(child)`` marker; normalize only the serialized observation.
-            "signals": [value.replace("(child)", "") for value in result.signals],
-            "group_gone": reap.group_gone,
-        }
-        if used != RUNG_EXITED:
-            process["cancel_rung"] = used
-        activity: dict[str, object] = {
-            "kind": "process.cancelled",
-            "phase": "finished" if reap.group_gone else "failed",
-            "outcome_code": outcome,
-            "process": process,
-        }
-        if usage:
-            activity["usage"] = usage
-        if cost:
-            activity["cost_usd"] = cost
-        if seat.journal.degraded:
-            activity["journal_degraded"] = True
-        seat.journal.append(activity, operation="cancel")
+    journal_cancelled(seat, result)
     return result
+
+
+def journal_cancelled(seat: SeatProcess, result: CancelResult) -> None:
+    """Append the ``process.cancelled`` activity for a stopped, reaped seat — the record
+    :func:`cancel` writes, and the one a seat manager writes for its own stop ladder
+    (:mod:`beadhive.seat_manager`), so the two can never drift apart."""
+    if seat.journal is None:
+        return
+    outcome, usage, cost = run_journal.activity_outcome(result.classification)
+    process: dict[str, object] = {
+        "exit_code": result.exit_code,
+        # The journal contract spells a direct-child signal as ``SIGTERM`` and a group
+        # signal as ``SIGTERM(group)``.  SeatProcess keeps the more explicit internal
+        # ``SIGTERM(child)`` marker; normalize only the serialized observation.
+        "signals": [value.replace("(child)", "") for value in result.signals],
+        "group_gone": result.reap.group_gone,
+    }
+    if result.rung != RUNG_EXITED:
+        process["cancel_rung"] = result.rung
+    activity: dict[str, object] = {
+        "kind": "process.cancelled",
+        "phase": "finished" if result.reap.group_gone else "failed",
+        "outcome_code": outcome,
+        "process": process,
+    }
+    if usage:
+        activity["usage"] = usage
+    if cost:
+        activity["cost_usd"] = cost
+    if seat.journal.degraded:
+        activity["journal_degraded"] = True
+    seat.journal.append(activity, operation="cancel")
 
 
 async def _wait_exit(seat: SeatProcess, timeout: float) -> bool:
@@ -780,10 +789,11 @@ async def _collect_with_timeout(seat: SeatProcess, timeout: float) -> str:
     return await seat.collect(timeout=timeout)
 
 
-def _journal_harvest(seat: SeatProcess, cls: seatrun.Classification, reap: ReapResult) -> None:
+def journal_harvest(seat: SeatProcess, cls: seatrun.Classification, reap: ReapResult) -> None:
     """Append the ``process.harvested`` activity for a finished, reaped seat — written by
     :meth:`LocalRuntime.observe` (the harvest :meth:`LocalLoop._harvest` drives) on its first
-    terminal answer, exactly once per run."""
+    terminal answer, exactly once per run, and by a seat manager for a seat that finished on
+    its own (:mod:`beadhive.seat_manager`)."""
     if seat.journal is None:
         return
     outcome, usage, cost = run_journal.activity_outcome(cls)
@@ -857,6 +867,112 @@ class SeatLaunchContext:
             provider=self.provider,
             manifest_digest=self.manifest_digest,
         )
+
+
+@dataclass(frozen=True)
+class LaunchPlan:
+    """Everything a seat launch needs, decided BEFORE anything is spawned.
+
+    Built by :func:`plan_seat_launch`, the one place the launch checks, the model translation,
+    the workspace validation, the argv and the run journal are decided, so
+    :meth:`LocalRuntime.schedule` and a seat manager (:mod:`beadhive.seat_manager`) launch the
+    same seat for the same inputs (bh-gp4mf)."""
+
+    argv: tuple[str, ...]
+    #: The canonical model the decision (or the bare ``model``) named, untranslated.
+    canonical_model: str | None
+    #: ``{"bead": ..., **decision.as_dict()}`` for a :class:`ModelSelection`, else ``None``.
+    routing: dict | None
+    #: The GenAI telemetry attributes of the routing decision, or ``None`` without one.
+    attributes: dict | None
+    #: The telemetry ``system`` (the decision's harness), ``""`` without a decision.
+    system: str
+    #: The run journal, already created (``run.created`` written), or ``None``.
+    journal: run_journal.RunJournal | None
+
+
+def plan_seat_launch(
+    bead_id: str,
+    role: str,
+    *,
+    workspace,
+    instructions,
+    session_id: str,
+    model: str | None = None,
+    decision: model_routing.ModelDecision | None = None,
+    action: str = "schedule",
+    seat_command: str = "bh-{role}",
+    seat_bundle: str = "",
+    harness: str = "claude",
+    launch_context: Callable[[str], SeatLaunchContext] | None = None,
+    run_identity: Callable[..., run_journal.RunIdentity | None] | None = None,
+    journal_base: Path | None = None,
+) -> LaunchPlan:
+    """Decide one seat launch, or raise :class:`beadhive.runtime.ScheduleRefused`.
+
+    In order: the per-role launch context (which raises when the launch owner refuses the
+    role), a strict routing block (``status="blocked"``), the harness translation of the
+    canonical model, the workspace validation (``status="failed"``), the settled argv, and last
+    the run journal (its ``run.created`` record is the only side effect, and it happens only
+    once every check passed). *session_id* is the provider continuation the seat gets as
+    ``--session_id``."""
+    launch = launch_context(role) if launch_context is not None else None
+    if isinstance(decision, model_routing.ModelBlockedVerdict):
+        raise seatrun.ScheduleRefused(
+            f"cannot schedule {bead_id}: {decision.reason}; required "
+            f"{decision.required_tier.name}, preferred {decision.preferred_model or '(none)'}, "
+            f"availability {decision.availability_source}; {decision.remediation}",
+            status="blocked",
+            reason=(
+                f"model routing blocked {bead_id}: {decision.reason}; "
+                f"remediation: {decision.remediation}"
+            ),
+            payload={"bead": bead_id, **decision.as_dict()},
+        )
+    canonical_model = decision.selected_model if decision else model
+    harness = decision.harness if decision else harness
+    translated_model = (
+        model_routing.translate_for_harness(canonical_model, harness) if canonical_model else None
+    )
+    routing_payload = None
+    if isinstance(decision, model_routing.ModelSelection):
+        routing_payload = {"bead": bead_id, **decision.as_dict()}
+
+    validation = seatrun.validate_workspace(str(workspace))
+    if not validation.ok:
+        raise seatrun.ScheduleRefused(
+            f"cannot schedule {bead_id}: {validation.reason}",
+            status="failed",
+            reason=f"workspace invalid before spawn: {validation.reason}",
+        )
+    argv = seat_argv(
+        launch.command if launch is not None else seat_command,
+        role,
+        workspace=str(workspace),
+        bead=bead_id,
+        instructions=str(instructions),
+        session_id=session_id,
+        model=translated_model,
+        bundle=launch.bundle if launch is not None else seat_bundle,
+    )
+    attributes = LocalLoop._routing_attributes(decision) if decision else None
+    journal = None
+    if launch is not None:
+        journal = run_journal.RunJournal.create(launch.run_identity(bead_id), base=journal_base)
+    elif run_identity is not None:
+        identity = run_identity(bead_id, action, role, decision)
+        if identity is not None:
+            journal = run_journal.RunJournal.create(identity, base=journal_base)
+    return LaunchPlan(
+        argv=argv,
+        canonical_model=canonical_model,
+        routing=routing_payload,
+        attributes=attributes,
+        # The routing decision's harness, or "" with none — what the loop has always reported;
+        # the bare ``harness`` only translates a bare ``model`` above.
+        system=decision.harness if decision else "",
+        journal=journal,
+    )
 
 
 ADMIT_OK = "ok"
@@ -1429,6 +1545,10 @@ class PassReport:
     #: Reported only when non-empty, so a `local` hive's pass record is unchanged.
     adopted: tuple[str, ...] = ()
     causes: tuple[tuple[str, str], ...] = ()  # (bead, cause)
+    #: Seat launches the runtime refused BEFORE any claim (``check_launch``, bh-hywm7):
+    #: ``(role, refusal)``. Each one halts the loop with no bead written. Reported only when
+    #: non-empty, so an ordinary pass record is unchanged.
+    launch_refused: tuple[tuple[str, str], ...] = ()
     #: The beads whose SEATS are still running at the end of this pass. `bh host dispatch
     #: status` advertises "seats in flight?" and reads exactly this key off the sink, so it is
     #: part of the report's contract, not debug colour — without it that column was
@@ -1475,6 +1595,11 @@ class PassReport:
             "orphans_reaped": list(self.orphans_reaped),
             **({"adopted": list(self.adopted)} if self.adopted else {}),
             "causes": [list(c) for c in self.causes],
+            **(
+                {"launch_refused": [list(r) for r in self.launch_refused]}
+                if self.launch_refused
+                else {}
+            ),
             "in_flight": list(self.in_flight),
             "halted": self.halted,
             "done": self.done,
@@ -1634,6 +1759,26 @@ def bind_local_launch(
     if launch_context is not None:
         rt._launch_context = launch_context
     return True
+
+
+def check_launches(runtime, roles: Sequence[str] | None = None) -> tuple[tuple[str, str], ...]:
+    """``(role, refusal)`` for every role (default: each one the loop can spawn,
+    :data:`ROLE_FOR_ACTION`) whose launch *runtime* refuses up front through its optional
+    ``check_launch``. Empty for a runtime without it, which cannot be judged from here.
+    Read-only: nothing is run and nothing is written.
+
+    `bh work loop` calls this before it builds the loop, so a molecule that would need a missing
+    seat program refuses before any claim, reclaim or worktree; :class:`LocalLoop` calls it again
+    for one role before each claim and each spawn (bh-hywm7)."""
+    if not can_check_launch(runtime):
+        return ()
+    wanted = roles if roles is not None else sorted(set(ROLE_FOR_ACTION.values()))
+    refused = []
+    for role in wanted:
+        refusal = runtime.check_launch(role)
+        if refusal:
+            refused.append((role, refusal))
+    return tuple(refused)
 
 
 class LocalLoop:
@@ -2811,6 +2956,10 @@ class LocalLoop:
         # claim below.  A bad/missing BAML artifact can therefore never strand a claimed bead.
         if self._launch_context is not None:
             self._launch_context(role)
+        # Same rule for the seat program itself (bh-hywm7): a launch that cannot start must
+        # refuse here, before the claim, not as a spawn traceback with the bead in_progress.
+        if self._launch_refused(role, report):
+            return
         wanted = min(room, len(decision.beads))
         for _ in range(wanted):
             verdict = self._admit(
@@ -2838,6 +2987,22 @@ class LocalLoop:
                 report=report,
                 workspace=claimed.worktree or None,
             )
+
+    def _launch_refused(self, role: str, report: PassReport) -> bool:
+        """Halt, writing nothing, when the runtime says a *role* launch cannot start.
+
+        Halting rather than skipping the bead: the fix is the operator's (install the seat
+        program, or point ``work.dispatch.seat_command`` at one), and every later pass would
+        refuse the same launch. No cause is written and no claim is taken or released, so the
+        beads read exactly as they did before the pass."""
+        refused = check_launches(self.runtime, (role,))
+        if not refused:
+            return False
+        for _role, refusal in refused:
+            _LOG.error("seat_launch_refused", epic=self.epic, role=role, reason=refusal)
+        report.launch_refused += refused
+        self.halted = True
+        return True
 
     def _is_main_clone(self, ws: str) -> bool:
         """Whether *ws* IS the hive's main clone — i.e. the integration branch."""
@@ -2929,6 +3094,9 @@ class LocalLoop:
             # Launch-owner validation fails here, before admission and before any runtime call;
             # the runtime resolves the same context again for the launch itself.
             self._launch_context(role)
+        # Before provisioning, any cause write and the runtime call (bh-hywm7).
+        if self._launch_refused(role, report):
+            return
         verdict = self._admit(
             self.caps, in_flight=len(self.in_flight), lease_held=True, halted=self.halted
         )
@@ -3112,9 +3280,10 @@ class LocalRuntime:
     failures raise :class:`beadhive.runtime.ScheduleRefused` carrying the cause inputs the loop
     records, because writing a cause is a lifecycle write and a runtime makes none.
 
-    Optional capabilities: ``cancel(handle)``, ``notify(handle, message)`` and ``close()`` are
-    offered; ``adoptable`` is ``False`` because a seat here is a child of this process and dies
-    with it, so there is never a live session for a restarted loop to adopt.
+    Optional capabilities: ``cancel(handle)``, ``notify(handle, message)``, ``close()`` and
+    ``check_launch(role)`` (the seat program resolves, bh-hywm7) are offered; ``adoptable`` is
+    ``False`` because a seat here is a child of this process and dies with it, so there is never
+    a live session for a restarted loop to adopt.
     """
 
     name = "local"
@@ -3287,6 +3456,28 @@ class LocalRuntime:
 
     # ---- Runtime ---------------------------------------------------------------------------
 
+    def check_launch(self, role: str) -> str | None:
+        """Refuse a *role* launch whose seat program does not resolve, before any claim
+        (:class:`beadhive.runtime.protocol.LaunchCheckingRuntime`, bh-hywm7).
+
+        Checks the command :meth:`schedule` would exec (the launch context's, else
+        ``seat_command``) against the environment the child gets (``env``, else this process's).
+        The working directory is the bead's worktree, not known yet, so a relative program path
+        is not judged here. Never runs anything.
+
+        A subclass that replaces :meth:`schedule` launches its own way, so this check would
+        judge a command it never execs: it answers ``None`` unless the subclass also overrides
+        ``check_launch``."""
+        from . import seat_program
+
+        if type(self).schedule is not LocalRuntime.schedule:
+            return None
+        if self._launch_context is not None:
+            command, source = self._launch_context(role).command, seat_program.BAML_ARTIFACT_SOURCE
+        else:
+            command, source = self.seat_command, seat_program.SEAT_COMMAND_SOURCE
+        return seat_program.refusal(command, role, env=self.env, source=source)
+
     def schedule(
         self,
         bead_id: str,
@@ -3322,73 +3513,33 @@ class LocalRuntime:
         if live is not None and not live.finished:
             return RoleHandle(bead_id=bead_id, session_id=live.provider_continuation)
 
-        launch = self._launch_context(role) if self._launch_context is not None else None
-        if isinstance(decision, model_routing.ModelBlockedVerdict):
-            raise seatrun.ScheduleRefused(
-                f"cannot schedule {bead_id}: {decision.reason}; required "
-                f"{decision.required_tier.name}, preferred {decision.preferred_model or '(none)'}, "
-                f"availability {decision.availability_source}; {decision.remediation}",
-                status="blocked",
-                reason=(
-                    f"model routing blocked {bead_id}: {decision.reason}; "
-                    f"remediation: {decision.remediation}"
-                ),
-                payload={"bead": bead_id, **decision.as_dict()},
-            )
-        canonical_model = decision.selected_model if decision else model
-        harness = decision.harness if decision else self.harness
-        translated_model = (
-            model_routing.translate_for_harness(canonical_model, harness)
-            if canonical_model
-            else None
+        plan = plan_seat_launch(
+            bead_id,
+            role,
+            workspace=workspace,
+            instructions=instructions,
+            session_id=session_id,
+            model=model,
+            decision=decision,
+            action=action,
+            seat_command=self.seat_command,
+            seat_bundle=self.seat_bundle,
+            harness=self.harness,
+            launch_context=self._launch_context,
+            run_identity=self._run_identity,
+            journal_base=self._journal_base,
         )
-        routing_payload = None
-        if isinstance(decision, model_routing.ModelSelection):
-            routing_payload = {
-                "bead": bead_id,
-                **decision.as_dict(),
-            }
-
-        validation = seatrun.validate_workspace(str(workspace))
-        if not validation.ok:
-            raise seatrun.ScheduleRefused(
-                f"cannot schedule {bead_id}: {validation.reason}",
-                status="failed",
-                reason=f"workspace invalid before spawn: {validation.reason}",
-            )
         provider_continuation = session_id
         seat_process_id = f"seat-{uuid.uuid4()}"
-        argv = seat_argv(
-            launch.command if launch is not None else self.seat_command,
-            role,
-            workspace=str(workspace),
-            bead=bead_id,
-            instructions=str(instructions),
-            session_id=provider_continuation,
-            model=translated_model,
-            bundle=launch.bundle if launch is not None else self.seat_bundle,
-        )
-        attributes = LocalLoop._routing_attributes(decision) if decision else None
-        journal = None
-        if launch is not None:
-            journal = run_journal.RunJournal.create(
-                launch.run_identity(bead_id), base=self._journal_base
-            )
-        elif self._run_identity is not None:
-            identity = self._run_identity(bead_id, action, role, decision)
-            if identity is not None:
-                journal = run_journal.RunJournal.create(identity, base=self._journal_base)
         with otel.record_agent_dispatch(
             agent=role,
-            model=canonical_model or "",
-            # The routing decision's harness, or "" with none — what the loop has always
-            # reported; ``self.harness`` only translates a bare ``model`` above.
-            system=decision.harness if decision else "",
-            attributes=attributes,
+            model=plan.canonical_model or "",
+            system=plan.system,
+            attributes=plan.attributes,
         ):
             seat = self._submit(
                 spawn_seat(
-                    argv,
+                    plan.argv,
                     bead_id=bead_id,
                     role=role,
                     action=action,
@@ -3396,8 +3547,8 @@ class LocalRuntime:
                     provider_continuation=provider_continuation,
                     cwd=str(workspace),
                     env=self.env,
-                    routing=routing_payload,
-                    journal=journal,
+                    routing=plan.routing,
+                    journal=plan.journal,
                 )
             )
         self._runs[bead_id] = seat
@@ -3430,7 +3581,7 @@ class LocalRuntime:
                 else ""
             ),
         )
-        _journal_harvest(seat, cls, reap)
+        journal_harvest(seat, cls, reap)
         return cls
 
     def observe(self, handle):

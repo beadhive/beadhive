@@ -3,19 +3,37 @@
 
 Every check takes a :class:`RuntimeEnv`, builds its own runtime from the caller's factory and
 uses a fresh bead and a fresh session id per attempt (session ids are write-once).
+
+The stand-in seat only prints, like a real one (:mod:`.seat`), so every terminal answer a check
+accepts is one the runtime got there itself. Before relying on that, the kit runs the hive's seat
+command directly and raises :class:`HiveContractError` if the seat records anything or ends a
+scripted turn some other way (a custom :class:`~.hive.DisposableHive` brings its own). Such a
+failure is the hive's (:data:`HIVE_SIDE`) and invalidates the run.
 """
 
 from __future__ import annotations
 
+import shlex
+import subprocess
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ... import seatrun
 from ...gate_resolution import GateResolution
 from .. import RoleHandle, RoleOutcome, Runtime
 from .hive import OUTCOME_PREFIX, DisposableHive
+from .seat import (
+    TURN_BLOCKED,
+    TURN_DONE,
+    TURN_EXIT_NONZERO,
+    TURN_EXIT_SILENT,
+    TURN_FLAG,
+    TURN_SIGNAL,
+    TURNS,
+)
 from .state import BeadState
 
 GC_FIXABLE = "gc-fixable"
@@ -23,9 +41,22 @@ STRUCTURAL = "structural"
 #: A loop-probe failure in BeadHive's own loop (claim, decide, heartbeat, reclaim, harvest
 #: bookkeeping) rather than in the runtime: never the runtime author's to fix (bh-lxv3v).
 BH_SIDE = "bh-side"
+#: The DisposableHive broke its seat contract (:class:`HiveContractError`). Not a judgement of
+#: anything but the hive: the whole run is invalid and says nothing about the runtime.
+HIVE_SIDE = "hive-side"
 
 TERMINAL = frozenset({"done", "blocked", "handoff", "failed"})
 ROLE = "developer"
+
+#: A hang guard for the kit's own run of the hive's seat, above the stand-in's 120s turn gate.
+_SEAT_PROBE_TIMEOUT = 150.0
+
+#: What a ``running``-for-ever failure after a normal turn most likely means.
+SEAT_ONLY_PRINTS = (
+    "The stand-in seat, like a real one, only prints its SeatRun on stdout and records nothing: "
+    "the runtime must capture that stdout and answer from it, or record it through the outcome "
+    "sink (env.hive.record_outcome in the kit) and read the record back"
+)
 
 
 @dataclass(frozen=True)
@@ -54,6 +85,13 @@ INVARIANTS: dict[str, Invariant] = {
             "Decision 2 and 4: observe() transitions",
             "observe() answers running while the session is live, then a terminal outcome "
             "(done, blocked, handoff or failed), and never a bare exit 0 as success",
+            GC_FIXABLE,
+        ),
+        Invariant(
+            "crashed-seat",
+            "Decision 2 and 4: observe() transitions",
+            "a seat that exits non-zero or dies on a signal without printing a SeatRun is "
+            "observed as a terminal outcome other than done: never done, never running for ever",
             GC_FIXABLE,
         ),
         Invariant(
@@ -120,11 +158,22 @@ class ConformanceFailure(AssertionError):
         )
 
 
+class HiveContractError(RuntimeError):
+    """The hive's own seat command broke the contract of
+    :meth:`~.hive.DisposableHive.seat_command`. The hive's fault, not the runtime's, so it has
+    no ADR invariant: the whole run is invalid, and no other result from it, pass or fail, says
+    anything about the runtime. :func:`~.runner.run_conformance` reports it alone, classed
+    :data:`HIVE_SIDE`."""
+
+
 @dataclass(frozen=True)
 class RuntimeEnv:
     """What a runtime factory is given: the disposable hive, the seat command to launch for
-    ``schedule()`` (a ``work.dispatch.seat_command`` template) and a workspace plus instructions
-    file to pass to it."""
+    ``schedule()`` (a ``work.dispatch.seat_command`` template for a stand-in seat that prints
+    its SeatRun and records nothing) and a workspace plus instructions file to pass to it.
+
+    Some checks call the factory with their own env, whose ``seat_command`` scripts how the turn
+    ends, so a factory must launch the command of the env it is given."""
 
     hive: DisposableHive
     seat_command: str
@@ -134,6 +183,9 @@ class RuntimeEnv:
     #: Injectable time source and sleeper for the kit's polling loops (tests pass fakes).
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
+    #: Every turn of the hive's seat has already been verified (:func:`verify_hive_seat`), so
+    #: the checks do not run it again. Otherwise each check verifies the turns it relies on.
+    seat_verified: bool = False
 
     @property
     def hive_kind(self) -> str:
@@ -164,7 +216,14 @@ def _schedule(runtime: Runtime, env: RuntimeEnv, bead: str, session_id: str) -> 
     )
 
 
-def _await_terminal(runtime: Runtime, handle: RoleHandle, env: RuntimeEnv) -> RoleOutcome:
+def _await_terminal(
+    runtime: Runtime,
+    handle: RoleHandle,
+    env: RuntimeEnv,
+    *,
+    invariant: str = "observe-transitions",
+    why: str = SEAT_ONLY_PRINTS,
+) -> RoleOutcome:
     deadline = env.clock() + env.timeout
     while True:
         seen = runtime.observe(handle)
@@ -172,10 +231,120 @@ def _await_terminal(runtime: Runtime, handle: RoleHandle, env: RuntimeEnv) -> Ro
             return seen
         if env.clock() > deadline:
             raise ConformanceFailure(
-                "observe-transitions",
-                f"observe() still answered running {env.timeout:.0f}s after the turn was released",
+                invariant,
+                f"observe() still answered running {env.timeout:.0f}s after the turn was "
+                f"released. {why}",
             )
         env.sleep(0.05)
+
+
+def _expect_running(runtime: Runtime, handle: RoleHandle) -> None:
+    first = runtime.observe(handle)
+    if not isinstance(first, RoleOutcome) or first.status != "running":
+        raise ConformanceFailure(
+            "observe-transitions",
+            f"observe() before the turn finished answered {first!r}, expected status running",
+        )
+
+
+# ---- the hive's seat, held to its contract ----------------------------------------------------
+
+
+def _seat_command_for(env: RuntimeEnv, turn: str) -> str:
+    return env.seat_command if turn == TURN_DONE else f"{env.seat_command} {TURN_FLAG} {turn}"
+
+
+def _ended_as_scripted(turn: str, session_id: str, code: int, stdout: str) -> bool:
+    if turn in (TURN_DONE, TURN_BLOCKED):
+        try:
+            printed = seatrun.parse_seat_run(stdout)
+        except seatrun.SeatRunParseError:
+            return False
+        return code == 0 and printed.outcome.status == turn and printed.session_id == session_id
+    if stdout.strip():
+        return False
+    if turn == TURN_EXIT_SILENT:
+        return code == 0
+    if turn == TURN_SIGNAL:
+        return code < 0 or code > 128  # a wrapper shell reports a signal as 128+N
+    return code > 0
+
+
+_HIVE_BLAME = (
+    "This is the DisposableHive's seat_command, not the runtime, so the whole run is invalid"
+)
+
+
+def verify_hive_seat(env: RuntimeEnv) -> None:
+    """Run every turn of the hive's seat with no runtime involved, or raise
+    :class:`HiveContractError`. The runner does this before it runs any check or builds any
+    runtime, so nothing it then reports rests on a broken hive."""
+    for turn in TURNS:
+        _verify_hive_seat(env, turn)
+
+
+def _verify_hive_seat(env: RuntimeEnv, turn: str) -> None:
+    """One *turn* of the hive's seat: it must record nothing and end as scripted, or a check
+    built on it proves nothing about the runtime. No runtime code runs here, so whatever else
+    goes wrong (a seat that cannot launch, a hive method that raises) is the hive's too."""
+    if env.seat_verified:
+        return
+    try:
+        _probe_hive_seat(env, turn)
+    except HiveContractError:
+        raise
+    except Exception as exc:
+        raise HiveContractError(
+            f"{_HIVE_BLAME}: running its {turn!r} turn raised {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _probe_hive_seat(env: RuntimeEnv, turn: str) -> None:
+    bead, session_id = env.hive.create_bead(), new_session_id()
+    before = env.hive.snapshot(bead)
+    command = _seat_command_for(env, turn)
+    argv = [
+        *shlex.split(command.format(role=ROLE)),
+        "--workspace",
+        str(env.workspace),
+        "--bead",
+        bead,
+        "--instructions",
+        str(env.instructions),
+        "--session_id",
+        session_id,
+    ]
+    with subprocess.Popen(
+        argv,
+        cwd=str(env.workspace),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as seat:
+        try:
+            env.hive.release_turn(bead, session_id)
+            stdout, stderr = seat.communicate(timeout=_SEAT_PROBE_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise HiveContractError(
+                f"{_HIVE_BLAME}: the {turn!r} turn never ended after release_turn()"
+            ) from exc
+        finally:
+            if seat.poll() is None:
+                seat.kill()
+    changes = _lifecycle_diff(before, env.hive.snapshot(bead), set())
+    if changes:
+        raise HiveContractError(
+            f"{_HIVE_BLAME}: the seat must only print, like a real one, but its {turn!r} "
+            f"turn wrote to the bead ({'; '.join(changes)}). A seat that records for the "
+            "runtime lets a runtime that never records a result pass"
+        )
+    if not _ended_as_scripted(turn, session_id, seat.returncode, stdout):
+        raise HiveContractError(
+            f"{_HIVE_BLAME}: it must honor {TURN_FLAG} (see DisposableHive.seat_command), but the "
+            f"{turn!r} turn exited {seat.returncode} with stdout {stdout[:200]!r} and stderr "
+            f"{stderr[-500:]!r}"
+        )
 
 
 def _check_handle(handle: object, bead: str, session_id: str) -> None:
@@ -236,12 +405,7 @@ def _assert_no_lifecycle_writes(
 def _full_turn(runtime: Runtime, env: RuntimeEnv, bead: str, session_id: str) -> RoleOutcome:
     handle = _schedule(runtime, env, bead, session_id)
     _check_handle(handle, bead, session_id)
-    first = runtime.observe(handle)
-    if not isinstance(first, RoleOutcome) or first.status != "running":
-        raise ConformanceFailure(
-            "observe-transitions",
-            f"observe() before the turn finished answered {first!r}, expected status running",
-        )
+    _expect_running(runtime, handle)
     env.hive.release_turn(bead, session_id)
     final = _await_terminal(runtime, handle, env)
     if final.status not in TERMINAL:
@@ -280,6 +444,7 @@ def check_schedule_handle_shape(env: RuntimeEnv, factory: RuntimeFactory) -> Non
 
 
 def check_observe_running_to_terminal(env: RuntimeEnv, factory: RuntimeFactory) -> None:
+    _verify_hive_seat(env, TURN_DONE)
     runtime = factory(env)
     try:
         bead, session_id = env.hive.create_bead(), new_session_id()
@@ -387,6 +552,104 @@ def check_no_lifecycle_writes(env: RuntimeEnv, factory: RuntimeFactory) -> None:
         _close(runtime)
 
 
+def _check_scripted_turn(
+    env: RuntimeEnv,
+    factory: RuntimeFactory,
+    *,
+    turn: str,
+    seat_did: str,
+    invariant: str,
+    expected: frozenset[str],
+) -> None:
+    """One turn that ends as *turn* scripts it: running while held, then a stable answer in
+    *expected*, with nothing but the outcome record written to the bead once it is released."""
+    _verify_hive_seat(env, turn)
+    turn_env = replace(env, seat_command=_seat_command_for(env, turn))
+    runtime = factory(turn_env)
+    try:
+        bead, session_id = env.hive.create_bead(), new_session_id()
+        handle = _schedule(runtime, turn_env, bead, session_id)
+        _check_handle(handle, bead, session_id)
+        _expect_running(runtime, handle)
+        # Taken while the turn is held, so only what the END of the turn provokes is diffed
+        # here; a write made by schedule() is no_lifecycle_writes' to report.
+        held = env.hive.snapshot(bead)
+        env.hive.release_turn(bead, session_id)
+        final = _await_terminal(
+            runtime,
+            handle,
+            turn_env,
+            invariant=invariant,
+            why=f"The stand-in seat {seat_did}: observe() must turn that ended session into a "
+            f"terminal answer. {SEAT_ONLY_PRINTS} (empty stdout stored through the sink reads "
+            "back as failed)",
+        )
+        if final.status not in expected:
+            raise ConformanceFailure(
+                invariant,
+                f"the stand-in seat {seat_did} but observe() answered {final.status!r} "
+                f"({final.summary!r}), expected {' or '.join(sorted(expected))}. The answer must "
+                "come from what the seat printed, not from its exit status or the fact that it "
+                f"ended (this check's env.seat_command ends with '{TURN_FLAG} {turn}', so the "
+                "factory must launch the command of the env it is given)",
+            )
+        again = runtime.observe(handle)
+        if again.status != final.status:
+            raise ConformanceFailure(
+                invariant,
+                f"the stand-in seat {seat_did}; a second observe() changed answer: "
+                f"{final.status!r} then {again.status!r}",
+            )
+        _assert_no_lifecycle_writes(env, bead, held, {session_id})
+    finally:
+        _close(runtime)
+
+
+def check_verdict_comes_from_the_seat(env: RuntimeEnv, factory: RuntimeFactory) -> None:
+    """Exit status says nothing: a seat that prints blocked and exits 0 is observed blocked, and
+    one that exits 0 having printed nothing is not done."""
+    _check_scripted_turn(
+        env,
+        factory,
+        turn=TURN_BLOCKED,
+        seat_did="printed a blocked SeatRun and exited 0",
+        invariant="observe-transitions",
+        expected=frozenset({"blocked"}),
+    )
+    _check_scripted_turn(
+        env,
+        factory,
+        turn=TURN_EXIT_SILENT,
+        seat_did="exited 0 without printing a SeatRun",
+        invariant="observe-transitions",
+        expected=TERMINAL - {"done"},
+    )
+
+
+def check_crashed_seat_nonzero_exit(env: RuntimeEnv, factory: RuntimeFactory) -> None:
+    """A seat that exits non-zero without printing ends terminal and not done."""
+    _check_scripted_turn(
+        env,
+        factory,
+        turn=TURN_EXIT_NONZERO,
+        seat_did="exited non-zero without printing a SeatRun",
+        invariant="crashed-seat",
+        expected=TERMINAL - {"done"},
+    )
+
+
+def check_crashed_seat_signal(env: RuntimeEnv, factory: RuntimeFactory) -> None:
+    """A seat killed by a signal before printing ends terminal and not done."""
+    _check_scripted_turn(
+        env,
+        factory,
+        turn=TURN_SIGNAL,
+        seat_did="died on SIGKILL without printing a SeatRun",
+        invariant="crashed-seat",
+        expected=TERMINAL - {"done"},
+    )
+
+
 CHECKS: dict[str, Callable[[RuntimeEnv, RuntimeFactory], None]] = {
     "schedule_handle_shape": check_schedule_handle_shape,
     "observe_running_to_terminal": check_observe_running_to_terminal,
@@ -394,4 +657,7 @@ CHECKS: dict[str, Callable[[RuntimeEnv, RuntimeFactory], None]] = {
     "gate_resolution_idempotent": check_gate_resolution_idempotent,
     "restarted_session_keeps_session_id": check_restarted_session_keeps_session_id,
     "no_lifecycle_writes": check_no_lifecycle_writes,
+    "verdict_comes_from_the_seat": check_verdict_comes_from_the_seat,
+    "crashed_seat_nonzero_exit": check_crashed_seat_nonzero_exit,
+    "crashed_seat_signal": check_crashed_seat_signal,
 }

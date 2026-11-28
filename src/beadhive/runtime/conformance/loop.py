@@ -41,15 +41,15 @@ import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from .bdhive import ACTOR, BdHive
+from .bdhive import _SHARED_SERVER_ENV, ACTOR, BdHive
 from .checks import (
+    SEAT_ONLY_PRINTS,
     ConformanceFailure,
     RuntimeEnv,
     RuntimeFactory,
     _close,
     _lifecycle_diff,
 )
-from .seat import _SHARED_SERVER_ENV
 from .state import BeadState
 
 __all__ = ["LOOP_CHECKS", "check_loop_drives_one_turn"]
@@ -246,7 +246,7 @@ async def _turn(env, hive, loop, runtime, bead, claimed, *, adoptable: bool) -> 
         raise ConformanceFailure(
             "observe-transitions",
             f"observe() still answered running {env.timeout:.0f}s after the loop's turn was "
-            "released",
+            f"released. {SEAT_ONLY_PRINTS}",
         )
     if starts != [session_id]:
         raise ConformanceFailure(

@@ -136,6 +136,12 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
     # The XTDB store plugin imports root, so it rides the root-workspace leaf too (bh-qjrj9).
     assert "packages/beadhive-beadlog-xtdb/tests" in root_workspace_gate
     assert "uv build --package beadhive-beadlog-xtdb" in root_workspace_gate
+    # The optional Gas City runtime imports root's runtime seam; root never depends on it, so
+    # only this leaf syncs, tests and builds it (bh-1kvun).
+    assert "--package beadhive-gascity" in root_workspace_gate
+    assert "packages/beadhive-gascity/tests" in root_workspace_gate
+    assert "uv build --package beadhive-gascity" in root_workspace_gate
+    assert "beadhive-gascity" not in package_gate.replace("--exclude packages/beadhive-gascity", "")
     assert "just release-smoke-check" in root_workspace_gate
 
     beads_client_gate = "\n".join(_recipe_body(justfile, "beads-client-check"))
@@ -168,6 +174,7 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
         "beadhive-backfill",
         "beadlog-xtdb",
         "beadhive-beadlog-xtdb",
+        "beadhive-gascity",
     ):
         assert complete_gate.count(f"uv build --package {package} ") == 1, package
 

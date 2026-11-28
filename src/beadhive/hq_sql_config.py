@@ -58,6 +58,7 @@ from .dolt_server_version import is_supported_dolt_version
 from .hq_document_validation import (
     FLEET_JSON_PATH,
     DocumentValidationError,
+    check_publication_plugin_settings,
     validate_documents,
     validate_documents_memoized,
     validate_repair_carrier,
@@ -358,6 +359,14 @@ def _validate(documents):
     _validate_carrier(documents)
     try:
         validate_documents(documents)
+    except DocumentValidationError as exc:
+        raise SqlConfigError(str(exc)) from None
+
+
+def _check_plugin_settings(documents, previous=()):
+    """The publication-only check of changed third-party plugin settings (never on read)."""
+    try:
+        check_publication_plugin_settings(documents, previous)
     except DocumentValidationError as exc:
         raise SqlConfigError(str(exc)) from None
 
@@ -1173,6 +1182,7 @@ class SqlFleetConfigRevisionStore:
         commit has been installed as the host's initial floor.
         """
         documents = _validated_with_fleet_json(documents)
+        _check_plugin_settings(documents)
         _publication_uuid(publication_id)
         if not isinstance(expected_schema_parent, str) or not expected_schema_parent:
             raise SqlConfigError("original schema parent required")
@@ -1596,6 +1606,7 @@ class SqlFleetConfigRevisionStore:
                     )
                 except BeadyardIdentityError:
                     raise SqlConfigError("beadyard identity publication conflict") from None
+                _check_plugin_settings(documents, previous_documents)
                 target_version = max(previous_version, 2 if proposed_id is not None else 1)
                 if target_version < previous_version:
                     raise SqlConfigError("HQ config storage version cannot regress")

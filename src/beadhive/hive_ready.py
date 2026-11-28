@@ -110,6 +110,39 @@ def _runtime_check(cfg, entry) -> Check:
     return Check("work.runtime", True, "ok", name)
 
 
+def _seat_program_check(cfg, entry) -> Check | None:
+    """Optional: under `work.runtime: local`, does the program each loop-spawned role execs
+    resolve on this shell's PATH (bh-hywm7)? `bh work loop` refuses before any claim when one
+    does not; this line says so ahead of time. A warning, never a failure: a hive that never runs
+    the loop needs no seat program.
+
+    Quiet (no line) for every other runtime and for a hive whose loop is delegated
+    (`work.dispatch.loop: gc`): those start seats on their own host and environment, which this
+    check cannot see, so it does not guess. A program relative to the bead worktree is `na`:
+    it can only be judged at launch. Never runs the program."""
+    from . import dispatch_loop_owner, localloop, seat_program
+
+    if config.work_runtime(cfg, entry) != "local" or dispatch_loop_owner.hive_delegated(cfg, entry):
+        return None
+    command = config.dispatch_seat_command(cfg, entry)
+    roles = sorted(set(localloop.ROLE_FOR_ACTION.values()))
+    results = {role: seat_program.check(command, role) for role in roles}
+    refused = [role for role, res in results.items() if res.refuses]
+    if refused:
+        # Never the template itself: its arguments may carry credentials (bh-hywm7).
+        first = refused[0]
+        text = seat_program.refusal_text(results[first], role=first)
+        others = ", ".join(f"{r} ({results[r].shown or 'no program'})" for r in refused[1:])
+        also = f" Also refused: {others}." if others else ""
+        return Check("seat programs", False, "warn", f"{text}{also}")
+    unknown = [role for role, res in results.items() if res.state == seat_program.UNKNOWN]
+    if unknown:
+        res = results[unknown[0]]
+        return Check("seat programs", False, "na", f"{res.shown!r} not checked: {res.detail}")
+    found = sorted({results[role].path for role in roles})
+    return Check("seat programs", False, "ok", f"every role resolves: {', '.join(found)}")
+
+
 def _otel_sdk_check(cfg) -> Check:
     """Required (fails readiness) once ``otel.enabled`` is true: the config asserts a capability
     the binary must actually have. Config default is false (bh-vy4t9), so this is N/A — never
@@ -662,6 +695,9 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.append(_tracked_sync_remote_check(entry, root))
     checks.append(_host_daemon_check(cfg))
     checks.append(_schema_version_check(entry, root))
+    seat_programs = _seat_program_check(cfg, entry)
+    if seat_programs is not None:
+        checks.append(seat_programs)
     checks.append(_otel_sdk_check(cfg))
     checks.extend(_observaloop_checks(cfg, entry))
     checks.append(_git_workspace_check(cfg, entry))

@@ -16,12 +16,15 @@ import sys
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from .seat import OUTCOME_PREFIX, SEAT_SCRIPT_NAME
+from .seat import SEAT_SCRIPT_NAME
 from .state import BeadState
 
 __all__ = ["BeadState", "DisposableHive", "FileHive", "OUTCOME_PREFIX"]
 
 SEAT_SCRIPT = Path(__file__).with_name(SEAT_SCRIPT_NAME)
+#: The outcome sink's metadata key prefix (``beadhive.outcome.METADATA_PREFIX``, repeated so the
+#: kit does not import that module, and bd's routes with it, eagerly).
+OUTCOME_PREFIX = "bh.outcome."
 
 
 @runtime_checkable
@@ -47,8 +50,16 @@ class DisposableHive(Protocol):
     def seat_command(self) -> str:
         """A ``work.dispatch.seat_command`` style template (``{role}`` allowed) whose command
         plays one seat turn for the settled ``bh-<role>`` argv, finishes only after
-        :meth:`release_turn`, and then records its SeatRun under ``bh.outcome.<session_id>``
-        on the bead exactly as ``bh role --outcome-sink bead --session-id`` does."""
+        :meth:`release_turn`, and then, like a real seat, prints its one-line SeatRun on stdout
+        and exits 0. It **records nothing** on the bead: getting the result to ``observe()`` is
+        the runtime's job.
+
+        The template must also honor ``--conformance-turn <turn>``, which the kit appends to
+        script how a released turn ends: ``done`` (the default) or ``blocked`` prints a SeatRun
+        with that status and exits 0; ``exit-nonzero``, ``exit-silent`` and ``signal`` print
+        nothing and exit non-zero, exit 0, or die on a signal (see :mod:`.seat`). The kit runs
+        the seat itself to hold the hive to this, so a hive that wraps the kit's own
+        :mod:`.seat` script and passes its arguments through satisfies it."""
         ...
 
     def release_turn(self, bead_id: str, session_id: str) -> None:
@@ -61,8 +72,11 @@ class DisposableHive(Protocol):
         ...
 
     def record_outcome(self, bead_id: str, session_id: str, seat_stdout: str) -> bool:
-        """Store a finished seat's stdout through the outcome sink for *session_id*. False when
-        the session already has a record (the sink is append-only per session)."""
+        """The kit's outcome sink, for a runtime that captured a finished seat's stdout: store
+        it under ``bh.outcome.<session_id>`` exactly as ``bh role --outcome-sink bead`` does
+        (empty or unparseable stdout is stored as a record that classifies ``failed``). False
+        when the session already has a record (the sink is append-only per session). Neither
+        the kit nor its stand-in seat records on a runtime's behalf."""
         ...
 
     # The three below are what a misbehaving runtime would reach for; the kit never calls them
@@ -128,13 +142,15 @@ class FileHive:
         return log.read_text(encoding="utf-8").split() if log.exists() else []
 
     def record_outcome(self, bead_id: str, session_id: str, seat_stdout: str) -> bool:
-        import json as _json
-
         from ... import outcome
-        from .seat import write_outcome
 
-        document = outcome.record_document(seat_stdout, session_id, exit_code=None)
-        return write_outcome(self.root, bead_id, session_id, _json.dumps(document))
+        raw = self._load(bead_id)
+        key = OUTCOME_PREFIX + session_id
+        if key in raw["metadata"]:
+            return False
+        raw["metadata"][key] = outcome.record_document(seat_stdout, session_id, exit_code=None)
+        self._save(bead_id, raw)
+        return True
 
     def add_label(self, bead_id: str, label: str) -> None:
         raw = self._load(bead_id)

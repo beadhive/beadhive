@@ -319,6 +319,44 @@ def _loop_runtime(api, cfg, entry, *, seat_binary, launch_contexts):
     return rt
 
 
+def baml_launch_contexts(cfg, *, hive_identity: str, harness: str) -> dict:
+    """The qualified BAML launch context of every dispatchable role, resolved up front — what
+    ``bh work loop --baml-required`` and a seat manager started with ``--baml-required`` both
+    launch through (bh-gp4mf), so the two refuse the same launches.
+
+    Raises :class:`beadhive.role_execution.RoleLaunchRefused` (``code``, ``detail``) for a hive
+    whose source descriptor is unavailable or names another hive, for a role whose qualified
+    plan is refused, and for a plan without an artifact."""
+    from . import localloop, role_execution, source_descriptors
+
+    sources = source_descriptors.resolve_named_hive_sources(hive_identity, cfg=cfg)
+    if sources.decision is not source_descriptors.ResolutionDecision.AVAILABLE:
+        reason = sources.reasons[0].value if sources.reasons else "source_unavailable"
+        raise role_execution.RoleLaunchRefused("source_descriptor_refused", reason)
+    descriptor = sources.descriptor
+    if descriptor is None or descriptor.identity.registered_identity != hive_identity:
+        raise role_execution.RoleLaunchRefused("source_descriptor_refused", "conflicting_context")
+    contexts: dict[str, localloop.SeatLaunchContext] = {}
+    for role in sorted(set(localloop.ROLE_FOR_ACTION.values())):
+        plan = role_execution.resolve_headless_plan(
+            role, harness, cfg, explicit_harness=True, baml_required=True, no_hitch=True
+        )
+        artifact = plan.artifact
+        if artifact is None:
+            raise role_execution.RoleLaunchRefused(
+                "artifact_missing", "qualified BAML artifact required"
+            )
+        contexts[role] = localloop.SeatLaunchContext(
+            command=str(artifact.binary),
+            bundle="",
+            hive=descriptor.identity.registered_identity,
+            driver=role_execution.BAML_DRIVER,
+            provider=artifact.provider,
+            manifest_digest=artifact.manifest_digest,
+        )
+    return contexts
+
+
 def _refuse_if_loop_delegated(api, verb, cfg, entry, hive):
     """Loop-owning verbs refuse under `work.dispatch.loop: gc`, naming gc as the owner (bh-njarn,
     ADR Decision 7). Lifecycle verbs (claim, submit, review, merge, gate resolve) never call
@@ -347,7 +385,7 @@ def impl_loop(
 
     launch_contexts = None
     if baml_required:
-        from . import role_execution, source_descriptors
+        from . import role_execution
 
         if seat_binary:
             api.typer.echo(
@@ -355,46 +393,36 @@ def impl_loop(
                 err=True,
             )
             raise api.typer.Exit(1)
-        resolved_harness = harness or api.config.harness_name(cfg, entry)
-        hive_identity = api.registry.hive_key(entry)
-        sources = source_descriptors.resolve_named_hive_sources(hive_identity, cfg=cfg)
-        if sources.decision is not source_descriptors.ResolutionDecision.AVAILABLE:
-            reason = sources.reasons[0].value if sources.reasons else "source_unavailable"
-            api.typer.echo(f"✗ source_descriptor_refused: {reason}", err=True)
-            raise api.typer.Exit(1)
-        descriptor = sources.descriptor
-        if descriptor is None or descriptor.identity.registered_identity != hive_identity:
-            api.typer.echo("✗ source_descriptor_refused: conflicting_context", err=True)
-            raise api.typer.Exit(1)
-
-        launch_contexts = {}
-        for role in sorted(set(localloop.ROLE_FOR_ACTION.values())):
-            try:
-                plan = role_execution.resolve_headless_plan(
-                    role,
-                    resolved_harness,
-                    cfg,
-                    explicit_harness=True,
-                    baml_required=True,
-                    no_hitch=True,
-                )
-            except role_execution.RoleLaunchRefused as exc:
-                api.typer.echo(f"✗ {exc.code}: {exc.detail}", err=True)
-                raise api.typer.Exit(1) from None
-            artifact = plan.artifact
-            if artifact is None:
-                api.typer.echo("✗ artifact_missing: qualified BAML artifact required", err=True)
-                raise api.typer.Exit(1)
-            launch_contexts[role] = localloop.SeatLaunchContext(
-                command=str(artifact.binary),
-                bundle="",
-                hive=descriptor.identity.registered_identity,
-                driver=role_execution.BAML_DRIVER,
-                provider=artifact.provider,
-                manifest_digest=artifact.manifest_digest,
+        try:
+            launch_contexts = baml_launch_contexts(
+                cfg,
+                hive_identity=api.registry.hive_key(entry),
+                harness=harness or api.config.harness_name(cfg, entry),
             )
+        except role_execution.RoleLaunchRefused as exc:
+            api.typer.echo(f"✗ {exc.code}: {exc.detail}", err=True)
+            raise api.typer.Exit(1) from None
 
     rt = _loop_runtime(api, cfg, entry, seat_binary=seat_binary, launch_contexts=launch_contexts)
+    # Every seat program the molecule will need, before the first pass claims anything
+    # (bh-hywm7). A dry run spawns nothing, so it is told and goes on.
+    from . import log
+
+    refused = localloop.check_launches(rt)
+    for role, refusal in refused:
+        # Logged as well as echoed: `bh host dispatch` discards a loop child's stderr, so the
+        # event in the dispatch sink is how an operator learns why the loop exits 1.
+        log.get_logger(__name__).error(
+            "seat_launch_refused",
+            epic=epic,
+            role=role,
+            reason=refusal,
+            stage="startup",
+            dry_run=dry_run,
+        )
+        api.typer.echo(f"{'⚠' if dry_run else '✗'} {refusal}", err=True)
+    if refused and not dry_run:
+        raise api.typer.Exit(1)
     driver = localloop.LocalLoop(
         hive_dir=main,
         epic=epic,
@@ -437,6 +465,8 @@ def impl_loop(
             f"(dispatched {len(report.dispatched)}, harvested {len(report.harvested)}, "
             f"reclaimed {len(report.reclaimed)})"
         )
+        for _role, refusal in report.launch_refused:
+            api.typer.echo(f"✗ {refusal}", err=True)
         if report.dry_run and decision and (decision.action == "dispatch"):
             api.typer.echo(
                 f"{prefix}  would claim: "

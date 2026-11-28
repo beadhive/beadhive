@@ -36,6 +36,10 @@ from typing import Any
 
 from ..config_consumer_ports import work_settings as config
 from ..gate_resolution import GateResolution as GateResolution
+from ..modules.config.application import plugin_settings as _plugin_settings
+from ..modules.config.application.plugin_settings import (
+    PluginSettingsError as PluginSettingsError,
+)
 from ..modules.config.domain import runtime_names
 from ..seatrun import ScheduleRefused as ScheduleRefused
 from .protocol import (
@@ -43,6 +47,9 @@ from .protocol import (
 )
 from .protocol import (
     ClosableRuntime as ClosableRuntime,
+)
+from .protocol import (
+    LaunchCheckingRuntime as LaunchCheckingRuntime,
 )
 from .protocol import (
     NotifiableRuntime as NotifiableRuntime,
@@ -58,6 +65,9 @@ from .protocol import (
 )
 from .protocol import (
     can_cancel as can_cancel,
+)
+from .protocol import (
+    can_check_launch as can_check_launch,
 )
 from .protocol import (
     can_close as can_close,
@@ -145,6 +155,23 @@ def _temporal_factory(cfg, entry) -> Runtime:
 register_runtime("claude", _claude_factory, replace=True)
 register_runtime("local", _local_factory, replace=True)
 register_runtime("temporal", _temporal_factory, replace=True)
+
+
+def plugin_settings(
+    cfg, entry, plugin_id: str, *, entry_points=importlib.metadata.entry_points
+) -> dict[str, Any]:
+    """The settings of the third-party plugin `plugin_id` for one hive: the top-level
+    `plugins.<plugin_id>` block of `cfg` with the hive `entry`'s own `plugins.<plugin_id>` merged
+    over it (mappings key by key; lists and scalars replace; the hive value wins).
+
+    This is the supported way for a runtime factory to read its settings from the `(cfg, entry)`
+    it is given; either may be `None`. Returns a fresh plain dict, `{}` when neither level
+    configures the plugin; settings never enable or select anything. When the plugin declares a
+    check (a `beadhive.plugin_settings` entry point named `plugin_id`) the merged settings must
+    pass it, else :class:`PluginSettingsError` (a `ValueError`) names the refused keys and never
+    their values. A `plugin_id` that is built in, or not a plugin id, is a `ValueError`. No
+    secret belongs in these settings."""
+    return _plugin_settings.read(cfg, entry, plugin_id, entry_points=entry_points)
 
 
 def get_runtime(cfg=None, entry=None, *, entry_points=importlib.metadata.entry_points) -> Runtime:

@@ -4115,7 +4115,7 @@ def config_validate(
             raise typer.Exit(1)
         return
 
-    problems = cv.validate_config(cfg)
+    problems = cv.validate_config(cfg) + cv.plugin_settings_problems(cfg)
     if rejection is not None:
         problems.append(config._problem("error", rejection))
     if not problems:

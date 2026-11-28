@@ -834,3 +834,39 @@ path = "tests/test_operator_sse.py"
 anchor = "test_production_process_owner_terminates_blocked_backend_within_shutdown_budget"
 kind = "elapsed-assert"
 reason = "temporary (bh-ptoze): elapsed-time bound the guard did not see until bh-2dau0 widened it; bh-ptoze removes the bound and this entry"
+
+[[allow]]
+path = "tests/fixtures/ladder_seat.py"
+anchor = "main"
+kind = "sleep"
+reason = "in-child keep-alive of a stand-in seat that the seat manager under test stops or kills (and an opt-in LADDER_DELAY for hand-run demos, unset by every test); nothing asserts on its duration"
+
+[[allow]]
+path = "tests/test_seat_manager.py"
+anchor = "_until"
+kind = "sleep"
+reason = "process-lifetime/readiness poll: a deadline-bounded handshake loop on a real server, socket, pid or file; the sleep is only the poll interval, never the synchronization"
+
+[[allow]]
+path = "tests/test_seat_manager.py"
+anchor = "_wait"
+kind = "sleep"
+reason = "process-lifetime/readiness poll: a deadline-bounded handshake loop on a real server, socket, pid or file; the sleep is only the poll interval, never the synchronization"
+
+[[allow]]
+path = "tests/test_seat_manager_parity.py"
+anchor = "_local"
+kind = "sleep"
+reason = "process-lifetime/readiness poll: a deadline-bounded handshake loop on a real server, socket, pid or file; the sleep is only the poll interval, never the synchronization"
+
+[[allow]]
+path = "tests/test_seat_manager_parity.py"
+anchor = "_wait_file"
+kind = "sleep"
+reason = "process-lifetime/readiness poll: a deadline-bounded handshake loop on a real server, socket, pid or file; the sleep is only the poll interval, never the synchronization"
+
+[[allow]]
+path = "tests/test_seat_manager_parity.py"
+anchor = "test_a_hard_stop_journals_what_local_runtimes_signal_stop_journals.stop_when_ready"
+kind = "sleep"
+reason = "process-lifetime/readiness poll: a deadline-bounded handshake loop on a real server, socket, pid or file; the sleep is only the poll interval, never the synchronization"

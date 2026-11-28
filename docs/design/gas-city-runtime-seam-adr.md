@@ -1,6 +1,7 @@
 # Gas City runtime seam ADR — a registered `work.runtime`, outcome in bead metadata
 
-**Status:** accepted and implemented (epic `bh-vjzki`); amended 2026-11-26 · **Date:** 2026-11-23 ·
+**Status:** accepted and implemented (epic `bh-vjzki`); amended 2026-11-26 and 2026-11-28
+(where the runtime lives, `bh-1kvun`) · **Date:** 2026-11-23 ·
 **Supersedes:** the Mode 1 NO-GO verdict in
 [bh-kp64s.1](../spikes/bh-kp64s.1-gc-runtime-adapter.md) (resolves decision bead `bh-kp64s.2`) ·
 **Amends:** [work-runtime-tiers-adr.md](work-runtime-tiers-adr.md) (the "not a plugin framework"
@@ -190,8 +191,14 @@ removal rules and the no-double-cause guard are in
 dispatch tier starts a seat. The accepted exception is `role_process._run_foreground`, the
 foreground `bh role`: one seat in the operator's terminal, with live output forwarding, signals
 and the outcome writer, which spawns its child directly. It is the inside of one seat, not a
-second scheduler. A guard test pins exactly these two callers. A foreground `bh role` therefore
+second scheduler. A guard test pins these callers. A foreground `bh role` therefore
 always runs locally, even when `work.runtime` names a plugin runtime.
+
+The seat manager (`bh-gp4mf`, `python -m beadhive.runtime.manager`) is the third caller, added on
+purpose. An outside runtime's host starts it for one turn the loop already claimed and
+scheduled. It launches through the same `plan_seat_launch` as `LocalRuntime.schedule` and keeps
+this Decision's split: it owns the seat process and records only the outcome record, and the loop
+keeps every lifecycle write.
 
 `beadhive.runtime.conformance` ships a contract suite that a third-party runtime runs against a
 disposable hive. It covers:
@@ -202,8 +209,21 @@ disposable hive. It covers:
 - `on_gate_resolved` idempotence;
 - that the runtime makes no lifecycle writes. The suite diffs bead state around a full turn.
 
-**Passing the kit is the GO condition** for any GC runtime being documented as supported. The GC
-runtime itself lives in GC's repository, not in BeadHive.
+**Passing the kit is the GO condition** for any GC runtime being documented as supported.
+
+> **Amended 2026-11-28 (bh-1kvun): where the runtime lives.** This paragraph said the GC runtime
+> lives in GC's repository. Plan agreed with the operator on 2026-11-27: it is a separate,
+> optional package in this repository, [`packages/beadhive-gascity`](../../packages/beadhive-gascity/README.md),
+> so core BeadHive does not depend on Gas City. It declares the `beadhive.runtimes` entry point
+> `gascity`, reads `plugins.gascity` through `beadhive.runtime.plugin_settings` and launches each
+> seat through the seat manager. Operator decision of 2026-11-28: tmux session provider only, and
+> a functional loop handed to a real instance through a release rather than full validation
+> first; so the package is documented as a first, functional loop, and its README records what
+> passed, what failed and what was not run. Tested in a sandbox: Gas City 1.5.1, bd 1.3.0 and
+> 1.3.4, Dolt 2.3.5, tmux 3.8, with stand-in seats; the strict kit with `--loop` reported `GO`.
+> The import checker treats a package that declares a `beadhive.runtimes` entry point as a
+> plugin package that may also import the runtime seam
+> ([package-class ADR](package-class-library-vs-plugin-adr.md), 2026-11-28 amendment).
 
 **Loop probe (as implemented).** The checks above call the runtime directly. An opt-in loop probe
 (`--loop`, `run_conformance(factory, loop=True)` or `loop_probe = True` on the pytest suite) also

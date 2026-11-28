@@ -396,11 +396,62 @@ def test_real_repository_packages_classify_and_pass() -> None:
     assert packages["beadhive-beads-client"].is_plugin is False
     assert packages["beadhive-core"].is_plugin is False
     assert packages["_template"].is_plugin is False
+    assert packages["beadhive-gascity"].is_runtime is True
+    assert packages["beadhive-gascity"].is_plugin is True
     assert packages["beadhive-hq-storage"].is_plugin is False
     assert packages["beadhive-hq-storage-dolt"].is_plugin is False
     # The backfill platform's three library packages (backfill-platform-adr.md section 2).
     for name in ("beadlog", "beadlog-sources", "beadhive-backfill", "beadlog-xtdb"):
         assert packages[name].is_plugin is False, name
+
+
+# --- runtime packages (bh-1kvun) ----------------------------------------------------------
+
+
+def _make_runtime_package(root: Path, init: str) -> None:
+    _make_package(root, "example-runtime", "beadhive_example_runtime", init=init)
+    _write(
+        root / "packages" / "example-runtime" / "pyproject.toml",
+        '[project]\nname = "example-runtime"\n\n'
+        '[project.entry-points."beadhive.runtimes"]\nexample = "beadhive_example_runtime:make"\n',
+    )
+
+
+def test_runtime_package_may_import_the_runtime_seam(tmp_path: Path) -> None:
+    _make_runtime_package(
+        tmp_path,
+        "from beadhive.runtime import RoleHandle, manager\n"
+        "import beadhive.runtime.manager\n"
+        "from beadhive.runtime.conformance import run_conformance\n"
+        "from beadhive.modules.work.contracts.impact import ImpactBackend\n",
+    )
+
+    assert MODULE.check(tmp_path) == ()
+
+
+def test_runtime_package_may_not_import_root_internals(tmp_path: Path) -> None:
+    _make_runtime_package(
+        tmp_path, "from beadhive import registry\nfrom beadhive.seat_manager import observe\n"
+    )
+
+    edges = [v.edge for v in MODULE.check(tmp_path)]
+    assert edges == ["beadhive", "beadhive.seat_manager"]
+
+
+def test_core_may_not_statically_import_a_runtime_package(tmp_path: Path) -> None:
+    _make_runtime_package(tmp_path, "__all__ = []\n")
+    _core(tmp_path, "import beadhive_example_runtime\n")
+
+    (violation,) = MODULE.check(tmp_path)
+    assert "lazily" in violation.reason
+
+
+def test_a_package_without_a_runtimes_entry_point_is_not_a_runtime(tmp_path: Path) -> None:
+    _make_package(tmp_path, "plain", "beadhive_plain", init="from beadhive.runtime import x\n")
+    _write(tmp_path / "packages" / "plain" / "pyproject.toml", '[project]\nname = "plain"\n')
+
+    (violation,) = MODULE.check(tmp_path)
+    assert "library packages" in violation.reason
 
 
 # --- HQ storage packages (bh-wnhkn, docs/design/hq-storage-port-adr.md section 7) ----------
