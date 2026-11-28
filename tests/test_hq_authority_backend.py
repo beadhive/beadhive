@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -542,6 +543,28 @@ def test_changed_server_enforcement_fails_closed(backend, path):
     target = b["remote"] / path
     target.write_text(target.read_text() + "\n# changed\n")
     with pytest.raises(ControlPlaneError):
+        b["plane"].watch_state("frame-one")
+
+
+@pytest.mark.parametrize("pin", ["policy", "client"])
+def test_interpreter_digest_mismatch_fails_closed_for_each_pin(backend, pin):
+    """Server and client pin the interpreter separately, normally on one shared file that is read
+    once per check: a wrong digest on either pin must still refuse (bh-fz61i)."""
+    b = backend
+    anchor = b["op_anchor"]
+    record = json.loads(anchor.read_text())
+    policy = json.loads((b["remote"] / guard.POLICY).read_text())
+    assert record["client_interpreter"] == policy["interpreter"]  # the shared-file case
+    if pin == "client":
+        record["client_interpreter_digest"] = "0" * 64
+    else:
+        # The policy bytes are pinned by the anchor; re-pin them so only the digest differs.
+        policy["interpreter_digest"] = "0" * 64
+        encoded = json.dumps(policy).encode()
+        (b["remote"] / guard.POLICY).write_bytes(encoded)
+        record["policy_digest"] = hashlib.sha256(encoded).hexdigest()
+    anchor.write_text(json.dumps(record))
+    with pytest.raises(ControlPlaneError, match="executable/trust bytes changed"):
         b["plane"].watch_state("frame-one")
 
 
