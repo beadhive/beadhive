@@ -319,6 +319,44 @@ def _loop_runtime(api, cfg, entry, *, seat_binary, launch_contexts):
     return rt
 
 
+def baml_launch_contexts(cfg, *, hive_identity: str, harness: str) -> dict:
+    """The qualified BAML launch context of every dispatchable role, resolved up front — what
+    ``bh work loop --baml-required`` and a seat manager started with ``--baml-required`` both
+    launch through (bh-gp4mf), so the two refuse the same launches.
+
+    Raises :class:`beadhive.role_execution.RoleLaunchRefused` (``code``, ``detail``) for a hive
+    whose source descriptor is unavailable or names another hive, for a role whose qualified
+    plan is refused, and for a plan without an artifact."""
+    from . import localloop, role_execution, source_descriptors
+
+    sources = source_descriptors.resolve_named_hive_sources(hive_identity, cfg=cfg)
+    if sources.decision is not source_descriptors.ResolutionDecision.AVAILABLE:
+        reason = sources.reasons[0].value if sources.reasons else "source_unavailable"
+        raise role_execution.RoleLaunchRefused("source_descriptor_refused", reason)
+    descriptor = sources.descriptor
+    if descriptor is None or descriptor.identity.registered_identity != hive_identity:
+        raise role_execution.RoleLaunchRefused("source_descriptor_refused", "conflicting_context")
+    contexts: dict[str, localloop.SeatLaunchContext] = {}
+    for role in sorted(set(localloop.ROLE_FOR_ACTION.values())):
+        plan = role_execution.resolve_headless_plan(
+            role, harness, cfg, explicit_harness=True, baml_required=True, no_hitch=True
+        )
+        artifact = plan.artifact
+        if artifact is None:
+            raise role_execution.RoleLaunchRefused(
+                "artifact_missing", "qualified BAML artifact required"
+            )
+        contexts[role] = localloop.SeatLaunchContext(
+            command=str(artifact.binary),
+            bundle="",
+            hive=descriptor.identity.registered_identity,
+            driver=role_execution.BAML_DRIVER,
+            provider=artifact.provider,
+            manifest_digest=artifact.manifest_digest,
+        )
+    return contexts
+
+
 def _refuse_if_loop_delegated(api, verb, cfg, entry, hive):
     """Loop-owning verbs refuse under `work.dispatch.loop: gc`, naming gc as the owner (bh-njarn,
     ADR Decision 7). Lifecycle verbs (claim, submit, review, merge, gate resolve) never call
@@ -356,7 +394,7 @@ def impl_loop(
             )
             raise api.typer.Exit(1)
         try:
-            launch_contexts = localloop.baml_launch_contexts(
+            launch_contexts = baml_launch_contexts(
                 cfg,
                 hive_identity=api.registry.hive_key(entry),
                 harness=harness or api.config.harness_name(cfg, entry),

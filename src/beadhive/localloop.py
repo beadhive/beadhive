@@ -974,44 +974,6 @@ def plan_seat_launch(
     )
 
 
-def baml_launch_contexts(cfg, *, hive_identity: str, harness: str) -> dict[str, SeatLaunchContext]:
-    """The qualified BAML launch context of every dispatchable role, resolved up front — what
-    ``bh work loop --baml-required`` and a seat manager started with ``--baml-required`` both
-    launch through (bh-gp4mf), so the two refuse the same launches.
-
-    Raises :class:`beadhive.role_execution.RoleLaunchRefused` (``code``, ``detail``) for a hive
-    whose source descriptor is unavailable or names another hive, for a role whose qualified
-    plan is refused, and for a plan without an artifact."""
-    from . import role_execution, source_descriptors
-
-    sources = source_descriptors.resolve_named_hive_sources(hive_identity, cfg=cfg)
-    if sources.decision is not source_descriptors.ResolutionDecision.AVAILABLE:
-        reason = sources.reasons[0].value if sources.reasons else "source_unavailable"
-        raise role_execution.RoleLaunchRefused("source_descriptor_refused", reason)
-    descriptor = sources.descriptor
-    if descriptor is None or descriptor.identity.registered_identity != hive_identity:
-        raise role_execution.RoleLaunchRefused("source_descriptor_refused", "conflicting_context")
-    contexts: dict[str, SeatLaunchContext] = {}
-    for role in sorted(set(ROLE_FOR_ACTION.values())):
-        plan = role_execution.resolve_headless_plan(
-            role, harness, cfg, explicit_harness=True, baml_required=True, no_hitch=True
-        )
-        artifact = plan.artifact
-        if artifact is None:
-            raise role_execution.RoleLaunchRefused(
-                "artifact_missing", "qualified BAML artifact required"
-            )
-        contexts[role] = SeatLaunchContext(
-            command=str(artifact.binary),
-            bundle="",
-            hive=descriptor.identity.registered_identity,
-            driver=role_execution.BAML_DRIVER,
-            provider=artifact.provider,
-            manifest_digest=artifact.manifest_digest,
-        )
-    return contexts
-
-
 ADMIT_OK = "ok"
 ADMIT_AT_CONCURRENCY_CAP = "at_concurrency_cap"
 ADMIT_LEASE_LOST = "lease_lost"
