@@ -153,6 +153,13 @@ def _safe_path(parts) -> str:
     )
 
 
+#: Scopes whose EMPTY document has validated. With no keys the result depends only on the
+#: schema and defaults (no env, no credentials), so it cannot change within a process; it was
+#: about 30 ms, paid twice per subprocess a bh process without config files spawns (``run``
+#: resolves ``GIT_WORKSPACE`` from the config), e.g. a sandboxed HQ frame (bh-fz61i).
+_EMPTY_VALID: set[str] = set()
+
+
 def validate_settings_mapping(document: Mapping[str, Any], *, scope: str) -> None:
     """Validate a HOST or FLEET fragment without env, credentials, or HOST bootstrap.
 
@@ -165,6 +172,14 @@ def validate_settings_mapping(document: Mapping[str, Any], *, scope: str) -> Non
         raise ValueError("settings scope must be host or fleet")
     if not isinstance(document, Mapping):
         raise DocumentValidationError(scope, "<root>", "mapping_required")
+    if not document and scope in _EMPTY_VALID:
+        return
+    _validate_mapping(document, scope=scope)
+    if not document:
+        _EMPTY_VALID.add(scope)
+
+
+def _validate_mapping(document: Mapping[str, Any], *, scope: str) -> None:
     if "schema_version" in document:
         version = document["schema_version"]
         if type(version) is not int or version != SCHEMA_VERSION:

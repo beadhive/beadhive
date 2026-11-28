@@ -683,6 +683,10 @@ class GitControlPlane:
                 remote, policy
             ) or not os.access(remote / "hooks/pre-receive", os.X_OK):
                 raise ControlPlaneError("authority receive guard absent or changed")
+            # The server and client interpreter are usually one file, and hashing it is the
+            # dominant cost of this check (a 31 MB static CPython: about 0.1 s). Read each
+            # distinct path once per check; every expected digest is still compared (bh-fz61i).
+            read: dict[str, str] = {}
             for path, digest in (
                 (remote / "bh-authority-guard.py", policy["guard_digest"]),
                 (remote / "bh-git-broker.py", policy["broker_digest"]),
@@ -690,7 +694,9 @@ class GitControlPlane:
                 (Path(policy["interpreter"]), policy["interpreter_digest"]),
                 (Path(client["client_interpreter"]), client["client_interpreter_digest"]),
             ):
-                if _digest(path) != digest:
+                if str(path) not in read:
+                    read[str(path)] = _digest(path)
+                if read[str(path)] != digest:
                     raise ControlPlaneError("provisioned authority executable/trust bytes changed")
             libraries = remote / "bh-guard-libs"
             files = {str(p.relative_to(libraries)): p for p in libraries.rglob("*") if p.is_file()}
