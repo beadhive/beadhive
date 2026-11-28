@@ -4,11 +4,18 @@ The fake plugins below are real installed distributions (a ``dist-info`` on ``sy
 discovery goes through ``importlib.metadata`` exactly as it does for a pip-installed package.
 Every refusal is checked against ``MARKER``, a distinctive value that must appear nowhere:
 not in output, logs or any exception chain.
+
+The fake plugin's id is ``toycity`` (``PLUGIN_ID``), one no real package declares. A gate can run
+these tests with every workspace package installed, including optional plugins such as
+``beadhive-gascity`` (id ``gascity``); a fake sharing a real id then meets the product's
+duplicate-declaration refusal instead of the behaviour under test (bh-ckxwpy). The autouse guard
+below fails with one clear message if an installed package ever declares this id.
 """
 
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import json
 import logging
 import subprocess
@@ -39,6 +46,7 @@ from beadhive.runtime import PluginSettingsError
 from beadhive.work_dispatch import LoopRuntimeError, loop_runtime
 
 MARKER = "zq81MARKERf3a"
+PLUGIN_ID = "toycity"
 
 SCHEMA = {
     "type": "object",
@@ -61,11 +69,24 @@ _MODULES = count()
 runner = CliRunner()
 
 
+@pytest.fixture(autouse=True)
+def _fake_id_is_declared_by_no_installed_package():
+    """These tests own ``PLUGIN_ID``: no installed distribution may declare it in either group."""
+    for group in (plugin_settings.ENTRY_POINT_GROUP, runtime_names.ENTRY_POINT_GROUP):
+        clash = sorted(
+            ep.value for ep in importlib.metadata.entry_points(group=group) if ep.name == PLUGIN_ID
+        )
+        assert not clash, (
+            f"an installed package declares {group} {PLUGIN_ID!r} ({clash}); "
+            "pick another fake id for these tests"
+        )
+
+
 @pytest.fixture
 def install(tmp_path, monkeypatch):
     """Install a distribution declaring ``plugin_id``'s settings check as ``module:CHECK``."""
 
-    def _install(source: str, *, plugin_id: str = "gascity", attribute: str = "CHECK") -> str:
+    def _install(source: str, *, plugin_id: str = PLUGIN_ID, attribute: str = "CHECK") -> str:
         number = next(_MODULES)
         module = f"fake_settings_{number}_{tmp_path.name}".replace("-", "_")
         root = tmp_path / f"dist{number}"
@@ -86,7 +107,7 @@ def install(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def gascity(install):
+def toycity(install):
     return install(f"CHECK = {SCHEMA!r}\n")
 
 
@@ -118,9 +139,9 @@ def _hive(**plugins):
 def _fleet(host=None, hive=None, **extra) -> str:
     document = {"schema_version": 1, "managed_repos": [_hive()], **extra}
     if host is not None:
-        document["plugins"] = {"gascity": host}
+        document["plugins"] = {"toycity": host}
     if hive is not None:
-        document["managed_repos"] = [_hive(gascity=hive)]
+        document["managed_repos"] = [_hive(toycity=hive)]
     return json.dumps(document)  # JSON is YAML
 
 
@@ -148,27 +169,27 @@ def _assert_chain_free(error: BaseException) -> None:
 def test_host_settings_and_the_hive_value_wins() -> None:
     cfg = {
         "plugins": {
-            "gascity": {"city_path": "/srv/city", "limits": {"sessions": 2}, "tags": ["a", "b"]}
+            "toycity": {"city_path": "/srv/city", "limits": {"sessions": 2}, "tags": ["a", "b"]}
         }
     }
-    entry = _hive(gascity={"limits": {"burst": 9}, "tags": ["c"], "city_path": "/srv/hive"})
+    entry = _hive(toycity={"limits": {"burst": 9}, "tags": ["c"], "city_path": "/srv/hive"})
 
-    assert runtime.plugin_settings(cfg, None, "gascity") == cfg["plugins"]["gascity"]
-    assert runtime.plugin_settings(cfg, _hive(), "gascity") == cfg["plugins"]["gascity"]
-    assert runtime.plugin_settings(cfg, entry, "gascity") == {
+    assert runtime.plugin_settings(cfg, None, "toycity") == cfg["plugins"]["toycity"]
+    assert runtime.plugin_settings(cfg, _hive(), "toycity") == cfg["plugins"]["toycity"]
+    assert runtime.plugin_settings(cfg, entry, "toycity") == {
         "city_path": "/srv/hive",
         "limits": {"sessions": 2, "burst": 9},
         "tags": ["c"],
     }
-    assert runtime.plugin_settings(None, entry, "gascity")["tags"] == ["c"]
+    assert runtime.plugin_settings(None, entry, "toycity")["tags"] == ["c"]
 
 
 def test_the_call_returns_a_copy_and_empty_when_absent() -> None:
-    cfg = {"plugins": {"gascity": {"limits": {"sessions": 2}}}}
-    runtime.plugin_settings(cfg, None, "gascity")["limits"]["sessions"] = 99
-    assert cfg["plugins"]["gascity"]["limits"]["sessions"] == 2
-    for empty in (None, {}, {"plugins": None}, {"plugins": {"gascity": None}}):
-        assert runtime.plugin_settings(empty, None, "gascity") == {}
+    cfg = {"plugins": {"toycity": {"limits": {"sessions": 2}}}}
+    runtime.plugin_settings(cfg, None, "toycity")["limits"]["sessions"] = 99
+    assert cfg["plugins"]["toycity"]["limits"]["sessions"] == 2
+    for empty in (None, {}, {"plugins": None}, {"plugins": {"toycity": None}}):
+        assert runtime.plugin_settings(empty, None, "toycity") == {}
 
 
 @pytest.mark.parametrize("plugin_id", ["herdr", "tracker-github", "pants", "Gas_City", ""])
@@ -179,9 +200,9 @@ def test_the_call_refuses_an_id_a_third_party_cannot_own(plugin_id) -> None:
 
 @pytest.mark.parametrize("cfg_value, hive_value", [(MARKER, None), ({}, [MARKER])])
 def test_a_block_that_is_not_a_mapping_is_refused_by_key(cfg_value, hive_value) -> None:
-    entry = _hive(gascity=hive_value) if hive_value else None
-    with pytest.raises(PluginSettingsError, match="plugins.gascity: must be a mapping") as caught:
-        runtime.plugin_settings({"plugins": {"gascity": cfg_value}}, entry, "gascity")
+    entry = _hive(toycity=hive_value) if hive_value else None
+    with pytest.raises(PluginSettingsError, match="plugins.toycity: must be a mapping") as caught:
+        runtime.plugin_settings({"plugins": {"toycity": cfg_value}}, entry, "toycity")
     _assert_chain_free(caught.value)
 
 
@@ -196,25 +217,25 @@ def test_reserved_ids_cover_every_builtin_plugin() -> None:
 @pytest.mark.parametrize(
     "settings, key, reason",
     [
-        ({"city_path": MARKER}, "plugins.gascity.city_path", 'pattern: "^/"'),
-        ({"city_path": 7}, "plugins.gascity.city_path", 'type: "string"'),
-        ({"provider": MARKER}, "plugins.gascity.provider", "enum:"),
-        ({"limits": {"sessions": MARKER}}, "plugins.gascity.limits.sessions", "type:"),
-        ({"city_pth": MARKER}, "plugins.gascity.city_pth", "not a setting"),
-        ({"tags": ["ok", {"x": MARKER}]}, "plugins.gascity.tags[1]", "type:"),
+        ({"city_path": MARKER}, "plugins.toycity.city_path", 'pattern: "^/"'),
+        ({"city_path": 7}, "plugins.toycity.city_path", 'type: "string"'),
+        ({"provider": MARKER}, "plugins.toycity.provider", "enum:"),
+        ({"limits": {"sessions": MARKER}}, "plugins.toycity.limits.sessions", "type:"),
+        ({"city_pth": MARKER}, "plugins.toycity.city_pth", "not a setting"),
+        ({"tags": ["ok", {"x": MARKER}]}, "plugins.toycity.tags[1]", "type:"),
         # a key inside a map-valued setting is content, so it is not printed either
-        ({"env": {MARKER: 5}}, "plugins.gascity.env.<item>", "type:"),
-        ({"limits": {MARKER: 1}}, "plugins.gascity.limits.<item>", "not a setting"),
+        ({"env": {MARKER: 5}}, "plugins.toycity.env.<item>", "type:"),
+        ({"limits": {MARKER: 1}}, "plugins.toycity.limits.<item>", "not a setting"),
     ],
 )
-def test_a_declared_check_refuses_by_name_without_the_value(gascity, settings, key, reason) -> None:
-    cfg = {"plugins": {"gascity": settings}}
+def test_a_declared_check_refuses_by_name_without_the_value(toycity, settings, key, reason) -> None:
+    cfg = {"plugins": {"toycity": settings}}
     rows = [row.render() for row in plugin_settings.check_config(cfg)]
     assert len(rows) == 1 and rows[0].startswith(f"{key}: ") and reason in rows[0], rows
     _assert_value_free(rows, plugin_settings.check_config(cfg))
 
     with pytest.raises(PluginSettingsError) as caught:
-        runtime.plugin_settings(cfg, None, "gascity")
+        runtime.plugin_settings(cfg, None, "toycity")
     assert key in str(caught.value)
     _assert_chain_free(caught.value)
 
@@ -234,36 +255,36 @@ def test_a_declared_check_refuses_by_name_without_the_value(gascity, settings, k
 )
 def test_no_validator_keyword_repeats_the_value(install, schema, value) -> None:
     install(f"CHECK = {schema!r}\n")
-    rows = plugin_settings.check_config({"plugins": {"gascity": {"k": value}}})
+    rows = plugin_settings.check_config({"plugins": {"toycity": {"k": value}}})
     assert rows
     _assert_value_free([row.render() for row in rows], rows)
 
 
-def test_a_hive_view_is_checked_merged_and_blamed_on_the_layer_that_sets_it(gascity) -> None:
+def test_a_hive_view_is_checked_merged_and_blamed_on_the_layer_that_sets_it(toycity) -> None:
     cfg = {
-        "plugins": {"gascity": {"provider": MARKER}},
-        "managed_repos": [_hive(), _hive(gascity={"city_path": MARKER})],
+        "plugins": {"toycity": {"provider": MARKER}},
+        "managed_repos": [_hive(), _hive(toycity={"city_path": MARKER})],
     }
     rows = sorted(row.shown for row in plugin_settings.check_config(cfg))
-    assert rows == ["managed_repos[1].plugins.gascity.city_path", "plugins.gascity.provider"]
+    assert rows == ["managed_repos[1].plugins.toycity.city_path", "plugins.toycity.provider"]
 
     with pytest.raises(PluginSettingsError) as caught:
-        runtime.plugin_settings(cfg, cfg["managed_repos"][1], "gascity")
-    assert "managed_repos[].plugins.gascity.city_path" in str(caught.value)
-    assert "plugins.gascity.provider" in str(caught.value)
+        runtime.plugin_settings(cfg, cfg["managed_repos"][1], "toycity")
+    assert "managed_repos[].plugins.toycity.city_path" in str(caught.value)
+    assert "plugins.toycity.provider" in str(caught.value)
     _assert_chain_free(caught.value)
 
 
-def test_the_hive_value_is_what_a_check_judges(gascity) -> None:
-    cfg = {"plugins": {"gascity": {"provider": MARKER}}}
-    entry = _hive(gascity={"provider": "tmux"})
-    assert runtime.plugin_settings(cfg, entry, "gascity") == {"provider": "tmux"}
+def test_the_hive_value_is_what_a_check_judges(toycity) -> None:
+    cfg = {"plugins": {"toycity": {"provider": MARKER}}}
+    entry = _hive(toycity={"provider": "tmux"})
+    assert runtime.plugin_settings(cfg, entry, "toycity") == {"provider": "tmux"}
 
 
 def test_a_callable_declaration_is_called(install) -> None:
     install(f"def CHECK():\n    return {SCHEMA!r}\n")
-    assert plugin_settings.check_config({"plugins": {"gascity": {"provider": "nope"}}})
-    assert not plugin_settings.check_config({"plugins": {"gascity": {"provider": "tmux"}}})
+    assert plugin_settings.check_config({"plugins": {"toycity": {"provider": "nope"}}})
+    assert not plugin_settings.check_config({"plugins": {"toycity": {"provider": "tmux"}}})
 
 
 def test_a_pydantic_models_schema_method_is_a_declaration(install, home) -> None:
@@ -280,36 +301,36 @@ def test_a_pydantic_models_schema_method_is_a_declaration(install, home) -> None
         "    limits: Limits | None = None\n",
         attribute="Settings.model_json_schema",
     )
-    good = {"plugins": {"gascity": {"city_path": "/srv", "limits": {"sessions": 2, "burst": 3}}}}
+    good = {"plugins": {"toycity": {"city_path": "/srv", "limits": {"sessions": 2, "burst": 3}}}}
     assert plugin_settings.check_config(good) == []
     bad = {
-        "plugins": {"gascity": {"city_path": [MARKER], "limits": {"sessions": MARKER, "burst": 1}}}
+        "plugins": {"toycity": {"city_path": [MARKER], "limits": {"sessions": MARKER, "burst": 1}}}
     }
     rows = [row.render() for row in plugin_settings.check_config(bad)]
     assert sorted(row.split(":")[0] for row in rows) == [
-        "plugins.gascity.city_path",
-        "plugins.gascity.limits.sessions",
+        "plugins.toycity.city_path",
+        "plugins.toycity.limits.sessions",
     ]
     _assert_value_free(rows)
 
     home()
-    first = config.set_value("plugins.gascity.limits.sessions", "2")
+    first = config.set_value("plugins.toycity.limits.sessions", "2")
     assert first["ok"], first  # `burst` is still missing: noted, so the next key can be added
     assert [p["level"] for p in first["problems"]] == ["warning"]
-    refused = config.set_value("plugins.gascity.limits.burst", MARKER)
+    refused = config.set_value("plugins.toycity.limits.burst", MARKER)
     assert not refused["ok"]
-    assert "plugins.gascity.limits.burst: " in str(refused["problems"])
+    assert "plugins.toycity.limits.burst: " in str(refused["problems"])
     _assert_value_free(refused["problems"])
 
 
-def test_the_factory_gets_a_refusal_the_loop_reports_by_key(gascity, monkeypatch) -> None:
+def test_the_factory_gets_a_refusal_the_loop_reports_by_key(toycity, monkeypatch) -> None:
     monkeypatch.setitem(
         runtime_names.RUNTIMES,
-        "gascity",
-        lambda cfg, entry: runtime.plugin_settings(cfg, entry, "gascity"),
+        "toycity",
+        lambda cfg, entry: runtime.plugin_settings(cfg, entry, "toycity"),
     )
-    cfg = {"work": {"runtime": "gascity"}, "plugins": {"gascity": {"city_path": MARKER}}}
-    with pytest.raises(LoopRuntimeError, match="plugins.gascity.city_path") as caught:
+    cfg = {"work": {"runtime": "toycity"}, "plugins": {"toycity": {"city_path": MARKER}}}
+    with pytest.raises(LoopRuntimeError, match="plugins.toycity.city_path") as caught:
         loop_runtime(cfg, None)
     _assert_chain_free(caught.value)
 
@@ -340,40 +361,40 @@ BROKEN = {
 @pytest.mark.parametrize("source, reason", BROKEN.values(), ids=BROKEN)
 def test_a_broken_check_fails_closed_without_its_message(install, source, reason) -> None:
     install(source)
-    cfg = {"plugins": {"gascity": {"city_path": MARKER}}}
+    cfg = {"plugins": {"toycity": {"city_path": MARKER}}}
 
     (row,) = plugin_settings.check_config(cfg)
-    assert row.broken and row.shown == "plugins.gascity" and reason in row.reason
+    assert row.broken and row.shown == "plugins.toycity" and reason in row.reason
     _assert_value_free(row.render(), row)
 
     with pytest.raises(PluginSettingsError) as caught:
-        runtime.plugin_settings(cfg, None, "gascity")
+        runtime.plugin_settings(cfg, None, "toycity")
     _assert_chain_free(caught.value)
-    refused, _ = plugin_settings.write_problems(cfg, "plugins.gascity.city_path")
+    refused, _ = plugin_settings.write_problems(cfg, "plugins.toycity.city_path")
     assert refused
 
 
 def test_a_broken_check_never_stops_load_and_blocks_only_its_own_writes(install, home) -> None:
     install(f"raise RuntimeError({MARKER!r})\n")
-    root = home("schema_version: 1\nplugins:\n  gascity: {city_path: /srv/city}\n")
+    root = home("schema_version: 1\nplugins:\n  toycity: {city_path: /srv/city}\n")
 
-    assert config.load()["plugins"]["gascity"] == {"city_path": "/srv/city"}
+    assert config.load()["plugins"]["toycity"] == {"city_path": "/srv/city"}
     assert config.set_value("otel.enabled", "true")["ok"]
     assert config.set_value("plugins.other.k", "v")["ok"]
 
     before = (root / "config.yaml").read_text()
-    result = config.set_value("plugins.gascity.city_path", MARKER)
+    result = config.set_value("plugins.toycity.city_path", MARKER)
     assert not result["ok"]
     assert "failed to load (RuntimeError)" in str(result["problems"])
     _assert_value_free(result)
     assert (root / "config.yaml").read_text() == before
-    assert config.unset_value("plugins.gascity")["ok"]
+    assert config.unset_value("plugins.toycity")["ok"]
 
 
 def test_two_packages_declaring_one_check_fail_closed(install) -> None:
     install("CHECK = {}\n")
     install("CHECK = {}\n")
-    (row,) = plugin_settings.check_config({"plugins": {"gascity": {}}})
+    (row,) = plugin_settings.check_config({"plugins": {"toycity": {}}})
     assert "more than one installed package" in row.reason
 
 
@@ -385,17 +406,17 @@ def test_only_a_configured_plugins_own_check_is_imported() -> None:
             asked.append(self.name)
             return {}
 
-    eps = [_Ep(name, "m:CHECK", plugin_settings.ENTRY_POINT_GROUP) for name in ("gascity", "x")]
+    eps = [_Ep(name, "m:CHECK", plugin_settings.ENTRY_POINT_GROUP) for name in ("toycity", "x")]
 
     def entry_points(*, group):
         assert group == "beadhive.plugin_settings"
         return eps
 
     assert plugin_settings.check_config({}, entry_points=entry_points) == []
-    assert runtime.plugin_settings({}, None, "gascity", entry_points=entry_points) == {}
+    assert runtime.plugin_settings({}, None, "toycity", entry_points=entry_points) == {}
     assert asked == []
-    plugin_settings.check_config({"plugins": {"gascity": {}}}, entry_points=entry_points)
-    assert asked == ["gascity"]
+    plugin_settings.check_config({"plugins": {"toycity": {}}}, entry_points=entry_points)
+    assert asked == ["toycity"]
 
 
 # ---- not installed, and presence never enables ---------------------------------
@@ -404,32 +425,32 @@ def test_only_a_configured_plugins_own_check_is_imported() -> None:
 def test_without_the_plugin_settings_load_validate_and_set_as_opaque_data(home) -> None:
     home(
         "schema_version: 1\n"
-        "plugins:\n  gascity: {anything: [1, {deep: true}]}\n  Odd_Key: 3\n"
+        "plugins:\n  toycity: {anything: [1, {deep: true}]}\n  Odd_Key: 3\n"
         "managed_repos:\n- {provider: github, org: acme, repo: tool, prefix: tl,\n"
-        "   plugins: {gascity: {city_path: /srv/hive}}}\n"
+        "   plugins: {toycity: {city_path: /srv/hive}}}\n"
     )
     cfg = config.load()
     assert config_validate.plugin_settings_problems(cfg) == []
-    assert runtime.plugin_settings(cfg, cfg["managed_repos"][0], "gascity") == {
+    assert runtime.plugin_settings(cfg, cfg["managed_repos"][0], "toycity") == {
         "anything": [1, {"deep": True}],
         "city_path": "/srv/hive",
     }
-    assert config.set_value("plugins.gascity.more", "yes")["ok"]
+    assert config.set_value("plugins.toycity.more", "yes")["ok"]
     result = runner.invoke(app, ["config", "validate"])
     assert result.exit_code == 0, result.output
 
 
 def test_settings_never_enable_or_select_anything() -> None:
     cfg = {
-        "plugins": {"gascity": {"enabled": True, "runtime": "gascity"}},
-        "managed_repos": [_hive(gascity={"enabled": True})],
+        "plugins": {"toycity": {"enabled": True, "runtime": "toycity"}},
+        "managed_repos": [_hive(toycity={"enabled": True})],
     }
     assert config.work_runtime(cfg, cfg["managed_repos"][0]) == "local"
-    assert "gascity" not in runtime.available_runtimes()
+    assert "toycity" not in runtime.available_runtimes()
 
 
-def test_the_heartbeat_verdict_does_not_run_plugin_checks(gascity) -> None:
-    cfg = {"schema_version": 1, "plugins": {"gascity": {"city_path": MARKER}}}
+def test_the_heartbeat_verdict_does_not_run_plugin_checks(toycity) -> None:
+    cfg = {"schema_version": 1, "plugins": {"toycity": {"city_path": MARKER}}}
     assert not [p for p in config_validate.validate_config(cfg) if p["level"] == "error"]
     assert config_validate.plugin_settings_problems(cfg)
 
@@ -455,17 +476,17 @@ def test_a_per_hive_block_must_be_a_mapping_and_is_not_echoed() -> None:
 # ---- bh config set / validate / get ----------------------------------------------
 
 
-def test_cli_set_and_validate_on_a_standalone_host(gascity, home) -> None:
+def test_cli_set_and_validate_on_a_standalone_host(toycity, home) -> None:
     root = home()
-    ok = runner.invoke(app, ["config", "set", "plugins.gascity.city_path", "/srv/city"])
+    ok = runner.invoke(app, ["config", "set", "plugins.toycity.city_path", "/srv/city"])
     assert ok.exit_code == 0, ok.output
     before = (root / "config.yaml").read_text()
 
     for key, value in [
-        ("plugins.gascity.city_path", MARKER),
-        ("plugins.gascity.limits.sessions", MARKER),
-        ("plugins.gascity.enabled", MARKER),
-        ("plugins.gascity", MARKER),
+        ("plugins.toycity.city_path", MARKER),
+        ("plugins.toycity.limits.sessions", MARKER),
+        ("plugins.toycity.enabled", MARKER),
+        ("plugins.toycity", MARKER),
     ]:
         refused = runner.invoke(app, ["config", "set", key, value])
         assert refused.exit_code == 1, refused.output
@@ -476,24 +497,24 @@ def test_cli_set_and_validate_on_a_standalone_host(gascity, home) -> None:
     assert runner.invoke(app, ["config", "validate"]).exit_code == 0
 
 
-def test_cli_validate_names_hand_edited_host_and_hive_values(gascity, home) -> None:
+def test_cli_validate_names_hand_edited_host_and_hive_values(toycity, home) -> None:
     home(
         "schema_version: 1\n"
-        f"plugins:\n  gascity: {{provider: {MARKER}}}\n"
+        f"plugins:\n  toycity: {{provider: {MARKER}}}\n"
         "managed_repos:\n- {provider: github, org: acme, repo: tool, prefix: tl,\n"
-        f"   plugins: {{gascity: {{city_path: {MARKER}}}}}}}\n"
+        f"   plugins: {{toycity: {{city_path: {MARKER}}}}}}}\n"
     )
     result = runner.invoke(app, ["config", "validate"])
     assert result.exit_code == 1, result.output
-    assert "plugins.gascity.provider" in result.output
-    assert "managed_repos[0].plugins.gascity.city_path" in result.output
+    assert "plugins.toycity.provider" in result.output
+    assert "managed_repos[0].plugins.toycity.city_path" in result.output
     _assert_value_free(result.output)
 
 
 def test_an_enabled_key_of_a_third_party_plugin_is_never_echoed(home, caplog) -> None:
     home()
     caplog.set_level(logging.DEBUG)
-    result = config.set_value("plugins.gascity.enabled", MARKER)
+    result = config.set_value("plugins.toycity.enabled", MARKER)
     assert not result["ok"]
     _assert_value_free(result, caplog.text)
 
@@ -502,27 +523,27 @@ def test_settings_are_added_one_key_at_a_time_and_a_whole_block_must_pass(instal
     install("CHECK = {'required': ['city_path', 'provider']}\n")
     home()
 
-    first = config.set_value("plugins.gascity.city_path", "/srv/city")
+    first = config.set_value("plugins.toycity.city_path", "/srv/city")
     assert first["ok"]
     assert [(p["level"], p["message"]) for p in first["problems"]] == [
-        ("warning", "plugins.gascity.provider: required by the plugin's check but not set")
+        ("warning", "plugins.toycity.provider: required by the plugin's check but not set")
     ]
-    whole = config.set_value("plugins.gascity", '{"city_path": "/x"}', as_json=True)
+    whole = config.set_value("plugins.toycity", '{"city_path": "/x"}', as_json=True)
     assert not whole["ok"]
     for key in ("plugins", "managed_repos"):
         value = (
-            '{"gascity": {}}'
+            '{"toycity": {}}'
             if key == "plugins"
-            else json.dumps([_hive(gascity={"city_path": MARKER})])
+            else json.dumps([_hive(toycity={"city_path": MARKER})])
         )
         refused = config.set_value(key, value, as_json=True)
         assert not refused["ok"], refused
         _assert_value_free(refused["problems"])
 
 
-def test_a_problem_elsewhere_does_not_block_a_good_write(gascity, home) -> None:
-    home(f"schema_version: 1\nplugins:\n  gascity: {{provider: {MARKER}}}\n")
-    result = config.set_value("plugins.gascity.city_path", "/srv/city")
+def test_a_problem_elsewhere_does_not_block_a_good_write(toycity, home) -> None:
+    home(f"schema_version: 1\nplugins:\n  toycity: {{provider: {MARKER}}}\n")
+    result = config.set_value("plugins.toycity.city_path", "/srv/city")
     assert result["ok"]
     assert [p["level"] for p in result["problems"]] == ["warning"]
     _assert_value_free(result["problems"])
@@ -531,23 +552,23 @@ def test_a_problem_elsewhere_does_not_block_a_good_write(gascity, home) -> None:
 def test_a_host_write_is_judged_over_the_fleet_layer(install, home) -> None:
     install("CHECK = {'dependentSchemas': {'b': {'properties': {'a': {'const': 1}}}}}\n")
     home("{}\n", fleet=_fleet(host={"a": 2}))
-    result = config.set_value("plugins.gascity.b", "x")
+    result = config.set_value("plugins.toycity.b", "x")
     assert result["ok"] and [p["level"] for p in result["problems"]] == ["warning"]
 
 
-def test_fleet_and_per_hive_set_validate_and_get(gascity, home) -> None:
+def test_fleet_and_per_hive_set_validate_and_get(toycity, home) -> None:
     root = home("{}\n", fleet=_fleet())
     fleet_file = root / "hq" / "fleet.yaml"
 
-    assert config.set_value("plugins.gascity.city_path", "/srv/fleet", scope="fleet")["ok"]
-    assert config.set_value("plugins.gascity.provider", "tmux")["ok"]  # host over fleet
-    assert config.set_value("hives.tl.plugins.gascity.city_path", "/srv/hive")["ok"]
-    assert config.set_value("hives.tl.plugins.gascity.limits.sessions", "3")["ok"]
+    assert config.set_value("plugins.toycity.city_path", "/srv/fleet", scope="fleet")["ok"]
+    assert config.set_value("plugins.toycity.provider", "tmux")["ok"]  # host over fleet
+    assert config.set_value("hives.tl.plugins.toycity.city_path", "/srv/hive")["ok"]
+    assert config.set_value("hives.tl.plugins.toycity.limits.sessions", "3")["ok"]
     before = fleet_file.read_text()
 
     for key, value, scope in [
-        ("plugins.gascity.city_path", MARKER, "fleet"),
-        ("hives.tl.plugins.gascity.city_path", MARKER, None),
+        ("plugins.toycity.city_path", MARKER, "fleet"),
+        ("hives.tl.plugins.toycity.city_path", MARKER, None),
         ("hives.tl.plugins.herdr.url", MARKER, None),
     ]:
         refused = config.set_value(key, value, scope=scope)
@@ -560,16 +581,16 @@ def test_fleet_and_per_hive_set_validate_and_get(gascity, home) -> None:
 
     cfg = config.load()
     (entry,) = cfg["managed_repos"]
-    assert runtime.plugin_settings(cfg, entry, "gascity") == {
+    assert runtime.plugin_settings(cfg, entry, "toycity") == {
         "city_path": "/srv/hive",
         "limits": {"sessions": 3},
         "provider": "tmux",
     }
-    key = "plugins.gascity.city_path"
+    key = "plugins.toycity.city_path"
     seen = runner.invoke(app, ["config", "get", key, "--hive", "tl"])
     assert seen.exit_code == 0, seen.output
     assert "/srv/hive" in seen.output and "layer: managed_repos[].plugins" in seen.output
-    inherited = runner.invoke(app, ["config", "get", "plugins.gascity.provider", "--hive", "tl"])
+    inherited = runner.invoke(app, ["config", "get", "plugins.toycity.provider", "--hive", "tl"])
     assert "tmux" in inherited.output and "layer: config" in inherited.output
     assert "/srv/fleet" in runner.invoke(app, ["config", "get", key]).output
 
@@ -660,7 +681,7 @@ def test_a_write_below_a_refused_parent_writes_nothing(
 ) -> None:
     install(f"CHECK = {schema!r}\n")
     root = home() if target == "host" else home("{}\n", fleet=_fleet())
-    key = f"plugins.gascity.{written}"
+    key = f"plugins.toycity.{written}"
     scope = "fleet" if target == "fleet" else None
     if target == "hive":
         key = f"hives.tl.{key}"
@@ -669,7 +690,7 @@ def test_a_write_below_a_refused_parent_writes_nothing(
     result = config.set_value(key, MARKER, scope=scope)
 
     assert not result["ok"], result
-    block = "managed_repos[0].plugins.gascity" if target == "hive" else "plugins.gascity"
+    block = "managed_repos[0].plugins.toycity" if target == "hive" else "plugins.toycity"
     errors = [p["message"] for p in result["problems"] if p["level"] == "error"]
     assert any(message.startswith(f"{block}.{parent}: ") for message in errors), errors
     _assert_value_free(result["problems"])
@@ -713,7 +734,7 @@ def test_a_parent_that_only_lacks_siblings_accepts_the_first_key(
 ) -> None:
     install(f"CHECK = {schema!r}\n")
     home() if target == "host" else home("{}\n", fleet=_fleet())
-    key = "plugins.gascity.limits.sessions"
+    key = "plugins.toycity.limits.sessions"
     if target == "hive":
         key = f"hives.tl.{key}"
 
@@ -728,19 +749,19 @@ def test_a_setting_unevaluated_only_because_a_branch_wants_keys_is_not_reported(
     install(f"CHECK = {schema!r}\n")
     half = _documents(_fleet(host={"limits": {"sessions": 1}}))
     check_publication_plugin_settings(half)  # a host can add `burst`
-    rows = plugin_settings.check_config({"plugins": {"gascity": {"limits": {"sessions": 1}}}})
-    assert [row.shown for row in rows] == ["plugins.gascity.limits.burst"]
+    rows = plugin_settings.check_config({"plugins": {"toycity": {"limits": {"sessions": 1}}}})
+    assert [row.shown for row in rows] == ["plugins.toycity.limits.burst"]
     # with nothing waiting, an unevaluated declared setting is refused as usual
     full = {"limits": {"sessions": 1, "burst": 2}, "typo": MARKER}
-    rows = plugin_settings.check_config({"plugins": {"gascity": full}})
-    assert [row.shown for row in rows] == ["plugins.gascity.typo"]
+    rows = plugin_settings.check_config({"plugins": {"toycity": full}})
+    assert [row.shown for row in rows] == ["plugins.toycity.typo"]
 
 
 def test_a_host_write_below_a_parent_the_fleet_types_is_refused(install, home) -> None:
     install("CHECK = {'properties': {'city_path': {'type': 'string'}}}\n")
     root = home("{}\n", fleet=_fleet(host={"city_path": "/srv"}))
     before = _files(root)
-    result = config.set_value("plugins.gascity.city_path.x", MARKER)
+    result = config.set_value("plugins.toycity.city_path.x", MARKER)
     assert not result["ok"], result
     _assert_value_free(result["problems"])
     assert _files(root) == before
@@ -759,17 +780,17 @@ def test_the_published_schema_refuses_the_per_hive_ids_the_code_refuses() -> Non
     def accepts(plugins) -> bool:
         return validator.is_valid({"managed_repos": [{**_hive(), "plugins": plugins}]})
 
-    assert accepts({"gascity": {"city_path": "/srv"}, "my-runtime2": {}})
+    assert accepts({"toycity": {"city_path": "/srv"}, "my-runtime2": {}})
     assert accepts(None)
     for refused in sorted(contracts.RESERVED_PLUGIN_IDS) + ["Gas", "my_plugin", "2x", "-a", ""]:
         assert not accepts({refused: {}}), refused
-    assert not accepts({"gascity": "scalar"})
+    assert not accepts({"toycity": "scalar"})
 
 
 # ---- HQ document validation: judged on publication, never on read ----------------
 
 
-def test_hq_document_validation_accepts_valid_host_and_hive_settings(gascity) -> None:
+def test_hq_document_validation_accepts_valid_host_and_hive_settings(toycity) -> None:
     documents = with_fleet_json(
         _documents(_fleet(host={"city_path": "/a"}, hive={"city_path": "/b"}))
     )
@@ -782,13 +803,13 @@ def test_reading_a_committed_document_never_runs_a_plugin_check(install) -> None
     validate_documents(with_fleet_json(_documents(_fleet(hive={"city_path": MARKER}))))
 
 
-def test_publication_refuses_changed_settings_by_name(gascity) -> None:
+def test_publication_refuses_changed_settings_by_name(toycity) -> None:
     bad = _documents(_fleet(host={"city_path": "/a"}, hive={"city_path": MARKER}))
     for previous in ((), _documents(_fleet(host={"city_path": "/a"}))):
         with pytest.raises(DocumentValidationError) as caught:
             check_publication_plugin_settings(bad, previous)
         assert caught.value.code == "plugin_settings_refused"
-        assert caught.value.path == "managed_repos[0].plugins.gascity.city_path"
+        assert caught.value.path == "managed_repos[0].plugins.toycity.city_path"
         _assert_chain_free(caught.value)
 
 
@@ -823,13 +844,13 @@ def test_the_fleet_layer_alone_is_not_refused_for_what_a_host_can_add(
     check_publication_plugin_settings(_documents(_fleet(host={"provider": "tmux"})))
 
     result = config.set_value(
-        "plugins.gascity", '{"provider": "tmux"}', as_json=True, scope="fleet"
+        "plugins.toycity", '{"provider": "tmux"}', as_json=True, scope="fleet"
     )
     assert result["ok"], result
     assert [p["level"] for p in result["problems"]] == ["warning"]
     # the merged settings are complete only once the host adds its own key
     assert config_validate.plugin_settings_problems(config.load())
-    assert config.set_value("plugins.gascity.city_path", "/srv/city")["ok"]
+    assert config.set_value("plugins.toycity.city_path", "/srv/city")["ok"]
     assert config_validate.plugin_settings_problems(config.load()) == []
 
 
@@ -837,7 +858,7 @@ def _git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def test_the_hq_mirror_commit_refuses_a_bad_change_before_staging(gascity, tmp_path) -> None:
+def test_the_hq_mirror_commit_refuses_a_bad_change_before_staging(toycity, tmp_path) -> None:
     hq_dir = tmp_path / "hq"
     hq_dir.mkdir()
     _git(hq_dir, "init", "-q", "-b", "main")
@@ -853,7 +874,7 @@ def test_the_hq_mirror_commit_refuses_a_bad_change_before_staging(gascity, tmp_p
     hq._commit_if_dirty(hq_dir, "unrelated")  # unchanged settings are not judged again
 
     fleet.write_text(_fleet(host={"provider": MARKER}))
-    with pytest.raises(DocumentValidationError, match="plugins.gascity.provider") as caught:
+    with pytest.raises(DocumentValidationError, match="plugins.toycity.provider") as caught:
         hq._commit_if_dirty(hq_dir, "bad")
     _assert_chain_free(caught.value)
     staged = subprocess.run(
@@ -862,7 +883,7 @@ def test_the_hq_mirror_commit_refuses_a_bad_change_before_staging(gascity, tmp_p
     assert staged.stdout == ""
 
 
-def test_the_signed_git_store_refuses_to_publish_bad_settings(gascity, monkeypatch) -> None:
+def test_the_signed_git_store_refuses_to_publish_bad_settings(toycity, monkeypatch) -> None:
     from beadhive import hq_authority_enforce
 
     monkeypatch.setattr(hq_authority_enforce, "key_required", lambda key: False)
@@ -870,7 +891,7 @@ def test_the_signed_git_store_refuses_to_publish_bad_settings(gascity, monkeypat
     store.operator_key = store.duration = store.ceiling = None
     previous = {"documents": [{"path": "fleet.yaml", "content": _fleet()}]}
     store._read = lambda **kw: ("head", previous, {"client": {"role": "operator"}})
-    with pytest.raises(hq_fleet_config.FleetConfigError, match="plugins.gascity.city_path") as c:
+    with pytest.raises(hq_fleet_config.FleetConfigError, match="plugins.toycity.city_path") as c:
         store._publish_snapshot(
             _documents(_fleet(host={"city_path": MARKER})),
             expected_revision="head",
@@ -880,7 +901,7 @@ def test_the_signed_git_store_refuses_to_publish_bad_settings(gascity, monkeypat
     _assert_chain_free(c.value)
 
 
-def test_the_sql_publish_preflight_refuses_bad_settings(gascity, monkeypatch) -> None:
+def test_the_sql_publish_preflight_refuses_bad_settings(toycity, monkeypatch) -> None:
     from contextlib import contextmanager
 
     class _Cursor:
@@ -914,7 +935,7 @@ def test_the_sql_publish_preflight_refuses_bad_settings(gascity, monkeypatch) ->
     store._committed = lambda *a, **k: ("b", "g", 1, _documents(_fleet()), 1)
     store._check_floor = lambda *a, **k: None
 
-    with pytest.raises(hq_sql_config.SqlConfigError, match="plugins.gascity.city_path") as caught:
+    with pytest.raises(hq_sql_config.SqlConfigError, match="plugins.toycity.city_path") as caught:
         store._publication_preflight(
             _documents(_fleet(host={"city_path": MARKER})),
             expected_revision="head",
@@ -924,10 +945,10 @@ def test_the_sql_publish_preflight_refuses_bad_settings(gascity, monkeypatch) ->
     _assert_chain_free(caught.value)
 
 
-def test_the_first_sql_publication_is_checked_too(gascity, monkeypatch) -> None:
+def test_the_first_sql_publication_is_checked_too(toycity, monkeypatch) -> None:
     monkeypatch.setattr(hq_sql_config, "_validated_with_fleet_json", lambda documents: documents)
     store = object.__new__(hq_sql_config.SqlFleetConfigRevisionStore)
-    with pytest.raises(hq_sql_config.SqlConfigError, match="plugins.gascity.city_path"):
+    with pytest.raises(hq_sql_config.SqlConfigError, match="plugins.toycity.city_path"):
         store.initialize_snapshot(
             _documents(_fleet(host={"city_path": MARKER})),
             expected_schema_parent="parent",
