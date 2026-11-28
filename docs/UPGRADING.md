@@ -5,7 +5,375 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
-## Unreleased
+## 0.41.0 → 0.42.0 — the Gas City runtime, checked plugin settings, a stricter writer fence
+
+Most of this release is additive: the optional Gas City runtime package, checked settings for
+third-party plugins, a seat manager for outside runtimes and new read-only verbs. Gas City is
+never installed or started by `bh`: nothing changes until you install
+`packages/beadhive-gascity` and set `work.runtime: gascity`. A few changes can stop something
+that worked on 0.41.0, so check this list first.
+
+### Check these before you upgrade
+
+1. **A per-hive `plugins` block, in `fleet.yaml` or in a host's `config.yaml`.** Upgrade every
+   host and service that reads the config before anyone adds `managed_repos[].plugins`: one such
+   block makes the whole document invalid for a 0.41.0 `bh`. This includes a 0.41.0 `bh` that
+   shares a `BH_HOME` with a newer one you are trying out
+   ([details](#third-party-plugin-settings-upgrade-every-reader-before-a-per-hive-block)).
+2. **Writes from a host that is not a cut-over hive's writer.** `bh bd create --json`, the MCP
+   `bd_create` tool, `bh bd comments add`, `bh bd ready --claim` and a few others are now
+   refused there, like `bh bd update` already was
+   ([details](#the-writer-fence-covers-every-bd-write-through-bh)).
+3. **`bh work loop` with no seat program installed** now exits 1 at startup instead of claiming
+   a bead it cannot run ([details](#bh-work-loop-checks-the-seat-program-before-it-claims)).
+4. **Scripts that read `stored_spec`** from `bh hq authority release-policy` output: the field is
+   gone ([details](#release-policy-plans-proposed_spec-and-current_spec-replace-stored_spec)).
+5. **Runtime authors:** re-run the conformance kit; a runtime that passed 0.41.0 can fail now
+   ([details](#the-runtime-conformance-kit-is-stricter-a-runtime-that-passed-0410-may-now-fail)).
+6. **Every existing bead store:** check it for wrong `is_blocked` flags, and do it before Gas
+   City is pointed anywhere near it
+   ([how](#wrong-is_blocked-flags-upstream-beads-7037-check-and-repair)).
+7. **`hq.route: api` hosts that adopt a beadyard-bound hive:** publish the registration with
+   `bh host provision --role <role> --push`
+   ([details](#hqroute-api-hosts-publish-their-signed-registration-bh-igd1m)).
+
+### Wrong `is_blocked` flags (upstream beads #7037): check and repair
+
+`bd` stores whether each bead is blocked (`is_blocked`), and `bd ready` trusts that flag. Beads
+upstream reports ([#7037](https://github.com/gastownhall/beads/issues/7037), in the bd 1.3.2 to
+1.3.4 upgrade notes) that bd's migration 0059, first shipped in bd 1.3.0, can set the flag wrongly
+on a Dolt older than 2.4.0 and on bd's embedded engine: blockedness spreads across
+`relates-to`, `discovered-from`, `tracks` and other edges. A bead flagged wrongly is left out of
+`bd ready` (and `bh work ready`, which wraps it), so ready work silently goes missing. Upstream
+says this applies to a store that crossed migration 0059 under bd 1.3.0 or later, including any
+store first created by bd 1.2.x or earlier. Beadhive supports Dolt 2.3.5 only, so such a store
+is in scope. **No bd 1.3.x release repairs the flag by itself, and moving to bd 1.3.4 does not
+either.** Gas City 1.5.1 does repair it, without asking
+([below](#gas-city-runs-bd-recompute-blocked-by-itself)).
+
+**Check (reads only).** The checks find beads flagged blocked **wrongly** (the #7037 damage);
+they do not look for beads that should be blocked and are not. In the hive's checkout, paste
+this block (needs `bd` and `jq`; works on embedded and server stores). It lists the open beads
+that are neither ready nor blocked by an open blocker:
+
+```sh
+( set -uo pipefail
+  command -v bd >/dev/null && command -v jq >/dev/null || { echo "needs bd and jq" >&2; exit 1; }
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  ids='if type == "array" then .[].id else error("bd did not return a list") end'
+  bd list --status open --json -n 0 | jq -r "$ids" | sort -u > "$tmp/open" || exit 1
+  n=$(wc -l < "$tmp/open") || exit 1
+  [ "$n" -gt 0 ] || { echo "read no open beads: wrong directory or store?" >&2; exit 1; }
+  bd ready --json -n 0 | jq -r "$ids" > "$tmp/ready" || exit 1
+  bd blocked --json | jq -r "$ids" > "$tmp/blocked" || exit 1
+  sort -u "$tmp/ready" "$tmp/blocked" > "$tmp/seen" || exit 1
+  comm -23 "$tmp/open" "$tmp/seen" > "$tmp/missing" || exit 1
+  echo "checked $n open beads"
+  if [ -s "$tmp/missing" ]; then
+    echo "open beads that are neither ready nor blocked:"; cat "$tmp/missing"
+  else
+    echo "check ran: none found"
+  fi
+) || echo "CHECK FAILED: read the error above; this is not an all-clear" >&2
+```
+
+Only `checked N open beads` followed by `check ran: none found` is an all-clear; check that `N`
+is about the number of open beads you expect. It prints `CHECK FAILED` when `bd` or `jq` is
+missing or fails (for example with the Dolt server stopped), when an answer is not a list, and
+when it read no open beads at all (a wrong directory or store, or a store with nothing open, where
+there is nothing to check). Any id it lists is worth a look; a bead deferred to a later date is
+listed too.
+
+On a store in server mode (a hive's own `bd` server), this lists every bead that is flagged
+blocked but has no open blocker and no flagged parent:
+
+```sh
+bd --readonly sql "SELECT i.id, i.status, i.title FROM issues i
+  WHERE i.is_blocked = 1 AND i.status NOT IN ('closed', 'pinned')
+    AND NOT EXISTS (SELECT 1 FROM dependencies d
+      WHERE d.issue_id = i.id AND d.type IN ('blocks', 'conditional-blocks', 'waits-for')
+        AND (d.depends_on_issue_id IS NULL OR EXISTS (SELECT 1 FROM issues b
+          WHERE b.id = d.depends_on_issue_id AND b.status NOT IN ('closed', 'pinned'))))
+    AND NOT EXISTS (SELECT 1 FROM dependencies p JOIN issues pa ON pa.id = p.depends_on_issue_id
+      WHERE p.issue_id = i.id AND p.type = 'parent-child' AND pa.is_blocked = 1)"
+```
+
+Paste only this one `SELECT`. `--readonly` is not a full guard: on bd 1.3.0 a query with a second,
+writing statement after a `SELECT` still wrote (bd 1.3.4 refused it). bd 1.3.4 answers `'bd sql'
+is not yet supported in embedded mode` on an embedded store; use the first check there. Run both
+checks with `bd` itself, not `bh bd`.
+
+A **two-store hive** has a second bd store, the public one, at `stores.public.path`; run the
+checks in that directory too. Whether a repair there survives its next sync from GitHub was not
+tested.
+
+**Repair (writes to the store).** `bd recompute-blocked` recomputes the flag for every bead and
+wisp from the dependency graph and commits the result as one Dolt commit (`bd: recompute
+is_blocked (full)`). It cannot be undone except from a backup or the store's history. Do it on
+the hive's writer host itself, in its own checkout, not through a checkout that forwards writes
+to another host (review found that one reports success while changing nothing). None of these
+steps pulls or pushes, but bd can push on its own (step 1).
+
+1. **Make sure bd will not publish the repair by itself.** With `dolt.auto-push` on, bd pushes
+   the store to its Dolt remote after a commit, the repair's included (it is off by default).
+   Paste this block in the hive's checkout; go on only if it prints `auto-push is off: go on`:
+
+   ```sh
+   ( set -uo pipefail
+     stop() { echo "STOP: $*" >&2; exit 1; }
+     command -v bd >/dev/null && command -v jq >/dev/null || stop "needs bd and jq"
+     bd dolt status >/dev/null 2>&1 || stop "bd dolt status failed: no store here, or it cannot be reached"
+     get=$(bd config get dolt.auto-push 2>/dev/null) || stop "bd config get failed"
+     case "$get" in
+       false | "dolt.auto-push (not set in config.yaml)") ;;
+       *) stop "dolt.auto-push reads: $get" ;;
+     esac
+     show=$(bd config show --json 2>/dev/null) || stop "bd config show failed"
+     set_in=$(printf '%s\n' "$show" | jq -r 'if type == "array" then
+         [.[] | select(.key == "dolt.auto-push" and .value != "false") | .source] | join(", ")
+       else error("not a list") end') || stop "cannot read bd config show"
+     [ -z "$set_in" ] || stop "dolt.auto-push is set in: $set_in"
+     echo "auto-push is off: go on"
+   ) || echo "AUTO-PUSH CHECK FAILED: do not repair; ask the operator" >&2
+   ```
+
+   `dolt.auto-push-interval` only spaces pushes out, so the block ignores it. It reads the
+   effective setting (`bd config get`, which honours the store's
+   `.beads/config.yaml`, your user config `~/.config/bd/config.yaml` and the `BD_DOLT_AUTO_PUSH`
+   environment variable) and also refuses a value stored in the database. Anything else, an
+   error or an answer it does not expect, prints `AUTO-PUSH CHECK FAILED`. Then stop and ask the
+   operator; do not change the setting yourself.
+2. **Look for uncommitted changes, before anything commits them:** `bd diff HEAD WORKING`
+   (embedded and server mode). If it lists any bead, stop and find out where the change came
+   from before anything else touches the store: a `bd dolt pull` commits such changes first,
+   bh's own managed pushes commit them before they push, and the repair refuses while they are
+   there (`is_blocked recompute needs a clean working set: commit or discard pending changes to
+   issues first`). Commit them with `bd dolt commit` only once you know they belong in the store.
+   On a disposable server store, a plain `bd dep add` had left such a change.
+3. **Back it up:** `bh backup snapshot --hive <hive>` takes a snapshot and restores it into a
+   scratch database to check it before it reports success. It needs disk space: on this
+   project's hive Dolt kept a scratch copy of about 2.6 GB afterwards.
+4. **Repair.** The `bh bd` passthrough is off by default, so enable it for this one command:
+   `BH_BD_PASS_ENABLED=1 bh bd recompute-blocked --json`. Nothing stays switched on afterwards (if
+   you enabled it in config instead, with `passthrough.bd_enabled`, unset that key again). bh
+   treats `recompute-blocked` as a write, so the writer fence applies. It prints
+   `{"rows_corrected": N, ...}`; a second run prints 0.
+5. **Check again** with the checks above.
+
+**Leave the repair unpublished.** It is a local commit, and `bd ready` on this store is right at
+once. Do not run a push command for it: it goes out with the hive's normal publishing. If it must
+go out now, or you do not know how the hive publishes, stop and ask the operator. In particular,
+**do not run `bh hive sync remotes` for this: it also pushes every branch of the hive's git clone
+that is ahead of its upstream, code included.** A review checked leaving the repair unpublished
+on two embedded clones of one store (a later pull was clean); server mode, two hosts that each
+repair, and Gas City's own recompute meeting this repair were not tested.
+
+`rows_corrected` can be larger than what the checks listed: it also counts flags the checks do
+not look for, and in server mode a flag that a recent write left uncommitted.
+
+What was verified, on 2026-11-28 and 2026-11-29, on disposable stores only (an embedded store,
+and a server store on a private Dolt 2.3.5 server), with bd 1.3.4 from the toolchain pin (and the
+repair once more with bd 1.3.0): flags set wrong by hand hid those beads from `bd ready`; both
+checks above, pasted from this page, listed exactly them; `bd recompute-blocked --json` reported
+the number set wrong, then 0; the checks then printed `check ran: none found` and `(0 rows)`, and
+`bd ready` listed the beads again. The first check printed `CHECK FAILED` with the server
+stopped, with no `jq` on `PATH`, with a `jq` that fails, on an empty store, and with a `bd`
+that answered `[]` or nothing. `--readonly` refused an `UPDATE` and
+`recompute-blocked` on bd 1.3.4. `bd diff HEAD WORKING` listed an uncommitted change in both
+modes, and a `bd dolt pull` committed such a change before pulling. `bh bd recompute-blocked
+--json` was refused with the passthrough off and ran with `BH_BD_PASS_ENABLED=1`, on a disposable
+embedded store that is not a registered hive (so no fence applied), from a scratch `BH_HOME` with
+the setup check skipped. With `dolt.auto-push` on and a local `file://` Dolt remote, bd pushed by
+itself after a write (bd 1.3.4; a review saw the same after `recompute-blocked` on bd 1.3.0 and
+1.3.4). The auto-push check, pasted from this page, printed `auto-push is off: go on` with the
+setting unset, `false` in `.beads/config.yaml`, `BD_DOLT_AUTO_PUSH=false`, and unset on bd 1.3.0
+and in server mode; it printed `AUTO-PUSH CHECK FAILED` with `true` in `.beads/config.yaml` (bd
+1.3.4 and 1.3.0, embedded and server mode), in `~/.config/bd/config.yaml`, in
+`BD_DOLT_AUTO_PUSH` and in the database, and when no store was found, `bd` failed, `jq` was
+missing or the Dolt server was stopped. `BEADS_DOLT_AUTO_PUSH=true` neither made bd push nor
+stopped the check. **Not verified:** the migration damage itself (it needs a store older than bd
+1.3.0), any live or registered hive, a two-store hive and wisps.
+
+### The Gas City runtime (`packages/beadhive-gascity`)
+
+An optional runtime for `bh work loop`: with `work.runtime: gascity`, a
+[Gas City](https://github.com/gastownhall/gascity) city hosts each seat the loop schedules, one
+gc session per turn. The loop still claims, harvests, records causes, resolves gates and
+merges. Everything a tester needs is in the
+[package README](../packages/beadhive-gascity/README.md) and the
+[integration guide](RUNTIME-INTEGRATION.md#the-gas-city-runtime-beadhive-gascity); read them
+before you start. In short:
+
+- **What it is.** A first, functional loop, not a validated integration. **tmux only**: every
+  other gc session provider is refused before a claim.
+- **What it was tested with.** Gas City 1.5.1 (build 4f698fe2), tmux 3.8, Dolt 2.3.5, bd 1.3.0
+  and bd 1.3.4, in an offline Linux sandbox, with stand-in seats. It never ran a real model, and
+  never ran against a real Gas City instance or a real hive. Other gc versions are untested.
+- **Installing it.** It is not on PyPI, and installing `beadhive` alone does not give you the
+  runtime. Install it into the same environment as `bh`, from the release tag's subdirectory
+  or from a wheel; it needs `beadhive` 0.42.0 or later (this release), and refuses to resolve
+  against an older one. The README has the commands and what was and was not run.
+- **Trying it beside an installed older `bh` needs its own `BH_HOME`.** A separate uv tool
+  directory separates only the program: both read the same `config.yaml`. Setting
+  `work.runtime: gascity` at the top level there switches every hive on the host, and makes a
+  0.41.0 `bh config validate` fail; a per-hive `plugins` block breaks every 0.41.0 command we
+  tried. The README's "Try it beside your installed bh" says what else to keep apart and
+  how to undo the settings before you go back to the older `bh`.
+- **gc writes to bead stores by itself** (next section). Use a disposable city, never add a
+  hive's repository to a city as a rig, and never point a city at a hive's Dolt server.
+- **Keep credentials out of Dolt remote URLs**, including the git `origin` of anything you add
+  as a rig: gc and bd can commit the URL, token included, into history that is pushed. See
+  [the integration guide](RUNTIME-INTEGRATION.md#gas-city-keep-credentials-out-of-dolt-remote-urls)
+  for what to use instead and what to do if a URL already held a token.
+- **The spool holds the seat's environment.** `<spool>/<alias>.json` (owner-only) carries every
+  `BH_*`, `BEADS_*`, `BD_*`, `DOLT_*` and `GIT_*` variable of the loop, so a password in one of
+  them is written to disk while the turn runs, and afterwards in two cases the README names.
+- **Turns that never start** end after `plugins.gascity.start_timeout` (300 s by default) with
+  the reason on the bead's cause event.
+- **Some turns stay in flight on purpose.** If the session program started but its manager died
+  before it took its lock, and the runtime cannot prove that process is gone, the turn is never
+  ended, with the wall-time cap on or off. That is so mainly when the loop runs on a host that is
+  **not Linux** (no `/proc`), or on another host or pid namespace than the panes. The bead stays
+  `in_progress` with its claim heartbeated. The section "A turn that stays in flight on purpose"
+  of the [package README](../packages/beadhive-gascity/README.md) says how to recognise one and
+  gives a checked manual recovery.
+- **Turning it off** (and deleting the spool files that may still hold the environment) is in
+  the section "Turn it off" of the [package README](../packages/beadhive-gascity/README.md).
+
+#### Gas City runs `bd recompute-blocked` by itself
+
+Read from Gas City's source at the tested build (4f698fe2): gc 1.5.1 runs `bd recompute-blocked`
+on `gc start` (and its supervisor) for each Dolt-backed bd scope it classifies as its own, and on
+`gc rig add` for the added rig. It does so once per scope whenever the scope's bd config key
+`custom.gascity.blocked_repair_bd_version` does not name the running bd version, then writes that
+key. There is no prompt and no switch for the repair alone; `gc start --dry-run` skips it. By the
+source, it leaves out external Dolt endpoints, externally bound storage, direct upstreams that bd
+owns and non-bd providers, and skips a scope it cannot classify. In the sandbox it was seen only
+on `gc rig add`, correcting 0 rows. How gc would classify a hive on bh's shared Dolt server was
+**not tested**.
+
+So pointing gc at an existing store can write to it with no separate step. The runtime itself
+never runs `gc start` or `gc rig add`. Before you start a city that can see a real store, check
+and back it up as in [the section above](#wrong-is_blocked-flags-upstream-beads-7037-check-and-repair),
+and test on a copy. On a host that has already run gc 1.5.1, a gc log line `recomputed is_blocked
+for <scope> under bd <version>: N rows corrected` or a `beads.blocked.recomputed` event shows
+that it ran and how many rows it changed.
+
+### Third-party plugin settings: upgrade every reader before a per-hive block
+
+A plugin can now be configured per hive as well as per host, and its values are checked
+([CONFIGURATION.md](CONFIGURATION.md#third-party-plugin-settings)):
+
+- `managed_repos[].plugins.<id>` is accepted, merged over the top-level `plugins.<id>` block.
+  Built-in plugin ids are refused there.
+- A package declares a JSON Schema for its block in a `beadhive.plugin_settings` entry point named
+  after its id. `bh config set`, `bh config validate` and publishing the fleet config to HQ judge
+  the block against it; loading the config never does. A refusal names the key, never the value.
+- Runtime packages read their merged block through `beadhive.runtime.plugin_settings()`.
+
+**Upgrade every host and service that reads the config before anyone adds a
+`managed_repos[].plugins` block.** To a `bh` without this feature (0.41.0 included), one such
+block on one hive makes the whole document invalid. In `fleet.yaml`, config load fails with
+`fleet document invalid at managed_repos.<item>: schema_additionalProperties`, so commands that
+load it, such as `bh config validate` and `bh hive list`, exit 1, and HQ's validation of that
+`fleet.yaml` refuses it. The same block in a host's own `config.yaml` fails a 0.41.0 `bh` on that
+host the same way (`host document invalid at managed_repos.<item>: ...`; reproduced on
+2026-11-29 with `bh config validate` and `bh hive list` from the PyPI 0.41.0 wheel against a
+scratch `BH_HOME`). A top-level `plugins.<id>` block was already accepted. The fleet effects and
+how each was checked are in [CONFIGURATION.md](CONFIGURATION.md#third-party-plugin-settings).
+
+**Naming a plugin runs its code.** When a config has a `plugins.<id>` block, `bh config set`,
+`bh config validate`, publishing the fleet config and the other operations that judge the block
+import the `beadhive.plugin_settings` entry point of that name from any installed package and
+call it, with your permissions. `plugin_kernel.allow_external_entry_points: false` (the default)
+does not stop that, and neither does `plugin_kernel.enabled.<id>: false`; uninstalling the
+package does. Install only plugin packages you trust.
+
+The config schema packaged in the wheel (contract release 2.0.0) gains the optional per-hive key.
+The config schemas in the published wire releases (`docs/schemas/wire/`, up to 2.37.0) do not
+change, so an outside validator that uses one of them refuses such a block.
+
+### The writer fence covers every bd write through bh
+
+On a **cut-over** hive (its data carries `bh_writer`), every bd write is the writer frame's
+alone, and `bh` now refuses each of these on any other host, as it already refused `bh bd
+update` ([BEADS-SYNC.md](BEADS-SYNC.md), [ONBOARDING.md](ONBOARDING.md)):
+
+- `bh bd create`, top-level ones included, `bh bd create --json <file>` (judged on each bead's
+  own arguments, so a `parent` inside the payload counts) and the MCP `bd_create` tool. Before,
+  `create --json` and MCP `bd_create` created beads from a non-writer host;
+- `bh bd comments add`, `bh bd ready --claim` (and `bh work ready --claim`) and `bh bd duplicates
+  --auto-merge`;
+- any `bh bd` call with a flag before the verb that is not one of bd 1.3.0's global flags. It is
+  treated as a write. Known boolean flags such as `--json` or `--readonly` keep a read a read.
+
+File into a cut-over hive from its writer frame. A legacy, lease-gated hive keeps its intake tier
+for parentless creates.
+
+The refusal now also names the writer's incarnation state (`active`, `retired` or `unknown`) and
+the command that recovers it, and no longer suggests `--force`. It reads HQ once for that, after
+the decision and without changing it, and that read is time-bounded.
+
+`bh host lease adopt --force` (also `bh host adopt --force`) is now refused at once on
+`hq.route: api`, where hq-service refuses every forced lease request: retire or quarantine the
+dead holder (`bh host frame-retire` or `bh host quarantine`, plan then apply) and adopt without
+`--force`. On Git and SQL HQ, `--force` now reaches the takeover path instead of failing with
+`placement moved since it was read` ([HQ.md](HQ.md)).
+
+### `bh work loop` checks the seat program before it claims
+
+`work.dispatch.seat_command` defaults to `bh-{role}`, and the `beadhive` package installs no
+`bh-<role>` program (seat programs come from `beadhive/baml-harness`). Before, a loop claimed the
+bead and then died on the spawn. Now, under `work.runtime: local`, `bh work loop` checks the
+command's first word on the seat's `PATH` for every role before its first pass and **exits 1**
+if one is missing; before each claim and spawn it halts with no bead written
+(`launch_refused` in the pass report). `bh hive ready` warns about it. Install the seat programs
+or set `work.dispatch.seat_command` before you start a loop. A program path relative to the
+bead's worktree is judged only at launch.
+
+### Release-policy plans: `proposed_spec` and `current_spec` replace `stored_spec`
+
+`bh hq authority release-policy plan` and `apply` no longer print `stored_spec`. It held the
+requested `--spec` after normalising, and next to `previous_policy: null` it read as "already
+set". They now print:
+
+- `proposed_spec`: your `--spec`, normalised, which is what `apply` publishes (it was
+  `stored_spec`). `null` means the plan drops the policy.
+- `current_spec`: the spec the grant holds now (on `apply`, before the publication). `null`
+  means no release policy. On `hq.route: api` it is read from the verified authority at the
+  plan's head; when that read fails it is `"unknown"`, with `current_spec_unknown_reason`.
+
+A script that read `stored_spec` should read `proposed_spec`. The plan digest and the signed
+record do not change ([runbook](design/frame-release-upgrade-runbook.md)).
+
+### `hq.route: api` hosts publish their signed registration (bh-igd1m)
+
+- **Registration on `api` (bh-igd1m).** A beadyard-bound `bh host adopt` needs this
+  incarnation's signed registration at hq-service; without it the adopt is refused
+  `bound_registration_required`. On `hq.route: api` the registration is now published to
+  `POST /registrations` by the `hq publish` step of **`bh host provision --role <role> --push`**
+  (after the join in a trusted fleet, on its own in a signed one), as the SQL route always did.
+  That is the command to run when an adopt is refused `bound_registration_required`; then adopt
+  again. The step says whether this run published the registration and, if not, why:
+  - `evidence_conflict`: hq-service already holds a registration for this incarnation (one per
+    incarnation). bh cannot read it. If the adopt is still refused, check that the committed
+    `hosts/<host_id>.yaml` names exactly the grant's `desired.release` and caps; only a new
+    incarnation (epoch) can register again.
+  - `no_current_grant` (trusted fleet): the frame is not admitted yet; run the step again after
+    admission. In a signed fleet this is a failure.
+- **The committed manifest names the reference release.** hq-service compares the registration
+  with the committed manifest and with `desired.release` exactly, whatever the
+  `release_policy` (frame-release-range ADR, section 4: in-range upgrades never rewrite the
+  committed manifest). A committed manifest rewritten to an in-range release is refused
+  `desired_mismatch`; restore the reference release in it through the operator's manifest
+  publication.
+- The frame's Gateway binding needs scope `lifecycle:registration`.
+
+The adopt also needed a server fix: hq-service `fa5b3d0` (`ReadHiveLease` decodes the stored
+`{authority, lease}` wrapper), which hq-service's tags v0.1.5 and v0.1.6 contain. bh's
+registration tests replay one run recorded against hq-service v0.1.6. An api-route adopt
+against a fixed hq-service was not run end to end with this release.
 
 ### The runtime conformance kit is stricter: a runtime that passed 0.41.0 may now fail
 
@@ -43,29 +411,6 @@ printing its `SeatRun`. A real seat only prints, so a runtime that sent the seat
   `seat.write_outcome_bd` and the seat's `--bd-store` option are gone. None was exported by the
   package. `record_outcome` on `FileHive` and `BdHive` behaves as before.
 
-### What changes
-
-- **Registration on `api` (bh-igd1m).** A beadyard-bound `bh host adopt` needs this
-  incarnation's signed registration at hq-service; without it the adopt is refused
-  `bound_registration_required`. On `hq.route: api` the registration is now published to
-  `POST /registrations` by the `hq publish` step of **`bh host provision --role <role> --push`**
-  (after the join in a trusted fleet, on its own in a signed one), as the SQL route always did.
-  That is the command to run when an adopt is refused `bound_registration_required`; then adopt
-  again. The step says whether this run published the registration and, if not, why:
-  - `evidence_conflict`: hq-service already holds a registration for this incarnation (one per
-    incarnation). bh cannot read it. If the adopt is still refused, check that the committed
-    `hosts/<host_id>.yaml` names exactly the grant's `desired.release` and caps; only a new
-    incarnation (epoch) can register again.
-  - `no_current_grant` (trusted fleet): the frame is not admitted yet; run the step again after
-    admission. In a signed fleet this is a failure.
-- **The committed manifest names the reference release.** hq-service compares the registration
-  with the committed manifest and with `desired.release` exactly, whatever the
-  `release_policy` (frame-release-range ADR, section 4: in-range upgrades never rewrite the
-  committed manifest). A committed manifest rewritten to an in-range release is refused
-  `desired_mismatch`; restore the reference release in it through the operator's manifest
-  publication.
-- The frame's Gateway binding needs scope `lifecycle:registration`.
-
 ### The managed toolchain moves to `bd` 1.3.4 (bh-8vbci)
 
 The flake now installs `bd` 1.3.4 instead of 1.3.0. **1.3.0 remains supported**: the floor for
@@ -92,10 +437,9 @@ To move a Nix-managed host (installing `bh` alone does not move `bd`):
 
 A host whose `bd` does not come from the flake (for example Homebrew) is not moved by this change.
 
-**Moving does not repair stored `is_blocked` flags.** Upstream beads issue #7037 reports that
-some stores can hold wrong flags, which hides beads from `bd ready`. bd 1.3.4 does not
-recompute them on upgrade. Checking the affected stores, and running `bd recompute-blocked`,
-which writes to a live store, is a separate operator decision (bh-8t4u9).
+**Moving does not repair stored `is_blocked` flags.** See
+[Wrong `is_blocked` flags](#wrong-is_blocked-flags-upstream-beads-7037-check-and-repair) for how
+to check a store and repair it.
 
 ### bh no longer advises installing `bd` from HEAD (bh-zl3br)
 
@@ -118,9 +462,13 @@ This shows which Dolt code each release pins. The hang itself was not reproduced
 these releases. `bh setup check` and `bh doctor` now also warn about `bd` 1.2.2.
 
 **If your `bd` is older than 1.3.0:** before you install a newer one, push your remote-backed
-stores and back up with the `bd` you have now. Read the
+stores (for a hive bh manages, ask the operator how it publishes; do not run
+`bh hive sync remotes` for this, as it also pushes code branches) and back up with the `bd` you
+have now. Read the
 [beads 1.3.0 upgrade notes](https://github.com/gastownhall/beads/blob/v1.3.0/CHANGELOG.md):
-the new binary can migrate a store's schema, and older binaries then refuse it.
+the new binary can migrate a store's schema, and older binaries then refuse it. That migration
+is where wrong `is_blocked` flags come from, so
+[check the store](#wrong-is_blocked-flags-upstream-beads-7037-check-and-repair) afterwards.
 
 **If you have a HEAD build** (`brew "beads", args: ["HEAD"]` before this change): check
 `bd version`, and back up each store before you change the binary. A HEAD build may have moved
@@ -139,6 +487,9 @@ supported. Do not use Dolt 2.4.0 through 2.4.2.
 
 On a host whose `dolt` does not come from the flake (for example Homebrew), check
 `dolt version`.
+
+bh's HQ SQL route still accepts exactly Dolt 2.3.5 and refuses any other server version;
+this release only moved that check into one place.
 
 ### The central-server template names Dolt 2.3.5 (bh-ya8hk)
 
@@ -187,6 +538,38 @@ can be a downgrade. **It is not known to be safe for your data.** In this order:
 If it does not start or the data looks wrong, run `bh dolt down` and stop there. Move the data
 directory aside, put a copy of your backup in its place with `cp -a`, and keep the original
 backup. We have no tested way to carry such data to 2.3.5; report the problem.
+
+### Other new verbs and changed output
+
+- **`bh host release-check <version|digest> [--digest D] [--json]`** (new, read-only): asks
+  whether this frame's grant would admit a release before you switch to it. Exit 0 admitted,
+  1 refused, 3 undetermined; it publishes nothing
+  ([FRAME-FLEET-MEMBERSHIP.md](FRAME-FLEET-MEMBERSHIP.md#ask-before-switching-bh-host-release-check)).
+  The operation catalog gains it as wire release 2.37.0.
+- **`bh hq authority status`** also prints `signed`, `signature_status` and
+  `signer_fingerprint`. `signed` is true only when the head's operator signature verified
+  against the host-pinned key, in trusted mode too ([HQ.md](HQ.md)).
+- **Writer placements left behind.** A frame join reports every hive whose writer placement is
+  still on an earlier incarnation of the same frame (`writer_placements` in its JSON, a warning
+  on stderr), and `frame-retire` plan, check and apply warn when the incarnation still holds one,
+  each naming the adopt that moves it. Nothing is refused or written
+  ([FRAME-FLEET-MEMBERSHIP.md](FRAME-FLEET-MEMBERSHIP.md)).
+- **The heartbeat sender** (`renew`, `renew --loop`, `conformance`) now prints the failure's
+  class, a secret-free message, the refusal code and each cause instead of one generic line.
+  Exit codes are unchanged; a script that matched the old fixed text needs a look.
+- **Outside runtimes** get a seat manager, `python -m beadhive.runtime.manager`, with
+  `beadhive.runtime.manager.command()`, `observe()`, `check_launch()` and `hive_dir()`, and an
+  optional runtime capability `check_launch(role)` that the loop calls before a claim
+  ([RUNTIME-INTEGRATION.md](RUNTIME-INTEGRATION.md#the-seat-manager-run-a-loop-scheduled-seat-on-your-host)).
+
+### Platforms
+
+The `beadhive` wheel is pure Python. The Nix packages for aarch64-linux and aarch64-darwin and
+the linux/arm64 container image were **not built** in this release cycle, so nothing is claimed
+for them. What was built, on x86_64 Linux at commit `e5bb47bb` (before the Gas City work landed),
+was the flake's x86_64-linux `beads` 1.3.4 package and the linux/amd64 `core` and `agent` images
+(not run, not published). That image installs `bh` 0.7.1 from PyPI, not this release. The release
+workflow builds no container images.
 
 ## 0.40.5 → 0.41.0 — a pluggable runtime seam, a hard `bd` floor, `hq.path`
 
