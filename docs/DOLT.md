@@ -11,6 +11,11 @@ likely way to misread everything below:
 | module | `store_locator.py` / `dolt_health.py` | `dolt.py` |
 | section | [below](#the-store-engine) | [below](#the-optional-central-server) |
 
+## Supported Dolt version
+
+Beadhive supports Dolt 2.3.5, the version its toolchain pins. Other versions are not yet
+supported. Do not use Dolt 2.4.0 through 2.4.2.
+
 ## The store engine
 
 Every hive's issue data lives in a Dolt database. **Since 0.8.0, a newly onboarded hive lands

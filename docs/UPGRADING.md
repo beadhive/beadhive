@@ -61,6 +61,14 @@ some stores can hold wrong flags, which hides beads from `bd ready`. bd 1.3.4 do
 recompute them on upgrade. Checking the affected stores, and running `bd recompute-blocked`,
 which writes to a live store, is a separate operator decision (bh-8t4u9).
 
+### The supported Dolt version (bh-ejw2v)
+
+Beadhive supports Dolt 2.3.5, the version its toolchain pins. Other versions are not yet
+supported. Do not use Dolt 2.4.0 through 2.4.2.
+
+On a host whose `dolt` does not come from the flake (for example Homebrew), check
+`dolt version`.
+
 ## 0.40.5 → 0.41.0 — a pluggable runtime seam, a hard `bd` floor, `hq.path`
 
 0.41.0 is mostly additive: the runtime seam (Gas City integration, see
