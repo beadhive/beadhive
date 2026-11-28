@@ -23,7 +23,7 @@ from beadhive_hq_storage_dolt import CONFLICT_CODES, DUPLICATE_KEY, error_code
 
 from . import hq_authority_enforce
 from . import hq_authority_guard as guard
-from .dolt_server_version import is_supported_dolt_version
+from .dolt_server_version import refuse_unsupported_dolt_version
 from .host_lease_contracts import HostLease, _parse_stamp
 from .hq_framelease_contracts import HeartbeatLease
 from .hq_hive_policy import project_hive_policies
@@ -320,9 +320,11 @@ class SqlTrustedReceiver:
                     not user.startswith(observer["user"] + "@")
                     or database != observer["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise ReceiverError("trusted observer principal or endpoint mismatch")
+                refuse_unsupported_dolt_version(
+                    version, ReceiverError, "trusted observer principal or endpoint mismatch"
+                )
                 sql.begin()
                 head = sql.head()
                 state, crossref, policies = self.authority.verified_state_at(
@@ -723,9 +725,11 @@ class SqlTrustedReceiver:
                     not user.startswith(observer["user"] + "@")
                     or database != observer["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise ReceiverError("trusted registration observer mismatch")
+                refuse_unsupported_dolt_version(
+                    version, ReceiverError, "trusted registration observer mismatch"
+                )
                 sql.begin()
                 head = sql.head()
                 state, crossref, policies = self.authority.verified_state_at(
@@ -991,9 +995,11 @@ class SqlTrustedReceiver:
                     not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise ReceiverError("trusted observer recovery endpoint mismatch")
+                refuse_unsupported_dolt_version(
+                    version, ReceiverError, "trusted observer recovery endpoint mismatch"
+                )
                 result = sql.result(request_id)
                 if (
                     result is None
@@ -1038,9 +1044,11 @@ class SqlTrustedReceiver:
                     not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise ReceiverError("trusted observer principal or endpoint mismatch")
+                refuse_unsupported_dolt_version(
+                    version, ReceiverError, "trusted observer principal or endpoint mismatch"
+                )
                 sql.begin()
                 head = sql.head()
                 state, _, _ = self.authority.verified_state_at(sql, head, deadline=deadline)

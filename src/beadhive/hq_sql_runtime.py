@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import hq_authority_enforce
 from . import hq_authority_guard as guard
-from .dolt_server_version import is_supported_dolt_version
+from .dolt_server_version import refuse_unsupported_dolt_version
 from .hq_hive_policy import project_hive_policies, validate_sql_hive_policies
 from .hq_sql_deadline import flock_until
 from .hq_sql_runtime_schema import inbox_table, routed_table_valid, routed_to_inbox
@@ -436,9 +436,11 @@ class SqlRuntimeAuthority:
                     not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise SqlRuntimeError("release catalog endpoint identity mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "release catalog endpoint identity mismatch"
+                )
                 return read(sql)
         except SqlRuntimeError:
             raise
@@ -1148,9 +1150,11 @@ class SqlRuntimeAuthority:
                         not user.startswith(observer["user"] + "@")
                         or database != observer["database"]
                         or branch != "main"
-                        or not is_supported_dolt_version(version)
                     ):
                         raise SqlRuntimeError("fresh config fence observer mismatch")
+                    refuse_unsupported_dolt_version(
+                        version, SqlRuntimeError, "fresh config fence observer mismatch"
+                    )
                     sql.use(config["database"])
                     if sql.head() != expected_head or time.monotonic() >= deadline:
                         raise SqlRuntimeError("fresh config head differs from protected projection")
@@ -1182,9 +1186,11 @@ class SqlRuntimeAuthority:
                         not user.startswith(observer["user"] + "@")
                         or database != observer["database"]
                         or branch != "main"
-                        or not is_supported_dolt_version(version)
                     ):
                         raise SqlRuntimeError("fresh runtime observer endpoint mismatch")
+                    refuse_unsupported_dolt_version(
+                        version, SqlRuntimeError, "fresh runtime observer endpoint mismatch"
+                    )
                     if sql.head() != expected_head or time.monotonic() >= deadline:
                         raise SqlRuntimeError("fresh authority head changed before acceptance")
             finally:
@@ -1211,9 +1217,11 @@ class SqlRuntimeAuthority:
                         not user.startswith(route.principal + "@")
                         or database != binding["database"]
                         or branch != "main"
-                        or not is_supported_dolt_version(version)
                     ):
                         raise SqlRuntimeError("fresh public observation principal mismatch")
+                    refuse_unsupported_dolt_version(
+                        version, SqlRuntimeError, "fresh public observation principal mismatch"
+                    )
                     current = sql.public_observation(
                         route.frame_id, route.holder_identity, route.epoch
                     )
@@ -1240,9 +1248,11 @@ class SqlRuntimeAuthority:
                         not user.startswith(binding["user"] + "@")
                         or database != binding["database"]
                         or branch != "main"
-                        or not is_supported_dolt_version(version)
                     ):
                         raise SqlRuntimeError("fresh hive lease principal mismatch")
+                    refuse_unsupported_dolt_version(
+                        version, SqlRuntimeError, "fresh hive lease principal mismatch"
+                    )
                     if sql.hive_lease(prefix) != expected or time.monotonic() >= deadline:
                         raise SqlRuntimeError("protected hive lease changed during read")
             finally:
@@ -1306,9 +1316,11 @@ class SqlRuntimeAuthority:
                     not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise SqlRuntimeError("frame composite endpoint identity mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "frame composite endpoint identity mismatch"
+                )
                 principal = user.split("@", 1)[0]
                 sql.begin()
                 head = sql.head()
@@ -1495,9 +1507,11 @@ class SqlRuntimeAuthority:
             not principal.startswith(binding["user"] + "@")
             or database != binding["database"]
             or branch != "main"
-            or not is_supported_dolt_version(version)
         ):
             raise SqlRuntimeError("HQ runtime principal, database, branch or version mismatch")
+        refuse_unsupported_dolt_version(
+            version, SqlRuntimeError, "HQ runtime principal, database, branch or version mismatch"
+        )
 
     def signature_report_at(self, cursor, revision):
         """The signature verdict of the authority row AS OF `revision`, in either authority
@@ -1567,9 +1581,11 @@ class SqlRuntimeAuthority:
                     not principal.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise SqlRuntimeError("HQ frame principal or runtime endpoint mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "HQ frame principal or runtime endpoint mismatch"
+                )
                 principal_name = principal.split("@", 1)[0]
                 sql.begin()
                 head = sql.head()
@@ -1631,9 +1647,11 @@ class SqlRuntimeAuthority:
                     or not principal.startswith(expected["user"] + "@")
                     or database != expected["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise SqlRuntimeError("frame inbox principal or endpoint mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "frame inbox principal or endpoint mismatch"
+                )
                 sql.begin()
                 if sql.head() != expected_head:
                     raise SqlRuntimeError("HQ authority changed before evidence publication")
@@ -1684,9 +1702,11 @@ class SqlRuntimeAuthority:
                     or not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or not is_supported_dolt_version(version)
                 ):
                     raise SqlRuntimeError("public result principal or endpoint mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "public result principal or endpoint mismatch"
+                )
                 row = sql.result(request_id)
                 if row is None:
                     if time.monotonic() >= deadline:

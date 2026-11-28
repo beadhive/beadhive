@@ -487,16 +487,23 @@ class ReleaseCatalogStore:
             raise CatalogError("release catalog connection unavailable") from None
 
     def _checked(self, connection):
+        from .dolt_server_version import refuse_unsupported_dolt_version
         from .hq_storage_composition import runtime_statements
 
         sql = runtime_statements(connection.cursor())
-        user, database, branch, _version = sql.identity()
+        user, database, branch, version = sql.identity()
         if (
             not str(user).startswith(self._binding["user"] + "@")
             or database != self._binding["database"]
             or branch != "main"
         ):
             raise CatalogError("release catalog principal or endpoint mismatch")
+        # The catalog lives in the HQ runtime database, which every frame reads through
+        # SqlRuntimeAuthority._catalog_read under the same version check (bh-arwla): a server
+        # refused there cannot serve the catalog, so refusing it here too breaks no setup.
+        refuse_unsupported_dolt_version(
+            version, CatalogError, "release catalog principal or endpoint mismatch"
+        )
         return sql
 
     def rows(self, version: str | None = None) -> list[CatalogRow]:
