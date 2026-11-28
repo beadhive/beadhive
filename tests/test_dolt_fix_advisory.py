@@ -8,18 +8,32 @@ operator met the bug as an unexplained hang on 0.7.0's headline feature.
 
 The two properties that matter, and why:
 
-  * it fires on a tagged release <= the last one known to pin old dolt (verified by decoding
-    go.mod at v1.1.0/v1.1.1/v1.1.2 — all three pin the same 2026-06-05 dolt commit);
-  * it stays SILENT on anything it cannot judge. A HEAD build is how an operator picks the fix
-    up ahead of a release — this hive's own Brewfile pins exactly that — so warning on
-    unparseable input would nag the very people who already worked around the problem.
+  * it fires on the tagged releases known to pin old dolt (go.mod at each tag: the 1.1 line
+    through v1.1.2, and v1.2.2, which re-released that line; bh-zl3br);
+  * it stays SILENT on anything it cannot judge. A between-tags build may carry the fix and its
+    version string cannot say, so warning on unparseable input would be a guess.
+
+Silence about a HEAD build is not advice to install one: no message or install doc may tell a
+user to (bh-zl3br), because nothing fixes which Dolt or schema upstream's main branch needs.
 """
 
 from __future__ import annotations
 
-import pytest
+import re
+from pathlib import Path
 
-from beadhive.setup import BD_LAST_RELEASE_WITHOUT_DOLT_FIX, dolt_fix_advisory
+import pytest
+from typer.testing import CliRunner
+
+from beadhive import bd_floor, bd_version, compose, dep_cli
+from beadhive import setup as setup_mod
+from beadhive.setup import (
+    BD_LAST_RELEASE_WITHOUT_DOLT_FIX,
+    SUPPORTED_DOLT_VERSION,
+    dolt_fix_advisory,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
 
 AFFECTED = "bd version 1.1.2 (20e493e56: main@20e493e569c9)"
 HEAD_BUILD = "bd version HEAD-af076b6 (Homebrew: HEAD@af076b628984)"
@@ -39,9 +53,10 @@ NIX_HEAD_BUILD = "bd version 1.1.0 (dev)"
         "bd version 1.1.0 (abc123)",
         "bd version 1.0.5",
         "bd version 0.63.3",
+        "bd version 1.2.2 (6c124203e)",  # the 1.1.2 code under a higher number (bh-zl3br)
     ],
 )
-def test_warns_on_a_tagged_release_at_or_below_the_floor(version):
+def test_warns_on_a_tagged_release_that_pins_old_dolt(version):
     advisory = dolt_fix_advisory(version)
 
     assert advisory is not None
@@ -51,8 +66,12 @@ def test_warns_on_a_tagged_release_at_or_below_the_floor(version):
 @pytest.mark.parametrize(
     "version",
     [
-        HEAD_BUILD,  # the documented escape — must never be nagged
-        NIX_HEAD_BUILD,  # the SAME escape, via the supported Linux toolchain (bh-1drz)
+        HEAD_BUILD,  # a between-tags build cannot be judged from its version
+        NIX_HEAD_BUILD,  # the SAME kind of build, as nixpkgs reports it (bh-1drz)
+        "bd version 1.2.0",  # these two pin dolt v2.2.0, unlike 1.2.2
+        "bd version 1.2.1",
+        "bd version 1.3.0 (f45b249ce)",
+        "bd version 1.3.4 (7ef2fd05e)",
         "bd version 1.1.0-rc1",  # a release candidate is not the release
         "bd version 1.1.0.dev0",
         "bd version 1.1.0+20260805",  # build metadata welded to the number
@@ -95,8 +114,13 @@ def test_the_advisory_names_both_escapes_and_the_dead_end():
     saying that explicitly saves the reader the same dead end."""
     advisory = dolt_fix_advisory(AFFECTED)
 
-    assert "--HEAD" in advisory  # escape 1: a HEAD build
+    words = " ".join(advisory.split())
+    assert f"upgrade to {bd_version.RELEASED_BD_ADVICE}" in words  # escape 1: a RELEASE
+    assert "`bh setup toolchain`" in words  # ... and the pinned way to get one
+    assert "HEAD" not in advisory  # never a build from upstream's main branch (bh-zl3br)
+    assert "back up with your current bd" in words  # the upgrade can migrate a store
     assert "--server" in advisory  # escape 2: external dolt sql-server
+    assert "does not let an older bd claim beads" in words  # ... which keeps the floor
     assert "does NOT help" in advisory  # the dead end, called out
     assert "multi-host sync" in advisory  # why a bh user should care
 
@@ -147,3 +171,84 @@ def test_setup_check_surfaces_the_advisory(monkeypatch, capsys):
     out = capsys.readouterr()
     assert "beads#4770" in (out.out + out.err)
     assert "setup complete" in out.out  # advisory did not turn into a failure
+
+
+# ---- advice about what to install (bh-zl3br) -------------------------------------
+
+
+def test_the_released_bd_advice_covers_the_toolchain_pin_and_the_claim_floor():
+    """One phrase tells users which bd to install. It must name the claim floor's own minor
+    line, and the toolchain pin must sit inside it, or the advice and the flake disagree."""
+    major, minor, patch = bd_floor.MIN_ATOMIC_CLAIM_BD
+    flake = (ROOT / "flake.nix").read_text()
+
+    assert bd_version.RELEASED_BD_ADVICE == (
+        f"a released bd {major}.{minor}.x, {major}.{minor}.{patch} or newer"
+    )
+    assert f"download/v{major}.{minor}." in flake
+    assert dolt_fix_advisory(f"bd version {major}.{minor}.{patch}") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "wanted"),
+    [
+        ("bd", bd_version.RELEASED_BD_ADVICE),
+        ("dolt", f"Dolt {SUPPORTED_DOLT_VERSION}, the supported version"),
+    ],
+)
+def test_every_install_it_yourself_message_says_which_version(name, wanted, monkeypatch):
+    monkeypatch.setattr(compose, "in_container", lambda: False)
+    runner = CliRunner()
+
+    assert f"install {name} yourself ({wanted})" in setup_mod.tool_remedy(name)
+    assert f"For {name}, install {wanted}." in setup_mod._missing_remedy([name], None)
+    for verb in ("show", "install"):
+        result = runner.invoke(dep_cli.app, [verb, name])
+        assert f"Install {wanted}." in result.output, verb
+
+
+def test_a_tool_with_no_stated_version_gains_no_version_line(monkeypatch):
+    monkeypatch.setattr(compose, "in_container", lambda: False)
+
+    assert setup_mod.version_advice("gh") == ""
+    assert "gh yourself and re-run" in setup_mod.tool_remedy("gh")
+    assert "For gh" not in setup_mod._missing_remedy(["gh"], None)
+
+
+#: The shapes a HEAD install instruction takes: the brew flag on either side of the formula,
+#: the Brewfile argument, and prose.
+HEAD_INSTALL_ADVICE = re.compile(
+    r"--HEAD\s+beads|\bbeads\s+--HEAD|args:\s*\[\s*[\"']HEAD"
+    r"|\binstall\s+`?bd`?(\s+yourself,?)?\s+from\s+HEAD",
+)
+
+
+def test_no_message_or_install_doc_tells_a_user_to_install_bd_from_head():
+    """CHANGELOG, spike and design records are history and are not scanned. The upgrade note
+    quotes the retired Brewfile line to say who it applies to, so that one quote is allowed."""
+    paths = [ROOT / name for name in ("README.md", "INSTALL.md", "Brewfile", "justfile")]
+    paths += sorted((ROOT / "docs").glob("*.md"))
+    paths += sorted((ROOT / "src" / "beadhive").rglob("*.py"))
+    paths += sorted((ROOT / "src" / "beadhive" / "assets").rglob("*.md"))
+    retired_quote = '(`brew "beads", args: ["HEAD"]` before this change)'
+
+    found = {
+        str(path.relative_to(ROOT)): match.group(0)
+        for path in paths
+        if (match := HEAD_INSTALL_ADVICE.search(path.read_text().replace(retired_quote, "")))
+    }
+
+    assert found == {}
+
+
+@pytest.mark.parametrize(
+    "retired",
+    [
+        "brew install beads --HEAD",
+        "brew install --HEAD beads",
+        'brew "beads", args: ["HEAD"]',
+        "install `bd` yourself, from HEAD",
+    ],
+)
+def test_the_head_advice_pattern_matches_what_was_retired(retired):
+    assert HEAD_INSTALL_ADVICE.search(retired)

@@ -81,12 +81,17 @@ RUNTIME_PROBES: dict[str, tuple[str, str, list[str]]] = {
 
 # ---- bd/dolt version floor (bh-gnqc) -------------------------------------------
 
-# The last tagged bd release known to embed a dolt WITHOUT the #4770 fix. Every tagged
-# release through this one pins the same dolt commit (1bf533220ab0, 2026-06-05) — 168 commits
-# behind dolt v2.2.0 (2026-07-15), which is where the fix landed. Verified by decoding go.mod
-# at v1.1.0 / v1.1.1 / v1.1.2; the release notes do not mention it. Raise this the moment a
-# tagged bd pins dolt >= 2.2.0 (see bh-bmsg for the re-check log).
+# Which tagged bd releases embed a dolt WITHOUT the #4770 fix, which landed in dolt v2.2.0
+# (2026-07-15). Verified from go.mod at each tag, not from release notes (bh-zl3br, 2026-11-28,
+# repeating bh-bmsg's method for the 1.1 line):
+#   v1.1.0, v1.1.1, v1.1.2, v1.2.2   pin 1bf533220ab0, 168 commits behind dolt v2.2.0
+#   v1.2.0, v1.2.1, v1.3.0           pin a6690826d767, which IS dolt v2.2.0
+#   v1.3.1 through v1.3.4            pin 796d07497741, 159 commits ahead of it
+# The last release of the unbroken affected line:
 BD_LAST_RELEASE_WITHOUT_DOLT_FIX = (1, 1, 2)
+# And the affected ones after it: v1.2.2 is upstream's recovery release, the v1.1.2 code under a
+# higher number. Any release not listed is presumed fixed.
+BD_LATER_RELEASES_WITHOUT_DOLT_FIX = frozenset({(1, 2, 2)})
 DOLT_FIX_VERSION = "2.2.0"
 # The one Dolt version Beadhive supports, and so the only one a message may tell a user to run.
 # Mirrors the toolchain pin in `flake.nix`; tests/test_flake_toolchain.py fails on drift.
@@ -100,10 +105,20 @@ def _bd_release_tuple(version_line: str | None) -> tuple[int, ...] | None:
 
     ``None`` deliberately means "cannot judge", never "bad". The one parsing rule lives in
     :func:`beadhive.bd_version.tagged_release` (shared with :mod:`beadhive.bd_floor`; bh-1drz,
-    bh-5traf), so the two callers cannot drift. A HEAD build is how an operator picks the fix up
-    ahead of a release (that is exactly what this hive's Brewfile pins), so treating unparseable
-    as suspect would warn the very people who already worked around it."""
+    bh-5traf), so the two callers cannot drift. A between-tags build may well carry the fix and
+    its version string cannot say either way, so treating unparseable as suspect would warn
+    without evidence. That is a reason to stay silent about one, not to recommend one."""
     return bd_version.tagged_release(version_line)
+
+
+def version_advice(name: str) -> str:
+    """Which version to install, for a tool bh tells the user to install by hand — ``""`` for
+    a tool it states no version for (bh-zl3br)."""
+    if name == "bd":
+        return bd_version.RELEASED_BD_ADVICE
+    if name == "dolt":
+        return f"Dolt {SUPPORTED_DOLT_VERSION}, the supported version"
+    return ""
 
 
 def dolt_fix_advisory(bd_version: str | None) -> str | None:
@@ -120,9 +135,14 @@ def dolt_fix_advisory(bd_version: str | None) -> str | None:
     Advisory, never blocking: the hang needs a large store to bite, so a small or new hive may
     never see it, and hard-failing setup over a probabilistic issue would be worse than the
     issue. Server mode is offered as the second escape because it moves the dolt version out
-    of bd entirely — the engine that does the transport is then the one the operator runs."""
+    of bd entirely — the engine that does the transport is then the one the operator runs. It
+    does not lift the claim floor (`bd_floor`), which every affected release is below, so the
+    message says that too."""
     release = _bd_release_tuple(bd_version)
-    if release is None or release > BD_LAST_RELEASE_WITHOUT_DOLT_FIX:
+    if release is None or (
+        release > BD_LAST_RELEASE_WITHOUT_DOLT_FIX
+        and release not in BD_LATER_RELEASES_WITHOUT_DOLT_FIX
+    ):
         return None
     shown = ".".join(str(n) for n in release)
     return (
@@ -130,10 +150,19 @@ def dolt_fix_advisory(bd_version: str | None) -> str | None:
         f"    on a large store (upstream beads#4770). {config.BINARY_ALIAS}'s multi-host sync "
         f"runs that pull.\n"
         f"    dolt is compiled into bd, so upgrading the standalone dolt CLI does NOT help.\n"
-        f"    Escapes: install bd from HEAD (`brew install beads --HEAD`), or run bd against an\n"
+        f"    Escapes: upgrade to {version_advice('bd')}. The pinned toolchain "
+        f"includes\n"
+        f"    one (`{config.BINARY_ALIAS} setup toolchain`, needs nix); an already installed "
+        f"toolchain does not\n"
+        f"    move by itself (docs/UPGRADING.md). Upgrading bd can migrate a store's schema, so "
+        f"first push\n"
+        f"    and back up with your current bd, and read bd's 1.3.0 upgrade notes. Or run bd "
+        f"against an\n"
         f"    external dolt sql-server running Dolt {SUPPORTED_DOLT_VERSION} (`bd init --server`), "
         f"which takes\n"
-        f"    the dolt version out of bd's release cadence entirely.\n"
+        f"    the dolt version out of bd's release cadence entirely. That escape does not let an "
+        f"older bd\n"
+        f"    claim beads.\n"
         f"    Beadhive supports Dolt {SUPPORTED_DOLT_VERSION}, the version its toolchain pins. "
         f"Other versions are not\n"
         f"    yet supported. Do not use Dolt 2.4.0 through 2.4.2."
@@ -364,7 +393,13 @@ def _missing_remedy(missing: list[str], manifest) -> str:
     from .compose import in_container  # lazy: setup is imported early, compose pulls in typer/run
 
     if not in_container():
-        return f"  Install the missing tools and re-run `{config.BINARY_ALIAS} setup check`."
+        lines = [f"  Install the missing tools and re-run `{config.BINARY_ALIAS} setup check`."]
+        lines += [
+            f"  For {name}, install {version_advice(name)}."
+            for name in missing
+            if version_advice(name)
+        ]
+        return "\n".join(lines)
 
     lines = ["  This is a Beadhive image — an IMAGE defect, not something to install in here."]
     if manifest is None:
@@ -425,10 +460,11 @@ def tool_remedy(name: str, *, manifest: dict[str, Any] | None = None) -> str:
         return f"`{name}` is not a tracked bh dependency — nothing to install."
 
     if dep.required == deps.ALWAYS:
+        wanted = f" ({version_advice(name)})" if version_advice(name) else ""
         return (
             f"`{config.BINARY_ALIAS} setup toolchain` installs {name} with the rest of the "
             "pinned toolchain via nix (needs nix; see INSTALL.md's managed path), or install "
-            f"{name} yourself and re-run `{config.BINARY_ALIAS} setup check`."
+            f"{name} yourself{wanted} and re-run `{config.BINARY_ALIAS} setup check`."
         )
     if dep.install and dep.install.cmd:
         note = f" {dep.install.note}" if dep.install.note else ""
