@@ -62,8 +62,42 @@ class Env(BaseSettings):
     )
 
 
+# The last ``Env`` built, with the class it was built from and the exact process environment it
+# read (bh-cxjk7). Building ``Env`` costs about a millisecond, and one command reads ``_env``
+# thousands of times (every ``config_path``/``home``/``hq_dir`` lookup). The settings are a
+# function of the class and ``os.environ`` alone, so the memo is reused only while both are
+# unchanged: any set, change or removal of any variable rebuilds it, as does a patched class. A
+# class that can read anything else (an env file, a secrets dir, custom sources) is never memoised.
+_ENV_MEMO: tuple[type[BaseSettings], dict[str, str], BaseSettings] | None = None
+
+
+def _reads_only_os_environ(cls: type[BaseSettings]) -> bool:
+    config = cls.model_config
+    return (
+        not config.get("env_file")
+        and not config.get("secrets_dir")
+        and not config.get("cli_parse_args")
+        and cls.settings_customise_sources.__func__  # type: ignore[attr-defined]
+        is BaseSettings.settings_customise_sources.__func__  # type: ignore[attr-defined]
+    )
+
+
+def _settings(api) -> BaseSettings:
+    global _ENV_MEMO
+    cls = api._Env
+    if not _reads_only_os_environ(cls):
+        return cls()
+    environ = dict(os.environ)
+    memo = _ENV_MEMO
+    if memo is not None and memo[0] is cls and memo[1] == environ:
+        return memo[2]
+    settings = cls()
+    _ENV_MEMO = (cls, environ, settings)
+    return settings
+
+
 def env(api, field: str) -> str | None:
-    value = getattr(api._Env(), field)
+    value = getattr(_settings(api), field)
     if value is not None:
         aliases = api._Env.model_fields[field].validation_alias.choices
         if len(aliases) > 1 and os.environ.get(aliases[0]) is None and os.environ.get(aliases[1]):
