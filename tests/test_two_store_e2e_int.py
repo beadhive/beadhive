@@ -70,10 +70,12 @@ _TIMEOUT = 180
 class GitHubStub:
     """Loopback GitHub REST stub serving one recorded issue page for acme/widget.
 
-    Records every request; ``fail_next`` answers the next N requests with ``fail_status`` (an
-    interrupted pull — a 401 by default, which bd does not retry; a 5xx is retried six times
-    with backoff, ~80 s). Anything but a GET of the issue list is a 404 — so a write attempt
-    would be visible."""
+    Records every request; ``fail_next`` answers the next N issue-list requests with
+    ``fail_status`` (an interrupted pull — a 401 by default, which bd does not retry; a 5xx is
+    retried six times with backoff, ~80 s). Anything but a GET of the issue list is a 404 — so a
+    write attempt would be visible. That includes the best-effort ``GET /repos/{owner}/{repo}``
+    that bd 1.3.3 and later send before the list: bd ignores its failure, so a failure injected
+    there would be absorbed and the pull would succeed."""
 
     def __init__(self) -> None:
         self.page = (FIXTURES / "github-issues-page1.json").read_text()
@@ -94,14 +96,14 @@ class GitHubStub:
 
             def do_GET(self):  # noqa: N802 - http.server API
                 stub.requests.append(("GET", self.path))
+                url = urllib.parse.urlparse(self.path)
+                if not url.path.rstrip("/").endswith("/repos/acme/widget/issues"):
+                    return self._answer(404, '{"message": "Not Found"}')
                 if stub.fail_next:
                     stub.fail_next -= 1
                     return self._answer(stub.fail_status, '{"message": "interrupted"}')
-                url = urllib.parse.urlparse(self.path)
-                if url.path.rstrip("/").endswith("/repos/acme/widget/issues"):
-                    page = urllib.parse.parse_qs(url.query).get("page", ["1"])[0]
-                    return self._answer(200, stub.page if page == "1" else "[]")
-                return self._answer(404, '{"message": "Not Found"}')
+                page = urllib.parse.parse_qs(url.query).get("page", ["1"])[0]
+                return self._answer(200, stub.page if page == "1" else "[]")
 
             def _write(self):
                 stub.requests.append((self.command, self.path))
@@ -533,7 +535,7 @@ def test_bootstrap_order_interrupted_sync_retry_and_wrong_scope_fail_safely(worl
     with pytest.raises(github_projection.ProjectionError):
         _pull(host.entry)
     assert _snapshot(world, host) == before
-    github.fail_next = 0
+    assert github.fail_next == 0  # the injected failure reached the issue list
     assert _pull(host.entry).created == 2
     assert _pull(host.entry).created == 0
     assert _titles(host.public_root) == GITHUB_TITLES and _ids(host.checkout) == {private}

@@ -131,7 +131,7 @@ _FAMILIES: dict[RemoteFamily, RemoteCapabilities] = {
 #: An ``s3://`` URL with a custom endpoint addresses an S3-COMPATIBLE service. Dolt accepts it
 #: (dolthub/dolt#11571, released in 2.3.2); a binary accepting a URL is not proof that a provider
 #: works (bh-hx39m), so this stayed an extension point until bh-82gpi proved it end to end on
-#: the pinned Dolt 2.3.5 / bd 1.3.0 against an S3-compatible endpoint (moto server mode): reconcile,
+#: Dolt 2.3.5 / bd 1.3.0 against an S3-compatible endpoint (moto server mode): reconcile,
 #: push through ``bh hive sync remotes``, fresh clone with identical history, an interrupted push
 #: and its retry, status and doctor (tests/test_hq_dolt_remotes_e2e.py::test_s3_leg_round_trip).
 #: Like plain ``s3://`` it needs server mode (:data:`S3_EMBEDDED`), and there the credentials
@@ -283,7 +283,7 @@ def capabilities_for(family: RemoteFamily) -> RemoteCapabilities:
     return _FAMILIES[family]
 
 
-#: Measured on the pinned bd 1.3.0 (ADR evidence item 10): its EMBEDDED Dolt engine rejects
+#: Measured on bd 1.3.0 (ADR evidence item 10): its EMBEDDED Dolt engine rejects
 #: ``s3://`` at push time ("unknown url scheme: 's3'") although it registers the URL, while the
 #: pinned Dolt 2.3.5 CLI and server speak it. ``aws://`` works in both modes.
 S3_EMBEDDED = RemoteCapabilities(

@@ -66,6 +66,37 @@ printing its `SeatRun`. A real seat only prints, so a runtime that sent the seat
   publication.
 - The frame's Gateway binding needs scope `lifecycle:registration`.
 
+### The managed toolchain moves to `bd` 1.3.4 (bh-8vbci)
+
+The flake now installs `bd` 1.3.4 instead of 1.3.0. **1.3.0 remains supported**: the floor for
+claiming, the release channel minimum and the fence canary ranges are unchanged, so a host that
+does not move keeps working. The qualification (bh-tc117) found no schema change between the two,
+and on disposable external-server stores 1.3.0 kept reading and writing a store that 1.3.4 had
+created or written.
+
+To move a Nix-managed host (installing `bh` alone does not move `bd`):
+
+1. Find the toolchain entry and its **Original flake URL** with `nix profile list`.
+2. If that URL is a channel branch (`latest`, `stable`), run `nix profile upgrade <name>` once
+   the channel carries a release with this change. If it names a commit or an earlier release
+   tag, an upgrade stays on that revision: `nix profile remove <name>`, then
+   `nix profile add github:beadhive/beadhive/<ref>#default` with a ref that has this change.
+   Either way the whole flake toolchain moves to what that ref pins, not only `bd`.
+3. Check that `bd version` reports 1.3.4.
+4. Restart every running `bd serve`: it keeps executing the old binary until then.
+   `bh host beads status --all` lists them. For each, run
+   `bh host beads stop --hive <hive>` and `bh host beads start --hive <hive>`. If `stop` says
+   the host daemon supervises the service, use `bh host beads disable --hive <hive>` and then
+   `bh host beads enable --hive <hive>`
+   ([BEADS-SERVICE.md](BEADS-SERVICE.md#recovery-when-start-is-refused)).
+
+A host whose `bd` does not come from the flake (for example Homebrew) is not moved by this change.
+
+**Moving does not repair stored `is_blocked` flags.** Upstream beads issue #7037 reports that
+some stores can hold wrong flags, which hides beads from `bd ready`. bd 1.3.4 does not
+recompute them on upgrade. Checking the affected stores, and running `bd recompute-blocked`,
+which writes to a live store, is a separate operator decision (bh-8t4u9).
+
 ## 0.40.5 → 0.41.0 — a pluggable runtime seam, a hard `bd` floor, `hq.path`
 
 0.41.0 is mostly additive: the runtime seam (Gas City integration, see
