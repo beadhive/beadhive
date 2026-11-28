@@ -103,15 +103,15 @@ these hold: the gate was taken on this host, that pid no longer exists or is a z
 manager holds the lock, and the manager left no result and no started marker (written before
 any seat is spawned). Anything unsure keeps the turn in flight: another or unknown host, a pid
 that cannot be checked or belongs to another user, a pid reused by a live process. With a
-started marker the manager's own records decide, as before. The pid check needs Linux `/proc`;
-elsewhere such a turn waits for the wall-time cap.
+started marker the manager's own records decide, as before. Some of these turns never end by
+themselves; see [A turn that stays in flight on purpose](#a-turn-that-stays-in-flight-on-purpose).
 
 **What a tester sees.** The bead's turn ends (`harvested … incomplete` in the loop's pass
 record), the bead gets `dispatch:run_failed`, and its gc session is closed. The reason is in the
 cause event, a child of the bead: `bd show <bead>` lists it under CHILDREN as
 `State change: dispatch → run_failed`, and `bd show <event-id>` prints the reason, for example:
 
-```
+```text
 Reason: exit None; action dispatch; gascity: no seat manager started for gc session
 bh-1234… within 300s (plugins.gascity.start_timeout); gc lists it as active. Check the city's
 [providers.bh-seat] command (its interpreter, and --spool /home/me/.beadhive/gascity/spool) and
@@ -126,6 +126,90 @@ before a seat manager started`.
 The session program's own words (for example `refusing to run: spool directory … is group- or
 world-accessible`) go to the pane's stderr; `gc session peek <alias>` shows the pane while it
 is still up. Fix the city before the bead is dispatched again.
+
+### A turn that stays in flight on purpose
+
+One case is never ended by the runtime, **with the wall-time cap on or off**: the session program
+took the gate, then the manager died after the gate and before its lock and its started marker
+(for example while loading config), and the runtime cannot prove that process is gone. That is
+so when the loop runs on a host that is not Linux (no `/proc`), on another host or in another pid
+namespace than the pane, or when the pid has been reused by a live process of the same user.
+
+This is deliberate: a turn left in flight costs a stuck bead, a second seat on the same bead costs
+far more. (An earlier, unreleased version let the cap end such a turn on gc's listing alone, while
+the process might still have been about to start the seat.) The cap does not help: `cancel()` cannot
+confirm the stop and raises, and after 3 tries the loop marks the cap unenforceable for that bead.
+
+**What a tester sees.** The bead stays `in_progress` and in the pass records' `in_flight`, its
+claim keeps being heartbeated, and nothing is harvested. With the cap on, the loop logs
+`runtime_cancel_failed` (`no stop is recorded yet`) and then `wall_time_cap_unenforceable` for the
+bead. The session's gate, `<spool>/<alias>.gate`, reads `"state": "started"`.
+
+**Manual recovery.** Run it on the host where gc runs the panes, as the same user and in the same
+pid namespace (inside the same container, if there is one): `ps` and `pgrep` see only their own
+namespace. It needs `bd`, `jq`, `sha256sum`, `ps`, `pgrep` and `find`. Set `BEAD`, `SPOOL`
+(`plugins.gascity.spool_dir`, default `${BH_HOME:-$HOME/.beadhive}/gascity/spool`) and `STATE`
+(`plugins.gascity.state_dir`, default `${BH_HOME:-$HOME/.beadhive}/seat-manager`), then paste the
+whole block. It is one subshell: every check that does not pass, or cannot be made (a missing
+or unreadable input, a tool that does not run), prints `DO NOT RELEASE: <why>` and leaves the
+subshell before the release. Only when all pass does it replace the gate and print `RELEASED`.
+
+```sh
+( umask 077
+  refuse() { echo "DO NOT RELEASE: $*" >&2; exit 1; }
+  [ -n "${BEAD:-}" ] || refuse "BEAD is not set"
+  [ -d "${SPOOL:-}" ] && [ -r "$SPOOL" ] && [ -x "$SPOOL" ] || refuse "SPOOL is not a readable directory"
+  [ -d "${STATE:-}" ] && [ -r "$STATE" ] && [ -x "$STATE" ] || refuse "STATE is not a readable directory"
+  # 1. The turn's session id (the bead's runtime handle), its gc alias and its start gate.
+  SID=$(bd show "$BEAD" --json | jq -er '(if type=="array" then .[0] else . end).metadata["bh.runtime.handle"].session_id') ||
+    refuse "no runtime handle on $BEAD"
+  case "$SID" in ""|null|*[!A-Za-z0-9._-]*) refuse "unexpected session id '$SID'" ;; esac
+  [ "${#SID}" -le 80 ] || refuse "session id longer than 80 characters"
+  ALIAS=bh-$(printf %s "$SID" | sha256sum | cut -c1-20)
+  case "$ALIAS" in bh-*[!0-9a-f]*) refuse "cannot compute the alias" ;; esac
+  [ "${#ALIAS}" -eq 23 ] || refuse "cannot compute the alias"
+  GATE="$SPOOL/$ALIAS.gate"
+  [ -f "$GATE" ] && [ ! -L "$GATE" ] && [ -r "$GATE" ] || refuse "no readable gate $GATE"
+  [ "$(jq -er .state "$GATE")" = started ] || refuse "gate $GATE does not say \"started\""
+  PID=$(jq -er .pid "$GATE") || refuse "gate $GATE has no pid"
+  case "$PID" in ""|*[!0-9]*) refuse "unexpected pid '$PID' in the gate" ;; esac
+  [ "$PID" -gt 1 ] || refuse "unexpected pid $PID in the gate"
+  # 2. No process for the turn: the gate's pid does not exist and no process names the session.
+  [ "$(ps -o pid= -p "$$" | tr -d ' ')" = "$$" ] || refuse "ps does not work here"
+  [ -z "$(ps -o pid= -p "$PID")" ] || refuse "pid $PID exists: $(ps -o args= -p "$PID")"
+  FOUND=$(pgrep -af -- "$SID") && RC=0 || RC=$?
+  [ "$RC" -eq 1 ] || refuse "pgrep for $SID exited $RC: $FOUND"
+  # 3. No seat was ever started: no started marker and no result for the session.
+  FOUND=$(find "$STATE" -maxdepth 1 -name "$SID-*" \( -name '*.started' -o -name '*.record.json' \) -print) ||
+    refuse "cannot read $STATE"
+  [ -z "$FOUND" ] || refuse "the manager left $FOUND: its records decide, not this procedure"
+  # 4. Release: REPLACE the gate (never delete it) with an "ended" one, owner-only.
+  printf '{"alias": "%s", "state": "ended", "reason": "ended by hand: no seat manager or seat ran for this turn"}\n' \
+    "$ALIAS" > "$GATE.manual" || refuse "cannot write $GATE.manual"
+  mv -f "$GATE.manual" "$GATE" || refuse "cannot replace $GATE"
+  echo "RELEASED $BEAD (gc session $ALIAS)"
+)
+```
+
+Why this is safe: no manager process exists for the turn (step 2); a seat is only ever spawned
+after the started marker is written, and there is none (step 3); and the gate file exists at
+every moment (step 4 renames over it), so no session gc starts later can take it and start a
+manager. Deleting the gate instead would let a relaunched pane start the seat. A gate pid that
+now belongs to another process (reuse) also refuses: wait until that process has exited, or
+leave the turn for the operator. `pgrep` also refuses when any of your own processes has the
+session id on its command line (an editor, a `less`, a shell started with it): close it and run
+the block again. Every refusal leaves the gate untouched.
+
+The running loop's next pass then harvests the turn as failed (`dispatch:run_failed`, reason
+`gascity: ended by hand: …`) and releases the claim; a loop started later that adopts the
+bead's handle does the same. If a gc session for the alias is still listed, `gc session close
+<alias>` in the city closes it; its program finds the turn settled and runs nothing.
+
+**Known limits.**
+
+- Do not change `state_dir` or `BH_HOME` while turns are in flight: a loop restarted with
+  another state directory does not see the manager's records and can read them as absent.
+- Starting a nested tmux server inside a seat is not supported.
 
 ### What the spool file holds, and for how long
 
@@ -145,9 +229,10 @@ restarted, and a session you closed by hand (see [Turn it off](#turn-it-off)). T
 not deleted.
 
 The loop's pre-claim check (and `schedule()`) refuses a spool directory that is not a directory
-owned by you with no group or other access, so no bead is claimed for it. The runtime writes
-through a fresh `O_EXCL | O_NOFOLLOW` temporary file. The session program refuses to run a spool file that is a
-symlink, is not owned by you, or is accessible to group or others, or that sits in such a directory.
+owned by you with no group or other access, so no bead is claimed for it. The runtime writes through
+a fresh `O_EXCL | O_NOFOLLOW` temporary file. The session program refuses to run a spool file that
+is a symlink, is not owned by you, or is accessible to group or others, or that sits in such a
+directory.
 
 In the pane, the manager and the seat get that environment plus gc's own `GC_*` variables
 (including gc's `GC_INSTANCE_TOKEN`) and the terminal variables tmux sets. gc's `BEADS_*`/`BD_*`
@@ -282,9 +367,9 @@ session program would decide showed that, in a real gc tmux pane, the pane's own
 the session is its own while a child of it (as a seat would be) does not.
 
 A started session whose manager dies before it takes its lock, the pid checks (alive, zombie,
-reaped, another host, unknown pid), the race between the end and a late start (both orders), a gc that is down at the deadline or
-the cancel, an exec failure and `gc session new` failing after its session started are covered by
-unit tests only.
+reaped, another host, unknown pid), the race between the end and a late start (both orders), a gc
+that is down at the deadline or the cancel, an exec failure and `gc session new` failing after its
+session started are covered by unit tests only.
 
 Things seen on the way that a tester will see too:
 

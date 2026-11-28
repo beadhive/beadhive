@@ -22,9 +22,12 @@ that is a release decision.
   it; a cancellation turn at the wall-time cap; a restarted loop adopting a live session; and the
   strict conformance kit with `--loop` (`GO`). A turn whose seat manager never starts (a broken
   provider command) ends after `plugins.gascity.start_timeout` with its reason on the bead's
-  cause, decided through a start gate so a late session cannot start the seat (bh-u7ywc3). The
-  package README has the evidence and what was not verified. It is a functional loop, not a
-  validated integration.
+  cause, decided through a start gate so a late session cannot start the seat (bh-u7ywc3). A
+  turn whose manager died after the gate and before its lock, where the runtime cannot prove
+  that process gone (a host that is not Linux, a different host or pid namespace, a reused pid),
+  stays in flight on purpose, with the wall-time cap on or off; the package README gives the
+  manual recovery. The package README has the evidence and what was not verified. It is a
+  functional loop, not a validated integration.
 - **gc writes to bead stores by itself.** Gas City 1.5.1 runs `bd recompute-blocked` on `gc
   start` and `gc rig add` for each Dolt-backed bd scope it treats as its own (see
   [bh-kf8d3](spikes/bh-kf8d3-gas-city-remote-url-token.md) and bh-1kvun's notes). The runtime runs
