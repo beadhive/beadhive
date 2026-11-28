@@ -4252,7 +4252,7 @@ class TrackerSyncConfig(_QuietSection):
 
 # ---- plugins / plugin_kernel (plugin-kernel-v1-adr.md section 6) -----------------
 
-_PLUGIN_ID_RE = re.compile(r"[a-z][a-z0-9-]*")
+PLUGIN_ID_RE = re.compile(r"[a-z][a-z0-9-]*")
 _CAPABILITY_KEY_RE = re.compile(r"[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+@[1-9][0-9]*")
 
 
@@ -4285,6 +4285,30 @@ class PluginsConfig(_QuietSection):
     )
 
 
+#: Ids core owns: every built-in namespace above, plus the built-in manifest with none. A
+#: third-party plugin owns none of them, and no per-hive ``plugins`` block may name one.
+RESERVED_PLUGIN_IDS: frozenset[str] = frozenset(
+    {info.alias or name for name, info in PluginsConfig.model_fields.items()} | {"pants"}
+)
+
+#: Value-free statement of the per-hive key rule, for diagnostics.
+HIVE_PLUGINS_HINT = (
+    "managed_repos[].plugins keys must be third-party plugin ids (lowercase letters, digits and "
+    "'-'); a built-in plugin keeps its own settings keys"
+)
+
+
+def _third_party_plugin_keys(schema: dict[str, Any]) -> None:
+    """State the per-hive ``plugins`` key rule in the published JSON Schema, as the validator
+    enforces it. Stated from the field's first release: adding it later would narrow it."""
+    for branch in schema["anyOf"]:
+        if branch.get("type") == "object":
+            branch["propertyNames"] = {
+                "pattern": f"^{PLUGIN_ID_RE.pattern}$",
+                "not": {"enum": sorted(RESERVED_PLUGIN_IDS)},
+            }
+
+
 class PluginKernelSection(_QuietSection):
     """``plugin_kernel`` — core-owned discovery policy, enablement and owner selection.
 
@@ -4307,7 +4331,7 @@ class PluginKernelSection(_QuietSection):
     @field_validator("enabled")
     @classmethod
     def _plugin_id_keys(cls, value):
-        if any(not _PLUGIN_ID_RE.fullmatch(key) for key in value):
+        if any(not PLUGIN_ID_RE.fullmatch(key) for key in value):
             raise ValueError("plugin_kernel.enabled keys must be plugin ids")
         return value
 
@@ -4315,7 +4339,7 @@ class PluginKernelSection(_QuietSection):
     @classmethod
     def _owner_rows(cls, value):
         for key, owner in value.items():
-            if not _CAPABILITY_KEY_RE.fullmatch(key) or not _PLUGIN_ID_RE.fullmatch(owner):
+            if not _CAPABILITY_KEY_RE.fullmatch(key) or not PLUGIN_ID_RE.fullmatch(owner):
                 raise ValueError(
                     "plugin_kernel.capability_owners must map capability.id@MAJOR to a plugin id"
                 )
@@ -4708,6 +4732,15 @@ class ManagedRepoEntry(_Section):
         "(upstream is a read rail; nothing yet consumes it as a push/PR target).",
     )
 
+    @field_validator("plugins")
+    @classmethod
+    def _third_party_plugin_ids(cls, value):
+        if value is not None and any(
+            not PLUGIN_ID_RE.fullmatch(key) or key in RESERVED_PLUGIN_IDS for key in value
+        ):
+            raise ValueError(HIVE_PLUGINS_HINT)
+        return value
+
     @field_validator("kind", "furnish", "contribution", mode="before")
     @classmethod
     def _empty_string_is_unset(cls, v):
@@ -4741,6 +4774,13 @@ class ManagedRepoEntry(_Section):
     )
     hitch: HitchConfig | None = Field(None, description="Per-hive `hitch` section override.")
     herdr: HerdrConfig | None = Field(None, description="Per-hive `herdr` section override.")
+    plugins: dict[str, dict[str, Any]] | None = Field(
+        None,
+        description="Per-hive settings of third-party plugins, `plugins.<plugin_id>`, merged "
+        "over the top-level block (the hive value wins). Settings never enable a plugin. Built-in "
+        "plugin ids are refused. No secrets. Absent = the top-level block alone.",
+        json_schema_extra=_third_party_plugin_keys,
+    )
     dolt_remote: DoltRemoteDescriptor | None = Field(
         None,
         description="HQ-declared desired Dolt remote (dolt-remote-descriptor/v1); absent keeps "

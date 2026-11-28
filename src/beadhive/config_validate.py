@@ -19,6 +19,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from pydantic import ValidationError
 
 from .config import _problem
+from .modules.config.application import plugin_settings
 from .modules.config.contracts import SCHEMA_VERSION, BeadhiveConfig
 from .modules.config.domain.runtime_names import validate_runtime_name
 
@@ -173,6 +174,15 @@ def runtime_problems(validated: BeadhiveConfig) -> list[dict]:
         except ValueError as exc:
             problems.append(_problem("error", f"`{scope}`: {exc}"))
     return problems
+
+
+def plugin_settings_problems(cfg) -> list[dict]:
+    """Errors from the checks third-party plugins declare for their `plugins.<id>` settings
+    (host-wide and each hive's merged view), naming keys and never values.
+
+    Separate from :func:`validate_config` on purpose: the frame heartbeat reports that verdict,
+    and a plugin's own check must not decide a frame's eligibility."""
+    return [_problem("error", row.render()) for row in plugin_settings.check_config(cfg)]
 
 
 def validate_config(cfg) -> list[dict]:

@@ -21,6 +21,7 @@ from .beadyard_identity import (
 from .beadyard_identity_file import read_identity
 from .hq_document_validation import (
     DocumentValidationError,
+    check_publication_plugin_settings,
     validate_documents,
     validate_repair_carrier,
 )
@@ -277,6 +278,13 @@ class GitFleetConfigRevisionStore:
             raise FleetConfigError("configuration publication requires operator custody")
         if previous_sha != expected_revision:
             raise FleetConfigError("expected configuration revision changed")
+        try:
+            check_publication_plugin_settings(
+                documents,
+                tuple(FleetConfigDocument(**doc) for doc in previous.get("documents", ())),
+            )
+        except DocumentValidationError as exc:
+            raise FleetConfigError(str(exc)) from None
         try:
             proposed_id = validate_publication_identity(
                 tuple(FleetConfigDocument(**doc) for doc in previous.get("documents", ())),

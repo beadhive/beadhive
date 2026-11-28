@@ -3053,7 +3053,7 @@
         "rationale": "retained legacy capability outside the work/telemetry/plugin migration batch; removal requires a separately bounded port and its reverse-dependent compatibility closure"
       }
     ],
-    "test_config_importer_count": 186,
+    "test_config_importer_count": 187,
     "test_config_importers": [
       "tests/contracts/test_config_contract_compatibility.py",
       "tests/contracts/test_config_resolution_compatibility.py",
@@ -3206,6 +3206,7 @@
       "tests/test_otel_lgtm.py",
       "tests/test_otel_verify.py",
       "tests/test_plugin_cli.py",
+      "tests/test_plugin_settings.py",
       "tests/test_plugins.py",
       "tests/test_precious.py",
       "tests/test_publish_boundary.py",

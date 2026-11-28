@@ -1280,7 +1280,8 @@ def _commit_if_dirty(hq_dir: Path, message: str) -> None:
     # The checkout is a Git mirror of HQ documents. Validate every canonical
     # source before git add/commit, including unchanged files that a later push
     # would otherwise carry as a usable fleet view.
-    from .hq_document_validation import validate_document
+    from .hq_document_validation import check_publication_plugin_settings, validate_document
+    from .modules.config.domain.ports import FleetConfigDocument
 
     candidates = [hq_dir / "fleet.yaml", hq_dir / "allowed_signers"]
     candidates.extend(sorted(hq_dir.glob("workspace*.toml")))
@@ -1289,6 +1290,15 @@ def _commit_if_dirty(hq_dir: Path, message: str) -> None:
     for path in candidates:
         if path.is_file():
             validate_document(path.relative_to(hq_dir).as_posix(), path.read_text())
+    fleet = hq_dir / "fleet.yaml"
+    if fleet.is_file():  # this commit publishes it: check the plugin settings it changes
+        committed = _git(["show", "HEAD:fleet.yaml"], hq_dir)
+        check_publication_plugin_settings(
+            (FleetConfigDocument("fleet.yaml", fleet.read_text()),),
+            ()
+            if committed.returncode
+            else (FleetConfigDocument("fleet.yaml", committed.stdout or ""),),
+        )
     status = _git(["status", "--porcelain"], hq_dir)
     if not (status.stdout or "").strip():
         return
