@@ -160,7 +160,8 @@ refuses them (`runtime_conflict`) rather than dropping them.
          runtime: gascity  # this hive only; `work.runtime` at the top level sets the host default
    ```
 
-   `bh config set work.runtime gascity` is the host-level form.
+   `bh config set work.runtime gascity` is the host-level form. What your runtime needs besides
+   its name goes in its [plugin settings](#plugin-settings).
 4. **Check it resolves.** Run `bh hive ready` from inside the hive checkout (it takes no hive
    argument). It reports `work.runtime` as missing, naming the runtime
    and the entry-point group, when it does not.
@@ -193,6 +194,90 @@ fails closed there, with the list of registered names.
 > as `gascity` is accepted by `bh` itself, but an external validator of the published schema
 > rejects it until the next contract major. That follow-up is tracked as `bh-esnpc`. It is a
 > next-major item, not a blocker for Mode 1.
+
+### Plugin settings
+
+A runtime reads its own settings from `plugins.<plugin_id>`, host-wide and per hive, with one
+call. Use it with the `(cfg, entry)` your factory is given:
+
+```python
+from beadhive.runtime import plugin_settings, register_runtime
+
+def make_gascity(cfg, entry):
+    settings = plugin_settings(cfg, entry, "gascity")   # {} when nothing is configured
+    return GasCityRuntime(
+        city_path=settings.get("city_path"),
+        baml_required=settings.get("baml_required", False),
+    )
+```
+
+`plugin_settings(cfg, entry, plugin_id)` returns a fresh plain dict: the top-level
+`plugins.<plugin_id>` block with the hive entry's own `plugins.<plugin_id>` merged over it
+(mappings key by key, lists and scalars replace, **the per-hive value wins**). `cfg` and `entry`
+may each be `None`. It reads only what you pass it, so pass the loaded config and the hive entry
+rather than reading config files yourself, and never another plugin's block. A `plugin_id` that
+is built in, or is not lowercase letters, digits and `-`, is a `ValueError`. When your package
+[declares a check](#declaring-how-settings-are-checked), the merged settings must pass it, else
+the call raises `beadhive.runtime.PluginSettingsError`, a `ValueError` naming the refused keys
+and never their values; raised from your factory, it fails the loop start with
+`runtime_unavailable`. When nothing is configured the call returns `{}` without running the
+check, so your code must still handle a missing required setting.
+
+The id is yours to choose and need not equal the runtime name, though using the same name is
+clearest. Settings never select or enable your runtime: that is `work.runtime`. They are not for
+secrets: keep a reference (an environment variable name, a file path) and resolve it yourself.
+Where the blocks live, who may set them and what to do before a fleet uses per-hive blocks are in
+[CONFIGURATION.md](CONFIGURATION.md#third-party-plugin-settings).
+
+The [seat manager](#the-seat-manager-run-a-loop-scheduled-seat-on-your-host) runs in its own
+process and does not read your block. Pass what it needs as arguments to `manager.command()`.
+
+#### Declaring how settings are checked
+
+Declare a [JSON Schema](https://json-schema.org/) (Draft 2020-12) in a `beadhive.plugin_settings`
+entry point **named after the plugin id**. The object is the schema mapping, or a callable with
+no arguments that returns it:
+
+```toml
+[project.entry-points."beadhive.plugin_settings"]
+gascity = "gc_runtime.settings:Settings.model_json_schema"   # or "gc_runtime.settings:SCHEMA"
+```
+
+```python
+from pydantic import BaseModel, ConfigDict, Field
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid")   # refuse a typo'd key by name
+    city_path: str | None = Field(None, pattern="^/")
+    baml_required: bool = False
+```
+
+Beadhive imports only the entry point named after a plugin that a config block names, and only
+when it judges or reads those settings, never at config load
+([the table](CONFIGURATION.md#third-party-plugin-settings) lists where). Naming `plugins.<id>` in
+a config is enough: any installed package's entry point of that name is imported, **whatever
+`plugin_kernel.allow_external_entry_points` says**. Your check is third-party code running inside
+`bh`, so keep its module cheap to import and free of side effects: it is imported by
+`bh config set`, `bh config validate` and a fleet config publication.
+
+The check is a schema and not a function over the values, on purpose: Beadhive writes every
+message from the failing key and your schema's constraint, so a refused value cannot be echoed.
+What that means for the schema:
+
+- Only the schema runs. A pydantic validator in your model does not. Check what a schema cannot
+  express (a path that must exist) in your runtime, and do not put the value in the error.
+- Your constraints (`type`, `enum`, `const`, `pattern`, bounds) are printed to the operator, so
+  never build them from a secret or from the operator's own values.
+- Declare setting names under `properties`. An undeclared key below the first level prints as
+  `<item>`.
+- `default` values are not applied to what `plugin_settings` returns, and `format` is not
+  enforced. `$ref` must point inside the schema (`#/...`).
+- Keep `required` for keys every block must hold. It applies to the top-level block alone as well
+  as to each overriding hive's merged settings. A key that differs per machine can be `required`:
+  a fleet publication does not refuse its absence, and each host's validation does.
+- An `anyOf`/`oneOf` is reported against the one branch whose type fits the value, so an optional
+  nested model names the failing key inside it. When several branches fit, the key holding the
+  `anyOf` is named.
 
 ### The `Runtime` protocol
 
@@ -370,7 +455,7 @@ written as a cause, because causes are the loop's.
 **Launch checks.** Pass `baml_required=True` (`--baml-required`) to get the per-role qualified
 launch checks of `bh work loop --baml-required`. The loop still refuses `--baml-required` for a
 plugin runtime (`runtime_conflict`), because the protocol has no way to pass it on, so the runtime
-decides this itself, for example from its own settings. Plugin settings are `bh-ztn8n`.
+decides this itself, for example from its own [plugin settings](#plugin-settings).
 
 **One seat per loop session.** Everything is keyed on the **loop's** session id, never on the
 host's session id or alias. The manager holds an exclusive lock for that id while it runs. A

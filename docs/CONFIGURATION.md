@@ -438,10 +438,142 @@ diagnostics, recovery, and the separate rollout gate for a live hive — is in t
 `plugins.<plugin_id>` is the canonical, plugin-owned namespace (the legacy top-level `hitch`,
 `orca`, `repowise`, `herdr` and `observaloop` sections remain its compatibility aliases). Built-in
 fragments are validated against their published `plugin-config-<id>-v1` schema; an unknown plugin
-id is kept as opaque, inactive data. `plugin_kernel` is core-owned discovery policy:
+id is kept as inactive data, which an installed [third-party plugin](#third-party-plugin-settings)
+may read and check. `plugin_kernel` is core-owned discovery policy:
 `enabled.<plugin_id>` (a boolean override; `false` always wins), `capability_owners`
 (`capability.id@MAJOR` to plugin id) and `allow_external_entry_points` (default `false`). Both
 are **host-owned**: a fleet push cannot switch a plugin on. Both are absent by default.
+
+#### Third-party plugin settings {#third-party-plugin-settings}
+
+A third-party plugin, such as a [runtime package](RUNTIME-INTEGRATION.md#plugin-settings), owns
+`plugins.<plugin_id>`. It can be set at the top level, for every hive, and again on one hive's
+`managed_repos` entry (`managed_repos[].plugins.<plugin_id>`):
+
+| Where it is set | Key | Value |
+|---|---|---|
+| top level | `plugins.gascity.city_path` | `/srv/city` |
+| top level | `plugins.gascity.limits.sessions` | `4` |
+| hive `tl`'s entry | `plugins.gascity.limits.sessions` | `1` |
+
+For hive `tl` the effective settings are `{city_path: /srv/city, limits: {sessions: 1}}`; every
+other hive gets `{city_path: /srv/city, limits: {sessions: 4}}`.
+
+- **Merge.** The hive block is merged over the top-level one: mappings merge key by key, lists
+  and scalars replace. **The per-hive value wins**, also over a value the host set itself. A hive
+  cannot remove an inherited key (`null` replaces the value with null).
+- **Ids.** A plugin id is lowercase letters, digits and `-`. A per-hive `plugins` block refuses
+  the ids of built-in plugins (`herdr`, `hitch`, `observaloop`, `orca`, `repowise`, `pants`,
+  `tracker-github`, `beadlog-xtdb`). Their existing keys are unchanged, and a fleet push still
+  cannot switch one on. Each per-hive block must be a mapping. The published config schema states
+  the same id rule.
+- **Settings never enable anything.** No block, key or value (not even `enabled: true`) selects a
+  runtime, enables a plugin or imports its code at config load. A runtime is selected only by
+  [`work.runtime`](#workruntime--what-wakes-the-lifecycle). Absent settings change nothing.
+- **Who may set what.** A top-level third-party block belongs to neither partition: `fleet.yaml`
+  may declare it and a host's `config.yaml` may add or override keys (the host wins over the
+  fleet there). Put machine-specific values, such as local paths, in the host block.
+  `managed_repos` is fleet-owned, so when a fleet exists a per-hive block lives in `fleet.yaml`
+  and **a host cannot override it**.
+- **Values** must be plain JSON data (the published `fleet.json` refuses dates and non-string
+  keys).
+
+**No secrets.** Never put a token, password or private key in these settings, or in any other
+config key. Config files are copied, committed to HQ and read by every host, `bh config get` and
+`show` print them, and `bh config set` echoes each value it accepts. Store a *reference* instead,
+such as the name of an environment variable, a keyring record or a file path, and let the plugin
+resolve it where it runs. The SQL HQ additionally refuses to publish keys named `password`,
+`secret`, `token`, `api_key`, `private_key` or `credential` and URLs with credentials. Do not
+rely on that: it is not a secret scanner.
+
+**Setting and reading.**
+
+```sh
+bh config set plugins.gascity.city_path /srv/city                        # this host
+bh config set plugins.gascity.city_path /srv/city --scope fleet          # fleet.yaml
+bh config set hives.tl.plugins.gascity.limits.sessions 1                 # one hive (fleet.yaml)
+bh config get plugins.gascity --hive tl                                  # as the hive sees it
+bh config validate
+```
+
+`hives.<id>.…` writes `fleet.yaml`. A standalone host with no `fleet.yaml` has no such target:
+add the `plugins:` block to the hive's existing `managed_repos` entry in `config.yaml` by hand,
+then run `bh config validate`.
+
+**Checks.** A plugin may declare a JSON Schema for its settings
+([how to declare one](RUNTIME-INTEGRATION.md#declaring-how-settings-are-checked)). Without a
+declared check, including on a host that does not have the plugin installed, the block is
+accepted as data.
+
+**A check is third-party code, and naming a plugin in config runs it.** When a config has a
+`plugins.<plugin_id>` block, top-level or per hive, each operation in the table below that judges
+or reads that block imports the `beadhive.plugin_settings` entry point of that name from any
+installed package, and calls it if it is callable. It runs in the `bh` process with the
+operator's permissions, including on the host that publishes the fleet config.
+**`plugin_kernel.allow_external_entry_points` does not control this**: it governs only the plugin
+kernel's manifest discovery, so `false` (its default) does not stop the import, and neither does
+`plugin_kernel.enabled.<plugin_id>: false`. To stop it, uninstall the package. Install only
+packages you trust.
+
+With a declared check:
+
+| Where | What is judged | On a failure |
+|---|---|---|
+| config load, HQ document reads | nothing: the plugin is not even looked up | config always loads |
+| `bh config set` (and the MCP `config_set` tool) | the result of the write, for each plugin whose block it touches: the layer written (`--scope fleet` and `hives.<id>`: the fleet document alone; host: the host over the fleet) | refused, nothing written, when the problem is at or under the key being set, or on a parent of it below the plugin block (see below); any other problem in that plugin is a warning. `unset` is never checked |
+| `bh config validate` | the merged config: each top-level block, and each overriding hive's merged settings | error, exit 1 |
+| publishing the fleet config to HQ | the fleet document's blocks and per-hive merges, only for a plugin whose settings this publication changes | the publication is refused |
+| [`beadhive.runtime.plugin_settings()`](RUNTIME-INTEGRATION.md#plugin-settings) | the merged settings that call returns | `PluginSettingsError` |
+
+- **A refused value is never printed.** Messages name the key and the schema's own constraint,
+  for example `plugins.gascity.city_path: refused by the plugin's check (type: "string")`. A key
+  nested below a plugin's direct settings that the schema does not itself name (an entry of a
+  map-valued setting) is shown as `<item>`.
+- **Adding keys one at a time.** A missing required key does not block setting a different key
+  of the same block; it is a warning until it is added. The same holds for a parent that only
+  waits for more keys (`required`, `dependentRequired`, `minProperties`, or an `anyOf`/`oneOf`
+  with a branch that lacks nothing but keys).
+- **A wrong parent is refused.** `bh config set plugins.gascity.limts.sessions 3` creates `limts`,
+  and `plugins.gascity.city_path.x /a` turns `city_path` into a mapping. When the schema does not
+  allow that parent, and more keys could not make it valid, nothing is written. This holds for
+  every layer, and the refusal names the parent as you typed it. One limit: a constraint on the
+  **plugin block as a whole** that no single key accounts for, such as `maxProperties` or `not`
+  on the block, is only a warning for a write of a key below it. `bh config validate` reports it
+  as an error.
+- **The fleet document is only one layer**, because each host may add keys of its own. So a
+  publication, and a `--scope fleet` or `hives.<id>` write, do not refuse a failure that more
+  keys could cure: a missing `required` or `dependentRequired` key, `minProperties`, or an
+  `anyOf`/`oneOf` about the block as a whole. `bh config validate` and `plugin_settings()` on a
+  host see the merged settings and do report them.
+- **The top-level block is judged on its own too**, because a hive without an override reads
+  exactly that. A key the schema `required`s must be in it even if every overriding hive sets it.
+- **A broken check fails closed.** If the declared check cannot be loaded or run (the import or
+  the callable raises, the result is not a valid JSON Schema, it uses a `$ref` outside itself,
+  evaluation raises, or two installed packages declare the same id), every row above that judges
+  that plugin refuses, naming only the exception type. Load, `unset` and unrelated keys keep
+  working. Upgrade or uninstall the package.
+- **Publication uses the publisher's installed plugin.** A publisher without it publishes the
+  block unjudged. Settings a publication leaves unchanged are not judged again, so a new or
+  stricter plugin cannot block an unrelated publication, and removing a block is never judged.
+  A change to a plugin's settings is judged as a whole, so a bad value that is already committed
+  must be fixed (or removed) in the same or an earlier publication. The same applies to the HQ
+  Git mirror commit, where "unchanged" is measured against its `HEAD`.
+- The frame heartbeat's config verdict does not run plugin checks.
+
+**Before using a per-hive block on a shared fleet, upgrade every host and service that reads the
+fleet config.** To a `bh` without this feature, **one `managed_repos[*].plugins` block on one hive
+makes the whole `fleet.yaml` invalid**: not that hive alone, and not only plugin commands. Checked
+on the source from just before this feature (`ca1666ef`), with such a block in a local
+`fleet.yaml`:
+
+| Effect | Checked how |
+|---|---|
+| config load fails, so `bh config validate`, `bh config get delimiter` and `bh hive list` all exit 1 with `fleet document invalid at managed_repos.<item>: schema_additionalProperties` | run |
+| the frame's `host-config-partition` check, part of the config verdict its heartbeat reports, is `fail` | that check run directly; what a failed check then does to the frame's eligibility was **not** run |
+| HQ reads are refused: the signed Git store and the SQL store both validate the committed `fleet.yaml` with the function that refuses it | the two validation functions run directly; a read from a live HQ of either kind was **not** run |
+
+A top-level `plugins.<plugin_id>` block was already accepted by that source. Publishing fleet
+config remains an operator action.
 
 `plugins.tracker-github` configures the GitHub tracker adapter. Every switch is off and every
 boolean is strict (`"false"` is invalid, not truthy). There is no `repo` key: owner and
@@ -943,8 +1075,10 @@ bh config get backfill.collate.areas --hive wd        # the effective value ...
 
 The overlay is host-owned: `--scope fleet` writes to `backfill.hives.*` are refused, so a fleet
 push cannot enable bead creation for a hive. `bh config get <key> --hive <hive>` reads a key as
-that hive sees it (`--scope` cannot be combined with it); keys outside `backfill` report the layer
-`config`.
+that hive sees it (`--scope` cannot be combined with it). A `plugins.*` key shows the hive's
+[third-party plugin settings](#third-party-plugin-settings) merged over the top-level ones (layer
+`managed_repos[].plugins` when the hive sets it, else `config`). Other keys outside `backfill`
+report the layer `config`.
 
 ### `backfill.timeline.gapfill` {#backfill-timeline-gapfill}
 
@@ -1040,7 +1174,9 @@ forcing a string `"true"` / `"true"` without coercion.
 **Validation:** `otel.protocol` is validated against `grpc | http/protobuf` (error + no
 write on mismatch). Any `*.enabled` key must receive a boolean (error otherwise), and a JSON
 write to `work.routing.tiers` validates every model, bound, and endpoint before persisting.
-Unknown config sections produce a warning but the write proceeds.
+A write under a [third-party plugin's settings](#third-party-plugin-settings) also runs the check
+that plugin declares, and never echoes a value it refuses. Unknown config sections produce a
+warning but the write proceeds.
 
 ```sh
 bh config set otel.enabled true
