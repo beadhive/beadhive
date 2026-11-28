@@ -347,7 +347,7 @@ def impl_loop(
 
     launch_contexts = None
     if baml_required:
-        from . import role_execution, source_descriptors
+        from . import role_execution
 
         if seat_binary:
             api.typer.echo(
@@ -355,44 +355,15 @@ def impl_loop(
                 err=True,
             )
             raise api.typer.Exit(1)
-        resolved_harness = harness or api.config.harness_name(cfg, entry)
-        hive_identity = api.registry.hive_key(entry)
-        sources = source_descriptors.resolve_named_hive_sources(hive_identity, cfg=cfg)
-        if sources.decision is not source_descriptors.ResolutionDecision.AVAILABLE:
-            reason = sources.reasons[0].value if sources.reasons else "source_unavailable"
-            api.typer.echo(f"✗ source_descriptor_refused: {reason}", err=True)
-            raise api.typer.Exit(1)
-        descriptor = sources.descriptor
-        if descriptor is None or descriptor.identity.registered_identity != hive_identity:
-            api.typer.echo("✗ source_descriptor_refused: conflicting_context", err=True)
-            raise api.typer.Exit(1)
-
-        launch_contexts = {}
-        for role in sorted(set(localloop.ROLE_FOR_ACTION.values())):
-            try:
-                plan = role_execution.resolve_headless_plan(
-                    role,
-                    resolved_harness,
-                    cfg,
-                    explicit_harness=True,
-                    baml_required=True,
-                    no_hitch=True,
-                )
-            except role_execution.RoleLaunchRefused as exc:
-                api.typer.echo(f"✗ {exc.code}: {exc.detail}", err=True)
-                raise api.typer.Exit(1) from None
-            artifact = plan.artifact
-            if artifact is None:
-                api.typer.echo("✗ artifact_missing: qualified BAML artifact required", err=True)
-                raise api.typer.Exit(1)
-            launch_contexts[role] = localloop.SeatLaunchContext(
-                command=str(artifact.binary),
-                bundle="",
-                hive=descriptor.identity.registered_identity,
-                driver=role_execution.BAML_DRIVER,
-                provider=artifact.provider,
-                manifest_digest=artifact.manifest_digest,
+        try:
+            launch_contexts = localloop.baml_launch_contexts(
+                cfg,
+                hive_identity=api.registry.hive_key(entry),
+                harness=harness or api.config.harness_name(cfg, entry),
             )
+        except role_execution.RoleLaunchRefused as exc:
+            api.typer.echo(f"✗ {exc.code}: {exc.detail}", err=True)
+            raise api.typer.Exit(1) from None
 
     rt = _loop_runtime(api, cfg, entry, seat_binary=seat_binary, launch_contexts=launch_contexts)
     driver = localloop.LocalLoop(

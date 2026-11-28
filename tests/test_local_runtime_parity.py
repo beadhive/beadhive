@@ -297,7 +297,7 @@ def _reference_spawn_and_harvest(
         if cause:
             causes.append((BEAD, cause, _legacy_cause_reason(cls, seat.proc.returncode, action)))
             report.causes += ((BEAD, cause),)
-        localloop._journal_harvest(seat, cls, reap)
+        localloop.journal_harvest(seat, cls, reap)
         return seat, cls
 
     seat, cls = _run(go())
