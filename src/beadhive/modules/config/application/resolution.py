@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -164,7 +164,47 @@ def _defaults() -> dict[str, Any]:
     return _PureBeadhiveConfig().model_dump(mode="python", by_alias=True)
 
 
+def _dotted_prefixes(path: str) -> Iterator[str]:
+    """Every ``prefix`` with ``path.startswith(prefix + ".")``, shortest first."""
+    index = path.find(".")
+    while index != -1:
+        yield path[:index]
+        index = path.find(".", index + 1)
+
+
 def _record_layer(
+    provenance: dict[str, ValueProvenance],
+    overlay: Mapping[str, Any],
+    layer: SourceLayer,
+) -> None:
+    """Record ``overlay``'s leaves, dropping each recorded path they equal, contain or extend.
+
+    One pass over the recorded paths with set lookups, instead of one pass per leaf (306 default
+    leaves made that ~20 ms per config load, bh-cxjk7). It gives the same result as the per-leaf
+    rule in ``_record_layer_per_leaf`` whenever no two of the overlay's own leaves overlap, which
+    only dotted mapping keys can cause; that case takes the per-leaf rule itself.
+    """
+    paths = [path for path, _value in _leaf_items(overlay)]
+    leaves = set(paths)
+    ancestors = {prefix for path in paths for prefix in _dotted_prefixes(path)}
+    if len(leaves) != len(paths) or not leaves.isdisjoint(ancestors):
+        _record_layer_per_leaf(provenance, overlay, layer)
+        return
+    for existing in tuple(provenance):
+        if _overlaps(existing, leaves, ancestors):
+            del provenance[existing]
+    for path in paths:
+        provenance[path] = ValueProvenance(layer=layer, source_key=f"{layer.value}.{path}")
+
+
+def _overlaps(existing: str, leaves: set[str], ancestors: set[str]) -> bool:
+    """Whether ``existing`` equals, contains (is in ``ancestors``) or extends one of ``leaves``."""
+    if existing in leaves or existing in ancestors:
+        return True
+    return any(prefix in leaves for prefix in _dotted_prefixes(existing))
+
+
+def _record_layer_per_leaf(
     provenance: dict[str, ValueProvenance],
     overlay: Mapping[str, Any],
     layer: SourceLayer,
