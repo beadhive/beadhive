@@ -190,8 +190,14 @@ removal rules and the no-double-cause guard are in
 dispatch tier starts a seat. The accepted exception is `role_process._run_foreground`, the
 foreground `bh role`: one seat in the operator's terminal, with live output forwarding, signals
 and the outcome writer, which spawns its child directly. It is the inside of one seat, not a
-second scheduler. A guard test pins exactly these two callers. A foreground `bh role` therefore
+second scheduler. A guard test pins these callers. A foreground `bh role` therefore
 always runs locally, even when `work.runtime` names a plugin runtime.
+
+The seat manager (`bh-gp4mf`, `python -m beadhive.runtime.manager`) is the third caller, added on
+purpose. An outside runtime's host starts it for one turn the loop already claimed and
+scheduled. It launches through the same `plan_seat_launch` as `LocalRuntime.schedule` and keeps
+this Decision's split: it owns the seat process and records only the outcome record, and the loop
+keeps every lifecycle write.
 
 `beadhive.runtime.conformance` ships a contract suite that a third-party runtime runs against a
 disposable hive. It covers:
