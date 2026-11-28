@@ -970,3 +970,25 @@ def test_a_stop_during_setup_is_replayed_into_the_manager(tmp_path):
     assert done.returncode == seat_manager.EXIT_RECORDED
     record = seat_manager.SessionFiles(tmp_path / "state", request.session_id).record()
     assert record["stop"]["signals"] == ["SIGTERM"] and seat.lines(seat.starts) == []
+
+
+def test_hive_dir_names_the_entrys_checkout(monkeypatch, tmp_path: Path) -> None:
+    # bh-1kvun: the public helper a runtime factory uses for observe()/check_launch().
+    monkeypatch.setenv("GIT_WORKSPACE", str(tmp_path))
+    entry = {"provider": "github", "org": "acme", "repo": "tool", "prefix": "tl"}
+
+    assert public.hive_dir(entry) == tmp_path / "github" / "acme" / "tool"
+
+
+def test_manager_running_reads_the_session_lock(tmp_path: Path) -> None:
+    # bh-1kvun: a runtime tells a live manager from a lost host session by the lock alone.
+    assert public.manager_running("s-1", state_dir=tmp_path) is False
+    files = seat_manager.SessionFiles(tmp_path, "s-1")
+    files.ensure()
+    held = files.try_lock()
+    assert held is not None
+    try:
+        assert public.manager_running("s-1", state_dir=tmp_path) is True
+    finally:
+        seat_manager.SessionFiles.unlock(held)
+    assert public.manager_running("s-1", state_dir=tmp_path) is False

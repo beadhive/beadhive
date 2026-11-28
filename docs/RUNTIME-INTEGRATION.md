@@ -5,6 +5,30 @@ does so correctly, and what to do when it cannot. Decisions and rationale live i
 [Gas City runtime seam ADR](design/gas-city-runtime-seam-adr.md); this guide is the how-to.
 Reference detail for each piece is in [WORK.md](WORK.md#the-runtime-seam).
 
+## The Gas City runtime: `beadhive-gascity`
+
+The Gas City runtime lives in **this repository**, as the optional package
+[`packages/beadhive-gascity`](../packages/beadhive-gascity/README.md) (bh-1kvun). Core `bh` does
+not depend on it or on Gas City. It declares the `beadhive.runtimes` entry point `gascity` and a
+`beadhive.plugin_settings` check for `plugins.gascity`, and it launches every seat through the
+[seat manager](#the-seat-manager-run-a-loop-scheduled-seat-on-your-host). It is not published:
+that is a release decision.
+
+- **Supported:** Gas City 1.5.1 with its **tmux** session provider, bd 1.3.0 and 1.3.4, Dolt
+  2.3.5, tmux 3.8 (what ran in the sandbox, with stand-in seats). Every other session provider is
+  unsupported, and the runtime's pre-claim check refuses them.
+- **What ran:** `bh work loop` turns in which bh claimed the bead, a gc tmux session hosted the
+  seat manager and the stand-in seat, the result was recorded on the bead and the loop harvested
+  it; a cancellation turn at the wall-time cap; a restarted loop adopting a live session; and the
+  strict conformance kit with `--loop` (`GO`). The package README has the evidence and what was
+  not verified. It is a functional loop, not a validated integration.
+- **gc writes to bead stores by itself.** Gas City 1.5.1 runs `bd recompute-blocked` on `gc
+  start` and `gc rig add` for each Dolt-backed bd scope it treats as its own (see
+  [bh-kf8d3](spikes/bh-kf8d3-gas-city-remote-url-token.md) and bh-1kvun's notes). The runtime runs
+  neither command and never points gc at the hive's store. Do not add a hive's repository to a
+  city as a rig, and snapshot a store before letting gc near it: whether gc treats a hive on bh's
+  shared Dolt server as its own was not tested.
+
 ## Gas City: keep credentials out of Dolt remote URLs
 
 This applies to any Gas City city that uses a Dolt remote, with or without BeadHive.
@@ -231,6 +255,10 @@ Where the blocks live, who may set them and what to do before a fleet uses per-h
 
 The [seat manager](#the-seat-manager-run-a-loop-scheduled-seat-on-your-host) runs in its own
 process and does not read your block. Pass what it needs as arguments to `manager.command()`.
+`manager.hive_dir(entry)` is the hive directory for the `entry` your factory is given: pass it as
+the `hive_dir` of `manager.observe()` and `manager.check_launch()`.
+`manager.manager_running(session_id, state_dir=...)` says whether a manager holds the session's
+lock on this host, so a runtime can tell a live seat from a host session it lost track of.
 
 #### Declaring how settings are checked
 
@@ -622,8 +650,8 @@ exactly one result, locally and on the bead, and left no seat, watchdog or manag
 - **Host launch form.** Start the manager so it is the host's tracked process. On Gas City's
   tmux provider, use the provider `command` (gc runs it as `env -u … <command>`, so the program
   is the pane process). A `start_command = "exec …"` fails there, because `env` cannot run the
-  shell's `exec`. On `subprocess`, the default `sh -c` wrapper leaks the session on stop; the
-  runtime package (`bh-1kvun`) decides which providers it supports.
+  shell's `exec`. On `subprocess`, the default `sh -c` wrapper leaks the session on stop. The
+  [`beadhive-gascity`](../packages/beadhive-gascity/README.md) runtime supports tmux only.
 - **Not tested with a real model seat.** The graces are starting values from stand-in seats.
 
 ### Host requirements
@@ -640,11 +668,13 @@ exactly one result, locally and on the bead, and left no seat, watchdog or manag
 
 ## Run the conformance kit
 
-Passing the kit is the GO condition for documenting a GC runtime as supported. The runtime itself
-lives in GC's repository; the kit ships in `beadhive.runtime.conformance` and needs no BeadHive
-fixture. Run it in two steps. The **static run** calls the runtime directly. From the command
-line, with a factory `package.module:callable` that takes a `RuntimeEnv` (not the `(cfg, entry)`
-registry factory) and returns a `Runtime`:
+Passing the kit is the GO condition for documenting a GC runtime as supported. The Gas City
+runtime lives in this repository ([`beadhive-gascity`](../packages/beadhive-gascity/README.md),
+whose factory for the kit is `beadhive_gascity.conformance:make_runtime`); the kit ships in
+`beadhive.runtime.conformance` and needs no BeadHive fixture. Run it in two steps. The
+**static run** calls the runtime directly. From the command line, with a factory
+`package.module:callable` that takes a `RuntimeEnv` (not the `(cfg, entry)` registry factory) and
+returns a `Runtime`:
 
 ```sh
 python -m beadhive.runtime.conformance gc_runtime.conformance:make_runtime

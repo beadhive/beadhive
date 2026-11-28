@@ -209,6 +209,7 @@ beadlog-sources = { workspace = true }
 beadhive-backfill = { workspace = true }
 beadlog-xtdb = { workspace = true }
 beadhive-beadlog-xtdb = { workspace = true }
+beadhive-gascity = { workspace = true }
 
 # Both groups are installed by plain `uv sync` (see `[tool.uv] default-groups` below), so dev
 # and CI checkouts keep resolving `beadhive-pants` from the workspace exactly as before this
@@ -257,6 +258,11 @@ validation-broker = ["beadhive-validation-broker"]
 # `Private :: Do Not Upload`, so the published wheel vendors their import packages (see the wheel
 # packages above) exactly like beadhive-core, rather than hard-requiring unpublished members.
 backfill = ["beadlog", "beadlog-sources", "beadhive-backfill"]
+# The optional Gas City runtime (bh-1kvun). A group only so impact analysis routes its changes to
+# the root-composition key, whose root-workspace-check syncs, tests and builds it. Deliberately
+# NOT a default group: a plain `uv sync` does not install it, so core tests run without it, and
+# nothing published depends on it.
+gascity = ["beadhive-gascity"]
 dev = [
     "editables>=0.5",
     # Exact offline-capable generator for the checked-in Beads v1.3 SDK.

@@ -126,6 +126,18 @@ single signal — `plugin.json` presence under `src/<import_name>/` — nothing 
 > instead of `beadhive.kernel.*.contracts` / `beadhive.modules.*.contracts`. The checker
 > implements the two classification branches above without this extra rejection.
 
+A further amendment follows.
+
+> **2026-11-28 amendment (`bh-1kvun`): runtime packages.** A package whose `pyproject.toml`
+> declares a `beadhive.runtimes` entry point (the first is `beadhive-gascity`) is a plugin package
+> for every rule above: root resolves it only by `work.runtime` name, and nothing imports it
+> statically. It needs no `plugin.json`, because runtimes are discovered through their own
+> entry-point group, not the plugin kernel (gas-city-runtime-seam-adr.md, Decision 1). Besides
+> the plugin allowlist it may import the documented runtime-author seam: `beadhive.runtime`,
+> `beadhive.runtime.manager` and `beadhive.runtime.conformance`. This adds a second
+> classification signal for this one case; `plugin.json` presence still decides every other
+> package.
+
 ### 3. Why the lazy-import rule applies only to plugin packages
 
 `docs/design/build-plugins-and-scripts-modularization-proposal.md` section 2 states the

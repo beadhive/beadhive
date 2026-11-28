@@ -1,0 +1,360 @@
+"""`work.runtime: gascity`: `bh work loop` claims, Gas City hosts each seat in a tmux session.
+
+The loop keeps everything it owns (claims, causes, gates, the outcome harvest). This runtime only
+asks a Gas City city for one session per turn and reads the result back:
+
+* ``schedule()`` writes the seat manager's argv and environment to the spool
+  (:mod:`beadhive_gascity.spool`) and runs ``gc session new <template> --no-attach --alias
+  <alias>``. The city's template runs :mod:`beadhive_gascity.session`, which execs the manager.
+* ``observe()`` is :func:`beadhive.runtime.manager.observe`. While no result is recorded it also
+  asks gc whether the session is still open, and fails the turn when it is gone.
+* On the first terminal answer it closes the gc session and retires the spool entry, so gc's
+  relaunch of an exited session has nothing to run.
+* ``cancel()`` closes the session (a hard stop: the manager runs its stop ladder and records a
+  killed run) and reads the record back.
+* Sessions outlive the loop (``adoptable``); ``close()`` stops nothing.
+
+Supported session provider: tmux only (gc's default). See the package README.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+import tomllib
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+
+from beadhive.runtime import RoleHandle, RoleOutcome, ScheduleRefused, manager, plugin_settings
+
+from . import spool
+from .gc import GcClient, GcError, Runner, subprocess_runner
+from .settings import DEFAULTS, PLUGIN_ID
+
+__all__ = ["CancelUnconfirmed", "GasCityRuntime", "make_runtime", "session_environment"]
+
+NAME = "gascity"
+
+#: Copied from the loop's environment into the seat manager's (plus ``pass_env``): what bh, bd,
+#: git and the seat program read. Anything else must be named in ``plugins.gascity.pass_env``.
+PASS_PREFIXES = ("BH_", "BEADS_", "BD_", "DOLT_", "GIT_", "LC_", "XDG_")
+PASS_NAMES = frozenset(
+    {"PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV"}
+)
+
+#: How long ``cancel()`` waits for the manager's record after ``gc session close``. On tmux, gc
+#: kills the manager 4 s after its first stop signal, and the manager records before that.
+CANCEL_WAIT_SECONDS = 10.0
+_CANCEL_POLL = 0.25
+
+
+def session_environment(source: dict[str, str], pass_env: list[str]) -> dict[str, str]:
+    """The part of the loop's environment the seat manager is started with."""
+    extra = set(pass_env)
+    return {
+        key: value
+        for key, value in source.items()
+        if key.startswith(PASS_PREFIXES) or key in PASS_NAMES or key in extra
+    }
+
+
+def _session_provider(city: Path) -> str:
+    """The city's `[session] provider`, `tmux` when unset (gc's default)."""
+    try:
+        with (city / "city.toml").open("rb") as fh:
+            doc = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return ""
+    section = doc.get("session")
+    provider = section.get("provider") if isinstance(section, dict) else None
+    return str(provider) if provider else "tmux"
+
+
+class CancelUnconfirmed(RuntimeError):
+    """``cancel()`` could not confirm the seat stopped. The loop treats a raise as its ``error``
+    rung: the turn stays in flight and the cancel is retried."""
+
+
+class GasCityRuntime:
+    """The `gascity` runtime. Build it with :func:`make_runtime` (the entry point)."""
+
+    name = NAME
+    adoptable = True
+
+    def __init__(
+        self,
+        *,
+        city_path: str,
+        hive_dir: str | os.PathLike[str] | None = None,
+        template: str = str(DEFAULTS["template"]),
+        gc_binary: str = str(DEFAULTS["gc_binary"]),
+        spool_dir: str | os.PathLike[str] | None = None,
+        state_dir: str | os.PathLike[str] | None = None,
+        hold_after_result: float | None = float(DEFAULTS["hold_after_result"]),  # type: ignore[arg-type]
+        soft_linger: float | None = None,
+        gc_timeout: float = float(DEFAULTS["gc_timeout"]),  # type: ignore[arg-type]
+        baml_required: bool = False,
+        pass_env: list[str] | None = None,
+        seat_command: str | None = None,
+        environ: dict[str, str] | None = None,
+        runner: Runner = subprocess_runner,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        observer: Callable[..., RoleOutcome] = manager.observe,
+        manager_running: Callable[..., bool] = manager.manager_running,
+    ):
+        self.city = Path(city_path)
+        self.hive_dir = Path(hive_dir) if hive_dir is not None else None
+        self.template = template
+        self.state_dir = Path(state_dir) if state_dir else manager.default_state_dir()
+        self.spool_dir = Path(spool_dir) if spool_dir else spool.default_dir()
+        self.hold_after_result = hold_after_result
+        self.soft_linger = soft_linger
+        self.baml_required = baml_required
+        self.pass_env = list(pass_env or [])
+        self.seat_command = seat_command
+        self._environ = environ
+        self._gc = GcClient(
+            binary=gc_binary, city=str(self.city), timeout=gc_timeout, runner=runner
+        )
+        self._clock = clock
+        self._sleep = sleep
+        self._observe = observer
+        self._running = manager_running
+        #: Sessions already closed by this process (observe is called again until harvest).
+        self._retired: set[str] = set()
+
+    # ---- helpers ---------------------------------------------------------------------------
+
+    def _env(self) -> dict[str, str]:
+        return session_environment(
+            dict(self._environ if self._environ is not None else os.environ), self.pass_env
+        )
+
+    def _hive_dir_for(self, alias: str) -> str | None:
+        if self.hive_dir is not None:
+            return str(self.hive_dir)
+        doc = spool.read(self.spool_dir, alias) or {}
+        workspace = doc.get("workspace")
+        return str(workspace) if workspace else None
+
+    def _manager_answer(self, handle: RoleHandle, alias: str) -> RoleOutcome:
+        return self._observe(handle, state_dir=self.state_dir, hive_dir=self._hive_dir_for(alias))
+
+    def _tombstone(self, alias: str) -> None:
+        try:
+            spool.retire(self.spool_dir, alias)
+        except OSError:
+            pass  # best effort: a relaunch also finds the manager's own record and runs nothing
+
+    def _close_session(self, alias: str) -> None:
+        """Close the gc session for *alias* if gc lists one open. Raises :class:`GcError` when
+        gc cannot list or close it: the caller decides whether an unconfirmed close matters."""
+        if self._gc.live_sessions(alias):
+            self._gc.close_session(alias)
+        self._retired.add(alias)
+
+    def _manager_running(self, handle: RoleHandle) -> bool:
+        return self._running(handle.session_id, state_dir=self.state_dir)
+
+    def _retire(self, alias: str) -> None:
+        """After a recorded result: leave a tombstone and close the gc session. Best effort,
+        and retried on the next call when gc failed; if no call comes, the session ends when
+        the manager's hold expires and gc's relaunch finds the tombstone and closes itself."""
+        if alias in self._retired:
+            return
+        self._tombstone(alias)
+        try:
+            self._close_session(alias)
+        except GcError:
+            pass
+
+    # ---- the Runtime protocol --------------------------------------------------------------
+
+    def schedule(
+        self,
+        bead_id,
+        role,
+        *,
+        workspace,
+        instructions,
+        session_id,
+        model=None,
+        decision=None,
+    ) -> RoleHandle:
+        alias = spool.alias_for(session_id)
+        argv = manager.command(
+            bead_id,
+            role,
+            workspace=workspace,
+            instructions=instructions,
+            session_id=session_id,
+            model=model,
+            decision=decision,
+            seat_command=self.seat_command,
+            baml_required=self.baml_required,
+            hive_dir=self.hive_dir,
+            state_dir=self.state_dir,
+            soft_linger=self.soft_linger,
+            hold_after_result=self.hold_after_result,
+        )
+        try:
+            spool.write(
+                self.spool_dir,
+                session_id=session_id,
+                bead_id=bead_id,
+                argv=argv,
+                env=self._env(),
+                workspace=str(workspace),
+            )
+        except FileExistsError:
+            # This session id was scheduled before (a restart of the same session): one session
+            # per id, so start nothing. observe() answers from that session's record.
+            return RoleHandle(bead_id=bead_id, session_id=session_id)
+        except OSError as exc:
+            raise ScheduleRefused(
+                f"could not write the session inputs: {type(exc).__name__}",
+                status="failed",
+                reason=f"gascity: session inputs not written ({type(exc).__name__})",
+            ) from exc
+        try:
+            self._gc.new_session(self.template, alias)
+        except GcError as exc:
+            # Nothing started (or gc could not say): retire the inputs so a late session that
+            # gc did create closes itself instead of running the seat.
+            self._retire(alias)
+            raise ScheduleRefused(str(exc), status="failed", reason=f"gascity: {exc}") from exc
+        return RoleHandle(bead_id=bead_id, session_id=session_id)
+
+    def observe(self, handle: RoleHandle) -> RoleOutcome:
+        alias = spool.alias_for(handle.session_id)
+        seen = self._manager_answer(handle, alias)
+        if seen.status != "running":
+            self._retire(alias)
+            return seen
+        if alias in self._retired or self._manager_running(handle):
+            # A live manager is the seat's own proof of life; gc is not asked.
+            return seen
+        # No manager holds the session: it has not started yet, or gc never ran it. Only an
+        # answer from gc that the session is gone ends the turn. A gc that cannot answer is
+        # not evidence (it must never turn into a released claim while a seat may run).
+        try:
+            live = self._gc.live_sessions(alias)
+        except GcError as exc:
+            return replace(seen, summary=f"{seen.summary}; gc could not list sessions: {exc}")
+        if live:
+            return seen
+        # Read once more: a manager may have started and recorded since the first read.
+        seen = self._manager_answer(handle, alias)
+        if seen.status != "running" or self._manager_running(handle):
+            if seen.status != "running":
+                self._retire(alias)
+            return seen
+        self._tombstone(alias)
+        self._retired.add(alias)
+        return RoleOutcome(
+            status="failed",
+            summary=f"gascity: gc session {alias} is gone and no seat manager ran for it",
+            detail="the host session ended before a seat manager started",
+        )
+
+    def on_gate_resolved(self, resolution) -> None:
+        """Nothing to do: a session ends with its turn, and re-dispatch is the loop's."""
+
+    # ---- optional capabilities -------------------------------------------------------------
+
+    def cancel(self, handle: RoleHandle) -> RoleOutcome | None:
+        """Close the session and return the manager's record of the stop.
+
+        Only a recorded result confirms the stop (the manager records once the seat's process
+        group is gone), or, when no manager ever ran, gc's answer that the session is gone.
+        Anything less raises :class:`CancelUnconfirmed`, so the loop takes its ``error`` rung and
+        keeps the turn in flight instead of releasing a claim the seat may still be using. Each
+        call tries the close again; a failed close is never remembered as done."""
+        alias = spool.alias_for(handle.session_id)
+        if spool.read(self.spool_dir, alias) is None:
+            return None
+        seen = self._manager_answer(handle, alias)
+        if seen.status != "running":
+            self._retire(alias)
+            return replace(seen, cancel_rung=seen.cancel_rung or "exited")
+        try:
+            self._close_session(alias)
+        except GcError as exc:
+            raise CancelUnconfirmed(f"gascity: could not close gc session {alias}: {exc}") from exc
+        self._tombstone(alias)
+        deadline = self._clock() + CANCEL_WAIT_SECONDS
+        while True:
+            seen = self._manager_answer(handle, alias)
+            if seen.status != "running":
+                return replace(seen, cancel_rung=seen.cancel_rung or "signal")
+            if self._clock() >= deadline:
+                break
+            self._sleep(_CANCEL_POLL)
+        if not self._manager_running(handle):
+            try:
+                gone = not self._gc.live_sessions(alias)
+            except GcError:
+                gone = False
+            if gone:
+                return RoleOutcome(
+                    status="failed",
+                    summary=f"gascity: closed gc session {alias} before a seat manager ran",
+                    cancel_rung="signal",
+                )
+        raise CancelUnconfirmed(
+            f"gascity: closed gc session {alias}, but no stop is recorded yet "
+            f"after {CANCEL_WAIT_SECONDS:g}s"
+        )
+
+    def close(self) -> None:
+        """Releases nothing and stops nothing: sessions stay up for the next loop to adopt."""
+
+    def check_launch(self, role: str) -> str | None:
+        if not (self.city / "city.toml").is_file():
+            return "gascity: plugins.gascity.city_path is not a Gas City city (no city.toml)"
+        provider = _session_provider(self.city)
+        if provider != "tmux":
+            return (
+                f"gascity: the city's session provider is {provider or 'unreadable'!s}; "
+                "only tmux is supported ([session] provider in city.toml)"
+            )
+        if not (self.city / "agents" / self.template).is_dir():
+            return (
+                f"gascity: the city has no agent template {self.template!r} "
+                "(plugins.gascity.template; run python -m beadhive_gascity city-config)"
+            )
+        env = self._env()
+        if shutil.which(self._gc.binary, path=env.get("PATH")) is None:
+            return f"gascity: {self._gc.binary!r} is not on PATH (plugins.gascity.gc_binary)"
+        return manager.check_launch(
+            role,
+            hive_dir=self.hive_dir if self.hive_dir is not None else Path.cwd(),
+            seat_command=self.seat_command,
+            env=env,
+        )
+
+
+def make_runtime(cfg, entry) -> GasCityRuntime:
+    """The `beadhive.runtimes` entry point: a `(cfg, entry)` factory bh registers as `gascity`."""
+    settings = plugin_settings(cfg, entry, PLUGIN_ID)
+    city = settings.get("city_path")
+    if not city:
+        raise ValueError("plugins.gascity.city_path is not set")
+    return GasCityRuntime(
+        city_path=str(city),
+        hive_dir=manager.hive_dir(entry) if entry else None,
+        template=str(settings.get("template", DEFAULTS["template"])),
+        gc_binary=str(settings.get("gc_binary", DEFAULTS["gc_binary"])),
+        spool_dir=settings.get("spool_dir"),
+        state_dir=settings.get("state_dir"),
+        hold_after_result=float(settings.get("hold_after_result", DEFAULTS["hold_after_result"])),
+        soft_linger=(
+            float(settings["soft_linger"]) if settings.get("soft_linger") is not None else None
+        ),
+        gc_timeout=float(settings.get("gc_timeout", DEFAULTS["gc_timeout"])),
+        baml_required=bool(settings.get("baml_required", DEFAULTS["baml_required"])),
+        pass_env=list(settings.get("pass_env") or []),
+    )

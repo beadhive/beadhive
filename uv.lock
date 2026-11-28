@@ -20,6 +20,7 @@ members = [
     "beadhive-beadlog-xtdb",
     "beadhive-beads-client",
     "beadhive-core",
+    "beadhive-gascity",
     "beadhive-hq-storage",
     "beadhive-hq-storage-dolt",
     "beadhive-package-template",
@@ -219,6 +220,9 @@ dev = [
     { name = "ruff" },
     { name = "time-machine" },
 ]
+gascity = [
+    { name = "beadhive-gascity" },
+]
 github = [
     { name = "beadhive-tracker-github" },
 ]
@@ -294,6 +298,7 @@ dev = [
     { name = "ruff", specifier = ">=0.6" },
     { name = "time-machine", specifier = ">=3.5.1" },
 ]
+gascity = [{ name = "beadhive-gascity", editable = "packages/beadhive-gascity" }]
 github = [{ name = "beadhive-tracker-github", editable = "packages/beadhive-tracker-github" }]
 hq-storage = [
     { name = "beadhive-hq-storage", editable = "packages/beadhive-hq-storage" },
@@ -374,6 +379,17 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "beadhive-beads-client", editable = "packages/beadhive-beads-client" }]
+
+[[package]]
+name = "beadhive-gascity"
+version = "0.1.0"
+source = { editable = "packages/beadhive-gascity" }
+dependencies = [
+    { name = "beadhive" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "beadhive", editable = "." }]
 
 [[package]]
 name = "beadhive-hq-storage"

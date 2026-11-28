@@ -13,6 +13,7 @@ EXCLUDED_PACKAGES = frozenset(
         "beadhive-bd-cli",
         "beadhive-beadlog-xtdb",
         "beadhive-beads-client",
+        "beadhive-gascity",
         "beadhive-hq-storage",
         "beadhive-hq-storage-dolt",
         "beadhive-pants",
