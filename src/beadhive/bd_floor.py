@@ -24,7 +24,7 @@ error. The parse rule is shared with ``setup.py`` via :mod:`beadhive.bd_version`
 
 from __future__ import annotations
 
-from .bd_version import tagged_release
+from .bd_version import RELEASED_BD_ADVICE, tagged_release
 
 #: First bd release whose ``--claim`` is the atomic compare-and-set.
 MIN_ATOMIC_CLAIM_BD = (1, 3, 0)
@@ -50,5 +50,5 @@ def require_atomic_claim(version_line: str | None = None) -> None:
     shown = ".".join(str(n) for n in found)
     raise BdTooOldError(
         f"bd {shown} is too old to claim beads safely: `bd update --claim` is only an atomic "
-        f"compare-and-set from bd {floor}. Upgrade bd to {floor} or later."
+        f"compare-and-set from bd {floor}. Upgrade to {RELEASED_BD_ADVICE}."
     )

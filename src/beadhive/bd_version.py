@@ -1,4 +1,5 @@
-"""The one rule for reading a ``bd version`` line (bh-1drz, bh-5traf).
+"""The one rule for reading a ``bd version`` line (bh-1drz, bh-5traf), and the one phrase for
+which ``bd`` to install (bh-zl3br).
 
 Shared by :mod:`beadhive.setup` (the dolt-fix advisory) and :mod:`beadhive.bd_floor` (the claim
 floor) so the two cannot grow separate regexes that drift. A leaf module: stdlib only.
@@ -13,6 +14,13 @@ marker disqualifies.
 from __future__ import annotations
 
 import re
+
+#: The one phrase for "which bd should I install", used by every message that asks for one
+#: (bh-zl3br). It names the claim floor's own minor line (``bd_floor.MIN_ATOMIC_CLAIM_BD``; a
+#: test holds the two together): what the toolchain pins and what the fence canary range covers
+#: (``>=1.3.0,<1.4``). Never point a user at a build from HEAD, whose Dolt requirement and
+#: schema are whatever upstream's main branch holds that day.
+RELEASED_BD_ADVICE = "a released bd 1.3.x, 1.3.0 or newer"
 
 # Markers meaning "a build BETWEEN tags", matched as whole words so a commit hash that happens to
 # contain the letters (`1.1.0 (abc123rc)`) is not read as a release candidate — a false match here

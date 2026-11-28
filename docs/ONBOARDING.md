@@ -289,13 +289,13 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
 |---|---|---|---|---|
 | git-workspace | `command -v git-workspace` | `brew install git-workspace` | clone/layout management | Yes |
 | `gh` | `command -v gh` | `brew install gh` + `gh auth login` | GitHub CLI (fork classification, API) | Yes (all setups; see note) |
-| `bd` (beads) | `command -v bd` | `brew install beads` (Brewfile) | issue tracker engine | Yes |
-| dolt | `command -v dolt` | `brew install dolt` (Brewfile) | Dolt beads backend | Yes |
+| `bd` (beads) | `command -v bd` | `brew install beads` (Brewfile); check `bd version` is 1.3.x | issue tracker engine | Yes |
+| dolt | `command -v dolt` | `brew install dolt` (Brewfile); check the [supported version](DOLT.md#supported-dolt-version) | Dolt beads backend | Yes |
 | container runtime | `command -v docker \|\| command -v colima \|\| command -v podman` | operator-supplied — **NOT in the Brewfile** | container runtime | Yes, for container mode |
 
 **Notes:**
 
-- `beads` and `dolt` are in the repo's `Brewfile` (`brew "beads", args: ["HEAD"]`,
+- `beads` and `dolt` are in the repo's `Brewfile` (`brew "beads"`,
   `brew "dolt"`). `gh` is pinned in `.mise.toml` at `gh = "2.95.0"`.
   `git-workspace` is an external tool not in the Brewfile.
 - **`brew "dolt"` names no version**, so neither it nor `brew install dolt` pins Dolt. Compare
@@ -319,11 +319,12 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
   dependencies on a bare Debian host. Supply your own: Docker Desktop, colima or OrbStack
   on macOS, the distro daemon on Linux. `bh` probes for docker/colima/podman and drives
   whichever it finds.
-- **`beads` is pinned to HEAD deliberately.** Since 0.8.0 a new hive is created on `bd`'s
-  shared `dolt sql-server`, and every tagged `bd` release through v1.1.2 embeds a dolt older
-  than v2.2.0 — the build whose `bd dolt pull` can hang indefinitely on a large store. Install
-  it with `brew install --HEAD beads`. See [DOLT](DOLT.md) and
-  [UPGRADING § 0.7.x → 0.8.0](UPGRADING.md#07x--080--the-store-engine-moves-to-bds-shared-dolt-server).
+- **`brew "beads"` names no version either.** It installs Homebrew's current stable release,
+  never a build from HEAD. bh needs a released `bd` 1.3.x (1.3.0 or newer), so check
+  `bd version` after you install or upgrade. The managed path in
+  [INSTALL.md](../INSTALL.md#managed-path-recommended) pins `bd`. A host that has a HEAD build,
+  or an older `bd`, should read
+  [the upgrade note](UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br) first.
 - `gh` is probed unconditionally — ALL five tools must be found for `setup==true`. Making
   `gh` conditional on the configured provider is a planned improvement. If you are on
   GitLab or Gitea only, install `gh` to pass the gate but skip GitHub-specific config.

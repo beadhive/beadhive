@@ -61,7 +61,7 @@ The one precondition is nix, which needs root — a system daemon, and an APFS v
 
 For machines where you can't install nix, or won't. It works, and it's genuinely one command
 — but it installs **`bh` alone**, leaving the other four tools to whatever the machine happens
-to have, including a `bd` you then install from HEAD by hand:
+to have, including a `bd` you then install by hand (a released 1.3.x):
 
 ```sh
 uv tool install --force 'beadhive[otel]'   # or: pipx install --force 'beadhive[otel]'

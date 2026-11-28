@@ -261,11 +261,17 @@ bh setup check
 
 Also compare `dolt version` with the [supported Dolt version](#supported-dolt-version).
 
-On this route you also need to install `bd` yourself, from HEAD —
-`brew install --HEAD beads` — because every tagged release through v1.1.2 embeds
-a dolt older than v2.2.0, whose pull can hang on a large store. **The managed
-path above needs none of this**: its `bd` is already that build, pinned.
-[`docs/DOLT.md`](docs/DOLT.md) has the detail.
+On this route you also need to install `bd` yourself: a **released** `bd` 1.3.x
+(1.3.0 or newer), never a build from HEAD. bh refuses to claim beads on an older
+release. The [beads releases page](https://github.com/gastownhall/beads/releases)
+lists them. `brew install beads` installs whatever Homebrew's current stable
+release is; the command pins nothing, so check `bd version` after you install or
+upgrade. Homebrew's `beads` formula also depends on its `dolt` formula, which pins
+nothing either, so compare `dolt version` too. **The managed path above needs none
+of this**: its `bd` and Dolt are pinned together. If you are moving from an older
+`bd` or from a HEAD build, read
+[the upgrade note](docs/UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br)
+first.
 
 Homebrew is last because it builds `bh`'s native deps (pydantic-core,
 cryptography, rpds-py) from source unless a bottle is published for your

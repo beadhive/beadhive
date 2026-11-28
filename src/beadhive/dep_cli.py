@@ -155,6 +155,12 @@ def ls(
         )
 
 
+def _version_advice(name: str) -> str:
+    from . import setup as setup_mod
+
+    return setup_mod.version_advice(name)
+
+
 @app.command("show", help="everything the table knows about one dep.")
 def show(name: str = typer.Argument(..., help="dep name (see `bh dep list`)")) -> None:
     dep = _lookup(name)
@@ -174,6 +180,8 @@ def show(name: str = typer.Argument(..., help="dep name (see `bh dep list`)")) -
 
     if dep.install is None:
         typer.echo("  install    bh has no known install route — install it yourself.")
+        if wanted := _version_advice(dep.name):
+            typer.echo(f"             Install {wanted}.")
     else:
         route = "bh dep install " + dep.name if dep.install.cmd else "not driven by bh"
         typer.echo(f"  install    {route}")
@@ -222,6 +230,8 @@ def install(
             "  Install it yourself and make sure it is on PATH.",
             err=True,
         )
+        if wanted := _version_advice(name):
+            typer.echo(f"  Install {wanted}.", err=True)
         raise typer.Exit(1)
 
     from . import harness as harness_mod

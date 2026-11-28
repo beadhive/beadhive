@@ -8,7 +8,7 @@ default:
 # --file=Brewfile is REQUIRED, not decoration: a bare `brew bundle` honours a global
 # $HOMEBREW_BUNDLE_FILE, so on any machine that sets one (a personal ~/.config/homebrew/Brewfile
 # is common) bootstrap would silently install from THAT file and skip this repo's pins —
-# including the deliberate `beads` HEAD pin the pull-hang fix depends on.
+# including `beads` and `dolt`.
 #
 # `mise exec --` on the last two lines is LOAD-BEARING, not style. just runs each recipe line in
 # its own shell, inheriting the environment bootstrap started with — i.e. from BEFORE `mise
@@ -429,7 +429,7 @@ require-bd:
     @command -v bd >/dev/null 2>&1 || { \
         echo "check-all needs the 'bd' binary on PATH: its integration half drives a real bd," >&2; \
         echo "and without it every integration test SKIPS and the full gate passes vacuously." >&2; \
-        echo "  install it with:  just bootstrap   (Brewfile pins beads)" >&2; \
+        echo "  install it with:  just bootstrap   (check bd version is 1.3.x)" >&2; \
         echo "  or run the fast gate instead:  just check" >&2; \
         exit 1; }
 

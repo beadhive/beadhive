@@ -61,6 +61,41 @@ some stores can hold wrong flags, which hides beads from `bd ready`. bd 1.3.4 do
 recompute them on upgrade. Checking the affected stores, and running `bd recompute-blocked`,
 which writes to a live store, is a separate operator decision (bh-8t4u9).
 
+### bh no longer advises installing `bd` from HEAD (bh-zl3br)
+
+Earlier setup messages, install docs and the `Brewfile` pointed at a HEAD build of `bd`,
+because no tagged release then carried the fix for the `bd dolt pull` hang (beads#4770). Now
+use a **released** `bd` 1.3.x (1.3.0 or newer). The managed toolchain pins one (see above). A
+HEAD build follows upstream's main branch, so nothing fixes which Dolt it needs or which
+schema it writes.
+
+The `Dolt` module each release tag's `go.mod` pins, compared with Dolt v2.2.0, where the fix
+landed (checked 2026-11-28):
+
+| `bd` release tags | Carries the Dolt pull fix |
+|---|---|
+| 1.1.0, 1.1.1, 1.1.2, 1.2.2 | no |
+| 1.2.0, 1.2.1 | yes, but below bh's floor, and upstream superseded both with 1.2.2 |
+| 1.3.0, 1.3.1, 1.3.2, 1.3.3, 1.3.4 | yes |
+
+This shows which Dolt code each release pins. The hang itself was not reproduced again on
+these releases. `bh setup check` and `bh doctor` now also warn about `bd` 1.2.2.
+
+**If your `bd` is older than 1.3.0:** before you install a newer one, push your remote-backed
+stores and back up with the `bd` you have now. Read the
+[beads 1.3.0 upgrade notes](https://github.com/gastownhall/beads/blob/v1.3.0/CHANGELOG.md):
+the new binary can migrate a store's schema, and older binaries then refuse it.
+
+**If you have a HEAD build** (`brew "beads", args: ["HEAD"]` before this change): check
+`bd version`, and back up each store before you change the binary. A HEAD build may have moved
+a store to a schema that a release cannot open, so do not assume you can go back. Changing the
+`Brewfile` does not by itself change what is installed, so check `bd version` again afterwards.
+bh cannot judge a HEAD build from its version, so it does not warn about one.
+
+**Homebrew does not pin either tool.** `brew "beads"` and `brew "dolt"` follow Homebrew's
+current stable releases, and `brew bundle` may upgrade them. Check `bd version` afterwards, and
+compare `dolt version` with the [supported Dolt version](DOLT.md#supported-dolt-version).
+
 ### The supported Dolt version (bh-ejw2v)
 
 Beadhive supports Dolt 2.3.5, the version its toolchain pins. Other versions are not yet
@@ -2659,10 +2694,11 @@ data with `bd dolt pull`. On a `bd` whose embedded dolt predates **v2.2.0**, tha
 **indefinitely** on a large store — upstream [beads#4770](https://github.com/gastownhall/beads/issues/4770),
 a quadratic `git cat-file` read. Measured here: 170s then killed, versus 3.2s on a fixed build.
 
-**Every tagged `bd` release through v1.2.2 is affected.** Those releases embed the pre-v2.2.0
-Dolt transport code. Beads v1.3.0-rc.1 is the first release candidate with the fixed
-v2.2.0-era dependency and is the Nix-pinned build. Do not substitute the ordinary stable
-package for it: it cannot open a schema migrated from v62 through v66.
+**Updated advice (bh-zl3br):** use a released `bd` 1.3.x. The releases that embed the
+pre-v2.2.0 Dolt transport code are listed under
+[Unreleased](#bh-no-longer-advises-installing-bd-from-head-bh-zl3br). When this section was
+written, the build with the fix was the release candidate v1.3.0-rc.1, and no stable release
+then available could open a schema migrated from v62 through v66.
 
 **Upgrading the standalone `dolt` CLI does not help.** dolt is statically compiled into `bd`
 (a ~137 MB binary) and the CLI is never spawned. Verified by upgrading dolt 2.1.10 → 2.2.2 and
@@ -2671,10 +2707,10 @@ retesting: still hung.
 Two escapes:
 
 ```sh
-# 1. Beads v1.3.0-rc.1 (the managed Nix path pins this release candidate)
+# 1. a released bd 1.3.x (the managed Nix path pins one)
 nix profile add github:beadhive/beadhive/latest#default
 
-# 2. run bd against an external dolt sql-server >= 2.2.0
+# 2. run bd against an external dolt sql-server (version: DOLT.md#supported-dolt-version)
 bd init --server --server-host 127.0.0.1 --server-port <port>
 ```
 
