@@ -132,3 +132,52 @@ def test_environment_adapter_is_explicit_allowlisted_and_transport_safe():
     ).load_overlay()
 
     assert overlay == {"dolt": {"backend": "podman"}, "work": {"max_commits": 7}}
+
+
+def _random_overlay(rng, depth: int = 0) -> dict:
+    # Few short key names, some of them dotted, so overlays collide with earlier layers on equal,
+    # ancestor and descendant paths and sometimes overlap among their own leaves.
+    keys = ["a", "b", "c", "a.b", "b.c", "x"]
+    overlay = {}
+    for key in rng.sample(keys, rng.randint(0, 4)):
+        overlay[key] = _random_overlay(rng, depth + 1) if depth < 3 and rng.random() < 0.5 else 1
+    return overlay
+
+
+def test_set_based_layer_recording_matches_the_per_leaf_rule():
+    """The one-pass provenance update gives the per-leaf rule's exact result and order."""
+    import random
+
+    from beadhive.modules.config.application import resolution
+
+    rng = random.Random(20261128)
+    fallbacks = 0
+    for _case in range(3000):
+        fast: dict = {}
+        reference: dict = {}
+        for layer in rng.sample(list(SourceLayer), rng.randint(1, 5)):
+            overlay = _random_overlay(rng)
+            paths = [path for path, _value in resolution._leaf_items(overlay)]
+            prefixes = {p for path in paths for p in resolution._dotted_prefixes(path)}
+            fallbacks += len(set(paths)) != len(paths) or not prefixes.isdisjoint(paths)
+            resolution._record_layer(fast, overlay, layer)
+            resolution._record_layer_per_leaf(reference, overlay, layer)
+            assert list(fast.items()) == list(reference.items()), overlay
+    assert 0 < fallbacks < 3000 * 5  # both paths ran
+
+
+def test_real_default_layer_recording_matches_the_per_leaf_rule():
+    from beadhive.modules.config.application import resolution
+
+    defaults = resolution._defaults()
+    fast: dict = {}
+    reference: dict = {}
+    for overlay, layer in (
+        (defaults, SourceLayer.DEFAULT),
+        ({"otel": {"protocol": "grpc"}, "work": {"runtime": "x"}}, SourceLayer.HOST),
+        ({"otel": "flattened"}, SourceLayer.HIVE),
+    ):
+        resolution._record_layer(fast, overlay, layer)
+        resolution._record_layer_per_leaf(reference, overlay, layer)
+        assert list(fast.items()) == list(reference.items())
+    assert len(fast) > 100

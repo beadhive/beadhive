@@ -13,7 +13,7 @@ from functools import cache
 from typing import Any, Literal
 
 from . import daemon_contract
-from .gateway_wire_contracts import WireFamily, schema_ref
+from .gateway_wire_contracts import SchemaRefs, WireFamily
 from .kernel.operations import OperationSpec, operations
 
 Classification = Literal["catalog-entry", "composite", "transport-mechanic", "explicit-exclusion"]
@@ -546,6 +546,7 @@ def _gateway(
     path: str,
     classification: Classification,
     *,
+    refs: SchemaRefs,
     operation: str | None = None,
     composes: tuple[str, ...] = (),
     streaming: bool = False,
@@ -564,8 +565,8 @@ def _gateway(
         classification,
         operation=operation,
         composes=composes,
-        request_schema=schema_ref(wire_family, wire_request_schema),
-        result_schema=schema_ref(wire_family, wire_result_schema),
+        request_schema=refs.ref(wire_family, wire_request_schema),
+        result_schema=refs.ref(wire_family, wire_result_schema),
         privilege=(
             privilege
             or ("authenticated-development-subject" if path != "/healthz" else "public-liveness")
@@ -581,13 +582,19 @@ def _gateway(
 
 
 def _gateway_projections() -> tuple[ProjectionSpec, ...]:
-    """Build fresh refs so gateway-owned version/schema drift changes the inventory."""
+    """Build fresh refs so gateway-owned version/schema drift changes the inventory.
 
+    One ``SchemaRefs`` per call reads the gateway declarations once for this build, not once
+    per reference; the next call reads them again.
+    """
+
+    refs = SchemaRefs()
     functional = (
         _gateway(
             "GET",
             "/healthz",
             "transport-mechanic",
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="emptyRequest",
             wire_result_schema="healthResponse",
@@ -599,6 +606,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances",
             "composite",
             composes=("hive.list", "host.list"),
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="instancesRequest",
             wire_result_schema="instancesResponse",
@@ -610,6 +618,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/experience",
             "composite",
             composes=("work.list", "work.schedule"),
+            refs=refs,
             wire_family="gateway.experience.v1",
             wire_request_schema="experienceRequest",
             wire_result_schema="experienceResponse",
@@ -621,6 +630,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/factories/{factory_id}",
             "composite",
             composes=("hive.list",),
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="hiveListRequest",
             wire_result_schema="factoryOverviewResponse",
@@ -632,6 +642,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/factories/{factory_id}/hives",
             "catalog-entry",
             operation="hive.list",
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="hiveListRequest",
             wire_result_schema="canonicalHiveListResponse",
@@ -643,6 +654,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/factories/{factory_id}/hives/{hive_id:path}/snapshot",
             "composite",
             composes=("work.list", "work.schedule"),
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="snapshotRequest",
             wire_result_schema="canonicalSnapshotResponse",
@@ -654,6 +666,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/factories/{factory_id}/hives/{hive_id:path}/work-items",
             "catalog-entry",
             operation="work.list",
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="workItemsRequest",
             wire_result_schema="canonicalWorkItemsResponse",
@@ -665,6 +678,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/factories/{factory_id}/hives/{hive_id:path}/work-items/{bead_id}",
             "catalog-entry",
             operation="work.show",
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="workItemDetailRequest",
             wire_result_schema="canonicalWorkItemDetailResponse",
@@ -676,6 +690,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/factories/{factory_id}/hives/{hive_id:path}/events",
             "transport-mechanic",
             streaming=True,
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="eventsRequest",
             wire_result_schema="eventStreamResponse",
@@ -687,6 +702,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/hives",
             "catalog-entry",
             operation="hive.list",
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="hiveListRequest",
             wire_result_schema="hiveListResponse",
@@ -698,6 +714,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/hives/{hive_id:path}/snapshot",
             "composite",
             composes=("work.list", "work.schedule"),
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="snapshotRequest",
             wire_result_schema="snapshotResponse",
@@ -709,6 +726,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/hives/{hive_id:path}/work-items",
             "catalog-entry",
             operation="work.list",
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="workItemsRequest",
             wire_result_schema="workItemsResponse",
@@ -720,6 +738,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/hives/{hive_id:path}/work-items/{bead_id}",
             "catalog-entry",
             operation="work.show",
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="workItemDetailRequest",
             wire_result_schema="workItemDetailResponse",
@@ -731,6 +750,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/hives/{hive_id:path}/events",
             "transport-mechanic",
             streaming=True,
+            refs=refs,
             wire_family="gateway.read.v1",
             wire_request_schema="eventsRequest",
             wire_result_schema="eventStreamResponse",
@@ -742,6 +762,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/snapshot",
             "composite",
             composes=("work.list", "work.schedule"),
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="snapshotRequest",
             wire_result_schema="snapshotResponse",
@@ -753,6 +774,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/events",
             "transport-mechanic",
             streaming=True,
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="eventsRequest",
             wire_result_schema="eventStreamResponse",
@@ -764,6 +786,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/commands/refresh",
             "explicit-exclusion",
             side_effects="bounded-runtime-refresh",
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="refreshRequest",
             wire_result_schema="commandResponse",
@@ -774,6 +797,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "POST",
             "/v1/instances/{stage}/{slug}/commands/{command}",
             "transport-mechanic",
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="unavailableCommandRequest",
             wire_result_schema="errorResponse",
@@ -792,6 +816,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             path,
             "transport-mechanic",
             privilege="network-admission",
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="readPreflightRequest",
             wire_result_schema="emptyResponse",
@@ -805,6 +830,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/v1/instances/{stage}/{slug}/commands/refresh",
             "transport-mechanic",
             privilege="network-admission",
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="commandPreflightRequest",
             wire_result_schema="emptyResponse",
@@ -815,6 +841,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "GET",
             "/{path:path}",
             "transport-mechanic",
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="fallbackRequest",
             wire_result_schema="errorResponse",
@@ -826,6 +853,7 @@ def _gateway_projections() -> tuple[ProjectionSpec, ...]:
             "/{path:path}",
             "transport-mechanic",
             privilege="network-admission",
+            refs=refs,
             wire_family="gateway.v1",
             wire_request_schema="fallbackRequest",
             wire_result_schema="errorResponse",

@@ -2047,3 +2047,19 @@ def test_stale_file_directory_and_symlink_are_rejected_then_atomically_removed(
     assert _validate(target) == ()
     assert sentinel.read_text() == '{"outside":true}\n'
     assert _staging_siblings(target) == []
+
+
+def test_canonical_payload_reuse_is_keyed_by_exact_bytes_and_never_passes_drift() -> None:
+    """A remembered canonical pass covers only byte-identical payloads (bh-cxjk7)."""
+    canonical = (release_root() / "inventory.json").read_bytes()
+    drifted = canonical.replace(b'": ', b'":  ', 1)  # same JSON value, not canonical bytes
+    assert json.loads(drifted) == json.loads(canonical)
+    remembered = contract_release._CANONICAL_PAYLOADS
+
+    assert contract_release._canonical_payload(canonical, "inventory.json")[1] == []
+    assert canonical in remembered
+    for _attempt in range(3):
+        value, errors = contract_release._canonical_payload(drifted, "inventory.json")
+        assert value == json.loads(canonical)
+        assert errors == ["inventory.json: canonical JSON bytes drifted"]
+        assert drifted not in remembered
