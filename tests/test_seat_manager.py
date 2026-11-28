@@ -992,3 +992,17 @@ def test_manager_running_reads_the_session_lock(tmp_path: Path) -> None:
     finally:
         seat_manager.SessionFiles.unlock(held)
     assert public.manager_running("s-1", state_dir=tmp_path) is False
+
+
+def test_manager_left_records_reads_the_result_and_the_started_marker(tmp_path: Path) -> None:
+    # bh-u7ywc3: no record and no started marker means no seat was ever spawned for the session.
+    assert public.manager_left_records("s-1", state_dir=tmp_path) is False
+    files = seat_manager.SessionFiles(tmp_path, "s-1")
+    files.ensure()
+    seat_manager.SessionFiles.unlock(files.try_lock())  # observe() creates the lock file
+    assert public.manager_left_records("s-1", state_dir=tmp_path) is False
+    files.mark_started({"manager_pid": 1})
+    assert public.manager_left_records("s-1", state_dir=tmp_path) is True
+    other = seat_manager.SessionFiles(tmp_path, "s-2")
+    other.write_record({"bead_id": "b", "session_id": "s-2"})
+    assert public.manager_left_records("s-2", state_dir=tmp_path) is True

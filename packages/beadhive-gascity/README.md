@@ -33,15 +33,20 @@ rig: gc and bd can commit the URL, token included, into a pushed commit. See
    hex digits derived from the loop's session id.
 2. gc starts the template's provider command in a tmux pane:
    `<python> -m beadhive_gascity.session --spool <spool>`. It reads the spool file for
-   `$GC_ALIAS` and execs `python -m beadhive.runtime.manager …`, so the seat manager is the pane
-   process. The manager starts the seat (`work.dispatch.seat_command`, `bh-{role}` by default),
-   holds its pipes and records the result on the bead (`bh.outcome.<session id>`), exactly as
-   `LocalRuntime` would launch it.
+   `$GC_ALIAS`, takes the session's **start gate** (below) and execs
+   `python -m beadhive.runtime.manager …`, so the seat manager is the pane process. The manager
+   starts the seat (`work.dispatch.seat_command`, `bh-{role}` by default), holds its pipes and
+   records the result on the bead (`bh.outcome.<session id>`), exactly as `LocalRuntime` would
+   launch it.
 3. Each pass, `observe()` reads the result back (`beadhive.runtime.manager.observe`). While
    there is none and a seat manager holds the session's lock, the turn is running, whatever gc
-   says. Only when no manager holds it does the runtime ask `gc session list`: a session gc no
-   longer lists fails the turn, and a gc that cannot answer leaves the turn running (a gc outage
-   never releases a claim while a seat may still run).
+   says. Without a result and a lock holder, the session's start gate (below) decides. If no
+   session program has taken it, the runtime asks `gc session list`: a session gc no longer
+   lists fails the turn, and a gc that cannot answer leaves the turn running (a gc outage never
+   releases a claim while a seat may still run); a turn whose seat manager never starts ends
+   after `start_timeout` (300 s by default, with the wall-time cap on or off). If a session
+   program took it, gc is not asked at all: the turn ends only once that program's process is
+   certainly gone. See [A turn that never starts](#a-turn-that-never-starts).
 4. On the first terminal answer the runtime closes the gc session and replaces the spool file
    with a tombstone. gc 1.5.1 sometimes starts a replacement session under the same alias after a
    close; that session finds the tombstone and closes itself, so nothing runs twice. If the close
@@ -50,12 +55,161 @@ rig: gc and bd can commit the URL, token included, into a pushed commit. See
 5. `cancel()` (the loop's wall-time cap, a lease loss) closes the session: on tmux that is a hard
    stop, the manager runs its stop ladder and records a killed run, and `cancel()` returns that
    record. It reports a stop only once it is confirmed: by the manager's record, or, when no
-   manager ever ran, by gc no longer listing the session. If gc cannot list or close the
+   manager ever started, by the runtime winning the start gate (no gc answer is needed, and no
+   session gc starts later can run the seat), or, for a session program that took the gate and
+   left no manager record, by its process being certainly gone. If the manager may be running
+   and gc cannot list or close the
    session, or no record appears within 10 s of the close, `cancel()` raises; the loop keeps the
    turn in flight (its `error` rung) and tries the cancel again on a later pass, which closes
-   again if the session is still open.
+   again if the session is still open. The spool tombstone is written before the close.
 6. The runtime is adoptable: sessions outlive the loop, `close()` stops nothing, and a restarted
    loop adopts a live session from its persisted handle.
+
+### A turn that never starts
+
+Sometimes no seat manager ever runs for a turn: the provider command in `city.toml` names the
+wrong interpreter or one without this package, `--spool` does not match `spool_dir`, gc cannot
+start the pane, or the session program refuses (an insecure spool, an alias that is not ours).
+gc may keep listing such a session (the sandbox saw `creating`, `start-pending`, `active` and
+`asleep`), so its listing alone cannot end the turn.
+
+Each session therefore has one start gate, `<spool>/<alias>.gate`, created with a hard link so
+exactly one side can take it. The session program takes it before it execs the manager. The
+runtime takes it before it reports a turn that never started as over. Whoever is second loses:
+a session program that loses runs nothing; a runtime that loses keeps the turn in flight and
+waits for the manager. So a turn whose manager never started is reported over only when none
+runs for it and none can start later, in either order, and also while gc is down.
+
+A session program that runs nothing closes its gc session only when it can show the session is
+its own: `$GC_ALIAS` is a `bh-…` alias and tmux names this process as the pane's own
+(`pane_pid` of `$TMUX_PANE`). Run by hand, from a seat that inherited the `GC_*` variables, or
+from inside another gc session, it closes nothing.
+
+The runtime takes the gate, and fails the turn, when:
+
+- `start_timeout` seconds (default 300, `0` waits for ever) passed since the session was
+  requested (or since a restarted loop first saw it) and no manager has started. gc's own start
+  took 14-17 s in the sandbox, so the default leaves plenty of room for a slow start;
+- nobody took the gate and gc no longer lists the session (the session program refused and
+  closed itself, or the pane died);
+- the session program could not exec the manager (it marks the gate `exec-failed` with the
+  error);
+- the loop cancels it (wall-time cap, lease loss) before a manager started;
+- `gc session new` failed.
+
+A session program that did take the gate (the gate records its pid, which `exec` keeps as the
+manager's, and its host: host name, boot id and pid namespace) ends the turn only when all of
+these hold: the gate was taken on this host, that pid no longer exists or is a zombie, no
+manager holds the lock, and the manager left no result and no started marker (written before
+any seat is spawned). Anything unsure keeps the turn in flight: another or unknown host, a pid
+that cannot be checked or belongs to another user, a pid reused by a live process. With a
+started marker the manager's own records decide, as before. Some of these turns never end by
+themselves; see [A turn that stays in flight on purpose](#a-turn-that-stays-in-flight-on-purpose).
+
+**What a tester sees.** The bead's turn ends (`harvested … incomplete` in the loop's pass
+record), the bead gets `dispatch:run_failed`, and its gc session is closed. The reason is in the
+cause event, a child of the bead: `bd show <bead>` lists it under CHILDREN as
+`State change: dispatch → run_failed`, and `bd show <event-id>` prints the reason, for example:
+
+```text
+Reason: exit None; action dispatch; gascity: no seat manager started for gc session
+bh-1234… within 300s (plugins.gascity.start_timeout); gc lists it as active. Check the city's
+[providers.bh-seat] command (its interpreter, and --spool /home/me/.beadhive/gascity/spool) and
+the session's pane output (gc session peek)
+```
+
+Other reasons: `gc session … is gone and no seat manager ran for it: the session program
+refused or could not run`, `could not start the seat manager <path>: …`, `the seat manager
+process for gc session … (pid N) exited before it started a seat` and `cancelled gc session …
+before a seat manager started`.
+
+The session program's own words (for example `refusing to run: spool directory … is group- or
+world-accessible`) go to the pane's stderr; `gc session peek <alias>` shows the pane while it
+is still up. Fix the city before the bead is dispatched again.
+
+### A turn that stays in flight on purpose
+
+One case is never ended by the runtime, **with the wall-time cap on or off**: the session program
+took the gate, then the manager died after the gate and before its lock and its started marker
+(for example while loading config), and the runtime cannot prove that process is gone. That is
+so when the loop runs on a host that is not Linux (no `/proc`), on another host or in another pid
+namespace than the pane, or when the pid has been reused by a live process of the same user.
+
+This is deliberate: a turn left in flight costs a stuck bead, a second seat on the same bead costs
+far more. (An earlier, unreleased version let the cap end such a turn on gc's listing alone, while
+the process might still have been about to start the seat.) The cap does not help: `cancel()` cannot
+confirm the stop and raises, and after 3 tries the loop marks the cap unenforceable for that bead.
+
+**What a tester sees.** The bead stays `in_progress` and in the pass records' `in_flight`, its
+claim keeps being heartbeated, and nothing is harvested. With the cap on, the loop logs
+`runtime_cancel_failed` (`no stop is recorded yet`) and then `wall_time_cap_unenforceable` for the
+bead. The session's gate, `<spool>/<alias>.gate`, reads `"state": "started"`.
+
+**Manual recovery.** Run it on the host where gc runs the panes, as the same user and in the same
+pid namespace (inside the same container, if there is one): `ps` and `pgrep` see only their own
+namespace. It needs `bd`, `jq`, `sha256sum`, `ps`, `pgrep` and `find`. Set `BEAD`, `SPOOL`
+(`plugins.gascity.spool_dir`, default `${BH_HOME:-$HOME/.beadhive}/gascity/spool`) and `STATE`
+(`plugins.gascity.state_dir`, default `${BH_HOME:-$HOME/.beadhive}/seat-manager`), then paste the
+whole block. It is one subshell: every check that does not pass, or cannot be made (a missing
+or unreadable input, a tool that does not run), prints `DO NOT RELEASE: <why>` and leaves the
+subshell before the release. Only when all pass does it replace the gate and print `RELEASED`.
+
+```sh
+( umask 077
+  refuse() { echo "DO NOT RELEASE: $*" >&2; exit 1; }
+  [ -n "${BEAD:-}" ] || refuse "BEAD is not set"
+  [ -d "${SPOOL:-}" ] && [ -r "$SPOOL" ] && [ -x "$SPOOL" ] || refuse "SPOOL is not a readable directory"
+  [ -d "${STATE:-}" ] && [ -r "$STATE" ] && [ -x "$STATE" ] || refuse "STATE is not a readable directory"
+  # 1. The turn's session id (the bead's runtime handle), its gc alias and its start gate.
+  SID=$(bd show "$BEAD" --json | jq -er '(if type=="array" then .[0] else . end).metadata["bh.runtime.handle"].session_id') ||
+    refuse "no runtime handle on $BEAD"
+  case "$SID" in ""|null|*[!A-Za-z0-9._-]*) refuse "unexpected session id '$SID'" ;; esac
+  [ "${#SID}" -le 80 ] || refuse "session id longer than 80 characters"
+  ALIAS=bh-$(printf %s "$SID" | sha256sum | cut -c1-20)
+  case "$ALIAS" in bh-*[!0-9a-f]*) refuse "cannot compute the alias" ;; esac
+  [ "${#ALIAS}" -eq 23 ] || refuse "cannot compute the alias"
+  GATE="$SPOOL/$ALIAS.gate"
+  [ -f "$GATE" ] && [ ! -L "$GATE" ] && [ -r "$GATE" ] || refuse "no readable gate $GATE"
+  [ "$(jq -er .state "$GATE")" = started ] || refuse "gate $GATE does not say \"started\""
+  PID=$(jq -er .pid "$GATE") || refuse "gate $GATE has no pid"
+  case "$PID" in ""|*[!0-9]*) refuse "unexpected pid '$PID' in the gate" ;; esac
+  [ "$PID" -gt 1 ] || refuse "unexpected pid $PID in the gate"
+  # 2. No process for the turn: the gate's pid does not exist and no process names the session.
+  [ "$(ps -o pid= -p "$$" | tr -d ' ')" = "$$" ] || refuse "ps does not work here"
+  [ -z "$(ps -o pid= -p "$PID")" ] || refuse "pid $PID exists: $(ps -o args= -p "$PID")"
+  FOUND=$(pgrep -af -- "$SID") && RC=0 || RC=$?
+  [ "$RC" -eq 1 ] || refuse "pgrep for $SID exited $RC: $FOUND"
+  # 3. No seat was ever started: no started marker and no result for the session.
+  FOUND=$(find "$STATE" -maxdepth 1 -name "$SID-*" \( -name '*.started' -o -name '*.record.json' \) -print) ||
+    refuse "cannot read $STATE"
+  [ -z "$FOUND" ] || refuse "the manager left $FOUND: its records decide, not this procedure"
+  # 4. Release: REPLACE the gate (never delete it) with an "ended" one, owner-only.
+  printf '{"alias": "%s", "state": "ended", "reason": "ended by hand: no seat manager or seat ran for this turn"}\n' \
+    "$ALIAS" > "$GATE.manual" || refuse "cannot write $GATE.manual"
+  mv -f "$GATE.manual" "$GATE" || refuse "cannot replace $GATE"
+  echo "RELEASED $BEAD (gc session $ALIAS)"
+)
+```
+
+Why this is safe: no manager process exists for the turn (step 2); a seat is only ever spawned
+after the started marker is written, and there is none (step 3); and the gate file exists at
+every moment (step 4 renames over it), so no session gc starts later can take it and start a
+manager. Deleting the gate instead would let a relaunched pane start the seat. A gate pid that
+now belongs to another process (reuse) also refuses: wait until that process has exited, or
+leave the turn for the operator. `pgrep` also refuses when any of your own processes has the
+session id on its command line (an editor, a `less`, a shell started with it): close it and run
+the block again. Every refusal leaves the gate untouched.
+
+The running loop's next pass then harvests the turn as failed (`dispatch:run_failed`, reason
+`gascity: ended by hand: …`) and releases the claim; a loop started later that adopts the
+bead's handle does the same. If a gc session for the alias is still listed, `gc session close
+<alias>` in the city closes it; its program finds the turn settled and runs nothing.
+
+**Known limits.**
+
+- Do not change `state_dir` or `BH_HOME` while turns are in flight: a loop restarted with
+  another state directory does not see the manager's records and can read them as absent.
+- Starting a nested tmux server inside a seat is not supported.
 
 ### What the spool file holds, and for how long
 
@@ -74,10 +228,11 @@ after that in two cases: a loop that stopped with the turn left for adoption and
 restarted, and a session you closed by hand (see [Turn it off](#turn-it-off)). Tombstones are
 not deleted.
 
-The runtime refuses (with no session started) a spool directory that is not a directory owned
-by you with no group or other access, and writes through a fresh `O_EXCL | O_NOFOLLOW` temporary
-file. The session program refuses to run a spool file that is a symlink, is not owned by you, or
-is accessible to group or others, or that sits in such a directory.
+The loop's pre-claim check (and `schedule()`) refuses a spool directory that is not a directory
+owned by you with no group or other access, so no bead is claimed for it. The runtime writes through
+a fresh `O_EXCL | O_NOFOLLOW` temporary file. The session program refuses to run a spool file that
+is a symlink, is not owned by you, or is accessible to group or others, or that sits in such a
+directory.
 
 In the pane, the manager and the seat get that environment plus gc's own `GC_*` variables
 (including gc's `GC_INSTANCE_TOKEN`) and the terminal variables tmux sets. gc's `BEADS_*`/`BD_*`
@@ -132,7 +287,9 @@ Requirements: Gas City 1.5.1 (the only version tested), tmux, bd 1.3.0 or later 
 4. **Check it.** `bh hive ready` from the hive checkout reports whether `work.runtime` resolves.
    `bh work loop` also runs the runtime's pre-claim check, which refuses (with no bead written)
    when `city_path` has no `city.toml`, the city is not on tmux, the template directory is
-   missing, `gc` is not on `PATH`, or the seat program is not on `PATH`.
+   missing, the spool directory exists but is not yours alone (0700), its filesystem cannot make
+   hard links (the start gate needs them), `gc` is not on `PATH`, or the seat program is not on
+   `PATH`.
 5. **Run a loop.** `bh work loop <epic>`. Watch `gc session list` in the city; each turn appears
    as a `bh-…` session and is closed when it ends.
 
@@ -148,6 +305,7 @@ Requirements: Gas City 1.5.1 (the only version tested), tmux, bd 1.3.0 or later 
 | `hold_after_result` | `600` | seconds the manager stays up after recording, so closing the session is an ordinary stop |
 | `soft_linger` | manager default (6 s) | wait after a SIGINT-only stop; raise it with gc's `shutdown_timeout` |
 | `gc_timeout` | `120` | seconds one gc command may take (`gc session new` took about 15-17 s) |
+| `start_timeout` | `300` | seconds a turn may wait for its seat manager to start before it fails with the reason; `0` waits for ever |
 | `baml_required` | `false` | the per-role launch checks of `bh work loop --baml-required` |
 | `pass_env` | `[]` | further environment variable names the seat needs |
 
@@ -161,8 +319,13 @@ Set `work.runtime` back to `local` (or remove it) for the hive, then restart `bh
 loop's shutdown leaves gc sessions running (the runtime is adoptable), so stop any that are still
 up with `gc session close <alias>` (`gc session list` shows them; their aliases start with
 `bh-`). Their claims are released by lease expiry and `bd reclaim`. Then delete the spool
-files, which may still hold the seat environment: `rm -f "$BH_HOME"/gascity/spool/*.json` (or
-your `spool_dir`; `~/.beadhive` when `BH_HOME` is unset). Uninstall with
+files, which may still hold the seat environment, and the start gates:
+
+```sh
+rm -f "${BH_HOME:-$HOME/.beadhive}"/gascity/spool/*.json "${BH_HOME:-$HOME/.beadhive}"/gascity/spool/*.gate
+```
+
+(or the same two patterns under your `spool_dir`, if you set one). Uninstall with
 `uv tool install --force 'beadhive[otel]'` (without `--with`). Remove the `bh-seat` provider and
 agent template from the city if you added them.
 
@@ -182,6 +345,31 @@ gc ran its supervisor detached (no systemd user instance in the sandbox).
 | Restart adoption | **passed**. A first loop dispatched a turn whose seat waits and stopped after 10 passes (`session_left_for_adoption`); the gc session and seat kept running. A second loop's first pass reported `adopted` (`session_adopted`, age 85 s) with no second `schedule()`; after the seat was released, pass 3 harvested `done`. The seat started exactly once. |
 | Strict conformance kit, `--loop` | **passed** (`GO`) after one fix: the first run failed `restarted_session_keeps_session_id`, because a second `schedule()` with the same session id was refused; it now starts nothing and answers from that session's record. All ten checks, including `loop_drives_one_turn`, passed against the real city with the kit's bd store. |
 | `gc doctor` with bd 1.3.0 and 1.3.4 | Same result for both: 89 passed, 6 warnings, 2 failed (`order-firing-current`: scheduled orders are stale; `beads-role`: not set in git config). It warned `beads store running on BdStore fallback … bd context is unreachable` for both versions, with the city stopped; no version-compatibility warning appeared, so whether a direct connection falls back because of `version_compat` was not observed. |
+
+Turns that never start (bh-u7ywc3), run on 2026-11-28 in the same sandbox (own subdirectory
+`work/gcstuck`, same versions, bd 1.3.0, cap off unless named), first with the code before the
+fix, then with it:
+
+| Run | Before | After |
+|---|---|---|
+| Provider command whose interpreter lacks the package and then waits at a python prompt (`python3.12 -I -i -m beadhive_gascity.session`), so the pane stays up | **stuck**: gc listed the session `active` for all 25 passes (217 s); the bead stayed in flight with its claim heartbeated | **ended** at the 60 s `start_timeout` set for the run: cause `run_failed`, reason `no seat manager started … within 60s …; gc lists it as active. Check the city's [providers.bh-seat] command …`; gate `ended`, gc session closed, pane gone (a second run with the final wording: the same, and `gc session peek <alias>` showed the python prompt while the pane was up) |
+| The same interpreter without `-i` (the pane exits) | ended after about 75 s, when gc stopped listing the session (`session died during startup`) | the same, now through the gate |
+| A slow start: the provider command sleeps 90 s before the real program, `start_timeout` 60 | not run | **ended** at 60 s (gc listed it `creating`, then `asleep`); the session program run by hand afterwards under the same alias exec'd nothing (no seat manager state appeared) |
+| Spool directory 0777 before the loop | the bead was **claimed**, then `schedule()` refused it: left `in_progress`, assignee set, `dispatch:run_failed`, reason `session inputs not written (InsecureSpool)` | **refused before any claim**: `bh work loop` exited 1 at startup with `gascity: spool directory … is group- or world-accessible`; the bead stayed `open`, unassigned |
+| Normal turn, stand-in seat finishes `done` (default `start_timeout`) | passed (table above) | **passed**: harvested `done` on pass 3; the gate reads `started` by the manager's pid |
+| Cancellation turn, `max_run_seconds: 40` | passed (table above) | **passed**: 5 turns cancelled at rung `signal`, each with a killed-run record (exit 143) and cause `run_cancelled`, each in its own session with its own `started` gate |
+
+After review, the stall, the normal turn and the cancellation were run again on the final code,
+with the same results (stall ended at 60 s; `done` on pass 3; 5 turns cancelled at `signal`). Two
+more runs: a provider command whose `--spool` names another, empty directory ended on pass 4
+(`gc session … is gone and no seat manager ran for it`); and a wrapper that records what the
+session program would decide showed that, in a real gc tmux pane, the pane's own process proves
+the session is its own while a child of it (as a seat would be) does not.
+
+A started session whose manager dies before it takes its lock, the pid checks (alive, zombie,
+reaped, another host, unknown pid), the race between the end and a late start (both orders), a gc
+that is down at the deadline or the cancel, an exec failure and `gc session new` failing after its
+session started are covered by unit tests only.
 
 Things seen on the way that a tester will see too:
 
@@ -207,7 +395,7 @@ Things seen on the way that a tester will see too:
 - The install commands above, and a loop and city running as different users or with different
   `BH_HOME` values (the runtime and the session program must agree on the spool and state
   directories; set both explicitly if they might not).
-- A city at its `max_active_sessions` limit, a session gc could not start at all after
-  `gc session new` returned, and many concurrent turns.
+- A city at its `max_active_sessions` limit and many concurrent turns. Whether 300 s is enough
+  for `start_timeout` on a loaded host: the sandbox's starts took 14-17 s.
 - `gc doctor` against a running city, a city with a gc-managed Dolt server, and bd 1.3.2 (the
   version Gas City's documentation names as tested).

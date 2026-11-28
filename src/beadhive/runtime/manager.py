@@ -278,6 +278,18 @@ def manager_running(session_id: str, *, state_dir=None) -> bool:
     return False
 
 
+def manager_left_records(session_id: str, *, state_dir=None) -> bool:
+    """Did a seat manager for *session_id* record anything on this host: a result, or the marker
+    it writes before it spawns a seat? ``False`` means no seat was ever started here. A read
+    only; raises ``OSError`` when the state directory cannot be read."""
+    from .. import seat_manager
+
+    files = seat_manager.SessionFiles(
+        state_dir if state_dir is not None else default_state_dir(), session_id
+    )
+    return files.record_path.exists() or files.started_path.exists()
+
+
 # ---- the process -------------------------------------------------------------------------------
 
 
