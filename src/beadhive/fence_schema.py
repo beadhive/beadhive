@@ -8,8 +8,10 @@ DDL, statement for statement:
 
   - ``bh_writer (id = 1, frame, epoch, revision)`` — rewritten only by adopt;
   - ``bh_epoch_live (id PK, epoch UNIQUE)`` — a singleton (``bh-cvk70`` E12);
-  - ``bh_write_mark (id uuid, epoch FK → bh_epoch_live.epoch, tbl)`` — one per guarded write,
-    so a commit stamped by a retired epoch is a foreign-key violation, not a clean merge.
+  - ``bh_write_mark (id uuid, epoch FK → bh_epoch_live.epoch, tbl)`` — at least one per
+    guarded write (one per statement on Dolt 2.3, one per row on 2.7, ``bh-rvznw``), so a
+    commit stamped by a retired epoch is a foreign-key violation, not a clean merge. Nothing
+    reads the count as a write count: ``fence_audit`` counts marks NOT at the live epoch.
 
 * **The write guard** (``bh-sieai``): the ``bh_guard_check()`` procedure plus 42 ``BEFORE``
   triggers on the 14 versioned bd tables in :data:`GUARDED_TABLES`. Each trigger inlines the
@@ -23,6 +25,15 @@ statements after a ``CALL`` in a trigger, drops procedure DML inside an explicit
 fails open on ``@user`` variables in an ``IF``, and breaks a scalar subquery in ``VALUES`` — so
 fence reads go through DECLAREd locals (``SELECT … INTO``), never ``@`` variables or subqueries
 (``bh-vje85`` E3).
+
+**Dolt 2.7** (``bh-rvznw``, ``docs/spikes/bh-rvznw-write-guard-dolt-2.7.md``) runs statements
+after a ``CALL``, keeps procedure DML in transactions and runs every row's trigger body, so the
+same DDL leaves one mark per ROW there; refusal, refusal rollback and the guarded/unguarded split
+are unchanged. The shape stays the 2.3.5-safe one on every version on purpose: these triggers are
+committed data that every replica of a hive runs, whatever Dolt it has, and a shape only 2.7
+honours (the mark inside the procedure, or after the ``CALL``) would lose marks on a 2.3.5
+replica. The canary asserts each measured version's behaviour (``DOLT_PROFILES`` in
+``tests/harness/trigger_canary.py``).
 
 **Install order** (``bh-jbb6r``): fence tables (and, on a first install, their seed rows), then
 the guard, then the monotonic triggers last. The install is idempotent: tables are
@@ -215,8 +226,9 @@ def guard_statements(tables: Sequence[str] = GUARDED_TABLES) -> list[str]:
     """The ``bh-sieai`` guard, drop-then-create: the procedure, then 3 triggers per table.
 
     In every trigger the mark is inserted inline BEFORE the ``CALL`` and the ``CALL`` is the last
-    statement (Dolt skips statements after it, and drops procedure DML inside bd's explicit
-    transactions). The fence is read into a DECLAREd local, never an ``@`` variable."""
+    statement (Dolt 2.3.5 skips statements after it, and drops procedure DML inside bd's explicit
+    transactions; 2.7 does neither but runs the same shape, leaving one mark per row). The fence
+    is read into a DECLAREd local, never an ``@`` variable."""
     out = [f"DROP PROCEDURE IF EXISTS {GUARD_PROCEDURE}", _PROCEDURE]
     for table in tables:
         for event in EVENTS:

@@ -144,26 +144,25 @@ def test_a_node_short_of_44_refuses_to_act_as_writer(tmp_path):
 
 def test_product_guard_marks_every_writer_statement_once_and_refuses_a_non_writer(tmp_path):
     """The canary's mark matrix (tests/harness/trigger_canary.check_guard_marks) on the PRODUCT
-    guard: autocommit and bd-style explicit transactions, single- and multi-row."""
+    guard: autocommit and bd-style explicit transactions, single- and multi-row INSERT, UPDATE
+    and DELETE. The mark count is per the installed Dolt's measured profile (one per statement
+    on 2.3, one per row on 2.7, bh-rvznw); the refusal half is the same on every band."""
+    profile = tc.installed_dolt_profile()
     repo = _repo(tmp_path, "a")
     node = _node(repo)
     node.install("A", 7)
     node.provision_ident("A")
-    multi = tc.ISSUE_INSERT.format(id="{a}") + ", ('{b}', '{b}', '', '', '', '')"
-    statements = {
-        "autocommit single-row": tc.ISSUE_INSERT.format(id="a1"),
-        "explicit-transaction single-row": "begin;\n"
-        + tc.ISSUE_INSERT.format(id="a2")
-        + ";\ncommit;",
-        "autocommit multi-row": multi.format(a="a3", b="a4"),
-        "explicit-transaction multi-row": "begin;\n" + multi.format(a="a5", b="a6") + ";\ncommit;",
-    }
-    for label, stmt in statements.items():
+    for label, (stmt, rows) in tc.writer_statements().items():
         before = repo.count("select count(*) from bh_write_mark where tbl = 'issues'")
         res = repo.sql(stmt)
         expect(res.returncode == 0, "the writer's own guarded write is accepted", label)
         after = repo.count("select count(*) from bh_write_mark where tbl = 'issues'")
-        expect(after - before == 1, "one inline mark per guarded statement", label)
+        want = tc.expected_marks(profile, rows)
+        expect(
+            after - before == want,
+            f"the expected inline marks per guarded statement on {profile.name}",
+            f"{label}: {after - before} marks, expected {want}",
+        )
     expect(
         repo.rows("select distinct epoch from bh_write_mark where tbl = 'issues'")
         == [{"epoch": 7}],
@@ -172,13 +171,20 @@ def test_product_guard_marks_every_writer_statement_once_and_refuses_a_non_write
 
     node.provision_ident("B")
     before = repo.count("select count(*) from bh_write_mark")
-    refused = tc.refusal(repo.sql("begin;\n" + tc.ISSUE_INSERT.format(id="b1") + ";\ncommit;"))
-    expect(
-        refused is not None and fs.GUARD_REFUSAL in refused,
-        "the product guard refuses a non-writer's write",
-        refused or "accepted",
-    )
-    expect(repo.count("select count(*) from bh_write_mark") == before, "refusal rolls back")
+    for label, stmt in tc.nonwriter_statements().items():
+        rows_before = repo.rows("select id, notes from issues order by id")
+        refused = tc.refusal(repo.sql(stmt))
+        expect(
+            refused is not None and fs.GUARD_REFUSAL in refused,
+            "the product guard refuses a non-writer's write",
+            f"{label}: {refused or 'accepted'}",
+        )
+        expect(
+            repo.count("select count(*) from bh_write_mark") == before
+            and repo.rows("select id, notes from issues order by id") == rows_before,
+            "refusal rolls back the statement's rows and marks",
+            label,
+        )
     for table in ("labels", "config", "provenance_events"):
         res = repo.sql(f"insert into `{table}` (id, v) values ('x', 'y')")
         expect(tc.refusal(res) is not None, f"{table} is guarded", table)

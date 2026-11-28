@@ -25,15 +25,30 @@ How it is selected when the pin moves (documented beside the pins in ``flake.nix
 
 Every assumption failure raises :class:`AssumptionBroken` with a message naming condition 9 and
 the specific assumption, so a red canary says which guard property the new engine broke.
+
+**Per-version expectations** (``bh-rvznw``). Dolt 2.7 fixed several trigger bugs 2.3.5 has, so one
+set of assertions cannot hold on both. :data:`DOLT_PROFILES` records, per measured Dolt band, what
+the engine does; the canary reads the installed ``dolt``'s profile (:func:`dolt_profile`) and
+asserts that band's behaviour, in both directions: a bug fixed on a band where the canary expects
+it, or a fix regressing on a band where it expects the fix, turns the canary red. A version with
+no measured profile is refused outright (:class:`AssumptionBroken`), whatever the range says.
+The invariants the fence depends on are the same on every band and are never relaxed per
+version: a non-writer's guarded write is refused, the refusal discards its marks, every accepted
+writer statement leaves at least one mark at the writer's epoch, and the guarded/unguarded table
+split. Only the NUMBER of marks a multi-row statement leaves differs (one per statement on 2.3,
+one per row on 2.7). The guard DDL itself stays the 2.3.5-safe shape on every band, because one
+hive's replicas may run different Dolt versions over the same committed triggers.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
 import subprocess
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -44,14 +59,19 @@ from harness import write_guard as wg
 
 __all__ = [
     "DEFAULT_RANGES",
+    "DOLT_PROFILES",
     "RANGE_ENV",
     "COMPOSED_TRIGGER_COUNT",
     "CONDITION",
     "AssumptionBroken",
     "CanaryRangeError",
+    "DoltProfile",
     "DoltRepo",
     "check_guard_marks",
+    "dolt_profile",
     "expect",
+    "expected_marks",
+    "installed_dolt_profile",
     "guard_shape_violations",
     "canary_ranges",
     "installed_versions",
@@ -124,6 +144,97 @@ def range_violations(
 def proof_line(versions: Mapping[str, str | None], ranges: Mapping[str, SpecifierSet]) -> str:
     """``dolt 2.3.5 (in >=2.3.5,<2.4), bd 1.3.0 (in >=1.3.0,<1.4)``: the exact versions proved."""
     return ", ".join(f"{tool} {versions.get(tool)} (in {ranges[tool]})" for tool in sorted(ranges))
+
+
+# --------------------------------------------------------------------------------------------
+# Per-version engine profiles (bh-rvznw)
+
+
+@dataclass(frozen=True)
+class DoltProfile:
+    """What one measured band of Dolt versions does, for each behaviour that differs by version.
+
+    ``True`` on a ``*_bug`` field means the bug is present on that band. Every field was measured
+    on the versions in ``measured`` (``docs/spikes/bh-rvznw-write-guard-dolt-2.7.md``). A later
+    patch release inside the band is held to the same expectations by the canary, which goes red
+    if it behaves differently; a version outside every band gets no expectations at all.
+    """
+
+    band: str
+    measured: tuple[str, ...]
+    #: bh-sieai R5.2: statements after a ``CALL`` in a trigger body are skipped.
+    after_call_skipped: bool
+    #: R5.3: DML in a trigger-CALLed procedure is dropped inside an explicit transaction.
+    proc_dml_dropped_in_txn: bool
+    #: R5.4: after a ``CALL``, later rows of the statement do not run the trigger body, so the
+    #: guard leaves one mark per statement; ``False`` means one mark per row.
+    first_row_only: bool
+    #: R5.7 (sql-server): ``dolt_commit_ancestors WHERE commit_hash = …`` on a merge head fails
+    #: ``max1Row``.
+    ancestors_max1row_bug: bool
+    #: bh-7crof: ``DATETIME(6) - INTERVAL n SECOND`` drops the fractional seconds.
+    datetime_interval_rounds_bug: bool
+
+    @property
+    def spec(self) -> SpecifierSet:
+        return SpecifierSet(self.band)
+
+    @property
+    def name(self) -> str:
+        return f"dolt {self.band} (measured {', '.join(self.measured)})"
+
+
+#: One profile per measured band. Add a band only after measuring every field on it (run
+#: ``just fence-canary`` on the new binary with the range widened, read each failure, record it
+#: here); never by guessing between measured versions. 2.4.x is deliberately absent
+#: (dolthub/dolt#12093 breaks bd's next-sequence read, ``bh-2uwj1`` §7).
+DOLT_PROFILES: tuple[DoltProfile, ...] = (
+    DoltProfile(
+        band=">=2.3.5,<2.4",
+        measured=("2.3.5",),
+        after_call_skipped=True,
+        proc_dml_dropped_in_txn=True,
+        first_row_only=True,
+        ancestors_max1row_bug=True,
+        datetime_interval_rounds_bug=True,
+    ),
+    DoltProfile(
+        band=">=2.7.7,<2.8",
+        measured=("2.7.7",),
+        after_call_skipped=False,
+        proc_dml_dropped_in_txn=False,
+        first_row_only=False,
+        ancestors_max1row_bug=False,
+        datetime_interval_rounds_bug=False,
+    ),
+)
+
+
+def dolt_profile(version: str | None) -> DoltProfile:
+    """The measured profile whose band contains ``version``; :class:`AssumptionBroken` when none
+    does (an unmeasured Dolt is refused, never given a neighbour's expectations)."""
+    for profile in DOLT_PROFILES:
+        if version_in_range(version, profile.spec):
+            return profile
+    raise AssumptionBroken(
+        f"{CONDITION}: no measured trigger-semantics profile for dolt {version!r} (profiles: "
+        + "; ".join(p.band for p in DOLT_PROFILES)
+        + "). Measure every DoltProfile field on this version and add a band to DOLT_PROFILES in"
+        " tests/harness/trigger_canary.py before trusting the write guard on it."
+    )
+
+
+@functools.cache
+def installed_dolt_profile() -> DoltProfile:
+    """The profile of the ``dolt`` on ``PATH`` (probed once per process)."""
+    return dolt_profile(installed_versions()["dolt"])
+
+
+def expected_marks(profile: DoltProfile, rows: int) -> int:
+    """Marks one accepted guarded statement firing on ``rows`` rows leaves on ``profile``."""
+    if rows <= 0:
+        return 0
+    return 1 if profile.first_row_only else rows
 
 
 #: bh-sieai's 42 guard triggers (14 tables x 3 events) + bh-vje85's two monotonic fence triggers.
@@ -305,11 +416,53 @@ def refusal(res: subprocess.CompletedProcess) -> str | None:
 # Guard semantics on the Dolt engine
 
 
-def check_guard_marks(repo: DoltRepo, ddl: str, epoch: int = 7) -> None:
-    """Install ``ddl`` (a guard script for ``issues``) and pin what the guard relies on: every
-    writer statement -- autocommit or inside ``BEGIN ... COMMIT`` (bd's ``withRetryTx``),
-    single- or multi-row -- leaves exactly one mark at the writer's epoch, and a refusal rolls
-    the statement's mark back."""
+def writer_statements(prefix: str = "a") -> dict[str, tuple[str, int]]:
+    """``{label: (sql, rows the BEFORE triggers fire on)}``: the writer statement matrix --
+    autocommit and inside ``BEGIN ... COMMIT`` (bd's ``withRetryTx``), single- and multi-row
+    INSERT, then a multi-row UPDATE and DELETE of rows the earlier statements wrote."""
+    multi = ISSUE_INSERT.format(id="{a}") + ", ('{b}', '{b}', '', '', '', '')"
+
+    def txn(stmt: str) -> str:
+        return f"begin;\n{stmt};\ncommit;"
+
+    p = prefix
+    return {
+        "autocommit single-row": (ISSUE_INSERT.format(id=f"{p}1"), 1),
+        "explicit-transaction single-row": (txn(ISSUE_INSERT.format(id=f"{p}2")), 1),
+        "autocommit multi-row": (multi.format(a=f"{p}3", b=f"{p}4"), 2),
+        "explicit-transaction multi-row": (txn(multi.format(a=f"{p}5", b=f"{p}6")), 2),
+        "explicit-transaction multi-row update": (
+            txn(f"update issues set notes = 'u' where id in ('{p}3', '{p}4', '{p}5')"),
+            3,
+        ),
+        "autocommit multi-row delete": (f"delete from issues where id in ('{p}5', '{p}6')", 2),
+    }
+
+
+def nonwriter_statements(prefix: str = "b") -> dict[str, str]:
+    """A non-writer's guarded writes (single- and multi-row, autocommit and explicit
+    transaction), each of which must be refused."""
+    multi = ISSUE_INSERT.format(id=f"{prefix}2") + f", ('{prefix}3', '{prefix}3', '', '', '', '')"
+    return {
+        "explicit-transaction single-row": "begin;\n"
+        + ISSUE_INSERT.format(id=f"{prefix}1")
+        + ";\ncommit;",
+        "autocommit multi-row": multi,
+        "explicit-transaction multi-row update": "begin;\nupdate issues set notes = 'n';\ncommit;",
+        "autocommit multi-row delete": "delete from issues",
+    }
+
+
+def check_guard_marks(
+    repo: DoltRepo, ddl: str, epoch: int = 7, profile: DoltProfile | None = None
+) -> None:
+    """Install ``ddl`` (a guard script for ``issues``) and pin what the guard relies on, on the
+    installed Dolt's ``profile``: every writer statement (:func:`writer_statements`) is accepted
+    and leaves :func:`expected_marks` marks -- one per statement on a first-row-only band, one
+    per row otherwise, never zero -- all at the writer's epoch; and every non-writer statement
+    (:func:`nonwriter_statements`) is refused with the guard's SIGNAL, leaving neither its rows
+    nor its marks behind. The refusal half is identical on every band."""
+    profile = profile or installed_dolt_profile()
     repo.ok("sql", stdin=ISSUES_DDL)
     repo.ok("sql", stdin=ddl)
     repo.ok("sql", "-q", f"insert into bh_writer values (1, 'A', {epoch})")
@@ -320,37 +473,39 @@ def check_guard_marks(repo: DoltRepo, ddl: str, epoch: int = 7) -> None:
         "create table bh_local_ident (id int primary key, frame varchar(64), role varchar(16)); "
         "insert into bh_local_ident values (1, 'A', 'replica')",
     )
-    multi = ISSUE_INSERT.format(id="{a}") + ", ('{b}', '{b}', '', '', '', '')"
-    statements = {
-        "autocommit single-row": ISSUE_INSERT.format(id="a1"),
-        "explicit-transaction single-row": "begin;\n" + ISSUE_INSERT.format(id="a2") + ";\ncommit;",
-        "autocommit multi-row": multi.format(a="a3", b="a4"),
-        "explicit-transaction multi-row": "begin;\n" + multi.format(a="a5", b="a6") + ";\ncommit;",
-    }
-    for label, stmt in statements.items():
+    total = 0
+    for label, (stmt, rows) in writer_statements().items():
         before = repo.count("select count(*) from bh_write_mark")
         res = repo.sql(stmt)
         expect(res.returncode == 0, "the writer's own guarded write is accepted", label)
         after = repo.count("select count(*) from bh_write_mark")
+        want = expected_marks(profile, rows)
         expect(
-            after - before == 1,
-            "BEFORE-trigger inline mark insert with the CALL last leaves one mark per statement",
-            f"{label}: {after - before} marks",
+            after - before == want,
+            "BEFORE-trigger inline mark insert with the CALL last leaves the expected marks "
+            f"({'one per statement' if profile.first_row_only else 'one per row'} on "
+            f"{profile.name})",
+            f"{label}: {after - before} marks, expected {want}",
         )
+        total += want
     marks = repo.rows("select epoch, tbl, count(*) n from bh_write_mark group by epoch, tbl")
     expect(
-        marks == [{"epoch": epoch, "tbl": "issues", "n": len(statements)}],
+        marks == [{"epoch": epoch, "tbl": "issues", "n": total}],
         "every mark carries the writer's epoch",
         repr(marks),
     )
     repo.ok("sql", "-q", "update bh_local_ident set frame = 'B'")
-    refused = refusal(repo.sql("begin;\n" + ISSUE_INSERT.format(id="b1") + ";\ncommit;"))
-    expect(
-        refused is not None and wg.GUARD_REFUSAL in refused,
-        "the guard's SIGNAL from the CALLed procedure refuses a non-writer's write",
-        refused or "write accepted",
-    )
-    expect(
-        repo.count("select count(*) from bh_write_mark") == len(statements),
-        "a refusal rolls the inline mark back with the statement",
-    )
+    for label, stmt in nonwriter_statements().items():
+        rows_before = repo.rows("select id, notes from issues order by id")
+        refused = refusal(repo.sql(stmt))
+        expect(
+            refused is not None and wg.GUARD_REFUSAL in refused,
+            "the guard's SIGNAL from the CALLed procedure refuses a non-writer's write",
+            f"{label}: {refused or 'write accepted'}",
+        )
+        expect(
+            repo.count("select count(*) from bh_write_mark") == total
+            and repo.rows("select id, notes from issues order by id") == rows_before,
+            "a refusal rolls the statement's rows and every inline mark back with it",
+            label,
+        )

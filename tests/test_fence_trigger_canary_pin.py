@@ -116,6 +116,54 @@ def test_the_generated_metadata_still_names_both_tools():
     assert {"dolt", "bd"} <= names
 
 
+def test_every_dolt_pin_has_a_measured_trigger_profile():
+    """bh-rvznw: the engine canary asserts per measured Dolt band, so a pin with no band fails
+    here (fast gate) as well as in the canary, whatever the range says."""
+    for source, versions in tc.pinned_versions(ROOT).items():
+        profile = tc.dolt_profile(versions["dolt"])
+        assert profile.spec.contains(versions["dolt"]), source
+
+
+@pytest.mark.parametrize(
+    ("version", "band"),
+    [
+        ("2.3.5", ">=2.3.5,<2.4"),
+        ("2.3.9", ">=2.3.5,<2.4"),
+        ("2.7.7", ">=2.7.7,<2.8"),
+        ("2.7.12", ">=2.7.7,<2.8"),
+    ],
+)
+def test_a_measured_band_selects_its_profile(version, band):
+    assert tc.dolt_profile(version).band == band
+
+
+@pytest.mark.parametrize(
+    "version", ["2.3.4", "2.4.2", "2.5.0", "2.6.2", "2.7.6", "2.8.0", None, "x"]
+)
+def test_an_unmeasured_dolt_has_no_profile_and_is_refused(version):
+    """2.4.x to 2.6.x and 2.7.0 to 2.7.6 were never measured as a band (2.4.x is also unsafe for
+    bd, dolthub/dolt#12093): no neighbour's expectations are lent to them."""
+    with pytest.raises(tc.AssumptionBroken, match="no measured trigger-semantics profile"):
+        tc.dolt_profile(version)
+
+
+def test_the_profiles_do_not_overlap_and_differ_only_where_measured():
+    assert [p.band for p in tc.DOLT_PROFILES] == [">=2.3.5,<2.4", ">=2.7.7,<2.8"]
+    for profile in tc.DOLT_PROFILES:
+        for measured in profile.measured:
+            assert [p for p in tc.DOLT_PROFILES if p.spec.contains(measured)] == [profile]
+    old, new = tc.DOLT_PROFILES
+    assert old.first_row_only and old.after_call_skipped and old.proc_dml_dropped_in_txn
+    assert not (new.first_row_only or new.after_call_skipped or new.proc_dml_dropped_in_txn)
+
+
+@pytest.mark.parametrize(("rows", "statement", "row"), [(0, 0, 0), (1, 1, 1), (3, 1, 3)])
+def test_expected_marks_follow_the_profile(rows, statement, row):
+    old, new = tc.DOLT_PROFILES
+    assert tc.expected_marks(old, rows) == statement
+    assert tc.expected_marks(new, rows) == row
+
+
 def test_the_static_guard_shape_and_trigger_count_hold():
     """The engine-free half of the canary also runs in the fast gate."""
     assert tc.guard_shape_violations(wg.guard_ddl()) == []
