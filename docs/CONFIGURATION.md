@@ -1522,6 +1522,8 @@ The dispatcher seat reads these keys; the collapsed variants it dispatches are
 The hive write guard's shape depends on Dolt and bd trigger behaviour (ADR condition 9). The
 canary (`just fence-canary`) is proved against a **range** of each tool, not an exact version. Both
 are test-harness settings read from the process environment; they are not `config.yaml` keys.
+Neither range says which versions are supported; for Dolt, see
+[Supported Dolt version](DOLT.md#supported-dolt-version).
 
 | Env var | Default | Notes |
 |---|---|---|

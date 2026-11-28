@@ -183,10 +183,12 @@ configuration; re-running the same sync after the fault clears lands the change.
 ## S3-compatible services
 
 `s3://<bucket>/<db>?endpoint=<url>&path-style=true&region=<region>` addresses any S3-compatible
-service (Dolt 2.3.2 and later). It is implemented for server-mode hives since `bh-82gpi` proved
-the lifecycle against an S3-compatible endpoint (moto in server mode). The proof covers the S3
-API as moto models it; verify a specific provider (Cloudflare R2, Ceph, Wasabi, …) on a
-disposable bucket before relying on it. An embedded hive refuses it, as it refuses `s3://`.
+service (a Dolt feature since 2.3.2, which does not make every such version
+[supported](../DOLT.md#supported-dolt-version)). It is implemented for server-mode hives since
+`bh-82gpi` proved the lifecycle against an S3-compatible endpoint (moto in server mode). The
+proof covers the S3 API as moto models it; verify a specific provider (Cloudflare R2, Ceph,
+Wasabi, …) on a disposable bucket before relying on it. An embedded hive refuses it, as it
+refuses `s3://`.
 
 ## Extension points
 

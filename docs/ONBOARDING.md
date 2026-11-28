@@ -298,6 +298,8 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
 - `beads` and `dolt` are in the repo's `Brewfile` (`brew "beads", args: ["HEAD"]`,
   `brew "dolt"`). `gh` is pinned in `.mise.toml` at `gh = "2.95.0"`.
   `git-workspace` is an external tool not in the Brewfile.
+- **`brew "dolt"` names no version**, so neither it nor `brew install dolt` pins Dolt. Compare
+  `dolt version` with the [supported Dolt version](DOLT.md#supported-dolt-version).
 - **Put mise's shims on `PATH`, or `bh` cannot see half its dependencies.** `bh setup check`
   resolves tools with `shutil.which()` on the inherited `PATH` (`setup.py :: PROBE_TABLE`),
   and `.mise.toml` tools reach `PATH` only once mise is activated. Measured on a bare Debian
