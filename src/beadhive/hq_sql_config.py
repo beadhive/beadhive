@@ -54,6 +54,7 @@ from .beadyard_identity import (
     parse_document,
     validate_publication_identity,
 )
+from .dolt_server_version import is_supported_dolt_version
 from .hq_document_validation import (
     FLEET_JSON_PATH,
     DocumentValidationError,
@@ -608,7 +609,7 @@ class SqlFleetConfigRevisionStore:
             not principal.startswith(binding["user"] + "@")
             or database != binding["database"]
             or branch != "main"
-            or version != "2.3.5"
+            or not is_supported_dolt_version(version)
         ):
             raise SqlConfigError("HQ SQL principal, schema, branch or version mismatch")
 
