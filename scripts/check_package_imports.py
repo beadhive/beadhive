@@ -10,6 +10,10 @@ matching rule set is enforced. See
   and may import a library package through that library's public `__all__` surface. It may not
   import root internals or any other package statically resolve it. Root only ever resolves a
   plugin package lazily, by name, after manifest selection.
+- **Runtime package** (declares a `beadhive.runtimes` entry point in its `pyproject.toml`,
+  bh-1kvun): a plugin package for every rule above, which may also import the documented
+  runtime-author seam: `beadhive.runtime`, `beadhive.runtime.manager` and
+  `beadhive.runtime.conformance`. Root resolves it only by `work.runtime` name.
 - **Library package** (no manifest): may not import anything from the `beadhive` distribution,
   under any path. It may import another library package only through that package's public
   `__all__` surface. Root, and any other package, may import a library package statically
@@ -35,6 +39,7 @@ from __future__ import annotations
 
 import ast
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,12 +91,33 @@ def _is_public_beadhive_surface(module: str) -> bool:
     )
 
 
+#: The documented runtime-author seam (docs/RUNTIME-INTEGRATION.md) a runtime package may import.
+RUNTIME_SEAM = frozenset(
+    {"beadhive.runtime", "beadhive.runtime.manager", "beadhive.runtime.conformance"}
+)
+
+RUNTIMES_ENTRY_POINT_GROUP = "beadhive.runtimes"
+
+
 @dataclass(frozen=True)
 class PackageInfo:
     name: str
     path: Path
     import_names: frozenset[str]
     is_plugin: bool
+    #: Declares a `beadhive.runtimes` entry point: a plugin package (a leaf root resolves only
+    #: lazily, by `work.runtime` name) that may also import the runtime seam.
+    is_runtime: bool = False
+
+
+def _declares_runtime(pkg_dir: Path) -> bool:
+    try:
+        with (pkg_dir / "pyproject.toml").open("rb") as fh:
+            project = tomllib.load(fh).get("project", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    groups = project.get("entry-points", {}) if isinstance(project, dict) else {}
+    return bool(isinstance(groups, dict) and groups.get(RUNTIMES_ENTRY_POINT_GROUP))
 
 
 def _discover_packages(root: Path) -> tuple[PackageInfo, ...]:
@@ -110,8 +136,11 @@ def _discover_packages(root: Path) -> tuple[PackageInfo, ...]:
         )
         if not import_names:
             continue
-        is_plugin = any((src / name / "plugin.json").is_file() for name in import_names)
-        packages.append(PackageInfo(pkg_dir.name, pkg_dir, import_names, is_plugin))
+        is_runtime = _declares_runtime(pkg_dir)
+        is_plugin = is_runtime or any(
+            (src / name / "plugin.json").is_file() for name in import_names
+        )
+        packages.append(PackageInfo(pkg_dir.name, pkg_dir, import_names, is_plugin, is_runtime))
     return tuple(packages)
 
 
@@ -230,7 +259,19 @@ def check(root: Path = ROOT) -> tuple[Violation, ...]:
             for edge in _edges(path):
                 module = edge.module
                 if module == "beadhive" or module.startswith("beadhive."):
-                    if source_pkg.is_plugin:
+                    if source_pkg.is_runtime:
+                        if not (_is_public_beadhive_surface(module) or module in RUNTIME_SEAM):
+                            violations.append(
+                                Violation(
+                                    path,
+                                    edge.line,
+                                    module,
+                                    "runtime packages may use only the runtime seam "
+                                    "(beadhive.runtime, .manager, .conformance), kernel/module "
+                                    "contracts or beadhive.testing",
+                                )
+                            )
+                    elif source_pkg.is_plugin:
                         if not _is_public_beadhive_surface(module):
                             violations.append(
                                 Violation(
