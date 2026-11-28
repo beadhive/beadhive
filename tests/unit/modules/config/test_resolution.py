@@ -132,3 +132,147 @@ def test_environment_adapter_is_explicit_allowlisted_and_transport_safe():
     ).load_overlay()
 
     assert overlay == {"dolt": {"backend": "podman"}, "work": {"max_commits": 7}}
+
+
+def _random_overlay(rng, depth: int = 0) -> dict:
+    # Few short key names, some of them dotted, so overlays collide with earlier layers on equal,
+    # ancestor and descendant paths and sometimes overlap among their own leaves.
+    keys = ["a", "b", "c", "a.b", "b.c", "x"]
+    overlay = {}
+    for key in rng.sample(keys, rng.randint(0, 4)):
+        overlay[key] = _random_overlay(rng, depth + 1) if depth < 3 and rng.random() < 0.5 else 1
+    return overlay
+
+
+def test_set_based_layer_recording_matches_the_per_leaf_rule():
+    """The one-pass provenance update gives the per-leaf rule's exact result and order."""
+    import random
+
+    from beadhive.modules.config.application import resolution
+
+    rng = random.Random(20261128)
+    fallbacks = 0
+    for _case in range(3000):
+        fast: dict = {}
+        reference: dict = {}
+        for layer in rng.sample(list(SourceLayer), rng.randint(1, 5)):
+            overlay = _random_overlay(rng)
+            paths = [path for path, _value in resolution._leaf_items(overlay)]
+            prefixes = {p for path in paths for p in resolution._dotted_prefixes(path)}
+            fallbacks += len(set(paths)) != len(paths) or not prefixes.isdisjoint(paths)
+            resolution._record_layer(fast, overlay, layer)
+            resolution._record_layer_per_leaf(reference, overlay, layer)
+            assert list(fast.items()) == list(reference.items()), overlay
+    assert 0 < fallbacks < 3000 * 5  # both paths ran
+
+
+def test_real_default_layer_recording_matches_the_per_leaf_rule():
+    from beadhive.modules.config.application import resolution
+
+    defaults = resolution._defaults()
+    fast: dict = {}
+    reference: dict = {}
+    for overlay, layer in (
+        (defaults, SourceLayer.DEFAULT),
+        ({"otel": {"protocol": "grpc"}, "work": {"runtime": "x"}}, SourceLayer.HOST),
+        ({"otel": "flattened"}, SourceLayer.HIVE),
+    ):
+        resolution._record_layer(fast, overlay, layer)
+        resolution._record_layer_per_leaf(reference, overlay, layer)
+        assert list(fast.items()) == list(reference.items())
+    assert len(fast) > 100
+
+
+def _random_settings(rng, depth: int = 0):
+    # An opaque third-party settings value: None, a scalar, a list, or a mapping (possibly empty)
+    # whose keys include dotted ones, as a map-valued setting such as `env` can.
+    if depth >= 3 or rng.random() < 0.4:
+        return rng.choice([None, 1, ["x"], {}])
+    keys = ["limits", "env", "sessions", "limits.sessions", "enabled"]
+    return {key: _random_settings(rng, depth + 1) for key in rng.sample(keys, rng.randint(1, 3))}
+
+
+def _random_plugin_layer(rng) -> dict:
+    """One layer's plugin settings: top-level ``plugins`` blocks and the per-hive ones."""
+    ids = ["toycity", "toycity.limits", "other", "herdr"]
+    shape = rng.random()
+    if shape < 0.1:
+        overlay: dict = {"plugins": rng.choice([None, 1, {}])}
+    else:
+        overlay = {
+            "plugins": {
+                key: _random_settings(rng) for key in rng.sample(ids, rng.randint(1, len(ids)))
+            }
+        }
+    if rng.random() < 0.2:  # a dotted top-level key that overlaps the nested block
+        overlay[rng.choice(["plugins.toycity", "plugins.toycity.env"])] = _random_settings(rng)
+    if rng.random() < 0.3:
+        overlay["managed_repos"] = [{"plugins": {"toycity": _random_settings(rng)}}]
+    return overlay
+
+
+def test_plugin_settings_layer_recording_matches_the_per_leaf_rule():
+    """Both rules agree on third-party ``plugins.<id>`` layers over the real defaults."""
+    import random
+
+    from beadhive.modules.config.application import resolution
+
+    base: dict = {}
+    resolution._record_layer_per_leaf(base, resolution._defaults(), SourceLayer.DEFAULT)
+    layers = [layer for layer in SourceLayer if layer is not SourceLayer.DEFAULT]
+    rng = random.Random(20261129)
+    fallbacks = total = 0
+    for _case in range(400):
+        fast = dict(base)
+        reference = dict(base)
+        for layer in layers:  # every layer, in precedence order
+            overlay = _random_plugin_layer(rng)
+            paths = [path for path, _value in resolution._leaf_items(overlay)]
+            prefixes = {p for path in paths for p in resolution._dotted_prefixes(path)}
+            fallbacks += len(set(paths)) != len(paths) or not prefixes.isdisjoint(paths)
+            total += 1
+            resolution._record_layer(fast, overlay, layer)
+            resolution._record_layer_per_leaf(reference, overlay, layer)
+            assert list(fast.items()) == list(reference.items()), overlay
+    assert 0 < fallbacks < total  # both paths ran
+
+
+def test_resolved_plugin_settings_provenance_matches_the_per_leaf_rule():
+    from beadhive.modules.config.application import resolution
+
+    entry = {"provider": "github", "org": "acme", "repo": "tool", "prefix": "tl"}
+    fleet = {
+        "managed_repos": [{**entry, "plugins": {"toycity": {"city_path": "/srv/hive"}}}],
+        "plugins": {
+            "toycity": {"city_path": "/srv/fleet", "limits": {"sessions": 2}, "env": {"a.b": "1"}}
+        },
+    }
+    host = {"plugins": {"toycity": {"city_path": "/srv/host", "limits": {"burst": 9}}}}
+    hive = {"plugins": {"toycity": {"limits": 4}, "other": {"env": {}}}}
+    environment = {"plugins": {"toycity": {"env": {"a": {"b": "2"}}}}}
+
+    result = resolve_config(
+        ResolutionInputs(fleet=fleet, host=host, hive=hive, environment=environment)
+    )
+
+    reference: dict = {}
+    for overlay, layer in (
+        (resolution._defaults(), SourceLayer.DEFAULT),
+        (fleet, SourceLayer.FLEET),
+        (host, SourceLayer.HOST),
+        (hive, SourceLayer.HIVE),
+        (environment, SourceLayer.ENVIRONMENT),
+    ):
+        resolution._record_layer_per_leaf(reference, overlay, layer)
+    assert list(result.provenance.items()) == list(reference.items())
+    assert {
+        path: record.layer
+        for path, record in result.provenance.items()
+        if path.startswith("plugins.toycity.") or path == "managed_repos"
+    } == {
+        "managed_repos": SourceLayer.FLEET,
+        "plugins.toycity.city_path": SourceLayer.HOST,
+        "plugins.toycity.limits": SourceLayer.HIVE,
+        # "env.a.b" is one dotted path, whether it came from a dotted key or nested ones.
+        "plugins.toycity.env.a.b": SourceLayer.ENVIRONMENT,
+    }
