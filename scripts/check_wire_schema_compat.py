@@ -170,6 +170,38 @@ def _check_schema(raw: bytes, document: Any) -> None:
     _VALID_SCHEMA_CONTENT.add(raw)
 
 
+# Exact (catalog schema bytes, catalog data bytes) pairs whose catalog already validated against
+# that schema with no error in this process (bh-cxjk7). Validating one operation catalog takes
+# most of a second, and the gate loads every supported release twice: once from the candidate
+# tree and once from the baseline, whose published releases must be byte-identical to the
+# candidate's. The same rules as ``_VALID_SCHEMA_CONTENT`` hold: the key is both files' exact
+# bytes, so a one-byte change to either is validated again; only a pass is recorded, so a catalog
+# that fails fails again on every read; the set never outlives the process. The verdict depends on
+# nothing but those two documents: the catalog schema's references are all local (``#/$defs``),
+# and the validator is built from the schema alone, with no registry or format checker.
+_VALID_CATALOG_CONTENT: set[tuple[bytes, bytes]] = set()
+
+
+def _catalog_validation_errors(
+    schema_raw: bytes, schema: Any, catalog_raw: bytes, catalog: Any
+) -> list[Any]:
+    """Validation errors of ``catalog`` against ``schema``, reusing a pass for identical bytes.
+
+    ``schema`` and ``catalog`` must be the values parsed from exactly ``schema_raw`` and
+    ``catalog_raw`` (see ``_load_json_bytes``).
+    """
+    key = (schema_raw, catalog_raw)
+    if key in _VALID_CATALOG_CONTENT:
+        return []
+    errors = sorted(
+        Draft202012Validator(schema).iter_errors(catalog),
+        key=lambda error: tuple(str(part) for part in error.absolute_path),
+    )
+    if not errors:
+        _VALID_CATALOG_CONTENT.add(key)
+    return errors
+
+
 def _artifact_type(artifact_id: str) -> str:
     if artifact_id.startswith(SCHEMA_ARTIFACT_PREFIX):
         return JSON_SCHEMA_ARTIFACT
@@ -222,6 +254,7 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
 
         release_dir = manifest_path.parent
         artifacts: dict[str, Artifact] = {}
+        raw_artifacts: dict[str, bytes] = {}
         files = [manifest_path]
         manifest_artifacts = manifest.get("artifacts")
         if not isinstance(manifest_artifacts, list) or not manifest_artifacts:
@@ -251,6 +284,7 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
                 document,
                 artifact_type,
             )
+            raw_artifacts[artifact_id] = raw
             files.append(artifact_path)
 
         for artifact in artifacts.values():
@@ -262,9 +296,11 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
                     f"{artifact.path}: catalog data requires schema artifact "
                     f"{OPERATION_CATALOG_SCHEMA_ID}"
                 )
-            validation_errors = sorted(
-                Draft202012Validator(catalog_schema.schema).iter_errors(artifact.document),
-                key=lambda error: tuple(str(part) for part in error.absolute_path),
+            validation_errors = _catalog_validation_errors(
+                raw_artifacts[OPERATION_CATALOG_SCHEMA_ID],
+                catalog_schema.schema,
+                raw_artifacts[artifact.artifact_id],
+                artifact.document,
             )
             if validation_errors:
                 error = validation_errors[0]

@@ -1057,11 +1057,28 @@ def test_host_push_amendment_is_specific_to_catalog_v2() -> None:
 
 
 def test_batched_git_reader_matches_per_file_git_show_on_this_repository() -> None:
-    """The one real git-backed reader check: batching must not change a single byte."""
-    names = _git(ROOT, "ls-tree", "-r", "--name-only", "HEAD", "docs/schemas/wire").stdout.split()
+    """The one real git-backed reader check: batching must not change a single byte.
+
+    Every blob is checked against git's own object id for it, which git computes from the exact
+    bytes, so one ``ls-tree`` proves every read without spawning ``git show`` per file (that was
+    800-odd processes, bh-cxjk7). A few files are still compared with ``git show`` byte for byte.
+    """
+    assert _git(ROOT, "rev-parse", "--show-object-format").stdout.strip() == "sha1"
+    listing = _git(ROOT, "ls-tree", "-r", "-z", "HEAD", "docs/schemas/wire").stdout
+    blobs: dict[str, str] = {}
+    for line in filter(None, listing.split("\0")):
+        meta, name = line.split("\t", 1)
+        _mode, kind, oid = meta.split()
+        assert kind == "blob", line
+        blobs[name] = oid
+    names = list(blobs)
     assert len(names) > 100
     with _COMPAT.GitReader(ROOT, "HEAD") as reader:
         for name in [*names, *names[:5]]:  # repeats exercise the memoised path
+            data = reader.read(Path(name))
+            object_id = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+            assert object_id == blobs[name], name
+        for name in [*names[:3], *names[-2:]]:
             expected = subprocess.run(
                 ["git", "show", f"HEAD:{name}"], cwd=ROOT, check=True, capture_output=True
             ).stdout
@@ -1111,3 +1128,42 @@ def test_schema_check_reuse_is_keyed_by_exact_bytes_and_never_passes_an_invalid_
         with pytest.raises(SchemaError):
             _COMPAT._check_schema(unseen, json.loads(unseen))
         assert unseen not in cache
+
+
+def test_catalog_validation_reuse_is_keyed_by_both_exact_bytes_and_never_passes_an_invalid_catalog(
+    tmp_path: Path,
+) -> None:
+    """The gate reuses a catalog-data pass only for the same schema and catalog bytes."""
+    release = _minimal_wire_tree(tmp_path) / f"v{LATEST}"
+    catalog_path = release / "operation-catalog-v1.json"
+    schema_path = release / "operation-catalog-v1.schema.json"
+    reader = FilesystemReader(tmp_path)
+    catalog = catalog_path.read_bytes()
+    schema = schema_path.read_bytes()
+    # One byte each: the catalog breaks its schema's `format_version` const, and the schema
+    # stops accepting the `fine` granularity mode that hundreds of catalog operations use.
+    broken_catalog = _one_byte_variant(catalog, b'"format_version": 1', b'"format_version": 2')
+    tightened_schema = _one_byte_variant(schema, b'["fine", "coarse"', b'["fino", "coarse"')
+    cache = _COMPAT._VALID_CATALOG_CONTENT
+
+    assert load_repository(reader).latest.version == LATEST
+    assert (schema, catalog) in cache
+
+    # A catalog one byte away from a remembered pass is validated again and refused every time.
+    catalog_path.write_bytes(broken_catalog)
+    for _attempt in range(3):
+        with pytest.raises(ValueError, match=r"operation-catalog-v1\.json \$\.format_version"):
+            load_repository(reader)
+        assert all(key[1] != broken_catalog for key in cache)
+
+    # The remembered catalog bytes under a schema one byte away are validated again and refused.
+    catalog_path.write_bytes(catalog)
+    schema_path.write_bytes(tightened_schema)
+    for _attempt in range(3):
+        with pytest.raises(ValueError, match=r"operation-catalog-v1\.json \$\.operations\["):
+            load_repository(reader)
+        assert (tightened_schema, catalog) not in cache
+
+    # Restoring both bytes restores the pass.
+    schema_path.write_bytes(schema)
+    assert load_repository(reader).latest.version == LATEST
