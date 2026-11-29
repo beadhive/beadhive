@@ -5,7 +5,17 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
-## Unreleased — the toolchain moves to Dolt 2.7.7 (bh-e11pm)
+## 0.42.0 → 0.42.1 — the toolchain moves to Dolt 2.7.7
+
+**Read this first:**
+
+- By its version number 0.42.1 is a patch release, but it changes the Dolt the toolchain
+  installs, and the recommended Dolt version, from 2.3.5 to 2.7.7.
+- Before you move the toolchain on a host that runs an HQ server, follow
+  [the HQ order below](#keep-an-hq-server-on-235-until-hq-service-and-every-sql-client-accept-277)
+  and the HQ server note under [Move a host to 2.7.7](#move-a-host-to-277). This includes a
+  toolchain upgrade that follows the `latest` branch, which advances when 0.42.1 is published.
+- Dolt 2.7.7 was qualified on x86_64 Linux only.
 
 The flake now installs Dolt 2.7.7 instead of 2.3.5, and the support statement changes with it:
 
@@ -32,7 +42,7 @@ Three things read an HQ server's Dolt version, and each refuses one it does not 
 - **`bh` 0.42.0 and earlier** accept exactly 2.3.5 at every HQ SQL identity check. Against a
   2.7.7 server they fail closed, for example with `HQ SQL principal, schema, branch or version
   mismatch`, and write nothing.
-- **`bh` from this change on** accepts 2.3.5 and 2.7.7.
+- **`bh` from 0.42.1 on** accepts 2.3.5 and 2.7.7.
 
 The `bh` that reads HQ over SQL is any host with `hq.route: sql`, the operator host that
 publishes authority, the SQL receiver, and whatever publishes the release catalog. Hosts with
@@ -44,8 +54,8 @@ themselves. Move in this order:
    CI and end-to-end tests on both versions (`.github/workflows/ci.yml`, `e2e/compose.yaml`,
    `e2e/systemd/run.sh`), and re-check on 2.7.7 the concurrency behaviour its design relies on.
    Deploy it while the server is still on 2.3.5.
-2. **Every `bh` that reads that server over SQL**: upgrade to a release with this change. It
-   still talks to the 2.3.5 server.
+2. **Every `bh` that reads that server over SQL**: upgrade to 0.42.1 or later. It still talks
+   to the 2.3.5 server.
 3. **The HQ server**: only now. Stop it, back up its data directory, move its `dolt` to 2.7.7,
    start it, and check that `SELECT dolt_version()` returns `2.7.7` and that hq-service and a
    `route: sql` host still read HQ.
@@ -97,9 +107,10 @@ never the HQ server.
      unchanged.
 3. **Move the toolchain.** As for `bd` 1.3.4: find the toolchain entry and its **Original flake
    URL** with `nix profile list`. For a channel branch, `nix profile upgrade <name>` once the
-   channel carries a release with this change; for a commit or a release tag,
+   channel carries 0.42.1 or later; for a commit or an earlier release tag,
    `nix profile remove <name>`, then `nix profile add github:beadhive/beadhive/<ref>#default`
-   with a ref that has this change. The whole toolchain moves to what that ref pins.
+   with a ref at 0.42.1 or later (the release tag is `v0.42.1`). The whole toolchain moves to
+   what that ref pins.
 4. **Check** that `dolt version` reports 2.7.7 and `bd version` reports 1.3.4. Use bd 1.3.4
    with Dolt 2.7.7: that is the pair that was tested.
 5. **Start the hive servers again on 2.7.7, never the HQ server.** bd's shared server: run
@@ -116,8 +127,8 @@ never the HQ server.
    hosts, move them close together: replicas of one hive on 2.3.5 and 2.7.7 at once were not
    tested (plain Dolt push and pull between the two versions were).
 
-A host whose `dolt` does not come from the flake (for example Homebrew) is not moved by this
-change. Homebrew pins nothing, so its current `dolt` may be newer than 2.7.7, which is not
+A host whose `dolt` does not come from the flake (for example Homebrew) is not moved by
+0.42.1. Homebrew pins nothing, so its current `dolt` may be newer than 2.7.7, which is not
 supported; check `dolt version`.
 
 The central-server compose template now names `dolthub/dolt-sql-server:2.7.7`. An existing
@@ -556,11 +567,17 @@ created or written.
 
 To move a Nix-managed host (installing `bh` alone does not move `bd`):
 
+**From 0.42.1 the toolchain also installs Dolt 2.7.7.** These steps move the whole toolchain,
+so on a channel branch that carries 0.42.1 or later, or with such a ref, they move Dolt too.
+On a host that runs an HQ server, read
+[the 0.42.1 note](#0420--0421--the-toolchain-moves-to-dolt-277) before you start. The
+`v0.42.0` tag keeps Dolt 2.3.5.
+
 1. Find the toolchain entry and its **Original flake URL** with `nix profile list`.
 2. If that URL is a channel branch (`latest`, `stable`), run `nix profile upgrade <name>` once
-   the channel carries a release with this change. If it names a commit or an earlier release
-   tag, an upgrade stays on that revision: `nix profile remove <name>`, then
-   `nix profile add github:beadhive/beadhive/<ref>#default` with a ref that has this change.
+   the channel carries 0.42.0 or later. If it names a commit or an earlier release tag, an
+   upgrade stays on that revision: `nix profile remove <name>`, then
+   `nix profile add github:beadhive/beadhive/<ref>#default` with a ref at 0.42.0 or later.
    Either way the whole flake toolchain moves to what that ref pins, not only `bd`.
 3. Check that `bd version` reports 1.3.4.
 4. Restart every running `bd serve`: it keeps executing the old binary until then.
@@ -836,7 +853,8 @@ beadhive-gateway `v0.1.0`, `docs/operations/hq-plane.md` ("Principal kinds" and 
   registers the incarnation (operator-bound) and open-admits the frame (frame-bound). No SQL
   login, grant or escrowed secret is created. Signed-mode fleets do not open-admit on `api`. In
   0.40.0 to 0.41.0 the registration step was refused with `HqPlaneUnavailable` naming
-  `publish_registration`; from the next release it is published (see "Unreleased" above).
+  `publish_registration`; from 0.42.0 it is published
+  ([the 0.42.0 note](#hqroute-api-hosts-publish-their-signed-registration-bh-igd1m)).
 - **Operator verbs on `api` (bh-lejfy).** `bh hq authority rebind`, `bh hq authority
   release-policy plan|apply`, `bh hq release-catalog verify` and `bh hq release-catalog import`
   go through hq-service. `import` signs with the key named by `BH_HQ_OPERATOR_KEY` (an
@@ -3249,8 +3267,8 @@ data with `bd dolt pull`. On a `bd` whose embedded dolt predates **v2.2.0**, tha
 a quadratic `git cat-file` read. Measured here: 170s then killed, versus 3.2s on a fixed build.
 
 **Updated advice (bh-zl3br):** use a released `bd` 1.3.x. The releases that embed the
-pre-v2.2.0 Dolt transport code are listed under
-[Unreleased](#bh-no-longer-advises-installing-bd-from-head-bh-zl3br). When this section was
+pre-v2.2.0 Dolt transport code are listed in
+[the 0.42.0 note](#bh-no-longer-advises-installing-bd-from-head-bh-zl3br). When this section was
 written, the build with the fix was the release candidate v1.3.0-rc.1, and no stable release
 then available could open a schema migrated from v62 through v66.
 
