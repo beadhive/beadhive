@@ -241,22 +241,76 @@ values (its `BEADS_ACTOR`, `BEADS_DOLT_AUTO_START=0`, routing off) are dropped.
 ## Install (from a release)
 
 The package is not on PyPI. Install it into the **same** environment as the `bh` on `PATH`,
-because the loop claims beads through a `bh work next` subprocess:
+because the loop claims beads through a `bh work next` subprocess. It needs `beadhive` 0.42.0
+or later (the first release with the core APIs it imports); against an older `beadhive` the
+install refuses to resolve.
 
 ```sh
-# from a wheel attached to the release
-uv tool install --force 'beadhive[otel]' --with ./beadhive_gascity-0.1.0-py3-none-any.whl
-
-# or from the release tag's source
+# from the release tag's source: core and package from the same commit
 uv tool install --force 'beadhive[otel] @ git+https://github.com/beadhive/beadhive.git@<tag>' \
   --with 'beadhive-gascity @ git+https://github.com/beadhive/beadhive.git@<tag>#subdirectory=packages/beadhive-gascity'
+
+# or from a wheel of the package; beadhive itself comes from PyPI, so this works only once
+# that release of beadhive is on PyPI
+uv tool install --force 'beadhive[otel]' --with ./beadhive_gascity-0.1.0-py3-none-any.whl
 ```
 
-Neither install command was run on a real host; the sandbox installed the built wheels with
-`pip install --no-deps --target`.
+`--force` replaces the `bh` you installed with `uv tool`.
 
-Requirements: Gas City 1.5.1 (the only version tested), tmux, bd 1.3.0 or later (bh's minimum;
-1.3.0 was tested), and a seat program on the loop's `PATH`.
+### Try it beside your installed bh
+
+A separate install directory is not enough: **two `bh` programs on one host share
+`~/.beadhive` (`BH_HOME`) and so the same `config.yaml`**. A 0.41.0 `bh` reading a config that
+this package's setup changed breaks: a per-hive `plugins` block makes every 0.41.0 command we
+tried fail with `host document invalid at managed_repos.<item>: schema_additionalProperties`, and
+a top-level `work.runtime: gascity` makes 0.41.0 `bh config validate` fail and switches every hive
+on the host to Gas City. To try it without that:
+
+1. Install into two new, empty directories:
+   `UV_TOOL_DIR=<new>/tools UV_TOOL_BIN_DIR=<new>/bin uv tool install …` (one of the commands
+   above, without touching your installed tool).
+2. Run every command of the trial, the loop included, with `<new>/bin` first on `PATH`, and with
+   `BH_HOME` set to a third new directory and `GIT_WORKSPACE` to a fourth. Unset `BH_CONFIG`,
+   `BH_HQ`, `BH_HUB`, `BH_CACHE` and `BH_WORKTREES` (and their `WS_` forms), and every `BEADS_*`,
+   `BD_*` and `DOLT_*` variable: each of them can point the trial back at your real files, store or
+   Dolt server. Then `bh config init` creates the trial's own config; `bh config path` shows which
+   `config.yaml` is in use.
+3. Use a scratch git repository with its own bd store as the hive, as the sandbox runs below did:
+   never one of your hives, and never a store on a shared Dolt server. In the scratch repository,
+   `bd init` makes an embedded store by default; before you go on, check that `bd dolt status`
+   prints `Dolt engine: embedded (in-process, no server)`. Put the repository at
+   `$GIT_WORKSPACE/<provider>/<org>/<repo>` and register it in the trial's config with
+   `bh hive onboard <provider>/<org>/<repo> --prefix <prefix>`, run with the trial's environment
+   (this registration step was not tried here). Do not add `--global` to `--claude` or `--codex`:
+   it writes a grant for bh's shared worktrees directory into that harness's global
+   configuration (for Claude Code, your global settings), outside the trial. Its worktrees then
+   go under the trial's `BH_HOME`, and any git hooks bh installs land in that scratch repository.
+4. Set the runtime on that one hive's `managed_repos` entry rather than at the top level.
+5. Use a disposable city. A Gas City supervisor runs for the user on the host, not for one city,
+   so the trial's city and any other city of yours may share it (inferred, not tested).
+
+Before you use the older `bh` with a config this trial touched (for example if you skipped step 2),
+undo it: `bh config unset work.runtime` and `bh config unset plugins.gascity` for top-level
+settings, and delete the `work.runtime` and `plugins:` lines from each `managed_repos` entry by
+hand; then run the older `bh config validate`. Checked on 2026-11-29 against a scratch
+`BH_HOME`: with those lines gone, 0.41.0's `bh config validate` passed again.
+
+What was run, on 2026-11-28 and 2026-11-29, with a scratch `HOME` and `BH_HOME`, in throwaway uv
+tool directories, and never against GitHub or PyPI's copy of this release (nothing was
+published): the tag form, against a local clone of this repository with a local tag on a commit
+that simulated the version bump, installed `beadhive` and `beadhive-gascity` from that one
+commit; `bh config set work.runtime gascity` then loaded the entry point, and `python -m
+beadhive_gascity city-config` printed the template. Locally built wheels of both packages
+installed together the same way. A wheel of the package with `beadhive` 0.41.0 from PyPI was
+refused at resolution (`depends on beadhive>=0.42.0`). **Not run:** either command against
+GitHub or PyPI, an install on a real host's tool directory, and a loop or city with such an
+install (the sandbox runs below installed the built wheels with `pip install --no-deps
+--target`).
+
+Requirements: Linux (the only platform tested; see
+[A turn that stays in flight on purpose](#a-turn-that-stays-in-flight-on-purpose) for what
+differs elsewhere), Gas City 1.5.1 (the only version tested), tmux, bd 1.3.0 or later (bh's
+minimum; 1.3.0 and 1.3.4 were tested), and a seat program on the loop's `PATH`.
 
 ## Enable it
 
@@ -272,8 +326,9 @@ Requirements: Gas City 1.5.1 (the only version tested), tmux, bd 1.3.0 or later 
    file. Paste both into the city (it writes nothing), keep the city on tmux (no `[session]
    provider`, or `provider = "tmux"`), then restart the city yourself (`gc stop`, `gc start`; read
    the first warning above). If you set `spool_dir` below, pass the same `--spool`.
-3. **Configure the hive.** On the hive's existing `managed_repos` entry (or at the top level for
-   the host):
+3. **Configure the hive.** On the hive's existing `managed_repos` entry. At the top level of the
+   host's config it applies to every hive on the host. Either form breaks a 0.41.0 `bh` that reads
+   the same config ([Try it beside your installed bh](#try-it-beside-your-installed-bh)):
 
    ```yaml
    work:
@@ -283,7 +338,8 @@ Requirements: Gas City 1.5.1 (the only version tested), tmux, bd 1.3.0 or later 
        city_path: /abs/path/to/city    # required
    ```
 
-   Or `bh config set work.runtime gascity` and `bh config set plugins.gascity.city_path /abs/path`.
+   `bh config set work.runtime gascity` and `bh config set plugins.gascity.city_path /abs/path`
+   write the top level instead.
 4. **Check it.** `bh hive ready` from the hive checkout reports whether `work.runtime` resolves.
    `bh work loop` also runs the runtime's pre-claim check, which refuses (with no bead written)
    when `city_path` has no `city.toml`, the city is not on tmux, the template directory is
@@ -325,8 +381,18 @@ files, which may still hold the seat environment, and the start gates:
 rm -f "${BH_HOME:-$HOME/.beadhive}"/gascity/spool/*.json "${BH_HOME:-$HOME/.beadhive}"/gascity/spool/*.gate
 ```
 
-(or the same two patterns under your `spool_dir`, if you set one). Uninstall with
-`uv tool install --force 'beadhive[otel]'` (without `--with`). Remove the `bh-seat` provider and
+(or the same two patterns under your `spool_dir`, if you set one). Before an older `bh` reads
+this config again, remove the `plugins.gascity` settings too (see
+[Try it beside your installed bh](#try-it-beside-your-installed-bh)).
+
+To remove a side-by-side trial, stop its sessions as above and then delete the trial's own
+directories (its `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, `BH_HOME` and `GIT_WORKSPACE`). Do not run a
+`uv tool` command for it without the trial's `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR`: that changes
+your real `bh` install.
+Only if you installed the package into your real `bh` tool, `uv tool install --force
+'beadhive[otel]'` (without `--with`) reinstalls `bh` without it. That also drops every other
+package you had added with `--with` (name them again on the same command), and it installs
+`beadhive` from PyPI, which can change your `bh` version. Remove the `bh-seat` provider and
 agent template from the city if you added them.
 
 ## What was tested
@@ -392,7 +458,9 @@ Things seen on the way that a tester will see too:
 - Any gc version but 1.5.1, and running on a host outside the bwrap sandbox (no systemd user
   supervisor there; gc ran its supervisor detached).
 - A hive on bh's shared Dolt server, or a city whose work store is the hive's store.
-- The install commands above, and a loop and city running as different users or with different
+- The install commands above against GitHub or PyPI (see what was run under
+  [Try it beside your installed bh](#try-it-beside-your-installed-bh)), and a loop and city
+  running as different users or with different
   `BH_HOME` values (the runtime and the session program must agree on the spool and state
   directories; set both explicitly if they might not).
 - A city at its `max_active_sessions` limit and many concurrent turns. Whether 300 s is enough
