@@ -5,6 +5,141 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## Unreleased — the toolchain moves to Dolt 2.7.7 (bh-e11pm)
+
+The flake now installs Dolt 2.7.7 instead of 2.3.5, and the support statement changes with it:
+
+> Beadhive supports Dolt 2.7.7, the version its toolchain pins, and recommends it. It was
+> qualified on x86_64 Linux only: on arm64 Linux and on macOS on Apple silicon the toolchain
+> installs 2.7.7, but nothing was run there. Dolt 2.3.5, the previous pin, is best effort: bh
+> still accepts it, but it is no longer the version Beadhive is qualified on. Other versions are
+> not supported. Do not use Dolt 2.4.0 through 2.4.2.
+
+What was tested on 2.7.7, what was not, and what best effort means for 2.3.5 are in
+[DOLT.md](DOLT.md#supported-dolt-version). In short: a hive's own server and bd's shared
+server are recommended on 2.7.7; real S3 and AWS remotes, replicas of one hive on both versions
+at once, bd 1.3.0 with 2.7.7, and arm64 Linux and macOS were not tested.
+
+**Nothing moves by itself.** Upgrading `bh` does not change the Dolt on a host, and a running
+`dolt sql-server` keeps the binary it started with. A host that stays on 2.3.5 keeps working.
+
+### Keep an HQ server on 2.3.5 until hq-service and every SQL client accept 2.7.7
+
+Three things read an HQ server's Dolt version, and each refuses one it does not accept:
+
+- **hq-service** accepts exactly 2.3.5. A server on 2.7.7 makes it refuse every request
+  (`observer_mismatch`), which is an HQ outage for every `hq.route: api` host.
+- **`bh` 0.42.0 and earlier** accept exactly 2.3.5 at every HQ SQL identity check. Against a
+  2.7.7 server they fail closed, for example with `HQ SQL principal, schema, branch or version
+  mismatch`, and write nothing.
+- **`bh` from this change on** accepts 2.3.5 and 2.7.7.
+
+The `bh` that reads HQ over SQL is any host with `hq.route: sql`, the operator host that
+publishes authority, the SQL receiver, and whatever publishes the release catalog. Hosts with
+`hq.route: api` reach HQ only through hq-service and do not read the server's version
+themselves. Move in this order:
+
+1. **hq-service** (its owner): accept 2.7.7 as an exact version next to 2.3.5 and keep refusing
+   every other (`store/dolt.go`, the `doltVersion` constant and the check in `Head()`), run its
+   CI and end-to-end tests on both versions (`.github/workflows/ci.yml`, `e2e/compose.yaml`,
+   `e2e/systemd/run.sh`), and re-check on 2.7.7 the concurrency behaviour its design relies on.
+   Deploy it while the server is still on 2.3.5.
+2. **Every `bh` that reads that server over SQL**: upgrade to a release with this change. It
+   still talks to the 2.3.5 server.
+3. **The HQ server**: only now. Stop it, back up its data directory, move its `dolt` to 2.7.7,
+   start it, and check that `SELECT dolt_version()` returns `2.7.7` and that hq-service and a
+   `route: sql` host still read HQ.
+
+Going back to 2.3.5 after step 3 needs no client change, because both versions are accepted
+after steps 1 and 2. Going back worked for every case measured
+([bh-6q7g3](spikes/bh-6q7g3-dolt-2.7.7-qualification.md#6-downgrade-to-235)), but restore
+from the backup if the server does not start or the data looks wrong.
+
+Hive servers are different: `bh` does not check the Dolt version of a hive's own server or of
+bd's shared server, so a hive host can move before or after its `bh` is upgraded.
+
+### Move a host to 2.7.7
+
+On a Nix-managed host (installing `bh` alone does not move Dolt):
+
+**A host that runs an HQ server:** check which binary the HQ `dolt sql-server` runs (on Linux,
+`readlink -f /proc/<pid>/exe`). If it is the toolchain's `dolt` (what `~/.nix-profile/bin/dolt`
+of the user that starts it resolves to), do not move this host's toolchain until the HQ order
+above is complete, or first give the HQ server its own 2.3.5 binary at a fixed path in its
+unit's `ExecStart` (the shipped `deploy/dolt/beadhive-dolt-hq.service.example` uses
+`/usr/local/bin/dolt`). Otherwise, after the move, any restart of that server (a reboot, a crash,
+a unit restart) starts 2.7.7, and hq-service refuses it. In step 5, restart hive servers only,
+never the HQ server.
+
+1. **Find the `dolt` you run.** Run `command -v dolt` and `dolt version`. If `command -v dolt`
+   is not the toolchain's (`~/.nix-profile/bin/dolt`), for example a binary or symlink someone
+   put in `~/.local/bin`, that copy is used instead of the toolchain's. Remove it once step 4
+   shows the toolchain provides 2.7.7.
+2. **Stop writers, then back up.** On Linux:
+   - Stop what writes first: every `bd serve` (`bh host beads status --all`, then
+     `bh host beads stop --hive <hive>`, or `bh host beads disable --hive <hive>` if the host
+     daemon supervises it), and every agent and `bh work loop` on the host.
+   - Push each remote-backed hive's store from its checkout with `bh bd dolt push`, not a raw
+     `bd`. bh lets it through only on the host that may write that hive (on a cut-over hive, the
+     writer; [BEADS-SYNC.md](BEADS-SYNC.md)); where it refuses, the writer's copy is the one to
+     rely on, and this host's data is backed up by the copy below. Do not use
+     `bh hive sync remotes` for this: it also pushes code branches.
+   - Find every `dolt sql-server` on the host: `ps -eww -o pid=,args=` lists them (rows whose
+     program is `dolt` followed by `sql-server`). For each, `readlink /proc/<pid>/cwd` is the
+     data directory it serves. bd's shared server serves `~/.beads/shared-server/dolt` (or
+     `$BEADS_SHARED_SERVER_DIR/dolt`); bd also starts one server per hydrated cache hive,
+     serving from under bh's cache directory (`~/.beadhive/cache` by default). Skip the HQ
+     server (above).
+   - Stop each server you will move with `kill -TERM <pid>`. `bd dolt stop` refuses the shared
+     server (bd treats it as external). Check that it exited: `kill -0 <pid>` must fail.
+   - Copy each data directory, hidden directories included, to a new place, for example
+     `cp -a ~/.beads/shared-server/dolt ~/shared-server-dolt-before-2.7.7`. Leave the copy
+     unchanged.
+3. **Move the toolchain.** As for `bd` 1.3.4: find the toolchain entry and its **Original flake
+   URL** with `nix profile list`. For a channel branch, `nix profile upgrade <name>` once the
+   channel carries a release with this change; for a commit or a release tag,
+   `nix profile remove <name>`, then `nix profile add github:beadhive/beadhive/<ref>#default`
+   with a ref that has this change. The whole toolchain moves to what that ref pins.
+4. **Check** that `dolt version` reports 2.7.7 and `bd version` reports 1.3.4. Use bd 1.3.4
+   with Dolt 2.7.7: that is the pair that was tested.
+5. **Start the hive servers again on 2.7.7, never the HQ server.** bd's shared server: run
+   `bd dolt start` from one hive that uses it. bd 1.3.4 does not start a stopped shared server
+   again by itself, and every hive on the host waits until it is back. For a cache hive's
+   server, how bd starts it again was not checked here; afterwards, check what is running.
+   Then start every `bd serve` you stopped (`bh host beads start --hive <hive>`, or
+   `bh host beads enable --hive <hive>` if you disabled it,
+   [BEADS-SERVICE.md](BEADS-SERVICE.md#recovery-when-start-is-refused)), and the agents and
+   loops. For each `dolt sql-server` now running, `readlink -f /proc/<pid>/exe` shows the binary
+   it runs: every hive server should show the 2.7.7 toolchain binary, the HQ server its 2.3.5
+   one.
+6. **Watch for errors** in the next writes and syncs. If a hive's replicas are on several
+   hosts, move them close together: replicas of one hive on 2.3.5 and 2.7.7 at once were not
+   tested (plain Dolt push and pull between the two versions were).
+
+A host whose `dolt` does not come from the flake (for example Homebrew) is not moved by this
+change. Homebrew pins nothing, so its current `dolt` may be newer than 2.7.7, which is not
+supported; check `dolt version`.
+
+The central-server compose template now names `dolthub/dolt-sql-server:2.7.7`. An existing
+`docker-compose.yml` is not rewritten; one that names `2.3.5` keeps working. To move it, stop
+the server with `bh dolt down`, back up `DOLT_DATA_DIR` as in step 2, set
+`image: dolthub/dolt-sql-server:2.7.7`, run `bh dolt up`, and check that
+`docker exec beads-db dolt version` (`podman exec` for Podman) reports 2.7.7. A server started
+from the 2.7.7 image has not been tested.
+
+On 2.7.7 a login without `SUPER` cannot `SET GLOBAL` or `SET PERSIST`, so the globals
+watchdog's `persist` probe run as such a login is refused before the read-only Dolt root is
+consulted, and its pass no longer tests the root (bh-e4l83j, open). The shipped units
+`deploy/dolt/beadhive-dolt-hq-watchdog.service.example` and
+`deploy/dolt/beadhive-dolt-hive-watchdog.service.example` run `persist` as `--user watchdog`, a
+login that should not hold `SUPER` (keep `SUPER` off every login but root): on a 2.7.7 server
+their pass then says nothing about the root. Until that is
+fixed, also run `root-check` as the server's user, as the units' comment says, for example
+`sudo -u dolt /usr/bin/python3 /opt/beadhive/scripts/dolt_globals_watchdog.py root-check --root
+/etc/beadhive/dolt-hive/root` (`/etc/beadhive/dolt-hq/root` for the HQ server), or run
+`persist` as a `SUPER` login
+([DOLT-SERVER-HARDENING.md](DOLT-SERVER-HARDENING.md#the-persist-check)).
+
 ## 0.41.0 → 0.42.0 — the Gas City runtime, checked plugin settings, a stricter writer fence
 
 Most of this release is additive: the optional Gas City runtime package, checked settings for
