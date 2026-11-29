@@ -137,8 +137,15 @@ installs `bh` and leaves the other four to whatever your machine happens to have
 
 ### Supported Dolt version
 
-Beadhive supports Dolt 2.3.5, the version its toolchain pins. Other versions are not yet
-supported. Do not use Dolt 2.4.0 through 2.4.2.
+Beadhive supports Dolt 2.7.7, the version its toolchain pins, and recommends it. It was
+qualified on x86_64 Linux only: on arm64 Linux and on macOS on Apple silicon the toolchain
+installs 2.7.7, but nothing was run there. Dolt 2.3.5, the previous pin, is best effort: bh
+still accepts it, but it is no longer the version Beadhive is qualified on. Other versions are
+not supported. Do not use Dolt 2.4.0 through 2.4.2.
+
+Keep an HQ server on Dolt 2.3.5 for now: hq-service does not accept 2.7.7 yet. What was tested
+on 2.7.7, and what best effort means, is in
+[docs/DOLT.md](docs/DOLT.md#supported-dolt-version).
 
 ### Managed path (recommended)
 

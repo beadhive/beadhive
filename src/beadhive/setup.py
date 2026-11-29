@@ -93,10 +93,13 @@ BD_LAST_RELEASE_WITHOUT_DOLT_FIX = (1, 1, 2)
 # higher number. Any release not listed is presumed fixed.
 BD_LATER_RELEASES_WITHOUT_DOLT_FIX = frozenset({(1, 2, 2)})
 DOLT_FIX_VERSION = "2.2.0"
-# The one Dolt version Beadhive supports, and so the only one a message may tell a user to run.
-# Mirrors the toolchain pin in `flake.nix`; tests/test_flake_toolchain.py fails on drift.
-# `DOLT_FIX_VERSION` above only says where the fix landed: it is not a floor to install from.
-SUPPORTED_DOLT_VERSION = "2.3.5"
+# The Dolt version Beadhive supports and recommends, and so the only one a message may tell a
+# user to run. Mirrors the toolchain pin in `flake.nix`; tests/test_flake_toolchain.py fails on
+# drift. `DOLT_FIX_VERSION` above only says where the fix landed: it is not a floor to install from.
+SUPPORTED_DOLT_VERSION = "2.7.7"
+# The previous pin, still accepted but best effort since bh-e11pm (docs/DOLT.md): never offered
+# as a version to install.
+BEST_EFFORT_DOLT_VERSION = "2.3.5"
 
 
 def _bd_release_tuple(version_line: str | None) -> tuple[int, ...] | None:
@@ -163,9 +166,16 @@ def dolt_fix_advisory(bd_version: str | None) -> str | None:
         f"    the dolt version out of bd's release cadence entirely. That escape does not let an "
         f"older bd\n"
         f"    claim beads.\n"
-        f"    Beadhive supports Dolt {SUPPORTED_DOLT_VERSION}, the version its toolchain pins. "
-        f"Other versions are not\n"
-        f"    yet supported. Do not use Dolt 2.4.0 through 2.4.2."
+        f"    Beadhive supports Dolt {SUPPORTED_DOLT_VERSION}, the version its toolchain pins, "
+        f"and recommends it.\n"
+        f"    It was qualified on x86_64 Linux only: on arm64 Linux and on macOS on Apple "
+        f"silicon the\n"
+        f"    toolchain installs {SUPPORTED_DOLT_VERSION}, but nothing was run there.\n"
+        f"    Dolt {BEST_EFFORT_DOLT_VERSION}, the previous pin, is best effort: bh still "
+        f"accepts it, but it is no\n"
+        f"    longer the version Beadhive is qualified on. Other versions are not supported. "
+        f"Do not use\n"
+        f"    Dolt 2.4.0 through 2.4.2."
     )
 
 

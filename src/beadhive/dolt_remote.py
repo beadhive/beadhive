@@ -285,7 +285,8 @@ def capabilities_for(family: RemoteFamily) -> RemoteCapabilities:
 
 #: Measured on bd 1.3.0 (ADR evidence item 10): its EMBEDDED Dolt engine rejects
 #: ``s3://`` at push time ("unknown url scheme: 's3'") although it registers the URL, while the
-#: pinned Dolt 2.3.5 CLI and server speak it. ``aws://`` works in both modes.
+#: Dolt 2.3.5 CLI and server (then the pin) speak it; 2.7.7 does too, against a local stand-in
+#: only (bh-6q7g3). ``aws://`` works in both modes.
 S3_EMBEDDED = RemoteCapabilities(
     RemoteFamily.S3,
     SupportLevel.UNSUPPORTED,
