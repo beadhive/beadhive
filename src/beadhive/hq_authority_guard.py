@@ -585,13 +585,31 @@ def live_records(state):
 LEGACY_RECORD_FILE = "record.json"
 
 
+def is_record_tree(listing, filename):
+    """Whether ``git ls-tree <commit>`` output is exactly one regular file named `filename`."""
+    parts = listing.split("\t")
+    if len(parts) != 2 or parts[1] != filename:
+        return False
+    mode, kind, sha = (parts[0].split() + ["", "", ""])[:3]
+    return (
+        mode == "100644"
+        and kind == "blob"
+        and bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha))
+    )
+
+
 def previous_lease(old):
     """The incumbent at a lease ref's old value: a signed frame envelope, or an unsigned legacy
     record (``authority: None``), stored as a blob (bh <= 0.41.0) or as a parentless commit
     holding only ``record.json`` (bh >= 0.41.1, because GitHub rejects blob-valued refs)."""
-    if git("cat-file", "-t", old) != "commit":
+    kind = git("cat-file", "-t", old)
+    if kind == "blob":
         return {"lease": json.loads(git("cat-file", "-p", old)), "authority": None}
+    if kind != "commit":
+        raise ValueError("invalid runtime carrier")
     if git("ls-tree", "--name-only", old) == LEGACY_RECORD_FILE:
+        if not is_record_tree(git("ls-tree", old), LEGACY_RECORD_FILE):
+            raise ValueError("invalid runtime carrier")
         return {"lease": parentless_payload(old, LEGACY_RECORD_FILE), "authority": None}
     return parentless_payload(old, "hive-lease.json")
 

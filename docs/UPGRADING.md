@@ -5,6 +5,31 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## Unreleased — lease and fence records are commits (GitHub rejects blob-valued refs, #171)
+
+Since 2026-11-27 GitHub refuses every `git push` that sets a ref to a blob, **and every push that
+updates or deletes a ref whose current value is a blob** (`! [remote rejected] … (fatal error in
+commit_refs_rules`). The epoch fence (`refs/bh/epoch` on each hive) and the host lease
+(`refs/bh/lease/<prefix>` in HQ) were blobs, so `bh host lease adopt` fails on every
+GitHub-hosted hive. bh now writes each record as a parentless commit whose tree holds only
+`record.json`, and reads both shapes.
+
+### Action required
+
+- **Upgrade every host together, and do not roll back below this release once a record is a
+  commit.** An older bh reading a commit-valued record fails: remote reads raise, and a
+  commit-valued *local* lease cache reads as "never adopted", which lets the write guard pass.
+- **Existing blob refs on GitHub cannot be converted by bh.** git push cannot touch them; the
+  REST API can. For each blob-valued `refs/bh/*` ref, create the record commit server-side from
+  the existing blob (`POST git/trees` with the blob as `record.json`, then `POST git/commits`
+  with no parents, message `beadhive record\n`, author and committer `beadhive
+  <beadhive@localhost>` dated `2026-01-01T00:00:00Z`), check the ref still points at that blob,
+  then `PATCH git/refs/<ref>` with `force: true`. The resulting sha equals what bh itself writes
+  for the same bytes. Nothing else can write a blob-valued ref meanwhile, so there is no race.
+- **Protected HQs (`bh hq authority`):** the server-side guard learned the new legacy record
+  shape. Re-provision the guard so `policy.guard_digest` matches; until then, an operator-written
+  record commit at a lease ref makes the old guard refuse the next frame adopt of that hive.
+
 ## 0.41.0 → 0.42.0 — the Gas City runtime, checked plugin settings, a stricter writer fence
 
 Most of this release is additive: the optional Gas City runtime package, checked settings for
@@ -571,6 +596,7 @@ was the flake's x86_64-linux `beads` 1.3.4 package and the linux/amd64 `core` an
 (not run, not published). That image installs `bh` 0.7.1 from PyPI, not this release. The release
 workflow builds no container images.
 
+||||||| parent of 26d81f44 (fix(hq): no gitref import in hq_frame_lease; strict legacy record carrier; upgrade notes)
 ## 0.40.5 → 0.41.0 — a pluggable runtime seam, a hard `bd` floor, `hq.path`
 
 0.41.0 is mostly additive: the runtime seam (Gas City integration, see

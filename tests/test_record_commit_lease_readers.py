@@ -155,3 +155,41 @@ def test_contract_frame_reader_refuses_a_record_commit_with_a_parent(plane):
     _publish(plane, odd)
     with pytest.raises(_Error):
         _read(plane)
+
+
+def _exec_mode_record(repo):
+    blob = _run(["hash-object", "-w", "--stdin"], repo, gitref.encode(LEASE))
+    tree = _run(["mktree"], repo, f"100755 blob {blob}\t{gitref.RECORD_FILE}\n")
+    return _run(["commit-tree", tree, "-m", "r"], repo)
+
+
+def test_contract_guard_refuses_a_record_commit_whose_entry_is_not_a_regular_file(
+    repo, monkeypatch
+):
+    monkeypatch.chdir(repo)
+    with pytest.raises(ValueError):
+        guard.previous_lease(_exec_mode_record(repo))
+
+
+def test_contract_frame_reader_refuses_a_record_commit_whose_entry_is_not_a_regular_file(plane):
+    odd = _exec_mode_record(plane.hq_dir)
+    _publish(plane, odd)
+    with pytest.raises(_Error):
+        _read(plane)
+
+
+def test_contract_gitref_treats_a_non_regular_record_entry_as_not_a_record(repo):
+    odd = _exec_mode_record(repo)
+    gitref.set_local("refs/bh/lease/tt", odd, cwd=repo)
+    assert gitref.read_local("refs/bh/lease/tt", cwd=repo) == (odd, None)
+
+
+def test_is_record_tree_accepts_only_one_regular_file():
+    sha = "a" * 40
+    assert guard.is_record_tree(f"100644 blob {sha}\trecord.json", "record.json")
+    assert not guard.is_record_tree(f"100755 blob {sha}\trecord.json", "record.json")
+    assert not guard.is_record_tree(f"040000 tree {sha}\trecord.json", "record.json")
+    assert not guard.is_record_tree(
+        f"100644 blob {sha}\trecord.json\n100644 blob {sha}\tx", "record.json"
+    )
+    assert not guard.is_record_tree("", "record.json")

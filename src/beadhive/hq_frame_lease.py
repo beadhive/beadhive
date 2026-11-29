@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 import tempfile
 
-from .gitref import RECORD_FILE
-
 DOMAIN = "beadhive-frame-hive-lease-v1"
 DOMAIN_V2 = "beadhive-frame-hive-lease-v2"
 
@@ -31,14 +29,24 @@ def read(plane, prefix, *, git, error, decode, lease_ref, json_decode, holder_id
     sha = rows.split()[0]
     git(plane.hq_dir, "-c", "protocol.ext.allow=always", "fetch", "--no-tags", remote, sha)
     # Frames cannot trust unsigned legacy records as an intake authorization. A legacy record
-    # is a blob (bh <= 0.41.0) or a parentless commit holding only gitref.RECORD_FILE.
+    # is a blob (bh <= 0.41.0) or a parentless commit whose tree is exactly one regular file,
+    # guard.LEGACY_RECORD_FILE (bh >= 0.41.1; gitref.RECORD_FILE). The name comes from the
+    # guard, not gitref, so this module adds no import edge to gitref.
+    record_file = guard.LEGACY_RECORD_FILE
     legacy_text = None
-    if git(plane.hq_dir, "cat-file", "-t", sha) != "commit":
+    kind = git(plane.hq_dir, "cat-file", "-t", sha)
+    if kind == "blob":
         legacy_text = git(plane.hq_dir, "cat-file", "-p", sha)
-    elif git(plane.hq_dir, "ls-tree", "--name-only", sha) == RECORD_FILE:
-        if git(plane.hq_dir, "show", "-s", "--format=%P", sha):
+    elif kind != "commit":
+        raise error("invalid hive lease carrier")
+    elif git(plane.hq_dir, "ls-tree", "--name-only", sha) == record_file:
+        if git(plane.hq_dir, "show", "-s", "--format=%P", sha) or not guard.is_record_tree(
+            git(plane.hq_dir, "ls-tree", sha), record_file
+        ):
             raise error("invalid legacy hive lease carrier")
-        legacy_text = git(plane.hq_dir, "show", f"{sha}:{RECORD_FILE}")
+        if int(git(plane.hq_dir, "cat-file", "-s", f"{sha}:{record_file}")) > 4 * 1024 * 1024:
+            raise error("invalid legacy hive lease carrier")
+        legacy_text = git(plane.hq_dir, "show", f"{sha}:{record_file}")
     if legacy_text is not None:
         if holder_identity is not None:
             return sha, None

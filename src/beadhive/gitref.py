@@ -178,10 +178,16 @@ def _record_text(sha: str, cwd: Path) -> str | None:
         shown = _git(["cat-file", "-p", sha], cwd)
         return None if shown.returncode else shown.stdout or ""
     parents = _git(["show", "-s", "--format=%P", sha], cwd)
-    entries = _git(["ls-tree", "--name-only", sha], cwd)
+    entries = _git(["ls-tree", sha], cwd)
     if parents.returncode or entries.returncode:
         return None
-    if (parents.stdout or "").strip() or (entries.stdout or "").strip() != RECORD_FILE:
+    listing = (entries.stdout or "").strip()
+    head, _, name = listing.partition("\t")
+    if (
+        (parents.stdout or "").strip()
+        or name != RECORD_FILE
+        or head.split()[:2] != ["100644", "blob"]
+    ):
         raise ValueError(
             f"{sha} is a commit but not a record (expected parentless, {RECORD_FILE} only)"
         )
