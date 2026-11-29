@@ -1246,7 +1246,7 @@
       {
         "facade_target": "beadhive.config.home",
         "kind": "direct-facade",
-        "line": 1045,
+        "line": 1060,
         "path": "tests/test_hq_sql_config_int.py",
         "target": "beadhive.config.home"
       },

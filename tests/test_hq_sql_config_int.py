@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from beadhive.dolt_server_version import SUPPORTED_DOLT_SERVER_VERSIONS
 from beadhive.hq_document_validation import with_fleet_json
 from beadhive.hq_sql_config import (
     InitialSeedReceipt,
@@ -32,6 +33,17 @@ from beadhive.hq_sql_config import (
 from beadhive.hq_sql_transport import SqlTransportError
 from beadhive.modules.config.domain.ports import FleetConfigDocument
 from harness.world import dolt_server_slot, free_port
+
+
+def _served_dolt_version() -> str:
+    """The version the server under test must report: that of the ``dolt`` on PATH that started
+    it, which must itself be one HQ over SQL accepts (bh-e11pm: 2.7.7, or 2.3.5 as best effort)."""
+    out = subprocess.run(
+        [shutil.which("dolt"), "version"], capture_output=True, text=True, timeout=60, check=True
+    ).stdout
+    version = out.split("dolt version ", 1)[1].split()[0]
+    assert version in SUPPORTED_DOLT_SERVER_VERSIONS, version
+    return version
 
 
 @contextmanager
@@ -192,7 +204,7 @@ def test_explicit_plaintext_query_and_publication_direct_and_through_tcp_proxy(t
                         user, database, version = cursor.fetchone()
                     assert user.startswith("bh_hq_config_reader@")
                     assert database == "beadhive_hq_config"
-                    assert version == "2.3.5"
+                    assert version == _served_dolt_version()
                     with pytest.raises(SqlTransportError, match="reconnect refused"):
                         connection.ping(reconnect=True)
                     with pytest.raises(SqlTransportError, match="reconnect refused"):
@@ -818,7 +830,7 @@ def test_committed_sql_config_publication_and_floor(tmp_path, monkeypatch):
             try:
                 with hostname_connection.cursor() as cursor:
                     cursor.execute("SELECT CURRENT_USER(),DATABASE(),DOLT_VERSION()")
-                    assert cursor.fetchone()[1:] == ("beadhive_hq_config", "2.3.5")
+                    assert cursor.fetchone()[1:] == ("beadhive_hq_config", _served_dolt_version())
             finally:
                 hostname_connection.close()
             artifacts = tuple(
@@ -828,7 +840,10 @@ def test_committed_sql_config_publication_and_floor(tmp_path, monkeypatch):
             )
             for artifact in artifacts:
                 _probe_installed_application(
-                    artifact, hostname_binding, expected="valid:2.3.5", tmp_path=tmp_path
+                    artifact,
+                    hostname_binding,
+                    expected=f"valid:{_served_dolt_version()}",
+                    tmp_path=tmp_path,
                 )
             relay_port, relay_thread, relay_evidence = _missing_client_ssl_relay(port)
             try:

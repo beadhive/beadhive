@@ -3,7 +3,7 @@
 ``beadhive.dolt_server_version`` replaced sixteen ``version != "2.3.5"`` literals in
 ``hq_sql_config``, ``hq_sql_operator``, ``hq_sql_receiver`` and ``hq_sql_runtime``; bh-arwla
 added the release catalog store and made each refusal name the version seen. These tests pin
-four things: the accepted set is still exactly 2.3.5 (nothing was widened), the check is
+four things: the accepted set is exactly 2.3.5 and 2.7.7 (bh-e11pm added 2.7.7), the check is
 fail-closed at its boundaries, every call site keeps its exception type and fixed message (a
 principal, database or branch mismatch exactly as before, a version refusal with the bounded
 version and the allowed set appended), and no first-party module reads ``DOLT_VERSION()``
@@ -41,17 +41,20 @@ class _Str(str):
 # --- the accepted set and its boundaries ------------------------------------------------------
 
 
-def test_the_accepted_set_is_still_exactly_2_3_5():
-    # Widening this is a deliberate edit after the write-guard and canary work (bh-rvznw,
-    # bh-9adc1, bh-6q7g3), never a side effect.
-    assert frozenset({"2.3.5"}) == SUPPORTED_DOLT_SERVER_VERSIONS
+def test_the_accepted_set_is_exactly_2_3_5_and_2_7_7():
+    # bh-e11pm: 2.7.7 (the pin) after the write-guard, semantics and qualification work
+    # (bh-rvznw, bh-9adc1, bh-6q7g3); 2.3.5 kept as best effort, because every HQ server and
+    # hq-service are on it until they move. Widening this is a deliberate edit, never a side
+    # effect.
+    assert frozenset({"2.3.5", "2.7.7"}) == SUPPORTED_DOLT_SERVER_VERSIONS
     assert isinstance(SUPPORTED_DOLT_SERVER_VERSIONS, frozenset)
-    assert allowed_dolt_versions() == "2.3.5"
+    assert allowed_dolt_versions() == "2.3.5, 2.7.7"
 
 
-def test_the_supported_version_is_accepted():
-    assert is_supported_dolt_version("2.3.5") is True
-    assert require_supported_dolt_version("2.3.5") == "2.3.5"
+@pytest.mark.parametrize("version", ["2.3.5", "2.7.7"])
+def test_the_supported_versions_are_accepted(version):
+    assert is_supported_dolt_version(version) is True
+    assert require_supported_dolt_version(version) == version
 
 
 @pytest.mark.parametrize(
@@ -65,7 +68,11 @@ def test_the_supported_version_is_accepted():
         "2.4.0",
         "2.4.2",
         "2.6.2",
-        "2.7.7",
+        "2.7.0",
+        "2.7.6",
+        "2.7.8",
+        "2.7.70",
+        "2.8.0",
         "3.0.0",
         "1.3.5",
         # pre-release and build suffixes
@@ -74,8 +81,14 @@ def test_the_supported_version_is_accepted():
         "2.3.5-",
         "2.3.5+build.7",
         "2.3.5-SNAPSHOT",
+        "2.7.7-rc1",
+        "2.7.7+build.7",
         # malformed and padded forms
         "v2.3.5",
+        "v2.7.7",
+        "2.7.7.0",
+        " 2.7.7",
+        "2.7.7\n",
         "2.3",
         "2.3.5.0",
         "02.3.5",
@@ -123,12 +136,14 @@ def test_an_unhashable_value_is_refused_not_raised():
 
 
 def test_extending_the_set_admits_exactly_the_added_version(monkeypatch):
-    monkeypatch.setattr(dsv, "SUPPORTED_DOLT_SERVER_VERSIONS", frozenset({"2.3.5", "2.7.7"}))
+    monkeypatch.setattr(
+        dsv, "SUPPORTED_DOLT_SERVER_VERSIONS", frozenset({"2.3.5", "2.7.7", "2.7.8"})
+    )
+    assert is_supported_dolt_version("2.7.8")
     assert is_supported_dolt_version("2.7.7")
-    assert is_supported_dolt_version("2.3.5")
-    assert not is_supported_dolt_version("2.7.6")
-    assert not is_supported_dolt_version("2.7.7-rc1")
-    assert allowed_dolt_versions() == "2.3.5, 2.7.7"
+    assert not is_supported_dolt_version("2.7.9")
+    assert not is_supported_dolt_version("2.7.8-rc1")
+    assert allowed_dolt_versions() == "2.3.5, 2.7.7, 2.7.8"
 
 
 # --- the error names what was seen and what is allowed, boundedly ----------------------------
@@ -136,8 +151,10 @@ def test_extending_the_set_admits_exactly_the_added_version(monkeypatch):
 
 def test_the_refusal_names_the_version_seen_and_the_versions_allowed():
     with pytest.raises(UnsupportedDoltVersion) as refused:
-        require_supported_dolt_version("2.7.7")
-    assert str(refused.value) == ("Dolt server version '2.7.7' is not supported; supported: 2.3.5")
+        require_supported_dolt_version("2.7.8")
+    assert str(refused.value) == (
+        "Dolt server version '2.7.8' is not supported; supported: 2.3.5, 2.7.7"
+    )
     assert isinstance(refused.value, ValueError)
 
 
@@ -441,9 +458,10 @@ def _run(site, row, monkeypatch):
 
 
 @pytest.mark.parametrize("site", sorted(SITES))
-def test_call_site_lets_the_supported_version_by(site, monkeypatch):
+@pytest.mark.parametrize("version", ["2.3.5", "2.7.7"])
+def test_call_site_lets_the_supported_version_by(site, version, monkeypatch):
     _type, message, _call = SITES[site]
-    cursor, raised = _run(site, _row("2.3.5"), monkeypatch)
+    cursor, raised = _run(site, _row(version), monkeypatch)
     assert cursor.statements[0] == IDENTITY_SQL
     # Past the identity check the site either returns or runs its next statement, which the
     # fake refuses; either way it never refuses the identity.
@@ -454,7 +472,19 @@ def test_call_site_lets_the_supported_version_by(site, monkeypatch):
 @pytest.mark.parametrize("site", sorted(SITES))
 @pytest.mark.parametrize(
     "version",
-    ["2.7.7", "2.3.4", "2.3.5-rc1", "v2.3.5", "", "password=hunter2", None, b"2.3.5", 235],
+    [
+        "2.7.8",
+        "2.7.6",
+        "2.3.4",
+        "2.3.5-rc1",
+        "v2.3.5",
+        "2.7.7+local",
+        "",
+        "password=hunter2",
+        None,
+        b"2.3.5",
+        235,
+    ],
 )
 def test_call_site_refuses_an_unsupported_version_naming_it(site, version, monkeypatch):
     error, message, _call = SITES[site]
@@ -511,7 +541,7 @@ def test_refuse_unsupported_dolt_version_raises_the_given_type_chained():
         refuse_unsupported_dolt_version("2.3.5\n", SiteError, "site mismatch")
     assert str(refused.value) == (
         "site mismatch: Dolt server version an unrecognised string of 6 characters is not "
-        "supported; supported: 2.3.5"
+        "supported; supported: 2.3.5, 2.7.7"
     )
     assert type(refused.value.__cause__) is UnsupportedDoltVersion
 
