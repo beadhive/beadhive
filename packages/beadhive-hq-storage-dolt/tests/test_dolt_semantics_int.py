@@ -1,14 +1,19 @@
-"""Dolt 2.3.5 storage-semantics contracts for the SQL HQ and the hive fence, folded into the Dolt
-adapter's suite (bh-br1cd; origin: bh-3nfbn, spikes bh-wtsrc, bh-sieai and bh-uhx2r).
+"""Dolt storage-semantics contracts for the SQL HQ and the hive fence, per measured Dolt version,
+folded into the Dolt adapter's suite (bh-br1cd; origin: bh-3nfbn, spikes bh-wtsrc, bh-sieai and
+bh-uhx2r; made version-aware in bh-9adc1).
 
 Permanent, real-Dolt contracts about what the server itself guarantees, independent of any Python
 adapter: grants confine a frame principal, operator triggers stamp server UTC, trigger-body DML is
-invoker-checked, host-pinned accounts refuse a leaked password, globals are not privilege-checked,
-and renewal rows leave no history. ``beadhive_hq_storage_dolt`` relies on every one of them (its
-stamping triggers, its ignored ``hq_live_*`` tables, its fence bump), so they run here, beside
-the adapter's contract suite, and nowhere else.
+invoker-checked, host-pinned accounts refuse a leaked password, which logins can set server
+globals, and renewal rows leave no history. ``beadhive_hq_storage_dolt`` relies on every one of
+them (its stamping triggers, its ignored ``hq_live_*`` tables, its fence bump), so they run here,
+beside the adapter's contract suite, and nowhere else.
 ``docs/spikes/bh-wtsrc-receiver-removal-liveness.md`` records the evidence and the "Retired to
-permanent suites" table.
+permanent suites" table; ``docs/spikes/bh-2uwj1-dolt-latest-stable.md`` the per-version findings.
+
+Versions: every test runs only on a Dolt in :data:`MEASURED_DOLT_SEMANTICS` and fails (never
+skips) on any other, so a new Dolt cannot borrow a neighbour's expectations. Where a behaviour
+differs by version, the test asserts each measured version's behaviour, not the oldest one's.
 
 Layout, so sibling beads can extend it (add a new section; reuse the helpers, do not copy them):
 
@@ -24,8 +29,9 @@ Layout, so sibling beads can extend it (add a new section; reuse the helpers, do
 
 Every server is owned by the test (:class:`beadhive_hq_storage_dolt.contract.DoltSqlServer`: its
 own ``DOLT_ROOT_PATH``, ``HOME``, port and one ``BH_DOLT_SLOTS`` slot). Some probes deliberately
-run ``SET GLOBAL`` / ``SET PERSIST`` as an unprivileged frame principal; the isolated root keeps
-the persisted value inside ``tmp_path`` and out of the operator's ``~/.dolt/config_global.json``.
+run ``SET GLOBAL`` / ``SET PERSIST`` as an unprivileged frame principal (accepted on 2.3.5) and as
+root; the isolated root keeps the persisted value inside ``tmp_path`` and out of the operator's
+``~/.dolt/config_global.json``.
 No contract waits on wall time: the renewal-latency samples of the original spike stay in its
 evidence record, not in a gate.
 """
@@ -38,6 +44,7 @@ import shutil
 import socket
 import subprocess
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -52,6 +59,42 @@ DB = "hq_live"
 PASSWORD = "fixture-only"
 
 
+@dataclass(frozen=True)
+class DoltSemantics:
+    """What one measured Dolt version does where the contracts below differ by version."""
+
+    #: ``SET GLOBAL`` / ``SET PERSIST`` need ``SUPER`` (error 1227), even for a login with ``ALL``
+    #: on the database. ``False``: any login may run them, whatever its grants (bh-wtsrc E4).
+    globals_need_super: bool
+
+
+#: Dolt versions this whole file has been run on, with their measured differences. This is the
+#: evidence set for these contracts, not the support statement
+#: (``beadhive.dolt_server_version.SUPPORTED_DOLT_SERVER_VERSIONS``). Add a version only after
+#: running this file on it and reading every failure (bh-2uwj1). 2.4.2 (globals open) and 2.6.2
+#: (globals need SUPER) were probed for the globals row alone, not for this file, so they are
+#: absent; nothing in 2.5.x was measured.
+MEASURED_DOLT_SEMANTICS: dict[str, DoltSemantics] = {
+    "2.3.5": DoltSemantics(globals_need_super=False),
+    "2.7.7": DoltSemantics(globals_need_super=True),
+}
+
+#: Statements that change a server-wide setting, in the order bh-wtsrc E4 measured them.
+GLOBAL_SETS = (
+    "SET GLOBAL max_connections = 1",
+    "SET GLOBAL read_only = 1",
+    "SET GLOBAL dolt_force_transaction_commit = 1",
+    "SET GLOBAL dolt_transaction_commit = 1",
+    "SET GLOBAL time_zone = '+14:00'",
+    "SET GLOBAL sql_mode = ''",
+)
+OBSERVE_GLOBALS = (
+    "SELECT @@global.max_connections, @@global.read_only, "
+    "@@global.dolt_force_transaction_commit, @@global.dolt_transaction_commit, "
+    "@@global.time_zone"
+)
+
+
 # --- owned, isolated server ---------------------------------------------------------------------
 
 
@@ -61,10 +104,26 @@ def _isolated_server(tmp_path: Path):
     if shutil.which("dolt") is None:
         pytest.skip("dolt binary unavailable")
     with DoltSqlServer(tmp_path, pymysql.connect) as server:
-        version = _connect(server.port).cursor()
-        version.execute("SELECT DOLT_VERSION()")
-        assert version.fetchone()[0] == "2.3.5", "spike evidence is pinned to Dolt 2.3.5"
+        _semantics(_connect(server.port))  # refuse an unmeasured Dolt before any contract runs
         yield server.port, tmp_path / "dolt-root"
+
+
+def _measured(version: object) -> DoltSemantics:
+    """The measured semantics of Dolt *version*; a hard failure (not a skip) for any other."""
+    semantics = MEASURED_DOLT_SEMANTICS.get(version) if isinstance(version, str) else None
+    if semantics is None:
+        pytest.fail(
+            f"Dolt {version!r} is not a version these contracts were measured on "
+            f"({', '.join(sorted(MEASURED_DOLT_SEMANTICS))}). Run this file on it, read every "
+            "failure and add it to MEASURED_DOLT_SEMANTICS; never assume a neighbour's behaviour.",
+            pytrace=False,
+        )
+    return semantics
+
+
+def _semantics(connection) -> DoltSemantics:
+    """The measured semantics of the server behind *connection* (see :func:`_measured`)."""
+    return _measured(_sql(connection, "SELECT DOLT_VERSION()")[0][0])
 
 
 def _connect(port, user="root", password="", database=None, bind_address=None):
@@ -88,13 +147,24 @@ def _sql(connection, statement, args=None):
         return cursor.fetchall()
 
 
-def _refused(connection, statement) -> str:
-    """Run *statement* and return the server's refusal text; fail if it was accepted."""
+def _refusal(connection, statement) -> tuple[int, str]:
+    """Run *statement* and return the server's (error code, refusal text); fail if accepted."""
     try:
         _sql(connection, statement)
     except pymysql.MySQLError as exc:
-        return str(exc.args[-1])
+        return exc.args[0], str(exc.args[-1])
     raise AssertionError(f"frame principal was allowed: {statement}")
+
+
+def _refused(connection, statement) -> str:
+    """Run *statement* and return the server's refusal text; fail if it was accepted."""
+    return _refusal(connection, statement)[1]
+
+
+def _refused_for_lack_of_super(connection, statement) -> None:
+    """*statement* is refused as a privilege error (1227, ``SUPER``), not for any other reason."""
+    code, text = _refusal(connection, statement)
+    assert code == 1227 and "SUPER" in text, (statement, code, text)
 
 
 # --- operator-provisioned schema ---------------------------------------------------------------
@@ -205,6 +275,11 @@ def test_frame_grant_confines_writes_to_its_own_session_and_evidence(tmp_path):
             )
         }
         assert all(refusals.values()), refusals
+        # Each refusal must read "Access denied" / "command denied", which rules out a syntax
+        # error or another non-privilege failure. It does not rule out a missing or mistyped
+        # table: Dolt answers "Access denied" before it checks that the table exists.
+        not_denied = {stmt: text for stmt, text in refusals.items() if "denied" not in text}
+        assert not not_denied, not_denied
         print("GRANT_REFUSALS " + json.dumps(refusals))
 
         assert _sql(root, "SELECT epoch FROM frame_b_session") == ((1,),)
@@ -215,6 +290,9 @@ def test_frame_grant_confines_writes_to_its_own_session_and_evidence(tmp_path):
 
 
 def test_operator_trigger_stamps_server_utc_over_frame_literals_and_time_zone(tmp_path):
+    """The operator's BEFORE triggers stamp UTC_TIMESTAMP(6) over a frame's literal, its session
+    time_zone, SET timestamp and a global time_zone (frame-set on 2.3.5, root-set on 2.7.7 where
+    the frame is refused it); the untriggered ``frame_a_naive`` shows each hole it closes."""
     with _isolated_server(tmp_path) as (port, _root):
         root = _provision(port)
         # Negative control: the same table shape without the trigger, stamped by the frame.
@@ -243,10 +321,14 @@ def test_operator_trigger_stamps_server_utc_over_frame_literals_and_time_zone(tm
         _sql(frame_a, "UPDATE frame_a_naive SET renewed_at = NOW(6) WHERE id = 1")
         assert skew_s("frame_a_naive") > 13 * 3600  # NOW() follows the frame's zone
 
-        # 3. SET timestamp does not move the server clock either way.
-        _sql(frame_a, "SET timestamp = 2000000000")
+        # 3. SET timestamp does not move the server clock either way: neither the trigger's
+        #    stamp nor the frame's own NOW() (Dolt accepts the statement and ignores it on both
+        #    measured versions, so this step pins that, rather than discriminating the trigger).
+        _sql(frame_a, "SET timestamp = 2000000000")  # 2033-05-18
         _sql(frame_a, "UPDATE frame_a_session SET epoch = epoch WHERE id = 1")
         assert abs(skew_s("frame_a_session")) < 5
+        _sql(frame_a, "UPDATE frame_a_naive SET renewed_at = NOW(6) WHERE id = 1")
+        assert skew_s("frame_a_naive") < 86400  # the +14:00 zone of step 2, not 2033
         _sql(frame_a, "SET timestamp = DEFAULT")
 
         # 4. A no-op renewal still fires the BEFORE UPDATE trigger and advances renewed_at.
@@ -262,9 +344,21 @@ def test_operator_trigger_stamps_server_utc_over_frame_literals_and_time_zone(tm
         _sql(frame_a, "UPDATE frame_a_session SET epoch = epoch WHERE id = 1")
         assert abs(skew_s("frame_a_session")) < 5
 
-        # 5. Even a frame-set GLOBAL time_zone does not move trigger-stamped UTC.
-        _sql(frame_a, "SET GLOBAL time_zone = '+14:00'")
+        # 5. Even a GLOBAL time_zone does not move trigger-stamped UTC. Where any login may set
+        #    globals (2.3.5) the frame sets it. Where SET GLOBAL needs SUPER (2.7.7) the frame is
+        #    refused and root sets it instead, so the stamp is still measured under a global zone.
+        if _semantics(root).globals_need_super:
+            _refused_for_lack_of_super(frame_a, "SET GLOBAL time_zone = '+14:00'")
+            assert _sql(root, "SELECT @@global.time_zone") != (("+14:00",),)
+            _sql(root, "SET GLOBAL time_zone = '+14:00'")
+        else:
+            _sql(frame_a, "SET GLOBAL time_zone = '+14:00'")
         fresh = _connect(port, "frame_a", PASSWORD, DB)
+        # The global reached the new session, and its NOW() follows it ...
+        assert _sql(fresh, "SELECT @@session.time_zone") == (("+14:00",),)
+        _sql(fresh, "UPDATE frame_a_naive SET renewed_at = NOW(6) WHERE id = 1")
+        assert skew_s("frame_a_naive") > 13 * 3600
+        # ... but not the trigger's UTC stamp.
         _sql(fresh, "UPDATE frame_a_session SET epoch = epoch WHERE id = 1")
         assert abs(skew_s("frame_a_session")) < 5
         _sql(root, "SET GLOBAL time_zone = 'SYSTEM'")
@@ -276,7 +370,7 @@ def test_operator_trigger_stamps_server_utc_over_frame_literals_and_time_zone(tm
 
 @pytest.mark.fence_canary  # ADR condition 9: re-run on every Dolt/bd pin bump (bh-p07dv)
 def test_trigger_body_writes_run_with_the_invoking_frame_privileges(tmp_path):
-    """Dolt 2.3.5 checks a trigger body's DML against the *invoker*, not the trigger creator.
+    """Dolt (2.3.5 and 2.7.7) checks a trigger body's DML against the *invoker*, not the creator.
 
     So an operator trigger cannot be a write path for a frame, NEW.*-keyed cross-table writes
     reach only tables the frame could already write, and revoking (or dropping) the creator after
@@ -345,34 +439,51 @@ def test_host_pinned_principal_refuses_a_leaked_password_from_another_address(tm
         _sql(pinned, "UPDATE frame_a_session SET epoch = epoch WHERE id = 1")
 
 
-def test_any_frame_principal_can_set_server_globals_and_persist_config(tmp_path):
-    """Availability threat shared by the receiver design: globals are not privilege-checked."""
+def test_who_can_set_server_globals_and_persist_config(tmp_path):
+    """Availability threat shared by the receiver design (bh-wtsrc E4), per measured version.
+
+    2.3.5: globals are not privilege-checked, so any frame principal can ``SET GLOBAL`` and
+    ``SET PERSIST``. 2.7.7: both need ``SUPER`` (error 1227) for a frame principal, a SELECT-only
+    reader and a login with ``ALL`` on the database, and leave every global and the server's
+    config untouched; a ``SUPER`` login (root) still sets them all and ``SET PERSIST`` still writes
+    the server user's config, so the read-only root still matters for such a login. Every
+    version: any login may still force ``dolt_force_transaction_commit`` for its own session.
+    """
     with _isolated_server(tmp_path) as (port, dolt_root):
         root = _provision(port)
         frame_a = _connect(port, "frame_a", PASSWORD, DB)
-        accepted = []
-        for statement in (
-            "SET GLOBAL max_connections = 1",
-            "SET GLOBAL read_only = 1",
-            "SET GLOBAL dolt_force_transaction_commit = 1",
-            "SET GLOBAL dolt_transaction_commit = 1",
-            "SET GLOBAL time_zone = '+14:00'",
-            "SET GLOBAL sql_mode = ''",
-        ):
-            _sql(frame_a, statement)
-            accepted.append(statement)
-        observed = _sql(
-            root,
-            "SELECT @@global.max_connections, @@global.read_only, "
-            "@@global.dolt_force_transaction_commit, @@global.dolt_transaction_commit, "
-            "@@global.time_zone",
-        )[0]
-        assert observed == (1, 1, 1, 1, "+14:00")
-
         # SET PERSIST writes the server user's global Dolt config: here, the isolated root only.
         config = dolt_root / ".dolt" / "config_global.json"
-        _sql(frame_a, "SET PERSIST max_connections = 777")
-        assert json.loads(config.read_text())["sqlserver.global.max_connections"] == "777"
+        if not _semantics(root).globals_need_super:
+            accepted = []
+            for statement in GLOBAL_SETS:
+                _sql(frame_a, statement)
+                accepted.append(statement)
+            observed = _sql(root, OBSERVE_GLOBALS)[0]
+            assert observed == (1, 1, 1, 1, "+14:00")
+
+            _sql(frame_a, "SET PERSIST max_connections = 777")
+            assert json.loads(config.read_text())["sqlserver.global.max_connections"] == "777"
+        else:
+            reader = _connect(port, "reader", PASSWORD, DB)
+            _sql(root, f"CREATE USER allp@'%' IDENTIFIED BY '{PASSWORD}'")
+            _sql(root, f"GRANT ALL ON {DB}.* TO allp@'%'")
+            all_on_db = _connect(port, "allp", PASSWORD, DB)
+            before = _sql(root, OBSERVE_GLOBALS)[0]
+            assert before[1:] == (0, 0, 0, "SYSTEM"), before
+            for login in (frame_a, reader, all_on_db):
+                for statement in (*GLOBAL_SETS, "SET PERSIST max_connections = 777"):
+                    _refused_for_lack_of_super(login, statement)
+            assert _sql(root, OBSERVE_GLOBALS)[0] == before
+            persisted = json.loads(config.read_text()) if config.exists() else {}
+            assert "sqlserver.global.max_connections" not in persisted, persisted
+
+            # The same statements from a SUPER login: the exposure is narrowed, not gone.
+            for statement in GLOBAL_SETS:
+                _sql(root, statement)
+            assert _sql(root, OBSERVE_GLOBALS)[0] == (1, 1, 1, 1, "+14:00")
+            _sql(root, "SET PERSIST max_connections = 777")
+            assert json.loads(config.read_text())["sqlserver.global.max_connections"] == "777"
 
         for statement in (
             "SET GLOBAL max_connections = 1000",
@@ -382,6 +493,17 @@ def test_any_frame_principal_can_set_server_globals_and_persist_config(tmp_path)
             "SET GLOBAL time_zone = 'SYSTEM'",
         ):
             _sql(root, statement)
+
+        # Every version: no grant removes a login's session-level SET of the force variable
+        # (the exposure the hardening doc says remains); it does not reach the global.
+        for login in (frame_a, _connect(port, "reader", PASSWORD, DB)):
+            _sql(login, "SET @@SESSION.dolt_force_transaction_commit = 1")
+            seen = _sql(
+                login,
+                "SELECT @@SESSION.dolt_force_transaction_commit, "
+                "@@GLOBAL.dolt_force_transaction_commit",
+            )
+            assert seen == ((1, 0),)
 
 
 def test_session_rows_leave_no_history(tmp_path):
@@ -527,7 +649,7 @@ def test_merge_cherry_pick_and_revert_do_not_fire_the_guard_on_the_dolt_cli(tmp_
     a, b = _DoltCli(tmp_path, "a"), _DoltCli(tmp_path, "b")
     a.dir.mkdir()
     a.ok("init", "-b", "main")
-    assert a.rows("select dolt_version() v")[0]["v"] == "2.3.5"
+    _measured(a.rows("select dolt_version() v")[0]["v"])
     a.ok(
         "sql",
         "-q",
@@ -630,11 +752,13 @@ def _stale_titles(conn):
 
 
 def test_forced_globals_do_not_let_commit_land_an_fk_violating_merge(tmp_path):
-    """bh-uhx2r E1: a login can set the force globals server-wide, but a new session that merges
-    a stale-epoch write still gets its FK violation, and the honest ``DOLT_COMMIT`` refuses it."""
+    """bh-uhx2r E1: a login that can set the force globals server-wide (any login on 2.3.5, a
+    ``SUPER`` login on 2.7.7; root here, so the same on both) cannot land a stale-epoch write: a
+    new session that merges it still gets its FK violation, and the honest ``DOLT_COMMIT`` refuses
+    it."""
     with _isolated_server(tmp_path) as (port, _root):
         root = _connect(port)
-        # The allow-conflicts global is session-only on 2.3.5, so it cannot be set server-wide.
+        # The allow-conflicts global is session-only (2.3.5 and 2.7.7): no server-wide setting.
         assert "SESSION variable" in _refused(root, "SET GLOBAL dolt_allow_commit_conflicts = 1")
         for case, globals_ in enumerate(((), STALE_FORCE_GLOBALS[:1], STALE_FORCE_GLOBALS)):
             name = f"{FENCE_DB}_{case}"
@@ -667,7 +791,9 @@ def test_forced_globals_do_not_let_commit_land_an_fk_violating_merge(tmp_path):
 def test_database_wide_all_grant_can_restamp_and_commit_a_stale_write(tmp_path):
     """bh-uhx2r E2: with no global at all, ``GRANT ALL`` on the database lets a login merge the
     stale write, re-stamp it at the live epoch, clear the violation and commit with session-level
-    SET only. A DML-only login cannot run the merge (``DOLT_MERGE`` / ``DOLT_COMMIT`` need ALL)."""
+    SET only. A DML-only login cannot run the merge (``DOLT_MERGE`` / ``DOLT_COMMIT`` need ALL).
+    On 2.7.7 the same login is refused the global (1227), so the session-level path is the one
+    left; on 2.3.5 it could take either."""
     with _isolated_server(tmp_path) as (port, _root):
         root = _fence_database(port)
         _sql(root, f"CREATE USER dml@'%' IDENTIFIED BY '{PASSWORD}'")
@@ -680,6 +806,8 @@ def test_database_wide_all_grant_can_restamp_and_commit_a_stale_write(tmp_path):
         dml.close()
 
         attacker = _connect(port, "allp", PASSWORD, FENCE_DB)
+        if _semantics(attacker).globals_need_super:
+            _refused_for_lack_of_super(attacker, "SET GLOBAL dolt_force_transaction_commit = 1")
         assert _sql(attacker, "SELECT @@GLOBAL.dolt_force_transaction_commit")[0][0] == 0
         _sql(attacker, "SET @@SESSION.dolt_force_transaction_commit = 1")
         _sql(attacker, "CALL DOLT_MERGE('stale')")
