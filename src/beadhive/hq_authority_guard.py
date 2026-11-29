@@ -585,6 +585,17 @@ def live_records(state):
 LEGACY_RECORD_FILE = "record.json"
 
 
+def previous_lease(old):
+    """The incumbent at a lease ref's old value: a signed frame envelope, or an unsigned legacy
+    record (``authority: None``), stored as a blob (bh <= 0.41.0) or as a parentless commit
+    holding only ``record.json`` (bh >= 0.41.1, because GitHub rejects blob-valued refs)."""
+    if git("cat-file", "-t", old) != "commit":
+        return {"lease": json.loads(git("cat-file", "-p", old)), "authority": None}
+    if git("ls-tree", "--name-only", old) == LEGACY_RECORD_FILE:
+        return {"lease": parentless_payload(old, LEGACY_RECORD_FILE), "authority": None}
+    return parentless_payload(old, "hive-lease.json")
+
+
 def parentless_payload(sha, filename):
     if git("show", "-s", "--format=%P", sha):
         raise ValueError("runtime carrier must be parentless")
@@ -705,16 +716,7 @@ def enforce_hive_lease(old, new, reference, state, policy, head):
     expiry = timestamp(lease["expires_at"])
     now = time.time()
     emergency = emergency_active(record, prefix, now)
-    previous = None
-    if old != ZERO:
-        if git("cat-file", "-t", old) != "commit":
-            previous = {"lease": json.loads(git("cat-file", "-p", old)), "authority": None}
-        elif git("ls-tree", "--name-only", old) == LEGACY_RECORD_FILE:
-            # An unsigned legacy record written as a commit (gitref.RECORD_FILE): GitHub
-            # rejects blob-valued refs, so bh >= 0.41.1 stores legacy records this way.
-            previous = {"lease": parentless_payload(old, LEGACY_RECORD_FILE), "authority": None}
-        else:
-            previous = parentless_payload(old, "hive-lease.json")
+    previous = None if old == ZERO else previous_lease(old)
     prior = previous["lease"] if previous else None
     operation = envelope["operation"]
     if operation == "release":

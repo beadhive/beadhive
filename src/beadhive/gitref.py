@@ -130,6 +130,7 @@ def decode(text: str) -> dict:
 
 
 def _store(args: list[str], cwd: Path, text: str, *, env: Mapping[str, str] | None = None) -> str:
+    verb = next(arg for arg in args if not arg.startswith("-") and "=" not in arg)
     res = run(
         ["git", *args],
         cwd=str(cwd),
@@ -140,7 +141,7 @@ def _store(args: list[str], cwd: Path, text: str, *, env: Mapping[str, str] | No
         **({"env": {**os.environ, **env}} if env else {}),
     )
     if res.returncode:
-        raise RuntimeError(f"git {args[0]} failed: {message(res)}")
+        raise RuntimeError(f"git {verb} failed: {message(res)}")
     return (res.stdout or "").strip()
 
 
@@ -149,25 +150,43 @@ def write_object(record: Mapping, *, cwd: Path) -> str:
 
     The commit's tree has one entry, :data:`RECORD_FILE`, holding :func:`encode`'s canonical
     JSON. Every object is written (``hash-object -w``, ``mktree``, ``commit-tree`` all write),
-    which is what makes the commit pushable. Author, committer and dates are fixed
-    (:data:`_RECORD_IDENTITY`), so the sha is a function of the record alone."""
+    which is what makes the commit pushable. Author, committer, dates and encoding are fixed and
+    the commit is unsigned, so the sha is a function of the record alone."""
     blob = _store(["hash-object", "-w", "--stdin"], cwd, encode(record))
     tree = _store(["mktree"], cwd, f"100644 blob {blob}\t{RECORD_FILE}\n")
+    # i18n.commitEncoding is pinned because a non-UTF-8 value adds an `encoding` header and
+    # changes the sha; signing is off because a signature would too.
     return _store(
-        ["commit-tree", "--no-gpg-sign", tree], cwd, "beadhive record\n", env=_RECORD_IDENTITY
+        ["-c", "i18n.commitEncoding=UTF-8", "commit-tree", "--no-gpg-sign", tree],
+        cwd,
+        "beadhive record\n",
+        env=_RECORD_IDENTITY,
     )
 
 
-def _show_record(sha: str, cwd: Path):
-    """``git cat-file`` of the record JSON at `sha`, commit-valued (current) or blob-valued
-    (written by bh before 0.41.1). Returns the completed process so callers keep their own
-    error handling."""
+def _record_text(sha: str, cwd: Path) -> str | None:
+    """The record JSON stored at `sha`, or ``None`` when the object cannot be read here.
+
+    Accepts the two shapes a record has had: a parentless commit whose tree holds only
+    :data:`RECORD_FILE` (current), or a bare blob (written by bh 0.41.0 and earlier). Any other
+    commit raises ``ValueError``, the same outcome as a blob that is not a JSON object, so
+    callers keep treating it as "present but not a record" (never as absent)."""
     kind = _git(["cat-file", "-t", sha], cwd)
     if kind.returncode:
-        return kind
-    if (kind.stdout or "").strip() == "commit":
-        return _git(["cat-file", "-p", f"{sha}:{RECORD_FILE}"], cwd)
-    return _git(["cat-file", "-p", sha], cwd)
+        return None
+    if (kind.stdout or "").strip() != "commit":
+        shown = _git(["cat-file", "-p", sha], cwd)
+        return None if shown.returncode else shown.stdout or ""
+    parents = _git(["show", "-s", "--format=%P", sha], cwd)
+    entries = _git(["ls-tree", "--name-only", sha], cwd)
+    if parents.returncode or entries.returncode:
+        return None
+    if (parents.stdout or "").strip() or (entries.stdout or "").strip() != RECORD_FILE:
+        raise ValueError(
+            f"{sha} is a commit but not a record (expected parentless, {RECORD_FILE} only)"
+        )
+    shown = _git(["cat-file", "-p", f"{sha}:{RECORD_FILE}"], cwd)
+    return None if shown.returncode else shown.stdout or ""
 
 
 def remote_sha(remote: str, ref: str, *, cwd: Path, git_options: list[str] | None = None) -> str:
@@ -196,10 +215,10 @@ def read_remote(remote: str, ref: str, *, cwd: Path) -> tuple[str, dict | None]:
     fetched = _git(["fetch", remote, ref], cwd)
     if fetched.returncode:
         raise RemoteUnreachable(f"git fetch {remote} {ref} failed: {message(fetched)}")
-    shown = _show_record(sha, cwd)
-    if shown.returncode:
-        raise RemoteUnreachable(f"git cat-file {sha} failed: {message(shown)}")
-    return sha, decode(shown.stdout or "")
+    text = _record_text(sha, cwd)
+    if text is None:
+        raise RemoteUnreachable(f"git cat-file {sha} failed after fetching {ref}")
+    return sha, decode(text)
 
 
 def cas(remote: str, ref: str, record: Mapping, *, expected: str, cwd: Path) -> CasResult:
@@ -225,11 +244,11 @@ def read_local(ref: str, *, cwd: Path) -> tuple[str, dict | None]:
     sha = (res.stdout or "").strip()
     if res.returncode or not sha:
         return "", None
-    shown = _show_record(sha, cwd)
-    if shown.returncode:
-        return "", None
     try:
-        return sha, decode(shown.stdout or "")
+        text = _record_text(sha, cwd)
+        if text is None:
+            return "", None
+        return sha, decode(text)
     except ValueError:
         return sha, None
 
