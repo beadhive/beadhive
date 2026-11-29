@@ -13,6 +13,16 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.42.1 (2026-11-29)
+
+### Feat
+
+- **hq**: accept Dolt 2.7.7 at the HQ SQL identity checks, keep 2.3.5
+
+### Fix
+
+- **hq**: name the refused Dolt server version at every identity check (bh-arwla)
+
 ## v0.42.0 (2026-11-29)
 
 ### Feat
