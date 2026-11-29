@@ -580,6 +580,11 @@ def live_records(state):
                 yield frame, slot, record
 
 
+#: The tree entry of an unsigned legacy lease record stored as a commit. Mirrors
+#: ``beadhive.gitref.RECORD_FILE``; duplicated because this guard runs standalone on the server.
+LEGACY_RECORD_FILE = "record.json"
+
+
 def parentless_payload(sha, filename):
     if git("show", "-s", "--format=%P", sha):
         raise ValueError("runtime carrier must be parentless")
@@ -702,10 +707,14 @@ def enforce_hive_lease(old, new, reference, state, policy, head):
     emergency = emergency_active(record, prefix, now)
     previous = None
     if old != ZERO:
-        if git("cat-file", "-t", old) == "commit":
-            previous = parentless_payload(old, "hive-lease.json")
-        else:
+        if git("cat-file", "-t", old) != "commit":
             previous = {"lease": json.loads(git("cat-file", "-p", old)), "authority": None}
+        elif git("ls-tree", "--name-only", old) == LEGACY_RECORD_FILE:
+            # An unsigned legacy record written as a commit (gitref.RECORD_FILE): GitHub
+            # rejects blob-valued refs, so bh >= 0.41.1 stores legacy records this way.
+            previous = {"lease": parentless_payload(old, LEGACY_RECORD_FILE), "authority": None}
+        else:
+            previous = parentless_payload(old, "hive-lease.json")
     prior = previous["lease"] if previous else None
     operation = envelope["operation"]
     if operation == "release":

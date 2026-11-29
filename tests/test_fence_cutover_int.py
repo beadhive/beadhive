@@ -33,6 +33,7 @@ import pytest
 from beadhive import fence_cutover as fc
 from beadhive import fence_data as fd
 from beadhive import fence_schema as fs
+from beadhive import gitref
 from beadhive import writer_adopt as wa
 from beadhive.claim_authority import ClaimRecord
 from harness.writer_fencing import BD_EMBEDDED, BD_SERVER, DOLT_CLI, Cluster, Frame, Placement
@@ -81,6 +82,9 @@ def _git_remote(cluster: Cluster, *args: str, data: str | None = None) -> str:
 
 def _read_ref(cluster: Cluster) -> tuple[str, dict]:
     sha = _git_remote(cluster, "rev-parse", "-q", "--verify", EPOCH_REF)
+    # A fence is a record commit (bh >= 0.41.1) or a legacy blob.
+    if _git_remote(cluster, "cat-file", "-t", sha) == "commit":
+        return sha, json.loads(_git_remote(cluster, "show", f"{sha}:{gitref.RECORD_FILE}"))
     return sha, json.loads(_git_remote(cluster, "cat-file", "-p", sha))
 
 

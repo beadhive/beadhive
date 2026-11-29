@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import tempfile
 
+from .gitref import RECORD_FILE
+
 DOMAIN = "beadhive-frame-hive-lease-v1"
 DOMAIN_V2 = "beadhive-frame-hive-lease-v2"
 
@@ -28,11 +30,19 @@ def read(plane, prefix, *, git, error, decode, lease_ref, json_decode, holder_id
         return "", None
     sha = rows.split()[0]
     git(plane.hq_dir, "-c", "protocol.ext.allow=always", "fetch", "--no-tags", remote, sha)
-    # Frames cannot trust unsigned legacy blobs as an intake authorization.
+    # Frames cannot trust unsigned legacy records as an intake authorization. A legacy record
+    # is a blob (bh <= 0.41.0) or a parentless commit holding only gitref.RECORD_FILE.
+    legacy_text = None
     if git(plane.hq_dir, "cat-file", "-t", sha) != "commit":
+        legacy_text = git(plane.hq_dir, "cat-file", "-p", sha)
+    elif git(plane.hq_dir, "ls-tree", "--name-only", sha) == RECORD_FILE:
+        if git(plane.hq_dir, "show", "-s", "--format=%P", sha):
+            raise error("invalid legacy hive lease carrier")
+        legacy_text = git(plane.hq_dir, "show", f"{sha}:{RECORD_FILE}")
+    if legacy_text is not None:
         if holder_identity is not None:
             return sha, None
-        record = json_decode(git(plane.hq_dir, "cat-file", "-p", sha))
+        record = json_decode(legacy_text)
         if plane._read()[0] != revision:
             raise error("authority changed during legacy incumbent read")
         return sha, decode(record)
