@@ -26,10 +26,19 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-#: Exact ``DOLT_VERSION()`` strings an HQ SQL endpoint may report. Unchanged by bh-bwo53:
-#: still only 2.3.5. Add a version here only after the write-guard re-evaluation and the canary
-#: re-pin for it (bh-rvznw, bh-9adc1, bh-6q7g3).
-SUPPORTED_DOLT_SERVER_VERSIONS: frozenset[str] = frozenset({"2.3.5"})
+#: Exact ``DOLT_VERSION()`` strings an HQ SQL endpoint may report (bh-e11pm):
+#:
+#: * ``2.7.7``, the toolchain pin, after the write-guard re-evaluation (bh-rvznw, bh-i9pfdm), the
+#:   version-aware semantics tests (bh-9adc1) and the qualification of every HQ SQL test and the
+#:   hq-storage packages on it (bh-6q7g3);
+#: * ``2.3.5``, the previous pin, kept as best effort. It must stay: every HQ server runs it today,
+#:   and hq-service accepts nothing else, so an HQ server can move only after hq-service and every
+#:   bh client that reads it over SQL accept 2.7.7 (docs/UPGRADING.md has the order). Its
+#:   behaviour is still pinned where it differs (``MEASURED_DOLT_SEMANTICS``, the canary profiles).
+#:
+#: Nothing between them (2.4.x to 2.7.6) and no later 2.7.x was run, so none is accepted. Add a
+#: version only after the same work for it.
+SUPPORTED_DOLT_SERVER_VERSIONS: frozenset[str] = frozenset({"2.3.5", "2.7.7"})
 
 #: What an error may quote of a refused value: a short dotted version with an optional short
 #: suffix. Anything else is described by its type and length only, so a refusal never echoes

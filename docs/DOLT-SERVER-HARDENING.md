@@ -38,7 +38,7 @@ Where each cell was measured:
 
 So the exposure that remains:
 
-- **2.3.5** (the supported version) **and 2.4.2:** all of it, from every login.
+- **2.3.5** (best effort) **and 2.4.2:** all of it, from every login.
 - **2.6.2 and 2.7.7:** a global or persisted change needs a `SUPER` login, so it is root's (or
   any login granted `SUPER`) to make; keep `SUPER` off frame and forwarder logins. The
   session-level `SET` is still open to every login, so "a forwarder is trusted not to issue a
@@ -46,7 +46,8 @@ So the exposure that remains:
   root stops a `SUPER` login's `SET PERSIST` and the watchdog detects its `SET GLOBAL`.
 - **2.5.x:** not measured, so this document makes no claim about it (it is not supported either).
 
-Only Dolt 2.3.5 is supported today; 2.4.2, 2.6.2 and 2.7.7 are measurements, not a support
+Dolt 2.7.7 is the supported version and 2.3.5 is best effort
+([DOLT.md](DOLT.md#supported-dolt-version)); 2.4.2 and 2.6.2 are measurements, not a support
 statement. `test_dolt_semantics_int.py` runs only on 2.3.5 and 2.7.7 and fails on any other
 version.
 

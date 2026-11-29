@@ -16,8 +16,10 @@ Nothing here changes a hive that has no descriptor. Every step is opt-in per hiv
 - **Every frame and operator host runs a `bh` that knows the descriptor.** Fleet configuration
   is strictly validated, so an older `bh` rejects a fleet document that carries
   `dolt_remote`. Upgrade first, then publish the first descriptor.
-- **Pinned toolchain:** bd 1.3.4 and Dolt 2.3.5. Check with `bd version` and `dolt version`.
-  bd 1.3.0 remains supported; the measurements this runbook cites were taken on it.
+- **Pinned toolchain:** bd 1.3.4 and Dolt 2.7.7. Check with `bd version` and `dolt version`.
+  bd 1.3.0 remains supported, and Dolt 2.3.5 is best effort. The measurements this runbook cites
+  were taken on bd 1.3.0 and Dolt 2.3.5; on 2.7.7 the `s3://` and `aws://` legs ran only against
+  a local S3 stand-in (bh-6q7g3), never against real S3 or AWS.
 - **`s3://` needs server mode.** The pinned bd's embedded engine registers an `s3://` URL but
   cannot open it ("unknown url scheme: 's3'"). Hives onboarded by `bh` use the shared server,
   which can. An embedded hive can use `aws://[table:bucket]/db` instead, or be moved with

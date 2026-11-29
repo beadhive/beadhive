@@ -12,18 +12,21 @@ pieces; ``tests/test_fence_trigger_canary_int.py`` drives the engines and
 How it is selected when the pin moves (documented beside the pins in ``flake.nix``):
 
 * :data:`DEFAULT_RANGES` (overridable via ``BH_FENCE_CANARY_DOLT_RANGE`` /
-  ``BH_FENCE_CANARY_BD_RANGE``, PEP 440 specifiers, malformed refused) are the Dolt and bd
-  versions the canary has been proved on. The fast gate (``just check``) fails only when a pin in
-  ``flake.nix`` or the generated ``docker/toolchain-metadata.json`` falls OUTSIDE its range,
-  naming ``just fence-canary``; a bd bump inside the range needs no test edit. A Dolt pin must
-  also be a version some :data:`DOLT_PROFILES` entry measured exactly (bh-i9pfdm), so every Dolt
-  bump, inside the range or not, adds that version after ``just fence-canary`` is green on it.
+  ``BH_FENCE_CANARY_BD_RANGE``, PEP 440 specifier sets joined by ``||``, malformed refused) are
+  the Dolt and bd versions the canary has been proved on. The fast gate (``just check``) fails
+  only when a pin in ``flake.nix`` or the generated ``docker/toolchain-metadata.json`` falls
+  OUTSIDE its range, naming ``just fence-canary``; a bd bump inside the range needs no test
+  edit. A Dolt pin must also be a version some :data:`DOLT_PROFILES` entry measured exactly
+  (bh-i9pfdm), so every Dolt bump, inside the range or not, adds that version after
+  ``just fence-canary`` is green on it.
 * The canary tests are ``integration`` tests carrying the ``fence_canary`` marker, so the land
   gate's integration pass runs them on every land, and ``docker/**`` (where every pin bump
   regenerates ``toolchain-metadata.json``) selects the ``integration`` attest key.
 * The canary asserts the *installed* ``dolt`` / ``bd`` satisfy the ranges and prints the exact
   versions it proved, so widening a range without installing and running the new binaries also
-  fails, and a green run still names its binaries.
+  fails, and a green run still names its binaries. A run whose ``dolt`` is accepted but is not
+  the pin (2.3.5, best effort, on a host whose toolchain has not moved) warns with
+  :class:`ToolchainPinMismatch` instead of passing silently as evidence for the pin (bh-e11pm).
 
 Every assumption failure raises :class:`AssumptionBroken` with a message naming condition 9 and
 the specific assumption, so a red canary says which guard property the new engine broke.
@@ -69,11 +72,13 @@ __all__ = [
     "COMPOSED_TRIGGER_COUNT",
     "CONDITION",
     "AssumptionBroken",
+    "CanaryRange",
     "CanaryRangeError",
     "DoltProfile",
     "DoltRepo",
     "GuardShape",
     "SHAPE_DIGEST",
+    "ToolchainPinMismatch",
     "band_interval",
     "check_guard_marks",
     "contrary_profile",
@@ -87,6 +92,7 @@ __all__ = [
     "installed_versions",
     "pinned_versions",
     "profile_problems",
+    "pin_mismatch",
     "proof_line",
     "range_violations",
     "version_in_range",
@@ -95,10 +101,18 @@ __all__ = [
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONDITION = "ADR condition 9 (bh-sieai R5, bh-jbb6r E6)"
 
-#: Default PEP 440 ranges of the Dolt and bd versions the canary has been proved on. Each is
-#: overridable by the environment variable below; widen a range ONLY after ``just fence-canary``
-#: is green on the newly installed binaries. Today's pins (2.3.5 / 1.3.4) are inside both.
-DEFAULT_RANGES: dict[str, str] = {"dolt": ">=2.3.5,<2.4", "bd": ">=1.3.0,<1.4"}
+#: Default ranges of the Dolt and bd versions the canary has been proved on. Each is overridable
+#: by the environment variable below; widen a range ONLY after ``just fence-canary`` is green on
+#: the newly installed binaries. A range is one PEP 440 specifier set, or several joined by
+#: ``||`` (a version passes when it satisfies any one of them, bh-e11pm).
+#:
+#: Dolt (bh-e11pm): exactly the two versions anybody ran the canary on, ``2.7.7`` (the pin) and
+#: ``2.3.5`` (best effort), as arbitrary-equality (``===``) clauses. Those two strings, and no
+#: other, pass: not ``2.3.6`` or ``2.7.8`` (unrun patches), not ``2.3.5+local`` or ``2.3.5.0``
+#: (which ``==2.3.5`` would admit) and not ``v2.7.7`` (refused by :func:`version_in_range`).
+#: This matches :data:`DOLT_PROFILES`, which also selects by exact measured version only. bd keeps
+#: a band: a bd bump inside it needs no edit (bd versions have no per-version profile).
+DEFAULT_RANGES: dict[str, str] = {"dolt": "===2.3.5 || ===2.7.7", "bd": ">=1.3.0,<1.4"}
 RANGE_ENV: dict[str, str] = {
     "dolt": "BH_FENCE_CANARY_DOLT_RANGE",
     "bd": "BH_FENCE_CANARY_BD_RANGE",
@@ -109,20 +123,45 @@ class CanaryRangeError(ValueError):
     """A configured canary version range is malformed (refused, never ignored or clamped)."""
 
 
-def canary_ranges(env: Mapping[str, str] | None = None) -> dict[str, SpecifierSet]:
-    """The configured ``{tool: SpecifierSet}``: the environment value, else :data:`DEFAULT_RANGES`.
+@dataclass(frozen=True)
+class CanaryRange:
+    """A union of PEP 440 specifier sets: a version is inside when any one alternative contains
+    it. Written ``A || B`` (bh-rvznw's union, bh-e11pm); a single set is a one-alternative union.
+    """
 
-    A set-but-malformed or empty value raises :class:`CanaryRangeError`; it is never replaced by
-    the default or widened."""
+    alternatives: tuple[SpecifierSet, ...]
+
+    @classmethod
+    def parse(cls, raw: str) -> CanaryRange:
+        """Parse ``A || B ...``; an empty range or an empty alternative is
+        :class:`~packaging.specifiers.InvalidSpecifier`, never dropped."""
+        parts = raw.split("||")
+        alternatives = []
+        for part in parts:
+            if not part.strip():
+                raise InvalidSpecifier("empty range" if len(parts) == 1 else "empty alternative")
+            alternatives.append(SpecifierSet(part.strip()))
+        return cls(tuple(alternatives))
+
+    def contains(self, version: Version | str, prereleases: bool = True) -> bool:
+        return any(spec.contains(version, prereleases=prereleases) for spec in self.alternatives)
+
+    def __str__(self) -> str:
+        return " || ".join(str(spec) for spec in self.alternatives)
+
+
+def canary_ranges(env: Mapping[str, str] | None = None) -> dict[str, CanaryRange]:
+    """The configured ``{tool: CanaryRange}``: the environment value, else :data:`DEFAULT_RANGES`.
+
+    A set-but-malformed or empty value (or an empty ``||`` alternative) raises
+    :class:`CanaryRangeError`; it is never replaced by the default or widened."""
     source = os.environ if env is None else env
-    out: dict[str, SpecifierSet] = {}
+    out: dict[str, CanaryRange] = {}
     for tool, default in DEFAULT_RANGES.items():
         name = RANGE_ENV[tool]
         raw = source.get(name, default)
         try:
-            if not raw.strip():
-                raise InvalidSpecifier("empty range")
-            out[tool] = SpecifierSet(raw)
+            out[tool] = CanaryRange.parse(raw)
         except InvalidSpecifier as exc:
             raise CanaryRangeError(
                 f"{name}={raw!r} is not a valid PEP 440 version range ({exc}); "
@@ -131,18 +170,21 @@ def canary_ranges(env: Mapping[str, str] | None = None) -> dict[str, SpecifierSe
     return out
 
 
-def version_in_range(version: str | None, spec: SpecifierSet) -> bool:
-    """Whether ``version`` satisfies ``spec``; an unparsable or missing version does not."""
+def version_in_range(version: str | None, spec: SpecifierSet | CanaryRange) -> bool:
+    """Whether ``version`` satisfies ``spec``. A missing or unparsable version does not, and
+    neither does a non-canonical spelling (``v2.7.7``, ``02.7.7``, ``2.7.7-rc1`` for ``2.7.7rc1``):
+    the version is judged as printed, not as PEP 440 would normalize it (bh-e11pm)."""
     if version is None:
         return False
     try:
-        return spec.contains(Version(version), prereleases=True)
+        parsed = Version(version)
     except InvalidVersion:
         return False
+    return str(parsed) == version and spec.contains(parsed, prereleases=True)
 
 
 def range_violations(
-    versions: Mapping[str, str | None], ranges: Mapping[str, SpecifierSet]
+    versions: Mapping[str, str | None], ranges: Mapping[str, CanaryRange]
 ) -> list[str]:
     """One message per tool whose version is outside its range."""
     return [
@@ -152,8 +194,29 @@ def range_violations(
     ]
 
 
-def proof_line(versions: Mapping[str, str | None], ranges: Mapping[str, SpecifierSet]) -> str:
-    """``dolt 2.3.5 (in >=2.3.5,<2.4), bd 1.3.0 (in >=1.3.0,<1.4)``: the exact versions proved."""
+class ToolchainPinMismatch(UserWarning):
+    """The ``dolt`` a run used is not the toolchain pin: its results are evidence for that
+    version, not for the pin (bh-e11pm). A warning, not a failure: a host whose installed
+    toolchain predates the pin still runs the best-effort version until the operator moves it."""
+
+
+def pin_mismatch(installed: Mapping[str, str | None], root: Path = REPO_ROOT) -> str | None:
+    """A message when the installed ``dolt`` is not the Dolt pinned in ``flake.nix``, else
+    ``None``. The canary prints it and warns with :class:`ToolchainPinMismatch`."""
+    pin = pinned_versions(root)["flake.nix"]["dolt"]
+    seen = installed.get("dolt")
+    if seen == pin:
+        return None
+    return (
+        f"the dolt this run used ({seen}) is not the toolchain pin ({pin}): these results are "
+        f"evidence for dolt {seen}, not for {pin}. Run the gate on the pinned binary before "
+        "citing it for the pin (docs/DOLT.md#supported-dolt-version)."
+    )
+
+
+def proof_line(versions: Mapping[str, str | None], ranges: Mapping[str, CanaryRange]) -> str:
+    """``bd 1.3.4 (in <1.4,>=1.3.0), dolt 2.7.7 (in ===2.3.5 || ===2.7.7)``: the exact versions
+    proved."""
     return ", ".join(f"{tool} {versions.get(tool)} (in {ranges[tool]})" for tool in sorted(ranges))
 
 

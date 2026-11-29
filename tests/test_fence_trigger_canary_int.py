@@ -23,6 +23,7 @@ import shutil
 import socket
 import subprocess
 import time
+import warnings
 
 import pytest
 
@@ -51,8 +52,16 @@ def test_installed_dolt_and_bd_satisfy_the_configured_ranges(capsys):
     ranges = tc.canary_ranges()
     installed = tc.installed_versions()
     violations = tc.range_violations(installed, ranges)
+    mismatch = tc.pin_mismatch(installed)
     with capsys.disabled():
         print(f"\nfence canary proved: {tc.proof_line(installed, ranges)}")
+        if mismatch:
+            print(f"fence canary: WARNING: {mismatch}")
+    if mismatch:
+        # bh-e11pm: say so loudly, but do not fail. A host whose toolchain predates the pin runs
+        # the best-effort Dolt (2.3.5) until the operator moves it; the range above still bounds
+        # what may run at all.
+        warnings.warn(mismatch, tc.ToolchainPinMismatch, stacklevel=1)
     expect(
         not violations,
         "the canary runs on Dolt/bd binaries inside the configured ranges",

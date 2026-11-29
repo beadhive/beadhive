@@ -487,7 +487,8 @@ def provision(
     created = account not in existing
     replace = False
     if not created and require_tls and not existing[account]:
-        # Dolt 2.3.5 has no ALTER USER … REQUIRE: an account made without it is recreated.
+        # Dolt 2.3.5 and 2.7.7 have no ALTER USER … REQUIRE (bh-6q7g3): an account made without
+        # it is recreated.
         if not password:
             raise ForwardError(
                 f"{account}: exists without REQUIRE SSL, which Dolt cannot add in place — "
