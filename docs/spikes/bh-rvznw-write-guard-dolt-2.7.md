@@ -139,12 +139,19 @@ The same on the CLI and on the `sql-server`, autocommit and in transactions. Eve
 the writer's epoch. Every row is now also **checked**: on 2.3.5 the first row's check stood for
 the statement; on 2.7.7 the procedure runs for every row. That is strictly more checking.
 
-**Real bd writes do not change.** Through bd 1.3.0's own `sql-server` (Dolt 2.3.5 or 2.7.7) and
-through bd's embedded engine, the marks per operation are identical on both versions: `create` 1
-(`issues`), `update` 1, `label add` 1 (`labels`), `dep add` 1 `dependencies` + 1 `issues`,
-`comments add` 1, `close` 2, `import` of 50 issues with 2 labels each 50 `issues` + 100
-`labels`. bd writes one row per statement, so per-row marking only changes multi-row statements
-from other SQL clients (bh's own SQL, an operator's ad hoc SQL).
+**Real bd writes do not change.** Through bd 1.3.0's own `sql-server` the marks per operation
+are identical on Dolt 2.3.5 and 2.7.7: `create` 1 (`issues`), `update` 1, `label add` 1
+(`labels`), `dep add` 1 `dependencies` + 1 `issues`, `comments add` 1, `close` 2, `import` of 50
+issues with 2 labels each 50 `issues` + 100 `labels`. bd writes one row per statement, so
+per-row marking only changes multi-row statements from other SQL clients (bh's own SQL, an
+operator's ad hoc SQL).
+
+*Corrected by `bh-i9pfdm`:* this paragraph first also said bd's embedded engine left identical
+marks "on both versions". That half is not a 2.7.7 measurement. bd embedded writes through the
+Dolt engine linked into the bd binary, and only the `dolt` executable was swapped between the two
+runs, so both embedded runs measured the same engine (bd 1.3.0's own); the 2.7.7 binary only read
+the marks back. The embedded numbers matched the server ones, which shows bd's statements are
+single-row, not how Dolt 2.7.7 marks them.
 
 ### 3. Everything that counts or reads marks
 
@@ -307,10 +314,142 @@ Linux, bd 1.3.0, the Dolt CLI and a single private `sql-server`.
 
 ### Not verified
 
-- Dolt 2.7.0 to 2.7.6 (the profile table refuses them) and any 2.7.x after 2.7.7 (inside the
-  2.7 band, so the canary holds it to 2.7.7's expectations, but not run here).
+- Dolt 2.7.0 to 2.7.6 (the profile table refuses them) and any 2.7.x after 2.7.7 (since
+  `bh-i9pfdm` the canary refuses those too, below; when this spike ran it held them to 2.7.7's
+  expectations).
 - The shared-server shape, TLS, S3 remotes, non-x86_64 platforms, bd 1.3.4 against 2.7.7 for the
   guard (`bh-2uwj1` ran bd 1.3.4 on 2.7.7 for other lanes), and a mixed-version fleet.
 - Merge-time cost beyond the probes above (no long-lived hive history was replayed), and the
   operator's or bh's own multi-row SQL volumes in practice.
 - `hq-service` (separate repository).
+
+## Addendum: `bh-i9pfdm` (2026-11-29)
+
+Follow-ups from the independent review of this spike. Run on the x86_64 Linux factory, branch
+based on main `81fd2573`, Dolt 2.3.5 in the normal `scripts/hermetic.sh` sandbox and Dolt 2.7.7
+in the same sandbox with the 2.7.7 binary mounted over every nix-store `dolt`
+(`/data/bees/beadhive/scratch/dolt277-eval/harness`, which prints a `proof:` line and the hashes
+of every sampled `dolt` process). bd 1.3.4.
+
+### The extra refusal shapes are now in the canary
+
+The scratch probes still existed (`/data/bees/beadhive/scratch/rvznw/probes/guard_probe.py`,
+`test_zz_rvznw_wrong_profile.py`, with their recorded output under `runs/probe-matrix-*`), so
+they were promoted rather than rebuilt. `tests/test_fence_guard_shapes_int.py` (`integration`
+and `fence_canary`, so `just fence-canary` and the land gate's integration pass run it) holds,
+against the product guard (`fence_schema`), on the installed Dolt's measured profile:
+
+- the nine shapes of `harness.trigger_canary.guard_shapes` (`INSERT` 1 and 3 rows, `UPDATE`
+  3 rows, `DELETE` 2 rows, `INSERT … SELECT`, `REPLACE` with 1 existing row,
+  `INSERT … ON DUPLICATE KEY UPDATE` with 1 duplicate, `UPDATE` matching 0 rows, `INSERT` into
+  `labels`), autocommit and `BEGIN … COMMIT`, on the Dolt CLI and through one private
+  `sql-server` session: 36 non-writer cases (refused with the guard's SIGNAL, no row and no mark
+  left; the row-less `UPDATE` accepted and writing nothing) and 36 writer cases (marks per
+  `expected_marks`, all at the writer's epoch);
+- on the session, a client that ignores the refusal, writes an unguarded `metadata` row in the
+  same transaction and commits, and `dolt_force_transaction_commit` in both modes;
+- the split: all 14 `GUARDED_TABLES` refuse a non-writer, `child_counters` and `metadata`
+  accept, including the multi-table `DELETE`, and the trigger inventory is exactly 3 per guarded
+  table plus one monotonic trigger on each fence table;
+- the wrong-profile cross-check: each of the seven engine checks that reads the installed
+  profile, handed `contrary_profile` (every profile field flipped), must fail with a message
+  naming that profile.
+
+Each test runs its whole matrix and lists every failing case. The committed expectations match
+the recorded probe output: a scratch comparison of the expectations against
+`probe-matrix-2.3.5` and `probe-matrix-2.7.7` (`guard_probe-matrix.json`) found 0 mismatches in
+91 cases per version (the 4 × 18 matrix, the forced-commit session, the 17 split rows and the
+inventory), and the committed tests pass on both versions.
+
+Not promoted, and why: the identity cases (an unprovisioned node, `role = branch`, a detached
+tag) and the merge bypass are covered by other suites (`test_fence_composed_int.py`,
+`test_fence_data_int.py`, the canary's `active_branch()` check and the merge contract in
+`test_dolt_semantics_int.py`), though the first two are not `fence_canary`-marked; the
+stale-mark count and the growth and history timings are measurements, not contracts, and the
+repository keeps timings out of gates.
+
+**Each new case was shown able to fail.** In a scratch copy of the tree (never this worktree),
+eleven mutations were applied one at a time and the new file run on both versions:
+
+| Mutation (scratch copy only) | What went red, on 2.3.5 and 2.7.7 |
+|---|---|
+| guard procedure never `SIGNAL`s | every guarded non-writer case (CLI and session, both modes), both forced-commit cases, all 14 tables |
+| no `CALL` in the `INSERT` triggers | every insert-shaped non-writer case, `REPLACE`, `labels`, all 14 tables, forced commit; `ON DUPLICATE KEY UPDATE` on 2.3.5 only (see below) |
+| no `CALL` in the `UPDATE` / `DELETE` triggers | the `UPDATE` 3 rows / `DELETE` 2 rows cases |
+| no `CALL` in `INSERT` and `UPDATE` triggers | the `ON DUPLICATE KEY UPDATE` cases on both versions |
+| no inline mark | every writer case that fires a trigger |
+| guard also installed on `child_counters` / `metadata` | the three unguarded-table cases and the inventory |
+| a mark, a `labels` row, or a mark at epoch 99 appears after each statement (check side) | every case's mark check, every case's row check, the epoch check |
+| one engine check stops reading the installed profile | that check's cross-check case |
+
+All 95 case labels (72 matrix, 3 forced-commit, 18 split and inventory, 2 epoch checks) went red
+under at least one mutation on both versions; the pristine copy was green on both. The rollback
+checks (no row, no mark after a refusal) can only be broken from the check side: no guard DDL
+change makes a refused statement keep its rows, because the rollback is the engine's.
+
+Seen only in a mutated copy, not measured by the committed canary: with the `CALL` removed from
+the `INSERT` triggers, Dolt 2.3.5 accepted the non-writer's `ON DUPLICATE KEY UPDATE` and left
+2 marks, so the `BEFORE UPDATE` guard trigger did not refuse the duplicate row there; 2.7.7
+refused it. The shipped guard is not affected (every row of that statement first fires the
+`BEFORE INSERT` trigger, whose `CALL` refuses it), but on 2.3.5 that refusal rests on the insert
+trigger alone. Also seen there: without the `CALL`, 2.3.5 leaves one mark per row, which fits
+R5.4 being caused by the `CALL`.
+
+**Run time.** `just fence-canary` scope (`tests` + `packages/beadhive-hq-storage-dolt/tests`,
+`-m fence_canary`) at `-n 2`, two runs each with and without the new file: Dolt 2.3.5 108 s and
+108 s without, 129 s and 130 s with (about +21 s); Dolt 2.7.7 132 s and 129 s without, 158 s
+with (about +27 s; an earlier run with the file took 203 s on a busier host). The new file's
+eleven tests add about 50 s (2.3.5) and 53 s (2.7.7) of serial test time to the integration
+lane; about 21 s of that is the cross-check.
+
+### Unrun patch versions: fail-closed
+
+**Decision:** a profile is selected only by a version string listed in its `measured`. A patch
+release nobody ran (2.7.8, 2.3.9), a `+local` or `.postN` build, `2.7.7.0` or `v2.7.7` is
+refused by `dolt_profile`, with a message naming the family it falls in and how to add it.
+`band` stays as the version family a profile is for: every measured version must lie in it, and
+bands must not overlap.
+
+**Reason.** The profile records only the behaviours already known to differ by version; the
+canary's refusal and rollback checks do run on a version held to a neighbour's profile, but a
+patch release can change something no profile field or check names, and "measured" should say
+what was actually run. Failing closed also makes the fast gate
+(`test_every_dolt_pin_has_a_measured_trigger_profile`) fire when a Dolt pin moves to an unrun
+patch, before the integration canary does, and matches the rule `bh-9adc1` set for
+`test_dolt_semantics_int.py` (`MEASURED_DOLT_SEMANTICS`, exact versions). The cost is one line
+per qualified patch release. No concrete reason against was found. With band matching
+restored in a scratch copy, all eight unrun-version cases of the fast-gate test went red.
+
+**What it changes.** Someone running a new 2.7.x patch (or a locally built Dolt whose
+`dolt version` is not exactly a measured string) now gets a red canary
+(`test_installed_dolt_has_a_measured_trigger_profile` and every engine check, condition 9,
+"no measured trigger-semantics profile … it is in the >=2.7.7,<2.8 family, but only its
+measured versions are accepted") instead of a run held to 2.7.7's expectations. To accept it:
+add the exact version to that profile's `measured`, run `just fence-canary` on the binary (with
+`BH_FENCE_CANARY_DOLT_RANGE` set until `bh-e11pm` moves the default range), and keep the entry
+only if green. A Dolt pin bump inside the range now also needs that edit (the fast gate fails
+otherwise); bd bumps inside its range still need none. A local build that prints a measured
+version string, for example `2.7.7`, is indistinguishable from the release and is accepted by
+the profile; the canary's checks still run on it. The range (`DEFAULT_RANGES`), the pins and
+`SUPPORTED_DOLT_SERVER_VERSIONS` are unchanged (`bh-e11pm`).
+
+### Overlapping bands are detected
+
+`dolt_profile` no longer returns the first match: it refuses every lookup while
+`profile_problems(DOLT_PROFILES)` reports anything (two bands overlapping anywhere, a version
+measured by two profiles, a measured version outside its band, a band not of the `>=X,<Y` form,
+a profile with no measured version). The fast gate checks the committed profiles and nine
+inconsistent sets; with the overlap check removed in a scratch copy, all nine went red.
+
+### Corrected text
+
+Evidence 2 no longer presents bd's embedded engine as a 2.7.7 measurement (see the note there):
+only the bd `sql-server` half was a 2.7.7 measurement.
+
+### Not verified
+
+- The full integration lane, unit lane and other suites on 2.7.7 with these changes (only the
+  `fence_canary` scope and the new file were run).
+- A Dolt 2.7.x after 2.7.7, a locally built Dolt, and the mixed 2.3.5/2.7.7 fleet.
+- Whether bd's linked Dolt marks per row (the embedded half above), and which Dolt version bd
+  1.3.x links.

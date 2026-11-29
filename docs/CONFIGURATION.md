@@ -1671,4 +1671,8 @@ ignored, clamped, or replaced by the default. The integration canary passes when
 `dolt`/`bd` satisfy their range and prints the exact versions it proved. The fast-gate tripwire
 (`tests/test_fence_trigger_canary_pin.py`) fails only when a pin in `flake.nix` or
 `docker/toolchain-metadata.json` falls outside its range; widen the range deliberately after
-`just fence-canary` is green on the new binary. A bump inside the range needs no test edit.
+`just fence-canary` is green on the new binary. A bd bump inside the range needs no test edit.
+A Dolt pin also needs a measured trigger-semantics profile: only the exact versions listed in a
+profile's `measured` (`DOLT_PROFILES` in `tests/harness/trigger_canary.py`) are accepted, so an
+unrun patch release or a `+local` / `.postN` build fails both the fast gate and the canary until
+someone runs `just fence-canary` on it and adds it (bh-i9pfdm).
