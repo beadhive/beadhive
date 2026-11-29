@@ -16,7 +16,8 @@ check_guard_marks` covers:
   transaction and ``COMMIT``\\ s anyway, and ``dolt_force_transaction_commit``;
 * the guarded/unguarded split over all 14 ``GUARDED_TABLES`` and the trigger inventory;
 * the wrong-profile cross-check: every engine check that reads the installed profile, handed
-  the contrary profile, must fail (so each per-version expectation discriminates).
+  the contrary profile, must fail (so each such check discriminates on at least one of its
+  per-version assertions; it does not show that every single assertion does).
 
 Each test runs its whole matrix and names every failing case, not just the first. Every store
 is disposable under ``tmp_path``: Dolt CLI repos with their own ``HOME`` / ``DOLT_ROOT_PATH``,
@@ -290,7 +291,7 @@ def test_every_guarded_table_refuses_a_non_writer_and_the_split_holds(tmp_path):
 
 
 # --------------------------------------------------------------------------------------------
-# Wrong-profile cross-check: every per-version expectation discriminates
+# Wrong-profile cross-check: each check discriminates on at least one per-version assertion
 
 
 def _session_matrix(tmp_path):
@@ -316,8 +317,9 @@ def _session_matrix(tmp_path):
 )
 def test_each_engine_check_fails_under_the_contrary_profile(tmp_path, monkeypatch, check):
     """Each check that reads the installed profile, handed :func:`contrary_profile` (every
-    measured behaviour flipped), must fail: a 2.7 engine cannot pass 2.3 expectations or the
-    reverse, and a future profile cannot be satisfied by an engine that behaves otherwise."""
+    measured behaviour flipped), must fail. Every field flips at once, so this shows each check
+    has at least one per-version assertion that tells the two apart, not that each assertion
+    does."""
     contrary = tc.contrary_profile(tc.installed_dolt_profile())
     monkeypatch.setattr(tc, "installed_dolt_profile", lambda: contrary)
     # The failure must be a profile-dependent expectation (its message names the profile), not

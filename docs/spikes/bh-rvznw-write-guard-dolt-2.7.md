@@ -149,8 +149,9 @@ operator's ad hoc SQL).
 *Corrected by `bh-i9pfdm`:* this paragraph first also said bd's embedded engine left identical
 marks "on both versions". That half is not a 2.7.7 measurement. bd embedded writes through the
 Dolt engine linked into the bd binary, and only the `dolt` executable was swapped between the two
-runs, so both embedded runs measured the same engine (bd 1.3.0's own); the 2.7.7 binary only read
-the marks back. The embedded numbers matched the server ones, which shows bd's statements are
+runs, so both embedded runs measured the same engine (bd 1.3.0's own) for bd's writes. The 2.7.7
+binary was used only to install the guard through the swapped `dolt` CLI and to read the marks
+back. The embedded numbers matched the server ones, which shows bd's statements are
 single-row, not how Dolt 2.7.7 marks them.
 
 ### 3. Everything that counts or reads marks
@@ -219,6 +220,10 @@ refusing both shapes on every version; the engine check pins them as working on 
 there is seen.
 
 ## Changes made
+
+*Superseded in part by the [`bh-i9pfdm` addendum](#addendum-bh-i9pfdm-2026-11-29): profiles are
+now selected by exact measured version, not by band, so the band selection described below (and
+the `2.7.x after 2.7.7` behaviour) is no longer current.*
 
 The guard DDL is **unchanged**. The canary and the product-guard test are made version-aware:
 
@@ -353,7 +358,8 @@ against the product guard (`fence_schema`), on the installed Dolt's measured pro
   table plus one monotonic trigger on each fence table;
 - the wrong-profile cross-check: each of the seven engine checks that reads the installed
   profile, handed `contrary_profile` (every profile field flipped), must fail with a message
-  naming that profile.
+  naming that profile. Because every field flips at once, this shows that each check
+  discriminates on at least one of its per-version assertions, not that every assertion does.
 
 Each test runs its whole matrix and lists every failing case. The committed expectations match
 the recorded probe output: a scratch comparison of the expectations against
@@ -439,7 +445,11 @@ the profile; the canary's checks still run on it. The range (`DEFAULT_RANGES`), 
 `profile_problems(DOLT_PROFILES)` reports anything (two bands overlapping anywhere, a version
 measured by two profiles, a measured version outside its band, a band not of the `>=X,<Y` form,
 a profile with no measured version). The fast gate checks the committed profiles and nine
-inconsistent sets; with the overlap check removed in a scratch copy, all nine went red.
+inconsistent sets. The scratch mutation that was run did two things at once: it disabled the
+band-overlap loop in `profile_problems` and removed the `profile_problems` call from
+`dolt_profile`; with both, all nine went red. Disabling the overlap loop alone would turn only
+the three overlap cases red (the independent review measured this); that variant was not run
+here.
 
 ### Corrected text
 

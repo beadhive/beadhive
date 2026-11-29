@@ -304,7 +304,8 @@ def profile_problems(profiles: tuple[DoltProfile, ...]) -> list[str]:
 def contrary_profile(profile: DoltProfile) -> DoltProfile:
     """``profile`` with every behaviour flipped: the expectations of an engine that differs from
     it everywhere. The wrong-profile cross-check hands it to every engine check, which must then
-    fail, so each per-version assertion is shown to discriminate (bh-i9pfdm)."""
+    fail: that shows each check discriminates on at least one of its per-version assertions, not
+    that every single assertion does (all fields flip at once, bh-i9pfdm)."""
     flipped = {name: not value for name, value in vars(profile).items() if isinstance(value, bool)}
     return dataclasses.replace(profile, band=f"contrary of {profile.band}", **flipped)
 
