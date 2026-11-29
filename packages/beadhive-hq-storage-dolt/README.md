@@ -131,7 +131,7 @@ server's login in root.
 |---|---|---|
 | `test_hq_storage_dolt_contract.py` | the shared contract suite over `[fake, dolt]`, and the differential state machine fake against Dolt | `dolt` and PyMySQL, else the `dolt` cases skip |
 | `test_hq_storage_dolt_adapter.py` | classification over a scripted DB-API stub; the placement wire format, the config publication's `hq_config_*` rows, ignored live tables, server stamps and the three Dolt-only capabilities (`bh-3kl1k`) on real Dolt; the runtime-table mappings (failover policy rows, incarnation liveness, the atomic placement-plus-policy write) and the pinned runtime read | Dolt for the real-Dolt cases |
-| `test_dolt_semantics_int.py` | Dolt 2.3.5 server contracts (grants, triggers, accounts, globals, history, fence engine), folded from root | `dolt` (some cases also need a `127.0.0.2` alias) |
+| `test_dolt_semantics_int.py` | Dolt server contracts (grants, triggers, accounts, globals, history, fence engine) per measured version (2.3.5, 2.7.7; any other fails), folded from root | `dolt` (some cases also need a `127.0.0.2` alias) |
 
 `beadhive_hq_storage_dolt.contract` holds the `dolt` `ContractAdapter`, its harnesses, real
 fault injection at the adapter's commit points, and `DoltSqlServer`: one private
