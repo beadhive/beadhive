@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Operator-run globals watchdog for a Dolt sql-server (bh-ijxif; ADR F4, conditions 15-16).
 
-On Dolt 2.3.5 any login can ``SET GLOBAL`` / ``SET PERSIST`` any variable (bh-wtsrc E4). A global
-``dolt_force_transaction_commit=1`` may defeat FK epoch retirement. This tool NARROWS and DETECTS
-that; it does not prevent a session-level ``SET``. It is strictly read-only against the server's
-variables: it alerts loudly on drift and never "fixes" a value.
+On Dolt 2.3.5 any login can ``SET GLOBAL`` / ``SET PERSIST`` any variable (bh-wtsrc E4). On 2.6.2
+and 2.7.7 both need ``SUPER`` (error 1227), so only a ``SUPER`` login (root, or one granted it) can
+(bh-2uwj1); 2.5.x was not measured. A global ``dolt_force_transaction_commit=1`` may defeat FK
+epoch retirement. This tool NARROWS and DETECTS that; it does not prevent a session-level ``SET``,
+which every login can still issue on every measured version. It is strictly read-only against the
+server's variables: it alerts loudly on drift and never "fixes" a value.
 
 Subcommands
 -----------
@@ -12,8 +14,13 @@ Subcommands
                 expected value. Exit 0 = all match, 2 = drift, 3 = unverifiable (cannot connect
                 or a variable cannot be read as a global). Drift outranks unverifiable.
 ``persist``     probe that ``SET PERSIST`` cannot stick: re-persist ``max_connections`` at its
-                CURRENT value (a no-op if it ever succeeds). A refusal is the PASS condition
-                (read-only ``DOLT_ROOT_PATH``); acceptance is an alert (exit 2).
+                CURRENT value (a no-op if it ever succeeds). A refusal is the PASS condition;
+                acceptance is an alert (exit 2). On 2.3.5 a refusal means a read-only
+                ``DOLT_ROOT_PATH``. On 2.7.7 a login without ``SUPER`` is refused with error 1227
+                before the root is touched, so its pass says nothing about the root (observed:
+                it passes against a writable root); on 2.6.2 that is inferred from the same 1227
+                refusal, not run. Only a ``SUPER`` login's refusal tests the root (bh-e4l83j).
+                Use ``root-check`` as well.
 ``root-check``  static check, run as the server's user: the Dolt root's ``.dolt`` directory and
                 ``config_global.json`` must not be writable (only ``eventsData`` may be).
 
@@ -41,8 +48,8 @@ from pathlib import Path
 # primary hive server built from ``deploy/dolt/hive-server.yaml.example`` (``max_connections:
 # 100``); a deliberately read-only replica overrides ``read_only`` to 1, and a server with another
 # connection cap overrides ``max_connections``, in its config. ``dolt_allow_commit_conflicts`` is
-# NOT watched: it is session-only on Dolt 2.3.5 and cannot be set globally. The watchdog covers
-# availability; a forced global is not an integrity breach of the fence (bh-uhx2r E1).
+# NOT watched: it is session-only on Dolt 2.3.5 and 2.7.7 and cannot be set globally. The watchdog
+# covers availability; a forced global is not an integrity breach of the fence (bh-uhx2r E1).
 # ``deploy/dolt/watched-globals.json`` and ``beadhive.hive_forward.WATCHED_GLOBALS`` carry the same
 # list; a unit test keeps the three equal.
 DEFAULT_WATCHED: dict[str, str] = {
@@ -189,7 +196,11 @@ def render(results: Sequence[Result], target: str) -> str:
 
 
 def persist_probe(client: Sequence[str], runner: Runner = _run) -> tuple[int, str]:
-    """Return (exit code, message). PASS = the server refuses ``SET PERSIST``."""
+    """Return (exit code, message). PASS = the server refuses ``SET PERSIST``.
+
+    The refusal is not inspected: on Dolt 2.7.7 a login without ``SUPER`` gets error 1227 and
+    passes even against a writable root (observed; on 2.6.2 inferred from the same 1227 refusal),
+    so only a ``SUPER`` login's pass tests the root (bh-e4l83j)."""
     try:
         current = read_global(client, "max_connections", runner)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
