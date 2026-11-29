@@ -22,7 +22,7 @@ not supported. Do not use Dolt 2.4.0 through 2.4.2.
 **Keep an HQ server on Dolt 2.3.5 for now.** hq-service accepts no other server version, and
 `bh` 0.42.0 and earlier refuse an HQ SQL server that reports 2.7.7. An HQ server moves only
 after both accept it, in the order in
-[the upgrade note](UPGRADING.md#unreleased--the-toolchain-moves-to-dolt-277-bh-e11pm).
+[the upgrade note](UPGRADING.md#0420--0421--the-toolchain-moves-to-dolt-277).
 
 Both versions are exact: `bh` accepts the version strings `2.7.7` and `2.3.5` and nothing else,
 older or newer. Dolt 2.4.x to 2.7.6 and any 2.7.x after 2.7.7 were not run.
@@ -36,7 +36,7 @@ x86_64 Linux with bd 1.3.4 (bh-2uwj1, bh-rvznw, bh-6q7g3; the reports are in
 |---|---|
 | A hive's own bd-managed `sql-server` | recommended |
 | bd's shared server serving several hives | recommended (tested with four hives) |
-| HQ over SQL, `bh`'s side | accepted from this release; the server stays on 2.3.5 (above) |
+| HQ over SQL, `bh`'s side | accepted from 0.42.1; the server stays on 2.3.5 (above) |
 | hq-service | not run; it refuses 2.7.7 |
 | TLS listeners and `REQUIRE SSL` accounts | recommended (the same as 2.3.5 in every case tested) |
 | `s3://` remotes | tested only against a local S3-compatible stand-in, not real S3 |
@@ -176,14 +176,14 @@ bh dolt logs | ps | sql
 ### Moving an existing central server
 
 The bundled compose template runs `dolthub/dolt-sql-server:2.7.7`, the
-[supported Dolt version](#supported-dolt-version). Templates before this one named `2.3.5`, and
+[supported Dolt version](#supported-dolt-version). The 0.42.0 template named `2.3.5`, and
 earlier ones `latest`. A server started from the 2.7.7 image has not been tested: the tag exists
 and the qualification used the release binary, not the image.
 
 `bh` writes `docker-compose.yml` only when it is missing, so upgrading `bh` does not change a
 copy you already have. A copy that names `2.3.5` keeps working (best effort); to move it to
 2.7.7, follow
-[the 2.7.7 upgrade note](UPGRADING.md#unreleased--the-toolchain-moves-to-dolt-277-bh-e11pm). If
+[the 2.7.7 upgrade note](UPGRADING.md#0420--0421--the-toolchain-moves-to-dolt-277). If
 yours names `latest` or another image, follow
 [the older upgrade note](UPGRADING.md#the-central-server-template-names-dolt-235-bh-ya8hk)
 **before** you edit it. A server that ran `latest` may have run a newer Dolt on its data, so the
