@@ -15,7 +15,9 @@ How it is selected when the pin moves (documented beside the pins in ``flake.nix
   ``BH_FENCE_CANARY_BD_RANGE``, PEP 440 specifiers, malformed refused) are the Dolt and bd
   versions the canary has been proved on. The fast gate (``just check``) fails only when a pin in
   ``flake.nix`` or the generated ``docker/toolchain-metadata.json`` falls OUTSIDE its range,
-  naming ``just fence-canary``; a bump inside the range needs no test edit.
+  naming ``just fence-canary``; a bd bump inside the range needs no test edit. A Dolt pin must
+  also be a version some :data:`DOLT_PROFILES` entry measured exactly (bh-i9pfdm), so every Dolt
+  bump, inside the range or not, adds that version after ``just fence-canary`` is green on it.
 * The canary tests are ``integration`` tests carrying the ``fence_canary`` marker, so the land
   gate's integration pass runs them on every land, and ``docker/**`` (where every pin bump
   regenerates ``toolchain-metadata.json``) selects the ``integration`` attest key.
@@ -30,8 +32,10 @@ the specific assumption, so a red canary says which guard property the new engin
 set of assertions cannot hold on both. :data:`DOLT_PROFILES` records, per measured Dolt band, what
 the engine does; the canary reads the installed ``dolt``'s profile (:func:`dolt_profile`) and
 asserts that band's behaviour, in both directions: a bug fixed on a band where the canary expects
-it, or a fix regressing on a band where it expects the fix, turns the canary red. A version with
-no measured profile is refused outright (:class:`AssumptionBroken`), whatever the range says.
+it, or a fix regressing on a band where it expects the fix, turns the canary red. Only the exact
+versions a profile was measured on select it (``bh-i9pfdm``): any other version, including an
+unrun patch release inside a band or a ``+local`` / ``.postN`` build, is refused outright
+(:class:`AssumptionBroken`), whatever the range says.
 The invariants the fence depends on are the same on every band and are never relaxed per
 version: a non-writer's guarded write is refused, the refusal discards its marks, every accepted
 writer statement leaves at least one mark at the writer's epoch, and the guarded/unguarded table
@@ -42,6 +46,7 @@ hive's replicas may run different Dolt versions over the same committed triggers
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import json
 import os
@@ -67,15 +72,21 @@ __all__ = [
     "CanaryRangeError",
     "DoltProfile",
     "DoltRepo",
+    "GuardShape",
+    "SHAPE_DIGEST",
+    "band_interval",
     "check_guard_marks",
+    "contrary_profile",
     "dolt_profile",
     "expect",
     "expected_marks",
     "installed_dolt_profile",
     "guard_shape_violations",
+    "guard_shapes",
     "canary_ranges",
     "installed_versions",
     "pinned_versions",
+    "profile_problems",
     "proof_line",
     "range_violations",
     "version_in_range",
@@ -152,12 +163,17 @@ def proof_line(versions: Mapping[str, str | None], ranges: Mapping[str, Specifie
 
 @dataclass(frozen=True)
 class DoltProfile:
-    """What one measured band of Dolt versions does, for each behaviour that differs by version.
+    """What one family of Dolt versions does, for each behaviour that differs by version.
 
-    ``True`` on a ``*_bug`` field means the bug is present on that band. Every field was measured
-    on the versions in ``measured`` (``docs/spikes/bh-rvznw-write-guard-dolt-2.7.md``). A later
-    patch release inside the band is held to the same expectations by the canary, which goes red
-    if it behaves differently; a version outside every band gets no expectations at all.
+    ``True`` on a ``*_bug`` field means the bug is present. Every field was measured on each
+    version in ``measured`` (``docs/spikes/bh-rvznw-write-guard-dolt-2.7.md``), and **only those
+    exact version strings select the profile** (``bh-i9pfdm``, fail-closed): a patch release
+    nobody ran, a ``+local`` or ``.postN`` build, or any other spelling is refused, even inside
+    ``band``. ``band`` is the version family the profile is for: every measured version must lie
+    in it, and no two profiles' bands may overlap (:func:`profile_problems`). To accept a new
+    patch release, add its exact version string to ``measured`` of the profile it should match
+    and run ``just fence-canary`` on that binary: green keeps the entry; a red check names the
+    behaviour that differs, which means the version needs its own profile instead.
     """
 
     band: str
@@ -184,10 +200,10 @@ class DoltProfile:
         return f"dolt {self.band} (measured {', '.join(self.measured)})"
 
 
-#: One profile per measured band. Add a band only after measuring every field on it (run
-#: ``just fence-canary`` on the new binary with the range widened, read each failure, record it
-#: here); never by guessing between measured versions. 2.4.x is deliberately absent
-#: (dolthub/dolt#12093 breaks bd's next-sequence read, ``bh-2uwj1`` §7).
+#: One profile per measured family. Add a version (or a profile) only after measuring every
+#: field on it (run ``just fence-canary`` on the new binary with the range widened, read each
+#: failure, record it here); never by guessing between measured versions. 2.4.x is deliberately
+#: absent (dolthub/dolt#12093 breaks bd's next-sequence read, ``bh-2uwj1`` §7).
 DOLT_PROFILES: tuple[DoltProfile, ...] = (
     DoltProfile(
         band=">=2.3.5,<2.4",
@@ -210,18 +226,88 @@ DOLT_PROFILES: tuple[DoltProfile, ...] = (
 )
 
 
-def dolt_profile(version: str | None) -> DoltProfile:
-    """The measured profile whose band contains ``version``; :class:`AssumptionBroken` when none
-    does (an unmeasured Dolt is refused, never given a neighbour's expectations)."""
-    for profile in DOLT_PROFILES:
-        if version_in_range(version, profile.spec):
+def dolt_profile(
+    version: str | None, profiles: tuple[DoltProfile, ...] | None = None
+) -> DoltProfile:
+    """The profile that measured exactly ``version``; :class:`AssumptionBroken` when none did (an
+    unmeasured Dolt is refused, never given a neighbour's expectations, bh-i9pfdm) and when more
+    than one claims it or their bands overlap (never the first match)."""
+    profiles = DOLT_PROFILES if profiles is None else profiles
+    problems = profile_problems(profiles)
+    if problems:
+        raise AssumptionBroken(
+            f"{CONDITION}: the trigger-semantics profiles are inconsistent: " + "; ".join(problems)
+        )
+    for profile in profiles:
+        if version is not None and version in profile.measured:
             return profile
+    family = [p.band for p in profiles if version_in_range(version, p.spec)]
     raise AssumptionBroken(
-        f"{CONDITION}: no measured trigger-semantics profile for dolt {version!r} (profiles: "
-        + "; ".join(p.band for p in DOLT_PROFILES)
-        + "). Measure every DoltProfile field on this version and add a band to DOLT_PROFILES in"
-        " tests/harness/trigger_canary.py before trusting the write guard on it."
+        f"{CONDITION}: no measured trigger-semantics profile for dolt {version!r}"
+        + (
+            f" (it is in the {family[0]} family, but only its measured versions are accepted)"
+            if family
+            else ""
+        )
+        + " (measured: "
+        + "; ".join(f"{p.band}: {', '.join(p.measured)}" for p in profiles)
+        + "). Add this exact version to the `measured` of the profile it should match in"
+        " DOLT_PROFILES (tests/harness/trigger_canary.py) and run `just fence-canary` on it; keep"
+        " it only if green (a red check means it needs its own profile). Until then the write"
+        " guard is not trusted on it."
     )
+
+
+_BAND = re.compile(r"^>=(?P<lo>[0-9][0-9.]*),<(?P<hi>[0-9][0-9.]*)$")
+
+
+def band_interval(band: str) -> tuple[Version, Version]:
+    """``(lo, hi)`` of a ``>=lo,<hi`` band, the only form a profile band may take (so overlap is
+    decidable); :class:`ValueError` for any other."""
+    match = _BAND.match(band.replace(" ", ""))
+    if not match:
+        raise ValueError(f"profile band {band!r} is not of the form '>=X,<Y'")
+    lo, hi = Version(match["lo"]), Version(match["hi"])
+    if not lo < hi:
+        raise ValueError(f"profile band {band!r} is empty")
+    return lo, hi
+
+
+def profile_problems(profiles: tuple[DoltProfile, ...]) -> list[str]:
+    """Every inconsistency in ``profiles``: a band not of the ``>=X,<Y`` form, a measured version
+    outside its own band or claimed by two profiles, and any two bands that overlap."""
+    problems: list[str] = []
+    intervals: list[tuple[DoltProfile, tuple[Version, Version]]] = []
+    claimed: dict[str, str] = {}
+    for profile in profiles:
+        try:
+            intervals.append((profile, band_interval(profile.band)))
+        except ValueError as exc:
+            problems.append(str(exc))
+        if not profile.measured:
+            problems.append(f"profile {profile.band} has no measured version")
+        for version in profile.measured:
+            if not version_in_range(version, profile.spec):
+                problems.append(f"measured {version} is outside its own band {profile.band}")
+            if version in claimed:
+                problems.append(
+                    f"{version} is measured by both {claimed[version]} and {profile.band}"
+                )
+            claimed.setdefault(version, profile.band)
+    for i, (a, (alo, ahi)) in enumerate(intervals):
+        for b, (blo, bhi) in intervals[i + 1 :]:
+            if alo < bhi and blo < ahi:
+                problems.append(f"bands {a.band} and {b.band} overlap")
+    return problems
+
+
+def contrary_profile(profile: DoltProfile) -> DoltProfile:
+    """``profile`` with every behaviour flipped: the expectations of an engine that differs from
+    it everywhere. The wrong-profile cross-check hands it to every engine check, which must then
+    fail: that shows each check discriminates on at least one of its per-version assertions, not
+    that every single assertion does (all fields flip at once, bh-i9pfdm)."""
+    flipped = {name: not value for name, value in vars(profile).items() if isinstance(value, bool)}
+    return dataclasses.replace(profile, band=f"contrary of {profile.band}", **flipped)
 
 
 @functools.cache
@@ -509,3 +595,91 @@ def check_guard_marks(
             "a refusal rolls the statement's rows and every inline mark back with it",
             label,
         )
+
+
+# --------------------------------------------------------------------------------------------
+# Every statement shape against the PRODUCT guard (bh-i9pfdm, promoted from bh-rvznw's probes)
+
+
+@dataclass(frozen=True)
+class GuardShape:
+    """One guarded statement shape: ``setup`` (run by the writer first) creates the rows ``sql``
+    touches; ``fires`` is how many ``BEFORE`` guard triggers ``sql`` fires on an engine that runs
+    every row's trigger body (measured on Dolt 2.7.7, ``bh-rvznw`` §2), so
+    :func:`expected_marks` gives its marks on any profile. ``fires == 0`` means the statement
+    matches no row: no trigger runs, so it is accepted from anyone and writes nothing."""
+
+    label: str
+    setup: tuple[str, ...]
+    sql: str
+    fires: int
+
+
+def _issue_rows(ids: list[str]) -> str:
+    return (
+        ISSUE_INSERT.split(" values ")[0]
+        + " values "
+        + ", ".join(f"('{i}', '{i}', '', '', '', '')" for i in ids)
+    )
+
+
+def guard_shapes(tag: str) -> tuple[GuardShape, ...]:
+    """The ``bh-rvznw`` refusal matrix's nine shapes, with ids prefixed by ``tag`` so one store
+    can run them all (once per engine and transaction mode)."""
+    t = tag
+    cols = "issues (id, title, description, design, acceptance_criteria, notes)"
+    return (
+        GuardShape("insert 1 row", (), _issue_rows([f"{t}i1"]), 1),
+        GuardShape("insert 3 rows", (), _issue_rows([f"{t}i2", f"{t}i3", f"{t}i4"]), 3),
+        GuardShape(
+            "update 3 rows",
+            (_issue_rows([f"{t}u1", f"{t}u2", f"{t}u3"]),),
+            f"update issues set notes = 'x' where id like '{t}u%'",
+            3,
+        ),
+        GuardShape(
+            "delete 2 rows",
+            (_issue_rows([f"{t}d1", f"{t}d2"]),),
+            f"delete from issues where id like '{t}d%'",
+            2,
+        ),
+        GuardShape(
+            "insert ... select 3 rows",
+            (_issue_rows([f"{t}s1", f"{t}s2", f"{t}s3"]),),
+            f"insert into {cols} select concat(id, 'c'), title, '', '', '', '' from issues "
+            f"where id like '{t}s_'",
+            3,
+        ),
+        GuardShape(
+            "replace 2 rows (1 existing)",
+            (_issue_rows([f"{t}r1"]),),
+            f"replace into {cols} values ('{t}r1', 'n', '', '', '', ''), "
+            f"('{t}r2', 'n', '', '', '', '')",
+            2,
+        ),
+        GuardShape(
+            # 2 BEFORE INSERT + 1 BEFORE UPDATE (the duplicate) on a per-row engine
+            "insert on duplicate key update 2 rows (1 duplicate)",
+            (_issue_rows([f"{t}k1"]),),
+            f"insert into {cols} values ('{t}k1', 'n', '', '', '', ''), "
+            f"('{t}k2', 'n', '', '', '', '') on duplicate key update notes = 'dup'",
+            3,
+        ),
+        GuardShape("update 0 rows", (), "update issues set notes = 'x' where id = 'nope'", 0),
+        GuardShape(
+            "labels insert 2 rows",
+            (),
+            f"insert into labels values ('{t}l1', 'a'), ('{t}l2', 'b')",
+            2,
+        ),
+    )
+
+
+#: What a refused (or row-less) statement must leave unchanged besides the marks: every row of the
+#: two tables the shapes write, as one comparable value.
+SHAPE_DIGEST = (
+    "select (select count(*) from issues) ni, (select coalesce(sum(crc32(concat(id, "
+    "coalesce(title, ''), coalesce(notes, '')))), 0) from issues) ci, "
+    "(select count(*) from labels) nl, "
+    "(select coalesce(sum(crc32(concat(id, coalesce(v, '')))), 0) from labels) cl"
+)
