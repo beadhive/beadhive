@@ -13,6 +13,59 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.42.0 (2026-11-29)
+
+### Feat
+
+- **runtime**: optional Gas City runtime package, tmux sessions host loop seats (bh-1kvun)
+- **config**: checked host and per-hive settings for third-party plugins (bh-ztn8n)
+- **runtime**: a seat manager that outside runtimes launch to run a loop-scheduled seat
+- **hq**: publish the signed registration on hq.route api (bh-igd1m)
+- **guard**: name the writer's incarnation state and its recovery in the fence refusal
+- **fleet**: name the writer placements an incarnation change leaves behind
+- **hq**: report whether the head is signed in authority status
+- **host**: add read-only `bh host release-check` to ask before switching a frame
+
+### Fix
+
+- **runtime**: end a started Gas City turn only once its process is gone
+- **runtime**: end Gas City turns whose seat manager never starts
+- **toolchain**: stop advising bd from HEAD
+- **test**: keep plugin-settings and runtime tests independent of installed workspace plugins
+- **runtime**: refuse a missing seat program before claiming a bead (bh-hywm7)
+- **runtime**: a broken conformance hive invalidates the run
+- **runtime**: conformance kit fails a runtime that never records a result
+- **toolchain**: point Dolt template and advice at 2.3.5 (bh-ya8hk)
+- **hq**: allow-listed read errors and a truthful hq publish step (bh-igd1m review)
+- **fleet**: never print a placement read failure's raw message
+- **guard**: bound the refusal's HQ status read and say what it reads
+- **guard**: parse bd's real global flags so none can hide a write
+- **guard**: apply the writer fence on every bd write path through bh
+- **lease**: let --force reach the takeover path; refuse it up front on hq.route api
+- **hq**: show proposed_spec and current_spec in release-policy plans
+- **heartbeat**: print the real session failure and refusal code, secret-free
+
+### Refactor
+
+- **localloop**: share the seat launch plan and its journal records
+- **hq**: one supported-Dolt-version check for HQ SQL identity fences (bh-bwo53)
+- **cli**: register bh bd from one module both trees can import
+- **fleet**: keep writer_placement free of bh imports
+- **heartbeat**: name the beat's release admission rules so they can be shared
+
+### Perf
+
+- **config**: restore recording provenance layers in one pass
+- **hq**: hash a shared server/client interpreter once per policy check
+- **config**: validate an empty settings layer once per process
+- **config**: record provenance layers in one pass
+- **config**: reuse env settings while the environment is unchanged
+- **contracts**: skip repeated canonical checks of identical payloads
+- **wire**: reuse a catalog validation pass for identical bytes
+- **contracts**: read gateway declarations once per inventory build
+- **cli**: give bh bd a fast startup path without the full command tree
+- **wire**: reuse a passed check_schema for byte-identical schema content
+
 ## v0.41.0 (2026-11-26)
 
 ### Feat
