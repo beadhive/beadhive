@@ -12,10 +12,17 @@ Two records ride this module:
   * the **epoch fence** at ``refs/bh/epoch`` beside a hive's ``refs/dolt/data``
     (:mod:`beadhive.host_fence`)
 
-Both are *blobs*, not commits: a ref may point at any object, the record has no history worth
-keeping (only its current value is meaningful), and a blob keeps the object graph empty — no
-tree, no parent, nothing to walk. Verified against git 2.54: a blob-pointing ref pushes,
-``ls-remote``s, fetches, and CASes exactly like a commit-pointing one.
+Both are written as **parentless commits** whose one-entry tree holds the record at
+:data:`RECORD_FILE`. They used to be bare blobs (a ref may point at any object, and git itself
+pushes a blob-valued ref fine), but since 2026-11-27 GitHub rejects every push that sets a ref
+to a blob (``! [remote rejected] … (fatal error in commit_refs_rules``), and refuses any push
+that updates or deletes a ref whose current value is a blob. A commit-valued ref pushes. The
+commit carries no history worth keeping (no parent: only the current value is meaningful) and
+fixed author/committer metadata, so its sha is still a pure function of the record's content.
+
+Readers accept both shapes: a ref written by an older bh still points at a blob, and reading it
+must keep working. On GitHub such a ref cannot be CASed over by git at all; convert it to a
+record commit through the REST API first (docs/UPGRADING.md).
 
 Two git behaviours this module depends on, both verified against a scratch remote rather than
 assumed (``tests/test_gitref.py`` pins them, so a git upgrade that changed either would fail
@@ -35,6 +42,7 @@ repo in a tmp dir.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +56,21 @@ GIT_TIMEOUT = 30.0
 # `--force-with-lease=<ref>:<expect>`. Named because `expected=""` reads like "don't care"
 # at a call site when it means the exact opposite (a hard assertion of absence).
 ABSENT = ""
+
+# The file inside a record commit's tree that holds the canonical JSON.
+RECORD_FILE = "record.json"
+
+# Fixed identity and timestamp for record commits. Fixed so the commit sha depends only on the
+# record (two hosts that write the same record write the same object), and explicit so writing
+# never depends on the host's git identity being configured.
+_RECORD_IDENTITY = {
+    "GIT_AUTHOR_NAME": "beadhive",
+    "GIT_AUTHOR_EMAIL": "beadhive@localhost",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+0000",
+    "GIT_COMMITTER_NAME": "beadhive",
+    "GIT_COMMITTER_EMAIL": "beadhive@localhost",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
+}
 
 
 class RemoteUnreachable(RuntimeError):
@@ -107,22 +130,70 @@ def decode(text: str) -> dict:
     return data
 
 
-def write_object(record: Mapping, *, cwd: Path) -> str:
-    """Hash + store `record` as a blob in `cwd`'s object database, returning its sha.
-
-    ``-w`` is what makes the object pushable: a bare ``hash-object`` computes the sha without
-    writing it, and the subsequent push would fail on a missing object."""
+def _store(args: list[str], cwd: Path, text: str, *, env: Mapping[str, str] | None = None) -> str:
+    verb = next(arg for arg in args if not arg.startswith("-") and "=" not in arg)
     res = run(
-        ["git", "hash-object", "-w", "--stdin"],
+        ["git", *args],
         cwd=str(cwd),
         check=False,
         capture=True,
-        text_input=encode(record),
+        text_input=text,
         timeout=GIT_TIMEOUT,
+        **({"env": {**os.environ, **env}} if env else {}),
     )
     if res.returncode:
-        raise RuntimeError(f"git hash-object failed: {message(res)}")
+        raise RuntimeError(f"git {verb} failed: {message(res)}")
     return (res.stdout or "").strip()
+
+
+def write_object(record: Mapping, *, cwd: Path) -> str:
+    """Store `record` in `cwd`'s object database as a parentless commit and return its sha.
+
+    The commit's tree has one entry, :data:`RECORD_FILE`, holding :func:`encode`'s canonical
+    JSON. Every object is written (``hash-object -w``, ``mktree``, ``commit-tree`` all write),
+    which is what makes the commit pushable. Author, committer, dates and encoding are fixed and
+    the commit is unsigned, so the sha is a function of the record alone."""
+    blob = _store(["hash-object", "-w", "--stdin"], cwd, encode(record))
+    tree = _store(["mktree"], cwd, f"100644 blob {blob}\t{RECORD_FILE}\n")
+    # i18n.commitEncoding is pinned because a non-UTF-8 value adds an `encoding` header and
+    # changes the sha; signing is off because a signature would too.
+    return _store(
+        ["-c", "i18n.commitEncoding=UTF-8", "commit-tree", "--no-gpg-sign", tree],
+        cwd,
+        "beadhive record\n",
+        env=_RECORD_IDENTITY,
+    )
+
+
+def _record_text(sha: str, cwd: Path) -> str | None:
+    """The record JSON stored at `sha`, or ``None`` when the object cannot be read here.
+
+    Accepts the two shapes a record has had: a parentless commit whose tree holds only
+    :data:`RECORD_FILE` (current), or a bare blob (written by bh before #171). Any other
+    commit raises ``ValueError``, the same outcome as a blob that is not a JSON object, so
+    callers keep treating it as "present but not a record" (never as absent)."""
+    kind = _git(["cat-file", "-t", sha], cwd)
+    if kind.returncode:
+        return None
+    if (kind.stdout or "").strip() != "commit":
+        shown = _git(["cat-file", "-p", sha], cwd)
+        return None if shown.returncode else shown.stdout or ""
+    parents = _git(["show", "-s", "--format=%P", sha], cwd)
+    entries = _git(["ls-tree", sha], cwd)
+    if parents.returncode or entries.returncode:
+        return None
+    listing = (entries.stdout or "").strip()
+    head, _, name = listing.partition("\t")
+    if (
+        (parents.stdout or "").strip()
+        or name != RECORD_FILE
+        or head.split()[:2] != ["100644", "blob"]
+    ):
+        raise ValueError(
+            f"{sha} is a commit but not a record (expected parentless, {RECORD_FILE} only)"
+        )
+    shown = _git(["cat-file", "-p", f"{sha}:{RECORD_FILE}"], cwd)
+    return None if shown.returncode else shown.stdout or ""
 
 
 def remote_sha(remote: str, ref: str, *, cwd: Path, git_options: list[str] | None = None) -> str:
@@ -140,7 +211,7 @@ def remote_sha(remote: str, ref: str, *, cwd: Path, git_options: list[str] | Non
 def read_remote(remote: str, ref: str, *, cwd: Path) -> tuple[str, dict | None]:
     """``(sha, record)`` for `ref` on `remote`; ``("", None)`` when the ref is absent.
 
-    Fetches the object into `cwd` first — the record is a blob the local repo may never have
+    Fetches the object into `cwd` first — the record is an object the local repo may never have
     seen, and ``cat-file`` cannot read what is not local. The fetch is by explicit refspec
     with no destination, so it lands in ``FETCH_HEAD`` and leaves **no local ref** behind:
     reading the remote's lease must never install a local ref that a later CAS might mistake
@@ -151,10 +222,10 @@ def read_remote(remote: str, ref: str, *, cwd: Path) -> tuple[str, dict | None]:
     fetched = _git(["fetch", remote, ref], cwd)
     if fetched.returncode:
         raise RemoteUnreachable(f"git fetch {remote} {ref} failed: {message(fetched)}")
-    shown = _git(["cat-file", "-p", sha], cwd)
-    if shown.returncode:
-        raise RemoteUnreachable(f"git cat-file {sha} failed: {message(shown)}")
-    return sha, decode(shown.stdout or "")
+    text = _record_text(sha, cwd)
+    if text is None:
+        raise RemoteUnreachable(f"git cat-file {sha} failed after fetching {ref}")
+    return sha, decode(text)
 
 
 def cas(remote: str, ref: str, record: Mapping, *, expected: str, cwd: Path) -> CasResult:
@@ -180,11 +251,11 @@ def read_local(ref: str, *, cwd: Path) -> tuple[str, dict | None]:
     sha = (res.stdout or "").strip()
     if res.returncode or not sha:
         return "", None
-    shown = _git(["cat-file", "-p", sha], cwd)
-    if shown.returncode:
-        return "", None
     try:
-        return sha, decode(shown.stdout or "")
+        text = _record_text(sha, cwd)
+        if text is None:
+            return "", None
+        return sha, decode(text)
     except ValueError:
         return sha, None
 

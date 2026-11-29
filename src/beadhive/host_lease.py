@@ -229,7 +229,7 @@ def _read(remote: str, prefix: str, *, cwd: Path) -> tuple[str, HostLease | None
 
 @dataclass(frozen=True)
 class LeaseOutcome:
-    """A won CAS: the record now at HQ, its blob sha (the value the NEXT CAS must expect),
+    """A won CAS: the record now at HQ, its object sha (the value the NEXT CAS must expect),
     and what it replaced."""
 
     lease: HostLease

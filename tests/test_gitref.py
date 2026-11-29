@@ -141,3 +141,219 @@ def test_local_ref_round_trips(remote, clone):
 
 def test_read_local_reports_an_absent_ref_as_none(clone):
     assert gitref.read_local(REF, cwd=clone) == ("", None)
+
+
+# ---- commit-valued records (GitHub rejects blob-valued refs) ---------------------
+
+
+_REJECT_NON_COMMIT_HOOK = """#!/bin/sh
+# Stand-in for GitHub since 2026-11-27: refuse any ref update whose new value is not a commit,
+# and any update or delete of a ref whose current value is not a commit.
+zero=0000000000000000000000000000000000000000
+while read old new ref; do
+  for sha in "$old" "$new"; do
+    [ "$sha" = "$zero" ] && continue
+    if [ "$(git cat-file -t "$sha")" != commit ]; then
+      echo "fatal error in commit_refs_rules" >&2
+      exit 1
+    fi
+  done
+done
+"""
+
+
+@pytest.fixture
+def github_like_remote(tmp_path):
+    """A scratch bare repo whose pre-receive hook rejects blob-valued refs, like GitHub."""
+    path = tmp_path / "github-like.git"
+    _git(["init", "--bare", "-q", str(path)], tmp_path)
+    hook = path / "hooks" / "pre-receive"
+    hook.write_text(_REJECT_NON_COMMIT_HOOK)
+    hook.chmod(0o755)
+    return str(path)
+
+
+def _legacy_blob(record, cwd):
+    """A record as bh before #171 wrote it: a bare blob."""
+    out = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        cwd=str(cwd),
+        input=gitref.encode(record),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return out.stdout.strip()
+
+
+def test_contract_cas_succeeds_against_a_remote_that_rejects_blob_refs(github_like_remote, clone):
+    """[contract] The fence and the lease must be pushable to GitHub, which refuses refs that
+    point at blobs (``fatal error in commit_refs_rules``)."""
+    first = gitref.cas(github_like_remote, REF, {"epoch": 1}, expected=gitref.ABSENT, cwd=clone)
+    assert first.ok, first.detail
+    second = gitref.cas(github_like_remote, REF, {"epoch": 2}, expected=first.sha, cwd=clone)
+    assert second.ok, second.detail
+    _sha, record = gitref.read_remote(github_like_remote, REF, cwd=clone)
+    assert record == {"epoch": 2}
+
+
+def test_contract_written_record_is_a_parentless_commit_holding_the_json(clone):
+    sha = gitref.write_object({"epoch": 3}, cwd=clone)
+    assert _git(["cat-file", "-t", sha], clone).stdout.strip() == "commit"
+    assert _git(["rev-list", "--parents", "-n", "1", sha], clone).stdout.split() == [sha]
+    shown = _git(["cat-file", "-p", f"{sha}:{gitref.RECORD_FILE}"], clone).stdout
+    assert shown == gitref.encode({"epoch": 3})
+
+
+def test_contract_record_sha_is_a_function_of_content_across_hosts(clone, tmp_path):
+    """Two hosts writing the same record write the same object, whatever their git identity,
+    clock, commit encoding or signing config, so a CAS expectation can still be stated as a sha."""
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(["init", "-q"], other)
+    _git(["config", "user.name", "someone else"], other)
+    _git(["config", "user.email", "else@example.invalid"], other)
+    _git(["config", "i18n.commitEncoding", "ISO-8859-1"], other)
+    _git(["config", "commit.gpgSign", "true"], other)
+    assert gitref.write_object({"b": 2, "a": 1}, cwd=clone) == gitref.write_object(
+        {"a": 1, "b": 2}, cwd=other
+    )
+    assert gitref.write_object({"a": 1}, cwd=clone) != gitref.write_object({"a": 2}, cwd=clone)
+
+
+def test_contract_write_object_needs_no_git_identity(clone, tmp_path, monkeypatch):
+    """A host with no git identity at all (user.useConfigOnly, no global config) can still
+    write a record, and writes the same object as a configured host."""
+    expected = gitref.write_object({"epoch": 1}, cwd=clone)
+    bare = tmp_path / "noident"
+    bare.mkdir()
+    _git(["init", "-q"], bare)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    _git(["config", "user.useConfigOnly", "true"], bare)
+    assert gitref.write_object({"epoch": 1}, cwd=bare) == expected
+
+
+def test_contract_legacy_blob_valued_ref_still_reads_remote_and_local(remote, clone):
+    """A fence or lease written by an older bh is a blob; reading it must keep working until
+    the next CAS replaces it."""
+    blob = _legacy_blob({"epoch": 8}, clone)
+    assert _git(["push", remote, f"{blob}:{REF}"], clone).returncode == 0
+    assert gitref.read_remote(remote, REF, cwd=clone) == (blob, {"epoch": 8})
+    gitref.set_local(REF, blob, cwd=clone)
+    assert gitref.read_local(REF, cwd=clone) == (blob, {"epoch": 8})
+
+
+def test_contract_cas_replaces_a_legacy_blob_with_a_commit(remote, clone):
+    blob = _legacy_blob({"epoch": 8}, clone)
+    assert _git(["push", remote, f"{blob}:{REF}"], clone).returncode == 0
+    result = gitref.cas(remote, REF, {"epoch": 9}, expected=blob, cwd=clone)
+    assert result.ok, result.detail
+    sha, record = gitref.read_remote(remote, REF, cwd=clone)
+    assert (sha, record) == (result.sha, {"epoch": 9})
+    assert _git(["cat-file", "-t", sha], clone).stdout.strip() == "commit"
+
+
+def test_contract_read_local_of_a_commit_without_a_record_file_is_present_but_none(clone):
+    """Hostile input: a commit at the ref that does not carry the record is reported as
+    present with no record, never as absent and never as an empty record (an empty lease
+    would read as 'nobody holds this'). Callers such as the heartbeat liveness check
+    distinguish 'absent' from 'present but unreadable'."""
+    empty_tree = _git(["mktree"], clone).stdout.strip()
+    stray = subprocess.run(
+        ["git", "commit-tree", empty_tree, "-m", "stray"],
+        cwd=str(clone),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    gitref.set_local(REF, stray, cwd=clone)
+    # Present but not a record: the sha is reported (the ref exists), the record is not.
+    assert gitref.read_local(REF, cwd=clone) == (stray, None)
+
+
+def test_read_local_of_a_corrupt_record_is_none_not_empty(clone):
+    tree_blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        cwd=str(clone),
+        input="[]\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    tree = subprocess.run(
+        ["git", "mktree"],
+        cwd=str(clone),
+        input=f"100644 blob {tree_blob}\t{gitref.RECORD_FILE}\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    commit = subprocess.run(
+        ["git", "commit-tree", tree, "-m", "bad"],
+        cwd=str(clone),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    gitref.set_local(REF, commit, cwd=clone)
+    assert gitref.read_local(REF, cwd=clone) == (commit, None)
+
+
+def _record_commit(cwd, text, *, parent=None, extra=False):
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        cwd=str(cwd),
+        input=text,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    entries = f"100644 blob {blob}\t{gitref.RECORD_FILE}\n"
+    if extra:
+        entries += f"100644 blob {blob}\textra.json\n"
+    tree = subprocess.run(
+        ["git", "mktree"], cwd=str(cwd), input=entries, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    args = ["git", "commit-tree", tree, "-m", "r"] + (["-p", parent] if parent else [])
+    return subprocess.run(
+        args, cwd=str(cwd), capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize("shape", ["parent", "extra-entry"])
+def test_contract_a_record_commit_with_a_parent_or_extra_entry_is_not_a_record(
+    clone, remote, shape
+):
+    base = gitref.write_object({"epoch": 1}, cwd=clone)
+    odd = _record_commit(
+        clone,
+        gitref.encode({"epoch": 2}),
+        parent=base if shape == "parent" else None,
+        extra=shape == "extra-entry",
+    )
+    gitref.set_local(REF, odd, cwd=clone)
+    assert gitref.read_local(REF, cwd=clone) == (odd, None)
+    assert _git(["push", remote, f"{odd}:{REF}"], clone).returncode == 0
+    with pytest.raises(ValueError):
+        gitref.read_remote(remote, REF, cwd=clone)
+
+
+def test_contract_a_github_like_remote_refuses_a_cas_over_a_legacy_blob(github_like_remote, clone):
+    """Pins why docs/UPGRADING.md says existing blob-valued refs must be converted through the
+    REST API first: on such a remote even a correct CAS from the blob is refused."""
+    bare = github_like_remote
+    # Plant a legacy blob-valued ref directly in the remote (the push itself would be refused).
+    blob = subprocess.run(
+        ["git", "-C", bare, "hash-object", "-w", "--stdin"],
+        input=gitref.encode({"epoch": 8}),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(["git", "-C", bare, "update-ref", REF, blob], check=True)
+    result = gitref.cas(bare, REF, {"epoch": 9}, expected=blob, cwd=clone)
+    assert not result.ok
+    assert "rejected" in result.detail
+    assert gitref.remote_sha(bare, REF, cwd=clone) == blob

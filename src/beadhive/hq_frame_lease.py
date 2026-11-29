@@ -28,11 +28,29 @@ def read(plane, prefix, *, git, error, decode, lease_ref, json_decode, holder_id
         return "", None
     sha = rows.split()[0]
     git(plane.hq_dir, "-c", "protocol.ext.allow=always", "fetch", "--no-tags", remote, sha)
-    # Frames cannot trust unsigned legacy blobs as an intake authorization.
-    if git(plane.hq_dir, "cat-file", "-t", sha) != "commit":
+    # Frames cannot trust unsigned legacy records as an intake authorization. A legacy record
+    # is a blob (bh before #171) or a parentless commit whose tree is exactly one regular file,
+    # guard.LEGACY_RECORD_FILE (bh after #171; gitref.RECORD_FILE). The name comes from the
+    # guard, not gitref, so this module adds no import edge to gitref.
+    record_file = guard.LEGACY_RECORD_FILE
+    legacy_text = None
+    kind = git(plane.hq_dir, "cat-file", "-t", sha)
+    if kind == "blob":
+        legacy_text = git(plane.hq_dir, "cat-file", "-p", sha)
+    elif kind != "commit":
+        raise error("invalid hive lease carrier")
+    elif git(plane.hq_dir, "ls-tree", "--name-only", sha) == record_file:
+        if git(plane.hq_dir, "show", "-s", "--format=%P", sha) or not guard.is_record_tree(
+            git(plane.hq_dir, "ls-tree", sha), record_file
+        ):
+            raise error("invalid legacy hive lease carrier")
+        if int(git(plane.hq_dir, "cat-file", "-s", f"{sha}:{record_file}")) > 4 * 1024 * 1024:
+            raise error("invalid legacy hive lease carrier")
+        legacy_text = git(plane.hq_dir, "show", f"{sha}:{record_file}")
+    if legacy_text is not None:
         if holder_identity is not None:
             return sha, None
-        record = json_decode(git(plane.hq_dir, "cat-file", "-p", sha))
+        record = json_decode(legacy_text)
         if plane._read()[0] != revision:
             raise error("authority changed during legacy incumbent read")
         return sha, decode(record)

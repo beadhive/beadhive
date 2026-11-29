@@ -580,6 +580,40 @@ def live_records(state):
                 yield frame, slot, record
 
 
+#: The tree entry of an unsigned legacy lease record stored as a commit. Mirrors
+#: ``beadhive.gitref.RECORD_FILE``; duplicated because this guard runs standalone on the server.
+LEGACY_RECORD_FILE = "record.json"
+
+
+def is_record_tree(listing, filename):
+    """Whether ``git ls-tree <commit>`` output is exactly one regular file named `filename`."""
+    parts = listing.split("\t")
+    if len(parts) != 2 or parts[1] != filename:
+        return False
+    mode, kind, sha = (parts[0].split() + ["", "", ""])[:3]
+    return (
+        mode == "100644"
+        and kind == "blob"
+        and bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha))
+    )
+
+
+def previous_lease(old):
+    """The incumbent at a lease ref's old value: a signed frame envelope, or an unsigned legacy
+    record (``authority: None``), stored as a blob (bh before #171) or as a parentless commit
+    holding only ``record.json`` (bh after #171, because GitHub rejects blob-valued refs)."""
+    kind = git("cat-file", "-t", old)
+    if kind == "blob":
+        return {"lease": json.loads(git("cat-file", "-p", old)), "authority": None}
+    if kind != "commit":
+        raise ValueError("invalid runtime carrier")
+    if git("ls-tree", "--name-only", old) == LEGACY_RECORD_FILE:
+        if not is_record_tree(git("ls-tree", old), LEGACY_RECORD_FILE):
+            raise ValueError("invalid runtime carrier")
+        return {"lease": parentless_payload(old, LEGACY_RECORD_FILE), "authority": None}
+    return parentless_payload(old, "hive-lease.json")
+
+
 def parentless_payload(sha, filename):
     if git("show", "-s", "--format=%P", sha):
         raise ValueError("runtime carrier must be parentless")
@@ -700,12 +734,7 @@ def enforce_hive_lease(old, new, reference, state, policy, head):
     expiry = timestamp(lease["expires_at"])
     now = time.time()
     emergency = emergency_active(record, prefix, now)
-    previous = None
-    if old != ZERO:
-        if git("cat-file", "-t", old) == "commit":
-            previous = parentless_payload(old, "hive-lease.json")
-        else:
-            previous = {"lease": json.loads(git("cat-file", "-p", old)), "authority": None}
+    previous = None if old == ZERO else previous_lease(old)
     prior = previous["lease"] if previous else None
     operation = envelope["operation"]
     if operation == "release":
