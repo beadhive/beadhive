@@ -1,5 +1,5 @@
 """Lease readers outside ``gitref`` that tell an unsigned legacy record from a signed frame
-lease (beadhive#171). A legacy record is a blob (bh <= 0.41.0) or a parentless commit holding
+lease (beadhive#171). A legacy record is a blob (bh before #171) or a parentless commit holding
 only ``gitref.RECORD_FILE``; anything else at the ref is a frame carrier or invalid.
 
 Real git in a scratch repo; no network, no operator HQ.

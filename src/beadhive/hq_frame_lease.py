@@ -29,8 +29,8 @@ def read(plane, prefix, *, git, error, decode, lease_ref, json_decode, holder_id
     sha = rows.split()[0]
     git(plane.hq_dir, "-c", "protocol.ext.allow=always", "fetch", "--no-tags", remote, sha)
     # Frames cannot trust unsigned legacy records as an intake authorization. A legacy record
-    # is a blob (bh <= 0.41.0) or a parentless commit whose tree is exactly one regular file,
-    # guard.LEGACY_RECORD_FILE (bh >= 0.41.1; gitref.RECORD_FILE). The name comes from the
+    # is a blob (bh before #171) or a parentless commit whose tree is exactly one regular file,
+    # guard.LEGACY_RECORD_FILE (bh after #171; gitref.RECORD_FILE). The name comes from the
     # guard, not gitref, so this module adds no import edge to gitref.
     record_file = guard.LEGACY_RECORD_FILE
     legacy_text = None

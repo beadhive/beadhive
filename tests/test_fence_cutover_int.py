@@ -82,7 +82,7 @@ def _git_remote(cluster: Cluster, *args: str, data: str | None = None) -> str:
 
 def _read_ref(cluster: Cluster) -> tuple[str, dict]:
     sha = _git_remote(cluster, "rev-parse", "-q", "--verify", EPOCH_REF)
-    # A fence is a record commit (bh >= 0.41.1) or a legacy blob.
+    # A fence is a record commit (bh after #171) or a legacy blob.
     if _git_remote(cluster, "cat-file", "-t", sha) == "commit":
         return sha, json.loads(_git_remote(cluster, "show", f"{sha}:{gitref.RECORD_FILE}"))
     return sha, json.loads(_git_remote(cluster, "cat-file", "-p", sha))

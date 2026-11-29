@@ -14,14 +14,15 @@ Two records ride this module:
 
 Both are written as **parentless commits** whose one-entry tree holds the record at
 :data:`RECORD_FILE`. They used to be bare blobs (a ref may point at any object, and git itself
-pushes a blob-valued ref fine), but since 2026-11-27 GitHub rejects every push that sets a ref to
-a blob (``! [remote rejected] … (fatal error in commit_refs_rules``), with or without rulesets
-on the repo. A commit-valued ref pushes everywhere. The commit carries no history worth keeping
-(no parent: only the current value is meaningful) and fixed author/committer metadata, so its
-sha is still a pure function of the record's content.
+pushes a blob-valued ref fine), but since 2026-11-27 GitHub rejects every push that sets a ref
+to a blob (``! [remote rejected] … (fatal error in commit_refs_rules``), and refuses any push
+that updates or deletes a ref whose current value is a blob. A commit-valued ref pushes. The
+commit carries no history worth keeping (no parent: only the current value is meaningful) and
+fixed author/committer metadata, so its sha is still a pure function of the record's content.
 
 Readers accept both shapes: a ref written by an older bh still points at a blob, and reading it
-must keep working until the next CAS replaces it with a commit.
+must keep working. On GitHub such a ref cannot be CASed over by git at all; convert it to a
+record commit through the REST API first (docs/UPGRADING.md).
 
 Two git behaviours this module depends on, both verified against a scratch remote rather than
 assumed (``tests/test_gitref.py`` pins them, so a git upgrade that changed either would fail
@@ -168,7 +169,7 @@ def _record_text(sha: str, cwd: Path) -> str | None:
     """The record JSON stored at `sha`, or ``None`` when the object cannot be read here.
 
     Accepts the two shapes a record has had: a parentless commit whose tree holds only
-    :data:`RECORD_FILE` (current), or a bare blob (written by bh 0.41.0 and earlier). Any other
+    :data:`RECORD_FILE` (current), or a bare blob (written by bh before #171). Any other
     commit raises ``ValueError``, the same outcome as a blob that is not a JSON object, so
     callers keep treating it as "present but not a record" (never as absent)."""
     kind = _git(["cat-file", "-t", sha], cwd)

@@ -147,14 +147,17 @@ def test_read_local_reports_an_absent_ref_as_none(clone):
 
 
 _REJECT_NON_COMMIT_HOOK = """#!/bin/sh
-# Stand-in for GitHub since 2026-11-27: refuse any ref update whose new value is not a commit.
+# Stand-in for GitHub since 2026-11-27: refuse any ref update whose new value is not a commit,
+# and any update or delete of a ref whose current value is not a commit.
 zero=0000000000000000000000000000000000000000
 while read old new ref; do
-  [ "$new" = "$zero" ] && continue
-  if [ "$(git cat-file -t "$new")" != commit ]; then
-    echo "fatal error in commit_refs_rules" >&2
-    exit 1
-  fi
+  for sha in "$old" "$new"; do
+    [ "$sha" = "$zero" ] && continue
+    if [ "$(git cat-file -t "$sha")" != commit ]; then
+      echo "fatal error in commit_refs_rules" >&2
+      exit 1
+    fi
+  done
 done
 """
 
@@ -171,7 +174,7 @@ def github_like_remote(tmp_path):
 
 
 def _legacy_blob(record, cwd):
-    """A record as bh <= 0.41.0 wrote it: a bare blob."""
+    """A record as bh before #171 wrote it: a bare blob."""
     out = subprocess.run(
         ["git", "hash-object", "-w", "--stdin"],
         cwd=str(cwd),
@@ -335,3 +338,22 @@ def test_contract_a_record_commit_with_a_parent_or_extra_entry_is_not_a_record(
     assert _git(["push", remote, f"{odd}:{REF}"], clone).returncode == 0
     with pytest.raises(ValueError):
         gitref.read_remote(remote, REF, cwd=clone)
+
+
+def test_contract_a_github_like_remote_refuses_a_cas_over_a_legacy_blob(github_like_remote, clone):
+    """Pins why docs/UPGRADING.md says existing blob-valued refs must be converted through the
+    REST API first: on such a remote even a correct CAS from the blob is refused."""
+    bare = github_like_remote
+    # Plant a legacy blob-valued ref directly in the remote (the push itself would be refused).
+    blob = subprocess.run(
+        ["git", "-C", bare, "hash-object", "-w", "--stdin"],
+        input=gitref.encode({"epoch": 8}),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(["git", "-C", bare, "update-ref", REF, blob], check=True)
+    result = gitref.cas(bare, REF, {"epoch": 9}, expected=blob, cwd=clone)
+    assert not result.ok
+    assert "rejected" in result.detail
+    assert gitref.remote_sha(bare, REF, cwd=clone) == blob

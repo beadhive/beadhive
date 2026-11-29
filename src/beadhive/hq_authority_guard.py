@@ -600,8 +600,8 @@ def is_record_tree(listing, filename):
 
 def previous_lease(old):
     """The incumbent at a lease ref's old value: a signed frame envelope, or an unsigned legacy
-    record (``authority: None``), stored as a blob (bh <= 0.41.0) or as a parentless commit
-    holding only ``record.json`` (bh >= 0.41.1, because GitHub rejects blob-valued refs)."""
+    record (``authority: None``), stored as a blob (bh before #171) or as a parentless commit
+    holding only ``record.json`` (bh after #171, because GitHub rejects blob-valued refs)."""
     kind = git("cat-file", "-t", old)
     if kind == "blob":
         return {"lease": json.loads(git("cat-file", "-p", old)), "authority": None}
