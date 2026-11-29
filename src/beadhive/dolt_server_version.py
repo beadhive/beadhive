@@ -1,11 +1,14 @@
 """The one definition of which Dolt server versions HQ over SQL accepts (bh-bwo53).
 
-Every HQ SQL identity check (``hq_sql_config``, ``hq_sql_operator``, ``hq_sql_receiver`` and
-``hq_sql_runtime``) reads ``DOLT_VERSION()`` next to the principal, database and branch, and
-refuses the endpoint unless :func:`is_supported_dolt_version` accepts the value. Before this
-module each of those checks compared against its own ``"2.3.5"`` literal;
-``tests/test_dolt_server_version.py`` now fails if a hard-coded Dolt version comparison comes
-back in those modules.
+Every HQ SQL identity check (``hq_sql_config``, ``hq_sql_operator``, ``hq_sql_receiver``,
+``hq_sql_runtime`` and the release catalog store in ``hq_release_catalog``) reads
+``DOLT_VERSION()`` next to the principal, database and branch. Each first refuses a principal,
+database or branch mismatch with its own fixed message, then hands the version to
+:func:`refuse_unsupported_dolt_version`, which raises the site's own exception type with the
+same fixed message followed by the version seen and the versions allowed (bh-arwla), chained
+from :class:`UnsupportedDoltVersion`. Before bh-bwo53 each of those checks compared against its
+own ``"2.3.5"`` literal; ``tests/test_dolt_server_version.py`` fails if a version read reaches
+anything but that call.
 
 The accepted set is an explicit set of exact version strings, not a range: a value is
 supported only when it is a plain ``str`` equal to one member. Pre-release and build suffixes
@@ -21,6 +24,7 @@ this set while a move between Dolt versions is in progress.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 #: Exact ``DOLT_VERSION()`` strings an HQ SQL endpoint may report. Unchanged by bh-bwo53:
 #: still only 2.3.5. Add a version here only after the write-guard re-evaluation and the canary
@@ -65,3 +69,21 @@ def require_supported_dolt_version(version: object) -> str:
         f"Dolt server version {describe_dolt_version(version)} is not supported; "
         f"supported: {allowed_dolt_versions()}"
     )
+
+
+def refuse_unsupported_dolt_version(
+    version: object, error: Callable[[str], Exception], mismatch: str
+) -> None:
+    """Return if ``version`` is supported, else raise ``error`` (the call site's own exception
+    type) whose text is the site's fixed ``mismatch`` message, then ``": "`` and the
+    :class:`UnsupportedDoltVersion` text, chained from that error.
+
+    Call it after the site's principal, database and branch check, so a mismatch there keeps
+    its message and is never reported as a version problem. The appended text quotes the
+    version only through :func:`describe_dolt_version`: a short version-shaped value, else its
+    type and length, never other server text.
+    """
+    try:
+        require_supported_dolt_version(version)
+    except UnsupportedDoltVersion as unsupported:
+        raise error(f"{mismatch}: {unsupported}") from unsupported
