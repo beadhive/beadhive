@@ -2609,5 +2609,8 @@ def eligible_cmd(
             f"repair: {binding['repair']}",
             err=True,
         )
+        if binding.get("repair_caveat"):
+            # bh-vjfwrc: the repair renames the frame's SQL principal.
+            typer.echo(f"  caution: {binding['repair_caveat']}", err=True)
     if not payload["eligible"]:
         raise typer.Exit(1)

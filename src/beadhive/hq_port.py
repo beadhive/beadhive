@@ -285,8 +285,19 @@ class HqReads(Protocol):
 
 class HqOperator(Protocol):
     def rebind(
-        self, state: dict, *, signer: Signer, expected_revision: str, deadline: float
-    ) -> str: ...
+        self,
+        state: dict,
+        *,
+        signer: Signer,
+        expected_revision: str,
+        deadline: float,
+        vet: Callable[[dict], None] | None = None,
+    ) -> str:
+        """Rebind the authority. ``vet`` (api route) judges hq-service's plan before it is
+        signed and may raise to stop the apply; the SQL adapter publishes the state it is given
+        and has no plan, so it ignores it."""
+        ...
+
     def release_policy(
         self, frame: str, state: dict, *, signer: Signer, expected_revision: str, deadline: float
     ) -> str: ...

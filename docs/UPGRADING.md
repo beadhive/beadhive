@@ -1451,6 +1451,11 @@ BH_HQ_OPERATOR_KEY=K bh hq release-catalog import 0.40.0
 - `rebind` prints `{"revision": "<new head>"}`; a stale `HEAD` exits 1 with `stale_revision`. In a
   trusted fleet the key is not used (`signature_needed` false). `--duration 7d` is optional;
   without it the authority does not expire.
+- `rebind --frame` renames the frame's SQL principal (it hashes `config_revision`). It needs
+  hq-service v0.1.8 or later (`bh-hq-c9s`), which carries the frame's registry route; bh refuses
+  it against an older service. After it applies, re-point the frame's Gateway binding
+  (`hq-authn.json`) to the printed `principal_after`. Preview with `rebind --plan --frame`. See
+  [the frame's principal changes](HQ.md#authority-rebind) in docs/HQ.md.
 - `release-policy plan` prints JSON with `plan_sha256`. On `api` that digest is api-only and
   differs from the SQL plan digest. Pass `--allow-downgrade` / `--allow-unknown-readers`
   identically on plan and apply.

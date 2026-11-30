@@ -80,19 +80,47 @@ def _state():
 
 def test_rebind_frame_moves_only_that_grant_to_the_current_policy_revision(monkeypatch):
     original = _state()
-    plane, operator = _sql_plane(monkeypatch, original, {"bh-app": {"config_revision": "5newrev5"}})
-    assert plane.renew(expected="head-1", operator_key="k", frame="xeno-mac") == "head-2"
-    published, expected, key = operator.published[0]
-    assert (expected, key, published["revision"]) == ("head-1", "k", 8)
-    rebound = published["frames"]["xeno-mac"]["active"]["authority"]
+    plane, _operator = _sql_plane(
+        monkeypatch, original, {"bh-app": {"config_revision": "5newrev5"}}
+    )
+    state = json.loads(json.dumps(original))
+    plane._rebind_frame_grant(state, "xeno-mac")
+    rebound = state["frames"]["xeno-mac"]["active"]["authority"]
     assert rebound["config_revision"] == "5newrev5"
     # The incarnation binding is untouched; only the policy revision moved.
     before = original["frames"]["xeno-mac"]["active"]["authority"]
     assert {k: v for k, v in rebound.items() if k != "config_revision"} == {
         k: v for k, v in before.items() if k != "config_revision"
     }
+    assert state["frames"]["factory"] == original["frames"]["factory"]
+
+
+def test_sql_rebind_frame_that_renames_the_principal_is_refused_and_publishes_nothing(monkeypatch):
+    """bh-vjfwrc, guard only (real fix bh-hdx4c7): the moved revision renames the frame's SQL
+    principal and the direct-SQL route cannot carry its registry route, so it is refused."""
+    from beadhive.hq_rebind_principal import principal_of
+
+    original = _state()
+    plane, operator = _sql_plane(monkeypatch, original, {"bh-app": {"config_revision": "5newrev5"}})
+    with pytest.raises(ControlPlaneError) as refused:
+        plane.renew(expected="head-1", operator_key="k", frame="xeno-mac")
+    before = original["frames"]["xeno-mac"]["active"]["authority"]
+    after = {**before, "config_revision": "5newrev5"}
+    message = str(refused.value)
+    assert message.startswith("rebind_would_orphan_route: rebind --frame xeno-mac")
+    assert f"{principal_of(before)} -> {principal_of(after)}" in message
+    assert "bh-hdx4c7" in message and "Nothing was changed" in message
+    assert operator.published == []
     assert before["config_revision"] == "3fhtuca3"  # the loaded state is not mutated
-    assert published["frames"]["factory"] == original["frames"]["factory"]
+
+
+def test_sql_rebind_frame_already_on_the_policy_revision_still_publishes(monkeypatch):
+    """No principal moves when the grant is already on the target revision: the guard passes."""
+    plane, operator = _sql_plane(monkeypatch, _state(), {"bh-app": {"config_revision": "3fhtuca3"}})
+    assert plane.renew(expected="head-1", operator_key="k", frame="xeno-mac") == "head-2"
+    published, expected, key = operator.published[0]
+    assert (expected, key, published["revision"]) == ("head-1", "k", 8)
+    assert published["frames"]["xeno-mac"]["active"]["authority"]["config_revision"] == "3fhtuca3"
 
 
 def test_plain_rebind_preserves_every_grant_revision(monkeypatch):

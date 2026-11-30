@@ -220,6 +220,13 @@ V0_CODES: dict[str, tuple[int, str]] = {
     "working_set_dirty": (409, "the runtime working set is not clean"),
     "committed_unreadable": (500, "the committed result could not be read back"),
     "storage_unavailable": (503, "storage is unavailable"),
+    # hq-service bh-hq-c9s (d32e510): a frame rebind that cannot carry the frame's route.
+    "rebind_no_frame_grant": (409, "the frame has no active or candidate grant to rebind"),
+    "rebind_would_orphan_route": (
+        409,
+        "the frame rebind would leave the frame's registry route under a principal its grant no "
+        "longer derives",
+    ),
 }
 
 
@@ -374,6 +381,19 @@ class FakeHqService:
         #: ``desired`` the manifest must name (``None`` skips that rule).
         self.registrations: dict[tuple[str, str, str, int], tuple[str, str]] = {}
         self.registration_desired: dict[str, Any] | None = None
+        #: The ``summary`` a canned operator plan answers (a contract test serves the corpus's).
+        self.operator_summary: dict[str, Any] = {}
+        #: A ``--frame`` rebind over ``authority_state`` (bh-vjfwrc). ``None`` keeps the canned
+        #: ``operator_record``. ``"carry"`` is hq-service with bh-hq-c9s (d32e510): the grant's
+        #: ``config_revision`` moves to ``frame_policy_revision``, each of the frame's routes is
+        #: found by holder, instance and epoch (never by principal) and carried to the principal
+        #: the rebound grant derives (``principals`` re-keyed; one already orphaned is carried
+        #: the same way), and the plan summary lists ``routes_carried``; a new principal that is
+        #: already registered is ``rebind_would_orphan_route``. ``"orphan"`` is hq-service
+        #: v0.1.7: the same rebind, no ``routes_carried``, and the route stays under the old
+        #: principal.
+        self.frame_rebind: str | None = None
+        self.frame_policy_revision = "cfg-2"
 
     def provision(self, principal: str, **kwargs: Any) -> Principal:
         record = Principal(**kwargs)
@@ -1059,39 +1079,113 @@ class FakeHqService:
         needed, why = self._signature_needed(body)
         if kind == "release-policy" and not str(body.get("spec") or "").strip():
             return invalid, None
-        signing_input = AUTHORITY_DOMAIN + canonical(self.operator_record)
+        record, summary, rekeys = self.operator_record, dict(self.operator_summary), []
+        if kind == "rebind" and body.get("frame") and self.frame_rebind:
+            refusal, planned = self._rebind_frame(str(body["frame"]))
+            if refusal:
+                return refusal, None
+            record, summary, rekeys = planned
+        signing_input = AUTHORITY_DOMAIN + canonical(record)
         if phase == "plan":
             return None, {
                 "outcome": "planned",
                 "revision": self.head,
                 "config_head": self.config_head,
-                "record": self.operator_record,
+                "record": record,
                 "signing_input": base64.b64encode(signing_input).decode(),
                 "signing_sha256": hashlib.sha256(signing_input).hexdigest(),
                 "issued_at": 1793000000.0,
                 "expires_at": 4102444800.0,
                 "plan_expires_at": 1793000900.0,
                 "signature_needed": needed,
-                "summary": {},
+                "summary": summary,
             }
         if body.get("expected_revision") != self.head:
             return "stale_revision", None
         if body.get("config_head") != self.config_head:
             return "stale_revision", None
-        if "record" in body and body["record"] != self.operator_record:
+        if "record" in body and body["record"] != record:
             return "plan_mismatch", None
         signature = body.get("signature")
         if signature is None and needed:
             return ("operator_signature_required", why), None
         if signature is not None and self.operator_key is not None:
             try:
-                verify_authority(
-                    self.operator_record, signature, granted_public_key=self.operator_key
-                )
+                verify_authority(record, signature, granted_public_key=self.operator_key)
             except SqlSignatureError:
                 return "operator_signature_invalid", None
         self.authority_signed = signature is not None
+        if record is not self.operator_record:  # a frame rebind over authority_state
+            self.authority_state = record["state"]
+            for before, after in rekeys:  # the publication's own commit carries the routes
+                self.principals[after] = self.principals.pop(before)
         return None, {"outcome": "accepted", "revision": self._new_head(kind, signature)}
+
+    def _rebind_frame(self, frame: str):
+        """``store/operator.go`` ``rebind`` + ``carryRoutes`` (hq-service d32e510) over
+        ``authority_state``: ``(refusal, (record, summary, rekeys))``. See ``frame_rebind``."""
+        from beadhive.hq_rebind_principal import principal_of
+
+        state = json.loads(json.dumps(self.authority_state))
+        entry = (state.get("frames") or {}).get(frame) or {}
+        slots = [slot for slot in ("active", "candidate") if entry.get(slot)]
+        if not slots:
+            return "rebind_no_frame_grant", None
+        target = self.frame_policy_revision
+        summary: dict[str, Any] = {
+            "config_head_before": self.config_head,
+            "config_head_after": self.config_head,
+            "config_moved": False,
+            "frame_id": frame,
+            "config_revision_before": entry[slots[0]]["authority"]["config_revision"],
+            "config_revision_after": target,
+        }
+        rekeys, carried = [], []
+        for slot in slots:
+            authority = entry[slot]["authority"]
+            authority["config_revision"] = target
+            route = next(
+                (
+                    name
+                    for name, held in self.principals.items()
+                    if (held.frame_id, held.holder, held.instance, held.epoch)
+                    == (
+                        authority["frame_id"],
+                        authority["holder_identity"],
+                        authority["instance_ref"],
+                        authority["epoch"],
+                    )
+                ),
+                None,
+            )
+            to = principal_of(authority)
+            if self.frame_rebind != "carry" or route is None or route == to:
+                continue
+            if to in self.principals:
+                return (
+                    "rebind_would_orphan_route",
+                    "the principal the rebound grant derives is already registered to another "
+                    "route",
+                ), None
+            rekeys.append((route, to))
+            carried.append(
+                {
+                    "slot": slot,
+                    "epoch": authority["epoch"],
+                    "principal_before": route,
+                    "principal_after": to,
+                }
+            )
+        if self.frame_rebind == "carry":
+            summary["routes_carried"] = carried
+        state["revision"] = int(state.get("revision") or 0) + 1
+        record = {
+            "revision": state["revision"],
+            "config_head": self.config_head,
+            "state": state,
+            "hive_policies": {},
+        }
+        return None, (record, summary, rekeys)
 
     def _unknown_field(self, body, plan_fields, apply_fields, phase, invalid):
         """The ``*_invalid`` refusal of a body field the route does not take, naming it as

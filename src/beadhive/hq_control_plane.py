@@ -53,6 +53,14 @@ def _unavailable(message, code, exc):
     return f"{message} [{code}]: {reason}"
 
 
+def _frame_rebind_caveat(route):
+    """The qualification of the ``hive_policy_bound`` repair (bh-vjfwrc): the frame rebind
+    renames the frame's SQL principal."""
+    from .hq_rebind_principal import caveat
+
+    return caveat(route)
+
+
 def _require_operator_key(operator_key):
     """Key-less operator mutations are trusted-mode only (bh-l4q0s); refuse before any I/O."""
     if authority_mode.key_required(operator_key):
@@ -2139,6 +2147,7 @@ class SqlControlPlane:
             state["expires_at"] = _signed_expiry(state["issued_at"], duration, ceiling)
             if frame:
                 self._rebind_frame_grant(state, frame)
+                self._refuse_principal_move(current, state, frame)
             return operator.publish(
                 state,
                 expected_revision=expected,
@@ -2161,7 +2170,13 @@ class SqlControlPlane:
         refused when no hive has a frame policy, or when hives carry different revisions
         (align them in fleet.yaml first). Only ``config_revision`` changes — never the
         incarnation binding (holder, instance, key, epoch, audience), so the frame keeps its
-        principal, route and replay floor and its next beat follows the new revision.
+        incarnation and replay floor and its next beat follows the new revision. Its SQL
+        principal does NOT stay: ``sql_principal`` hashes ``config_revision``, so a moved
+        revision renames it (bh-vjfwrc). hq-service v0.1.8 (bh-hq-c9s) carries the frame's
+        registry route to the new name (the api route; the Gateway binding is then re-pointed
+        by the operator); this route cannot yet (bh-hdx4c7), so :meth:`renew` refuses the move
+        (:meth:`_refuse_principal_move`). bh-fkuzyn plans a principal that a rebind never
+        renames.
         """
         from .hq_hive_policy import project_hive_policies
 
@@ -2195,6 +2210,19 @@ class SqlControlPlane:
             raise ControlPlaneError(f"rebind --frame {frame}: {detail}. Nothing was changed.")
         for record in records:
             record["authority"]["config_revision"] = revisions[0]
+
+    @staticmethod
+    def _refuse_principal_move(before, after, frame):
+        """Guard only (bh-vjfwrc; the real fix is bh-hdx4c7): the direct-SQL route publishes
+        the authority without touching the principal registry, so a frame rebind that renames
+        a granted slot's SQL principal would orphan the frame's route. Refused, nothing
+        published; a rebind that leaves the principal alone (the grant already on the target
+        revision) passes."""
+        from . import hq_rebind_principal
+
+        moves = hq_rebind_principal.state_moves(before, after, frame)
+        if moves:
+            raise ControlPlaneError(hq_rebind_principal.sql_refusal(frame, moves))
 
     def accept_observation(self, frame, *, expected, operator_key, holder_identity=""):
         _require_operator_key(operator_key)
@@ -2530,7 +2558,8 @@ class SqlControlPlane:
                 detail = (
                     f"the hive policy is on config revision {binding['policy_config_revision']} "
                     f"but this frame's grant is on {binding['grant_config_revision']}; re-bind "
-                    f"the grant from an operator host: {binding['repair']}"
+                    f"the grant from an operator host: {binding['repair']}. Note: "
+                    f"{binding['repair_caveat']}"
                 )
             raise ControlPlaneError(
                 f"PLACEMENT: hive {prefix}'s signed frame policy is not bound to this frame's "
@@ -2592,6 +2621,7 @@ class SqlControlPlane:
                 "--operator-key <key> --confirm (R from `bh hq authority status`; "
                 "--operator-key may be omitted in trusted mode)"
             ),
+            "repair_caveat": _frame_rebind_caveat("sql"),
         }
         return binding, policy
 
@@ -4398,6 +4428,7 @@ class ApiControlPlane:
                 "--operator-key <key> --confirm (R from `bh hq authority status`; "
                 "--operator-key may be omitted in trusted mode)"
             ),
+            "repair_caveat": _frame_rebind_caveat("api"),
         }
 
     def observe(self, manifest, *, now=None, observer_dir=None):
@@ -4406,18 +4437,26 @@ class ApiControlPlane:
         return self.read_eligibility(manifest, now=now)[2]
 
     def renew(self, *, expected, operator_key, duration=None, ceiling=None, frame=None):
-        """Rebind through ``POST /authority/rebind/{plan,apply}`` (bh-lejfy)."""
+        """Rebind through ``POST /authority/rebind/{plan,apply}`` (bh-lejfy). With ``frame``,
+        :attr:`last_frame_rebind` then holds what the applied rebind did to the frame's
+        principal (bh-vjfwrc), for the CLI to report; ``None`` until a frame rebind applies."""
         from . import hq_api_operator
 
+        self.last_frame_rebind = None
+        seen = {}
         try:
-            return hq_api_operator.rebind(
+            head = hq_api_operator.rebind(
                 self,
                 expected=expected,
                 operator_key=operator_key,
                 duration=duration,
                 ceiling=ceiling,
                 frame=frame,
+                report=seen,
             )
+            if frame:
+                self.last_frame_rebind = seen
+            return head
         except hq_api_operator.ApiOperatorError as exc:
             raise ControlPlaneError(str(exc)) from None
 

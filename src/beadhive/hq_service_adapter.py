@@ -953,6 +953,7 @@ class HqServiceAdapter:
         signer: Signer,
         expected_revision: str,
         deadline: float,
+        vet: Callable[[dict], None] | None = None,
     ) -> str:
         """Plan, sign, apply (``store/operator.go``, ``docs/DESIGN.md`` "Operator publication").
 
@@ -964,7 +965,8 @@ class HqServiceAdapter:
         plan says ``signature_needed`` is false: a trusted fleet), then ``POST {route}/apply``
         re-sends the request with ``{expected_revision, config_head, issued_at, expires_at,
         signature, record}``; the service rebuilds the record itself and verifies the signature
-        over its own bytes."""
+        over its own bytes. ``vet`` sees the checked plan before anything is signed and may
+        raise to stop the apply (a frame rebind's route guard, bh-vjfwrc)."""
         plan = self._plan(
             route,
             request,
@@ -972,6 +974,8 @@ class HqServiceAdapter:
             deadline=deadline,
             expected_revision=expected_revision,
         )
+        if vet is not None:
+            vet(plan)
         _, payload = self._call(
             "POST",
             route + "/apply",
@@ -984,16 +988,24 @@ class HqServiceAdapter:
         return self._revision(payload)
 
     def rebind(
-        self, state: dict, *, signer: Signer, expected_revision: str, deadline: float
+        self,
+        state: dict,
+        *,
+        signer: Signer,
+        expected_revision: str,
+        deadline: float,
+        vet: Callable[[dict], None] | None = None,
     ) -> str:
         """Rebind the authority (``/authority/rebind/{plan,apply}``). On this route ``state`` is
-        the plan request, not a next state: ``{frame?, duration_s?}``."""
+        the plan request, not a next state: ``{frame?, duration_s?}``. ``vet`` judges the plan
+        before it is signed (:meth:`_plan_apply`)."""
         return self._plan_apply(
             "/authority/rebind",
             dict(state),
             signer=signer,
             expected_revision=expected_revision,
             deadline=deadline,
+            vet=vet,
         )
 
     def release_policy(
