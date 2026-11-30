@@ -13,6 +13,13 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.42.3 (2026-11-30)
+
+### Fix
+
+- **hq**: judge each rebound slot by its own revision and report the rename on apply
+- **hq**: refuse a frame rebind that would orphan the frame's route, show both principals
+
 ## v0.42.2 (2026-11-30)
 
 ### Fix
