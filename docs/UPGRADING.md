@@ -5,6 +5,59 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## 0.42.1 → 0.42.2 — publish a registration on its own; provision holds archive candidates
+
+**Read this first:**
+
+- New verb: `bh hq publish-registration [--dry-run]` publishes only this incarnation's
+  registration. It is the fix for a beadyard-bound `bh host adopt` that was refused
+  `bound_registration_required`.
+- `bh host provision` no longer updates the git workspace over repos it would leave as archive
+  candidates unless you pass `--allow-archive`. It warns and exits 0 instead.
+- Nothing else changes. No state moves, and no step is needed unless one of these applies to you.
+
+**Who should act.** A host on `hq.route: api` whose adopt of a beadyard-bound hive is blocked on
+`bound_registration_required` (an operator workstation, for example). Upgrade to 0.42.2, then:
+
+1. Run `bh hq publish-registration --dry-run` and read the plan. It names the route and each
+   call, and writes nothing.
+2. Run `bh hq publish-registration`.
+3. Run the adopt again.
+
+### `bh hq publish-registration` publishes only the registration
+
+`bh host provision --push` was the only way to publish the registration, and it runs every
+provision step first, `git workspace update` included. Its help text said "publish only this
+host's manifest to HQ", which was wrong. The help now says `--push` adds the final publish step
+and narrows nothing; it still runs every provision step.
+
+The new verb runs the `hq publish` step alone (the join first in a trusted fleet). It needs this
+host's identity, its config and, on Git and SQL HQ, its committed `bh host init` manifest. It
+runs no `git workspace update`, bead sync or adopt. No hive or bead store is a precondition,
+and a broken one cannot block the publish (in a trusted fleet the join's advisory
+writer-placement report reads the hives, and skips one it cannot read). The
+`bound_registration_required` refusal
+and the `no_current_grant` registration report now name this verb. See
+[HQ.md](HQ.md) ("Publishing the registration on its own") for the details.
+
+### `bh host provision` lists its workspace update and holds archive candidates
+
+The `git workspace update` step now lists the repos it would clone and the repos on disk that the
+provider list does not name, which it would leave as archive candidates. When there are archive
+candidates it does not run: the step is skipped with a warning, and provision exits 0. Later
+steps say the update did not run (bead sync, and verify, which no longer reports the host as
+`usable`), and the command ends with a warning that names `--allow-archive`. Review the list,
+then re-run with `--allow-archive` to update anyway.
+
+A dry run computes the plan with `git workspace lock` in a temporary directory, so it needs
+provider access (a token and the network). Offline, the step fails instead of printing "would
+run". A plan that cannot be computed fails the step in a real run too.
+
+### Wire release 2.38.0
+
+Wire release 2.38.0 adds the optional `allow_archive` boolean to `host.provision`, and the
+`bh hq publish-registration` verb. A caller that omits `allow_archive` is unchanged.
+
 ## 0.42.0 → 0.42.1 — the toolchain moves to Dolt 2.7.7
 
 **Read this first:**
@@ -180,7 +233,7 @@ that worked on 0.41.0, so check this list first.
    City is pointed anywhere near it
    ([how](#wrong-is_blocked-flags-upstream-beads-7037-check-and-repair)).
 7. **`hq.route: api` hosts that adopt a beadyard-bound hive:** publish the registration with
-   `bh hq publish-registration` (after 0.42.1). Do not reach for `bh host provision --push` on
+   `bh hq publish-registration` (from 0.42.2). Do not reach for `bh host provision --push` on
    an operator workstation: it runs the whole provision, `git workspace update` included
    ([details](#hqroute-api-hosts-publish-their-signed-registration-bh-igd1m)).
 
@@ -501,7 +554,7 @@ record do not change ([runbook](design/frame-release-upgrade-runbook.md)).
   `bound_registration_required`. On `hq.route: api` the registration is now published to
   `POST /registrations` (after the join in a trusted fleet, on its own in a signed one), as the
   SQL route always did.
-  - **After 0.42.1, run `bh hq publish-registration`** when an adopt is refused
+  - **From 0.42.2, run `bh hq publish-registration`** when an adopt is refused
     `bound_registration_required` (preview it with `--dry-run`), then adopt again. It publishes
     only the registration and needs only this host's identity, config and, on Git and SQL HQ,
     its `bh host init` manifest. It runs no `git workspace update`, bead sync or adopt, and a
@@ -511,7 +564,7 @@ record do not change ([runbook](design/frame-release-upgrade-runbook.md)).
     host's manifest"), `--push` does not narrow the run: every provision step runs first,
     including `git workspace update`. On a host whose workspace holds repos the provider list
     does not name (an operator workstation), run `bh host provision --role <role> --push
-    --dry-run` first and stop if `git workspace update` is planned. After 0.42.1 that step lists
+    --dry-run` first and stop if `git workspace update` is planned. From 0.42.2 that step lists
     the repos it would clone and those it would leave as archive candidates, and does not run
     over archive candidates without `--allow-archive`.
 
