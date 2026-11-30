@@ -5,6 +5,35 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## 0.42.4 → 0.42.5 — rebind reminder and an ambiguity field (additive)
+
+**Read this first:**
+
+- On an SQL-only fleet, a `bh hq authority rebind --frame` applied under
+  `BH_HQ_REBIND_SQL_ONLY_FLEET=1` that moves the grant-derived principal now prints a stderr
+  reminder. stdout JSON is unchanged.
+- `bh hq authority release-upgrade check` can add an `ambiguous_registered_principals` field. It
+  is additive and only present in a rare case (below).
+- No wire-schema change (it stays 2.38.0). No step is needed. The CLI-flag form of the opt-in is
+  planned for a minor release (`bh-i6atyk`).
+
+**Who should act.** Nobody has to. Operators who use the 0.42.4 opt-in will see the reminder, and
+scripts that parse `release-upgrade check` output should tolerate one extra key.
+
+### The rebind reminder
+
+When the rebind moves a derived principal, stderr names each slot and its
+`principal_before -> principal_after`. It also says the frame keeps its provisioned principal
+(account, registry row and tables did not move) and cannot move to `hq.route: api` until
+`bh-fkuzyn`. A re-run that moves no derived principal prints nothing.
+
+### `ambiguous_registered_principals`
+
+When more than one `hq_principal_registry` row matches the incarnation, `release-upgrade check`
+keeps the derived principal and lists the candidates under `ambiguous_registered_principals`. The
+key is absent otherwise. It is only reachable on a hand-edited registry that is missing its UNIQUE
+`incarnation` key.
+
 ## 0.42.3 → 0.42.4 — a frame rebind on an SQL-only fleet keeps its principal (opt-in)
 
 **Read this first:**
