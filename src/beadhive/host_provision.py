@@ -171,6 +171,28 @@ class StepResult:
     name: str
     status: str
     detail: str = ""
+    #: Machine-readable why, for later steps to act on (``ARCHIVE_HOLD``); not rendered.
+    reason: str = ""
+
+
+#: ``StepResult.reason`` of a ``git workspace update`` step that did not run because repos on
+#: disk would become archive candidates and ``--allow-archive`` was not given (bh-8nla1l).
+ARCHIVE_HOLD = "archive-candidates"
+
+
+def held_update(prior: list[StepResult]) -> StepResult | None:
+    """The ``git workspace update`` result in *prior* when it was held for archive candidates."""
+    return next(
+        (r for r in prior if r.name == "git workspace update" and r.reason == ARCHIVE_HOLD),
+        None,
+    )
+
+
+#: What a later step says about a held update: its repos were not cloned, and how to go on.
+HELD_UPDATE_NOTE = (
+    "`git workspace update` did NOT run (archive candidates, see that step), so the hives it "
+    "would clone are not on disk; review its list and re-run with --allow-archive"
+)
 
 
 @dataclass(frozen=True)
@@ -372,6 +394,7 @@ def _step_git_workspace_update(*, dry_run: bool, allow_archive: bool = False) ->
                 f"NOT run: {len(plan.archive)} repo(s) on disk are not in the provider list "
                 "and would become archive candidates; review the list and re-run with "
                 f"--allow-archive to update anyway — {listing}",
+                reason=ARCHIVE_HOLD,
             )
         if dry_run:
             return StepResult(
@@ -995,7 +1018,7 @@ def status(cfg=None) -> list[Check]:
     return checks
 
 
-def _step_verify() -> StepResult:
+def _step_verify(prior: list[StepResult] | None = None) -> StepResult:
     """Always actually runs — `status()` is read-only, so there is nothing to preview
     differently under ``--dry-run``; it honestly reports the CURRENT state either way.
 
@@ -1009,9 +1032,21 @@ def _step_verify() -> StepResult:
     it says what it verified instead of claiming what it did not."""
     checks = status()
     failed = [c for c in checks if not c.ok]
+    held = held_update(prior or [])
     if failed:
-        return StepResult("verify", "failed", "; ".join(f"{c.label}: {c.detail}" for c in failed))
+        detail = "; ".join(f"{c.label}: {c.detail}" for c in failed)
+        return StepResult("verify", "failed", detail + (f"; {HELD_UPDATE_NOTE}" if held else ""))
     hives = _present_hive_entries(_cfg_or_none())
+    if held:
+        # bh-8nla1l: the wiring checks passed, but the repos the update would have cloned are
+        # missing. Neither a failure (nothing is broken) nor `usable` (it was not verified).
+        return StepResult(
+            "verify",
+            "done",
+            f"host identity, config, HQ wiring and roster registration verified; "
+            f"{len(hives)} hive clone(s) present — `usable` is not claimed: "
+            f"{HELD_UPDATE_NOTE}",
+        )
     if config.fleet_sql_selected():
         return StepResult(
             "verify",
@@ -1093,6 +1128,15 @@ def _step_hq_publish(*, push: bool, dry_run: bool, prior: list[StepResult]) -> S
     return StepResult("hq publish", status, detail)
 
 
+def _annotate_held(result: StepResult, prior: list[StepResult]) -> StepResult:
+    """*result* with :data:`HELD_UPDATE_NOTE` appended when ``git workspace update`` was held:
+    a bead sync that found no hives (or only some) must say why the rest are absent."""
+    if held_update(prior) is None:
+        return result
+    detail = f"{result.detail}; {HELD_UPDATE_NOTE}" if result.detail else HELD_UPDATE_NOTE
+    return StepResult(result.name, result.status, detail, result.reason)
+
+
 def provision(
     *,
     role: str,
@@ -1120,10 +1164,10 @@ def provision(
         lambda: _step_git_identity(dry_run=dry_run),
         lambda: _step_git_workspace_update(dry_run=dry_run, allow_archive=allow_archive),
         lambda: _step_host_init(role=role, force=force_manifest, dry_run=dry_run),
-        lambda: _step_bead_sync(dry_run=dry_run, hives=hives),
+        lambda: _annotate_held(_step_bead_sync(dry_run=dry_run, hives=hives), results),
         lambda: _step_fix_permissions(dry_run=dry_run),
         lambda: _step_harness_plugin(role=role, dry_run=dry_run),
-        lambda: _step_verify(),
+        lambda: _step_verify(prior=results),
         lambda: _step_hq_publish(push=push, dry_run=dry_run, prior=results),
         lambda: _step_adopt(adopt=adopt, dry_run=dry_run, prior=results),
     )

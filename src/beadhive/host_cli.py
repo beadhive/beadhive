@@ -1576,6 +1576,15 @@ def provision_cmd(
     if any(r.status == "failed" for r in results):
         typer.echo("\n✗ provisioning incomplete — see the failed step(s) above.", err=True)
         raise typer.Exit(1)
+    if host_provision.held_update(results) is not None:
+        # bh-8nla1l: not a failure, but not an all-clear either.
+        typer.echo(
+            "\n⚠ provisioned EXCEPT `git workspace update`: repos on disk are not in the "
+            "provider list (see that step). Review the list, then re-run with --allow-archive "
+            "to clone the missing repos.",
+            err=True,
+        )
+        return
     if config.fleet_sql_selected():
         typer.echo("\n✓ CONFIG_READY; Beads engine and runtime admission remain separate checks.")
     else:

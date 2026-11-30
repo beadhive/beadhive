@@ -1044,6 +1044,111 @@ def test_verify_claims_usable_once_the_host_carries_a_hive(world, monkeypatch):
     assert "fully provisioned and usable" in result.detail
 
 
+# ---- a `git workspace update` held for archive candidates (bh-8nla1l) ---------------------
+
+
+def _held_update_result():
+    """The real step's held result, over a workspace carrying one repo no provider lists."""
+    return host_provision.StepResult(
+        "git workspace update",
+        "skipped",
+        "NOT run: 1 repo(s) on disk are not in the provider list ...",
+        reason=host_provision.ARCHIVE_HOLD,
+    )
+
+
+def test_the_held_step_carries_the_machine_readable_reason(world, monkeypatch):
+    _enable_git_workspace_with_source(world)
+    _git_repo(world.ws_root, "contrib/me/beads")
+    monkeypatch.setattr(host_provision, "run", _fake_workspace_run([], []))
+
+    result = host_provision._step_git_workspace_update(dry_run=False)
+
+    assert result.reason == host_provision.ARCHIVE_HOLD
+    assert host_provision.held_update([result]) is result
+    allowed = host_provision._step_git_workspace_update(dry_run=True, allow_archive=True)
+    assert host_provision.held_update([allowed]) is None
+
+
+def test_verify_after_a_held_update_claims_neither_usable_nor_a_failure(world, monkeypatch):
+    """The wiring is fine (no failure), but the repos the update would clone are missing: the
+    verdict says so and names --allow-archive instead of claiming `usable`."""
+    _fully_wired_host(monkeypatch, fleet_hives=_NVHACK)
+    (registry.hive_dir(config.load()["managed_repos"][0]) / ".beads").mkdir(parents=True)
+    host_provision._step_fix_permissions(dry_run=False)
+    assert "fully provisioned and usable" in host_provision._step_verify().detail  # baseline
+
+    result = host_provision._step_verify(prior=[_held_update_result()])
+
+    assert result.status == "done", result.detail
+    assert "fully provisioned and usable" not in result.detail
+    assert "`usable` is not claimed" in result.detail
+    assert "did NOT run (archive candidates" in result.detail
+    assert "--allow-archive" in result.detail
+
+
+def test_verify_after_a_held_update_on_a_host_with_no_clones_says_why(world, monkeypatch):
+    """Without the note this read "carries NO hive clones (<root> is empty of them)", which is
+    false on a workstation full of repos the provider list does not name."""
+    _fully_wired_host(monkeypatch)
+
+    result = host_provision._step_verify(prior=[_held_update_result()])
+
+    assert result.status == "done", result.detail
+    assert "is empty of them" not in result.detail
+    assert "0 hive clone(s) present" in result.detail
+    assert "--allow-archive" in result.detail
+
+
+def test_a_failing_verify_after_a_held_update_still_names_it(monkeypatch):
+    result = host_provision._step_verify(prior=[_held_update_result()])  # bare home: fails
+
+    assert result.status == "failed"
+    assert "host identity" in result.detail
+    assert "--allow-archive" in result.detail
+
+
+def test_provision_threads_a_held_update_into_bead_sync_and_verify(monkeypatch):
+    """End to end through :func:`provision`: the real bead sync and verify run after a held
+    update and both say why the hives are missing."""
+    held = _held_update_result()
+    for func_name, plan_name in zip(_STEP_FUNCS, host_provision.PLAN, strict=True):
+        if func_name in {"_step_bead_sync", "_step_verify"}:
+            continue
+        result = (
+            held
+            if plan_name == "git workspace update"
+            else host_provision.StepResult(plan_name, "skipped")
+        )
+        monkeypatch.setattr(host_provision, func_name, lambda *_a, _r=result, **_k: _r)
+    host_provision._step_config_init(dry_run=False)
+    config.hq_dir().mkdir(parents=True, exist_ok=True)
+
+    by_name = {r.name: r for r in host_provision.provision(role="viewer")}
+
+    assert by_name["bead sync"].status == "skipped"
+    assert "no hive clones present on disk yet" in by_name["bead sync"].detail
+    assert host_provision.HELD_UPDATE_NOTE in by_name["bead sync"].detail
+    assert host_provision.HELD_UPDATE_NOTE in by_name["verify"].detail
+
+
+def test_cli_after_a_held_update_warns_instead_of_an_all_clear(monkeypatch):
+    def fake_provision(**kwargs):
+        return [
+            _held_update_result(),
+            host_provision.StepResult("verify", "done", "`usable` is not claimed"),
+        ]
+
+    monkeypatch.setattr(host_provision, "provision", fake_provision)
+
+    result = runner.invoke(app, ["host", "provision", "--role", "viewer", "--auto"])
+
+    assert result.exit_code == 0, result.output
+    assert "host fully provisioned" not in result.output
+    assert "provisioned EXCEPT `git workspace update`" in result.output
+    assert "--allow-archive" in result.output
+
+
 def test_a_skip_chain_cannot_end_with_a_host_taking_a_lease(world, monkeypatch):
     """The beadhive-factory sequence: no workspace*.toml anywhere, so `git workspace update`
     skips, `bead sync` then skips for want of clones, and `adopt` is requested anyway.
