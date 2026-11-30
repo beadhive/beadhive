@@ -650,16 +650,35 @@ class SqlRuntimeOperator:
             return session
         raise SqlOperatorError("preprovisioned frame inbox or session tables missing")
 
-    def describe_release_route(self, principal, epoch, frame, *, target_route=None, deadline=None):
+    def describe_release_route(
+        self, principal, epoch, frame, *, target_route=None, incarnation=None, deadline=None
+    ):
         """Report the actual new route, or inherit the incumbent's provisioning family.
 
         ``target_route="session"`` is the reviewed legacy-inbox -> session transition
-        (bh-ct91o): an unprovisioned next epoch then reports the session family."""
+        (bh-ct91o): an unprovisioned next epoch then reports the session family.
+
+        ``incarnation`` (the current grant's authority, for ``release-upgrade check``) reports
+        the principal REGISTERED for that incarnation (frame, holder, instance, epoch, key)
+        instead of ``principal`` when exactly one registry row matches: after a frame rebind
+        on the direct-SQL route (bh-hdx4c7) the grant derives another name than the one its
+        account and tables were provisioned under."""
         connection, _deadline = self._open(deadline=deadline)
         try:
             with connection.cursor() as cursor:
                 sql = runtime_statements(cursor)
                 self._identity(sql)
+                if incarnation is not None:
+                    registered = {
+                        str(row[0])
+                        for row in sql.routes_for_frame_at(sql.head(), frame)
+                        if row[2] == incarnation["holder_identity"]
+                        and row[3] == incarnation["instance_ref"]
+                        and row[4] == epoch
+                        and row[6] == incarnation["key_fingerprint"]
+                    }
+                    if len(registered) == 1:
+                        principal = registered.pop()
                 inbox = inbox_table(principal, epoch)
                 session, evidence = (
                     session_table(principal, epoch),

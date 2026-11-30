@@ -54,8 +54,9 @@ def _unavailable(message, code, exc):
 
 
 def _frame_rebind_caveat(route):
-    """The qualification of the ``hive_policy_bound`` repair (bh-vjfwrc): the frame rebind
-    renames the frame's SQL principal."""
+    """The qualification of the ``hive_policy_bound`` repair (bh-vjfwrc): on the api route the
+    frame rebind renames the frame's SQL principal; on the direct-SQL route the frame keeps its
+    provisioned one (bh-hdx4c7)."""
     from .hq_rebind_principal import caveat
 
     return caveat(route)
@@ -2124,14 +2125,28 @@ class SqlControlPlane:
                 raise
             raise ControlPlaneError("SQL authority identity binding unavailable") from None
 
-    def renew(self, *, expected, operator_key, duration=None, ceiling=None, frame=None):
+    def renew(
+        self,
+        *,
+        expected,
+        operator_key,
+        duration=None,
+        ceiling=None,
+        frame=None,
+        sql_only_fleet=None,
+    ):
         """Rebind: re-sign the current authority against the current config head.
 
         `frame` (``bh hq authority rebind --frame``, bh-2chzr) also re-binds that frame's
         active/candidate grant ``config_revision`` to the current hive frame-policy revision.
         Without it a grant keeps its revision (a plain rebind never re-admits a frame to a
         changed policy), which is how a grant could stay on an old revision through every
-        rebind and release upgrade while adopt refused it."""
+        rebind and release upgrade while adopt refused it.
+
+        A frame rebind that changes the principal a granted slot derives is refused unless
+        `sql_only_fleet` asserts that no frame of this HQ is served through hq-service (see
+        :meth:`_refuse_principal_move`). ``None`` reads the opt-in from
+        ``BH_HQ_REBIND_SQL_ONLY_FLEET`` (bh-hdx4c7)."""
         _require_operator_key(operator_key)
         # Validate the explicit duration against the ceiling before any I/O.
         _signed_expiry(0, duration, ceiling)
@@ -2147,7 +2162,12 @@ class SqlControlPlane:
             state["expires_at"] = _signed_expiry(state["issued_at"], duration, ceiling)
             if frame:
                 self._rebind_frame_grant(state, frame)
-                self._refuse_principal_move(current, state, frame)
+                if sql_only_fleet is None:
+                    from .hq_rebind_principal import sql_only_fleet_opted_in
+
+                    sql_only_fleet = sql_only_fleet_opted_in()
+                if not sql_only_fleet:
+                    self._refuse_principal_move(current, state, frame)
             return operator.publish(
                 state,
                 expected_revision=expected,
@@ -2170,13 +2190,17 @@ class SqlControlPlane:
         refused when no hive has a frame policy, or when hives carry different revisions
         (align them in fleet.yaml first). Only ``config_revision`` changes — never the
         incarnation binding (holder, instance, key, epoch, audience), so the frame keeps its
-        incarnation and replay floor and its next beat follows the new revision. Its SQL
-        principal does NOT stay: ``sql_principal`` hashes ``config_revision``, so a moved
-        revision renames it (bh-vjfwrc). hq-service v0.1.8 (bh-hq-c9s) carries the frame's
-        registry route to the new name (the api route; the Gateway binding is then re-pointed
-        by the operator); this route cannot yet (bh-hdx4c7), so :meth:`renew` refuses the move
-        (:meth:`_refuse_principal_move`). bh-fkuzyn plans a principal that a rebind never
-        renames.
+        incarnation and replay floor and its next beat follows the new revision.
+
+        The name the grant DERIVES moves with it (``sql_principal`` hashes ``config_revision``,
+        bh-vjfwrc). bh's own SQL route never re-derives it after admission (bh-hdx4c7): the
+        frame logs in as the account provisioned for it, its registry row is found by that
+        authenticated account (``route_at``) and matched to the grant by incarnation (frame,
+        holder, instance, epoch, key), and the director's failover reads the registry the same
+        way. hq-service, which fronts the same registry, keys a frame by the derived name, so
+        this route refuses a principal-changing frame rebind (:meth:`_refuse_principal_move`)
+        unless the operator asserts the fleet is SQL-only. bh-fkuzyn plans a principal no
+        rebind ever renames.
         """
         from .hq_hive_policy import project_hive_policies
 
@@ -2213,11 +2237,17 @@ class SqlControlPlane:
 
     @staticmethod
     def _refuse_principal_move(before, after, frame):
-        """Guard only (bh-vjfwrc; the real fix is bh-hdx4c7): the direct-SQL route publishes
-        the authority without touching the principal registry, so a frame rebind that renames
-        a granted slot's SQL principal would orphan the frame's route. Refused, nothing
-        published; a rebind that leaves the principal alone (the grant already on the target
-        revision) passes."""
+        """A frame rebind that changes a granted slot's derived principal, unless the operator
+        asserted an SQL-only fleet (bh-hdx4c7).
+
+        This route publishes the authority and leaves the principal registry alone. bh's SQL
+        readers find the frame by its provisioned account, so for them that is safe. But
+        ``hq.route`` is per host and hq-service fronts the same registry, keying a frame by
+        the name its grant derives: a frame served through hq-service would then be refused
+        ``unprovisioned_principal``, and an api rebind could not carry its route later. Nothing
+        in HQ state tells reliably which frames hq-service serves, so the operator says so
+        with ``BH_HQ_REBIND_SQL_ONLY_FLEET=1``. Refused, nothing published; a rebind that changes no
+        derived principal (the grant already on the target revision) passes."""
         from . import hq_rebind_principal
 
         moves = hq_rebind_principal.state_moves(before, after, frame)

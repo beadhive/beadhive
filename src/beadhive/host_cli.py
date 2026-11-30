@@ -2610,7 +2610,9 @@ def eligible_cmd(
             err=True,
         )
         if binding.get("repair_caveat"):
-            # bh-vjfwrc: the repair renames the frame's SQL principal.
+            # bh-vjfwrc / bh-hdx4c7: what the repair does to the frame's SQL principal
+            # depends on the route (carried by hq-service on api; on SQL refused unless
+            # BH_HQ_REBIND_SQL_ONLY_FLEET=1, which keeps the provisioned principal).
             typer.echo(f"  caution: {binding['repair_caveat']}", err=True)
     if not payload["eligible"]:
         raise typer.Exit(1)

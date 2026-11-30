@@ -576,6 +576,11 @@ class SqlRuntimeAuthority:
             ):
                 authority = ObservationAuthority(**existing["authority"])
                 reserved.add((sql_principal(authority), authority.epoch))
+        # ``reserved`` holds the names the grants DERIVE now. After a frame rebind on the
+        # direct-SQL route (``BH_HQ_REBIND_SQL_ONLY_FLEET``, bh-hdx4c7) a frame's provisioned
+        # principal differs from its derived one and so is not in it; it stays protected
+        # because it is registered, and :meth:`_check_provisioning_commit` refuses any registered
+        # incarnation (``registered_at``) whatever the grant derives.
         # A new frame has no entry until its first admission, which treats the missing floor
         # as -1 and grants epoch 0, while its triggers are committed before that cutover
         # (bh-a0wem). A principal hashes one incarnation's authority, so it cannot be tied to

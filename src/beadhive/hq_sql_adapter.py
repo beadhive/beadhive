@@ -534,8 +534,10 @@ class SqlHqAdapter:
         deadline: float,
         vet=None,
     ) -> str:
-        # ``vet`` judges an hq-service plan (api route); this route has no plan. Its own
-        # principal guard is SqlControlPlane.renew's (bh-vjfwrc).
+        # ``vet`` judges an hq-service plan (api route); this route has no plan. The SQL
+        # route's principal guard and its BH_HQ_REBIND_SQL_ONLY_FLEET opt-in are
+        # SqlControlPlane.renew's (bh-vjfwrc, bh-hdx4c7); this port publish carries no frame
+        # rebind of its own.
         del vet
         return self._publish(state, signer, expected_revision, deadline)
 
