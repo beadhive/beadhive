@@ -299,6 +299,45 @@ def test_release_upgrade_check_names_the_registered_principal_of_a_rebound_frame
         root.close()
 
 
+def test_release_upgrade_check_reports_ambiguous_registered_principals(tmp_path, monkeypatch):
+    """Two registry rows match one incarnation: keep the derived-principal fallback, but name
+    the candidates in an additive field (bh-witi14)."""
+    from beadhive.hq_sql_operator import SqlRuntimeOperator
+
+    principal = principal_of(_authority(ADMITTED))
+    rebound = _authority(TARGET)
+    derived = principal_of(rebound)
+    twin = principal_of({**_authority(ADMITTED), "audience": "twin"})
+    assert len({principal, twin, derived}) == 3
+    with _server(tmp_path) as port:
+        root = _provisioned(port, frames=((principal, EPOCH), (twin, EPOCH)))
+        operator = SqlRuntimeOperator.__new__(SqlRuntimeOperator)
+        monkeypatch.setattr(
+            operator,
+            "_open",
+            lambda deadline=None: (_root_db(port), deadline or time.monotonic() + 30),
+            raising=False,
+        )
+        monkeypatch.setattr(operator, "_identity", lambda sql: None, raising=False)
+        # The schema's UNIQUE incarnation key normally forbids this; a registry that lacks it
+        # (hand-edited or pre-constraint) is what the ambiguity guard is for.
+        _sql(root, "ALTER TABLE hq_principal_registry DROP INDEX incarnation")
+        # Make the twin row match the same incarnation (same frame, holder, instance, key).
+        _sql(
+            root,
+            "UPDATE hq_principal_registry SET frame_id=%s, holder_identity=%s, "
+            "instance_ref=%s, signer_fingerprint=%s WHERE principal=%s",
+            (FRAME, HOST, INSTANCE, SIGNER, twin),
+        )
+        _sql(root, "CALL DOLT_ADD('hq_principal_registry')")
+        _sql(root, "CALL DOLT_COMMIT('-m','twin row')")
+
+        described = operator.describe_release_route(derived, EPOCH, FRAME, incarnation=rebound)
+        assert described["principal"] == derived  # safe fallback kept
+        assert described["ambiguous_registered_principals"] == sorted({principal, twin})
+        root.close()
+
+
 def test_provisioning_floor_refuses_a_rebound_frames_registered_incarnation(tmp_path):
     """Finding 3: the floor's ``reserved`` set holds the names grants derive now, which after
     a SQL frame rebind no longer include the frame's provisioned principal. The registry check

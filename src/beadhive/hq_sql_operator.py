@@ -668,6 +668,7 @@ class SqlRuntimeOperator:
             with connection.cursor() as cursor:
                 sql = runtime_statements(cursor)
                 self._identity(sql)
+                ambiguous = None
                 if incarnation is not None:
                     registered = {
                         str(row[0])
@@ -679,6 +680,9 @@ class SqlRuntimeOperator:
                     }
                     if len(registered) == 1:
                         principal = registered.pop()
+                    elif len(registered) > 1:
+                        # Ambiguous: keep the safe derived-principal fallback, but report it.
+                        ambiguous = sorted(registered)
                 inbox = inbox_table(principal, epoch)
                 session, evidence = (
                     session_table(principal, epoch),
@@ -705,7 +709,7 @@ class SqlRuntimeOperator:
                     table = (
                         session if incumbent == "session" or target_route == "session" else inbox
                     )
-                return {
+                report = {
                     "incumbent_route": incumbent if prior else None,
                     "principal": principal,
                     "inbox_table": table,
@@ -715,6 +719,11 @@ class SqlRuntimeOperator:
                     "provisioned": table in present and not incomplete,
                     "provisioning_incomplete": incomplete,
                 }
+                if ambiguous:
+                    # Additive: present only when several registry rows matched the incarnation,
+                    # so ``principal`` is the derived fallback, not a registered name.
+                    report["ambiguous_registered_principals"] = ambiguous
+                return report
         finally:
             connection.close()
 
