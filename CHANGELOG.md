@@ -13,6 +13,13 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.42.5 (2026-11-30)
+
+### Fix
+
+- **hq**: test the plane's kept-principal record and tighten the review wording (bh-witi14)
+- **hq**: report ambiguous registry rows and remind that a SQL-only rebind keeps the provisioned principal (bh-witi14)
+
 ## v0.42.4 (2026-11-30)
 
 ### Fix
