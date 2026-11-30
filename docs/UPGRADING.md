@@ -5,6 +5,74 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## 0.42.2 → 0.42.3 — a frame rebind no longer orphans the frame (needs hq-service v0.1.8)
+
+**Read this first:**
+
+- `bh hq authority rebind --frame` used to leave the frame unable to renew. It changed the frame's
+  SQL principal, and hq-service had no route for the new name. 0.42.3 together with hq-service
+  v0.1.8 fixes that.
+- Upgrade hq-service to v0.1.8 first, then bh to 0.42.3. Nothing else changes, and no step is
+  needed unless you rebind frame grants.
+- After a frame rebind that changes the principal, you must re-point the frame's Gateway binding
+  (`hq-authn.json`) to `principal_after`. bh prints it, and hq-service does not do it for you.
+
+**Who should act.** An operator of an HQ on `hq.route: api` who runs
+`bh hq authority rebind --frame`, or who has already run it and has a frame that went stale.
+
+### The bug
+
+`bh hq authority rebind --frame <frame>` sets the frame grant's `config_revision` to the revision
+the hive policy carries. The frame's SQL principal (`frame_<hash>`) is a hash over the grant's
+authority fields, `config_revision` included, so the rebind **renamed the principal**. hq-service
+had its registry route under the old name and no route for the new one. Renew and
+`bh hq publish-registration` were then refused `unprovisioned_principal`, and the frame went
+stale. [HQ.md](HQ.md) had promised the principal was kept; it now says it changes.
+
+### Required server: hq-service v0.1.8
+
+hq-service v0.1.8 (`bh-hq-c9s`; image
+`ghcr.io/beadhive/hq-service@sha256:47704e0643ee11a68131403f650566501a137edd823bbb53ce3e5fec8e1159bf`)
+carries the frame's registry route and its principal-keyed rows to the new principal in the
+rebind's own commit, and lists them in the plan's `summary.routes_carried`.
+
+Its operator publication account needs `GRANT UPDATE ON hq_principal_registry` (hq-service
+`deploy/README.md`). Without that grant, a frame rebind over a routed frame is refused
+`rebind_would_orphan_route` and nothing is written.
+
+### What bh 0.42.3 does
+
+- `bh hq authority rebind --plan --frame` and the apply show `principal_before` and
+  `principal_after`, and `routes_carried`. The apply prints the Gateway re-point on stderr too.
+- Against a pre-v0.1.8 hq-service (a plan with no `routes_carried`), bh refuses a frame rebind
+  that renames, or may rename, a granted slot's principal. Nothing is signed or written.
+  Against v0.1.8 the rename applies and prints the Gateway re-point.
+- The `hive_policy_bound` repair hint from `bh host eligible --hive` now carries a
+  `repair_caveat` that says the rebind renames the principal.
+- The direct-SQL route refuses a principal-changing frame rebind (`rebind_would_orphan_route`,
+  nothing published). The real fix there is `bh-hdx4c7`.
+
+### After a rebind that changes the principal
+
+Re-point the frame's Gateway binding in `hq-authn.json` to `principal_after`. A rebind whose grant
+is already on the target revision renames nothing and needs no edit.
+
+### Recover a frame an earlier rebind already orphaned
+
+1. Upgrade hq-service to v0.1.8, with the `UPDATE` grant above.
+2. Upgrade bh to 0.42.3.
+3. Re-run the same `bh hq authority rebind --frame ...`. It finds the orphaned route by holder,
+   instance, epoch and key, and carries it.
+4. Re-point the Gateway binding to `principal_after`.
+5. Renew the frame.
+
+### Planned
+
+`bh-fkuzyn` (server side `bh-hq-2n6v`) mints the principal once at admission and carries it, so a
+rebind never renames it and never needs a Gateway edit. It is not in 0.42.3.
+
+See [HQ.md](HQ.md#authority-rebind) for the rebind section in full.
+
 ## 0.42.1 → 0.42.2 — publish a registration on its own; provision holds archive candidates
 
 **Read this first:**
