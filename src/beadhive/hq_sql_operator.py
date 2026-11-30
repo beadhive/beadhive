@@ -681,7 +681,9 @@ class SqlRuntimeOperator:
                     if len(registered) == 1:
                         principal = registered.pop()
                     elif len(registered) > 1:
-                        # Ambiguous: keep the safe derived-principal fallback, but report it.
+                        # Ambiguous: keep the safe derived-principal fallback, but report it. Only a
+                        # hand-edited registry reaches this; the shipped schema's UNIQUE
+                        # incarnation key makes it unreachable.
                         ambiguous = sorted(registered)
                 inbox = inbox_table(principal, epoch)
                 session, evidence = (

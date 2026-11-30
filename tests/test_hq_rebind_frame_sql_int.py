@@ -319,8 +319,8 @@ def test_release_upgrade_check_reports_ambiguous_registered_principals(tmp_path,
             raising=False,
         )
         monkeypatch.setattr(operator, "_identity", lambda sql: None, raising=False)
-        # The schema's UNIQUE incarnation key normally forbids this; a registry that lacks it
-        # (hand-edited or pre-constraint) is what the ambiguity guard is for.
+        # The shipped schema's UNIQUE incarnation key makes this unreachable; only a
+        # hand-edited registry missing that key can hold two matching rows.
         _sql(root, "ALTER TABLE hq_principal_registry DROP INDEX incarnation")
         # Make the twin row match the same incarnation (same frame, holder, instance, key).
         _sql(
