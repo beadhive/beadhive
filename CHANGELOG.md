@@ -13,6 +13,12 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.42.4 (2026-11-30)
+
+### Fix
+
+- **hq**: allow a SQL-route frame rebind in an SQL-only fleet; keep the provisioned principal
+
 ## v0.42.3 (2026-11-30)
 
 ### Fix
