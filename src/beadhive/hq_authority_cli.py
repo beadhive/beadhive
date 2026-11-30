@@ -321,6 +321,11 @@ def authority_cmd(
                 ),
                 frame=frame or None,
             )
+            # bh-vjfwrc: say plainly what the frame rebind does to the frame's principal.
+            from .hq_rebind_principal import plan_notes
+
+            for line in plan_notes(result if frame else None):
+                typer.echo(f"⚠ {line}", err=True)
         elif action == "publish-manifest":
             if not hasattr(plane, "operator_publish_manifest"):
                 raise hq_control_plane.ControlPlaneError(

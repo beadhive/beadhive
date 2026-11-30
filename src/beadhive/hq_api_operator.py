@@ -30,6 +30,7 @@ import json
 
 from . import hq_authority_ceiling
 from . import hq_authority_enforce as authority_mode
+from . import hq_rebind_principal as rebind_principal
 from .hq_port import (
     HqDeadline,
     HqError,
@@ -100,6 +101,13 @@ HINTS = {
     "rebind_policy_ambiguous": "managed hives carry different frame_policy.config_revision "
     "values; align them in fleet.yaml and publish the config first",
     "rebind_no_frame_grant": "the frame has no active or candidate grant to rebind",
+    "rebind_would_orphan_route": "hq-service cannot carry the frame's registry route to the "
+    "principal its rebound grant derives, so it wrote nothing and the frame keeps its current "
+    "principal and route. Its reason says which: a legacy signed-inbox route (the frame must "
+    "re-join on a service route first), the new principal already registered to another route "
+    "(an HQ administrator must resolve the duplicate), or hq-service's account lacking UPDATE "
+    "on hq_principal_registry (grant it as hq-service's deploy/README.md lists), then rebind "
+    "again",
 }
 
 
@@ -126,7 +134,9 @@ def signature_hint(reason: str) -> str:
 
 
 #: Codes whose hint is always appended: the operator cannot act on them without it.
-ALWAYS_HINTED = frozenset({"operator_signature_required", "operator_signature_invalid"})
+ALWAYS_HINTED = frozenset(
+    {"operator_signature_required", "operator_signature_invalid", rebind_principal.ORPHAN_CODE}
+)
 
 
 def _hinted(error: HqError) -> str:
@@ -181,12 +191,34 @@ def rebind(plane, *, expected, operator_key, duration=None, ceiling=None, frame=
     if duration is not None:
         request["duration_s"] = int(duration)
     request.update(_can_sign(operator_key))
+    vetting = {"vet": _route_guard(frame)} if frame else {}
     try:
         return plane._port_call(
-            "rebind", request, signer=signer(operator_key), expected_revision=expected
+            "rebind", request, signer=signer(operator_key), expected_revision=expected, **vetting
         )
     except (HqRefused, HqOutcomeUnknown, HqDeadline) as exc:
         raise refusal(exc) from None
+
+
+def _route_guard(frame):
+    """The vet a frame rebind's plan passes before anything is signed or applied (bh-vjfwrc):
+    a rebind that renames the frame's SQL principal is refused unless hq-service says it
+    carries the frame's registry route (``routes_carried``, hq-service with bh-hq-c9s), so an
+    older service can never orphan the frame. A service that derives another principal than bh
+    does is refused too: the Gateway re-point bh would ask for would be wrong."""
+
+    def vet(plan):
+        change = rebind_principal.plan_change(plan, frame)
+        if change["apply_refused"]:
+            raise ApiOperatorError(change["apply_refused"])
+        for entry in change["_disagreement"]:
+            raise ApiOperatorError(
+                f"rebind --frame {frame} refused: hq-service would carry the {entry['slot']} "
+                f"route to {entry['service_principal_after']}, but the rebound grant derives "
+                f"{entry['principal_after']} here; nothing was written"
+            )
+
+    return vet
 
 
 def _can_sign(operator_key) -> dict:
@@ -231,8 +263,12 @@ def rebind_plan(plane, *, expected="", duration=None, ceiling=None, frame=None):
     """``bh hq authority rebind --plan`` on the api plane: the service's rebind plan, nothing
     written, no key and no ``--confirm`` (bh-hb75g). ``summary`` carries ``config_head_before``
     / ``config_head_after`` / ``config_moved`` and, with ``--frame``, the grant's
-    ``config_revision_before`` / ``config_revision_after``. With ``expected`` the plan must have
-    been made at that authority head."""
+    ``config_revision_before`` / ``config_revision_after`` and (hq-service with bh-hq-c9s)
+    ``routes_carried``. With ``--frame`` the result also shows ``principal_before`` /
+    ``principal_after`` (computed here with ``sql_principal``), whether the principal changes,
+    the Gateway re-point that change needs and, against an hq-service that does not carry
+    routes, the refusal the apply would meet (:mod:`beadhive.hq_rebind_principal`). With
+    ``expected`` the plan must have been made at that authority head."""
     request = _request(duration, ceiling, frame=frame)
     try:
         plan = plane._port_call("plan_rebind", request)
@@ -243,7 +279,11 @@ def rebind_plan(plane, *, expected="", duration=None, ceiling=None, frame=None):
             f"hq-service refused: stale_revision: the plan was made at {plan.get('revision')}, "
             f"not the expected {expected} ({HINTS['stale_revision']})"
         )
-    return {**_plan_facts(plan), **({"frame": frame} if frame else {})}
+    if not frame:
+        return _plan_facts(plan)
+    change = rebind_principal.plan_change(plan, frame)
+    shown = {key: value for key, value in change.items() if not key.startswith("_")}
+    return {**_plan_facts(plan), "frame": frame, **shown}
 
 
 #: How many times an apply that may have half-completed is sent again, byte for byte, before

@@ -526,8 +526,17 @@ class SqlHqAdapter:
 
     @_mapped
     def rebind(
-        self, state: dict, *, signer: Signer, expected_revision: str, deadline: float
+        self,
+        state: dict,
+        *,
+        signer: Signer,
+        expected_revision: str,
+        deadline: float,
+        vet=None,
     ) -> str:
+        # ``vet`` judges an hq-service plan (api route); this route has no plan. Its own
+        # principal guard is SqlControlPlane.renew's (bh-vjfwrc).
+        del vet
         return self._publish(state, signer, expected_revision, deadline)
 
     @_mapped

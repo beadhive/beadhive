@@ -919,5 +919,9 @@ def test_hive_policy_binding_reports_self_and_another_frame(tmp_path):
         "3fhtuca3",
     )
     assert other["repair"].startswith("bh hq authority rebind --frame frame-b")
+    # bh-vjfwrc: the repair renames the frame's principal; the direct-SQL route refuses it.
+    assert "renames the frame's SQL principal" in other["repair_caveat"]
+    assert "bh-hq-c9s" in other["repair_caveat"] and "bh-hdx4c7" in other["repair_caveat"]
+    assert "hq-authn.json" in other["repair_caveat"]
     with pytest.raises(ControlPlaneError, match="no unique current grant"):
         plane.hive_policy_binding("ah", holder_identity="host-z")

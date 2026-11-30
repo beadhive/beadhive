@@ -472,17 +472,50 @@ which rebinds as above and also sets that frame's active and candidate grant `co
 to the revision the current config's `managed_repos[].frame_policy` entries carry. It refuses,
 publishing nothing, when no hive has a frame policy or when hives carry different revisions
 (align them in `fleet.yaml` first). Only the revision changes: holder, instance, key, epoch and
-audience stay, so the frame keeps its principal, route and replay floor. A signed-liveness frame's
+audience stay, so the frame keeps its incarnation and replay floor. A signed-liveness frame's
 next heartbeat carries the new revision; until it lands (one beat interval) its older beats no
 longer verify. In trusted mode `--operator-key` may be omitted; signed mode still requires it.
 Git HQ refuses `--frame`: re-grant the frame with `bh hq authority grant`.
+
+**The frame's principal changes (`bh-vjfwrc`).** The frame's SQL principal
+(`frame_<hash>`) is a hash over its grant's authority fields, `config_revision` included, so a
+`--frame` rebind that moves the revision **renames the principal**. Everything keyed by the old
+name is orphaned unless it moves too: hq-service's registry route (every renewal, evidence post
+and `bh hq publish-registration` is then refused `unprovisioned_principal`) and the frame's
+Gateway binding in `hq-authn.json`.
+
+- **`hq.route: api` (Option B).** hq-service from the release carrying `bh-hq-c9s` (the first
+  after v0.1.7) carries the frame's registry route and its liveness rows to the new principal in
+  the same commit as the authority, and lists them in the plan's `summary.routes_carried`. If it
+  cannot (a legacy signed-inbox route, the new principal already registered, or a service
+  account without `UPDATE` on `hq_principal_registry`), it refuses `rebind_would_orphan_route`
+  and writes nothing; bh prints the reason and what to do. Re-running the frame rebind on such a
+  service also repairs a frame an older hq-service already orphaned: it finds the route by
+  holder, instance, epoch and key and carries it. The Gateway binding is not hq-service's: after
+  the apply, **re-point the frame's Gateway binding (`hq-authn.json`) to `principal_after`**.
+  Against an hq-service whose plan has no `routes_carried` (older than `bh-hq-c9s`), bh refuses
+  a principal-changing frame rebind before anything is signed, instead of orphaning the frame:
+  upgrade hq-service first.
+- **Direct-SQL route.** The SQL route publishes the authority without touching the principal
+  registry, so it refuses a frame rebind that would rename the principal
+  (`rebind_would_orphan_route`, nothing published); the real fix is `bh-hdx4c7`. A rebind whose
+  grant is already on the target revision renames nothing and still publishes.
+
+`bh host eligible --hive`'s `hive_policy_bound` repair carries this as `repair_caveat`. Option C,
+planned as `bh-fkuzyn`, mints the principal once at admission and carries it, so a rebind never
+renames it and never needs a Gateway edit.
 
 **Previewing a rebind (`--plan`, `hq.route: api`, `bh-hb75g`).** `bh hq authority rebind
 --plan [--frame <frame>] [--duration ...]` prints hq-service's rebind plan and writes nothing; it
 needs no `--confirm` and no `--operator-key`. The JSON shows the authority head the plan was made
 at (`revision`), the `next_revision`, `config_moved` and a `summary` with `config_head_before` /
 `config_head_after` and, with `--frame`, the grant's `config_revision_before` /
-`config_revision_after`. The SQL and Git routes publish a rebind in one step and refuse `--plan`.
+`config_revision_after` and (hq-service with `bh-hq-c9s`) `routes_carried`. With `--frame` it also
+shows `principal_before` / `principal_after` (computed by bh), `principal_changes`,
+`carries_routes`, and either `gateway_binding` (the Gateway re-point the change needs) or
+`apply_refused` (the refusal the apply would meet on an hq-service that does not carry routes);
+the same sentence is printed to stderr. The SQL and Git routes publish a rebind in one step and
+refuse `--plan`.
 
 ### Publishing a host manifest on `hq.route: api` {#publish-manifest}
 

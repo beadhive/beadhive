@@ -1,5 +1,5 @@
 {
-  "_comment": "Code registry for conformance/operator/v1 (POST /authority/rebind/{plan,apply}, POST /authority/release-policy/{frame}/{plan,apply}, POST /release-catalog/{catalog}/{import,revoke}/{plan,apply}; scope lifecycle:operator), under the error envelope of ADR 0001. Each entry: the HTTP status, retryable, and the message clients see in error.message; the real reason for a refusal is in error.details.reason. Codes admission/v1, session/v1 and registration/v1 also list (stale_revision, authority_failed, operator_signature_required, config_unreadable, beadyard_mismatch, committed_unreadable, working_set_dirty, publish_busy, path_invalid, request_malformed, deadline_exceeded) keep their entries there. Normative, no Python wire reference: Python has no HTTP surface for these; the records are beadhive's (hq_control_plane.renew, frame_release_policy.prepare). Owned by the corpus, not either implementation.",
+  "_comment": "Code registry for conformance/operator/v1 (POST /authority/rebind/{plan,apply}, POST /authority/release-policy/{frame}/{plan,apply}, POST /release-catalog/{catalog}/{import,revoke}/{plan,apply}, POST /manifests/{host_id}/publish/{plan,apply}; scope lifecycle:operator), under the error envelope of ADR 0001. Each entry: the HTTP status, retryable, and the message clients see in error.message; the real reason for a refusal is in error.details.reason. Codes admission/v1, session/v1 and registration/v1 also list (stale_revision, authority_failed, operator_signature_required, config_unreadable, beadyard_mismatch, committed_unreadable, working_set_dirty, publish_busy, path_invalid, request_malformed, deadline_exceeded) keep their entries there. Normative, no Python wire reference: Python has no HTTP surface for these; the records are beadhive's (hq_control_plane.renew, frame_release_policy.prepare). Owned by the corpus, not either implementation.",
   "rebind_invalid": {
     "status": 400,
     "retryable": false,
@@ -43,7 +43,12 @@
   "rebind_policy_ambiguous": {
     "status": 409,
     "retryable": false,
-    "message": "managed hives carry different frame policy revisions"
+    "message": "the managed hives that admit the frame carry different frame policy revisions"
+  },
+  "rebind_would_orphan_route": {
+    "status": 409,
+    "retryable": false,
+    "message": "the frame rebind would leave the frame's registry route under a principal its grant no longer derives"
   },
   "release_policy_no_grant": {
     "status": 409,
