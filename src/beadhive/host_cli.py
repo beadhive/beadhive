@@ -1477,9 +1477,12 @@ def release_cmd(hive: str = _HIVE_ARG_OPT, all_hives: bool = _ALL_HELD):
 
 @app.command(
     "provision",
-    help="run the whole new-host adoption path — setup check, config init, git-workspace "
-    "update, hq.remote, hq clone, host init, per-hive bead sync, permission fix, verify — "
-    "idempotently, probing before each step.",
+    help="run the whole new-host adoption path — setup check, config init, hq.remote, hq "
+    "clone, git identity, git-workspace update, host init, per-hive bead sync, permission fix, "
+    "harness plugin, verify, then (--push) hq publish and (answers file) adopt — "
+    "idempotently, probing before each step. The git-workspace step lists the repos it would "
+    "clone and those it would leave as archive candidates, and refuses the latter without "
+    "--allow-archive.",
 )
 @otel.trace_verb("host.provision")
 def provision_cmd(
@@ -1506,7 +1509,21 @@ def provision_cmd(
         help="re-mint this host's manifest even if one is already registered "
         "(never re-mints host_id/host.yaml itself)",
     ),
-    push: bool = typer.Option(False, "--push", help="publish only this host's manifest to HQ"),
+    push: bool = typer.Option(
+        False,
+        "--push",
+        help="also run the `hq publish` step: after the WHOLE provision above passes verify, "
+        "publish this host's registration to HQ. It does not narrow the run — every other "
+        "step still runs. To publish the registration on its own, use "
+        "`bh hq publish-registration`.",
+    ),
+    allow_archive: bool = typer.Option(
+        False,
+        "--allow-archive",
+        help="let `git workspace update` run even when repos on disk are not in the provider "
+        "list (it leaves them as archive candidates). Without it the step lists them and "
+        "does not run.",
+    ),
 ):
     """Thin CLI wrapper over :func:`beadhive.host_provision.provision` — see that module's
     docstring for the full pipeline + the hard requirements it holds itself to (never clobber
@@ -1546,6 +1563,7 @@ def provision_cmd(
         push=push or (plan.hq_push if plan else False),
         adopt=plan.adopt if plan else None,
         hives=plan.hives if plan else None,
+        allow_archive=allow_archive,
     )
     for i, r in enumerate(results, start=1):
         tail = f" — {r.detail}" if r.detail else ""
@@ -1558,6 +1576,15 @@ def provision_cmd(
     if any(r.status == "failed" for r in results):
         typer.echo("\n✗ provisioning incomplete — see the failed step(s) above.", err=True)
         raise typer.Exit(1)
+    if host_provision.held_update(results) is not None:
+        # bh-8nla1l: not a failure, but not an all-clear either.
+        typer.echo(
+            "\n⚠ provisioned EXCEPT `git workspace update`: repos on disk are not in the "
+            "provider list (see that step). Review the list, then re-run with --allow-archive "
+            "to clone the missing repos.",
+            err=True,
+        )
+        return
     if config.fleet_sql_selected():
         typer.echo("\n✓ CONFIG_READY; Beads engine and runtime admission remain separate checks.")
     else:

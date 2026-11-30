@@ -450,6 +450,28 @@ def test_a_refused_write_is_a_definite_refusal_with_the_service_code(
     assert no_sql == []
 
 
+def test_a_bound_registration_refusal_names_the_standalone_publish_verb(api_frame, service, no_sql):
+    """bh-8nla1l: an adopt refused ``bound_registration_required`` says how to recover — the
+    narrow ``bh hq publish-registration``, not the whole ``bh host provision --push``."""
+    del service.hive_leases["bh"]
+    service.refusals[("POST", "/hive-leases/bh")] = ("bound_registration_required", "")
+    with pytest.raises(HqRefused) as refused:
+        host_lease.adopt("origin", "bh", host_id="host-1", label="frame", cwd=config.hq_dir())
+    assert refused.value.code == "bound_registration_required"
+    text = str(refused.value)
+    assert "hq publish-registration" in text and "then adopt again" in text
+    assert "provision" not in text
+    assert no_sql == []
+
+
+def test_other_lease_refusals_carry_no_registration_hint():
+    assert hq_control_plane._lease_refusal_hint("cas_conflict") == ""
+    assert hq_control_plane._lease_refusal_hint(None) == ""
+    assert "publish-registration" in hq_control_plane._lease_refusal_hint(
+        "bound_registration_required"
+    )
+
+
 def test_a_cordoned_frame_publishes_nothing(api_frame, service, no_sql):
     from beadhive.host_lease_contracts import HostLease
 

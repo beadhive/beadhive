@@ -3383,6 +3383,17 @@ class HqPlaneRefused(HqRefused, ControlPlaneError):
     :class:`HqPlaneUnavailable`."""
 
 
+def _lease_refusal_hint(code) -> str:
+    """The recovery a hive-lease refusal names, appended to its message (bh-8nla1l)."""
+    if code == "bound_registration_required":
+        return (
+            ". This incarnation has no registration at hq-service: run "
+            f"`{config.BINARY_ALIAS} hq publish-registration` (preview it with --dry-run), "
+            "then adopt again"
+        )
+    return ""
+
+
 def safe_plane_error(method, exc):
     """A copy of the api plane error *exc* whose text is ``<method>: `` plus its allow-list
     description (:func:`beadhive.heartbeat_diagnostics.describe`, over the adapter error it
@@ -4187,7 +4198,8 @@ class ApiControlPlane:
                 submission.refusal or "refused",
                 f"hq-service refused the hive lease {operation} for {prefix} (request "
                 f"{request_id}): {submission.refusal}. A definite refusal, NOT an HQ outage; the "
-                f"CAS revision {expected or '(absent)'} was not consumed",
+                f"CAS revision {expected or '(absent)'} was not consumed"
+                + _lease_refusal_hint(submission.refusal),
             )
         if not submission.revision:
             raise HqLeaseUnknown(request_id, submission.digest, expected, "unknown")

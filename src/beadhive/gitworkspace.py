@@ -464,3 +464,98 @@ def tracked_repos(cfg):
         if len(parts) >= 3:
             out.append((parts[0], parts[1], parts[-1]))
     return out
+
+
+# ---- what `git workspace update` would change (bh-8nla1l) --------------------------------
+
+_ARCHIVE_DIR = ".archive"
+
+
+@dataclass(frozen=True)
+class UpdatePlan:
+    """What ``git workspace update`` would do to a workspace root, computed without touching it.
+
+    ``clone``: repos the provider list names that are not on disk yet. ``archive``: repos on
+    disk that the provider list no longer names. git-workspace 1.10.1's ``update`` leaves those
+    in place and reports them as archivable; ``git workspace archive`` is what moves them into
+    ``.archive/``. bh never runs ``archive`` itself, but an update is what turns a repo into a
+    candidate, so ``bh host provision`` refuses to run one over candidates without
+    ``--allow-archive``. ``keep`` counts repos both on disk and in the provider list. Every entry
+    is a workspace-relative path, sorted."""
+
+    clone: tuple[str, ...]
+    archive: tuple[str, ...]
+    keep: int
+
+
+def on_disk_repos(root: Path) -> set[str]:
+    """Workspace-relative paths of every git repository under *root*, found the way
+    git-workspace 1.10.1 finds archive candidates: any depth, hidden directories included,
+    ``.archive/`` skipped, and no descent into a repository once one is found. Symlinks are not
+    followed."""
+    root = Path(root)
+    found: set[str] = set()
+    if not root.is_dir():
+        return found
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        try:
+            children = sorted(current.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.name in {".git", _ARCHIVE_DIR} and current == root:
+                continue
+            if child.name == ".git" or child.is_symlink() or not child.is_dir():
+                continue
+            if (child / ".git").exists():
+                found.add(child.relative_to(root).as_posix())
+            else:
+                pending.append(child)
+    return found
+
+
+def lockfile_repo_paths(lockfile: Path) -> set[str]:
+    """Every ``[[repo]].path`` in a ``workspace-lock.toml``; raises ``ValueError`` on an invalid
+    file, since a plan computed from a guessed lockfile would list the wrong repos."""
+    try:
+        data = tomllib.loads(Path(lockfile).read_text())
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"unreadable workspace lockfile: {exc}") from None
+    repos = data.get("repo", [])
+    if not isinstance(repos, list):
+        raise ValueError("unreadable workspace lockfile: [[repo]] is not a list")
+    return {str(repo["path"]) for repo in repos if isinstance(repo, dict) and repo.get("path")}
+
+
+def plan_update(cfg, root: Path, *, run_child) -> UpdatePlan:
+    """Compute :class:`UpdatePlan` for *root* without writing to it.
+
+    The provider list is resolved the way the update itself resolves it: the selected
+    ``workspace*.toml`` sources are staged into a private temporary directory and
+    ``git workspace --workspace <stage> lock`` runs there (a provider query; the real root's
+    lockfile and repos are never touched). Its lockfile is then compared with the repos on disk
+    under *root*. Raises ``ValueError`` when the lock fails or yields no readable lockfile."""
+    root = Path(root)
+    with tempfile.TemporaryDirectory(prefix="bh-workspace-plan-") as name:
+        stage = Path(name)
+        materialize_workspace_sources(cfg, stage)
+        result = run_child(
+            ["git", "workspace", "--workspace", str(stage), "lock"],
+            check=False,
+            capture=True,
+            timeout=300,
+            github_token=True,
+        )
+        if result.returncode:
+            detail = (getattr(result, "stderr", "") or getattr(result, "stdout", "") or "").strip()
+            line = detail.splitlines()[-1] if detail else f"exit {result.returncode}"
+            raise ValueError(f"`git workspace lock` failed: {line}")
+        wanted = lockfile_repo_paths(stage / "workspace-lock.toml")
+    present = on_disk_repos(root)
+    return UpdatePlan(
+        clone=tuple(sorted(wanted - present)),
+        archive=tuple(sorted(present - wanted)),
+        keep=len(wanted & present),
+    )

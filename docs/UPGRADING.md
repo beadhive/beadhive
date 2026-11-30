@@ -180,7 +180,8 @@ that worked on 0.41.0, so check this list first.
    City is pointed anywhere near it
    ([how](#wrong-is_blocked-flags-upstream-beads-7037-check-and-repair)).
 7. **`hq.route: api` hosts that adopt a beadyard-bound hive:** publish the registration with
-   `bh host provision --role <role> --push`
+   `bh hq publish-registration` (after 0.42.1). Do not reach for `bh host provision --push` on
+   an operator workstation: it runs the whole provision, `git workspace update` included
    ([details](#hqroute-api-hosts-publish-their-signed-registration-bh-igd1m)).
 
 ### Wrong `is_blocked` flags (upstream beads #7037): check and repair
@@ -498,15 +499,28 @@ record do not change ([runbook](design/frame-release-upgrade-runbook.md)).
 - **Registration on `api` (bh-igd1m).** A beadyard-bound `bh host adopt` needs this
   incarnation's signed registration at hq-service; without it the adopt is refused
   `bound_registration_required`. On `hq.route: api` the registration is now published to
-  `POST /registrations` by the `hq publish` step of **`bh host provision --role <role> --push`**
-  (after the join in a trusted fleet, on its own in a signed one), as the SQL route always did.
-  That is the command to run when an adopt is refused `bound_registration_required`; then adopt
-  again. The step says whether this run published the registration and, if not, why:
+  `POST /registrations` (after the join in a trusted fleet, on its own in a signed one), as the
+  SQL route always did.
+  - **After 0.42.1, run `bh hq publish-registration`** when an adopt is refused
+    `bound_registration_required` (preview it with `--dry-run`), then adopt again. It publishes
+    only the registration and needs only this host's identity, config and, on Git and SQL HQ,
+    its `bh host init` manifest. It runs no `git workspace update`, bead sync or adopt, and a
+    broken hive store cannot block it. The refusal now names this command.
+  - **On 0.42.0 and 0.42.1** the only way to publish it is the `hq publish` step of
+    `bh host provision --role <role> --push`. Despite its old help text ("publish only this
+    host's manifest"), `--push` does not narrow the run: every provision step runs first,
+    including `git workspace update`. On a host whose workspace holds repos the provider list
+    does not name (an operator workstation), run `bh host provision --role <role> --push
+    --dry-run` first and stop if `git workspace update` is planned. After 0.42.1 that step lists
+    the repos it would clone and those it would leave as archive candidates, and does not run
+    over archive candidates without `--allow-archive`.
+
+  The publication says whether this run published the registration and, if not, why:
   - `evidence_conflict`: hq-service already holds a registration for this incarnation (one per
     incarnation). bh cannot read it. If the adopt is still refused, check that the committed
     `hosts/<host_id>.yaml` names exactly the grant's `desired.release` and caps; only a new
     incarnation (epoch) can register again.
-  - `no_current_grant` (trusted fleet): the frame is not admitted yet; run the step again after
+  - `no_current_grant` (trusted fleet): the frame is not admitted yet; publish again after
     admission. In a signed fleet this is a failure.
 - **The committed manifest names the reference release.** hq-service compares the registration
   with the committed manifest and with `desired.release` exactly, whatever the

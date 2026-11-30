@@ -995,7 +995,12 @@ def _rewrite_json(path: Path, **updates: object) -> dict:
 
 
 def _host_push_draft_pair() -> tuple[dict, dict]:
-    candidate = _catalog()
+    # The amendment is pinned to the v2.1.0 draft, where `push` is host.provision's LAST
+    # parameter. Later minors append more optional parameters (bh-8nla1l's `allow_archive`), so
+    # the latest catalog no longer models that draft.
+    candidate = json.loads(
+        (ROOT / "docs" / "schemas" / "wire" / "v2.1.0" / "operation-catalog-v1.json").read_text()
+    )
     old = deepcopy(candidate)
     operation = _operation(old, "host.provision")
     operation["parameters"].pop()

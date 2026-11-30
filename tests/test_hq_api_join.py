@@ -388,6 +388,139 @@ def test_provision_push_joins_through_the_port(api_frame, service, tripwires, fr
     assert tripwires == []
 
 
+def _publish_registration(*args: str):
+    from beadhive.cli import app
+
+    return CliRunner().invoke(app, ["hq", "publish-registration", *args])
+
+
+class _Tripped(BaseException):
+    """A tripwire no ``except Exception`` (the advisory join report's, say) can swallow."""
+
+
+def _forbid_the_rest_of_provision(monkeypatch):
+    """bh-8nla1l: the standalone verb must reach none of provision's other steps."""
+    from beadhive import gitworkspace
+
+    def forbidden(*_a, **_k):
+        raise _Tripped("publish-registration reached a provision step")
+
+    monkeypatch.setattr(host_provision, "provision", forbidden)
+    monkeypatch.setattr(host_provision, "_step_bead_sync", forbidden)
+    monkeypatch.setattr(host_provision, "_step_git_workspace_update", forbidden)
+    monkeypatch.setattr(gitworkspace, "plan_update", forbidden)
+    monkeypatch.setattr(host_provision, "run", forbidden)
+
+
+def test_publish_registration_publishes_only_the_registration(
+    api_frame, service, tripwires, monkeypatch
+):
+    """``bh hq publish-registration`` (bh-8nla1l) is the provision's ``hq publish`` step on its
+    own: the join, then the signed registration — and no other provision step."""
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    _forbid_the_rest_of_provision(monkeypatch)
+
+    result = _publish_registration()
+
+    assert result.exit_code == 0, result.output
+    assert "registration published" in result.output
+    assert "POST /registrations" in result.output  # the plan, printed before acting
+    assert _calls(service)[-1] == ("POST", "/registrations")
+    assert len(_registrations(service)) == 1
+    assert service.authority_state["frames"][FRAME]["active"]["state"] == "active"
+    assert tripwires == []
+
+
+def test_a_broken_hive_store_does_not_block_publish_registration(
+    api_frame, service, tripwires, monkeypatch, tmp_path
+):
+    """bh-8nla1l, the bh-rde72t shape: another hive's store cannot be read. In this trusted
+    fleet the join's writer-placement report DOES consult every hive (it is advisory), so the
+    test makes that consultation happen, records it, and has the store read fail — and the
+    registration is still published."""
+    from beadhive import registry, writer_placement
+
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    _forbid_the_rest_of_provision(monkeypatch)
+    broken = tmp_path / "broken-hive"
+    consulted: list[str] = []
+
+    def targets(_cfg):
+        consulted.append("all_hive_targets")
+        return [("zz", broken)]
+
+    def prior(_state, _host_id):
+        return ["host-0"]  # an earlier incarnation, so the report reads the hive stores
+
+    def unreadable_store(holders, *, plane, targets):
+        consulted.append(f"held_by:{[prefix for prefix, _dir in targets]}")
+        raise OSError(f"{broken}/.beads: store unreadable")
+
+    monkeypatch.setattr(registry, "all_hive_targets", targets)
+    monkeypatch.setattr(writer_placement, "prior_incarnations", prior)
+    monkeypatch.setattr(writer_placement, "held_by", unreadable_store)
+
+    result = _publish_registration()
+
+    assert result.exit_code == 0, result.output
+    assert consulted == ["all_hive_targets", "held_by:['zz']"]  # the store WAS consulted
+    assert "registration published" in result.output
+    assert len(_registrations(service)) == 1
+    assert tripwires == []
+
+
+def test_publish_registration_dry_run_prints_the_plan_and_calls_nothing(
+    api_frame, service, tripwires, monkeypatch
+):
+    _registering(service)
+    _forbid_the_rest_of_provision(monkeypatch)
+
+    result = _publish_registration("--dry-run")
+
+    assert result.exit_code == 0, result.output
+    assert "DRY-RUN" in result.output and "nothing published" in result.output
+    assert f"{HOST_ID} (route api)" in result.output
+    assert "join: open-admit host-1 (trusted fleet)" in result.output
+    assert "POST /registrations" in result.output
+    assert "no git workspace update, bead sync" in result.output
+    assert _calls(service) == []  # reads the config it validates; writes nothing
+    assert tripwires == []
+
+
+def test_publish_registration_rerun_reports_the_existing_registration(
+    api_frame, service, tripwires, monkeypatch
+):
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    _forbid_the_rest_of_provision(monkeypatch)
+    assert _publish_registration().exit_code == 0
+
+    again = _publish_registration()
+
+    assert again.exit_code == 0, again.output
+    assert "registration NOT published by this run" in again.output
+    assert "evidence_conflict" in again.output
+    assert len(service.registrations) == 1
+    assert tripwires == []
+
+
+def test_publish_registration_refusal_exits_one_with_the_service_code(
+    api_frame, service, tripwires, monkeypatch
+):
+    _registering(service)
+    service.registration_desired = {"release": {"id": "0.40.1", "digest": "sha256:" + "1" * 64}}
+    roster.save(config.hq_dir(), _manifest())
+    _forbid_the_rest_of_provision(monkeypatch)
+
+    result = _publish_registration()
+
+    assert result.exit_code == 1
+    assert "code=desired_mismatch" in result.output
+    assert tripwires == []
+
+
 def test_a_provision_rerun_reports_the_existing_registration(api_frame, service, tripwires, capsys):
     """One registration per incarnation: a repeat is ``evidence_conflict`` at hq-service, which
     a re-run reports and does not fail on (the SQL receiver drops a repeat silently)."""

@@ -1026,6 +1026,27 @@ def hq_push(
 
 
 @hq_app.command(
+    "publish-registration",
+    help="publish ONLY this host's current-incarnation registration to HQ — the step a "
+    "beadyard-bound `bh host adopt` refused bound_registration_required needs. Needs this "
+    "host's identity, config and (Git/SQL HQ) its `bh host init` manifest; runs no git "
+    "workspace update, bead sync or adopt. --dry-run prints the plan and writes nothing.",
+)
+def hq_publish_registration(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="print the plan; publish and write nothing"
+    ),
+):
+    from . import hq
+
+    try:
+        hq.publish_registration(dry_run=dry_run)
+    except (ValueError, OSError, hq.HostPublicationError) as exc:
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
+
+
+@hq_app.command(
     "prune-aggregate",
     help="MIGRATION (bh-89wxf.2): delete the hive-derived beads a pre-split HQ accumulated, so "
     "HQ's Dolt database carries only its own hq-prefixed beads. Safe — every one of them is a "

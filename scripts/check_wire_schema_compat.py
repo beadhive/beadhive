@@ -933,6 +933,13 @@ _APPROVED_OPTIONAL_REPAIR_PARAMS = {
     "host.init": {
         "instance_ref": {"type": "string"},
     },
+    # bh-8nla1l (operator-approved kickoff, 2026-11-30; bead acceptance criterion 3: provision
+    # never leaves repos as archive candidates without an explicit confirmation flag): `bh host
+    # provision --allow-archive` appends one optional boolean. Callers that omit it keep their
+    # exact request; the git-workspace step now lists and refuses archive candidates instead.
+    "host.provision": {
+        "allow_archive": {"type": "boolean"},
+    },
     "host.release-upgrade": {
         "frame_address": {"type": "string"},
         "password_stdin": {"type": "boolean"},

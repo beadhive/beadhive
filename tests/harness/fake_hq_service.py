@@ -240,6 +240,11 @@ HIVE_LEASE_CODES: dict[str, tuple[int, str]] = {
     "renew_not_current_incumbent": (409, "renew requires current exact incumbent"),
     "release_not_exact_incumbent": (409, "release requires exact incumbent incarnation/epoch"),
     "no_active_grant": (409, "no active operator-granted frame"),
+    # recorded from hq-service v0.1.6 (tests/fixtures/hq_service_contract/registration_v0.1.6.json)
+    "bound_registration_required": (
+        409,
+        "bound hive adoption requires current signed registration",
+    ),
 }
 
 #: ``(status, message)`` per ``conformance/registration/v1`` code ``POST /registrations``
