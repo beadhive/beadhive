@@ -504,8 +504,8 @@ record do not change ([runbook](design/frame-release-upgrade-runbook.md)).
   - **After 0.42.1, run `bh hq publish-registration`** when an adopt is refused
     `bound_registration_required` (preview it with `--dry-run`), then adopt again. It publishes
     only the registration and needs only this host's identity, config and, on Git and SQL HQ,
-    its `bh host init` manifest. It runs no `git workspace update`, bead sync or adopt, and
-    reads no hive's store. The refusal now names this command.
+    its `bh host init` manifest. It runs no `git workspace update`, bead sync or adopt, and a
+    broken hive store cannot block it. The refusal now names this command.
   - **On 0.42.0 and 0.42.1** the only way to publish it is the `hq publish` step of
     `bh host provision --role <role> --push`. Despite its old help text ("publish only this
     host's manifest"), `--push` does not narrow the run: every provision step runs first,

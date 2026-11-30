@@ -806,7 +806,7 @@ def _require_registration_inputs(plane: str) -> tuple[str, Path]:
     """This incarnation's ``host_id`` and HQ directory, refusing (``ValueError``, with the verb
     that fixes it) when what publishing needs is absent: the host identity (``host.yaml``), a
     readable config, and on the Git and SQL planes this host's committed manifest (``bh host
-    init``). Nothing else is read — no hive, bead store, or git workspace."""
+    init``). No hive, bead store or git workspace is a precondition."""
     from . import host
 
     try:
@@ -866,11 +866,12 @@ def publish_registration(*, dry_run: bool = False) -> HostPublication | None:
     ``bound_registration_required`` needs, without the rest of ``bh host provision``.
 
     It needs only this host's identity, its config, and (Git and SQL planes) its committed
-    manifest; it reads no hive, bead store or git workspace, so another hive's broken store or
-    an operator workstation's unlisted repos cannot block it. ``--dry-run`` reads the config it
-    validates, prints the plan and writes nothing. Returns the publication, or ``None`` for a
-    dry run; raises ``ValueError`` / :class:`HostPublicationError` (the CLI turns either into
-    exit 1)."""
+    manifest. No hive store or git workspace is a precondition, so another hive's broken store
+    or an operator workstation's unlisted repos cannot block it: in a trusted fleet the join's
+    advisory writer-placement report does read the hives, and a failure there is ignored.
+    ``--dry-run`` reads the config it validates, prints the plan and writes nothing. Returns the
+    publication, or ``None`` for a dry run; raises ``ValueError`` /
+    :class:`HostPublicationError` (the CLI turns either into exit 1)."""
     plane = _registration_plane()
     host_id, hq_dir = _require_registration_inputs(plane)
     tag = "DRY-RUN " if dry_run else ""

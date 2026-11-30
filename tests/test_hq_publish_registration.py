@@ -45,12 +45,16 @@ def _host_with_hq_clone(*, manifest: bool = True) -> str:
     return host_id
 
 
+class _Tripped(BaseException):
+    """A tripwire no ``except Exception`` (the advisory join report's, say) can swallow."""
+
+
 @pytest.fixture
 def no_provision(monkeypatch):
-    """Every provision step other than the publication, and the workspace plan, raise."""
+    """Every provision step other than the publication, and the workspace plan, trip."""
 
     def forbidden(*_a, **_k):
-        raise AssertionError("publish-registration reached a provision step")
+        raise _Tripped("publish-registration reached a provision step")
 
     for name in ("provision", "_step_bead_sync", "_step_git_workspace_update", "run"):
         monkeypatch.setattr(host_provision, name, forbidden)
@@ -137,21 +141,29 @@ def test_a_publication_error_exits_one(no_provision, monkeypatch):
     assert "retry budget ran out" in result.output
 
 
-def test_a_broken_hive_registry_does_not_block_it(no_provision, published, monkeypatch):
-    """bh-rde72t's shape: another hive's store is broken. Publishing reads no hive at all."""
-    from beadhive import registry
+def test_an_untrusted_git_publication_reads_no_hive(no_provision, published, monkeypatch):
+    """On a signed (untrusted) fleet nothing about publishing a registration names a hive: every
+    registry read is RECORDED (a swallowed exception could not hide one) and none happens. The
+    trusted route, where the join's advisory placement report does read hives, is pinned in
+    tests/test_hq_api_join.py."""
+    from beadhive import hq_authority_enforce, registry
 
-    def broken(*_a, **_k):
-        raise AssertionError("publish-registration read a hive")
-
+    assert not hq_authority_enforce.fleet_trusted()
+    reads: list[str] = []
     for name in ("hive_dir", "resolve_hive", "all_hive_targets"):
-        monkeypatch.setattr(registry, name, broken)
+        real = getattr(registry, name)
+        monkeypatch.setattr(
+            registry,
+            name,
+            lambda *a, _n=name, _real=real, **k: reads.append(_n) or _real(*a, **k),
+        )
     _host_with_hq_clone()
 
     result = _invoke()
 
     assert result.exit_code == 0, result.output
     assert len(published) == 1
+    assert reads == []
 
 
 # ---- describe_publication: one wording for the verb and provision's `hq publish` step ----------

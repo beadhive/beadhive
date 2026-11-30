@@ -394,12 +394,16 @@ def _publish_registration(*args: str):
     return CliRunner().invoke(app, ["hq", "publish-registration", *args])
 
 
+class _Tripped(BaseException):
+    """A tripwire no ``except Exception`` (the advisory join report's, say) can swallow."""
+
+
 def _forbid_the_rest_of_provision(monkeypatch):
     """bh-8nla1l: the standalone verb must reach none of provision's other steps."""
     from beadhive import gitworkspace
 
     def forbidden(*_a, **_k):
-        raise AssertionError("publish-registration reached a provision step")
+        raise _Tripped("publish-registration reached a provision step")
 
     monkeypatch.setattr(host_provision, "provision", forbidden)
     monkeypatch.setattr(host_provision, "_step_bead_sync", forbidden)
@@ -425,6 +429,45 @@ def test_publish_registration_publishes_only_the_registration(
     assert _calls(service)[-1] == ("POST", "/registrations")
     assert len(_registrations(service)) == 1
     assert service.authority_state["frames"][FRAME]["active"]["state"] == "active"
+    assert tripwires == []
+
+
+def test_a_broken_hive_store_does_not_block_publish_registration(
+    api_frame, service, tripwires, monkeypatch, tmp_path
+):
+    """bh-8nla1l, the bh-rde72t shape: another hive's store cannot be read. In this trusted
+    fleet the join's writer-placement report DOES consult every hive (it is advisory), so the
+    test makes that consultation happen, records it, and has the store read fail — and the
+    registration is still published."""
+    from beadhive import registry, writer_placement
+
+    _registering(service)
+    roster.save(config.hq_dir(), _manifest())
+    _forbid_the_rest_of_provision(monkeypatch)
+    broken = tmp_path / "broken-hive"
+    consulted: list[str] = []
+
+    def targets(_cfg):
+        consulted.append("all_hive_targets")
+        return [("zz", broken)]
+
+    def prior(_state, _host_id):
+        return ["host-0"]  # an earlier incarnation, so the report reads the hive stores
+
+    def unreadable_store(holders, *, plane, targets):
+        consulted.append(f"held_by:{[prefix for prefix, _dir in targets]}")
+        raise OSError(f"{broken}/.beads: store unreadable")
+
+    monkeypatch.setattr(registry, "all_hive_targets", targets)
+    monkeypatch.setattr(writer_placement, "prior_incarnations", prior)
+    monkeypatch.setattr(writer_placement, "held_by", unreadable_store)
+
+    result = _publish_registration()
+
+    assert result.exit_code == 0, result.output
+    assert consulted == ["all_hive_targets", "held_by:['zz']"]  # the store WAS consulted
+    assert "registration published" in result.output
+    assert len(_registrations(service)) == 1
     assert tripwires == []
 
 
