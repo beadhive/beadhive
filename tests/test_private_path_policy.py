@@ -521,6 +521,10 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("hive_migrate.py", "migrate", ".git")
     | _owned("host_adopt.py", "adopt", ".git")
     | _owned("host_cli.py", "_require_hq_dir", ".git")
+    # bh-8nla1l: publish-registration's HQ-clone precondition, as `_require_hq_dir` above.
+    | _owned("hq.py", "_require_registration_inputs", ".git")
+    # bh-8nla1l: finds the repos git-workspace would call archive candidates, as orca does.
+    | _owned("gitworkspace.py", "on_disk_repos", ".git")
     | _owned("hub.py", "_fetch_cache", ".git")
     | _owned("metadata.py", "_fleet_keys", ".git")
     | _owned("metadata.py", "fingerprint", ".git")

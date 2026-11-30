@@ -118,6 +118,10 @@ bh label validate|sync|report|allowed|docs   registry ops (LABELS.md)
 bh backfill complexity|export|inspect|verify|apply   BeadLog backfill passes, archives and
                               plan apply (BACKFILL.md); backfill-complexity is the flat alias
 bh hq init|bd|intake          Factory HQ store + cross-hive views (HUB.md)
+bh hq publish-registration [--dry-run]
+                              publish ONLY this host's registration to HQ (the fix
+                              for an adopt refused bound_registration_required); no
+                              workspace update, bead sync or adopt (HQ.md)
 bh host init|identity|list|show|remove|adopt|release|packup
                               this host's manifest + the host lease in Factory HQ
                               (multi-host-model-adr.md); list --lease-hive adds lease state;

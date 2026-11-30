@@ -33,6 +33,14 @@ Hard requirements this module holds itself to:
   use (bh-mw97), rather than a parallel implementation.
 * **``--dry-run`` prints the ordered plan with zero mutation** — every step probes first and,
   under ``dry_run=True``, reports what it WOULD do without writing/prompting/subprocess-ing.
+  One read-only exception: ``git workspace update`` resolves the provider list with
+  ``git workspace lock`` in a private temporary directory, so its plan can name the exact repos
+  the update would clone and leave as archive candidates (bh-8nla1l); the real workspace is
+  never touched.
+* **Never reconciles repos away without consent** — when repos on disk are outside the provider
+  list, ``git workspace update`` lists them and does not run unless ``--allow-archive``.
+* **``--push`` adds a step, it does not narrow the run.** Publishing the registration on its own
+  is ``bh hq publish-registration`` (:func:`beadhive.hq.publish_registration`).
 * **Ends on a verifying gate** (:func:`status`) that fails the whole run (a non-zero CLI exit)
   when the host is not actually usable afterward — see :func:`_step_verify`.
 * **Fixes the 0700 ``.beads`` permission nag as part of the flow** (:func:`_step_fix_permissions`)
@@ -307,7 +315,28 @@ def _link_workspace_config(sources: list[Path]) -> Path | None:
     return link
 
 
-def _step_git_workspace_update(*, dry_run: bool) -> StepResult:
+#: Indent for the per-repo lines under a step's detail, so they read as part of the step.
+_DETAIL_INDENT = "\n        "
+
+
+def _format_update_plan(plan: gitworkspace.UpdatePlan) -> str:
+    """The exact repos an update would clone and leave as archive candidates, one per line."""
+    head = f"clone {len(plan.clone)}, archive candidates {len(plan.archive)}, keep {plan.keep}"
+    lines = [f"clone:   {path}" for path in plan.clone]
+    lines += [f"archive: {path}" for path in plan.archive]
+    return head + "".join(_DETAIL_INDENT + line for line in lines)
+
+
+def _step_git_workspace_update(*, dry_run: bool, allow_archive: bool = False) -> StepResult:
+    """Run ``git workspace update`` — but only after listing what it would change (bh-8nla1l).
+
+    The plan (:func:`beadhive.gitworkspace.plan_update`) resolves the provider list in a private
+    staging directory, so the real workspace is never written to by a dry run, and compares it
+    with the repos on disk. When repos on disk are NOT in the provider list (archive
+    candidates), the update does not run unless ``allow_archive`` — an operator workstation
+    carries repos no fleet provider lists, and provisioning it must not quietly reconcile them
+    away. A plan that cannot be computed fails the step: running an update whose effect nobody
+    could list is exactly what this guard exists to stop."""
     from contextlib import nullcontext
 
     sql = config.fleet_sql_selected()
@@ -326,10 +355,29 @@ def _step_git_workspace_update(*, dry_run: bool) -> StepResult:
                 f"no workspace*.toml under {workspace_root()}, {config.hq_dir()} or "
                 "git_workspace.path — place one, or `bh hq clone` a fleet that carries one",
             )
-        if dry_run:
-            return StepResult("git workspace update", "would", "would run `git workspace update`")
-
         root = Path(workspace_root())
+        try:
+            plan = gitworkspace.plan_update(cfg, root, run_child=run)
+        except (ValueError, OSError) as exc:
+            return StepResult(
+                "git workspace update",
+                "failed",
+                f"could not list what `git workspace update` would change: {exc}",
+            )
+        listing = _format_update_plan(plan)
+        if plan.archive and not allow_archive:
+            return StepResult(
+                "git workspace update",
+                "skipped",
+                f"NOT run: {len(plan.archive)} repo(s) on disk are not in the provider list "
+                "and would become archive candidates; review the list and re-run with "
+                f"--allow-archive to update anyway — {listing}",
+            )
+        if dry_run:
+            return StepResult(
+                "git workspace update", "would", f"would run `git workspace update`: {listing}"
+            )
+
         lock = gitworkspace.workspace_projection_lock(root) if sql else nullcontext()
         with lock:
             if sql:
@@ -354,7 +402,7 @@ def _step_git_workspace_update(*, dry_run: bool) -> StepResult:
             )
         if res.returncode != 0:
             return StepResult("git workspace update", "failed", err_line(res))
-        detail = "repos cloned/updated from providers"
+        detail = f"repos cloned/updated from providers: {listing}"
         if linked is not None:
             detail += f"; linked {linked} -> {sources[0].path}"
         if materialized:
@@ -1034,24 +1082,15 @@ def _step_hq_publish(*, push: bool, dry_run: bool, prior: list[StepResult]) -> S
     if any(step.status == "failed" for step in prior):
         return StepResult("hq publish", "skipped", "prior failure — publishing NOTHING")
     if dry_run:
-        return StepResult("hq publish", "would", "would publish only this host's manifest")
-    report = hq.publish_host_manifest_report(config.hq_dir(), host.host_id())
-    if report.registration == "submitted":  # the Git and SQL planes, unchanged
         return StepResult(
             "hq publish",
-            "done" if report.changed else "skipped",
-            "host manifest published" if report.changed else "remote already has host manifest",
+            "would",
+            "would publish this host's registration (standalone: "
+            f"`{config.BINARY_ALIAS} hq publish-registration`)",
         )
-    # hq.route api (bh-igd1m): say what this run did, and when the registration a bound adopt
-    # needs was NOT published by it, why. Neither outcome fails the step.
-    joined = "the join wrote to HQ; " if report.joined else ""
-    if report.registration == "published":
-        return StepResult("hq publish", "done", f"{joined}registration published")
-    return StepResult(
-        "hq publish",
-        "done" if report.changed else "skipped",
-        f"{joined}registration NOT published by this run: {report.reason}",
-    )
+    report = hq.publish_host_manifest_report(config.hq_dir(), host.host_id())
+    status, detail = hq.describe_publication(report)
+    return StepResult("hq publish", status, detail)
 
 
 def provision(
@@ -1063,6 +1102,7 @@ def provision(
     push: bool = False,
     adopt: list[str] | None = None,
     hives: list[str] | None = None,
+    allow_archive: bool = False,
 ) -> list[StepResult]:
     """Run every step of the new-host adoption path, in :data:`PLAN` order, probing before each
     so a partial prior run (or an already-fully-provisioned host) resumes/re-verifies cleanly.
@@ -1078,7 +1118,7 @@ def provision(
         lambda: _step_hq_remote(auto=auto, dry_run=dry_run),
         lambda: _step_hq_clone(dry_run=dry_run),
         lambda: _step_git_identity(dry_run=dry_run),
-        lambda: _step_git_workspace_update(dry_run=dry_run),
+        lambda: _step_git_workspace_update(dry_run=dry_run, allow_archive=allow_archive),
         lambda: _step_host_init(role=role, force=force_manifest, dry_run=dry_run),
         lambda: _step_bead_sync(dry_run=dry_run, hives=hives),
         lambda: _step_fix_permissions(dry_run=dry_run),

@@ -659,6 +659,14 @@ automatically when the frame holds HQ authority-write access (`BH_HQ_OPERATOR_SE
 otherwise it prints the `join` command to run where HQ is writable. Cordon, drain and retire act
 on the record as on any other. A signed fleet refuses `join`.
 
+**Publishing the registration on its own.** `bh hq publish-registration [--dry-run]` runs
+only that publication (the join first in a trusted fleet), for the frame whose beadyard-bound
+`bh host adopt` was refused `bound_registration_required`. It needs this host's identity, its
+config and, on Git and SQL HQ, its committed `bh host init` manifest; it touches no hive store
+and runs no `git workspace update`, bead sync or adopt. `--dry-run` prints the ordered plan and
+writes nothing. `bh host provision --push` publishes the same registration, but only as a final
+step after the whole provision.
+
 *On `hq.route: api`* the join is split between two seats: the operator registers the
 incarnation (`POST /incarnations`) and the frame admits itself (`POST /admissions/{frame}`).
 `join --frame <host_id>` naming a host other than this one is the operator's half alone; it

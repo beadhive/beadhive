@@ -10626,6 +10626,14 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "allow_archive",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -10661,7 +10669,8 @@
             "auto",
             "dry_run",
             "force",
-            "push"
+            "push",
+            "allow_archive"
           ],
           "path": "host provision",
           "progress": {
@@ -12508,6 +12517,57 @@
             "confirm"
           ],
           "path": "hq prune-aggregate",
+          "progress": {
+            "mode": "stdout",
+            "notification_uris": [],
+            "reason": "CLI reports human-oriented progress on stdout/stderr"
+          }
+        }
+      }
+    },
+    {
+      "alias_of": null,
+      "constraints": {
+        "hq_write": true,
+        "interactive": false,
+        "override_parameters": [],
+        "secret_material": false
+      },
+      "kind": "action",
+      "name": "hq.publish-registration",
+      "parameters": [
+        {
+          "name": "dry_run",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ],
+      "privilege": "privileged",
+      "result_schema": "urn:beadhive:wire-schema:json-value:1",
+      "surfaces": {
+        "cli": {
+          "aliases": [],
+          "declared_hidden": false,
+          "effective_hidden": false,
+          "granularity": {
+            "mode": "fine",
+            "reason": null
+          },
+          "interactivity": {
+            "guard_conditions": [],
+            "guard_parameters": [],
+            "mode": "none",
+            "prompt_seams": [],
+            "reason": null
+          },
+          "parameter_map": {},
+          "parameters": [
+            "dry_run"
+          ],
+          "path": "hq publish-registration",
           "progress": {
             "mode": "stdout",
             "notification_uris": [],

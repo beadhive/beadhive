@@ -747,11 +747,12 @@ def _api_register(plane, host_id: str, *, attempts: int, trusted: bool) -> str:
 
     hq-service keeps ONE registration per incarnation and decides at once, where the SQL
     receiver decides later and drops a repeat there. So a repeat here (``evidence_conflict``)
-    is reported, not a failure, which keeps a re-run of ``bh host provision --push`` exiting as
-    on SQL. bh cannot read the evidence the service holds, so the report does not call it
-    usable. In a trusted fleet a frame the join left unadmitted (``no_current_grant``) is
-    reported too; the next run after admission registers. Every other refusal raises with the
-    service's code, ``no_current_grant`` in a signed fleet included."""
+    is reported, not a failure, which keeps a re-run of ``bh hq publish-registration`` (or
+    ``bh host provision --push``) exiting as on SQL. bh cannot read the evidence the service
+    holds, so the report does not call it usable. In a trusted fleet a frame the join left
+    unadmitted (``no_current_grant``) is reported too; the next run after admission registers.
+    Every other refusal raises with the service's code, ``no_current_grant`` in a signed fleet
+    included."""
     from .hq_control_plane import HqPlaneRefused
 
     try:
@@ -769,9 +770,122 @@ def _api_register(plane, host_id: str, *, attempts: int, trusted: bool) -> str:
         if exc.code == "no_current_grant" and trusted:
             return (
                 f"{host_id} has no active grant yet (code=no_current_grant); run "
-                "`bh host provision --push` again once the frame is admitted"
+                f"`{config.BINARY_ALIAS} hq publish-registration` again once the frame is admitted"
             )
         raise
+
+
+def describe_publication(report: HostPublication) -> tuple[str, str]:
+    """``(status, detail)`` for one :class:`HostPublication`: ``done`` when this run wrote
+    anything, else ``skipped``. Shared by ``bh hq publish-registration`` and the ``hq publish``
+    step of ``bh host provision --push`` so the two never word the same outcome differently."""
+    if report.registration == "submitted":  # the Git and SQL planes, unchanged
+        return (
+            "done" if report.changed else "skipped",
+            "host manifest published" if report.changed else "remote already has host manifest",
+        )
+    # hq.route api (bh-igd1m): say what this run did, and when the registration a bound adopt
+    # needs was NOT published by it, why. Neither outcome is a failure.
+    joined = "the join wrote to HQ; " if report.joined else ""
+    if report.registration == "published":
+        return "done", f"{joined}registration published"
+    return (
+        "done" if report.changed else "skipped",
+        f"{joined}registration NOT published by this run: {report.reason}",
+    )
+
+
+def _registration_plane() -> str:
+    """Which HQ control plane a registration goes to: ``api``, ``sql`` or ``git``."""
+    if _api_route():
+        return "api"
+    return "sql" if config.fleet_sql_selected() else "git"
+
+
+def _require_registration_inputs(plane: str) -> tuple[str, Path]:
+    """This incarnation's ``host_id`` and HQ directory, refusing (``ValueError``, with the verb
+    that fixes it) when what publishing needs is absent: the host identity (``host.yaml``), a
+    readable config, and on the Git and SQL planes this host's committed manifest (``bh host
+    init``). Nothing else is read — no hive, bead store, or git workspace."""
+    from . import host
+
+    try:
+        host_id = host.host_id()
+    except FileNotFoundError:
+        raise ValueError(
+            f"no host identity on this machine — run `{config.BINARY_ALIAS} config init` first"
+        ) from None
+    config.load()  # a broken config refuses here, naming its key, before any HQ call
+    hq_dir = config.hq_dir()
+    if plane == "api":
+        return host_id, hq_dir  # hq-service checks the committed manifest on a live run
+    if plane == "git" and not (hq_dir / ".git").exists():
+        raise ValueError(
+            f"no Factory HQ clone at {hq_dir} — run `{config.BINARY_ALIAS} hq clone` first"
+        )
+    from . import fleet_roster
+
+    try:
+        if plane == "sql":
+            from .hq_control_plane import control_plane
+
+            control_plane(hq_dir).load_host_manifest(host_id)
+        else:
+            fleet_roster.load(hq_dir, host_id)
+    except FileNotFoundError:
+        raise ValueError(
+            f"no manifest for this host ({host_id}) in HQ — run `{config.BINARY_ALIAS} host "
+            "init --role <role>` first"
+        ) from None
+    return host_id, hq_dir
+
+
+def registration_plan(plane: str, host_id: str) -> list[str]:
+    """The ordered steps ``bh hq publish-registration`` takes on *plane*, for its plan."""
+    from . import hq_authority_enforce
+
+    trusted = hq_authority_enforce.fleet_trusted()
+    if plane == "api":
+        steps = [f"check that hq-service holds the committed manifest hosts/{host_id}.yaml"]
+        if trusted:
+            steps.append(f"join: open-admit {host_id} (trusted fleet)")
+        steps.append(
+            f"POST /registrations: publish the signed registration of {host_id}'s current "
+            "incarnation"
+        )
+        return steps
+    steps = [f"open-admit {host_id} (trusted fleet)"] if trusted else []
+    target = "HQ's SQL inbox" if plane == "sql" else f"HQ's remote (only hosts/{host_id}.yaml)"
+    steps.append(f"publish {host_id}'s registration to {target}")
+    return steps
+
+
+def publish_registration(*, dry_run: bool = False) -> HostPublication | None:
+    """``bh hq publish-registration`` (bh-8nla1l): publish this incarnation's registration on
+    its own — the one step a beadyard-bound ``bh host adopt`` refused
+    ``bound_registration_required`` needs, without the rest of ``bh host provision``.
+
+    It needs only this host's identity, its config, and (Git and SQL planes) its committed
+    manifest; it reads no hive, bead store or git workspace, so another hive's broken store or
+    an operator workstation's unlisted repos cannot block it. ``--dry-run`` reads the config it
+    validates, prints the plan and writes nothing. Returns the publication, or ``None`` for a
+    dry run; raises ``ValueError`` / :class:`HostPublicationError` (the CLI turns either into
+    exit 1)."""
+    plane = _registration_plane()
+    host_id, hq_dir = _require_registration_inputs(plane)
+    tag = "DRY-RUN " if dry_run else ""
+    typer.echo(f"{tag}{config.BINARY_ALIAS} hq publish-registration — {host_id} (route {plane}):")
+    for i, step in enumerate(registration_plan(plane, host_id), start=1):
+        typer.echo(f"  {i}. {step}")
+    typer.echo("  (runs nothing else: no git workspace update, bead sync, permission fix or adopt)")
+    if dry_run:
+        typer.echo("\nDRY-RUN — nothing published.")
+        return None
+    report = publish_host_manifest_report(hq_dir, host_id)
+    status, detail = describe_publication(report)
+    glyph = "✓" if status == "done" else "•"
+    typer.echo(f"\n{glyph} {detail}")
+    return report
 
 
 def push(*, dry_run: bool = False) -> None:

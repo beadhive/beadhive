@@ -11,5 +11,7 @@ role: executor
 # adopt:
 #   - beadhive
 
-# Optional: publish only this host registration after successful verification.
+# Optional: add the `hq publish` step, which publishes this host's registration after the
+# whole provision verifies. It does not skip any other step; to publish the registration
+# on its own, run `bh hq publish-registration`.
 # hq.push: true
