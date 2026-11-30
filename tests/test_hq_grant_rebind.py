@@ -138,6 +138,24 @@ def test_sql_rebind_frame_with_the_sql_only_opt_in_publishes_the_moved_grant(mon
     assert after == {**before, "config_revision": "5newrev5"}
     assert principal_of(after) != principal_of(before)
     assert published["frames"]["factory"] == original["frames"]["factory"]
+    assert plane.last_kept_principal_moves == [
+        {
+            "slot": "active",
+            "principal_before": principal_of(before),
+            "principal_after": principal_of(after),
+        }
+    ]
+    # The next renew on the same plane resets it.
+    plane.renew(expected="head-1", operator_key="k")
+    assert plane.last_kept_principal_moves == []
+
+
+def test_sql_rebind_frame_that_moves_no_principal_keeps_no_moves(monkeypatch):
+    plane, _operator = _sql_plane(
+        monkeypatch, _state(), {"bh-app": {"config_revision": "3fhtuca3"}}
+    )
+    plane.renew(expected="head-1", operator_key="k", frame="xeno-mac", sql_only_fleet=True)
+    assert plane.last_kept_principal_moves == []
 
 
 def test_sql_rebind_frame_already_on_the_policy_revision_still_publishes(monkeypatch):

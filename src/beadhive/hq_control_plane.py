@@ -2150,6 +2150,9 @@ class SqlControlPlane:
         _require_operator_key(operator_key)
         # Validate the explicit duration against the ceiling before any I/O.
         _signed_expiry(0, duration, ceiling)
+        # Principal moves an SQL-only-fleet rebind applied while the frame kept its provisioned
+        # principal; read by the CLI to remind the operator (bh-witi14).
+        self.last_kept_principal_moves = []
         operator = self._operator()
         budget = self._operator_deadline()
         try:
@@ -2168,6 +2171,10 @@ class SqlControlPlane:
                     sql_only_fleet = sql_only_fleet_opted_in()
                 if not sql_only_fleet:
                     self._refuse_principal_move(current, state, frame)
+                else:
+                    from .hq_rebind_principal import state_moves
+
+                    self.last_kept_principal_moves = state_moves(current, state, frame)
             return operator.publish(
                 state,
                 expected_revision=expected,

@@ -451,6 +451,24 @@ def authority_cmd(
                         ceiling=ceiling,
                         **({"frame": frame} if frame else {}),
                     )
+                    kept = getattr(plane, "last_kept_principal_moves", None) if frame else None
+                    if kept:
+                        # bh-witi14: SQL-only-fleet rebind; the grant now derives another name
+                        # but the frame keeps its provisioned principal.
+                        from .hq_rebind_principal import MINT_ONCE
+
+                        pairs = ", ".join(
+                            f"{move['slot']} {move['principal_before']} -> "
+                            f"{move['principal_after']}"
+                            for move in kept
+                        )
+                        typer.echo(
+                            f"⚠ frame {frame}: the rebind changed the principal its grant "
+                            f"derives ({pairs}), but the frame keeps its provisioned principal "
+                            "(account, registry row and tables did not move). It cannot move to "
+                            f"hq.route: api until {MINT_ONCE}.",
+                            err=True,
+                        )
                     # bh-vjfwrc: the frame's principal may have changed; say so and name the
                     # Gateway re-point even to an operator who skipped --plan.
                     change = getattr(plane, "last_frame_rebind", None) if frame else None

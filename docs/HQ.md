@@ -529,6 +529,11 @@ admission, but they share the registry with hq-service (see below).
   grant an earlier rebind already moved: a rebind that changes no derived principal publishes
   without the opt-in and leaves the frame's route alone. `bh hq authority release-upgrade
   check` names the incarnation's registered principal (and its tables), not the derived one.
+  When more than one registry row matches the incarnation (only possible on a hand-edited
+  registry missing its UNIQUE `incarnation` key), `check` keeps the derived
+  principal and adds `ambiguous_registered_principals` listing the candidates. A rebind that
+  moves the derived principal prints a stderr reminder that the frame keeps its provisioned
+  principal.
 
 `bh host eligible --hive`'s `hive_policy_bound` repair carries this as `repair_caveat`. Option C,
 planned as `bh-fkuzyn`, mints the principal once at admission and carries it, so a rebind never
