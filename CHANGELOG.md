@@ -13,6 +13,13 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.42.2 (2026-11-30)
+
+### Fix
+
+- **host**: say so when git workspace update was held for archive candidates
+- **host**: publish a registration on its own; provision lists and refuses archive candidates
+
 ## v0.42.1 (2026-11-29)
 
 ### Feat
