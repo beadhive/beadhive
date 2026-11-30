@@ -2172,7 +2172,7 @@ class SqlControlPlane:
         incarnation binding (holder, instance, key, epoch, audience), so the frame keeps its
         incarnation and replay floor and its next beat follows the new revision. Its SQL
         principal does NOT stay: ``sql_principal`` hashes ``config_revision``, so a moved
-        revision renames it (bh-vjfwrc). hq-service carrying bh-hq-c9s carries the frame's
+        revision renames it (bh-vjfwrc). hq-service v0.1.8 (bh-hq-c9s) carries the frame's
         registry route to the new name (the api route; the Gateway binding is then re-pointed
         by the operator); this route cannot yet (bh-hdx4c7), so :meth:`renew` refuses the move
         (:meth:`_refuse_principal_move`). bh-fkuzyn plans a principal that a rebind never
@@ -4437,18 +4437,26 @@ class ApiControlPlane:
         return self.read_eligibility(manifest, now=now)[2]
 
     def renew(self, *, expected, operator_key, duration=None, ceiling=None, frame=None):
-        """Rebind through ``POST /authority/rebind/{plan,apply}`` (bh-lejfy)."""
+        """Rebind through ``POST /authority/rebind/{plan,apply}`` (bh-lejfy). With ``frame``,
+        :attr:`last_frame_rebind` then holds what the applied rebind did to the frame's
+        principal (bh-vjfwrc), for the CLI to report; ``None`` until a frame rebind applies."""
         from . import hq_api_operator
 
+        self.last_frame_rebind = None
+        seen = {}
         try:
-            return hq_api_operator.rebind(
+            head = hq_api_operator.rebind(
                 self,
                 expected=expected,
                 operator_key=operator_key,
                 duration=duration,
                 ceiling=ceiling,
                 frame=frame,
+                report=seen,
             )
+            if frame:
+                self.last_frame_rebind = seen
+            return head
         except hq_api_operator.ApiOperatorError as exc:
             raise ControlPlaneError(str(exc)) from None
 

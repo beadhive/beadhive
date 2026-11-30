@@ -25,10 +25,13 @@ Pinned to hq-service v0.1.0 (commit 4e0fc6b, which includes the bh-hq-91a molecu
 - `operator_v1/rebind-frame-carries-route.json`,
   `operator_v1/rebind-frame-repairs-orphaned-route.json`,
   `operator_v1/rebind-frame-inbox-route.json` and `operator_v1/refusal-codes.json` (bh-vjfwrc):
-  copied verbatim from hq-service `conformance/operator/v1` at commit d32e510 on branch
-  `wt/bead/issue/bh-hq-c9s` (a frame rebind carries the frame's registry route to its new
-  principal; `routes_carried`, `rebind_would_orphan_route`). That commit was not yet released
-  when copied: recopy from the hq-service release that carries bh-hq-c9s, do not edit.
+  copied verbatim from hq-service `conformance/operator/v1` at tag v0.1.8 (6acff66, the release
+  carrying bh-hq-c9s: a frame rebind carries the frame's registry route to its new principal;
+  `routes_carried`, `rebind_would_orphan_route`). The `refusal-codes.json` recopy also brings in
+  v0.1.7's registry changes (bh-hq-mcc), which are in the released corpus too: the
+  `rebind_policy_ambiguous` message now reads "the managed hives that admit the frame ..." and
+  `_comment` lists the `POST /manifests/{host_id}/publish/{plan,apply}` routes. No status or
+  retryable flag changed. Recopy from a later tag, do not edit.
 - `reads_v0.1.0.json`: hand-built from hq-service `store/reads.go` (the JSON tags of
   `ConfigRead`, `HistoryRead`, `EligibilityRead`, `Liveness`, `ReleaseRead`, `HiveLeaseRead`) and
   `docs/DESIGN.md` "Reads"; the config document digest is `ordered_documents_digest` of the

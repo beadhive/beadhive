@@ -100,7 +100,7 @@ def _corpus_service(name: str, *, summary: dict | None = None) -> FakeHqService:
 def _plane(fake: FakeHqService, monkeypatch) -> hq_control_plane.ApiControlPlane:
     monkeypatch.setattr(hq_authority_enforce, "enforced", lambda: False)  # a trusted fleet
     client = httpx.Client(transport=fake.transport(), base_url="http://hq")
-    return hq_control_plane.ApiControlPlane(HqServiceAdapter(client))
+    return hq_control_plane.ApiControlPlane(HqServiceAdapter(client, verifier=_passthrough))
 
 
 def _posts(fake: FakeHqService) -> list[str]:
@@ -137,12 +137,12 @@ def test_a_service_without_routes_carried_is_refused_before_the_apply(monkeypatc
     planned = plane.rebind_plan(frame="frame-a")
     assert (planned["principal_before"], planned["principal_after"]) == (BEFORE, AFTER)
     assert planned["carries_routes"] is False and planned["routes_carried"] is None
-    assert "bh-hq-c9s" in planned["apply_refused"]
+    assert "v0.1.8" in planned["apply_refused"] and "bh-hq-c9s" in planned["apply_refused"]
     head = fake.head
     with pytest.raises(hq_control_plane.ControlPlaneError) as refused:
         plane.renew(expected=fake.head, operator_key="", frame="frame-a")
     message = str(refused.value)
-    assert f"{BEFORE} -> {AFTER}" in message and "predates bh-hq-c9s" in message
+    assert f"{BEFORE} -> {AFTER}" in message and "predates hq-service v0.1.8" in message
     assert "Nothing was written" in message
     assert fake.head == head and "/authority/rebind/apply" not in _posts(fake)
 
@@ -158,14 +158,80 @@ def test_rerunning_the_rebind_repairs_an_orphaned_route(monkeypatch):
     assert plane.renew(expected=fake.head, operator_key="", frame="frame-a") == fake.head
 
 
-def test_a_service_that_derives_another_principal_is_refused(monkeypatch):
+def test_a_service_that_derives_another_principal_is_refused_by_plan_and_apply(monkeypatch):
+    """The plan says what the apply will do: both refuse, and no Gateway re-point is offered."""
     case = _corpus("rebind-frame-carries-route")
     summary = json.loads(json.dumps(case["plan"]["expect"]["body"]["summary"]))
     summary["routes_carried"][0]["principal_after"] = "frame_" + "0" * 20
     fake = _corpus_service("rebind-frame-carries-route", summary=summary)
-    with pytest.raises(hq_control_plane.ControlPlaneError, match="derives"):
-        _plane(fake, monkeypatch).renew(expected=fake.head, operator_key="", frame="frame-a")
+    plane = _plane(fake, monkeypatch)
+    planned = plane.rebind_plan(frame="frame-a")
+    assert "frame_" + "0" * 20 in planned["apply_refused"] and AFTER in planned["apply_refused"]
+    assert planned["gateway_binding"] is None
+    with pytest.raises(hq_control_plane.ControlPlaneError) as refused:
+        plane.renew(expected=fake.head, operator_key="", frame="frame-a")
+    assert str(refused.value) == planned["apply_refused"]
     assert "/authority/rebind/apply" not in _posts(fake)
+
+
+def _two_slot_service(candidate_before: str | None) -> FakeHqService:
+    """The active grant is already on the target (``cfg-2``); a candidate (another holder) is
+    rebound with it. ``summary`` is a pre-bh-hq-c9s one: the first slot's revision, no
+    ``routes_carried``. ``candidate_before`` is the candidate's revision in the CURRENT
+    authority served by ``GET /config`` (``None``: that read is not served)."""
+    fake = _corpus_service(
+        "rebind-frame-carries-route",
+        summary={"config_revision_before": "cfg-2", "config_revision_after": "cfg-2"},
+    )
+    entry = fake.operator_record["state"]["frames"]["frame-a"]
+    candidate = json.loads(json.dumps(entry["active"]))
+    candidate["authority"].update(holder_identity="host-c", instance_ref="inst-host-c")
+    entry["candidate"] = candidate
+    if candidate_before is not None:
+        current = json.loads(json.dumps(fake.operator_record["state"]))
+        current["frames"]["frame-a"]["candidate"]["authority"]["config_revision"] = candidate_before
+        fake.reads["/config"] = {
+            "authority": {"head": fake.head, "record": {"state": current}},
+        }
+    return fake
+
+
+def test_a_candidate_behind_an_already_rebound_active_is_judged_by_its_own_revision(
+    monkeypatch,
+):
+    """Review item 1: the summary's revision is the ACTIVE slot's; the candidate is still on
+    cfg-1, so its principal changes and a pre-fix service would orphan it: refused."""
+    fake = _two_slot_service("cfg-1")
+    plane = _plane(fake, monkeypatch)
+    planned = plane.rebind_plan(frame="frame-a")
+    candidate = planned["principal_slots"][1]
+    rebound = fake.operator_record["state"]["frames"]["frame-a"]["candidate"]["authority"]
+    assert candidate["slot"] == "candidate" and candidate["changes"] is True
+    assert candidate["principal_before"] == principal_of({**rebound, "config_revision": "cfg-1"})
+    assert planned["principal_slots"][0]["changes"] is False
+    assert planned["apply_refused"]
+    with pytest.raises(hq_control_plane.ControlPlaneError, match="predates hq-service v0.1.8"):
+        plane.renew(expected=fake.head, operator_key="", frame="frame-a")
+    assert "/authority/rebind/apply" not in _posts(fake)
+
+
+def test_a_candidate_whose_current_revision_cannot_be_read_is_refused(monkeypatch):
+    fake = _two_slot_service(None)
+    plane = _plane(fake, monkeypatch)
+    planned = plane.rebind_plan(frame="frame-a")
+    assert planned["principal_slots"][1]["principal_before"] is None
+    with pytest.raises(hq_control_plane.ControlPlaneError, match="predates"):
+        plane.renew(expected=fake.head, operator_key="", frame="frame-a")
+    assert "/authority/rebind/apply" not in _posts(fake)
+
+
+def test_a_candidate_already_on_the_target_renames_nothing_and_applies(monkeypatch):
+    fake = _two_slot_service("cfg-2")
+    plane = _plane(fake, monkeypatch)
+    planned = plane.rebind_plan(frame="frame-a")
+    assert planned["principal_changes"] is False and planned["apply_refused"] is None
+    assert plane.renew(expected=fake.head, operator_key="", frame="frame-a") == fake.head
+    assert plane.last_frame_rebind["principal_changes"] is False
 
 
 def test_the_services_orphan_refusal_is_actionable(monkeypatch):
@@ -186,6 +252,7 @@ def test_the_services_orphan_refusal_is_actionable(monkeypatch):
         message = str(refused.value)
         assert "rebind_would_orphan_route" in message
         assert "signed-inbox" in message and "UPDATE on hq_principal_registry" in message
+        assert "GRANT UPDATE ON hq_principal_registry" in message and "v0.1.8" in message
     assert "/authority/rebind/apply" not in _posts(fake)
 
 
@@ -283,6 +350,13 @@ def test_rebind_frame_then_renew_and_publish_registration_under_the_new_principa
 
     applied = _rebind(service, "--confirm", "--expected-revision", service.head)
     assert applied.exit_code == 0, applied.output
+    # Review item 2: the apply itself reports the rename and the re-point, --plan or not.
+    reported = _result(applied.stdout)
+    assert reported["revision"] == service.head
+    assert (reported["principal_before"], reported["principal_after"]) == (before, after)
+    assert reported["principal_changes"] is True
+    assert f"active {before} -> {after}" in applied.output
+    assert f"Gateway binding (hq-authn.json) to {after} now" in applied.output
     assert service.authority_state["frames"][FRAME]["active"]["authority"]["config_revision"] == (
         TARGET
     )
@@ -311,12 +385,14 @@ def test_a_pre_fix_service_refuses_the_apply_and_nothing_orphans(
     shown = _result(plan.stdout)
     assert (shown["principal_before"], shown["principal_after"]) == (before, after)
     assert shown["carries_routes"] is False and "bh-hq-c9s" in shown["apply_refused"]
-    assert "predates bh-hq-c9s" in plan.output
+    assert "predates hq-service v0.1.8" in plan.output
 
     head, state = service.head, json.dumps(service.authority_state, sort_keys=True)
     refused = _rebind(service, "--confirm", "--expected-revision", service.head)
     assert refused.exit_code == 1
-    assert "predates bh-hq-c9s" in refused.output and "Nothing was written" in refused.output
+    assert (
+        "predates hq-service v0.1.8" in refused.output and "Nothing was written" in refused.output
+    )
     assert ("POST", "/authority/rebind/apply") not in _calls(service)
     assert service.head == head
     assert json.dumps(service.authority_state, sort_keys=True) == state

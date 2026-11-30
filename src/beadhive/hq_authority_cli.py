@@ -402,6 +402,7 @@ def authority_cmd(
                         "mutation requires separate --operator-key"
                     )
                 key = str(operator_key) if operator_key is not None else ""
+                extra = {}
                 if action == "grant":
                     if record is None:
                         raise hq_control_plane.ControlPlaneError("grant requires operator --record")
@@ -450,11 +451,29 @@ def authority_cmd(
                         ceiling=ceiling,
                         **({"frame": frame} if frame else {}),
                     )
+                    # bh-vjfwrc: the frame's principal may have changed; say so and name the
+                    # Gateway re-point even to an operator who skipped --plan.
+                    change = getattr(plane, "last_frame_rebind", None) if frame else None
+                    if isinstance(change, dict) and change.get("principal_slots"):
+                        from .hq_rebind_principal import applied_notes
+
+                        extra = {
+                            field: change.get(field)
+                            for field in (
+                                "principal_before",
+                                "principal_after",
+                                "principal_changes",
+                                "routes_carried",
+                            )
+                        }
+                        for line in applied_notes(frame, change):
+                            typer.echo(f"⚠ {line}", err=True)
                 elif action == "bind-beadyard":
                     sha = plane.bind_beadyard(expected=expected, operator_key=key)
                 else:
                     raise hq_control_plane.ControlPlaneError("unknown authority action")
                 result = {"revision": sha}
+                result.update(extra)
         typer.echo(json.dumps(result, sort_keys=True))
     except (ValueError, OSError, RuntimeError) as exc:
         typer.echo(f"authority refused: {exc}", err=True)

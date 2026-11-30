@@ -484,18 +484,26 @@ name is orphaned unless it moves too: hq-service's registry route (every renewal
 and `bh hq publish-registration` is then refused `unprovisioned_principal`) and the frame's
 Gateway binding in `hq-authn.json`.
 
-- **`hq.route: api` (Option B).** hq-service from the release carrying `bh-hq-c9s` (the first
-  after v0.1.7) carries the frame's registry route and its liveness rows to the new principal in
-  the same commit as the authority, and lists them in the plan's `summary.routes_carried`. If it
-  cannot (a legacy signed-inbox route, the new principal already registered, or a service
-  account without `UPDATE` on `hq_principal_registry`), it refuses `rebind_would_orphan_route`
-  and writes nothing; bh prints the reason and what to do. Re-running the frame rebind on such a
-  service also repairs a frame an older hq-service already orphaned: it finds the route by
-  holder, instance, epoch and key and carries it. The Gateway binding is not hq-service's: after
-  the apply, **re-point the frame's Gateway binding (`hq-authn.json`) to `principal_after`**.
-  Against an hq-service whose plan has no `routes_carried` (older than `bh-hq-c9s`), bh refuses
-  a principal-changing frame rebind before anything is signed, instead of orphaning the frame:
-  upgrade hq-service first.
+- **`hq.route: api` (Option B).** hq-service v0.1.8 and later (`bh-hq-c9s`) carries the frame's
+  registry route and its liveness rows to the new principal in the same commit as the authority, and
+  lists them in the plan's `summary.routes_carried`. If it cannot (a legacy signed-inbox route, the
+  new principal already registered, or a service account without `UPDATE` on
+  `hq_principal_registry`), it refuses `rebind_would_orphan_route` and writes nothing; bh prints the
+  reason and what to do. Re-running the frame rebind on such a service also repairs a frame an older
+  hq-service already orphaned: it finds the route by holder, instance, epoch and key and carries it.
+  **Upgrade note:** v0.1.8's operator publication account needs `UPDATE` on `hq_principal_registry`
+  in the runtime database (hq-service `deploy/README.md`, trusted and signed fleets alike); without
+  that grant a frame rebind over a routed frame is refused `rebind_would_orphan_route` and nothing
+  is written. The Gateway binding is not hq-service's: after the apply, **re-point the frame's
+  Gateway binding (`hq-authn.json`) to `principal_after`**. The apply prints `principal_before` /
+  `principal_after` in its JSON and this instruction on stderr, so it is seen without `--plan` too.
+  Against an hq-service whose plan has no `routes_carried` (older than v0.1.8), bh refuses a frame
+  rebind that renames, or may rename, any granted slot's principal before anything is signed,
+  instead of orphaning the frame: upgrade hq-service first. Each slot is judged by its own revision
+  (a candidate behind an already-rebound active is read from the current authority; when that read
+  fails the slot counts as changing). bh cannot see the registry, so an older service is refused
+  even for a slot with no route to orphan, such as a candidate not yet admitted; that over-refusal
+  is deliberate and safe.
 - **Direct-SQL route.** The SQL route publishes the authority without touching the principal
   registry, so it refuses a frame rebind that would rename the principal
   (`rebind_would_orphan_route`, nothing published); the real fix is `bh-hdx4c7`. A rebind whose
@@ -510,12 +518,13 @@ renames it and never needs a Gateway edit.
 needs no `--confirm` and no `--operator-key`. The JSON shows the authority head the plan was made
 at (`revision`), the `next_revision`, `config_moved` and a `summary` with `config_head_before` /
 `config_head_after` and, with `--frame`, the grant's `config_revision_before` /
-`config_revision_after` and (hq-service with `bh-hq-c9s`) `routes_carried`. With `--frame` it also
-shows `principal_before` / `principal_after` (computed by bh), `principal_changes`,
-`carries_routes`, and either `gateway_binding` (the Gateway re-point the change needs) or
-`apply_refused` (the refusal the apply would meet on an hq-service that does not carry routes);
-the same sentence is printed to stderr. The SQL and Git routes publish a rebind in one step and
-refuse `--plan`.
+`config_revision_after` and (hq-service v0.1.8, `bh-hq-c9s`) `routes_carried`. With `--frame`
+it also shows `principal_before` / `principal_after` (computed by bh), per-slot
+`principal_slots`, `principal_changes`, `carries_routes`, and either `gateway_binding` (the
+Gateway re-point the change needs) or `apply_refused` (the refusal the apply would meet: an
+hq-service that does not carry routes, or one that would carry a route to another principal
+than bh derives); the same sentence is printed to stderr. The SQL and Git routes publish a rebind
+in one step and refuse `--plan`.
 
 ### Publishing a host manifest on `hq.route: api` {#publish-manifest}
 
