@@ -347,7 +347,7 @@ def release_upgrade(
                 and manifest.beadyard_id == authority.get("beadyard_id") == snapshot.beadyard_id
             ),
             **operator.describe_release_route(
-                principal, authority["epoch"], frame, deadline=budget
+                principal, authority["epoch"], frame, incarnation=authority, deadline=budget
             ),
         }
         if plane.config_store().load_snapshot().commit_revision != snapshot.commit_revision:

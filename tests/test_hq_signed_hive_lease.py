@@ -919,9 +919,10 @@ def test_hive_policy_binding_reports_self_and_another_frame(tmp_path):
         "3fhtuca3",
     )
     assert other["repair"].startswith("bh hq authority rebind --frame frame-b")
-    # bh-vjfwrc: the repair renames the frame's principal; the direct-SQL route refuses it.
-    assert "renames the frame's SQL principal" in other["repair_caveat"]
-    assert "bh-hq-c9s" in other["repair_caveat"] and "bh-hdx4c7" in other["repair_caveat"]
-    assert "hq-authn.json" in other["repair_caveat"]
+    # bh-hdx4c7: on the direct-SQL route the repair needs the SQL-only opt-in, or an api host.
+    caveat = other["repair_caveat"]
+    assert "BH_HQ_REBIND_SQL_ONLY_FLEET=1" in caveat and "bh-hdx4c7" in caveat
+    assert "cannot move to hq.route: api until bh-fkuzyn" in caveat
+    assert "hq.route: api operator host" in caveat and "hq-authn.json" in caveat
     with pytest.raises(ControlPlaneError, match="no unique current grant"):
         plane.hive_policy_binding("ah", holder_identity="host-z")

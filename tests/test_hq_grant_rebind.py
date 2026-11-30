@@ -21,6 +21,12 @@ from beadhive.hq_control_plane import ControlPlaneError, GitControlPlane, SqlCon
 NOW = 1_791_400_000.0
 
 
+@pytest.fixture(autouse=True)
+def _no_sql_only_opt_in(monkeypatch):
+    """Tests set ``BH_HQ_REBIND_SQL_ONLY_FLEET`` themselves; never inherit it."""
+    monkeypatch.delenv("BH_HQ_REBIND_SQL_ONLY_FLEET", raising=False)
+
+
 def _record(frame, host, revision):
     return {
         "authority": {
@@ -95,9 +101,11 @@ def test_rebind_frame_moves_only_that_grant_to_the_current_policy_revision(monke
     assert state["frames"]["factory"] == original["frames"]["factory"]
 
 
-def test_sql_rebind_frame_that_renames_the_principal_is_refused_and_publishes_nothing(monkeypatch):
-    """bh-vjfwrc, guard only (real fix bh-hdx4c7): the moved revision renames the frame's SQL
-    principal and the direct-SQL route cannot carry its registry route, so it is refused."""
+def test_sql_rebind_frame_that_moves_the_derived_principal_is_refused_without_the_opt_in(
+    monkeypatch,
+):
+    """bh-hdx4c7: hq-service fronts the same registry and keys a frame by its derived name,
+    so without the SQL-only opt-in the SQL route refuses and publishes nothing."""
     from beadhive.hq_rebind_principal import principal_of
 
     original = _state()
@@ -109,13 +117,31 @@ def test_sql_rebind_frame_that_renames_the_principal_is_refused_and_publishes_no
     message = str(refused.value)
     assert message.startswith("rebind_would_orphan_route: rebind --frame xeno-mac")
     assert f"{principal_of(before)} -> {principal_of(after)}" in message
-    assert "bh-hdx4c7" in message and "Nothing was changed" in message
+    assert "BH_HQ_REBIND_SQL_ONLY_FLEET=1" in message and "hq.route: api operator host" in message
+    assert "bh-fkuzyn" in message and "Nothing was changed" in message
     assert operator.published == []
     assert before["config_revision"] == "3fhtuca3"  # the loaded state is not mutated
 
 
+def test_sql_rebind_frame_with_the_sql_only_opt_in_publishes_the_moved_grant(monkeypatch):
+    """With the opt-in the rebind publishes; the frame keeps its provisioned principal."""
+    from beadhive.hq_rebind_principal import principal_of
+
+    original = _state()
+    plane, operator = _sql_plane(monkeypatch, original, {"bh-app": {"config_revision": "5newrev5"}})
+    head = plane.renew(expected="head-1", operator_key="k", frame="xeno-mac", sql_only_fleet=True)
+    assert head == "head-2"
+    before = original["frames"]["xeno-mac"]["active"]["authority"]
+    published, expected, key = operator.published[0]
+    after = published["frames"]["xeno-mac"]["active"]["authority"]
+    assert (expected, key, published["revision"]) == ("head-1", "k", 8)
+    assert after == {**before, "config_revision": "5newrev5"}
+    assert principal_of(after) != principal_of(before)
+    assert published["frames"]["factory"] == original["frames"]["factory"]
+
+
 def test_sql_rebind_frame_already_on_the_policy_revision_still_publishes(monkeypatch):
-    """No principal moves when the grant is already on the target revision: the guard passes."""
+    """Re-running a frame rebind (the grant already on the target revision) publishes again."""
     plane, operator = _sql_plane(monkeypatch, _state(), {"bh-app": {"config_revision": "3fhtuca3"}})
     assert plane.renew(expected="head-1", operator_key="k", frame="xeno-mac") == "head-2"
     published, expected, key = operator.published[0]
@@ -191,6 +217,41 @@ def test_rebind_cli_passes_frame_through(monkeypatch):
     assert CliRunner().invoke(app, base).exit_code == 0
     assert seen[0]["frame"] == "xeno-mac"
     assert "frame" not in seen[1]
+
+
+@pytest.mark.parametrize(
+    ("value", "published"),
+    [("1", True), ("true", True), ("on", True), ("", False), ("0", False), ("no", False)],
+)
+def test_sql_only_fleet_opt_in_is_read_from_the_environment(monkeypatch, value, published):
+    """``BH_HQ_REBIND_SQL_ONLY_FLEET`` is the opt-in (no CLI flag: the wire catalog stays put
+    in a patch); unset or falsy, the principal-changing rebind is refused."""
+    monkeypatch.setenv("BH_HQ_REBIND_SQL_ONLY_FLEET", value)
+    plane, operator = _sql_plane(monkeypatch, _state(), {"bh-app": {"config_revision": "5newrev5"}})
+    if published:
+        assert plane.renew(expected="head-1", operator_key="k", frame="xeno-mac") == "head-2"
+        assert len(operator.published) == 1
+    else:
+        with pytest.raises(ControlPlaneError, match="rebind_would_orphan_route"):
+            plane.renew(expected="head-1", operator_key="k", frame="xeno-mac")
+        assert operator.published == []
+
+
+def test_rebind_cli_with_the_opt_in_publishes_the_sql_frame_rebind(monkeypatch):
+    """End to end through `bh hq authority rebind --frame` on a SQL plane."""
+    plane, operator = _sql_plane(monkeypatch, _state(), {"bh-app": {"config_revision": "5newrev5"}})
+    monkeypatch.setattr(hq_operator_settings, "select_plane", lambda *_a, **_k: plane)
+    monkeypatch.delenv("BH_HQ_OPERATOR_SETTINGS", raising=False)
+    args = ["hq", "authority", "rebind", "--confirm", "--operator-key", "k", "--frame", "xeno-mac"]
+    args += ["--expected-revision", "head-1"]
+    refused = CliRunner().invoke(app, args)
+    assert refused.exit_code == 1 and "rebind_would_orphan_route" in refused.output
+    assert operator.published == []
+    monkeypatch.setenv("BH_HQ_REBIND_SQL_ONLY_FLEET", "1")
+    applied = CliRunner().invoke(app, args)
+    assert applied.exit_code == 0, applied.output
+    assert json.loads(applied.stdout)["revision"] == "head-2"
+    assert len(operator.published) == 1
 
 
 # ---- bh host eligible --hive: the binding as its own predicate ------------------------------

@@ -14,11 +14,21 @@ a route an earlier rebind orphaned. The principal still changes, so the operator
 frame's Gateway binding to ``principal_after``. Option C (mint the principal once at admission
 and carry it, so a rebind never renames it) is planned as bh-fkuzyn.
 
-This module only computes and words that; the api operator path
-(:mod:`beadhive.hq_api_operator`) and the SQL route (:class:`beadhive.hq_control_plane.
-SqlControlPlane`) act on it. Against an hq-service whose plan carries no ``routes_carried``
-(older than v0.1.8, bh-hq-c9s), and always on the direct-SQL route (its real fix is bh-hdx4c7), a
-principal-changing frame rebind is refused instead of orphaning the frame.
+This module only computes and words that for the api operator path
+(:mod:`beadhive.hq_api_operator`). Against an hq-service whose plan carries no
+``routes_carried`` (older than v0.1.8, bh-hq-c9s), a principal-changing frame rebind is refused
+instead of orphaning the frame.
+
+On the direct-SQL route (bh-hdx4c7) bh itself uses the derived name only once, to name the
+account, registry row and session/evidence tables provisioned at admission. Afterwards the frame
+logs in as that account and its registry row is found by the authenticated account and matched
+to the grant by incarnation (frame, holder, instance, epoch, key). But hq-service fronts the same
+registry and keys a frame by the derived name, and ``hq.route`` is per host, so the SQL route
+refuses a principal-changing frame rebind (:func:`sql_refusal`) unless the operator asserts
+with ``BH_HQ_REBIND_SQL_ONLY_FLEET=1`` that no frame of the HQ is served through hq-service. A
+frame rebound that way keeps its provisioned principal, which then differs from the derived one:
+it cannot move to ``hq.route: api`` until bh-fkuzyn
+(:meth:`beadhive.hq_control_plane.SqlControlPlane._refuse_principal_move`).
 """
 
 from __future__ import annotations
@@ -29,8 +39,13 @@ from typing import Any
 #: The hq-service change a principal-changing frame rebind needs, and its release.
 SERVICE_FIX = "bh-hq-c9s"
 SERVICE_RELEASE = "v0.1.8"
-#: The SQL-route follow-up that will carry the route there too.
+#: The SQL-route fix: with the opt-in a frame rebind keeps its provisioned principal.
 SQL_FIX = "bh-hdx4c7"
+#: The direct-SQL route's opt-in asserting no frame of the HQ is served through hq-service.
+#: An environment variable, not a CLI flag, so the published wire catalog is unchanged in a
+#: patch release; set it on the one rebind invocation.
+SQL_ONLY_ENV = "BH_HQ_REBIND_SQL_ONLY_FLEET"
+SQL_ONLY_FLAG = f"{SQL_ONLY_ENV}=1"
 #: The follow-up that stops a rebind from renaming the principal at all.
 MINT_ONCE = "bh-fkuzyn"
 #: hq-service's refusal when it cannot carry the route (``conformance/operator/v1``).
@@ -68,8 +83,15 @@ def _authorities(state: Any, frame: str) -> dict[str, Mapping[str, Any]]:
     return out
 
 
+def sql_only_fleet_opted_in() -> bool:
+    """Whether :data:`SQL_ONLY_ENV` is set truthy (``1``/``true``/``yes``/``on``)."""
+    import os
+
+    return os.environ.get(SQL_ONLY_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def state_moves(before: Any, after: Any, frame: str) -> list[dict[str, Any]]:
-    """Per granted slot whose principal differs between two authority states:
+    """Per granted slot whose derived principal differs between two authority states:
     ``{slot, principal_before, principal_after}``. Both states are known exactly (the SQL
     route builds the next state itself)."""
     old, new = _authorities(before, frame), _authorities(after, frame)
@@ -240,19 +262,21 @@ def orphan_refusal(frame: str, change: Mapping[str, Any]) -> str:
 
 
 def sql_refusal(frame: str, moves: list[Mapping[str, Any]]) -> str:
-    """The direct-SQL route's refusal of a principal-changing frame rebind (guard only)."""
+    """The direct-SQL route's refusal of a principal-changing frame rebind without
+    :data:`SQL_ONLY_FLAG` (bh-hdx4c7)."""
     pairs = ", ".join(
         f"{move['slot']} {move['principal_before']} -> {move['principal_after']}" for move in moves
     )
     return (
-        f"{ORPHAN_CODE}: rebind --frame {frame} would rename the frame's SQL principal "
-        f"({pairs}; sql_principal hashes config_revision) and leave its registry route under "
-        f"the old one, orphaning the frame. The direct-SQL route cannot carry the route yet "
-        f"({SQL_FIX}). Where the fleet runs hq-service, rebind the frame from an hq.route: api "
-        f"operator host against hq-service {SERVICE_RELEASE} or later ({SERVICE_FIX}), then "
-        "re-point the frame's Gateway "
-        "binding; otherwise the grant stays on its revision until "
-        f"{SQL_FIX} lands. Nothing was changed."
+        f"{ORPHAN_CODE}: rebind --frame {frame} would change the SQL principal the frame's grant "
+        f"derives ({pairs}; sql_principal hashes config_revision). hq-service keys a frame by "
+        "that name, so if this frame is served through hq-service (hq.route: api) the rebind "
+        "would orphan its registry route. Where the fleet runs hq-service, rebind the frame "
+        f"from an hq.route: api operator host against hq-service {SERVICE_RELEASE} or later "
+        f"({SERVICE_FIX}), then re-point the frame's Gateway binding. If no frame of this HQ is "
+        f"served through hq-service, re-run it with {SQL_ONLY_FLAG} set: the frame keeps its "
+        "provisioned SQL account, registry route and session tables, but cannot move to "
+        f"hq.route: api until {MINT_ONCE}. Nothing was changed."
     )
 
 
@@ -276,7 +300,18 @@ def plan_notes(change: Mapping[str, Any] | None) -> list[str]:
 
 def caveat(route: str) -> str:
     """The qualification every ``hive_policy_bound`` repair hint carries (bh-vjfwrc)."""
-    base = (
+    if route == "sql":
+        return (
+            "the frame rebind changes the SQL principal the frame's grant derives "
+            "(sql_principal hashes config_revision). On the direct-SQL route bh refuses it "
+            f"unless {SQL_ONLY_FLAG} asserts no frame of this HQ is served through hq-service "
+            f"({SQL_FIX}); the frame then keeps its provisioned SQL account and registry route, "
+            f"but cannot move to hq.route: api until {MINT_ONCE}. Where the fleet runs "
+            "hq-service, rebind from an hq.route: api operator host instead (hq-service "
+            f"{SERVICE_RELEASE} or later, {SERVICE_FIX}) and re-point the frame's Gateway "
+            f"binding ({GATEWAY_BINDING})"
+        )
+    return (
         "the frame rebind renames the frame's SQL principal (sql_principal hashes "
         f"config_revision): it needs hq-service {SERVICE_RELEASE} or later ({SERVICE_FIX}; "
         "bh refuses the apply "
@@ -284,10 +319,3 @@ def caveat(route: str) -> str:
         f"({GATEWAY_BINDING}) to the new principal; preview both principals with "
         "`bh hq authority rebind --plan --frame <frame>`"
     )
-    if route == "sql":
-        return (
-            f"{base}. On the direct-SQL route bh refuses a principal-changing frame rebind "
-            f"({SQL_FIX}): where the fleet runs hq-service, run it from an hq.route: api "
-            "operator host"
-        )
-    return base

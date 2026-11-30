@@ -479,10 +479,12 @@ Git HQ refuses `--frame`: re-grant the frame with `bh hq authority grant`.
 
 **The frame's principal changes (`bh-vjfwrc`).** The frame's SQL principal
 (`frame_<hash>`) is a hash over its grant's authority fields, `config_revision` included, so a
-`--frame` rebind that moves the revision **renames the principal**. Everything keyed by the old
+`--frame` rebind that moves the revision **renames the principal the grant derives**. On
+`hq.route: api` hq-service keys the frame by that derived name, so everything keyed by the old
 name is orphaned unless it moves too: hq-service's registry route (every renewal, evidence post
 and `bh hq publish-registration` is then refused `unprovisioned_principal`) and the frame's
-Gateway binding in `hq-authn.json`.
+Gateway binding in `hq-authn.json`. bh's own direct-SQL readers do not key the frame by it after
+admission, but they share the registry with hq-service (see below).
 
 - **`hq.route: api` (Option B).** hq-service v0.1.8 and later (`bh-hq-c9s`) carries the frame's
   registry route and its liveness rows to the new principal in the same commit as the authority, and
@@ -504,10 +506,29 @@ Gateway binding in `hq-authn.json`.
   fails the slot counts as changing). bh cannot see the registry, so an older service is refused
   even for a slot with no route to orphan, such as a candidate not yet admitted; that over-refusal
   is deliberate and safe.
-- **Direct-SQL route.** The SQL route publishes the authority without touching the principal
-  registry, so it refuses a frame rebind that would rename the principal
-  (`rebind_would_orphan_route`, nothing published); the real fix is `bh-hdx4c7`. A rebind whose
-  grant is already on the target revision renames nothing and still publishes.
+- **Direct-SQL route (`bh-hdx4c7`).** bh's own SQL readers use the derived name only once, at
+  admission, to name the frame's account (`'<principal>'@'<frame address>'`), its
+  `hq_principal_registry` row and its `frame_<principal>_<epoch>_session` / `_evidence` tables.
+  After that the frame logs in as that account, its registry row is found by the authenticated
+  account and matched to the grant by holder, instance, epoch and key, and the director's
+  failover reads the registry the same way. hq-service fronts the same registry, though, and
+  keys a frame by the name its grant derives; `hq.route` is per host, and nothing in HQ state
+  says reliably which frames hq-service serves. So the SQL route still refuses a frame rebind
+  that changes a granted slot's derived principal (`rebind_would_orphan_route`, nothing
+  published), naming both principals. Where the fleet runs hq-service, rebind the frame from an
+  `hq.route: api` operator host instead (above) and re-point its Gateway binding.
+  **SQL-only fleets:** if no frame of this HQ is served through hq-service, assert that for the
+  one invocation with `BH_HQ_REBIND_SQL_ONLY_FLEET=1 bh hq authority rebind --frame <frame>
+  ...`. The rebind then publishes and only the grant's `config_revision` moves: the frame keeps
+  its provisioned account, grants, registry row and session/evidence tables, needs no new
+  credential, and keeps renewing its session row and stays eligible. The provisioned name then
+  differs from the derived one, so **a frame rebound this way cannot move to `hq.route: api`**
+  (hq-service would look it up by the derived name, and an api rebind could not carry its
+  route) until `bh-fkuzyn`. The opt-in is an environment variable, not a flag, so the published
+  wire catalog is unchanged in a patch release. Re-running the rebind is safe, including on a
+  grant an earlier rebind already moved: a rebind that changes no derived principal publishes
+  without the opt-in and leaves the frame's route alone. `bh hq authority release-upgrade
+  check` names the incarnation's registered principal (and its tables), not the derived one.
 
 `bh host eligible --hive`'s `hive_policy_bound` repair carries this as `repair_caveat`. Option C,
 planned as `bh-fkuzyn`, mints the principal once at admission and carries it, so a rebind never
