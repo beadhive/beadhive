@@ -5,6 +5,73 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## 0.42.3 → 0.42.4 — a frame rebind on an SQL-only fleet keeps its principal (opt-in)
+
+**Read this first:**
+
+- On the direct-SQL route (`hq.route: sql`), `bh hq authority rebind --frame` still refuses a
+  principal-changing rebind by default (`rebind_would_orphan_route`, nothing published). 0.42.4
+  adds an opt-in for fleets where no frame is served through hq-service.
+- The opt-in is `BH_HQ_REBIND_SQL_ONLY_FLEET=1` (`1`, `true`, `yes` or `on`). Set it for the one
+  invocation only. Do not export it.
+- A frame rebound this way cannot move to `hq.route: api` until `bh-fkuzyn`.
+- No wire-schema change (it stays 2.38.0). Nothing else changes, and no step is needed unless you
+  rebind frame grants on the SQL route.
+
+**Who should act.** An operator who runs `bh hq authority rebind --frame` from an
+`hq.route: sql` host.
+
+### Pick the right path
+
+`hq.route` is per host, and nothing in HQ state says reliably which frames hq-service serves. The
+SQL operator writes the same `hq_principal_registry` that hq-service fronts, and hq-service keys a
+frame by the name its grant derives. A principal-changing rebind from the SQL route could therefore
+orphan a frame that is served through hq-service.
+
+- **The fleet runs hq-service (a mixed-route fleet).** Rebind from an `hq.route: api` operator host
+  against hq-service v0.1.8 or later, then re-point the frame's Gateway binding
+  (`hq-authn.json`) to `principal_after`. See the 0.42.2 → 0.42.3 section below.
+- **No frame of the HQ is served through hq-service (an SQL-only fleet).** Use the opt-in:
+
+  ```sh
+  BH_HQ_REBIND_SQL_ONLY_FLEET=1 bh hq authority rebind --frame <frame> ...
+  ```
+
+  The variable asserts that no frame is served through hq-service. Setting it for a mixed-route
+  fleet defeats the guard.
+
+### What the opt-in does
+
+- Only the grant's `config_revision` moves. The frame keeps its provisioned principal, account,
+  grants, `hq_principal_registry` row and `frame_<principal>_<epoch>_session` / `_evidence`
+  tables. It needs no new credential and no Gateway re-point, and it keeps renewing and stays
+  eligible.
+- The provisioned name now differs from the name the grant derives. That is the limit: **a frame
+  rebound this way cannot move to `hq.route: api`**, because hq-service would look it up by the
+  derived name and an api rebind could not carry its route. This stays until `bh-fkuzyn` mints the
+  principal once and carries it.
+- It is an environment variable, not a flag, so the published wire catalog does not change in a
+  patch release.
+- Re-running is safe. A rebind that changes no derived principal (a re-run on a grant an earlier
+  rebind already moved) publishes without the opt-in and leaves the frame's route alone.
+
+### `release-upgrade check` names the registered principal
+
+`bh hq authority release-upgrade check` now reports the registered principal (and its tables) for
+the current incarnation. After a rebind it used to report the grant-derived name with
+`provisioned: false`.
+
+### Known issue: `bh-24uka7`
+
+Right after any frame rebind, `accept_observation` and evidence posts can fail with `protected
+accepted receipt identity invalid` until about three new-revision beats are accepted. It
+self-heals, and no action is needed.
+
+### Supersedes a 0.42.3 note
+
+The 0.42.3 note that the direct-SQL route only refuses a principal-changing rebind is superseded
+by this section. See [HQ.md](HQ.md#authority-rebind) for the rebind section in full.
+
 ## 0.42.2 → 0.42.3 — a frame rebind no longer orphans the frame (needs hq-service v0.1.8)
 
 **Read this first:**
@@ -50,7 +117,8 @@ Its operator publication account needs `GRANT UPDATE ON hq_principal_registry` (
 - The `hive_policy_bound` repair hint from `bh host eligible --hive` now carries a
   `repair_caveat` that says the rebind renames the principal.
 - The direct-SQL route refuses a principal-changing frame rebind (`rebind_would_orphan_route`,
-  nothing published). The real fix there is `bh-hdx4c7`.
+  nothing published). The real fix there is `bh-hdx4c7`; 0.42.4 adds an opt-in for SQL-only
+  fleets (see the 0.42.3 → 0.42.4 section above).
 
 ### After a rebind that changes the principal
 
