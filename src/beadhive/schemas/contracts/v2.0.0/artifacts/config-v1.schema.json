@@ -5507,6 +5507,16 @@
           "title": "Runtime",
           "type": "string"
         },
+        "state_push": {
+          "default": "sync",
+          "description": "Where assign/submit run their best-effort bead-state push: sync (inline, the verb waits) | background (a detached child that coalesces with other pushes for the same store and logs to <bh home>/logs/state-push.log). The push's pre-transfer `dolt fsck` scans the whole store, so on a large store it is minutes of CPU per verb.",
+          "enum": [
+            "sync",
+            "background"
+          ],
+          "title": "State Push",
+          "type": "string"
+        },
         "validate": {
           "additionalProperties": {
             "type": "string"

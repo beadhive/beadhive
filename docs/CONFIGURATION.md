@@ -1509,6 +1509,19 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.state_push` — where assign and submit push bead state {#work-state-push}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.state_push` | `sync` | `sync`, `background`; per hive or global | `bh work assign` and `bh work submit` end with a best-effort push of the hive's bead state to its Dolt remote. `sync` runs it inline: the verb waits and prints `⚠ state push failed` on failure. `background` starts a detached child instead and the verb returns at once. The child takes the same push path and appends its outcome to `<bh home>/logs/state-push.log`. Children for the same store coalesce: at most one pushes while one more waits, so a burst of verbs costs at most two pushes. Rollback: `sync`. |
+
+Why it matters: `bd dolt push` runs `dolt fsck` over the whole local store before it transfers
+anything, so each push costs CPU in proportion to the store, not to the change. On the
+factory's `bh` store (about 4 GB, December 2026) that is about 5 minutes of one core per push,
+which was almost all of a 5-minute `bh work assign` (bh-ez4hp4). In `background` mode a failed
+push no longer prints in the verb; read the log, and `bh hive sync remotes <hive> --push`
+retries by hand.
+
 ## `work.runtime` — what wakes the lifecycle
 
 | Key | Default | Values | Meaning |

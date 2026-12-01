@@ -350,6 +350,8 @@ work:
                                  # local (--no-ff merge, default) | pr (push + GitHub PR;
                                  # PR-only-main repos — see "PR-governed landing" below)
   push_remote: origin            # remote branch pushes target (submit's gh:* publish + landing: pr)
+  state_push: sync               # sync | background: where assign/submit push bead state
+                                 # (see CONFIGURATION.md "work.state_push")
   integration_branch: "main"     # base the bead branch is measured against
   max_commits: 10                # submit rejects more commits than this over base
   enforce_signing: false         # true: merge refuses ANY commit in the range that isn't
