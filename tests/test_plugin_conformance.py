@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
@@ -74,7 +75,11 @@ def _definition(name: str) -> Draft202012Validator:
 
 
 class ScriptedChannel:
-    """A plugin's channel driven synchronously: ``recv`` asks ``answer`` what the host sends."""
+    """A plugin's channel driven synchronously: ``recv`` asks ``answer`` what the host sends.
+
+    Tests serve it with ``read_ahead=False``, so the plugin reads only when it blocks and a test
+    can see exactly where it blocked.
+    """
 
     def __init__(self, script: list[dict[str, Any]], answer=None) -> None:
         self.script = list(script)
@@ -166,6 +171,16 @@ def test_every_recorded_message_validates_and_the_checker_has_teeth() -> None:
         for problem in COMPAT.plugin_conformance_errors(unanswered, release.artifacts)
     )
 
+    # Each method comes only from the side allowed to send it.
+    reversed_judge = deepcopy(fixtures)
+    judge = next(c for c in reversed_judge["sessions"] if c["name"] == "host-judge-deterministic")
+    entry = next(e for e in judge["exchange"] if e["message"].get("method") == "host/judge")
+    entry["from"] = "host"
+    assert any(
+        "host/judge is sent by the plugin, not host" in problem
+        for problem in COMPAT.plugin_conformance_errors(reversed_judge, release.artifacts)
+    )
+
     # Within a major a published case is never dropped.
     fewer = deepcopy(fixtures)
     fewer["sessions"] = fewer["sessions"][1:]
@@ -173,6 +188,43 @@ def test_every_recorded_message_validates_and_the_checker_has_teeth() -> None:
         f"conformance case {fixtures['sessions'][0]['name']!r} removed"
     ]
     assert COMPAT.plugin_conformance_compatibility_errors(fixtures, fixtures) == []
+
+
+def _refusal_session(path: Any) -> dict[str, Any]:
+    spec = {"main": "/repo", "branch": "b", "path": path, "identity": "a"}
+    call = {"capability": "worktree.manager@1", "method": "create", "args": {"spec": spec}}
+    error = {"code": -32602, "message": "<text>"}
+    return {
+        "name": "refusal",
+        "exchange": [
+            {"from": "host", "message": _request(1, "capability/call", call)},
+            {"from": "plugin", "message": {"jsonrpc": "2.0", "id": 1, "error": error}},
+        ],
+    }
+
+
+def test_the_checker_exempts_refusals_only_the_path_codec_explains() -> None:
+    release = COMPAT.load_repository(COMPAT.FilesystemReader(ROOT)).latest
+    fixtures = _fixtures()
+    escaped_utf8 = {"bytes": base64.b64encode(b"/wt/a").decode("ascii")}
+    exempt = {**fixtures, "sessions": [_refusal_session(escaped_utf8)]}
+    assert COMPAT.plugin_conformance_errors(exempt, release.artifacts) == []
+    plain = {**fixtures, "sessions": [_refusal_session("/wt/a")]}
+    assert COMPAT.plugin_conformance_errors(plain, release.artifacts) == [
+        "session refusal #1: -32602 for params the payload schema accepts"
+    ]
+
+
+def test_a_python_version_mismatch_is_named_not_reported_as_stale(tmp_path: Path) -> None:
+    wire = tmp_path / "docs" / "schemas" / "wire"
+    shutil.copytree(RELEASE, wire / RELEASE.name)
+    shutil.copy(RELEASE.parent / "index.json", wire / "index.json")
+    published = wire / RELEASE.name / REC.FILENAME
+    document = json.loads(published.read_text(encoding="utf-8"))
+    document["recorded_with"]["python"] = "3.0"
+    published.write_bytes(REC.dumps(document))
+    problems = REC.problems(wire)
+    assert any("was recorded with Python 3.0" in problem for problem in problems), problems
 
 
 @pytest.fixture
@@ -270,7 +322,7 @@ def test_a_plugin_sends_no_reverse_request_the_host_did_not_offer() -> None:
     plugin = REC._probe_plugin(b"{}")
     query = choice_request(CHOICE, model=None)
     channel = ScriptedChannel([_initialize(), _probe_ask(2, query)])
-    assert plugin.serve(channel) == 0
+    assert plugin.serve(channel, read_ahead=False) == 0
     assert [message.get("method") for message in channel.sent] == [None, None]
     error = channel.sent[1]["error"]
     assert error["code"] == REC.PORT_ERROR and error["data"]["kind"] == "HostCallError"
@@ -294,7 +346,7 @@ def test_a_cancel_reaches_a_plugin_waiting_on_its_reverse_call() -> None:
     cancel = {"jsonrpc": "2.0", "method": "$/cancel", "params": {"id": 2}}
     channel = ScriptedChannel([_initialize(host_methods=("host/judge",)), _probe_ask(2, query)])
     channel.script.append(cancel)  # read while the plugin waits for its host/judge result
-    assert plugin.serve(channel) == 0
+    assert plugin.serve(channel, read_ahead=False) == 0
     assert channel.sent[1]["method"] == "host/judge"
     assert channel.sent[2] == {
         "jsonrpc": "2.0",
@@ -305,7 +357,7 @@ def test_a_cancel_reaches_a_plugin_waiting_on_its_reverse_call() -> None:
     late = {"jsonrpc": "2.0", "id": 1, "result": {"schema": "bh-judge/1", "type": "response"}}
     initialize = _initialize(host_methods=("host/judge",))
     channel = ScriptedChannel([initialize, late, _request(3, "ping")])
-    assert plugin.serve(channel) == 0
+    assert plugin.serve(channel, read_ahead=False) == 0
     assert channel.sent[-1] == {"jsonrpc": "2.0", "id": 3, "result": {}}
 
 
@@ -357,7 +409,7 @@ def test_a_reader_stream_stops_at_its_window_until_credit_returns() -> None:
 
     read = {"reader": "count", "root": "/repo", "options": {}, "batch": 1, "window": 3}
     channel = ScriptedChannel([_initialize(), _request(2, "reader/read", read)], credit)
-    assert _reader_server(7).serve(channel) == 0
+    assert _reader_server(7).serve(channel, read_ahead=False) == 0
     # The plugin reads stdin only once its window is spent, and resumes by exactly the credit
     # returned; the final ReadResult costs no credit.
     assert blocked_at == [3, 5]
@@ -376,7 +428,7 @@ def test_the_window_defaults_to_eight_batches() -> None:
 
     read = {"reader": "count", "root": "/repo", "options": {}, "batch": 2}
     channel = ScriptedChannel([_initialize(), _request(2, "reader/read", read)], stop)
-    assert _reader_server(100).serve(channel) == 0
+    assert _reader_server(100).serve(channel, read_ahead=False) == 0
     assert blocked_at == [REC.DEFAULT_WINDOW] == [8]
     read_params = PROTOCOL["$defs"]["ReadParams"]["properties"]
     assert read_params["window"]["default"] == REC.DEFAULT_WINDOW
@@ -390,7 +442,7 @@ def test_a_cancel_reaches_a_stream_that_waits_for_credit() -> None:
     channel = ScriptedChannel(
         [_initialize(), _request(2, "reader/read", read), cancel, stale, _request(3, "ping")]
     )
-    assert _reader_server(10).serve(channel) == 0
+    assert _reader_server(10).serve(channel, read_ahead=False) == 0
     assert _batches(channel) == 2
     assert channel.sent[3]["error"]["code"] == REC.CANCELLED
     # Credit for a stream that is no longer running is ignored.
@@ -411,9 +463,152 @@ def test_recorded_reader_sessions_never_exceed_the_window() -> None:
                 assert windows[request] >= 0, name
             elif message.get("method") == "reader/credit":
                 windows[message["params"]["request"]] += message["params"]["batches"]
-        credits = [e for e in exchange if e["message"].get("method") == "reader/credit"]
+        read = next(e["message"] for e in exchange if e["message"].get("method") == "reader/read")
+        threshold = (read["params"]["window"] + 1) // 2
+        credits = [
+            e["message"]["params"]["batches"]
+            for e in exchange
+            if e["message"].get("method") == "reader/credit"
+        ]
         items = [e for e in exchange if e["message"].get("method") == "reader/items"]
-        assert len(credits) == len(items) > 1, name  # one credit back per batch consumed
+        # Credit is coalesced: one notification per ceil(window / 2) batches consumed.
+        assert credits and all(batches == threshold for batches in credits), name
+        assert sum(credits) == len(items) - len(items) % threshold, name
+    git = [
+        e["message"]["params"]["batches"]
+        for e in _session("beadlog-reader-git")["exchange"]
+        if e["message"].get("method") == "reader/credit"
+    ]
+    assert git == [2, 2]  # window 4: the fixture shows coalescing
+
+
+def test_the_host_coalesces_credit_to_half_the_window() -> None:
+    sent: list[int] = []
+
+    def script(host: Any) -> None:
+        host.request("initialize", _initialize()["params"])
+        read = {"reader": "count", "root": "/repo", "options": {}, "batch": 1, "window": 7}
+        host.request("reader/read", read)
+        sent.extend(
+            entry["message"]["params"]["batches"]
+            for entry in host.log
+            if entry["message"].get("method") == "reader/credit"
+        )
+
+    REC.run_in_process(_reader_server(20), script)
+    assert sent == [4, 4, 4, 4, 4]  # ceil(7 / 2) = 4 batches per credit notification
+
+
+@pytest.mark.parametrize("value", [True, "8", 0, 1025])
+def test_window_and_batch_are_typed_as_the_schema_types_them(value: Any) -> None:
+    for name in ("window", "batch"):
+        if name == "batch" and value == 1025:
+            value = 10001
+        read = {"reader": "count", "root": "/repo", "options": {}, name: value}
+        assert list(_definition("ReadParams").iter_errors(read)), (name, value)
+        channel = ScriptedChannel([_initialize(), _request(2, "reader/read", read)])
+        assert _reader_server(1).serve(channel, read_ahead=False) == 0
+        assert channel.sent[1]["error"]["code"] == REC.INVALID_PARAMS, (name, value)
+
+
+PIPE_PLUGIN = """
+import sys, importlib.util
+spec = importlib.util.spec_from_file_location("rec", sys.argv[1])
+REC = importlib.util.module_from_spec(spec); sys.modules["rec"] = REC; spec.loader.exec_module(REC)
+class Item:
+    def __init__(self, n): self.n = n
+    def to_json(self): return {"n": self.n, "pad": "x" * 200}
+class Reader:
+    name = "count"; version = "1"; categories = ("change",)
+    def read(self, request): return (Item(n) for n in range(int(sys.argv[2])))
+server = REC.PluginServer(plugin_id="p", plugin_version="1.0.0", manifest=b"{}",
+                          readers={"count": Reader()})
+sys.exit(server.serve(REC.StdioChannel(sys.stdin.buffer, sys.stdout.buffer)))
+"""
+
+
+def test_a_full_window_streams_over_real_pipes(tmp_path: Path) -> None:
+    """Review B1: window 1,024 with batch 1 once deadlocked over pipes; it must complete."""
+    plugin = tmp_path / "pipe_plugin.py"
+    plugin.write_text(PIPE_PLUGIN, encoding="utf-8")
+    total = 2 * REC.MAX_WINDOW + 100
+    script = str(ROOT / "scripts" / "record_plugin_conformance.py")
+    process = subprocess.Popen(
+        [sys.executable, str(plugin), script, str(total)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    outcome: dict[str, Any] = {"items": 0}
+
+    def run() -> None:
+        assert process.stdin is not None and process.stdout is not None
+        host = REC.HostSession(REC.StdioChannel(process.stdout, process.stdin))
+        host.request("initialize", _initialize()["params"])
+
+        def count(items: list[dict[str, Any]]) -> None:
+            outcome["items"] += len(items)
+
+        read = {"reader": "count", "root": "/repo", "options": {}, "batch": 1}
+        read["window"] = REC.MAX_WINDOW
+        outcome["reply"] = host.request("reader/read", read, on_items=count)
+
+    watchdog = threading.Thread(target=run, daemon=True)
+    watchdog.start()
+    watchdog.join(120)  # a deadlock guard, not a timing assertion
+    try:
+        assert not watchdog.is_alive(), f"stalled after {outcome['items']} items"
+        assert outcome["reply"]["result"] == {"count": total}
+        assert outcome["items"] == total
+        assert process.stdin is not None
+        process.stdin.close()  # EOF ends the plugin cleanly
+        assert process.wait(60) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()  # the one process this test started
+        process.wait()
+
+
+def test_a_cancel_reaches_a_plugin_that_still_has_credit() -> None:
+    """With its input read ahead, the plugin sees $/cancel before its window is spent."""
+    arrived = threading.Event()
+
+    class Waiting:
+        name = "count"
+        version = "1"
+        categories = ("change",)
+
+        def read(self, request: Any) -> Iterator[_Item]:
+            del request
+            yield _Item(0)
+            # Hold the second item until the host's $/cancel has reached the plugin's input.
+            assert arrived.wait(60), "the cancel never arrived"
+            yield _Item(1)
+            yield _Item(2)
+
+    server = REC.PluginServer(
+        plugin_id="test", plugin_version="1.0.0", manifest=b"{}", readers={"count": Waiting()}
+    )
+    host_end, plugin_end = REC.channel_pair()
+
+    def note(message: dict[str, Any]) -> None:
+        if message.get("method") == "$/cancel":
+            arrived.set()
+
+    thread = threading.Thread(
+        target=lambda: server.serve(REC.ReadAhead(plugin_end, on_receive=note)), daemon=True
+    )
+    thread.start()
+    host_end.send(_initialize())
+    assert "result" in host_end.recv()
+    read = {"reader": "count", "root": "/repo", "options": {}, "batch": 1, "window": 100}
+    host_end.send(_request(2, "reader/read", read))
+    assert host_end.recv()["method"] == "reader/items"
+    host_end.send({"jsonrpc": "2.0", "method": "$/cancel", "params": {"id": 2}})
+    reply = host_end.recv()
+    assert reply["error"]["code"] == REC.CANCELLED  # no second batch: 99 credits were unused
+    host_end.close()
+    thread.join(60)
+    assert not thread.is_alive()
 
 
 # -- rule 3: paths that are not valid UTF-8 ------------------------------------------------------
@@ -462,7 +657,7 @@ def test_a_receiver_refuses_a_non_canonical_path_as_invalid_params() -> None:
     escaped = {"bytes": base64.b64encode(b"/repo").decode("ascii")}
     read = {"reader": "count", "root": escaped, "options": {}}
     channel = ScriptedChannel([_initialize(), _request(2, "reader/read", read)])
-    assert _reader_server(1).serve(channel) == 0
+    assert _reader_server(1).serve(channel, read_ahead=False) == 0
     assert channel.sent[1]["error"]["code"] == REC.INVALID_PARAMS
 
 
@@ -488,8 +683,8 @@ def test_a_non_utf8_worktree_path_crosses_the_boundary(scratch: Path) -> None:
         call = {"capability": "worktree.manager@1", "method": "create", "args": {"spec": spec}}
         port.validate(call)
         replies.append(host.request("capability/call", call))
-        # Without an identity the handle derives one from the path's name: a plain string
-        # that is not valid Unicode has no wire form, so the reply fails closed (-32603).
+        # Without an identity the handle would derive one from the path's non-UTF-8 name,
+        # which has no wire form: the spec is refused (-32602) before the provider runs.
         unnamed = {**spec, "branch": "wt/unnamed", "identity": ""}
         unnamed["path"] = REC.path_to_wire(target + b"-unnamed")
         call = {"capability": "worktree.manager@1", "method": "create", "args": {"spec": unnamed}}
@@ -501,7 +696,15 @@ def test_a_non_utf8_worktree_path_crosses_the_boundary(scratch: Path) -> None:
     handle = replies[0]["result"]["value"]
     assert handle["path"] == spec["path"]
     assert os.path.isdir(target)
-    assert replies[1]["error"]["code"] == REC.INTERNAL_ERROR
+    assert replies[1]["error"]["code"] == REC.INVALID_PARAMS
+    assert not os.path.exists(target + b"-unnamed")
+    branches = subprocess.run(
+        ["git", "-C", str(scratch / "repo"), "branch", "--list", "wt/unnamed"],
+        check=True,
+        capture_output=True,
+        env=REC.git_env(),
+    ).stdout
+    assert branches == b""
     listing = subprocess.run(
         ["git", "-C", str(scratch / "repo"), "worktree", "list", "--porcelain", "-z"],
         check=True,

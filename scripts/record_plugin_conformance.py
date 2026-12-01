@@ -75,9 +75,11 @@ NOT_INITIALIZED = -32003
 CANCELLED = -32004
 UNKNOWN_TARGET = -32005
 
-#: ``reader/read`` defaults when the host omits ``batch`` / ``window`` (plugin-protocol:1).
+#: ``reader/read`` defaults when the host omits ``batch`` / ``window``, and their schema bounds.
 DEFAULT_BATCH = 256
 DEFAULT_WINDOW = 8
+MAX_BATCH = 10000
+MAX_WINDOW = 1024
 
 #: Reverse (plugin-to-host) request methods a host may offer in ``initialize``.
 HOST_METHODS = ("host/judge",)
@@ -201,6 +203,14 @@ def decode_message(line: bytes) -> dict[str, Any]:
     return message
 
 
+def _bounded(params: Mapping[str, Any], name: str, default: int, maximum: int) -> int:
+    """An integer parameter as plugin-protocol:1 types it: 1..maximum, never a bool."""
+    value = params.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        raise WireValueError(f"{name} must be an integer from 1 to {maximum}")
+    return value
+
+
 def _ok(rid: Any, result: Any) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
@@ -272,6 +282,74 @@ def channel_pair() -> tuple[QueueChannel, QueueChannel]:
 
 class ProtocolError(RuntimeError):
     """The peer broke bh-plugin/1."""
+
+
+_NOTHING: Any = object()
+
+
+class ReadAhead:
+    """The full-duplex rule: a thread reads the peer's messages whatever this side is writing.
+
+    A side that reads only between its own writes can deadlock over real pipes: both block
+    writing into full pipe buffers and neither reads. Wrapping a channel in ``ReadAhead`` keeps
+    its input drained into a queue, so a pending write never stops reading, and ``poll`` lets
+    the owner apply what has arrived (credit, ``$/cancel``) without blocking.
+    """
+
+    def __init__(
+        self,
+        channel: Channel,
+        *,
+        timeout: float | None = None,
+        on_receive: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self._channel = channel
+        self._timeout = timeout
+        self._on_receive = on_receive
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._eof = False
+        thread = threading.Thread(target=self._run, name="bh-plugin-read-ahead", daemon=True)
+        thread.start()
+
+    def _run(self) -> None:
+        try:
+            while True:
+                message = self._channel.recv()
+                self._queue.put(message)
+                if message is None:
+                    return
+                if self._on_receive is not None:
+                    self._on_receive(message)
+        except BaseException as exc:  # noqa: BLE001 - handed to the reading side
+            self._queue.put(exc)
+
+    def _take(self, item: Any) -> dict[str, Any] | None:
+        if isinstance(item, BaseException):
+            self._eof = True
+            raise item
+        if item is None:
+            self._eof = True
+        return typing.cast("dict[str, Any] | None", item)
+
+    def send(self, message: dict[str, Any]) -> None:
+        self._channel.send(message)
+
+    def recv(self) -> dict[str, Any] | None:
+        if self._eof:
+            return None
+        try:
+            return self._take(self._queue.get(timeout=self._timeout))
+        except queue.Empty:
+            raise ProtocolError("the peer sent nothing: a deadlock or a hung peer") from None
+
+    def poll(self) -> Any:
+        """The next message already received, or ``_NOTHING`` without waiting."""
+        if self._eof:
+            return None
+        try:
+            return self._take(self._queue.get_nowait())
+        except queue.Empty:
+            return _NOTHING
 
 
 # -- payloads: the codec of a generated port ---------------------------------------------------
@@ -349,6 +427,7 @@ class ServedPort:
 
     port: Any
     provider: Any
+    _validator: Any = field(default=None, init=False, repr=False)
 
     @property
     def ref(self) -> str:
@@ -364,6 +443,16 @@ class ServedPort:
         }
 
     def call(self, method: str, args: Mapping[str, Any]) -> Any:
+        # Refuse what the port artifact refuses (-32602) before the provider runs: an effect
+        # must never precede a refusal (a spec with a bytes-form path and no identity).
+        if self._validator is None:
+            from jsonschema import Draft202012Validator
+
+            self._validator = Draft202012Validator(_generator().render_port(self.port))
+        call = {"capability": self.ref, "method": method, "args": dict(args)}
+        problem = next(iter(self._validator.iter_errors(call)), None)
+        if problem is not None:
+            raise WireValueError(f"{method}: args do not match {self.ref}: {problem.message}")
         members = _generator()._signature_members(vars(self.port.protocol)[method])
         unknown = sorted(set(args) - {name for name, _, _ in members})
         if unknown:
@@ -412,12 +501,13 @@ class ServedMethods:
 # -- the plugin side -----------------------------------------------------------------------------
 
 
-class _Cancelled(Exception):
-    pass
+class _Cancelled(BaseException):
+    """The current host request was cancelled. A BaseException, so a provider's
+    ``except Exception`` cannot swallow it."""
 
 
-class _HostGone(Exception):
-    pass
+class _HostGone(BaseException):
+    """The host closed the plugin's stdin."""
 
 
 class HostCallError(RuntimeError):
@@ -437,10 +527,12 @@ class _Stream:
 class PluginServer:
     """The plugin side of bh-plugin/1, serving Python objects over one channel.
 
-    It answers host requests in arrival order. Whenever it waits (for ``reader/credit`` with
-    the window spent, or for the result of its own reverse request) it keeps reading: credit and
-    ``$/cancel`` notifications apply at once, and a host request that arrives meanwhile is
-    queued until the current one is answered.
+    It answers host requests in arrival order. Its input is read by a thread
+    (:class:`ReadAhead`), so a pending write never stops it reading: before each batch it
+    applies whatever credit and ``$/cancel`` have arrived, and it blocks only when its window
+    is spent or it waits for its own reverse request. A host request that arrives meanwhile is
+    queued until the current one is answered. ``serve(..., read_ahead=False)`` reads only when
+    it blocks; tests use it to drive the server synchronously.
     """
 
     def __init__(
@@ -473,7 +565,9 @@ class PluginServer:
 
     # -- the loop ------------------------------------------------------------------------------
 
-    def serve(self, channel: Channel) -> int:
+    def serve(self, channel: Channel, *, read_ahead: bool = True) -> int:
+        if read_ahead and not isinstance(channel, ReadAhead):
+            channel = ReadAhead(channel)
         self._channel = channel
         while True:
             message = self._inbox.popleft() if self._inbox else channel.recv()
@@ -484,6 +578,9 @@ class PluginServer:
             rid = message["id"]
             if message.get("method") == "shutdown":
                 channel.send(_ok(rid, None))
+                # shutdown is followed by EOF: wait for it, so the input thread ends first.
+                while channel.recv() is not None:
+                    pass
                 return 0
             self._current = rid
             try:
@@ -501,9 +598,20 @@ class PluginServer:
                 channel.send(_fail(rid, INTERNAL_ERROR, f"the reply has no wire form: {exc}"))
 
     def _pump(self) -> None:
-        """Read one message while busy, applying notifications and holding new requests."""
+        """Read one message while busy (blocking), applying it."""
         assert self._channel is not None
-        message = self._channel.recv()
+        self._apply(self._channel.recv())
+
+    def _drain(self) -> None:
+        """Apply every message that has already arrived, without blocking."""
+        poll = getattr(self._channel, "poll", None)
+        if poll is None:
+            return
+        while (message := poll()) is not _NOTHING:
+            self._apply(message)
+
+    def _apply(self, message: dict[str, Any] | None) -> None:
+        """Apply one message read while busy: notifications at once, new requests held."""
         if message is None:
             raise _HostGone
         method = message.get("method")
@@ -625,7 +733,7 @@ class PluginServer:
             raise WireValueError("args must be an object")
         try:
             value = served.call(method, args)
-        except (_Cancelled, _HostGone, WireValueError):
+        except WireValueError:
             raise
         except Exception as exc:  # noqa: BLE001 - every port failure crosses as a typed error
             data = served.error(exc) or {"kind": type(exc).__name__}
@@ -638,10 +746,8 @@ class PluginServer:
         reader = self.readers.get(params["reader"])
         if reader is None:
             return _fail(rid, UNKNOWN_TARGET, f"no reader {params['reader']!r}")
-        batch_size = int(params.get("batch", DEFAULT_BATCH))
-        window = int(params.get("window", DEFAULT_WINDOW))
-        if batch_size < 1 or window < 1:
-            raise WireValueError("batch and window must be at least 1")
+        batch_size = _bounded(params, "batch", DEFAULT_BATCH, MAX_BATCH)
+        window = _bounded(params, "window", DEFAULT_WINDOW, MAX_WINDOW)
         request = ReadRequest(
             Path(path_from_wire(params["root"])), params["options"], params.get("cursor")
         )
@@ -657,8 +763,6 @@ class PluginServer:
                     batch = []
             if batch:
                 self._emit(rid, stream, batch)
-        except (_Cancelled, _HostGone):
-            raise
         except Exception as exc:  # noqa: BLE001 - a reader failure ends the stream, typed
             return _fail(rid, PORT_ERROR, str(exc), {"kind": type(exc).__name__})
         finally:
@@ -668,6 +772,7 @@ class PluginServer:
     def _emit(self, rid: int, stream: _Stream, items: list[dict[str, Any]]) -> None:
         """Send one batch, spending one credit; with none left, wait for ``reader/credit``."""
         assert self._channel is not None
+        self._drain()
         self._check_cancelled()
         while stream.credit == 0:
             self._pump()
@@ -697,9 +802,10 @@ class PluginServer:
 class HostSession:
     """The host side of one connection, logged as the host sees it.
 
-    While a request of its own is outstanding the host keeps reading the plugin's stdout: it
-    serves reverse requests (``host/judge`` when it has a judge and offered it in
-    ``initialize``), consumes ``reader/items`` and returns one credit per batch consumed. The
+    Its input is read by a thread (:class:`ReadAhead`, the full-duplex rule). While a request
+    of its own is outstanding it serves reverse requests (``host/judge`` when it has a judge and
+    offered it in ``initialize``), consumes ``reader/items`` and returns credit coalesced: one
+    ``reader/credit`` once it has consumed ``ceil(window / 2)`` batches since the last one. The
     log interleaves both directions in the order the host received and sent them, which is
     deterministic for a conforming plugin.
     """
@@ -709,13 +815,16 @@ class HostSession:
         self.judge = judge
         self.log: list[dict[str, Any]] = []
         self._ids = itertools.count(1)
+        self._input: ReadAhead | None = None
 
     def _send(self, message: dict[str, Any]) -> None:
         self.log.append({"from": "host", "message": message})
         self.channel.send(message)
 
     def _recv(self) -> dict[str, Any]:
-        message = self.channel.recv()
+        if self._input is None:
+            self._input = ReadAhead(self.channel, timeout=CHANNEL_TIMEOUT_SECONDS)
+        message = self._input.recv()
         if message is None:
             raise ProtocolError("the plugin closed its stdout")
         self.log.append({"from": "plugin", "message": message})
@@ -734,6 +843,11 @@ class HostSession:
         if params is not None:
             message["params"] = params
         self._send(message)
+        window = DEFAULT_WINDOW
+        if method == "reader/read" and params is not None:
+            window = int(params.get("window", DEFAULT_WINDOW))
+        threshold = (window + 1) // 2  # ceil(window / 2): the plugin can never starve
+        consumed = 0
         while True:
             reply = self._recv()
             kind = reply.get("method")
@@ -746,7 +860,10 @@ class HostSession:
                     raise ProtocolError("reader/items for a request that is not reading")
                 if on_items is not None:
                     on_items(reply["params"]["items"])
-                self._send(_note("reader/credit", {"request": rid, "batches": 1}))
+                consumed += 1
+                if consumed >= threshold:
+                    self._send(_note("reader/credit", {"request": rid, "batches": consumed}))
+                    consumed = 0
             elif "id" in reply:
                 self._send(self._serve(reply, rid))
 
@@ -1240,8 +1357,8 @@ SESSIONS: tuple[Session, ...] = (
         name="beadlog-reader-docs",
         description=(
             "The `docs` beadlog reader: header options, then one read in batches of 1 with a "
-            "credit window of 2 (the host returns one credit per batch it consumed), then a "
-            "read of a reader the plugin does not serve (-32005), shutdown."
+            "credit window of 2 (the host returns credit after every ceil(2 / 2) = 1 batch), "
+            "then a read of a reader the plugin does not serve (-32005), shutdown."
         ),
         provider="beadlog_sources.docs_reader:DocsReader",
         manifest_text=_manifest(
@@ -1257,9 +1374,9 @@ SESSIONS: tuple[Session, ...] = (
     Session(
         name="beadlog-reader-git",
         description=(
-            "The `git` beadlog reader: header options, then one read in batches of 2 with a "
-            "credit window of 1 (stop-and-wait), then a read of a reader the plugin does not "
-            "serve (-32005), shutdown."
+            "The `git` beadlog reader: header options, then one read in batches of 1 with a "
+            "credit window of 4 (the host returns credit coalesced, 2 batches at a time), then "
+            "a read of a reader the plugin does not serve (-32005), shutdown."
         ),
         provider="beadlog_sources.git_reader:GitReader",
         manifest_text=_manifest(
@@ -1269,7 +1386,7 @@ SESSIONS: tuple[Session, ...] = (
             "read the commit history and tags",
         ),
         plugin=_reader_plugin("git"),
-        script=_reader_script("git", READER_OPTIONS, batch=2, window=1),
+        script=_reader_script("git", READER_OPTIONS, batch=1, window=4),
         repository=REPOSITORY,
     ),
     Session(
@@ -1416,7 +1533,17 @@ def problems(wire: Path = WIRE) -> list[str]:
         found.append("two recordings differ: a session is not deterministic")
     target = release / FILENAME
     if not target.is_file() or target.read_bytes() != first:
-        found.append(f"{target.relative_to(wire.parents[2])} is stale")
+        current = f"{sys.version_info.major}.{sys.version_info.minor}"
+        recorded = None
+        if target.is_file():
+            recorded = json.loads(target.read_bytes()).get("recorded_with", {}).get("python")
+        if recorded is not None and recorded != current:
+            found.append(
+                f"{target.relative_to(wire.parents[2])} was recorded with Python {recorded} and "
+                f"this is Python {current}: check or re-record under Python {recorded}"
+            )
+        else:
+            found.append(f"{target.relative_to(wire.parents[2])} is stale")
     manifest = json.loads((release / "release.json").read_text(encoding="utf-8"))
     major = int(str(manifest["release_version"]).split(".", 1)[0])
     entry = {"id": ARTIFACT_ID, "contract_version": major, "path": FILENAME}

@@ -17,6 +17,8 @@ baseline, so the candidate's first supported release is validated as the new bas
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -1246,6 +1248,48 @@ def _first_error(validator: Draft202012Validator, value: Any) -> str | None:
     return f"{location or '$'}: {errors[0].message}"
 
 
+#: Who may send each bh-plugin/1 method (requests and notifications).
+_SENDER = {
+    "initialize": "host",
+    "shutdown": "host",
+    "ping": "host",
+    "capability/call": "host",
+    "reader/read": "host",
+    "reader/header-options": "host",
+    "lifecycle/deliver": "host",
+    "reader/credit": "host",
+    "$/cancel": "host",
+    "host/judge": "plugin",
+    "reader/items": "plugin",
+    "$/log": "plugin",
+}
+
+
+def _codec_refusal(value: Any) -> bool:
+    """Whether the Path codec refuses something JSON Schema cannot see.
+
+    A bytes-form path whose bytes are valid UTF-8 (not canonical), or contain NUL, and a
+    string path containing NUL are schema-valid but refused with -32602 by the escape rule.
+    """
+    if isinstance(value, dict):
+        if set(value) == {"bytes"} and isinstance(value["bytes"], str):
+            try:
+                raw = base64.b64decode(value["bytes"], validate=True)
+            except (binascii.Error, ValueError):
+                return True
+            if b"\0" in raw:
+                return True
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return False
+            return True
+        return any(_codec_refusal(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_codec_refusal(item) for item in value)
+    return isinstance(value, str) and "\0" in value
+
+
 def plugin_conformance_errors(
     document: dict[str, Any], artifacts: dict[str, Artifact]
 ) -> list[str]:
@@ -1328,6 +1372,9 @@ def plugin_conformance_errors(
                 continue
             method = message.get("method")
             params = message.get("params") or {}
+            if method is not None and _SENDER.get(method, sender) != sender:
+                errors.append(f"{where}: {method} is sent by the {_SENDER[method]}, not {sender}")
+                continue
             if method is not None and "id" in message:
                 outstanding[(sender, message["id"])] = message
                 continue
@@ -1357,7 +1404,7 @@ def plugin_conformance_errors(
                 # (-32602) must not be: the fixture and the payload artifact agree.
                 refused = message.get("error", {}).get("code") == -32602
                 problem = _first_error(Draft202012Validator(payload[0]), payload[1])
-                if refused and problem is None:
+                if refused and problem is None and not _codec_refusal(payload[1]):
                     errors.append(f"{where}: -32602 for params the payload schema accepts")
                 elif not refused and problem is not None and "result" in message:
                     errors.append(f"{where}: {answered} params: {problem}")

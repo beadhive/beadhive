@@ -122,6 +122,17 @@
     },
     "WorktreeSpec": {
       "additionalProperties": false,
+      "description": "When `path` is in bytes form (not valid UTF-8), `identity` must be non-empty: the handle would otherwise derive it from the path's name, which has no wire form. A receiver refuses such a spec with -32602 before running the provider.",
+      "if": {
+        "properties": {
+          "path": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
       "properties": {
         "base": {
           "default": "",
@@ -146,6 +157,16 @@
         "branch",
         "path"
       ],
+      "then": {
+        "properties": {
+          "identity": {
+            "minLength": 1
+          }
+        },
+        "required": [
+          "identity"
+        ]
+      },
       "type": "object"
     },
     "attach.params": {

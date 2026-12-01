@@ -150,6 +150,12 @@ answers them in `plugin-protocol-v1.schema.json`, where each rule is stated in t
 of the definitions named below. `tests/test_plugin_conformance.py` tests each rule against the
 reference plugin and host in `scripts/record_plugin_conformance.py`.
 
+All three rest on one transport rule: **both sides are full duplex.** Each side reads its input
+independently of its writes, with a reader thread or asynchronous I/O, so a pending write never
+stops it reading. A side that reads only between its own writes can deadlock over real pipes:
+both block writing into full pipe buffers and neither reads. The reference plugin and host
+read through a thread (`ReadAhead`).
+
 **1. Reverse calls (`host/judge`).** A beadlog strategy calls its `JudgmentPort` synchronously,
 in the middle of a host request, so the plugin has to ask the host and wait.
 
@@ -177,9 +183,24 @@ changing the message shape.
 - `reader/read` takes `window` (default 8) and `batch` (default 256). The plugin starts with
   `window` credits and spends one per `reader/items` notification.
 - With no credit left, the plugin sends nothing more for that request until the host's
-  `reader/credit` notification (`CreditParams`) returns some. While it waits it keeps reading
-  stdin. The final `ReadResult` costs no credit.
-- The host returns credit as it consumes batches. Credit for a finished stream is ignored.
+  `reader/credit` notification (`CreditParams`) returns some. Under the full-duplex rule it
+  applies credit and `$/cancel` as they arrive, whether or not its window is spent. The final
+  `ReadResult` costs no credit.
+- The host returns credit as it consumes batches, coalesced: one `reader/credit` once it has
+  consumed at least `ceil(window / 2)` batches since the last. That is at most two credit
+  notifications per window, and the plugin can never starve, because a spent window means the
+  host holds a full window of unreturned credit. Credit for a finished stream is ignored.
+- Only `reader/items` costs credit. `$/log` notifications cost none, and a host may drop or
+  rate-limit them.
+
+Why both the full-duplex rule and coalescing: review found the first draft, with a plugin that
+read stdin only once its window was spent and a host that returned one credit per batch,
+deadlocks over real pipes at schema-legal windows. One credit notification is about 77 bytes,
+so above roughly 850 unreturned credits a 64 KiB pipe buffer fills. The host then blocks
+writing credit and stops reading, and the plugin blocks writing items. Windows of 1,000 and
+1,024 stalled; 960 and below completed. The full-duplex rule removes the cause, and coalescing
+bounds the credit traffic as a second defence. `test_a_full_window_streams_over_real_pipes`
+runs window 1,024, batch 1 and more than twice the window over stdio.
 
 Why a window: rule 1 means the host must keep reading the plugin's stdout at all times, so the
 pipe's own blocking can no longer bound the host's memory. The window does, at `window x batch`
@@ -205,14 +226,19 @@ two members carry over to future streams such as `beadlog.store` exports.
 - No string in a message carries a lone surrogate escape: Python's `surrogateescape` form of a
   non-UTF-8 path is exactly what the bytes form replaces.
 - A reply whose non-path string is not valid Unicode has no wire form and fails closed with
-  -32603. The native `worktree.manager` hits this when it derives a handle's `identity` from a
-  non-UTF-8 path name (`test_a_non_utf8_worktree_path_crosses_the_boundary`, Linux only).
+  -32603. Such a reply may follow an effect, so a port must refuse up front whatever would
+  produce one. For `worktree.manager@1` that is a spec whose `path` is in bytes form and whose
+  `identity` is empty: `WorktreeHandle.of(spec)` would derive the identity from the path's
+  non-UTF-8 name. `port.worktree-manager:1` requires the identity in that case (an `if`/`then`
+  on `WorktreeSpec`). A receiver refuses the spec with -32602 before the provider runs, so no
+  worktree or branch is left behind (`test_a_non_utf8_worktree_path_crosses_the_boundary`,
+  Linux only).
 
 Why a tagged object:
 
-- RFC 8259 section 8.2 calls strings with unpaired surrogates unpredictable, and Rust's
-  `serde_json` refuses to parse them. That is from my knowledge of the crate, not measured in
-  this bead.
+- RFC 8259 section 8.2 calls strings with unpaired surrogates unpredictable. `serde_json`
+  1.0.154 (`src/read.rs`, lines 959-964) refuses a lone surrogate when it parses into a
+  `String`, though a byte-string target accepts one.
 - Percent-escaping inside the string would change every path that contains `%`, and a receiver
   that forgot to decode would silently open the wrong path.
 - A receiver that does not know the object form fails on a type mismatch instead.
@@ -230,7 +256,7 @@ artifact) holds bh-plugin/1 sessions recorded from today's in-process Python pro
 |---|---|
 | `worktree-manager-native` | `NativeGitWorktreeManager` behind `worktree.manager@1`: create, a typed `WorktreeManagerError`, remove, attach, invalid params, an unknown method |
 | `beadlog-reader-docs` | the `docs` reader: header options, one read with `batch: 1, window: 2` |
-| `beadlog-reader-git` | the `git` reader: header options, one read with `batch: 2, window: 1` |
+| `beadlog-reader-git` | the `git` reader: header options, one read with `batch: 1, window: 4`, credit coalesced two batches at a time |
 | `host-judge-deterministic` | the reverse call, answered by `DeterministicJudge` on the host side; the plugin side is a probe capability |
 
 Each session's `setup` rebuilds it. It holds the exact manifest bytes (their sha256 is in
@@ -261,6 +287,9 @@ difference between the two runs, and refuses drift from the published file. Run 
 - `host/judge` against `bh-judge:1`;
 - reader items against `bdlg-evidence:1`.
 
-A call the plugin refused with -32602 must also be invalid under the payload schema. Within a
+A call the plugin refused with -32602 must also be invalid under the payload schema, unless the
+Path codec explains the refusal: a non-canonical bytes form or a NUL, which JSON Schema cannot
+express. Each message must come from the side allowed to send it, for example `host/judge`
+only from the plugin and `reader/credit` only from the host. Within a
 major, a published case may not be dropped, because fewer cases would weaken the check (ADR
 Decision 9 rule 7).

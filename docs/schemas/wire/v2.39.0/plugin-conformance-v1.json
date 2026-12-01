@@ -418,7 +418,7 @@
       }
     },
     {
-      "description": "The `docs` beadlog reader: header options, then one read in batches of 1 with a credit window of 2 (the host returns one credit per batch it consumed), then a read of a reader the plugin does not serve (-32005), shutdown.",
+      "description": "The `docs` beadlog reader: header options, then one read in batches of 1 with a credit window of 2 (the host returns credit after every ceil(2 / 2) = 1 batch), then a read of a reader the plugin does not serve (-32005), shutdown.",
       "exchange": [
         {
           "from": "host",
@@ -752,7 +752,7 @@
       }
     },
     {
-      "description": "The `git` beadlog reader: header options, then one read in batches of 2 with a credit window of 1 (stop-and-wait), then a read of a reader the plugin does not serve (-32005), shutdown.",
+      "description": "The `git` beadlog reader: header options, then one read in batches of 1 with a credit window of 4 (the host returns credit coalesced, 2 batches at a time), then a read of a reader the plugin does not serve (-32005), shutdown.",
       "exchange": [
         {
           "from": "host",
@@ -832,13 +832,13 @@
             "jsonrpc": "2.0",
             "method": "reader/read",
             "params": {
-              "batch": 2,
+              "batch": 1,
               "options": {
                 "namespaces": "bh"
               },
               "reader": "git",
               "root": "${ROOT}/repo",
-              "window": 1
+              "window": 4
             }
           }
         },
@@ -886,7 +886,19 @@
                   ],
                   "title": "docs(decisions): record the retention decision (bh-d3e4f)",
                   "type": "artifact"
-                },
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
                 {
                   "attrs": {
                     "author": "Ada <ada@example.invalid>",
@@ -956,7 +968,7 @@
             "jsonrpc": "2.0",
             "method": "reader/credit",
             "params": {
-              "batches": 1,
+              "batches": 2,
               "request": 3
             }
           }
@@ -1005,7 +1017,19 @@
                   ],
                   "title": "docs(design): propose the log layout (bh-a1b2c)",
                   "type": "artifact"
-                },
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
                 {
                   "attrs": {
                     "author": "Ada <ada@example.invalid>",
@@ -1047,7 +1071,7 @@
             "jsonrpc": "2.0",
             "method": "reader/credit",
             "params": {
-              "batches": 1,
+              "batches": 2,
               "request": 3
             }
           }
@@ -1095,17 +1119,6 @@
           }
         },
         {
-          "from": "host",
-          "message": {
-            "jsonrpc": "2.0",
-            "method": "reader/credit",
-            "params": {
-              "batches": 1,
-              "request": 3
-            }
-          }
-        },
-        {
           "from": "plugin",
           "message": {
             "id": 3,
@@ -1122,13 +1135,13 @@
             "jsonrpc": "2.0",
             "method": "reader/read",
             "params": {
-              "batch": 2,
+              "batch": 1,
               "options": {
                 "namespaces": "bh"
               },
               "reader": "planning",
               "root": "${ROOT}/repo",
-              "window": 1
+              "window": 4
             }
           }
         },

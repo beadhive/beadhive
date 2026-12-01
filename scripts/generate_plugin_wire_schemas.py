@@ -52,6 +52,9 @@ class Port:
     ``protocol`` is the runtime-checkable port ``Protocol``; ``bindings`` binds its type
     variables to the concrete frozen dataclasses; ``attributes`` is the dataclass of the
     constant port attributes reported by ``initialize``; ``errors`` the typed port errors.
+    ``refinements`` adds JSON Schema keywords to a named payload definition, for a wire rule the
+    dataclass cannot carry (bh-352g4t: a worktree spec whose path is in bytes form must name its
+    identity).
     """
 
     capability: str
@@ -60,6 +63,7 @@ class Port:
     bindings: Mapping[Any, type]
     attributes: type
     errors: tuple[type[BaseException], ...]
+    refinements: Mapping[str, Mapping[str, Any]] = dataclasses.field(default_factory=dict)
 
     @property
     def ref(self) -> str:
@@ -130,8 +134,23 @@ def ports() -> tuple[Port, ...]:
             },
             attributes=WorktreeManagerCapabilities,
             errors=(WorktreeManagerError,),
+            refinements={"WorktreeSpec": SPEC_IDENTITY_FOR_BYTES_PATH},
         ),
     )
+
+
+#: WorktreeHandle.of(spec) derives an empty identity from the path's name. A path in bytes
+#: form is not valid UTF-8, so neither is that name, and the handle would have no wire form
+#: after the worktree already exists. The spec must therefore name its identity (bh-352g4t).
+SPEC_IDENTITY_FOR_BYTES_PATH: Mapping[str, Any] = {
+    "description": (
+        "When `path` is in bytes form (not valid UTF-8), `identity` must be non-empty: the "
+        "handle would otherwise derive it from the path's name, which has no wire form. A "
+        "receiver refuses such a spec with -32602 before running the provider."
+    ),
+    "if": {"required": ["path"], "properties": {"path": {"type": "object"}}},
+    "then": {"required": ["identity"], "properties": {"identity": {"minLength": 1}}},
+}
 
 
 PROMOTED = (
@@ -342,6 +361,10 @@ def render_port(port: Port) -> dict[str, Any]:
             f"the fields of {port.attributes.__qualname__} {attribute_fields}"
         )
     defs.entries["attributes"] = _schema_for(port.attributes, defs, port.bindings)
+    for name, keywords in port.refinements.items():
+        if name not in defs.entries:
+            raise TypeError(f"{port.ref}: refinement of unknown payload definition {name!r}")
+        defs.entries[name] = {**defs.entries[name], **keywords}
     for error in port.errors:
         defs.entries[f"error.{error.__name__}"] = {
             "type": "object",

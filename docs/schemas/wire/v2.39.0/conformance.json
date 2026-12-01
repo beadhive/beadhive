@@ -615,6 +615,13 @@
       "artifact_id": "urn:beadhive:wire-schema:port.worktree-manager:1",
       "schema_valid": true,
       "decoder_result": {"ok": true},
+      "input": {"capability": "worktree.manager@1", "method": "create", "args": {"spec": {"main": "/repo", "branch": "wt/bead/issue/ab-1", "path": {"bytes": "L3dvcmt0cmVlcy9jYWbp"}, "identity": "ab-1"}}}
+    },
+    {
+      "name": "port-worktree-manager-non-utf8-path-without-identity-invalid",
+      "artifact_id": "urn:beadhive:wire-schema:port.worktree-manager:1",
+      "schema_valid": false,
+      "decoder_result": {"ok": false, "reason": "invalid"},
       "input": {"capability": "worktree.manager@1", "method": "create", "args": {"spec": {"main": "/repo", "branch": "wt/bead/issue/ab-1", "path": {"bytes": "L3dvcmt0cmVlcy9jYWbp"}}}}
     }
   ]
