@@ -3,9 +3,11 @@
 The oracle is OUR OWN, a Python harness over ``tests/harness`` run inside ``scripts/hermetic.sh``
 (ADR ``rust-front-end-python-payload-adr.md``, Decision 9 / A9). It borrows rust-anything's case
 format and gate checks, and none of its tooling. This module owns the FORMAT, RECORDING and DIGEST
-VERIFICATION only. Three later beads plug into the marked extension points and are not here:
+VERIFICATION only. Later beads plug into the marked extension points and are not here:
 
-* normalizers (``bh-7fq9mp``): the ``Normalizer`` protocol and ``record_case(normalizers=...)``;
+* normalizers (``bh-7fq9mp``, landed): named noise rewrites in ``oracle_normalizers``, recorded by
+  name, re-applied on replay, printed on the verdict's first line; a recording runs the command
+  TWICE and refuses any difference the named normalizers do not cover;
 * effect dumpers (``bh-4bq1ed``): ``record_case(effects_dumper=...)``;
 * errors by kind (``bh-x2fmk1``): a case records the exit status today, nothing more.
 
@@ -45,7 +47,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
+
+from harness import oracle_normalizers as norms
+from harness.oracle_errors import OracleError, UnknownNormalizer
+from harness.oracle_normalizers import Normalizer
 
 #: The Python minor every recording is pinned to (``.python-version``). Bumping it means a full
 #: re-record, because float formatting bytes differ across minors.
@@ -59,10 +65,6 @@ WIRE_ROOT = _REPO / "docs" / "schemas" / "wire"
 PROVENANCE_KEYS = ("operation", "wire_release", "payload_version", "python_minor")
 
 
-class OracleError(Exception):
-    """Base class: the oracle refused to record or verify."""
-
-
 class FenceError(OracleError):
     """A real command was about to run outside the hermetic fence."""
 
@@ -73,6 +75,10 @@ class PythonMinorError(OracleError):
 
 class SchemaViolation(OracleError):
     """``--json`` stdout is not valid against the operation's wire schema."""
+
+
+class UnstableRecording(OracleError):
+    """Two runs of the same command differ after the named normalizers (unnamed noise)."""
 
 
 class UnknownOperation(OracleError):
@@ -88,17 +94,6 @@ class CommandResult:
 
 Runner = Callable[[Sequence[str]], CommandResult]
 EffectsDumper = Callable[[], str]
-
-
-class Normalizer(Protocol):
-    """Extension point for ``bh-7fq9mp``: a NAMED text rewrite applied before storing a stream.
-
-    The name is recorded in the case's ``cases.json`` entry so a replay applies the same set.
-    """
-
-    name: str
-
-    def __call__(self, text: str) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -128,25 +123,32 @@ class Case:
 class Report:
     """Result of verifying or replaying; ``ok`` is False when ``problems`` is non-empty.
 
-    ``flags`` are loud-but-passing notes (an opted-in Python minor mismatch). They are printed on
-    the first line of ``summary()``, named by the opt-in that allowed them, so loosening is never
-    invisible.
+    ``flags`` are loud-but-passing notes: an opted-in Python minor mismatch, or the normalizers a
+    replay applied. ``flag_names`` are the names of the loosenings behind them (for example
+    ``allow-python-minor-mismatch`` or ``normalizer:timestamp``). Both are printed on the FIRST
+    line of ``summary()`` as ``FLAGGED[<names>]: <notes>``, so loosening is never invisible, and
+    the line is printed whether the verdict is ok or FAILED.
     """
 
     problems: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+    flag_names: list[str] = field(default_factory=list)
     checked: int = 0
 
     @property
     def ok(self) -> bool:
         return not self.problems
 
+    def flag(self, name: str, note: str | None = None) -> None:
+        if name not in self.flag_names:
+            self.flag_names.append(name)
+        if note is not None:
+            self.flags.append(note)
+
     def summary(self) -> str:
-        head = (
-            ("FLAGGED[allow-python-minor-mismatch]: " + "; ".join(self.flags) + "\n")
-            if self.flags
-            else ""
-        )
+        head = ""
+        if self.flag_names:
+            head = f"FLAGGED[{', '.join(self.flag_names)}]: " + "; ".join(self.flags) + "\n"
         verdict = "ok" if self.ok else f"FAILED ({len(self.problems)} problems)"
         body = "".join(f"\n  - {p}" for p in self.problems)
         return f"{head}{verdict}: {self.checked} cases checked{body}"
@@ -318,10 +320,19 @@ def _write_index(folder: Path, index: dict[str, Any]) -> None:
     (folder / CASES_FILE).write_text(text, encoding="utf-8")
 
 
-def _apply(normalizers: Sequence[Normalizer], text: str) -> str:
-    for normalize in normalizers:
-        text = normalize(text)
-    return text
+def _resolve(normalizers: Sequence[str | Normalizer]) -> tuple[Normalizer, ...]:
+    """Registered normalizers for names or objects. An object must BE the registered one, so a
+    replay (which re-applies by name) rewrites exactly what the recording rewrote."""
+    resolved: list[Normalizer] = []
+    for item in normalizers:
+        name = item if isinstance(item, str) else getattr(item, "name", None)
+        (registered,) = norms.resolve([name])  # type: ignore[list-item]
+        if not isinstance(item, str) and item is not registered:
+            raise UnknownNormalizer(f"normalizer {name!r} is not the registered one")
+        resolved.append(registered)
+    if len({n.name for n in resolved}) != len(resolved):
+        raise UnknownNormalizer("duplicate normalizer in one case")
+    return tuple(resolved)
 
 
 def record_case(
@@ -334,15 +345,26 @@ def record_case(
     wire_release: str | None = None,
     wire_root: Path = WIRE_ROOT,
     expect_json: bool | None = None,
-    normalizers: Sequence[Normalizer] = (),
+    normalizers: Sequence[str | Normalizer] = (),
+    runs: int = 2,
+    reset: Callable[[], None] | None = None,
     effects_dumper: EffectsDumper | None = None,
 ) -> Case:
-    """Run ``args`` once through ``runner`` and write the case, its files and its digest.
+    """Run ``args`` ``runs`` times through ``runner`` and write the case, its files and its digest.
 
     Refused, with nothing written, when: the operation or argv is not in the catalog; the Python
     minor is not the pinned one; or ``--json`` stdout does not validate against the operation's
-    wire schema (validated on the RAW stdout, before any normalizer rewrites it).
+    wire schema (validated on the RAW stdout, before any normalizer rewrites it); or when the
+    command run ``runs`` times (the TWO-RUNS rule, default 2, minimum 2) gives different status,
+    stdout or stderr after the named normalizers. Noise that is not covered by a named normalizer
+    is a recording failure, never a silent wildcard. The runs share ONE fixture: a command that
+    mutates it (bh-4bq1ed, bh-0clmey) must pass ``reset``, called before every run after the first,
+    or the second run sees the first run's effects. ``normalizers`` are names from
+    ``oracle_normalizers.REGISTRY`` (or those registered objects).
     """
+    if runs < 2:
+        raise OracleError("the two-runs rule needs at least 2 runs")
+    chosen = _resolve(normalizers)
     release = wire_release or latest_wire_release(wire_root)
     minor = current_python_minor()
     if minor != PINNED_PYTHON_MINOR:
@@ -355,22 +377,45 @@ def record_case(
     op = _catalog_operation(operation, release, wire_root)
     _check_args_match_operation(op, args)
 
-    result = runner(list(args))
+    results = []
+    for i in range(runs):
+        if i and reset is not None:
+            reset()
+        results.append(runner(list(args)))
+    result = results[0]
     wants_json = ("--json" in args) if expect_json is None else expect_json
     # Only a successful run owes the wire schema: an error exit prints a message, not the result.
     # Error cases by kind belong to bh-x2fmk1.
     if wants_json and result.status == 0:
         validate_wire_json(operation, result.stdout, release, wire_root)
 
+    stdout = norms.apply(chosen, result.stdout)
+    stderr = norms.apply(chosen, result.stderr)
+    for i, other in enumerate(results[1:], start=2):
+        unstable = [
+            what
+            for what, a, b in (
+                ("status", result.status, other.status),
+                ("stdout", stdout, norms.apply(chosen, other.stdout)),
+                ("stderr", stderr, norms.apply(chosen, other.stderr)),
+            )
+            if a != b
+        ]
+        if unstable:
+            raise UnstableRecording(
+                f"{operation}/{name}: run {i} differs from run 1 in {', '.join(unstable)} after "
+                f"normalizers [{', '.join(n.name for n in chosen)}]; name the noise or fix the case"
+            )
+
     case = Case(
         name=name,
         args=tuple(args),
         status=result.status,
-        stdout=_apply(normalizers, result.stdout),
-        stderr=_apply(normalizers, result.stderr),
+        stdout=stdout,
+        stderr=stderr,
         effects=effects_dumper() if effects_dumper else "",
         provenance=Provenance(operation, release, payload_version(), minor),
-        normalizers=tuple(n.name for n in normalizers),
+        normalizers=tuple(n.name for n in chosen),
     )
     write_case(root, case)
     return case
@@ -388,7 +433,11 @@ def write_case(root: Path, case: Case) -> None:
     for suffix, data in files.items():
         (folder / f"{case.name}{suffix}").write_bytes(data)
     index = _read_index(folder)
-    entry: dict[str, Any] = {"normalizers": list(case.normalizers), **case.provenance.as_dict()}
+    entry: dict[str, Any] = {
+        "normalizers": list(case.normalizers),
+        "normalizer_fingerprints": norms.fingerprints(case.normalizers),
+        **case.provenance.as_dict(),
+    }
     entry["digest"] = case_digest(case.name, files, entry)
     index["cases"][case.name] = entry
     _write_index(folder, index)
@@ -426,6 +475,7 @@ def verify_folder(
     report: Report | None = None,
     *,
     allow_minor_mismatch: bool = False,
+    note_normalizers: bool = True,
 ) -> Report:
     """Check every case in one operation folder against its digest. No silent bypass.
 
@@ -434,6 +484,9 @@ def verify_folder(
     when the recording is not under the pinned Python minor, or when the running minor differs from
     the recorded one (a flag instead of a failure only with ``allow_minor_mismatch=True``). A
     folder with no cases, an unknown ``format_version`` and a malformed ``cases.json`` also fail.
+    A case whose recorded ``normalizers`` are not a list of registered names fails (an unknown
+    name is never skipped); the registered ones it uses are flagged on the first line of the
+    summary as ``normalizer:<name>`` (``note_normalizers``; replay notes its own case instead).
     """
     report = report or Report()
     running = current_python_minor()
@@ -442,7 +495,12 @@ def verify_folder(
     except (json.JSONDecodeError, OSError) as exc:
         report.problems.append(f"{folder.name}: unreadable {CASES_FILE}: {exc}")
         return report
-    if not isinstance(index, dict) or index.get("format_version") != FORMAT_VERSION:
+    version_ok = (
+        isinstance(index, dict)
+        and type(index.get("format_version")) is int
+        and index["format_version"] == FORMAT_VERSION
+    )
+    if not version_ok:
         version = index.get("format_version") if isinstance(index, dict) else None
         report.problems.append(
             f"{folder.name}: unsupported {CASES_FILE} format_version {version!r}"
@@ -471,6 +529,24 @@ def verify_folder(
         if missing:
             report.problems.append(f"{label}: missing files {', '.join(missing)}")
             continue
+        recorded = entry.get("normalizers")
+        if not isinstance(recorded, list) or not all(isinstance(n, str) for n in recorded):
+            report.problems.append(f"{label}: 'normalizers' must be a list of names")
+            continue
+        try:
+            expected = norms.fingerprints(recorded)
+        except UnknownNormalizer as exc:
+            report.problems.append(f"{label}: {exc}")
+            continue
+        if entry.get("normalizer_fingerprints") != expected:
+            report.problems.append(
+                f"{label}: normalizer fingerprints differ from the registry "
+                "(a pattern changed since the recording; re-record)"
+            )
+            continue
+        if note_normalizers:
+            for n in recorded:
+                report.flag(f"normalizer:{n}", f"{label} applies normalizer {n}")
         provenance = {key: entry.get(key) for key in PROVENANCE_KEYS}
         if any(not isinstance(v, str) for v in provenance.values()):
             report.problems.append(f"{label}: incomplete provenance in {CASES_FILE}")
@@ -487,7 +563,7 @@ def verify_folder(
         elif running != recorded_minor:
             message = f"{label}: recorded under Python {recorded_minor}, running {running}"
             if allow_minor_mismatch:
-                report.flags.append(message)
+                report.flag("allow-python-minor-mismatch", message)
             else:
                 report.problems.append(message)
     return report
@@ -521,8 +597,10 @@ def replay_case(
 ) -> Report:
     """Verify the case's digest FIRST, then run it and compare status, stdout and stderr.
 
-    Comparison is exact: normalizers (``bh-7fq9mp``) will rewrite the live output with the names
-    recorded in the entry before comparing, once they exist.
+    The live stdout and stderr are rewritten with the normalizers RECORDED in the entry (by name,
+    from the registry) before an exact comparison; the recorded files were rewritten the same way.
+    A recorded name that is not registered fails in verification, before anything runs. Every
+    normalizer applied is flagged on the first line of the verdict.
     """
     report = Report()
     try:
@@ -532,12 +610,18 @@ def replay_case(
     if not isinstance(known, dict) or name not in known:
         report.problems.append(f"{folder.name}/{name}: no digest entry")
         return report
-    verify_folder(folder, report, allow_minor_mismatch=allow_minor_mismatch)
+    verify_folder(folder, report, allow_minor_mismatch=allow_minor_mismatch, note_normalizers=False)
     if not report.ok:
         return report
     case = load_case(folder, name)
-    live = runner(list(case.args))
+    chosen = norms.resolve(case.normalizers)
     label = f"{folder.name}/{name}"
+    for n in case.normalizers:
+        report.flag(f"normalizer:{n}", f"{label} applied normalizer {n}")
+    live = runner(list(case.args))
+    live = CommandResult(
+        live.status, norms.apply(chosen, live.stdout), norms.apply(chosen, live.stderr)
+    )
     if live.status != case.status:
         report.problems.append(f"{label}: status {live.status}, recorded {case.status}")
     if live.stdout != case.stdout:
