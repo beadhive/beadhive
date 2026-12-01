@@ -1,0 +1,16 @@
+{
+ "compiles": true,
+ "generation_deterministic": true,
+ "generator": "progenitor 0.17.0 (interface=Builder, tags=Merged)",
+ "python_only": [],
+ "python_vendored_operations": 41,
+ "rust_client_methods": 41,
+ "rust_generated_lines": 31059,
+ "rust_generated_types": 320,
+ "rust_only": [],
+ "same_operation_set": true,
+ "spec": "packages/beadhive-beads-client/spec/openapi.v0.yaml",
+ "spec_openapi_version": "openapi: 3.0.3",
+ "spec_operations": 41,
+ "spec_sha256": "9a33a349e5266bdba916246594a4fc457c63e39d7affb5acec9bd5b75acde4dd"
+}
