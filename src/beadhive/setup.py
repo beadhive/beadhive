@@ -378,12 +378,19 @@ def _write_cache(
 
 
 def unsupported_platform_reason() -> str | None:
-    """The cached unsupported-platform reason, or None (supported, or no cache / no record)."""
+    """The cached unsupported-platform reason, or None (supported, or no cache / no record).
+
+    A cached verdict can go stale (the user ran a native arm64 Python after a Rosetta refusal),
+    so it only counts while a live :func:`platform_support` still says unsupported; otherwise
+    None, and callers fall back to the ordinary "run `bh setup check`" advice.
+    """
     cache = read_cache()
     plat = (cache or {}).get("platform")
-    if isinstance(plat, dict) and plat.get("supported") is False:
-        return str(plat.get("reason") or "unsupported platform")
-    return None
+    if not (isinstance(plat, dict) and plat.get("supported") is False):
+        return None
+    if platform_support()["supported"]:
+        return None
+    return str(plat.get("reason") or "unsupported platform")
 
 
 def is_setup_complete() -> bool:

@@ -132,7 +132,8 @@ def _enforce_setup_gate(ctx: typer.Context) -> None:
 
         if (reason := setup_mod.unsupported_platform_reason()) is not None:
             typer.echo(
-                f"✗ `{config.BINARY_ALIAS} {subcmd}` cannot run on this platform: {reason}",
+                f"✗ `{config.BINARY_ALIAS} {subcmd}` cannot run on this platform: {reason}\n"
+                f"  Once that is fixed, re-run `{config.BINARY_ALIAS} setup check`.",
                 err=True,
             )
             raise typer.Exit(1)

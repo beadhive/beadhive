@@ -350,7 +350,7 @@ def test_cache_missing_returns_none(ws_home):
     ],
 )
 def test_platform_support_matrix(system, machine, supported):
-    result = setup_mod.platform_support(system, machine)
+    result = setup_mod.platform_support(system, machine, translated=False)
     assert result["supported"] is supported
     assert (result["reason"] is None) is supported
     if not supported:
@@ -394,6 +394,37 @@ def test_unsupported_platform_is_cached_and_gate_and_show_name_it(ws_home, monke
     assert "requires setup" not in result.output
 
 
+def test_stale_unsupported_cache_falls_back_to_the_setup_check_advice(ws_home, monkeypatch, capsys):
+    """A Rosetta refusal is cached; after the user runs natively the gate says to re-run check."""
+    _intel_mac(monkeypatch)
+    monkeypatch.setattr(setup_mod, "_running_under_rosetta", lambda: True)
+    with pytest.raises(typer.Exit):
+        setup_mod.run_check()
+    capsys.readouterr()
+    assert "Rosetta" in setup_mod.unsupported_platform_reason()
+    # Now running natively on arm64: the cached verdict is stale.
+    monkeypatch.setattr(setup_mod.platform, "machine", lambda: "arm64")
+    assert setup_mod.unsupported_platform_reason() is None
+    _clear_setup_env(monkeypatch)
+    monkeypatch.setattr("beadhive.config.config_path", lambda: ws_home / "config.yaml")
+    result = runner.invoke(app, ["sync"])
+    assert result.exit_code == 1
+    assert "requires setup" in result.output
+    assert "bh setup check" in result.output
+    assert "Rosetta" not in result.output
+
+
+def test_unsupported_gate_message_says_to_rerun_check(ws_home, monkeypatch, capsys):
+    _intel_mac(monkeypatch)
+    with pytest.raises(typer.Exit):
+        setup_mod.run_check()
+    capsys.readouterr()
+    _clear_setup_env(monkeypatch)
+    monkeypatch.setattr("beadhive.config.config_path", lambda: ws_home / "config.yaml")
+    result = runner.invoke(app, ["sync"])
+    assert "re-run `bh setup check`" in result.output
+
+
 def test_unsupported_platform_reason_none_when_supported(passing_cache):
     assert setup_mod.unsupported_platform_reason() is None
 
@@ -404,6 +435,7 @@ def _intel_mac(monkeypatch):
     monkeypatch.setattr(setup_mod, "probe_tools", lambda: all_found)
     monkeypatch.setattr(setup_mod.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(setup_mod.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(setup_mod, "_running_under_rosetta", lambda: False)
 
 
 def test_run_check_intel_macos_exits_1_with_message(ws_home, monkeypatch, capsys):
@@ -664,3 +696,13 @@ def test_setup_cli_supplies_daemon_advisories_without_setup_importing_daemon(ws_
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
     assert payload["advisories"][-1]["id"] == "host-daemon-readiness"
+
+
+def test_host_provision_names_the_unsupported_platform(ws_home, monkeypatch):
+    from beadhive import host_provision
+
+    _intel_mac(monkeypatch)
+    result = host_provision._step_setup_check(dry_run=False)
+    assert result.status == "failed"
+    assert "unsupported platform" in result.detail
+    assert "missing dependencies" not in result.detail

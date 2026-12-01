@@ -276,7 +276,9 @@ time refreshes the cache.
 
 `bh setup check` also exits 1 on an unsupported platform (Intel macOS): the human render prints
 `✗ unsupported platform: …` on stderr, and `--json` carries `platform: {os, arch, supported,
-reason}` with `platform.supported` false and `satisfied` false. The cache records setup
+reason, rosetta}` with `platform.supported` false and `satisfied` false. `rosetta` is true for
+an Apple Silicon Mac running an x86_64 Python or shell under Rosetta; the reason then asks for a
+native arm64 Python and terminal instead. The cache records setup
 incomplete, so every gated verb refuses too.
 
 If any tool is missing, `bh setup check` names it. Install the missing tools per the table

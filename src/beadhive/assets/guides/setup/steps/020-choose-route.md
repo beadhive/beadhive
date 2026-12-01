@@ -13,7 +13,8 @@ step:
 
       Resolve it in this order, stopping at the first rule that fires:
 
-      0. preflight `platform.supported == false` (Intel macOS) — STOP.
+      0. preflight `platform.supported == false` (Intel macOS, or an
+         x86_64 shell under Rosetta: `platform.rosetta` true) — STOP.
          Intel macOS is an unsupported platform: there is NO route, not
          even PyPI. Read `platform.unsupported_reason` verbatim, say that
          Beadhive supports Linux (x86_64, arm64) and macOS on Apple Silicon
@@ -107,6 +108,9 @@ wheels, so the PyPI install builds from source and fails, and nixpkgs dropped `d
 there is no managed path either. There is no route to choose. Read `platform.unsupported_reason`
 out, name the supported platforms (Linux x86_64/arm64, macOS Apple Silicon) and end the walk. This
 mirrors `bh setup check`, which exits 1 with `platform.supported: false` on the same machine.
+If `platform.rosetta` is true the Mac is Apple Silicon but the shell (or Python) is an x86_64
+process under Rosetta: the reason says so, and the remedy is a native arm64 terminal and Python,
+after which preflight is re-run.
 
 Otherwise, if preflight reported `managed_route.supported == false`, **do not present the
 fork.** The route is PyPI, and the user is told so together with the reason:
