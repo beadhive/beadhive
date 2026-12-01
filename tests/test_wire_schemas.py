@@ -114,7 +114,11 @@ def test_release_manifest_schemas_and_conformance_fixtures_are_valid() -> None:
         "urn:beadhive:wire-schema:plugin-protocol:1",
         "urn:beadhive:wire-schema:port.worktree-manager:1",
         "urn:beadhive:wire-catalog:operations:1",
+        "urn:beadhive:wire-fixtures:plugin-conformance:1",
     }
+    assert release.artifacts["urn:beadhive:wire-fixtures:plugin-conformance:1"].artifact_type == (
+        "plugin-conformance-data"
+    )
     assert release.artifacts["urn:beadhive:wire-schema:operation-catalog:1"].artifact_type == (
         "json-schema"
     )

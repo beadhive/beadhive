@@ -34,6 +34,7 @@
     "tests/test_pants_cache.py": {"status": "unproven", "reason": "invokes Pants recursively"},
     "tests/test_pants_routes.py": {"status": "unproven", "reason": "invokes Pants recursively"},
     "tests/test_pants_shadow_evidence.py": {"status": "unproven", "reason": "invokes Pants recursively"},
+    "tests/test_plugin_conformance.py": {"status": "unproven", "reason": "not yet isolated from stateful target"},
     "tests/test_plugin_wire_schemas.py": {"status": "unproven", "reason": "not yet isolated from stateful target"},
     "tests/test_readme_install_drift.py": {"status": "unproven", "reason": "not yet isolated from stateful target"},
     "tests/test_release_recipe_probes.py": {"status": "unproven", "reason": "requires recipe subprocesses"},

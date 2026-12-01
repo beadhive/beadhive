@@ -25,8 +25,28 @@
       "type": "object"
     },
     "Path": {
-      "description": "A filesystem path as a JSON string.",
-      "type": "string"
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bytes": {
+              "contentEncoding": "base64",
+              "minLength": 4,
+              "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "bytes"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A filesystem path (the non-UTF-8 escape, bh-352g4t). Take the path's OS bytes: the raw bytes on POSIX, the WTF-8 form of the UTF-16 path on Windows. When they are valid UTF-8 the path is that JSON string; only otherwise is it {\"bytes\": <canonical padded RFC 4648 base64 of the bytes>}. The form is canonical: a receiver refuses a bytes form whose bytes are valid UTF-8, an empty path and a path containing NUL with -32602. A string never carries a lone surrogate escape (Python's surrogateescape form); that is what the bytes form is for."
     },
     "WorktreeHandle": {
       "additionalProperties": false,
@@ -102,6 +122,17 @@
     },
     "WorktreeSpec": {
       "additionalProperties": false,
+      "description": "When `path` is in bytes form (not valid UTF-8), `identity` must be non-empty: the handle would otherwise derive it from the path's name, which has no wire form. A receiver refuses such a spec with -32602 before running the provider.",
+      "if": {
+        "properties": {
+          "path": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
       "properties": {
         "base": {
           "default": "",
@@ -126,6 +157,16 @@
         "branch",
         "path"
       ],
+      "then": {
+        "properties": {
+          "identity": {
+            "minLength": 1
+          }
+        },
+        "required": [
+          "identity"
+        ]
+      },
       "type": "object"
     },
     "attach.params": {

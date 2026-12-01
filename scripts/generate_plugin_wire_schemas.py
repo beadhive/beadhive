@@ -42,6 +42,7 @@ SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
 WIRE_PREFIX = "urn:beadhive:wire-schema:"
 PROTOCOL = "bh-plugin/1"
 PATH_DEF = "Path"
+BASE64_PATTERN = "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,9 @@ class Port:
     ``protocol`` is the runtime-checkable port ``Protocol``; ``bindings`` binds its type
     variables to the concrete frozen dataclasses; ``attributes`` is the dataclass of the
     constant port attributes reported by ``initialize``; ``errors`` the typed port errors.
+    ``refinements`` adds JSON Schema keywords to a named payload definition, for a wire rule the
+    dataclass cannot carry (bh-352g4t: a worktree spec whose path is in bytes form must name its
+    identity).
     """
 
     capability: str
@@ -59,6 +63,7 @@ class Port:
     bindings: Mapping[Any, type]
     attributes: type
     errors: tuple[type[BaseException], ...]
+    refinements: Mapping[str, Mapping[str, Any]] = dataclasses.field(default_factory=dict)
 
     @property
     def ref(self) -> str:
@@ -129,8 +134,23 @@ def ports() -> tuple[Port, ...]:
             },
             attributes=WorktreeManagerCapabilities,
             errors=(WorktreeManagerError,),
+            refinements={"WorktreeSpec": SPEC_IDENTITY_FOR_BYTES_PATH},
         ),
     )
+
+
+#: WorktreeHandle.of(spec) derives an empty identity from the path's name. A path in bytes
+#: form is not valid UTF-8, so neither is that name, and the handle would have no wire form
+#: after the worktree already exists. The spec must therefore name its identity (bh-352g4t).
+SPEC_IDENTITY_FOR_BYTES_PATH: Mapping[str, Any] = {
+    "description": (
+        "When `path` is in bytes form (not valid UTF-8), `identity` must be non-empty: the "
+        "handle would otherwise derive it from the path's name, which has no wire form. A "
+        "receiver refuses such a spec with -32602 before running the provider."
+    ),
+    "if": {"required": ["path"], "properties": {"path": {"type": "object"}}},
+    "then": {"required": ["identity"], "properties": {"identity": {"minLength": 1}}},
+}
 
 
 PROMOTED = (
@@ -140,6 +160,41 @@ PROMOTED = (
 
 
 # -- type to JSON Schema ---------------------------------------------------------------------
+
+
+def path_schema() -> dict[str, Any]:
+    """``Path`` in a port payload: the non-UTF-8 escape of plugin-protocol:1 (bh-352g4t).
+
+    A port artifact is self-contained, so it carries its own copy of the protocol's
+    ``$defs/Path``; ``tests/test_plugin_conformance.py`` holds the two equal.
+    """
+    return {
+        "description": (
+            "A filesystem path (the non-UTF-8 escape, bh-352g4t). Take the path's OS bytes: the "
+            "raw bytes on POSIX, the WTF-8 form of the UTF-16 path on Windows. When they are "
+            'valid UTF-8 the path is that JSON string; only otherwise is it {"bytes": <canonical '
+            "padded RFC 4648 base64 of the bytes>}. The form is canonical: a receiver refuses a "
+            "bytes form whose bytes are valid UTF-8, an empty path and a path containing NUL with "
+            "-32602. A string never carries a lone surrogate escape (Python's surrogateescape "
+            "form); that is what the bytes form is for."
+        ),
+        "anyOf": [
+            {"type": "string", "minLength": 1},
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["bytes"],
+                "properties": {
+                    "bytes": {
+                        "type": "string",
+                        "minLength": 4,
+                        "pattern": BASE64_PATTERN,
+                        "contentEncoding": "base64",
+                    }
+                },
+            },
+        ],
+    }
 
 
 class _Defs:
@@ -182,10 +237,7 @@ def _schema_for(annotation: Any, defs: _Defs, bindings: Mapping[Any, type]) -> d
     if annotation is str:
         return {"type": "string"}
     if isinstance(annotation, type) and issubclass(annotation, PurePath):
-        return defs.add(
-            PATH_DEF,
-            {"description": "A filesystem path as a JSON string.", "type": "string"},
-        )
+        return defs.add(PATH_DEF, path_schema())
     if origin in (typing.Union, types.UnionType):
         return {"anyOf": [_schema_for(arg, defs, bindings) for arg in args]}
     if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
@@ -309,6 +361,10 @@ def render_port(port: Port) -> dict[str, Any]:
             f"the fields of {port.attributes.__qualname__} {attribute_fields}"
         )
     defs.entries["attributes"] = _schema_for(port.attributes, defs, port.bindings)
+    for name, keywords in port.refinements.items():
+        if name not in defs.entries:
+            raise TypeError(f"{port.ref}: refinement of unknown payload definition {name!r}")
+        defs.entries[name] = {**defs.entries[name], **keywords}
     for error in port.errors:
         defs.entries[f"error.{error.__name__}"] = {
             "type": "object",
