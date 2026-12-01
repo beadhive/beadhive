@@ -1,0 +1,1470 @@
+{
+ "declared": {
+  "packages/_template/pyproject.toml": {
+   "dependencies": [],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-package-template",
+   "scripts": {}
+  },
+  "packages/beadhive-backfill/pyproject.toml": {
+   "dependencies": [
+    "beadlog",
+    "beadlog-sources"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-backfill",
+   "scripts": {}
+  },
+  "packages/beadhive-bd-cli/pyproject.toml": {
+   "dependencies": [
+    "beadhive-core",
+    "beadhive-beads-client"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-bd-cli",
+   "scripts": {}
+  },
+  "packages/beadhive-beadlog-xtdb/pyproject.toml": {
+   "dependencies": [
+    "beadhive",
+    "beadlog-xtdb"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-beadlog-xtdb",
+   "scripts": {}
+  },
+  "packages/beadhive-beads-client/pyproject.toml": {
+   "dependencies": [
+    "attrs>=23",
+    "httpx>=0.28,<1"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-beads-client",
+   "scripts": {}
+  },
+  "packages/beadhive-core/pyproject.toml": {
+   "dependencies": [
+    "beadhive-beads-client"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-core",
+   "scripts": {}
+  },
+  "packages/beadhive-gascity/pyproject.toml": {
+   "dependencies": [
+    "beadhive>=0.42.0"
+   ],
+   "entry_point_groups": [
+    "beadhive.plugin_settings",
+    "beadhive.runtimes"
+   ],
+   "extras": {},
+   "name": "beadhive-gascity",
+   "scripts": {}
+  },
+  "packages/beadhive-hq-storage-dolt/pyproject.toml": {
+   "dependencies": [
+    "beadhive-hq-storage"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-hq-storage-dolt",
+   "scripts": {}
+  },
+  "packages/beadhive-hq-storage/pyproject.toml": {
+   "dependencies": [],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-hq-storage",
+   "scripts": {}
+  },
+  "packages/beadhive-pants/pyproject.toml": {
+   "dependencies": [
+    "beadhive"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-pants",
+   "scripts": {}
+  },
+  "packages/beadhive-plugins/pyproject.toml": {
+   "dependencies": [],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-plugins",
+   "scripts": {}
+  },
+  "packages/beadhive-tracker-github/pyproject.toml": {
+   "dependencies": [
+    "beadhive",
+    "beadlog-sources",
+    "githubkit>=0.16.1,<1",
+    "hishel<2"
+   ],
+   "entry_point_groups": [
+    "beadlog.readers"
+   ],
+   "extras": {},
+   "name": "beadhive-tracker-github",
+   "scripts": {}
+  },
+  "packages/beadhive-validation-broker/pyproject.toml": {
+   "dependencies": [],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-validation-broker",
+   "scripts": {}
+  },
+  "packages/beadhive-worktrees/pyproject.toml": {
+   "dependencies": [
+    "beadhive-plugins"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadhive-worktrees",
+   "scripts": {}
+  },
+  "packages/beadlog-sources/pyproject.toml": {
+   "dependencies": [
+    "beadlog"
+   ],
+   "entry_point_groups": [
+    "beadlog.readers",
+    "beadlog.sources"
+   ],
+   "extras": {
+    "haiku": [
+     "httpx>=0.28,<1"
+    ],
+    "md": [
+     "markdown-it-py>=3,<5"
+    ]
+   },
+   "name": "beadlog-sources",
+   "scripts": {
+    "beadlog": "beadlog_sources.cli:main",
+    "bh-judge-haiku": "beadlog_sources.haiku:main"
+   }
+  },
+  "packages/beadlog-xtdb/pyproject.toml": {
+   "dependencies": [
+    "beadlog",
+    "psycopg[binary]>=3.2,<4"
+   ],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadlog-xtdb",
+   "scripts": {}
+  },
+  "packages/beadlog/pyproject.toml": {
+   "dependencies": [],
+   "entry_point_groups": [],
+   "extras": {},
+   "name": "beadlog",
+   "scripts": {}
+  },
+  "pyproject.toml": {
+   "dependencies": [
+    "PyMySQL==1.1.2",
+    "typer>=0.12,<0.30",
+    "ruamel.yaml>=0.18",
+    "jsonschema>=4",
+    "cryptography>=45",
+    "structlog>=24",
+    "fastmcp>=3.4,<4",
+    "starlette>=0.47,<2",
+    "uvicorn>=0.34,<1",
+    "joserfc>=1.7,<2",
+    "httpx>=0.28,<1",
+    "pydantic-settings>=2.11",
+    "attrs>=23",
+    "packaging>=24"
+   ],
+   "entry_point_groups": [
+    "beadlog.readers",
+    "beadlog.sources"
+   ],
+   "extras": {
+    "github": [
+     "githubkit>=0.16.1,<1",
+     "hishel<2"
+    ],
+    "mcp": [],
+    "otel": [
+     "opentelemetry-sdk>=1.37,<2",
+     "opentelemetry-exporter-otlp>=1.37,<2",
+     "structlog>=24"
+    ],
+    "pants": [
+     "beadhive-pants"
+    ],
+    "release-verify": [
+     "sigstore>=4,<5"
+    ],
+    "xtdb": [
+     "psycopg[binary]>=3.2,<4"
+    ]
+   },
+   "name": "beadhive",
+   "scripts": {
+    "beadhive-frame-bridge": "beadhive.bootstrap.frame_bridge:main",
+    "beadlog": "beadlog_sources.cli:main",
+    "bh": "beadhive.bootstrap.cli:main",
+    "bh-host-daemon": "beadhive.bootstrap.host:main",
+    "bh-mcp": "beadhive.bootstrap.mcp:main"
+   }
+  }
+ },
+ "imported": {
+  "attrs": {
+   "files": 101,
+   "imports": 166,
+   "sites": [
+    "packages/beadhive-beads-client/src/beads_v1_3/client.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/add_comment_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/add_dependencies_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/add_dependencies_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/anchor_edge_count.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_batch_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_batch_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_batch_response_keys.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_close_item.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_create_item.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_create_item_metadata_refs.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_dep_add_item.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_item.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_item_result.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_label_patch.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_metadata_patch.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_metadata_patch_set.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_patch_body.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/apply_update_item.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/batch_close_item.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/batch_close_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/batch_close_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/batch_create_dependency.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/batch_create_item.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/batch_create_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/batch_create_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/blocking_annotations.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/bond_ref.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/claim_next_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/claim_next_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/claim_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/claim_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/close_issue_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/close_issue_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/close_outcome.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/comment.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/compare_and_set_metadata_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/compare_and_set_metadata_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/context_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/create_issue_dependency.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/create_issue_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/create_issue_waits_for.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/cycle.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/cycle_member.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/cycles_page.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/delete_issues_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/delete_issues_result.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/dependency.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/dependency_edge.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/dependency_edges.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/dependency_tree_page.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/edge_counts.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/event_record.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/event_record_comment.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/event_record_dep.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/event_record_issue_type_0.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/events_page.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/health.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_blocking.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_count.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_count_groups.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_details.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_details_metadata.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_metadata.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_patch_body.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_with_counts.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_with_counts_metadata.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_with_dependency_metadata.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issue_with_dependency_metadata_metadata.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/issues_page.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/memories_page.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/memory.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/problem.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/query_page.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/ready_count.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/ready_page.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/ref.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/related_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/release_issue_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/release_issue_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/remember_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/remembered_memory.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/remove_dependency_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/remove_dependency_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/removed_setting.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/reopen_issue_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/reopen_issue_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/set_setting_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/setting.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/settings_page.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/statistics.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/stats_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/sweep_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/sweep_result.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/sweep_skips.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/tree_node.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/tree_node_metadata.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/update_issue_request.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/models/update_issue_response.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/types.py"
+   ]
+  },
+  "beadyard_identity": {
+   "files": 1,
+   "imports": 2,
+   "sites": [
+    "src/beadhive/hq_authority_guard.py"
+   ]
+  },
+  "cryptography": {
+   "files": 3,
+   "imports": 5,
+   "sites": [
+    "src/beadhive/hq_release_catalog_sigstore.py",
+    "src/beadhive/hq_sql_signatures.py",
+    "src/beadhive/signer_policy.py"
+   ]
+  },
+  "fastmcp": {
+   "files": 3,
+   "imports": 5,
+   "sites": [
+    "src/beadhive/doctor.py",
+    "src/beadhive/mcp.py",
+    "src/beadhive/observaloop.py"
+   ]
+  },
+  "githubkit": {
+   "files": 1,
+   "imports": 4,
+   "sites": [
+    "packages/beadhive-tracker-github/src/beadhive_tracker_github/adapter/transport.py"
+   ]
+  },
+  "httpx": {
+   "files": 55,
+   "imports": 56,
+   "sites": [
+    "packages/beadhive-beads-client/src/beadhive_beads_client/service.py",
+    "packages/beadhive-beads-client/src/beadhive_beads_client/session.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/add_comment.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/add_dependencies.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/apply_batch.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/batch_close_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/batch_create_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/claim_issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/claim_next_issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/close_issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/compare_and_set_metadata.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/count_dependency_edges.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/count_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/count_ready_work.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/create_issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/delete_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/forget_memory.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/get_context.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/get_dependency_tree.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/get_issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/get_memory.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/get_setting.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/get_stats.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/health.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_blocking_annotations.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_dependencies.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_dependency_cycles.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_events.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_memories.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_ready_work.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_related_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/list_settings.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/query_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/release_issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/remember_memory.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/remove_dependency.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/reopen_issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/set_setting.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/sweep_issues.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/unset_setting.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/update_issue.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/api/default/watch_events.py",
+    "packages/beadhive-beads-client/src/beads_v1_3/client.py",
+    "packages/beadhive-tracker-github/src/beadhive_tracker_github/adapter/__init__.py",
+    "packages/beadhive-tracker-github/src/beadhive_tracker_github/adapter/tracker.py",
+    "packages/beadhive-tracker-github/src/beadhive_tracker_github/adapter/transport.py",
+    "packages/beadlog-sources/src/beadlog_sources/haiku.py",
+    "src/beadhive/activity_publisher.py",
+    "src/beadhive/daemon_supervisor.py",
+    "src/beadhive/frame_bridge_runtime.py",
+    "src/beadhive/frame_bridge_upstream.py",
+    "src/beadhive/hq_release_catalog_cli.py",
+    "src/beadhive/hq_service_adapter.py",
+    "src/beadhive/release_catalog_auto_import.py"
+   ]
+  },
+  "hypothesis": {
+   "files": 1,
+   "imports": 5,
+   "sites": [
+    "packages/beadhive-hq-storage/src/beadhive_hq_storage/contract.py"
+   ]
+  },
+  "joserfc": {
+   "files": 3,
+   "imports": 6,
+   "sites": [
+    "src/beadhive/frame_bridge.py",
+    "src/beadhive/frame_bridge_runtime.py",
+    "src/beadhive/frame_bridge_upstream.py"
+   ]
+  },
+  "jsonschema": {
+   "files": 5,
+   "imports": 6,
+   "sites": [
+    "src/beadhive/host_heartbeat_core.py",
+    "src/beadhive/hq_document_validation.py",
+    "src/beadhive/hq_sql_signatures.py",
+    "src/beadhive/modules/config/application/plugin_fragments.py",
+    "src/beadhive/modules/config/application/plugin_settings.py"
+   ]
+  },
+  "manifest_guard": {
+   "files": 1,
+   "imports": 1,
+   "sites": [
+    "src/beadhive/hq_authority_guard.py"
+   ]
+  },
+  "markdown_it": {
+   "files": 1,
+   "imports": 2,
+   "sites": [
+    "packages/beadlog-sources/src/beadlog_sources/doc_formats.py"
+   ]
+  },
+  "mcp": {
+   "files": 3,
+   "imports": 4,
+   "sites": [
+    "src/beadhive/daemon_auth.py",
+    "src/beadhive/host_daemon.py",
+    "src/beadhive/mcp.py"
+   ]
+  },
+  "opentelemetry": {
+   "files": 3,
+   "imports": 21,
+   "sites": [
+    "src/beadhive/daemon_telemetry.py",
+    "src/beadhive/log.py",
+    "src/beadhive/otel.py"
+   ]
+  },
+  "packaging": {
+   "files": 6,
+   "imports": 9,
+   "sites": [
+    "src/beadhive/adapters/impact_paths.py",
+    "src/beadhive/frame_release_policy.py",
+    "src/beadhive/host_release_check.py",
+    "src/beadhive/hq_release_catalog.py",
+    "src/beadhive/release_catalog_auto_import.py",
+    "src/beadhive/release_policy.py"
+   ]
+  },
+  "platformdirs": {
+   "files": 2,
+   "imports": 2,
+   "sites": [
+    "src/beadhive/cache_locality.py",
+    "src/beadhive/validation_admission.py"
+   ]
+  },
+  "psycopg": {
+   "files": 1,
+   "imports": 4,
+   "sites": [
+    "packages/beadlog-xtdb/src/beadlog_xtdb/_connect.py"
+   ]
+  },
+  "pydantic": {
+   "files": 33,
+   "imports": 34,
+   "sites": [
+    "src/beadhive/backfill_continuous.py",
+    "src/beadhive/backfill_effective.py",
+    "src/beadhive/bootstrap/beadlog_store.py",
+    "src/beadhive/bootstrap/tracker.py",
+    "src/beadhive/config_edit.py",
+    "src/beadhive/config_paths.py",
+    "src/beadhive/config_validate.py",
+    "src/beadhive/config_work_settings.py",
+    "src/beadhive/daemon_activity_api.py",
+    "src/beadhive/daemon_auth.py",
+    "src/beadhive/daemon_config.py",
+    "src/beadhive/daemon_contract.py",
+    "src/beadhive/fleet_roster.py",
+    "src/beadhive/herdr_launch_profile.py",
+    "src/beadhive/hive_schema.py",
+    "src/beadhive/hive_schema_contracts.py",
+    "src/beadhive/host_manifest_contracts.py",
+    "src/beadhive/hosts.py",
+    "src/beadhive/hq_authority_cli.py",
+    "src/beadhive/hq_control_plane.py",
+    "src/beadhive/hq_document_validation.py",
+    "src/beadhive/hq_framelease_contracts.py",
+    "src/beadhive/hq_operator_settings.py",
+    "src/beadhive/identity.py",
+    "src/beadhive/integrations/herdr/application_services.py",
+    "src/beadhive/kernel/daemon/contracts/config.py",
+    "src/beadhive/modules/agents/application/services.py",
+    "src/beadhive/modules/agents/domain/profile.py",
+    "src/beadhive/modules/agents/domain/transaction.py",
+    "src/beadhive/modules/config/application/plugin_fragments.py",
+    "src/beadhive/modules/config/application/resolution.py",
+    "src/beadhive/modules/config/contracts.py",
+    "src/beadhive/store_target.py"
+   ]
+  },
+  "pydantic_core": {
+   "files": 2,
+   "imports": 2,
+   "sites": [
+    "src/beadhive/dolt_remote.py",
+    "src/beadhive/modules/config/contracts.py"
+   ]
+  },
+  "pydantic_settings": {
+   "files": 2,
+   "imports": 2,
+   "sites": [
+    "src/beadhive/config_paths.py",
+    "src/beadhive/modules/config/contracts.py"
+   ]
+  },
+  "pymysql": {
+   "files": 1,
+   "imports": 2,
+   "sites": [
+    "src/beadhive/hq_sql_transport.py"
+   ]
+  },
+  "pytest": {
+   "files": 3,
+   "imports": 5,
+   "sites": [
+    "packages/beadhive-hq-storage/src/beadhive_hq_storage/contract.py",
+    "packages/beadhive-validation-broker/src/beadhive_validation_broker/contract.py",
+    "src/beadhive/runtime/conformance/suite.py"
+   ]
+  },
+  "ruamel": {
+   "files": 33,
+   "imports": 47,
+   "sites": [
+    "src/beadhive/cli.py",
+    "src/beadhive/config_edit.py",
+    "src/beadhive/config_paths.py",
+    "src/beadhive/config_store.py",
+    "src/beadhive/fleet_roster.py",
+    "src/beadhive/frame_release_upgrade.py",
+    "src/beadhive/heartbeat_report.py",
+    "src/beadhive/hitch_plugin.py",
+    "src/beadhive/hive.py",
+    "src/beadhive/hive_repair.py",
+    "src/beadhive/hive_schema.py",
+    "src/beadhive/host.py",
+    "src/beadhive/hosts.py",
+    "src/beadhive/hq.py",
+    "src/beadhive/hq_authority_cli.py",
+    "src/beadhive/hq_authority_enforce.py",
+    "src/beadhive/hq_authority_fleet_mode.py",
+    "src/beadhive/hq_control_plane.py",
+    "src/beadhive/hq_document_validation.py",
+    "src/beadhive/hq_hive_policy.py",
+    "src/beadhive/hq_manifest_guard.py",
+    "src/beadhive/hq_operator_settings.py",
+    "src/beadhive/hq_seed.py",
+    "src/beadhive/hq_sql_adapter.py",
+    "src/beadhive/hq_sql_config.py",
+    "src/beadhive/hq_sql_receiver.py",
+    "src/beadhive/hq_transition.py",
+    "src/beadhive/modules/config/adapters/yaml_store.py",
+    "src/beadhive/molecule.py",
+    "src/beadhive/observaloop.py",
+    "src/beadhive/registry.py",
+    "src/beadhive/repowise_plugin.py",
+    "src/beadhive/setup_guide.py"
+   ]
+  },
+  "sigstore": {
+   "files": 1,
+   "imports": 5,
+   "sites": [
+    "src/beadhive/hq_release_catalog_sigstore.py"
+   ]
+  },
+  "starlette": {
+   "files": 9,
+   "imports": 29,
+   "sites": [
+    "src/beadhive/daemon_auth.py",
+    "src/beadhive/daemon_network.py",
+    "src/beadhive/daemon_state_broker.py",
+    "src/beadhive/daemon_telemetry.py",
+    "src/beadhive/frame_bridge.py",
+    "src/beadhive/frame_bridge_upstream.py",
+    "src/beadhive/host_daemon.py",
+    "src/beadhive/operator_api.py",
+    "src/beadhive/operator_sse.py"
+   ]
+  },
+  "structlog": {
+   "files": 3,
+   "imports": 3,
+   "sites": [
+    "src/beadhive/frame_emergency.py",
+    "src/beadhive/host_manifest_contracts.py",
+    "src/beadhive/log.py"
+   ]
+  },
+  "typer": {
+   "files": 99,
+   "imports": 103,
+   "sites": [
+    "packages/beadhive-pants/src/beadhive_pants/cli.py",
+    "src/beadhive/adapters/cli/projection.py",
+    "src/beadhive/adapters/cli/tree.py",
+    "src/beadhive/backfill_cli.py",
+    "src/beadhive/backfill_continuous.py",
+    "src/beadhive/backup_cli.py",
+    "src/beadhive/bd.py",
+    "src/beadhive/bd_passthrough_cli.py",
+    "src/beadhive/beadlog_xtdb_plugin.py",
+    "src/beadhive/beads_routing.py",
+    "src/beadhive/checkpoint.py",
+    "src/beadhive/cli.py",
+    "src/beadhive/cli_fastpath.py",
+    "src/beadhive/cli_root.py",
+    "src/beadhive/complexity_backfill.py",
+    "src/beadhive/compose.py",
+    "src/beadhive/config_split_migration.py",
+    "src/beadhive/converge.py",
+    "src/beadhive/dep_cli.py",
+    "src/beadhive/doctor.py",
+    "src/beadhive/doctor_ram.py",
+    "src/beadhive/dolt.py",
+    "src/beadhive/dolt_server_credentials.py",
+    "src/beadhive/escalate.py",
+    "src/beadhive/git.py",
+    "src/beadhive/gitworkspace_plugin.py",
+    "src/beadhive/guard.py",
+    "src/beadhive/harness.py",
+    "src/beadhive/heartbeat_report.py",
+    "src/beadhive/herdr_views.py",
+    "src/beadhive/hitch_plugin.py",
+    "src/beadhive/hive.py",
+    "src/beadhive/hive_fence_cli.py",
+    "src/beadhive/hive_forward_cli.py",
+    "src/beadhive/hive_local_only.py",
+    "src/beadhive/hive_migrate.py",
+    "src/beadhive/hive_ready.py",
+    "src/beadhive/hive_repair.py",
+    "src/beadhive/hive_sync.py",
+    "src/beadhive/host_cli.py",
+    "src/beadhive/host_provision.py",
+    "src/beadhive/host_release_check.py",
+    "src/beadhive/host_retire.py",
+    "src/beadhive/hq.py",
+    "src/beadhive/hq_authority_cli.py",
+    "src/beadhive/hq_migrate_cli.py",
+    "src/beadhive/hq_placement_cli.py",
+    "src/beadhive/hq_release_catalog_cli.py",
+    "src/beadhive/hq_restore.py",
+    "src/beadhive/hub.py",
+    "src/beadhive/hub_bulk.py",
+    "src/beadhive/intake_beads.py",
+    "src/beadhive/intake_services.py",
+    "src/beadhive/integrations/herdr/cli.py",
+    "src/beadhive/jsonout.py",
+    "src/beadhive/observaloop.py",
+    "src/beadhive/onboard.py",
+    "src/beadhive/orca.py",
+    "src/beadhive/plan.py",
+    "src/beadhive/plugins.py",
+    "src/beadhive/registry.py",
+    "src/beadhive/release.py",
+    "src/beadhive/report_target.py",
+    "src/beadhive/repowise_plugin.py",
+    "src/beadhive/retire.py",
+    "src/beadhive/route.py",
+    "src/beadhive/selective_validation.py",
+    "src/beadhive/setup.py",
+    "src/beadhive/setup_guide.py",
+    "src/beadhive/storage_migrate.py",
+    "src/beadhive/stream_cli.py",
+    "src/beadhive/survey.py",
+    "src/beadhive/sync_remote.py",
+    "src/beadhive/test_report.py",
+    "src/beadhive/toolchain.py",
+    "src/beadhive/tracker_github_plugin.py",
+    "src/beadhive/triage.py",
+    "src/beadhive/validate.py",
+    "src/beadhive/validation_admission.py",
+    "src/beadhive/validation_broker_engine.py",
+    "src/beadhive/validation_bypass.py",
+    "src/beadhive/validation_key_runner.py",
+    "src/beadhive/validation_ledger.py",
+    "src/beadhive/work.py",
+    "src/beadhive/work_group.py",
+    "src/beadhive/work_guards.py",
+    "src/beadhive/work_intake.py",
+    "src/beadhive/work_intake_cli.py",
+    "src/beadhive/work_lifecycle.py",
+    "src/beadhive/work_logic.py",
+    "src/beadhive/work_reads.py",
+    "src/beadhive/work_review.py",
+    "src/beadhive/work_show.py",
+    "src/beadhive/worktree.py",
+    "src/beadhive/worktree_cleanup.py",
+    "src/beadhive/worktree_git.py",
+    "src/beadhive/worktree_inventory.py",
+    "src/beadhive/worktree_lifecycle_observers.py",
+    "src/beadhive/worktree_verify.py"
+   ]
+  },
+  "uvicorn": {
+   "files": 3,
+   "imports": 3,
+   "sites": [
+    "src/beadhive/frame_bridge_factory.py",
+    "src/beadhive/frame_bridge_runtime.py",
+    "src/beadhive/host_daemon.py"
+   ]
+  },
+  "yaml": {
+   "files": 2,
+   "imports": 2,
+   "sites": [
+    "src/beadhive/bd.py",
+    "src/beadhive/host_answers.py"
+   ]
+  }
+ },
+ "resolved": {
+  "core": {
+   "aiofile": {
+    "version": "3.11.1",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio"
+    ]
+   },
+   "annotated-doc": {
+    "version": "0.0.4",
+    "via": [
+     "beadhive",
+     "typer"
+    ]
+   },
+   "annotated-types": {
+    "version": "0.7.0",
+    "via": [
+     "beadhive",
+     "pydantic-settings",
+     "pydantic"
+    ]
+   },
+   "anyio": {
+    "version": "4.14.1",
+    "via": [
+     "beadhive",
+     "starlette"
+    ]
+   },
+   "attrs": {
+    "version": "26.1.0",
+    "via": [
+     "beadhive",
+     "jsonschema",
+     "referencing"
+    ]
+   },
+   "authlib": {
+    "version": "1.7.2",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "backports-tarfile": {
+    "version": "1.2.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring",
+     "jaraco-context"
+    ]
+   },
+   "beartype": {
+    "version": "0.22.9",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio"
+    ]
+   },
+   "cachetools": {
+    "version": "7.1.4",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio"
+    ]
+   },
+   "caio": {
+    "version": "0.9.25",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "aiofile"
+    ]
+   },
+   "certifi": {
+    "version": "2026.6.17",
+    "via": [
+     "beadhive",
+     "httpx",
+     "httpcore"
+    ]
+   },
+   "cffi": {
+    "version": "2.0.0",
+    "via": [
+     "beadhive",
+     "joserfc",
+     "cryptography"
+    ]
+   },
+   "click": {
+    "version": "8.4.2",
+    "via": [
+     "beadhive",
+     "uvicorn"
+    ]
+   },
+   "colorama": {
+    "version": "0.4.6",
+    "via": [
+     "beadhive",
+     "uvicorn",
+     "click"
+    ]
+   },
+   "cryptography": {
+    "version": "50.0.0",
+    "via": [
+     "beadhive",
+     "joserfc"
+    ]
+   },
+   "cyclopts": {
+    "version": "4.20.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "dnspython": {
+    "version": "2.8.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "pydantic",
+     "email-validator"
+    ]
+   },
+   "docstring-parser": {
+    "version": "0.18.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "cyclopts"
+    ]
+   },
+   "email-validator": {
+    "version": "2.3.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "pydantic"
+    ]
+   },
+   "exceptiongroup": {
+    "version": "1.3.1",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "fastmcp": {
+    "version": "3.4.2",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "fastmcp-slim": {
+    "version": "3.4.2",
+    "via": [
+     "beadhive",
+     "fastmcp"
+    ]
+   },
+   "griffelib": {
+    "version": "2.1.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "h11": {
+    "version": "0.16.0",
+    "via": [
+     "beadhive",
+     "uvicorn"
+    ]
+   },
+   "httpcore": {
+    "version": "1.0.9",
+    "via": [
+     "beadhive",
+     "httpx"
+    ]
+   },
+   "httpx": {
+    "version": "0.28.1",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "httpx-sse": {
+    "version": "0.4.3",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "mcp"
+    ]
+   },
+   "idna": {
+    "version": "3.18",
+    "via": [
+     "beadhive",
+     "starlette",
+     "anyio"
+    ]
+   },
+   "importlib-metadata": {
+    "version": "9.0.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring"
+    ]
+   },
+   "jaraco-classes": {
+    "version": "3.4.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring"
+    ]
+   },
+   "jaraco-context": {
+    "version": "6.1.2",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring"
+    ]
+   },
+   "jaraco-functools": {
+    "version": "4.5.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring"
+    ]
+   },
+   "jeepney": {
+    "version": "0.9.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring",
+     "secretstorage"
+    ]
+   },
+   "joserfc": {
+    "version": "1.7.2",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "jsonref": {
+    "version": "1.1.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "jsonschema": {
+    "version": "4.26.0",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "jsonschema-path": {
+    "version": "0.5.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "jsonschema-specifications": {
+    "version": "2025.9.1",
+    "via": [
+     "beadhive",
+     "jsonschema"
+    ]
+   },
+   "keyring": {
+    "version": "25.7.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio"
+    ]
+   },
+   "markdown-it-py": {
+    "version": "4.2.0",
+    "via": [
+     "beadhive",
+     "typer",
+     "rich"
+    ]
+   },
+   "mcp": {
+    "version": "1.28.1",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "mdurl": {
+    "version": "0.1.2",
+    "via": [
+     "beadhive",
+     "typer",
+     "rich",
+     "markdown-it-py"
+    ]
+   },
+   "more-itertools": {
+    "version": "11.1.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring",
+     "jaraco-functools"
+    ]
+   },
+   "openapi-pydantic": {
+    "version": "0.5.1",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "opentelemetry-api": {
+    "version": "1.43.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "packaging": {
+    "version": "26.2",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "pathable": {
+    "version": "0.6.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "jsonschema-path"
+    ]
+   },
+   "platformdirs": {
+    "version": "4.10.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "py-key-value-aio": {
+    "version": "0.4.5",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "pycparser": {
+    "version": "3.0",
+    "via": [
+     "beadhive",
+     "joserfc",
+     "cryptography",
+     "cffi"
+    ]
+   },
+   "pydantic": {
+    "version": "2.13.4",
+    "via": [
+     "beadhive",
+     "pydantic-settings"
+    ]
+   },
+   "pydantic-core": {
+    "version": "2.46.4",
+    "via": [
+     "beadhive",
+     "pydantic-settings",
+     "pydantic"
+    ]
+   },
+   "pydantic-settings": {
+    "version": "2.14.2",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "pygments": {
+    "version": "2.20.0",
+    "via": [
+     "beadhive",
+     "typer",
+     "rich"
+    ]
+   },
+   "pyjwt": {
+    "version": "2.13.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "mcp"
+    ]
+   },
+   "pymysql": {
+    "version": "1.1.2",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "pyperclip": {
+    "version": "1.11.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "python-dotenv": {
+    "version": "1.2.2",
+    "via": [
+     "beadhive",
+     "pydantic-settings"
+    ]
+   },
+   "python-multipart": {
+    "version": "0.0.32",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "pywin32": {
+    "version": "312",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "mcp"
+    ]
+   },
+   "pywin32-ctypes": {
+    "version": "0.2.3",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring"
+    ]
+   },
+   "pyyaml": {
+    "version": "6.0.3",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "referencing": {
+    "version": "0.37.0",
+    "via": [
+     "beadhive",
+     "jsonschema"
+    ]
+   },
+   "rich": {
+    "version": "15.0.0",
+    "via": [
+     "beadhive",
+     "typer"
+    ]
+   },
+   "rich-rst": {
+    "version": "2.0.2",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "cyclopts"
+    ]
+   },
+   "rpds-py": {
+    "version": "2026.5.1",
+    "via": [
+     "beadhive",
+     "jsonschema"
+    ]
+   },
+   "ruamel-yaml": {
+    "version": "0.19.1",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "secretstorage": {
+    "version": "3.5.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring"
+    ]
+   },
+   "shellingham": {
+    "version": "1.5.4",
+    "via": [
+     "beadhive",
+     "typer"
+    ]
+   },
+   "sse-starlette": {
+    "version": "3.4.5",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "mcp"
+    ]
+   },
+   "starlette": {
+    "version": "1.3.1",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "structlog": {
+    "version": "26.1.0",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "typer": {
+    "version": "0.26.8",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "typing-extensions": {
+    "version": "4.15.0",
+    "via": [
+     "beadhive",
+     "starlette"
+    ]
+   },
+   "typing-inspection": {
+    "version": "0.4.2",
+    "via": [
+     "beadhive",
+     "pydantic-settings"
+    ]
+   },
+   "uncalled-for": {
+    "version": "0.3.2",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "uvicorn": {
+    "version": "0.49.0",
+    "via": [
+     "beadhive"
+    ]
+   },
+   "watchfiles": {
+    "version": "1.2.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "websockets": {
+    "version": "16.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim"
+    ]
+   },
+   "zipp": {
+    "version": "4.1.0",
+    "via": [
+     "beadhive",
+     "fastmcp",
+     "fastmcp-slim",
+     "py-key-value-aio",
+     "keyring",
+     "importlib-metadata"
+    ]
+   }
+  },
+  "core_count": 80,
+  "extras_add": {
+   "github": [
+    "anysqlite",
+    "githubkit",
+    "githubkit-schemas",
+    "githubkit-schemas-2026-03-10",
+    "hishel",
+    "msgpack"
+   ],
+   "otel": [
+    "charset-normalizer",
+    "googleapis-common-protos",
+    "grpcio",
+    "opentelemetry-exporter-otlp",
+    "opentelemetry-exporter-otlp-proto-common",
+    "opentelemetry-exporter-otlp-proto-grpc",
+    "opentelemetry-exporter-otlp-proto-http",
+    "opentelemetry-proto",
+    "opentelemetry-sdk",
+    "opentelemetry-semantic-conventions",
+    "protobuf",
+    "requests",
+    "urllib3"
+   ],
+   "pants": [
+    "beadhive",
+    "beadhive-pants"
+   ],
+   "release-verify": [
+    "charset-normalizer",
+    "id",
+    "requests",
+    "rfc3161-client",
+    "rfc8785",
+    "securesystemslib",
+    "sigstore",
+    "sigstore-models",
+    "sigstore-rekor-types",
+    "tuf",
+    "urllib3"
+   ],
+   "xtdb": [
+    "psycopg",
+    "psycopg-binary",
+    "tzdata"
+   ]
+  },
+  "lock_packages": 190
+ }
+}
