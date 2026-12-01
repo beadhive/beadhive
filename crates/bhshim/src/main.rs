@@ -263,7 +263,7 @@ mod sig {
         #[cfg(target_os = "linux")]
         let from_tty = code == libc::SI_KERNEL;
         #[cfg(not(target_os = "linux"))]
-        let from_tty = code != libc::SI_USER;
+        let from_tty = code != 0x10001; // SI_USER on Darwin; the libc crate omits it there
         let c = CHILD.load(Ordering::SeqCst);
         if c > 0 && !from_tty {
             unsafe { libc::kill(c, sig) };
