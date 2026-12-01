@@ -199,18 +199,17 @@ def test_unknown_operation_and_mismatched_args_refused(tmp_path):
 
 
 def test_extension_points_normalizer_and_effects_dumper(tmp_path):
-    class Upper:
-        name = "upper"
-
-        def __call__(self, text):
-            return text.upper()
-
-    record(tmp_path, fake(stdout="abc\n"), normalizers=[Upper()], effects_dumper=lambda: "fx\n")
+    record(
+        tmp_path,
+        fake(stdout="at 2026-12-01T10:00:00Z\n"),
+        normalizers=["timestamp"],
+        effects_dumper=lambda: "fx\n",
+    )
     folder = tmp_path / "config.path"
-    assert (folder / "plain.stdout").read_text() == "ABC\n"
+    assert (folder / "plain.stdout").read_text() == "at <TIMESTAMP>\n"
     assert (folder / "plain.effects").read_text() == "fx\n"
     assert json.loads((folder / "cases.json").read_text())["cases"]["plain"]["normalizers"] == [
-        "upper"
+        "timestamp"
     ]
     assert oc.verify_corpus(tmp_path).ok
 
@@ -230,24 +229,20 @@ def test_record_and_replay_real_bh_read_in_fence(tmp_path, world, monkeypatch):
     bh = Path(sys.executable).parent / "bh"
     real = oc.subprocess_runner([str(bh)], env=dict(os.environ))
 
-    def runner(args):
-        # bh logs a timestamped config warning on stderr. Named normalizers (bh-7fq9mp) will own
-        # that noise; until they exist this test compares status and stdout only.
-        # TODO(bh-7fq9mp): drop this wrapper once the timestamp normalizer exists.
-        result = real(args)
-        return oc.CommandResult(result.status, result.stdout, "")
-
     case = oc.record_case(
         tmp_path / "corpus",
         name="path",
         operation="config.path",
         args=["config", "path"],
-        runner=runner,
+        runner=real,
+        normalizers=["timestamp"],
     )
     assert case.stdout.strip() == str(world.cfg_path)
     folder = tmp_path / "corpus" / "config.path"
     assert oc.verify_corpus(tmp_path / "corpus").ok
-    assert oc.replay_case(folder, "path", runner).ok
+    report = oc.replay_case(folder, "path", real)
+    assert report.ok, report.summary()
+    assert report.summary().startswith("FLAGGED[normalizer:timestamp]: ")
 
 
 def _edit_index(root, fn):
@@ -325,3 +320,183 @@ def test_json_error_case_is_recordable(tmp_path):
         args=["hive", "ready", "--json"],
     )
     assert oc.verify_corpus(tmp_path).ok
+
+
+# --- named normalizers (bh-7fq9mp) ---------------------------------------------------------------
+
+STAMP_A = "WARN 2026-12-01 10:03:07,512 config schema is old"
+STAMP_B = "WARN 2026-12-01 10:04:09,001 config schema is old"
+
+
+def clocked(first, second):
+    """A runner whose stderr changes between runs, like a log timestamp a minute later."""
+    seen = []
+
+    def run(args):
+        seen.append(args)
+        return oc.CommandResult(0, "out\n", first if len(seen) % 2 else second)
+
+    return run
+
+
+def test_two_runs_rule_refuses_unnamed_noise(tmp_path):
+    with pytest.raises(oc.UnstableRecording, match="stderr"):
+        record(tmp_path, clocked(STAMP_A, STAMP_B))
+    assert not (tmp_path / "config.path").exists()
+    with pytest.raises(oc.OracleError):
+        record(tmp_path, fake(), runs=1)
+
+
+def test_two_runs_rule_runs_twice_and_names_the_noise(tmp_path):
+    runner = fake(stdout="x\n")
+    record(tmp_path, runner)
+    assert len(runner.calls) == 2
+    case = record(tmp_path, clocked(STAMP_A, STAMP_B), name="noisy", normalizers=["timestamp"])
+    assert case.stderr == "WARN <TIMESTAMP> config schema is old"
+    assert case.normalizers == ("timestamp",)
+
+
+def test_replay_a_minute_later_passes_with_timestamp_normalizer_and_fails_without(tmp_path):
+    # Recorded at 10:03:07, replayed at 10:04:09: the MINUTE moved, which rust-anything's
+    # seconds-only wildcard could not absorb (bh-y2pzwq).
+    record(tmp_path / "with", fake(stderr=STAMP_A), name="c", normalizers=["timestamp"])
+    report = oc.replay_case(tmp_path / "with" / "config.path", "c", fake(stderr=STAMP_B))
+    assert report.ok, report.summary()
+
+    record(tmp_path / "without", fake(stderr=STAMP_A), name="c")
+    report = oc.replay_case(tmp_path / "without" / "config.path", "c", fake(stderr=STAMP_B))
+    assert not report.ok
+    assert any("stderr differs" in p for p in report.problems)
+    assert not report.summary().startswith("FLAGGED")
+
+
+def test_every_applied_normalizer_is_on_the_first_line(tmp_path):
+    record(tmp_path, fake(stderr=STAMP_A), normalizers=["timestamp", "worktree-path"])
+    folder = tmp_path / "config.path"
+    ok = oc.replay_case(folder, "plain", fake(stderr=STAMP_B))
+    assert (
+        ok.summary()
+        .splitlines()[0]
+        .startswith("FLAGGED[normalizer:timestamp, normalizer:worktree-path]: ")
+    )
+    # A FAILED verdict prints the line too.
+    bad = oc.replay_case(folder, "plain", fake(stderr=STAMP_B, status=3))
+    assert not bad.ok
+    assert bad.summary().splitlines()[0].startswith("FLAGGED[normalizer:timestamp,")
+    assert oc.verify_corpus(tmp_path).summary().startswith("FLAGGED[normalizer:timestamp,")
+
+
+def test_python_minor_flag_and_normalizers_share_the_first_line(tmp_path, monkeypatch):
+    record(tmp_path, fake(stderr=STAMP_A), normalizers=["timestamp"])
+    monkeypatch.setattr(oc, "current_python_minor", lambda: "3.99")
+    report = oc.replay_case(
+        tmp_path / "config.path", "plain", fake(stderr=STAMP_A), allow_minor_mismatch=True
+    )
+    first = report.summary().splitlines()[0]
+    assert first.startswith("FLAGGED[allow-python-minor-mismatch, normalizer:timestamp]: ")
+
+
+def test_recorded_unknown_normalizer_fails_replay_and_verify(tmp_path):
+    record(tmp_path, fake(), normalizers=["timestamp"])
+    folder = tmp_path / "config.path"
+    _edit_index(tmp_path, lambda i: i["cases"]["plain"].update(normalizers=["bogus"]))
+    ran = fake()
+    report = oc.replay_case(folder, "plain", ran)
+    assert not report.ok
+    assert ran.calls == []
+    assert any("unknown normalizer 'bogus'" in p for p in report.problems)
+    assert not oc.verify_corpus(tmp_path).ok
+
+
+def test_unknown_normalizer_refused_at_record_time(tmp_path):
+    with pytest.raises(oc.UnknownNormalizer):
+        record(tmp_path, fake(), normalizers=["bogus"])
+
+    class Imposter:
+        name = "timestamp"
+
+        def __call__(self, text):
+            return ""
+
+    with pytest.raises(oc.UnknownNormalizer):
+        record(tmp_path, fake(), normalizers=[Imposter()])
+    with pytest.raises(oc.UnknownNormalizer):
+        record(tmp_path, fake(), normalizers=["timestamp", "timestamp"])
+    assert not (tmp_path / "config.path").exists()
+
+
+def test_normalizers_field_must_be_a_list_of_names(tmp_path):
+    record(tmp_path, fake())
+    _edit_index(tmp_path, lambda i: i["cases"]["plain"].update(normalizers="timestamp"))
+    assert not oc.verify_corpus(tmp_path).ok
+
+
+def test_format_version_lookalikes_fail(tmp_path):
+    record(tmp_path, fake())
+    for bogus in (True, 1.0):
+        _edit_index(tmp_path, lambda i, b=bogus: i.update(format_version=b))
+        assert not oc.verify_corpus(tmp_path).ok
+
+
+NORMALIZER_CASES = {
+    "timestamp": [
+        ("at 2026-12-01T10:03:07Z x", "at <TIMESTAMP> x"),
+        ("at 2026-12-01 10:03:07,512 x", "at <TIMESTAMP> x"),
+        ("2026-12-01T10:03:07.123456+02:00", "<TIMESTAMP>"),
+        ("2026-12-01T23:59:59-0500", "<TIMESTAMP>"),
+    ],
+    "lease": [
+        ("Lease: expires in 4 mins (heartbeat just now)", "Lease: <LEASE> (heartbeat just now)"),
+        ("expires in 30 seconds", "<LEASE>"),
+        ('lease_expires_at: "x1"', 'lease_expires_at: "<LEASE>"'),
+        ("lease_expires_at=1764583000,", "lease_expires_at=<LEASE>,"),
+    ],
+    "revision-hash": [
+        ("a" * 40, "<REVISION>"),
+        ("b" * 64, "<REVISION>"),
+        ("at 1e569d2f0a done", "at 1e569d2f0a done"),
+        ("commit 1e569d2f0a done", "commit <REVISION> done"),
+        ("rev=0123abc", "rev=<REVISION>"),
+        ("dolt s7k0j8r4bi5ge3d6q1v2h9u0p4m8c1n3", "dolt <REVISION>"),
+    ],
+    "worktree-path": [
+        ("at /home/u/.beadhive/worktrees/gh/o/r/bh-7fq9mp now", "at <WORKTREE> now"),
+        ("cd '/x/worktrees/a/b/c'", "cd '<WORKTREE>'"),
+        ("worktrees/relative", "worktrees/relative"),
+    ],
+}
+
+ORDINARY_TEXT = [
+    "",
+    "plain text, nothing volatile\n",
+    "version 0.35.1 on 2026-12-01\n",
+    "/home/user/.config/bh/config.yaml\n",
+    "commit added and merged\n",
+    "deadbeef cafe 12345\n",
+    '{"ok": true, "n": 3}\n',
+]
+
+
+@pytest.mark.parametrize("name", sorted(NORMALIZER_CASES))
+def test_each_normalizer_rewrites_its_shape_only(name):
+    from harness import oracle_normalizers as on
+
+    norm = on.REGISTRY[name]
+    assert norm.name == name
+    for text, want in NORMALIZER_CASES[name]:
+        assert norm(text) == want, text
+        assert norm(norm(text)) == norm(text)  # idempotent, deterministic
+    on.assert_not_blanket(norm, ORDINARY_TEXT)
+    # The date alone, with no time, is not a timestamp: the normalizer cannot eat dates.
+    assert norm("2026-12-01") == "2026-12-01"
+
+
+def test_registry_is_closed_and_blanket_guard_bites():
+    from harness import oracle_normalizers as on
+
+    assert set(on.REGISTRY) == {"timestamp", "lease", "revision-hash", "worktree-path"}
+    with pytest.raises(on.UnknownNormalizer):
+        on.resolve(["timestamp", "everything"])
+    wildcard = on.RegexNormalizer("all", __import__("re").compile(r".+", 16), "<X>")
+    with pytest.raises(AssertionError):
+        on.assert_not_blanket(wildcard, ORDINARY_TEXT)
