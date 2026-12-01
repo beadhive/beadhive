@@ -9,7 +9,8 @@ VERIFICATION only. Later beads plug into the marked extension points and are not
   name, re-applied on replay, printed on the verdict's first line; a recording runs the command
   TWICE and refuses any difference the named normalizers do not cover;
 * effect dumpers (``bh-4bq1ed``): ``record_case(effects_dumper=...)``;
-* errors by kind (``bh-x2fmk1``): a case records the exit status today, nothing more.
+* errors by kind (``bh-x2fmk1``, landed): ``oracle_kinds``; a failing case is compared by exit
+  status plus error KIND, with the loosened stderr named ``errors-by-kind`` on the first line.
 
 LAYOUT. One folder per catalog operation, named by the operation (``config.get``)::
 
@@ -49,6 +50,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from harness import oracle_kinds as kinds
 from harness import oracle_normalizers as norms
 from harness.oracle_errors import OracleError, UnknownNormalizer
 from harness.oracle_normalizers import Normalizer
@@ -117,6 +119,7 @@ class Case:
     effects: str
     provenance: Provenance
     normalizers: tuple[str, ...] = ()
+    error_kind: str = kinds.NONE
 
 
 @dataclass
@@ -224,6 +227,15 @@ def _catalog_operation(operation: str, wire_release: str, wire_root: Path) -> di
     if operation not in catalog:
         raise UnknownOperation(f"{operation!r} is not in the {wire_release} operation catalog")
     return catalog[operation]
+
+
+def _require_passthrough_operation(op: Mapping[str, Any]) -> None:
+    mode = (op["surfaces"].get("cli", {}).get("passthrough") or {}).get("mode")
+    if op["name"] not in kinds.BD_OPERATIONS or mode != "opaque-argv":
+        raise kinds.UnclassifiedError(
+            f"bd-passthrough is only for {sorted(kinds.BD_OPERATIONS)}; "
+            f"{op['name']!r} does not hand its argv to bd (catalog passthrough mode {mode!r})"
+        )
 
 
 def _check_args_match_operation(op: dict[str, Any], args: Sequence[str]) -> None:
@@ -349,6 +361,7 @@ def record_case(
     runs: int = 2,
     reset: Callable[[], None] | None = None,
     effects_dumper: EffectsDumper | None = None,
+    bd_passthrough: bool = False,
 ) -> Case:
     """Run ``args`` ``runs`` times through ``runner`` and write the case, its files and its digest.
 
@@ -360,7 +373,9 @@ def record_case(
     is a recording failure, never a silent wildcard. The runs share ONE fixture: a command that
     mutates it (bh-4bq1ed, bh-0clmey) must pass ``reset``, called before every run after the first,
     or the second run sees the first run's effects. ``normalizers`` are names from
-    ``oracle_normalizers.REGISTRY`` (or those registered objects).
+    ``oracle_normalizers.REGISTRY`` (or those registered objects). A non-zero exit must have a
+    defined error kind (``oracle_kinds``): a ``✗ <Type>:`` token, or ``bd_passthrough=True`` for a
+    bd-passthrough failure; otherwise it is refused (``UnclassifiedError``).
     """
     if runs < 2:
         raise OracleError("the two-runs rule needs at least 2 runs")
@@ -385,7 +400,7 @@ def record_case(
     result = results[0]
     wants_json = ("--json" in args) if expect_json is None else expect_json
     # Only a successful run owes the wire schema: an error exit prints a message, not the result.
-    # Error cases by kind belong to bh-x2fmk1.
+    # An error exit is classified by kind below (bh-x2fmk1).
     if wants_json and result.status == 0:
         validate_wire_json(operation, result.stdout, release, wire_root)
 
@@ -407,6 +422,11 @@ def record_case(
                 f"normalizers [{', '.join(n.name for n in chosen)}]; name the noise or fix the case"
             )
 
+    if bd_passthrough:
+        _require_passthrough_operation(op)
+    # Runs agree on status and stderr above, so they agree on the kind.
+    error_kind = kinds.classify(result.status, stderr, bd_passthrough=bd_passthrough)
+
     case = Case(
         name=name,
         args=tuple(args),
@@ -416,6 +436,7 @@ def record_case(
         effects=effects_dumper() if effects_dumper else "",
         provenance=Provenance(operation, release, payload_version(), minor),
         normalizers=tuple(n.name for n in chosen),
+        error_kind=error_kind,
     )
     write_case(root, case)
     return case
@@ -436,6 +457,8 @@ def write_case(root: Path, case: Case) -> None:
     entry: dict[str, Any] = {
         "normalizers": list(case.normalizers),
         "normalizer_fingerprints": norms.fingerprints(case.normalizers),
+        "error_kind": case.error_kind,
+        "stderr_compare": kinds.compare_mode(case.error_kind),
         **case.provenance.as_dict(),
     }
     entry["digest"] = case_digest(case.name, files, entry)
@@ -456,6 +479,7 @@ def load_case(folder: Path, name: str) -> Case:
         effects=(folder / f"{name}.effects").read_text(encoding="utf-8"),
         provenance=Provenance(**{key: entry[key] for key in PROVENANCE_KEYS}),
         normalizers=tuple(entry.get("normalizers", ())),
+        error_kind=entry["error_kind"],
     )
 
 
@@ -544,7 +568,15 @@ def verify_folder(
                 "(a pattern changed since the recording; re-record)"
             )
             continue
+        problem = _check_kind(folder, name, entry)
+        if problem:
+            report.problems.append(f"{label}: {problem}")
+            continue
         if note_normalizers:
+            if entry["stderr_compare"] == "kind":
+                report.flag(
+                    kinds.KIND_FLAG, f"{label} compares errors by kind {entry['error_kind']}"
+                )
             for n in recorded:
                 report.flag(f"normalizer:{n}", f"{label} applies normalizer {n}")
         provenance = {key: entry.get(key) for key in PROVENANCE_KEYS}
@@ -567,6 +599,28 @@ def verify_folder(
             else:
                 report.problems.append(message)
     return report
+
+
+def _check_kind(folder: Path, name: str, entry: Mapping[str, Any]) -> str | None:
+    """Re-derive the kind and comparison mode from the case's own files; ``None`` when they agree
+    with the entry, else the problem. An entry with no kind fails (re-record), never defaults."""
+    kind, mode = entry.get("error_kind"), entry.get("stderr_compare")
+    if not isinstance(kind, str) or not isinstance(mode, str):
+        return "entry has no 'error_kind'/'stderr_compare' (re-record)"
+    try:
+        status = tomllib.loads((folder / f"{name}.toml").read_text(encoding="utf-8"))["status"][
+            "code"
+        ]
+        if kind == kinds.BD_PASSTHROUGH:
+            op = _catalog_operation(entry["operation"], entry["wire_release"], WIRE_ROOT)
+            _require_passthrough_operation(op)
+        stderr = (folder / f"{name}.stderr").read_text(encoding="utf-8")
+        derived = kinds.classify(status, stderr, bd_passthrough=(kind == kinds.BD_PASSTHROUGH))
+    except (OSError, KeyError, TypeError, ValueError, OracleError) as exc:
+        return f"error kind cannot be derived from the case files: {exc}"
+    if derived != kind or mode != kinds.compare_mode(kind):
+        return f"recorded error kind {kind!r}/{mode!r} disagrees with the files ({derived!r})"
+    return None
 
 
 def verify_corpus(root: Path, **options: Any) -> Report:
@@ -626,8 +680,19 @@ def replay_case(
         report.problems.append(f"{label}: status {live.status}, recorded {case.status}")
     if live.stdout != case.stdout:
         report.problems.append(f"{label}: stdout differs from the recording")
-    if live.stderr != case.stderr:
-        report.problems.append(f"{label}: stderr differs from the recording")
+    if kinds.compare_mode(case.error_kind) == "exact":
+        if live.stderr != case.stderr:
+            report.problems.append(f"{label}: stderr differs from the recording")
+    else:
+        report.flag(kinds.KIND_FLAG, f"{label} compares errors by kind {case.error_kind}")
+        try:
+            live_kind = kinds.classify(
+                live.status, live.stderr, bd_passthrough=case.error_kind == kinds.BD_PASSTHROUGH
+            )
+        except kinds.UnclassifiedError as exc:
+            live_kind = f"unclassified ({exc})"
+        if live_kind != case.error_kind:
+            report.problems.append(f"{label}: error kind {live_kind}, recorded {case.error_kind}")
     if case.effects and effects_dumper is None:
         report.problems.append(f"{label}: effects recorded but no dumper supplied")
     elif effects_dumper is not None and effects_dumper() != case.effects:
