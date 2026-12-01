@@ -31,6 +31,7 @@ from beadhive_plugins.contracts import (
     PluginDiagnostic,
     PluginKernelConfig,
     PluginManifest,
+    PluginRuntime,
     SourceRead,
     Version,
     VersionRange,
@@ -49,6 +50,18 @@ _LOCAL_ID = re.compile(r"^[a-z][a-z0-9-]*$")
 _CAPABILITY_ID = re.compile(r"^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$")
 _EXECUTABLE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _COMMAND = re.compile(r"^[a-z0-9-]+(?: [a-z0-9-]+)*$")
+_PROTOCOL = re.compile(r"^bh-plugin/[1-9][0-9]*$")
+_MANIFEST_FIELDS = {
+    "manifest_version",
+    "plugin_id",
+    "plugin_version",
+    "compatibility",
+    "capabilities",
+    "lifecycle",
+    "configuration",
+    "presentation",
+    "security",
+}
 _CREDENTIAL_KINDS = {
     "environment-variable",
     "file-reference",
@@ -182,19 +195,7 @@ def _decode_json(payload: bytes) -> Mapping[str, Any]:
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise _ManifestError(f"$: invalid UTF-8 JSON ({exc})") from exc
     return _closed_object(
-        value,
-        "$",
-        required={
-            "manifest_version",
-            "plugin_id",
-            "plugin_version",
-            "compatibility",
-            "capabilities",
-            "lifecycle",
-            "configuration",
-            "presentation",
-            "security",
-        },
+        value, "$", required=_MANIFEST_FIELDS, allowed=_MANIFEST_FIELDS | {"runtime"}
     )
 
 
@@ -456,6 +457,14 @@ def _parse_security(
     )
 
 
+def _parse_runtime(value: object) -> PluginRuntime:
+    runtime = _closed_object(value, "$.runtime", required={"protocol", "executable"})
+    return PluginRuntime(
+        _matching(runtime["protocol"], "$.runtime.protocol", _PROTOCOL),
+        _matching(runtime["executable"], "$.runtime.executable", _EXECUTABLE),
+    )
+
+
 def _parse_manifest(document: ManifestDocument) -> PluginManifest:
     obj = _decode_json(document.payload)
     if _integer(obj["manifest_version"], "$.manifest_version") != 1:
@@ -495,6 +504,7 @@ def _parse_manifest(document: ManifestDocument) -> PluginManifest:
         executables=executables,
         credentials=credentials,
         configuration_namespace=namespace,
+        runtime=_parse_runtime(obj["runtime"]) if "runtime" in obj else None,
     )
 
 

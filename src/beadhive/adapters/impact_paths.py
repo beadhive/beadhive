@@ -154,6 +154,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     "beadhive-plugins": (
         "tests/test_build_verify_surfaces.py",
         "tests/test_github_projection.py",
+        "tests/test_plugin_wire_schemas.py",
         "tests/test_plugins.py",
         "tests/test_two_store_e2e_int.py",
     ),
@@ -178,6 +179,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_validation_side_by_side_gate.py",
     ),
     "beadhive-worktrees": (
+        "tests/test_plugin_wire_schemas.py",
         "tests/test_retire.py",
         "tests/test_worktree.py",
         "tests/test_worktree_inventory_boundaries.py",
@@ -233,6 +235,8 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_backfill_gapfill_created.py",
         "tests/test_backfill_verdicts_cli.py",
         "tests/test_complexity_backfill.py",
+        # The wire 2.39.0 bh-plugin/1 payload artifacts promote its evidence and judge schemas.
+        "tests/test_plugin_wire_schemas.py",
     ),
     # The XTDB loader library (dev/CI group only): root reaches it only through the opt-in plugin
     # (bh-qjrj9), so its root closure is the plugin's store CLI and the real-XTDB load.
