@@ -79,9 +79,18 @@ esac
 # `platform` block (src/beadhive/setup.py platform_support()).
 platform_supported=true
 platform_unsupported=null
-if [ "$os" = "macos" ] && [ "$arch" != "arm64" ]; then
+# Only a known x86_64 on macOS is refused. Under Rosetta (an x86_64 shell on an Apple Silicon
+# Mac) uname reports x86_64 too, so ask the hardware: hw.optional.arm64 is 1 on Apple Silicon and
+# sysctl.proc_translated is 1 for a translated process. Same refusal, different remedy.
+platform_rosetta=false
+if [ "$os" = "macos" ] && [ "$arch" = "x86_64" ]; then
 	platform_supported=false
-	platform_unsupported=$(jstr "Intel macOS (x86_64) is not supported. Beadhive supports Linux (x86_64, arm64) and macOS on Apple Silicon only.")
+	if [ "$(sysctl -in hw.optional.arm64 2>/dev/null)" = "1" ] || [ "$(sysctl -in sysctl.proc_translated 2>/dev/null)" = "1" ]; then
+		platform_rosetta=true
+		platform_unsupported=$(jstr "This Mac is Apple Silicon but this shell is running under Rosetta (x86_64), which cannot install bh's dependencies. Open a native arm64 terminal and use a native arm64 Python. Beadhive supports Linux (x86_64, arm64) and macOS on Apple Silicon only.")
+	else
+		platform_unsupported=$(jstr "Intel macOS (x86_64) is not supported. Beadhive supports Linux (x86_64, arm64) and macOS on Apple Silicon only.")
+	fi
 fi
 
 # --- can the managed route run here at all? ---------------------------------------------------
@@ -123,7 +132,8 @@ cat <<JSON
     "uname_s": $(jstr "$uname_s"),
     "uname_m": $(jstr "$uname_m"),
     "supported": ${platform_supported},
-    "unsupported_reason": ${platform_unsupported}
+    "unsupported_reason": ${platform_unsupported},
+    "rosetta": ${platform_rosetta}
   },
   "managed_route": {
     "supported": ${managed_supported},

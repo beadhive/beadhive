@@ -293,7 +293,7 @@ def test_020_stops_on_intel_macos_with_the_reason_shown() -> None:
     assert "PyPI is the route here" not in probe
 
 
-def _run_preflight(tmp_path, uname_s: str, uname_m: str) -> dict:
+def _run_preflight(tmp_path, uname_s: str, uname_m: str, arm_hw: str = "0") -> dict:
     """Run the real probe with a stubbed `uname`, so the host's platform never matters."""
     import json
     import os
@@ -306,6 +306,9 @@ def _run_preflight(tmp_path, uname_s: str, uname_m: str) -> dict:
         f'#!/bin/sh\nif [ "$1" = "-s" ]; then echo {uname_s}; else echo {uname_m}; fi\n'
     )
     stub.chmod(0o755)
+    sysctl = bin_dir / "sysctl"
+    sysctl.write_text(f'#!/bin/sh\nif [ "$2" = "hw.optional.arm64" ]; then echo {arm_hw}; fi\n')
+    sysctl.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)}
     out = subprocess.run(
         ["sh", str(_SCRIPTS_DIR / "preflight.sh")],
@@ -324,6 +327,28 @@ def test_preflight_reports_intel_macos_unsupported(tmp_path) -> None:
     assert "not supported" in state["platform"]["unsupported_reason"]
     assert state["managed_route"]["supported"] is False
     assert state["managed_route"]["blocked_reason"] == state["platform"]["unsupported_reason"]
+
+
+def test_preflight_distinguishes_rosetta_from_intel(tmp_path) -> None:
+    """x86_64 uname on an Apple Silicon Mac (arm64 hardware) is Rosetta: refused, own remedy."""
+    state = _run_preflight(tmp_path, "Darwin", "x86_64", arm_hw="1")
+    assert state["platform"]["supported"] is False
+    assert state["platform"]["rosetta"] is True
+    assert "Rosetta" in state["platform"]["unsupported_reason"]
+    assert "arm64" in state["platform"]["unsupported_reason"]
+
+
+def test_preflight_native_intel_is_not_rosetta(tmp_path) -> None:
+    state = _run_preflight(tmp_path, "Darwin", "x86_64", arm_hw="0")
+    assert state["platform"]["rosetta"] is False
+    assert "Intel macOS" in state["platform"]["unsupported_reason"]
+
+
+def test_040_documents_the_platform_field() -> None:
+    prompt = _prompt(_step(40))
+    assert "platform {os, arch, supported, reason, rosetta}" in prompt
+    assert "supported false" in prompt
+    assert "rosetta" in prompt
 
 
 def test_preflight_reports_apple_silicon_and_linux_supported(tmp_path) -> None:

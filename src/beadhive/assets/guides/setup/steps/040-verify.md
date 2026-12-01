@@ -23,7 +23,12 @@ step:
                         before reading anything else — the version is
                         per-command, and a different one is a different
                         contract.
-        satisfied       true only when every probed row is present.
+        satisfied       true only when every probed row is present AND the
+                        platform is supported.
+        platform        {os, arch, supported, reason, rosetta}. supported
+                        false (Intel macOS, or x86_64 under Rosetta) means
+                        STOP and read `reason` out: no install fixes it, and
+                        it supersedes any missing-tools advice.
         tools[]         one row per tool: name, found, version, satisfied,
                         and remedy — the single command that fixes THAT
                         tool, non-null exactly when the row is unsatisfied.
@@ -33,7 +38,7 @@ step:
                         Relay them; never read one as a missing tool.
 
       EXIT CODE 1 IS NOT AN ERROR HERE. `bh setup check` exits 1 whenever
-      anything is missing, with or without --json, on BOTH routes. What
+      anything is missing (or the platform is unsupported), with or without --json, on BOTH routes. What
       that means is decided by the route below, not by the code.
 
       Then read the result AGAINST THE ROUTE recorded at 020 — the same

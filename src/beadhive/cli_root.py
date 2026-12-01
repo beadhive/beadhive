@@ -130,6 +130,12 @@ def _enforce_setup_gate(ctx: typer.Context) -> None:
     if not setup_mod.is_setup_complete():
         from . import setup_guide  # lazy, and only on the failing path
 
+        if (reason := setup_mod.unsupported_platform_reason()) is not None:
+            typer.echo(
+                f"✗ `{config.BINARY_ALIAS} {subcmd}` cannot run on this platform: {reason}",
+                err=True,
+            )
+            raise typer.Exit(1)
         typer.echo(
             f"✗ `{config.BINARY_ALIAS} {subcmd}` requires setup — "
             f"run `{config.BINARY_ALIAS} setup check` first.\n"
