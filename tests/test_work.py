@@ -7060,6 +7060,103 @@ def test_assign_warns_but_proceeds_on_push_failure(hive, fakebd, capsys):
     assert "connection refused" in err
 
 
+def _background_state_push(hive, monkeypatch):
+    """Opt the hive into `work.state_push: background` and record spawns instead of forking."""
+    from beadhive import state_push
+
+    hive.cfg_path.write_text(CONFIG_YAML.replace("work:\n", "work:\n  state_push: background\n", 1))
+    spawned = []
+
+    def spawn(main, actor, message, **_kwargs):
+        spawned.append((Path(main), actor, message))
+        return hive.root / "state-push.log"
+
+    monkeypatch.setattr(state_push, "spawn", spawn)
+    return spawned
+
+
+def test_assign_hands_the_state_push_to_a_background_child_when_configured(
+    hive, fakebd, monkeypatch, capsys
+):
+    """`work.state_push: background` (bh-ez4hp4): assign never runs `bd dolt push` inline (its
+    pre-push fsck is minutes on a large store); it starts the coalescing child and moves on."""
+    spawned = _background_state_push(hive, monkeypatch)
+    fakebd.seed("mr-35", title="t")
+
+    work.assign(bead="mr-35", to="dev/carol", as_="disp/lead", hive="myrepo")
+
+    assert fakebd.beads["mr-35"]["assignee"] == "dev/carol"
+    assert fakebd.did("dolt", "commit", "assign mr-35 -> dev/carol")  # committed inline
+    assert not fakebd.did("dolt", "push")
+    assert spawned == [(hive.main, "disp/lead", "assign mr-35 -> dev/carol")]
+    assert "push continues in the background" in capsys.readouterr().out
+
+
+def test_assign_pushes_inline_when_the_background_child_cannot_start(
+    hive, fakebd, monkeypatch, capsys
+):
+    """A spawn failure never fails a verb whose mutation already landed: warn, push inline."""
+    from beadhive import state_push
+
+    _background_state_push(hive, monkeypatch)
+
+    def broken(*_a, **_k):
+        raise FileNotFoundError(2, "No such file or directory", "/proc/bh-nope/logs")
+
+    monkeypatch.setattr(state_push, "spawn", broken)
+    fakebd.seed("mr-38", title="t")
+
+    work.assign(bead="mr-38", to="dev/carol", as_="disp/lead", hive="myrepo")
+
+    assert fakebd.beads["mr-38"]["assignee"] == "dev/carol"
+    assert fakebd.did("dolt", "push")
+    assert "background state push could not start" in capsys.readouterr().err
+
+
+def test_submit_pushes_inline_when_the_background_child_cannot_start(
+    hive, fakebd, monkeypatch, capsys
+):
+    from beadhive import state_push
+
+    fakebd.seed("mr-39", title="t")
+    work.claim(bead="mr-39", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-39"), "feat: x")
+    _background_state_push(hive, monkeypatch)
+    monkeypatch.setattr(state_push, "spawn", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+
+    work.submit(bead="mr-39", hive="myrepo")
+
+    assert fakebd.states["mr-39"]["review"] == "pending"
+    assert fakebd.did("dolt", "push")
+    assert "background state push could not start" in capsys.readouterr().err
+
+
+def test_submit_hands_the_state_push_to_a_background_child_when_configured(
+    hive, fakebd, monkeypatch
+):
+    fakebd.seed("mr-36", title="t")
+    work.claim(bead="mr-36", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-36"), "feat: x")
+    spawned = _background_state_push(hive, monkeypatch)
+
+    work.submit(bead="mr-36", hive="myrepo")
+
+    assert fakebd.states["mr-36"]["review"] == "pending"
+    assert not fakebd.did("dolt", "push")
+    assert [message.split(" @ ")[0] for _main, _actor, message in spawned] == ["submit mr-36"]
+
+
+def test_assign_pushes_inline_by_default(hive, fakebd, monkeypatch):
+    from beadhive import state_push
+
+    monkeypatch.setattr(state_push, "spawn", lambda *a: pytest.fail("sync must not spawn"))
+    fakebd.seed("mr-37", title="t")
+
+    work.assign(bead="mr-37", to="dev/carol", as_="disp/lead", hive="myrepo")
+
+    assert fakebd.did("dolt", "push")
+
+
 def test_submit_warns_but_proceeds_on_push_failure(hive, fakebd, capsys):
     fakebd.dolt_push_rc = 1
     fakebd.dolt_push_err = "Error: push to origin: connection refused"
