@@ -315,6 +315,10 @@ worktrees:
 #                                  # push + `gh pr create`; gh:pr gate + `bh work land` complete
 #                                  # the close once the PR merges — docs/WORK.md "PR-governed landing")
 #   push_remote: origin            # remote branch pushes target (submit gh:* publish + landing: pr)
+#   state_push: sync               # sync | background: where assign/submit push bead state; the
+#                                  # push's dolt fsck scans the whole store. background suits
+#                                  # single-host or forwarded hives: other hosts may see an
+#                                  # assignment 5-10 min late (docs/CONFIGURATION.md)
 #   integration_branch: "main"     # base the bead branch merges back to / is measured against
 #   max_commits: 10                # submit rejects a branch with more commits than this over base
 #   enforce_signing: false         # true: merge refuses a branch unless EVERY commit in the range

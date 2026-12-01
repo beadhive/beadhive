@@ -207,15 +207,34 @@ _is_epic = work_guards.is_epic
 _kind_of = work_guards.kind_of
 
 
-def _push_state(cfg, main, actor, message) -> None:
+def _push_state(cfg, main, actor, message, entry=None) -> None:
     """Best-effort publish of local bead state to the hive's remote (bh-dw3e.6, closing the
     BEADS-SYNC gap): `assign`/`submit` mutate the local DB first, then push so a developer on
     another host actually sees it. `Engine.push_state`'s own `bd dolt push` already exits 0 with
     nothing to do on a solo/no-remote hive (matches the no-remote no-block goal for free); any
     OTHER failure is surfaced as a warning — not raised — so a flaky remote can't turn a already-
-    -successful local mutation into a blocked verb."""
-    from . import engine
+    -successful local mutation into a blocked verb.
 
+    `work.state_push: background` (bh-ez4hp4) hands the push to a detached, coalescing child
+    instead (`state_push`): the push's pre-transfer `dolt fsck` scans the whole store, which on a
+    large store is minutes of CPU the verb would otherwise wait for."""
+    from . import engine, state_push
+
+    if state_push.mode(cfg, entry) == "background":
+        # The verb's own mutation already landed: a child that cannot start must never turn it
+        # into a failed verb (submit runs this after the review gate opened), so warn and push
+        # inline instead.
+        try:
+            log = state_push.start(cfg, main, actor, message)
+        except OSError as exc:
+            typer.echo(f"⚠ background state push could not start: {exc} — pushing inline", err=True)
+        else:
+            if log is not None:
+                typer.echo(
+                    f"→ state committed; push continues in the background (work.state_push); "
+                    f"log: {log}"
+                )
+                return
     res = engine.get_engine(cfg).push_state(main, actor=actor, message=message)
     if res.returncode != 0:
         typer.echo(f"⚠ state push failed: {bd.err_line(res)}", err=True)
