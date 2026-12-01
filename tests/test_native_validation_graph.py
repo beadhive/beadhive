@@ -102,6 +102,7 @@ def test_backend_neutral_structural_gate_owns_shared_contract_checks() -> None:
     for required in (
         "check_import_boundaries.py",
         "check_package_imports.py",
+        "check_declared_dependencies.py",
         "check_test_wall_clock.py",
     ):
         assert required in neutral
