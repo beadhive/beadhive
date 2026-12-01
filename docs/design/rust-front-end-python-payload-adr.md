@@ -94,7 +94,7 @@ build dependencies and has drifted to 0.8.3.
 | 2 | Windows | **Deferred but intentional** (operator, 2026-11-29). Choices that would foreclose it are refused in review; the constraints are listed below. |
 | 3 | Contract | **Process boundary first.** The published operation catalog plus the wire schemas plus the `jsonout.py` envelope are the contract. PyO3 in-process only later, only where it pays. |
 | 4 | Routing | Rust runs only what it **positively recognises**; everything else is delegated to Python unchanged. `BH_NATIVE=0` always forces the Python path. |
-| 5 | Eligibility | Decided **per operation from the catalog**. At first every operation marked `hq_write`, `interactive` or `secret_material` always delegates. Relaxing that for one operation is an operator-approved amendment. |
+| 5 | Eligibility | Decided **per operation from the catalog**. At first every operation marked `hq_write`, `interactive` or `secret_material`, and every `privileged` operation, always delegates. Relaxing that for one operation is an operator-approved amendment. |
 | 6 | Versions | **Lockstep.** The shim checks the payload's package version **and** wire release version and refuses any mismatch or a deprecated wire release. |
 | 7 | PyPI | The `beadhive` name **stays the Python payload** until a later decision (M3); binary-only at M5. |
 | 8 | End state | **All of bh in Rust** (operator, 2026-12-01). Hot/simple first, the plugin boundary before any plugin-hosting subsystem, ecosystem-heavy last; M5 retires Python. |
@@ -229,22 +229,29 @@ native-ownership table, which lists only operations whose port is done
 ([Decision 9](#decision-9--migration-rules-adopted-from-rust-anything)).
 
 **The initial rule.** Any operation with `constraints.hq_write`, `constraints.interactive` or
-`constraints.secret_material` set **always delegates**. The generated tree refuses to put it in
-the native-ownership table, and the build fails if someone tries.
+`constraints.secret_material` set, and any operation with `privilege: privileged`, **always
+delegates**. The generated tree refuses to put it in the native-ownership table, and the build
+fails if someone tries.
 
-At wire 2.38.0 that rule covers 20 of 296 operations:
+The privileged clause was answered by the operator on 2026-12-01. It stays in force until the
+HQ authority verification port (tier 1 of the [M4 order](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then))
+lands. Lifting it then is an amendment to this record, like any other relaxation below.
 
-| Constraint | Operations | Examples |
+At wire 2.38.0 that rule covers 21 of 296 operations:
+
+| Rule | Operations | Examples |
 |---|---|---|
 | `hq_write` | 15 | `hq.publish-registration`, `hq.push`, `hq.init`, `host.emergency-admit` |
 | `interactive` | 6 | `setup.guide`, `dep.install`, `escalate`, `host.provision`, `hq.init`, `hq.clone` |
 | `secret_material` | 1 | `dep.auth` |
+| `privileged` | 17 | every operation above except the four `ordinary-mutation` interactive ones, plus `host.release-upgrade` |
+
+The rows overlap. 20 operations carry at least one of the three constraints. `host.release-upgrade`
+is the only privileged operation that carries none of them, so the privileged clause adds exactly
+that one and brings the total to 21.
 
 The catalog's other shape facts at 2.38.0, for scale: 213 `action` and 83 `read-resource`
-operations; 83 `unprivileged-read`, 196 `ordinary-mutation` and 17 `privileged`. One privileged
-operation, `host.release-upgrade`, carries none of the three constraints. Whether privileged
-operations should also always delegate at first is an
-[open question](#open-questions-for-the-operator).
+operations; 83 `unprivileged-read`, 196 `ordinary-mutation` and 17 `privileged`.
 
 **How eligibility widens.** Ports start with `read-resource` / `unprivileged-read` operations,
 then `ordinary-mutation`; the command profile (`bh-37jb2y`) sets the actual M3 scope. Two things
@@ -298,6 +305,13 @@ The build refuses to produce a shim from a tree whose `index.json` `latest` is d
 whose catalog fails its schema. There is no environment variable that skips the version check.
 `BH_NATIVE=0` does not skip it either, because a mismatched payload is wrong for Python commands
 too.
+
+**Developer override, debug builds only** (answered by the operator on 2026-12-01). A debug
+build of the shim has a documented way to point it at an editable payload checkout instead of the
+environment it installs. The override changes **where** the payload is found, never **whether**
+the version check runs: the checkout is held to the same package and wire release comparison,
+which a checkout at the same commit as the shim passes naturally. Release builds do not have the
+override at all.
 
 **Gap M1 must close.** The installed payload does not report its wire release today. The wire
 tree lives under `docs/`, outside the wheel. The wheel ships the live declaration
@@ -389,8 +403,10 @@ mechanisms named here are proposals.
 5. **The fallback share is the progress KPI.** The headline number of the migration is the share
    that falls back to Python, per operation and overall, and it trends to 0. The static share
    (operations not native-owned over all operations) is computed at build time from the
-   ownership table. The invocation share is counted locally per invocation. In line with our
-   opt-in defaults that counter is configurable, and the factory turns it on.
+   ownership table and exists from M1. The invocation share is counted locally per invocation.
+   In line with our opt-in defaults that counter is configurable. The factory turns it on **from
+   M3** (answered by the operator on 2026-12-01): in M1 nothing is native, so it would always read
+   100%.
 6. **Drift is checked every release.** Every release, patch releases included, re-runs the
    recorded corpus against that release's Python implementation. If a Python change has not been
    followed by its Rust port, the release refuses until the port follows or the operation goes
@@ -403,11 +419,13 @@ mechanisms named here are proposals.
    - shells out to the Python implementation to produce its answers. Only the shim's delegation
      module may start the payload.
 8. **Every switch is audited.** Every move of an operation between Python and Rust, either way,
-   appends to a checked-in, append-only audit log. Each entry records the operation, the
-   direction, the release, the bead, the corpus verdict and who approved it. The gate refuses an
-   ownership-table change without its entry. Operator relaxations under
+   appends to a **checked-in, append-only file beside the native-ownership table**, reviewed in
+   the same commit as the switch (answered by the operator on 2026-12-01). Each entry records the
+   operation, the direction, the release, the bead, the corpus verdict and who approved it. The
+   gate refuses an ownership-table change without its entry. Operator relaxations under
    [Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog) are logged the same
-   way.
+   way. An HQ mirror may come later if fleet visibility is needed; the checked-in file stays the
+   record.
 
 ## Decision 10 — a Cargo workspace in this repo, configured like our Rust repos
 
@@ -494,19 +512,12 @@ of our repos or marked as a suggestion that has not been verified.
 
 ## Open questions for the operator
 
-1. **Privileged operations.** Should `privilege: privileged` operations also always delegate at
-   first? Today that adds one operation beyond the three constraints (`host.release-upgrade`).
-   This draft does not require it. The drafter's suggestion is yes, until the HQ authority
-   verification port (tier 1 of the M4 order) lands.
-2. **The invocation-share counter.** Decision 9 makes the per-invocation fallback counter
-   configurable and opt-in, per our defaults policy. Should the factory's fleet config turn it on
-   from M1, or only from M3 when there is something native to count?
-3. **The audit log's home.** A checked-in append-only file beside the ownership table (proposed
-   here), or HQ records? Checked in keeps it reviewable with the change that switches the
-   operation; HQ would make it fleet-visible.
-4. **A developer override for an editable payload.** In a source checkout the lockstep check
-   passes naturally (same commit). Is a documented developer-only way to point the shim at an
-   editable payload wanted in M1, given that Decision 6 allows no skip?
+None open. The four questions in the first draft were answered by the operator on 2026-12-01 and
+are folded into the decisions they amend: privileged operations always delegate at first
+([Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog)); the debug-only
+developer override ([Decision 6](#decision-6--lockstep-versions-package-and-wire)); the
+invocation counter from M3 and the checked-in audit log
+([Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), rules 5 and 8).
 
 ## Amendments
 
