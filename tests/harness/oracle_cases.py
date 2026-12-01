@@ -1,0 +1,524 @@
+"""Replay-oracle case format: record, digest and verify trycmd-compatible cases (bh-xk9y1k).
+
+The oracle is OUR OWN, a Python harness over ``tests/harness`` run inside ``scripts/hermetic.sh``
+(ADR ``rust-front-end-python-payload-adr.md``, Decision 9 / A9). It borrows rust-anything's case
+format and gate checks, and none of its tooling. This module owns the FORMAT, RECORDING and DIGEST
+VERIFICATION only. Three later beads plug into the marked extension points and are not here:
+
+* normalizers (``bh-7fq9mp``): the ``Normalizer`` protocol and ``record_case(normalizers=...)``;
+* effect dumpers (``bh-4bq1ed``): ``record_case(effects_dumper=...)``;
+* errors by kind (``bh-x2fmk1``): a case records the exit status today, nothing more.
+
+LAYOUT. One folder per catalog operation, named by the operation (``config.get``)::
+
+    <root>/<operation>/<case>.toml      trycmd case: bin.name, args, status.code
+    <root>/<operation>/<case>.stdout    what the command printed (normalized), UTF-8
+    <root>/<operation>/<case>.stderr    same for stderr
+    <root>/<operation>/<case>.effects   the fixture dump taken after the run (empty until dumpers)
+    <root>/<operation>/cases.json       a digest and the provenance, per case
+
+PROVENANCE lives in ``cases.json`` (so ``<case>.toml`` stays plain trycmd) and every case records:
+the catalog operation, the wire release, the payload version and the Python MINOR version.
+CPython 3.12+ sums floats differently from 3.11 (``bh-n0tooh`` E4), so bytes differ across minors:
+a recording is refused under any minor but the pinned one (``PINNED_PYTHON_MINOR``), and a replay
+under another minor than the case was recorded under fails, loudly, unless the caller opts in.
+
+DIGEST. sha256 over the four files (by name, with lengths) and the canonical provenance. Verifying
+a folder fails on a hand edit (digest mismatch), on a deleted digest entry (case files with no
+entry) and on an entry whose files are gone. There is no bypass: rust-anything's ``edit-accept``
+control passed silently, and ours must not (``bh-y2pzwq``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from importlib import metadata
+from pathlib import Path
+from typing import Any, Protocol
+
+#: The Python minor every recording is pinned to (``.python-version``). Bumping it means a full
+#: re-record, because float formatting bytes differ across minors.
+PINNED_PYTHON_MINOR = "3.12"
+
+FORMAT_VERSION = 1
+CASES_FILE = "cases.json"
+CASE_SUFFIXES = (".toml", ".stdout", ".stderr", ".effects")
+_REPO = Path(__file__).resolve().parents[2]
+WIRE_ROOT = _REPO / "docs" / "schemas" / "wire"
+PROVENANCE_KEYS = ("operation", "wire_release", "payload_version", "python_minor")
+
+
+class OracleError(Exception):
+    """Base class: the oracle refused to record or verify."""
+
+
+class FenceError(OracleError):
+    """A real command was about to run outside the hermetic fence."""
+
+
+class PythonMinorError(OracleError):
+    """A recording was attempted under a Python minor other than the pinned one."""
+
+
+class SchemaViolation(OracleError):
+    """``--json`` stdout is not valid against the operation's wire schema."""
+
+
+class UnknownOperation(OracleError):
+    """The named operation (or argv) is not in the wire release's operation catalog."""
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    status: int
+    stdout: str
+    stderr: str
+
+
+Runner = Callable[[Sequence[str]], CommandResult]
+EffectsDumper = Callable[[], str]
+
+
+class Normalizer(Protocol):
+    """Extension point for ``bh-7fq9mp``: a NAMED text rewrite applied before storing a stream.
+
+    The name is recorded in the case's ``cases.json`` entry so a replay applies the same set.
+    """
+
+    name: str
+
+    def __call__(self, text: str) -> str: ...
+
+
+@dataclass(frozen=True)
+class Provenance:
+    operation: str
+    wire_release: str
+    payload_version: str
+    python_minor: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {key: getattr(self, key) for key in PROVENANCE_KEYS}
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    args: tuple[str, ...]
+    status: int
+    stdout: str
+    stderr: str
+    effects: str
+    provenance: Provenance
+    normalizers: tuple[str, ...] = ()
+
+
+@dataclass
+class Report:
+    """Result of verifying or replaying; ``ok`` is False when ``problems`` is non-empty.
+
+    ``flags`` are loud-but-passing notes (an opted-in Python minor mismatch). They are printed on
+    the first line of ``summary()`` so loosening is never invisible.
+    """
+
+    problems: list[str] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)
+    checked: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+    def summary(self) -> str:
+        head = ("FLAGGED: " + "; ".join(self.flags) + "\n") if self.flags else ""
+        verdict = "ok" if self.ok else f"FAILED ({len(self.problems)} problems)"
+        body = "".join(f"\n  - {p}" for p in self.problems)
+        return f"{head}{verdict}: {self.checked} cases checked{body}"
+
+
+# --- environment ------------------------------------------------------------------------------
+
+
+def current_python_minor() -> str:
+    return f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
+def payload_version() -> str:
+    return metadata.version("beadhive")
+
+
+def latest_wire_release(wire_root: Path = WIRE_ROOT) -> str:
+    return json.loads((wire_root / "index.json").read_text())["latest"]
+
+
+def require_fence() -> None:
+    """Refuse to spawn a real command outside ``scripts/hermetic.sh``."""
+    if os.environ.get("BH_HERMETIC_FENCE") != "1":
+        raise FenceError(
+            "refusing to run a recorded command outside the hermetic fence "
+            "(BH_HERMETIC_FENCE is not 1); run through scripts/hermetic.sh"
+        )
+
+
+def subprocess_runner(
+    argv0: Sequence[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    cwd: Path | None = None,
+    timeout: float = 180.0,
+) -> Runner:
+    """A ``Runner`` that spawns ``argv0 + args`` for real. Fenced: it refuses outside the fence."""
+
+    def run(args: Sequence[str]) -> CommandResult:
+        require_fence()
+        proc = subprocess.run(
+            [*argv0, *args],
+            env=dict(env) if env is not None else None,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return CommandResult(proc.returncode, proc.stdout, proc.stderr)
+
+    return run
+
+
+# --- wire catalog and schema validation -------------------------------------------------------
+
+
+def _release_dir(wire_release: str, wire_root: Path) -> Path:
+    directory = wire_root / f"v{wire_release}"
+    if not directory.is_dir():
+        raise UnknownOperation(f"wire release {wire_release} is not published under {wire_root}")
+    return directory
+
+
+def load_catalog(wire_release: str, wire_root: Path = WIRE_ROOT) -> dict[str, dict[str, Any]]:
+    """Operations of one wire release, keyed by catalog name."""
+    path = _release_dir(wire_release, wire_root) / "operation-catalog-v1.json"
+    return {op["name"]: op for op in json.loads(path.read_text())["operations"]}
+
+
+def _catalog_operation(operation: str, wire_release: str, wire_root: Path) -> dict[str, Any]:
+    catalog = load_catalog(wire_release, wire_root)
+    if operation not in catalog:
+        raise UnknownOperation(f"{operation!r} is not in the {wire_release} operation catalog")
+    return catalog[operation]
+
+
+def _check_args_match_operation(op: dict[str, Any], args: Sequence[str]) -> None:
+    path = op["surfaces"].get("cli", {}).get("path")
+    if path is None:
+        raise UnknownOperation(f"{op['name']!r} has no CLI surface to record")
+    tokens = path.split()
+    if list(args[: len(tokens)]) != tokens:
+        raise UnknownOperation(f"args {list(args)!r} do not invoke {op['name']!r} ({path!r})")
+
+
+def validate_wire_json(
+    operation: str, text: str, wire_release: str, wire_root: Path = WIRE_ROOT
+) -> None:
+    """Validate ``--json`` stdout against the operation's ``result_schema``; raise on failure."""
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+    from referencing.jsonschema import DRAFT202012
+
+    op = _catalog_operation(operation, wire_release, wire_root)
+    directory = _release_dir(wire_release, wire_root)
+    manifest = json.loads((directory / "release.json").read_text())
+    schemas: dict[str, dict[str, Any]] = {}
+    for artifact in manifest["artifacts"]:
+        path = directory / artifact["path"]
+        if path.name.endswith(".schema.json"):
+            schemas[artifact["id"]] = json.loads(path.read_text())
+    schema = schemas.get(op["result_schema"])
+    if schema is None:
+        raise SchemaViolation(f"{operation}: no schema for {op['result_schema']} in {wire_release}")
+    try:
+        instance = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SchemaViolation(f"{operation}: stdout is not valid JSON: {exc}") from exc
+    registry: Registry = Registry()
+    for uri, body in schemas.items():
+        registry = registry.with_resource(
+            uri, Resource.from_contents(body, default_specification=DRAFT202012)
+        )
+    validator = Draft202012Validator(schema, registry=registry)
+    errors = sorted(validator.iter_errors(instance), key=lambda e: list(e.path))
+    if errors:
+        first = errors[0]
+        where = "/".join(str(p) for p in first.path) or "<root>"
+        raise SchemaViolation(
+            f"{operation}: stdout violates {op['result_schema']} at {where}: {first.message}"
+        )
+
+
+# --- case files and digests -------------------------------------------------------------------
+
+
+def _toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def render_case_toml(args: Sequence[str], status: int) -> str:
+    items = ", ".join(_toml_string(a) for a in args)
+    return f'bin.name = "bh"\nargs = [{items}]\nstatus.code = {status}\nfs.sandbox = true\n'
+
+
+def case_digest(files: Mapping[str, bytes], provenance: Mapping[str, str]) -> str:
+    """sha256 over the four case files (name + length + bytes) and the canonical provenance."""
+    digest = hashlib.sha256()
+    for suffix in CASE_SUFFIXES:
+        data = files[suffix]
+        digest.update(f"{suffix}:{len(data)}\n".encode())
+        digest.update(data)
+    digest.update(json.dumps(dict(provenance), sort_keys=True, separators=(",", ":")).encode())
+    return digest.hexdigest()
+
+
+def _case_files(folder: Path, name: str) -> dict[str, bytes]:
+    return {suffix: (folder / f"{name}{suffix}").read_bytes() for suffix in CASE_SUFFIXES}
+
+
+def _read_index(folder: Path) -> dict[str, Any]:
+    path = folder / CASES_FILE
+    if not path.exists():
+        return {"format_version": FORMAT_VERSION, "cases": {}}
+    return json.loads(path.read_text())
+
+
+def _write_index(folder: Path, index: dict[str, Any]) -> None:
+    text = json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    (folder / CASES_FILE).write_text(text, encoding="utf-8")
+
+
+def _apply(normalizers: Sequence[Normalizer], text: str) -> str:
+    for normalize in normalizers:
+        text = normalize(text)
+    return text
+
+
+def record_case(
+    root: Path,
+    *,
+    name: str,
+    operation: str,
+    args: Sequence[str],
+    runner: Runner,
+    wire_release: str | None = None,
+    wire_root: Path = WIRE_ROOT,
+    expect_json: bool | None = None,
+    normalizers: Sequence[Normalizer] = (),
+    effects_dumper: EffectsDumper | None = None,
+    python_minor: str | None = None,
+) -> Case:
+    """Run ``args`` once through ``runner`` and write the case, its files and its digest.
+
+    Refused, with nothing written, when: the operation or argv is not in the catalog; the Python
+    minor is not the pinned one; or ``--json`` stdout does not validate against the operation's
+    wire schema (validated on the RAW stdout, before any normalizer rewrites it).
+    """
+    release = wire_release or latest_wire_release(wire_root)
+    minor = python_minor or current_python_minor()
+    if minor != PINNED_PYTHON_MINOR:
+        raise PythonMinorError(
+            f"recording under Python {minor}; the oracle is pinned to {PINNED_PYTHON_MINOR} "
+            "(float summation differs across minors, bh-n0tooh)"
+        )
+    if not name or "/" in name or name == "cases":
+        raise OracleError(f"invalid case name {name!r}")
+    op = _catalog_operation(operation, release, wire_root)
+    _check_args_match_operation(op, args)
+
+    result = runner(list(args))
+    wants_json = ("--json" in args) if expect_json is None else expect_json
+    if wants_json:
+        validate_wire_json(operation, result.stdout, release, wire_root)
+
+    case = Case(
+        name=name,
+        args=tuple(args),
+        status=result.status,
+        stdout=_apply(normalizers, result.stdout),
+        stderr=_apply(normalizers, result.stderr),
+        effects=effects_dumper() if effects_dumper else "",
+        provenance=Provenance(operation, release, payload_version(), minor),
+        normalizers=tuple(n.name for n in normalizers),
+    )
+    write_case(root, case)
+    return case
+
+
+def write_case(root: Path, case: Case) -> None:
+    folder = root / case.provenance.operation
+    folder.mkdir(parents=True, exist_ok=True)
+    files = {
+        ".toml": render_case_toml(case.args, case.status).encode(),
+        ".stdout": case.stdout.encode(),
+        ".stderr": case.stderr.encode(),
+        ".effects": case.effects.encode(),
+    }
+    for suffix, data in files.items():
+        (folder / f"{case.name}{suffix}").write_bytes(data)
+    index = _read_index(folder)
+    index["cases"][case.name] = {
+        "digest": case_digest(files, case.provenance.as_dict()),
+        "normalizers": list(case.normalizers),
+        **case.provenance.as_dict(),
+    }
+    _write_index(folder, index)
+
+
+def load_case(folder: Path, name: str) -> Case:
+    """Read a case back from its files and its index entry (no verification)."""
+    spec = tomllib.loads((folder / f"{name}.toml").read_text(encoding="utf-8"))
+    entry = _read_index(folder)["cases"][name]
+    return Case(
+        name=name,
+        args=tuple(spec["args"]),
+        status=spec["status"]["code"],
+        stdout=(folder / f"{name}.stdout").read_text(encoding="utf-8"),
+        stderr=(folder / f"{name}.stderr").read_text(encoding="utf-8"),
+        effects=(folder / f"{name}.effects").read_text(encoding="utf-8"),
+        provenance=Provenance(**{key: entry[key] for key in PROVENANCE_KEYS}),
+        normalizers=tuple(entry.get("normalizers", ())),
+    )
+
+
+# --- verification and replay ------------------------------------------------------------------
+
+
+def _on_disk_case_names(folder: Path) -> set[str]:
+    names: set[str] = set()
+    for path in folder.iterdir():
+        if path.name != CASES_FILE and path.suffix in CASE_SUFFIXES:
+            names.add(path.name[: -len(path.suffix)])
+    return names
+
+
+def verify_folder(
+    folder: Path,
+    report: Report | None = None,
+    *,
+    running_minor: str | None = None,
+    allow_minor_mismatch: bool = False,
+) -> Report:
+    """Check every case in one operation folder against its digest. No silent bypass.
+
+    A case fails when its files differ from the recorded digest, when its files exist with no
+    digest entry (deleted entry), when an entry has no files, when a file of the four is missing,
+    when the recording is not under the pinned Python minor, or when the running minor differs from
+    the recorded one (a flag instead of a failure only with ``allow_minor_mismatch=True``).
+    """
+    report = report or Report()
+    running = running_minor or current_python_minor()
+    try:
+        index = _read_index(folder)
+    except (json.JSONDecodeError, OSError) as exc:
+        report.problems.append(f"{folder.name}: unreadable {CASES_FILE}: {exc}")
+        return report
+    entries: dict[str, Any] = index.get("cases", {})
+    on_disk = _on_disk_case_names(folder)
+
+    for name in sorted(on_disk - entries.keys()):
+        report.problems.append(f"{folder.name}/{name}: files exist but no digest entry")
+    for name in sorted(entries.keys() - on_disk):
+        report.problems.append(f"{folder.name}/{name}: digest entry but no case files")
+    for name in sorted(on_disk & entries.keys()):
+        label = f"{folder.name}/{name}"
+        report.checked += 1
+        entry = entries[name]
+        missing = [s for s in CASE_SUFFIXES if not (folder / f"{name}{s}").exists()]
+        if missing:
+            report.problems.append(f"{label}: missing files {', '.join(missing)}")
+            continue
+        provenance = {key: entry.get(key) for key in PROVENANCE_KEYS}
+        if any(v is None for v in provenance.values()):
+            report.problems.append(f"{label}: incomplete provenance in {CASES_FILE}")
+            continue
+        if provenance["operation"] != folder.name:
+            report.problems.append(f"{label}: provenance operation is {provenance['operation']!r}")
+        if case_digest(_case_files(folder, name), provenance) != entry.get("digest"):
+            report.problems.append(f"{label}: digest mismatch (edited by hand or re-recorded)")
+        recorded_minor = provenance["python_minor"]
+        if recorded_minor != PINNED_PYTHON_MINOR:
+            report.problems.append(
+                f"{label}: recorded under Python {recorded_minor}, pinned {PINNED_PYTHON_MINOR}"
+            )
+        elif running != recorded_minor:
+            message = f"{label}: recorded under Python {recorded_minor}, running {running}"
+            if allow_minor_mismatch:
+                report.flags.append(message)
+            else:
+                report.problems.append(message)
+    return report
+
+
+def verify_corpus(root: Path, **options: Any) -> Report:
+    """Verify every operation folder under ``root``; a ``cases.json``-less folder with case files
+    fails (its digests were deleted)."""
+    report = Report()
+    for folder in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
+        verify_folder(folder, report, **options)
+    return report
+
+
+def replay_case(
+    folder: Path,
+    name: str,
+    runner: Runner,
+    *,
+    running_minor: str | None = None,
+    allow_minor_mismatch: bool = False,
+) -> Report:
+    """Verify the case's digest FIRST, then run it and compare status, stdout and stderr.
+
+    Comparison is exact: normalizers (``bh-7fq9mp``) will rewrite the live output with the names
+    recorded in the entry before comparing, once they exist.
+    """
+    report = Report()
+    index = _read_index(folder)
+    if name not in index.get("cases", {}):
+        report.problems.append(f"{folder.name}/{name}: no digest entry")
+        return report
+    verify_folder(
+        folder, report, running_minor=running_minor, allow_minor_mismatch=allow_minor_mismatch
+    )
+    if not report.ok:
+        return report
+    case = load_case(folder, name)
+    live = runner(list(case.args))
+    label = f"{folder.name}/{name}"
+    if live.status != case.status:
+        report.problems.append(f"{label}: status {live.status}, recorded {case.status}")
+    if live.stdout != case.stdout:
+        report.problems.append(f"{label}: stdout differs from the recording")
+    if live.stderr != case.stderr:
+        report.problems.append(f"{label}: stderr differs from the recording")
+    return report
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``python tests/harness/oracle_cases.py verify <root>``: digest-verify a corpus offline."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 2 or args[0] != "verify":
+        print("usage: oracle_cases.py verify <corpus-root>", file=sys.stderr)
+        return 2
+    report = verify_corpus(Path(args[1]))
+    print(report.summary())
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":
+    print(f"python {platform.python_version()}", file=sys.stderr)
+    raise SystemExit(main())
