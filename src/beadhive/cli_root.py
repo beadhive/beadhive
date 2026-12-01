@@ -1,10 +1,11 @@
 """The ``bh`` root callback and process boundary, shared by every command-tree composition.
 
-Both the full command tree (:mod:`beadhive.cli`) and the import-lazy intake fast path
-(:mod:`beadhive.cli_fastpath`, bh-lwz8a) mount :func:`_root` as their root callback and run
-through :func:`run`, so a verb behaves the same whichever tree carried it: the per-invocation
-config and identity memos, the best-effort migrations and warnings, telemetry, the setup gate and
-the hive-routing check. Keep this module's imports light: it is on the fast path.
+The full command tree (:mod:`beadhive.cli`) and the import-lazy trees of
+:mod:`beadhive.cli_fastpath` (intake bh-lwz8a, ``bd`` bh-zlsng, ``work`` bh-bpi6ws) all mount
+:func:`_root` as their root callback and run through :func:`run`, so a verb behaves the same
+whichever tree carried it: the per-invocation config and identity memos, the best-effort migrations
+and warnings, telemetry, the setup gate and the hive-routing check. Keep this module's imports
+light: it is on the fast path.
 """
 
 from __future__ import annotations

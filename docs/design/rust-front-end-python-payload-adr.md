@@ -87,10 +87,9 @@ build dependencies and has drifted to 0.8.3.
   `indent=2` output and nothing else on stdout in `--json` mode.
 - **Recognise-or-delegate already runs in Python.**
   [`cli_fastpath.py`](../../src/beadhive/cli_fastpath.py) mounts a small tree only when raw argv
-  is positively recognised (`selects()`, `selects_bd()`, and `selects_work()` for every
-  `bh work` leaf, bh-bpi6ws), and sends everything else — a root option, group help, `--`, a
-  flag bd does not declare globally, an unknown verb, shell completion — to the full tree. The
-  shim generalises the same rule across a process boundary.
+  is positively recognised (`selects()`, `selects_bd()`), and sends everything else — a root
+  option, help, `--`, a flag bd does not declare globally, an unknown verb, shell completion — to
+  the full tree. The shim generalises the same rule across a process boundary.
 - **The process entry points** are declared in `pyproject.toml` `[project.scripts]`: `bh`,
   `bh-mcp`, `bh-host-daemon`, `beadlog`, `beadhive-frame-bridge`.
 
