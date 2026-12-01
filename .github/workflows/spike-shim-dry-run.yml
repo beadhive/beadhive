@@ -207,7 +207,15 @@ jobs:
             sh target/distrib/bhshim-installer.sh 2>&1 | tee installer.log
           grep -i 'checksum' installer.log || true
           file "$RUNNER_TEMP/h1/.cargo/bin/bhshim"
-          env HOME="$RUNNER_TEMP/h1" BH_UV="$UV_BIN" "$RUNNER_TEMP/h1/.cargo/bin/bhshim" --version | tee version.txt
+      # Separate step: the payload install pulls beadhive==0.42.5 from PyPI (read-only). A failure
+      # here is a payload finding, not a shim-packaging failure, so it must not hide the bottle.
+      - name: Run the installed shim (bootstraps the payload from PyPI)
+        id: payload1
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          env HOME="$RUNNER_TEMP/h1" BH_UV="$(command -v uv)" "$RUNNER_TEMP/h1/.cargo/bin/bhshim" --version | tee version.txt
           grep -q '^0.42.5$' version.txt
       - name: Build a Homebrew bottle from the dist archive (local tap, no publish)
         shell: bash
@@ -274,6 +282,12 @@ jobs:
           brew install local/spike/bhshim
           python3 -c 'import json,subprocess,glob; r=glob.glob(subprocess.check_output(["brew","--cellar","bhshim"],text=True).strip()+"/*/INSTALL_RECEIPT.json")[0]; d=json.load(open(r)); print("poured_from_bottle", d["poured_from_bottle"]); assert d["poured_from_bottle"]'
           file "$(brew --prefix)/bin/bhshim"
+      - name: Run the bottle-installed shim (bootstraps the payload from PyPI)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"; fi
           mkdir -p "$RUNNER_TEMP/h2"
           env HOME="$RUNNER_TEMP/h2" BH_UV="$(command -v uv)" "$(brew --prefix)/bin/bhshim" --version | tee version2.txt
           grep -q '^0.42.5$' version2.txt
@@ -308,6 +322,7 @@ jobs:
   # Verify every attestation from a clean runner, with the public CLI path, and tabulate.
   verify:
     needs: [build-local, build-global, install-and-bottle]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
