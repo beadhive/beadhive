@@ -150,6 +150,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build]
 exclude = ["/.uv-tools"]
 
+# Stamps the wire release (`latest` in docs/schemas/wire/index.json at build time) into the wheel
+# as beadhive/wire_release.json, so an installed payload can report it (bh-5mopq5).
+[tool.hatch.build.hooks.custom]
+path = "scripts/hatch_build.py"
+
 # `bh host beads` supervises the per-hive Beads API service through the Beads client package
 # (bh-bwnys.4), the API-first core serves `bh work approve` / `bounce` (bh-bwnys.1), the
 # plugin kernel's slot/binding/lifecycle contracts (bh-xh8ku.2), and the managed-worktree
