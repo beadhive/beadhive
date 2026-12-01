@@ -229,17 +229,39 @@ def _dataclass_schema(cls: type, defs: _Defs, bindings: Mapping[Any, type]) -> d
             default = item.default
         elif item.default_factory is not dataclasses.MISSING:
             default = item.default_factory()
+            # A factory is published as the value it makes; only an empty container is stable
+            # enough for --check not to flap (a clock, counter or random factory would).
+            if not isinstance(default, (dict, list, tuple, set, frozenset)) or default:
+                raise TypeError(
+                    f"{cls.__qualname__}.{item.name}: default_factory must make an empty "
+                    f"container to be published, not {default!r}"
+                )
         members.append((item.name, hints[item.name], default))
     return _object(members, defs, bindings)
 
 
 def _signature_members(function: Callable[..., Any]) -> list[tuple[str, Any, Any]]:
+    """``(name, annotation, default)`` of every named parameter; refuses what has no wire form."""
     hints = typing.get_type_hints(function)
-    return [
-        (name, hints[name], parameter.default)
-        for name, parameter in inspect.signature(function).parameters.items()
-        if name != "self"
-    ]
+    members: list[tuple[str, Any, Any]] = []
+    for name, parameter in inspect.signature(function).parameters.items():
+        if name == "self":
+            continue
+        if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+            raise TypeError(
+                f"{function.__qualname__}: variadic parameter {name!r} has no wire form"
+            )
+        if name not in hints:
+            raise TypeError(f"{function.__qualname__}: parameter {name!r} is unannotated")
+        members.append((name, hints[name], parameter.default))
+    return members
+
+
+def _return_annotation(function: Callable[..., Any]) -> Any:
+    hints = typing.get_type_hints(function)
+    if "return" not in hints:
+        raise TypeError(f"{function.__qualname__}: the return type is unannotated")
+    return hints["return"]
 
 
 def port_methods(port: Port) -> list[str]:
@@ -266,7 +288,7 @@ def render_port(port: Port) -> dict[str, Any]:
             _signature_members(function), defs, port.bindings
         )
         defs.entries[f"{method}.result"] = _schema_for(
-            typing.get_type_hints(function)["return"], defs, port.bindings
+            _return_annotation(function), defs, port.bindings
         )
         one_of.append(
             {
@@ -279,6 +301,12 @@ def render_port(port: Port) -> dict[str, Any]:
                     "args": {"$ref": f"#/$defs/{method}.params"},
                 },
             }
+        )
+    attribute_fields = [item.name for item in dataclasses.fields(port.attributes)]
+    if sorted(port_attribute_names(port)) != sorted(attribute_fields):
+        raise TypeError(
+            f"{port.ref}: the Protocol's properties {port_attribute_names(port)} differ from "
+            f"the fields of {port.attributes.__qualname__} {attribute_fields}"
         )
     defs.entries["attributes"] = _schema_for(port.attributes, defs, port.bindings)
     for error in port.errors:

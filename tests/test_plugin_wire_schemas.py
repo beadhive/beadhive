@@ -235,6 +235,75 @@ def test_the_generator_refuses_a_type_it_cannot_publish() -> None:
         GEN.render_port(port)
 
 
+@runtime_checkable
+class _VariadicPort(Protocol[SpecT]):
+    @property
+    def fast(self) -> bool: ...
+
+    def run(self, spec: SpecT, *more: SpecT) -> SpecT: ...
+
+
+@runtime_checkable
+class _KeywordsPort(Protocol[SpecT]):
+    @property
+    def fast(self) -> bool: ...
+
+    def run(self, spec: SpecT, **options: str) -> SpecT: ...
+
+
+@runtime_checkable
+class _UnannotatedPort(Protocol[SpecT]):
+    @property
+    def fast(self) -> bool: ...
+
+    def run(self, spec: SpecT, dry) -> SpecT: ...  # type: ignore[no-untyped-def]
+
+
+@runtime_checkable
+class _NoReturnPort(Protocol[SpecT]):
+    @property
+    def fast(self) -> bool: ...
+
+    def run(self, spec: SpecT): ...  # type: ignore[no-untyped-def]
+
+
+@runtime_checkable
+class _ExtraPropertyPort(Protocol[SpecT]):
+    @property
+    def fast(self) -> bool: ...
+
+    @property
+    def slow(self) -> bool: ...
+
+    def run(self, spec: SpecT) -> SpecT: ...
+
+
+@pytest.mark.parametrize(
+    ("protocol", "message"),
+    [
+        (_VariadicPort, "variadic parameter 'more' has no wire form"),
+        (_KeywordsPort, "variadic parameter 'options' has no wire form"),
+        (_UnannotatedPort, "parameter 'dry' is unannotated"),
+        (_NoReturnPort, "the return type is unannotated"),
+        (_ExtraPropertyPort, "differ from the fields of _Caps"),
+    ],
+)
+def test_the_generator_refuses_a_signature_it_cannot_publish(protocol: type, message: str) -> None:
+    port = GEN.Port("example.port", 1, protocol, {SpecT: _Spec}, _Caps, ())
+    with pytest.raises(TypeError, match=message):
+        GEN.render_port(port)
+
+
+def test_the_generator_refuses_an_unstable_default_factory() -> None:
+    @dataclasses.dataclass(frozen=True)
+    class Stamped:
+        tags: tuple[str, ...] = dataclasses.field(default_factory=lambda: ("now",))
+
+    port = GEN.Port("example.port", 1, _Port, {SpecT: Stamped}, _Caps, ())
+    with pytest.raises(TypeError, match="default_factory must make an empty container"):
+        GEN.render_port(port)
+
+
 # -- promoted packaged schemas -----------------------------------------------------------------
 
 
