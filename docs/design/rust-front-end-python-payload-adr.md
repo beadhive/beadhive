@@ -1,10 +1,15 @@
 # Rust front end ADR — a native `bh` over an exact-version Python payload, the catalog as the contract
 
-**Status:** PROPOSED — draft for operator review; nothing here is built or authorized yet ·
-**Date:** 2026-12-01 ·
-**Draft bead:** `bh-x5deiz` · **Decision bead:** `bh-4ac0he` (flips this record to ACCEPTED or
-REJECTED, or amends it, after the M0 spikes report; the operator approves that flip — it is not
-delegated) ·
+**Status:** **ACCEPTED, with amendments A1–A11** (verdict: GO with conditions). The acceptance
+is the operator's approval of the review gate of decision bead `bh-4ac0he`. **Approving that gate
+is the acceptance**; there is no separate sign-off, and this record takes effect on the date the
+gate is approved, as recorded on the bead. Until then this text is the recommendation, and if
+the operator rejects or changes the verdict, the amendments are revised before the gate is
+approved ·
+**Date:** drafted 2026-12-01 (`bh-x5deiz`); amended 2026-12-01 (`bh-4ac0he`); accepted on the
+date `bh-4ac0he`'s review gate is approved ·
+**Draft bead:** `bh-x5deiz` · **Decision bead:** `bh-4ac0he`, whose verdict memo is
+[`docs/spikes/bh-4ac0he-verdict.md`](../spikes/bh-4ac0he-verdict.md) ·
 **Parent:** `bh-axeruy` (M0 spike molecule) under the container-less umbrella `bh-2y1exo` ·
 **Supersedes:** nothing; the first M0 filing, `bh-rthnl3`, closed without an ADR ·
 **Related:** [canonical-operation-catalog-adr.md](canonical-operation-catalog-adr.md),
@@ -13,11 +18,13 @@ delegated) ·
 [wire schema releases](../schemas/wire/README.md),
 [TEST_PROCESS_POLICY.md](../TEST_PROCESS_POLICY.md) (the perf marker)
 
-This record writes down the contract the M0 spikes measure against. It records the operator's
+This record writes down the contract the M0 spikes measured against. It records the operator's
 decisions as settled and turns them into rules a shim, a port and a gate can be checked against.
-It does not pick tools. Every third-party tool it names is either already used in one of our
-repositories (and says where) or is a **planner suggestion that no one has verified yet**. The
-[tooling provenance](#tooling-provenance) table lists which is which and which spike decides.
+As drafted it picked no tools. The [amendments](#amendments) record the tools the M0 spikes
+chose and the corrections their evidence forced, each with its date and source, and the
+decisions they change carry an "amended, A*n*" note in place. The
+[tooling provenance](#tooling-provenance) table says, for every third-party tool named here,
+whether it is verified and by which spike.
 
 ## Contents
 
@@ -91,15 +98,15 @@ build dependencies and has drifted to 0.8.3.
 | # | Question | Decision |
 |---|---|---|
 | 1 | Language | **Rust** (operator, 2026-11-29), for crate sharing with beadhive-app and cactus-needle-shim. |
-| 2 | Windows | **Deferred but intentional** (operator, 2026-11-29). Choices that would foreclose it are refused in review; the constraints are listed below. |
-| 3 | Contract | **Process boundary first.** The published operation catalog plus the wire schemas plus the `jsonout.py` envelope are the contract. PyO3 in-process only later, only where it pays. |
-| 4 | Routing | Rust runs only what it **positively recognises**; everything else is delegated to Python unchanged. `BH_NATIVE=0` always forces the Python path. |
+| 2 | Windows | **Deferred but intentional** (operator, 2026-11-29). Choices that would foreclose it are refused in review; the constraints are listed below. Supported targets until then: linux x86_64, linux aarch64, macOS arm64; **Intel macOS dropped** (A2). |
+| 3 | Contract | **Process boundary first.** The published operation catalog plus the wire schemas plus the `jsonout.py` envelope are the contract. PyO3 in-process only later, only where it pays. Plugins cross a second process boundary, `bh-plugin/1` (A7). |
+| 4 | Routing | Rust runs only what it **positively recognises**; everything else is delegated to Python unchanged. `BH_NATIVE=0` always forces the Python path. Help and completion may be served natively once they are checked against the catalog (A8). |
 | 5 | Eligibility | Decided **per operation from the catalog**. At first every operation marked `hq_write`, `interactive` or `secret_material`, and every `privileged` operation, always delegates. Relaxing that for one operation is an operator-approved amendment. |
-| 6 | Versions | **Lockstep.** The shim checks the payload's package version **and** wire release version and refuses any mismatch or a deprecated wire release. |
-| 7 | PyPI | The `beadhive` name **stays the Python payload** until a later decision (M3); binary-only at M5. |
-| 8 | End state | **All of bh in Rust** (operator, 2026-12-01). Hot/simple first, the plugin boundary before any plugin-hosting subsystem, ecosystem-heavy last; M5 retires Python. |
-| 9 | Migration rules | Adopted from **rust-anything's method** (operator-introduced, 2026-12-01) whatever its evaluation decides about the tool. |
-| 10 | Workspace | A **Cargo workspace in this repo** (`crates/`, operator, 2026-11-29) with beadhive-app's toolchain pin, formatting, lints, cargo-deny and sccache wiring, applied in M1. |
+| 6 | Versions | **Lockstep.** The shim checks the payload's package version **and** wire release version and refuses any mismatch or a deprecated wire release. Enforced by a **custom uv bootstrapper** inside the shim; PyApp rejected (A5). |
+| 7 | PyPI and crates.io | The PyPI `beadhive` name **stays the Python payload** until a later decision (M3); binary-only at M5. The crates.io crate is **`beadhive` only** (A3). Released with cargo-dist's `dist build` in our own workflow, for three targets (A2, A6). |
+| 8 | End state | **All of bh in Rust** (operator, 2026-12-01). Hot/simple first, with `config set`/`unset` moved early; the `bh-plugin/1` boundary before any plugin-hosting subsystem; ecosystem-heavy last; M5 retires Python (A7, A8). |
+| 9 | Migration rules | Adopted from **rust-anything's method** (operator-introduced, 2026-12-01). The oracle is **our own**, borrowing rust-anything's formats and gate checks; the tool is an optional cross-check only (A9). |
+| 10 | Workspace | A **Cargo workspace in this repo** (`crates/`, operator, 2026-11-29) with beadhive-app's toolchain pin, formatting, lints and cargo-deny, and **lazy** sccache wiring, applied in M1. `SCCACHE_BASEDIRS` showed no measurable effect (A4). |
 
 ### The operator's decisions, and where each is recorded
 
@@ -116,6 +123,10 @@ marked as such.
 | 2026-11-29 · 5 | The M0 decision bead recommends GO/NO-GO; on NO-GO it drafts a gap-closing proposal; the operator approves the ADR and the verdict | Approval is not delegated | Header, [GO criteria](#go-criteria-g1g9), [Amendments](#amendments) |
 | 2026-12-01 · 6 | The end state is all-Rust; plugins cross a language-neutral boundary; Python is retired at the end | Python is transitional scaffolding, not a permanent tier | [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then) |
 | 2026-12-01 · 7 | Evaluate rust-anything in M0 and adopt its methods as plan rules whatever the verdict | None stated beyond the decision: the methods become plan rules regardless of the tool verdict | [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), `bh-y2pzwq` |
+| 2026-12-01 · 8 | The crates.io crate is named `beadhive`, and only `beadhive`; no other name is published or reserved | `bh` is taken; one name (comment on `bh-4ac0he`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A3](#a3--the-cratesio-crate-is-beadhive-and-only-beadhive) |
+| 2026-12-01 · 9 | Intel (x86_64) macOS support is dropped; G3 is scored on three targets | `cryptography` 49 and later ship no Intel-macOS wheels, so the payload cannot install there (comment on `bh-4ac0he`; `bh-wtk4pb`) | [Decision 2](#decision-2--windows-is-deferred-but-intentional), [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [G3](#go-criteria-g1g9), [A2](#a2--intel-x86_64-macos-dropped) |
+| 2026-12-01 · 10 | Four answers to the dependency inventory: yaml-edit pinned, with yamlpatch as the fallback; `cosign` verification; help by content, not bytes; `config set`/`unset` early, host-level only | Comment on `bh-4ac0he` | [Decision 4](#decision-4--recognise-or-delegate-bh_native0), [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then), [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), [A8](#a8--the-operators-four-dependency-answers) |
+| 2026-12-01 · 11 | Keep the remote branch `spike/bh-jq2kyn-release-dry-run` until the migrations finish; delete it only in M5 or when the operator says so | It holds the dry run's workflow and files at their real paths (comment on `bh-2y1exo`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A10](#a10--the-release-dry-run-branch-is-kept-until-m5) |
 
 ## Decision 1 — Rust, not Go
 
@@ -140,6 +151,13 @@ the release spike (`bh-jq2kyn`) measures whether Rust's cross-compilation cost i
 The intent is tracked by `bh-0mq18t` (deferred, P4), which moves into a sub-epic at the replan that
 schedules it. Until then this section is the checklist every M0–M3 design review applies (G6).
 Nothing here is built.
+
+**Supported targets until `bh-0mq18t` is scheduled** (amended, A2): `x86_64-unknown-linux-gnu`,
+`aarch64-unknown-linux-gnu` and `aarch64-apple-darwin`. **Intel (x86_64) macOS is not supported**
+(operator, 2026-12-01; `bh-wtk4pb`), for the shim or the Python payload: `cryptography` 49 and
+later ship no Intel-macOS wheels, so the payload cannot install there
+([`bh-jq2kyn` E6](../spikes/bh-jq2kyn-release-pipeline.md#e6-the-macos-x86_64-payload-does-not-install)).
+Windows stays the one deferred, intended target.
 
 **What keeps Windows open:**
 
@@ -189,6 +207,18 @@ what to run. The only catalog fact it uses at runtime is the version identity in
 couples their lifetimes, signals and crash behaviour and makes Windows harder. It is a later,
 per-case decision with a measured gain, not an M1–M3 tool.
 
+**Plugins cross a second process boundary** (amended, A7; [`bh-jq2d7v`](../spikes/bh-jq2d7v-plugin-boundary.md)).
+The plugin boundary is `bh-plugin/1`: JSON-RPC 2.0, one JSON object per line on the plugin's
+stdin and stdout. Its message shapes and per-port payloads are JSON Schema artifacts published
+in the wire release (`plugin-protocol:1`, one payload artifact per port major), held to the same
+`just wire-schema-compat` rules as the catalog. The handshake carries the protocol major, the
+plugin-kernel version and the wire release, so the [Decision 6](#decision-6--lockstep-versions-package-and-wire)
+lockstep rule applies to plugins too. WASM components (wasmtime plus WIT) are **not** the
+boundary: WASI denies the process spawning and network access that every plugin we have exists
+to do, and WIT would be a second interface language outside the catalog. A WASM guest kind may be
+added later, only for pure-compute plugins, speaking the same messages. Compiled-in Rust is how a
+*ported first-party* provider sits behind a port, not a rival boundary.
+
 **Why process boundary first.** It is the boundary the payload already honours. The catalog, the
 wire schemas and the envelope are published, compatibility-checked (`just wire-schema-compat`)
 artifacts, so a native command can be held to them mechanically, and a port can be checked
@@ -216,6 +246,12 @@ across the process boundary:
   defining one (for example a per-operation switch) is an amendment.
 - After M5 there is no payload. `BH_NATIVE=0` then fails with an explicit message rather than
   being silently ignored.
+- **Help and completion** (amended, A8, operator answer 3). Until M2's catalog content check
+  passes, `--help`, usage and completion delegate like any other unrecognised token. From then on
+  the shim may serve them from the tree generated out of the catalog's verb tree and argument and
+  flag definitions. Their **content** (commands, arguments, flags) must match the catalog; their
+  formatting may differ from Typer and rich. Help text is not part of the byte-exact replay
+  corpus.
 
 **Why.** A front end that guesses is a behaviour change on every guess. Recognise-or-delegate
 means the worst a missing port can cost is the Python latency of today, and every fallback is
@@ -283,11 +319,38 @@ version says which code is installed, and the wire version says which contract i
 wire version here is the **release** version (2.38.0), not the catalog document's own
 `catalog_version` (2.0.0) or `format_version` (1); those describe the document's shape.
 
-**How the shim checks.** The bootstrapper spike (`bh-1avl8r`) measures the mechanism. The
-proposed shape is a version stamp the shim writes into the payload environment when it installs
-it: package version, wire release version and a content hash. The warm path compares the stamp
-with the embedded values and does not start Python to do it. The first run after an install, and
-any run where the stamp is missing or unreadable, asks the payload itself and refuses on doubt.
+**How the shim checks** (amended, A5; [`bh-1avl8r`](../spikes/bh-1avl8r-payload-bootstrapper.md)).
+The shim installs and checks the payload with a **custom bootstrapper on uv**, a module inside
+the shim crate, not a separate launcher. **PyApp is rejected** as the payload layer. It runs
+whatever sits in its install directory with no stamp and no wire-release concept, so this
+decision's refusals cannot be expressed in it (it ran a swapped 0.42.4 payload under a 0.42.5
+build without complaint). It also prints its program name as `-c`, which fails G2, and its
+install root cannot be placed under `$BH_HOME` without a caller-set variable (Decision 2, item 2).
+Speed did not decide it: both added between +0.3 and +3.6 ms p50 to `bh --version`, and the
+custom shim alone costs +1.4 ms (exec) and +2.3 ms (spawn).
+
+The mechanism, as prototyped and exercised:
+
+- The payload is installed with `uv venv` plus `uv pip install beadhive==<version>` into a
+  **per-version directory** (`$BH_HOME/payload/<version>/`, placed through a platform-directories
+  layer), so an upgrade sits beside the old version and a rollback is instant. The environment is
+  built in place, because console-script shebangs hold absolute paths. An `.installing` marker
+  makes an interrupted install rebuild.
+- When it installs the payload, the shim writes a **version stamp** (`.bh-stamp`) into the
+  environment: package version, wire release version and a content hash (sha256 of the
+  dist-info `RECORD`). The warm path compares the stamp with the embedded values and does not
+  start Python to do it. The first run after an install, and any run where the stamp is missing
+  or unreadable, asks the payload itself and refuses on doubt.
+- **The Python minor version is pinned** for the payload environment (A9: bytes differ between
+  CPython 3.11 and 3.12), and is the minor version the oracle records under.
+- **M1 adds**, from the spike's open questions:
+  - a first-run lock, so two simultaneous first runs (a hook and a session) cannot race;
+  - a recorded policy for re-checking the `RECORD` hash, which the prototype writes but never
+    re-reads on the warm path;
+  - how uv is acquired. The decision memo recommends a hash-pinned uv release downloaded on
+    first run, with the version and per-target sha256 embedded at build, a `BH_UV` override,
+    and a uv on `PATH` used only if its version matches. The optional offline bundle carries the
+    same uv.
 
 **What the shim refuses**, each with a distinct, documented exit code chosen in M1 and a message
 naming both sides and the repair command:
@@ -300,6 +363,9 @@ naming both sides and the repair command:
    [wire README](../schemas/wire/README.md)).
 4. A missing or unreadable stamp **and** a payload that cannot report its versions. A check that
    cannot run fails ([Decision 9](#decision-9--migration-rules-adopted-from-rust-anything)).
+
+The prototype exercised all four, as exit codes 70 to 73, each in about 3 ms. Those numbers are
+placeholders: M1 fixes the final ones.
 
 The build refuses to produce a shim from a tree whose `index.json` `latest` is deprecated, or
 whose catalog fails its schema. There is no environment variable that skips the version check.
@@ -318,19 +384,56 @@ tree lives under `docs/`, outside the wheel. The wheel ships the live declaratio
 (`beadhive.kernel.operations`) and the contract package under `src/beadhive/schemas/contracts/`,
 but no record of which `index.json` release it matches. M1 adds one, for example a field in a
 machine-readable `bh --version` or a stamped file in the wheel, without slowing `bh --version`.
+The bootstrapper spike confirmed why this comes first: without it the stamp's `wire` field is the
+shim's own embedded value, so refusal 2 compares the stamp with itself rather than checking the
+payload.
 
 ## Decision 7 — the PyPI name stays the Python payload
 
 **Decision.** The PyPI distribution `beadhive` stays the Python payload until a later decision.
-M3 decides whether the name moves to a binary wheel built with maturin `bindings = "bin"` (a
-planner suggestion, not verified). M5 makes it binary-only. Until then:
+M3 decides whether the name moves to a binary wheel built with maturin `bindings = "bin"`. M5
+makes it binary-only. The release dry run showed a `bindings = "bin"` wheel builds and installs
+([`bh-jq2kyn` E9](../spikes/bh-jq2kyn-release-pipeline.md#e9-maturin-bindings--bin)). If the
+name moves, **the payload distribution must be renamed first**, or the shim's
+`uv pip install beadhive==<version>` installs the shim itself (amended, A6). Until then:
 
 - the shim is distributed as prebuilt, attested binaries (GitHub release assets, Homebrew
   bottles instead of today's from-source formula, and an installer), shipped in lockstep with the
   wheel and attested alongside it (G3);
 - `uv tool install beadhive` keeps working and installs the payload only, as today;
-- the `beadhive` crate name on crates.io is the shim's (infra bead `bh-infra-pyb` is re-scoped at
-  the M1 replan, not before).
+- **the crates.io crate is named `beadhive`, and only `beadhive`** (amended, A3; operator,
+  2026-12-01). No other name, `bhshim` included, is published or reserved, even though the dry
+  run found it free; `bh` is taken. The binary is `bh`. Infra bead `bh-infra-pyb` is re-scoped
+  at the M1 replan to that single crate.
+
+**Release targets** (amended, A2): `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and
+`aarch64-apple-darwin`, each built on a native runner. `x86_64-apple-darwin` is excluded from the
+release matrix. Windows (`x86_64-pc-windows-msvc`) is recorded, not built (Decision 2).
+
+**Release tooling** (amended, A6; [`bh-jq2kyn`](../spikes/bh-jq2kyn-release-pipeline.md)):
+
+- **cargo-dist is used only through `dist build`**, in jobs we write and SHA-pin inside our own
+  `release.yml`. Its generated workflow is not adopted: it would overwrite `release.yml`, our
+  PyPI Trusted Publisher filename, and it uses floating action tags. Its `host` job, which creates
+  releases, and its publish jobs, which push to the tap, are not used either. cargo-dist itself
+  is installed from its release asset with a pinned SHA-256.
+- The tag publishes both artifact families or neither: `publish` needs the shim build and the
+  global job, so a shim target that fails to build or attest stops the tag before the wheel
+  reaches PyPI. Every artifact is attested with the same pinned `actions/attest` and keyless OIDC
+  the wheel uses, and verified in the workflow.
+- **Homebrew gets real bottles**, repacked from the dist archives (the flow the dry run proved
+  with `poured_from_bottle: true`), replacing the from-source formula. With Intel dropped, that is
+  one bottle per supported Apple Silicon macOS release plus the two Linux bottles.
+- **cargo-binstall is deferred** until the first real release. The dry run resolved its metadata
+  but could not fetch end to end.
+- **crates.io:** `index.json` is vendored into the crate, with a check that the copy equals the
+  source, because `cargo publish --dry-run` fails without it. The dry run runs on every tag, and
+  the crate is published only when the operator calls for it.
+- The remote branch `spike/bh-jq2kyn-release-dry-run` holds the dry run's workflow and files at
+  their real paths, with green run
+  [46582800275](https://github.com/beadhive/beadhive/actions/runs/46582800275). **It is kept
+  until M5** and deleted only there, or when the operator says so (amended, A10; operator,
+  2026-12-01).
 
 **Why.** Moving the PyPI name before the shim has proved itself would change what
 `uv tool install beadhive` does for every existing user at once. Keeping it gives a rollback
@@ -348,20 +451,55 @@ the always-delegate set, and the other entry points (`bh-mcp`, `bh-host-daemon`,
 Third-party plugins may still be **written** in Python after M5, but they run out of process
 across the language-neutral plugin boundary (`bh-jq2d7v`). They are never loaded into bh.
 
-**Order of porting (the M4 series; filed as idea beads only until M3 proves the approach):**
+**Order of porting** (the M4 series, filed as idea beads only until M3 proves the approach;
+amended, A7 and A8):
 
-1. **Hot and simple first:** dispatch, `--version`, help and completion, `bh config get`,
-   `bh hive context --hook-json` and `bh bd` passthrough (M3, scoped by the command profile).
-   Then worktrees, the host daemon and frame bridge, the HQ client and authority verification,
-   and the beads client, regenerated from OpenAPI.
-2. **The plugin boundary before any subsystem that hosts plugins.** The boundary chosen by
-   `bh-jq2d7v` lands, and today's plugin kernel and the beadlog entry points move to it, before
-   the plugin host or any subsystem that loads plugins is ported.
-3. **Ecosystem-heavy subsystems last**, with their gaps taken from the dependency inventory
-   (`bh-n0tooh`): the plugin host and first-party plugins (herdr, orca, observaloop, repowise,
-   hitch), beadlog/XTDB and beadlog sources and readers, backfill including its LLM-judge parts,
-   Gas City, tracker integrations (GitHub), the validation broker, and comment-preserving config
-   editing (ruamel.yaml today).
+1. **Hot and simple first.** M3, scoped by the command profile, covers dispatch, `--version`,
+   help and completion, `bh hive context --hook-json`, the `bh bd` read verbs, the `bh work`
+   lookups, `bh config get`, and then **`bh config set`, `bh config unset` and `set --hive` where
+   it is host-level**. The config writes are moved here from tier 3 (operator, 2026-12-01).
+   Writes that publish fleet config to HQ stay delegated under
+   [Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog) (`hq_write`). The
+   config editor is `yaml-edit`, pinned to an exact version and gated by the YAML round-trip
+   differential (`yaml_roundtrip.py`) and the replay corpus, with `yamlpatch` as the fallback for
+   block-style documents. **bh does not write its own YAML editor.** M4 tier 1 then covers
+   worktrees, the host daemon and Frame Bridge, the beads client (regenerated from OpenAPI with
+   progenitor), and the HQ client and authority verification. The HQ client's SQL transport waits
+   for a spike that re-proves the `StrictConnection` fence with `mysql_async` against Dolt. Then
+   `bh-mcp` (rmcp), once the operations behind its tools are native.
+2. **The plugin boundary before any subsystem that hosts plugins.** The boundary is
+   `bh-plugin/1` ([Decision 3](#decision-3--the-process-boundary-first-the-catalog-is-the-contract),
+   A7). Two Python-only, behaviour-neutral steps may land in parallel with M2 and M3:
+   - **P1** publishes the contract in a wire release: the protocol schema, per-port payload
+     schemas, a compatible `runtime` member in `plugin-manifest-v1`, and conformance fixtures.
+   - **P2** gives the Python payload the host side: a process manifest source, proxy providers
+     and a stdlib-only plugin SDK. It stays behind `plugin_kernel.allow_external_entry_points`
+     (default off) plus a per-plugin opt-in.
+
+   In M4, every first-party plugin is repackaged as an out-of-process plugin, with its provider
+   code unchanged. The order is pants, the beadlog readers and strategies, tracker-github and
+   beadlog-xtdb, the event-only plugins, herdr, and last the Gas City runtime. Each switch is
+   done at 100% replay. Then the Rust `bh-plugin-host` crate drives the same plugin processes.
+   Only after that is the plugin host or any subsystem that loads plugins ported. Legacy entry
+   points keep working through a first-party entry-point bridge plugin.
+3. **Ecosystem-heavy subsystems last**, in rising order of dependency risk from the dependency
+   inventory
+   ([`bh-n0tooh`](../spikes/bh-n0tooh-dependency-inventory.md#recommendation)):
+   1. backfill, including its LLM-judge parts (a prototype port of the judge matched 15 of 15
+      scenarios);
+   2. the validation broker;
+   3. beadlog/XTDB and the beadlog sources and readers;
+   4. Gas City;
+   5. tracker integrations (GitHub);
+   6. the plugin host's first-party plugins (herdr, orca, observaloop, repowise, hitch);
+   7. OTel export, behind a cargo feature;
+   8. **release-catalog verification, last.** Until sigstore-rs is stable it verifies the
+      catalog through an external `cosign verify-blob --bundle` call: opt-in and HQ-only, as
+      today (operator, 2026-12-01).
+
+**A future config-format option, not an M1–M3 commitment** (operator, 2026-12-01): after the
+port, bh may support other config serialisation formats that Rust edits well, in particular TOML
+through `toml_edit`, the mature comment-preserving editor Cargo itself uses.
 
 Each subsystem is driven to 100% replay and 0% fallback for its operations before the next one
 in its tier is called done.
@@ -374,7 +512,9 @@ catalog. It then:
 - removes the Python gate: Pants, `uv.lock`, pytest and the Python impact keys leave the gate;
 - keeps the recorded corpus as the Rust suite's regression oracle; it is not deleted with the
   Python it was recorded from;
-- keeps third-party plugins working through the language-neutral boundary.
+- keeps third-party plugins working through the language-neutral boundary;
+- deletes the reference branch `spike/bh-jq2kyn-release-dry-run`, if the operator has not had it
+  deleted earlier (A10).
 
 ## Decision 9 — migration rules adopted from rust-anything
 
@@ -386,14 +526,48 @@ gate checks into our own oracle, or ideas only. The **rules** below are adopted 
 operator's decision, whatever that verdict is. How each is enforced is M2/M3 design; the
 mechanisms named here are proposals.
 
+**The oracle** (amended, A9; [`bh-y2pzwq`](../spikes/bh-y2pzwq-rust-anything-evaluation.md)).
+The verdict is **borrow**. The oracle is **our own**, in this repository: a Python harness over
+`tests/harness`, run inside `scripts/hermetic.sh`. It records the corpus from the Python payload
+and replays it against `BH_NATIVE=0` and the native shim alike. rust-anything 5.1.0 did record
+and replay ten catalog commands at 100% inside the fence, two of them mutating a fixture hive,
+which is how G9 was met. We do not adopt it, because:
+
+- every bh effect was observed through fixture hooks we wrote;
+- at the whole-app level it breaks rules 2, 3, 4 and 7 below;
+- its front door is built from recordings rather than the catalog;
+- it is a fast-moving dependency with a single maintainer.
+
+What we borrow:
+
+- the trycmd-compatible case format, with `.effects` files and per-case digests;
+- the two-runs rule and named normalizers;
+- drift reports;
+- the unit gate's literal, test-count, shrink and spawn checks, re-aimed at native-command
+  sources.
+
+Each case also records the catalog operation, the wire release, the payload version and the
+**Python minor version**, which the recording is pinned to. CPython 3.12 and later sum floats
+differently from 3.11, so bytes differ across minors
+([`bh-n0tooh` E4](../spikes/bh-n0tooh-dependency-inventory.md#e4-the-backfill-llm-judge)).
+rust-anything may be kept, pinned, as an **optional cross-check** that replays our files. It is
+never a gate dependency, its `setup` command is never run, and it never harvests examples from
+docs.
+
 1. **Done means recorded behaviour matches.** A port is done when its operation's recorded cases
    replay at **100%**: exit code, stdout, stderr, the `--json` payload, and effects (files, bead
    and HQ state) in a fixture hive inside the hermetic fence `bh:reproduce` uses. Nothing is
-   recorded against a live hive, HQ or the network.
+   recorded against a live hive, HQ or the network. **`--help` and usage text are not in the
+   byte-exact corpus** (amended, A8, operator answer 3): a check compares their commands,
+   arguments and flags with the catalog instead
+   ([Decision 4](#decision-4--recognise-or-delegate-bh_native0)).
 2. **Errors match by type, not message.** The recorded error identity is the exit code plus the
    error's kind. For an unhandled error today that kind is the exception class Python prints in
    `✗ <Type>: <message>` (`cli_root.py`), so ports emit the same kind token. Message text may
    differ. Where an operation has no stable error kind, M2 defines one before the port starts.
+   `bh work issue` on a missing id is the first known case: it reports bd's JSON error envelope
+   and prose, not a bh exception class
+   ([`bh-y2pzwq` §5](../spikes/bh-y2pzwq-rust-anything-evaluation.md#5-gate-checks-against-decision-9)).
 3. **Anything that loosens a verdict needs an explicit flag, printed on the verdict's first
    line.** Tolerances, known differences and dropped cases are allowed only by a named flag. The
    verdict's first line lists every such flag in force, so a loosened green never reads as a
@@ -417,7 +591,8 @@ mechanisms named here are proposals.
      rule-3 flag);
    - edits the recording outside the record command;
    - shells out to the Python implementation to produce its answers. Only the shim's delegation
-     module may start the payload.
+     module may start the payload. This is enforced as a spawn **allow-list**, not a spawn ban:
+     ports must spawn `bd` and `git` (A9).
 8. **Every switch is audited.** Every move of an operation between Python and Rust, either way,
    appends to a **checked-in, append-only file beside the native-ownership table**, reviewed in
    the same commit as the switch (answered by the operator on 2026-12-01). Each entry records the
@@ -443,13 +618,25 @@ draft, are beadhive-app at `fdd8c07` and cactus-needle-shim at `b38ce74`.
 | Test relaxation | The deny set is relaxed **only in tests**: an inner `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` in a `#[cfg(test)]` module, never in non-test code. | beadhive-app `crates/machine-surface`, `crates/surface-mcp` test modules |
 | `unsafe` exception | `unsafe_code = "deny"` instead of `"forbid"` **only in a crate whose purpose needs it**, with one audited `#[allow(unsafe_code)]` module. `forbid` cannot be relaxed by an inner allow. | cactus-needle-shim `Cargo.toml` (the FFI crate), `src/engine/ffi.rs` |
 | Supply chain | `cargo-deny` with `deny.toml`: advisories (yanked deny), licences (an allow-list of permissive licences, MPL-2.0 file-level copyleft allowed, private crates ignored), bans (wildcards deny, duplicate versions warn) and sources (unknown registries and git deny, crates.io only). Our licence gate covers Rust next to the Python one. | beadhive-app `deny.toml` |
-| Compiler cache | sccache wired through the justfile, not `.cargo/config.toml`: `RUSTC_WRAPPER` resolved from `PATH` or `mise which sccache` and empty when absent (a true no-op); `CARGO_INCREMENTAL=0` **only when a wrapper resolved**; a bounded `SCCACHE_CACHE_SIZE`; `SCCACHE_BASEDIRS` set to `justfile_directory()` so every worktree strips its own root and worktrees share hits; a `cache-stats` recipe for the hit rate. sccache pinned in `.mise.toml`. | beadhive-app Justfile lines 16–100; `.mise.toml` (`sccache = "0.17.0"`) |
-| Gate placement | cargo runs inside the existing validation-slot flock; slot counts are never raised; impact selection learns `crates/` so a Python-only change pays near-zero Rust cost. | umbrella INVARIANTS (`bh-2y1exo`) |
+| Compiler cache (**amended, A4**) | sccache, wired **lazily**: the logic lives in one helper, `scripts/rust-env.sh`, that only the `rust-*` recipes source. It is not in root justfile assignments or `.cargo/config.toml`, because `just` evaluates every top-level assignment on every call, and that costs about 34 ms on Python-only work. `RUSTC_WRAPPER` is resolved from `PATH` or `mise which sccache` and left empty when absent (a true no-op). `CARGO_INCREMENTAL=0` is set **only when a wrapper resolved**, and is otherwise left **unset**: an empty value is not unset, and disables incremental builds (beadhive-app has this bug, `bh-app-6h0e`). `SCCACHE_CACHE_SIZE` is bounded, `CARGO_BUILD_JOBS` is pinned to the key's reservation, and a `rust-cache-stats` recipe reports the hit rate. `SCCACHE_BASEDIRS` may be set, but **it showed no measurable effect**: unset, the symlinked path and the resolved path gave identical hit counts. Cross-worktree sharing is 78–91.5% (26–62% of wall time), bounded by `OUT_DIR` and uncacheable crate types. So acceptance checks a measured hit rate, not that the variable is set. sccache 0.17.0 and cargo-deny 0.22.2 are pinned in `.mise.toml`. | beadhive-app Justfile lines 16–100 and `.mise.toml`, corrected by [`bh-k0z8wb`](../spikes/bh-k0z8wb-workspace-gate-cost.md#cross-worktree-sharing-what-sccache-does-and-does-not-share) E2 and E4–E8 |
+| Gate placement (**amended, A4**) | cargo runs inside the existing validation-slot flock, and slot counts are never raised. One impact key, **`rust`** (`just attest-rust`: fmt-check, lint, test, deny), owns `crates/*`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `rustfmt*.toml`, `deny.toml`, `.cargo/*`, `.mise.toml`, `scripts/rust-*` and `docs/schemas/wire/*`. It has its own reservation (about 2–4 CPUs, 2 GiB) and is in the `fast` and `inner` subsets. A Python-only change then pays 0 s of Rust; a Rust change pays 9–18 s on a warm-cache verify checkout. The key is HQ config, so the operator publishes it **in the same step as the first `crates/` commit**, or every Rust path is unowned and fails closed to the full gate. Pants owns the Rust files only as one inert `files` target with no dependency edges. | [`bh-k0z8wb`](../spikes/bh-k0z8wb-workspace-gate-cost.md#1-the-impact-key) recommendations 1–4; umbrella INVARIANTS (`bh-2y1exo`) |
+| Disk (**amended, A4**) | `[profile.dev] debug = "line-tables-only"`. Per-worktree `target/` is kept on disk, never on a memory-backed root (`CARGO_TARGET_DIR` moves off it when `is_memory_backed(root)`). A fixed shared gate target dir is left to `bh-c5b0t`. | [`bh-k0z8wb`](../spikes/bh-k0z8wb-workspace-gate-cost.md#6-disk-and-memory-policy) recommendation 6 |
+
+**G5's four conditions** (amended, A4), each measured by `bh-k0z8wb` and binding on M1:
+
+1. the `rust` key owns `crates/**` before the first Rust file lands, with its HQ config publish;
+2. the sccache wiring is lazy;
+3. no cross-worktree gain is promised from `SCCACHE_BASEDIRS`;
+4. the key has its own validation reservation, because the broker's fallback over-grants CPUs
+   and under-grants memory for cargo.
 
 **First-party sccache.** The justfile wiring is the M1 stopgap. The first-party capability is
 tracked by `bh-c5b0t` (worktrees leak build dirs and share no compilation; compiler caching as a
 bh plugin) and `bh-n9gkm.7` (sccache setup capability in a first-party plugin package), with
-`bh-ftstx` related. When they land, the workspace moves to them.
+`bh-ftstx` related. When they land, the workspace moves to them. Because of A4, `bh-n9gkm.7`'s
+acceptance should check a measured hit rate rather than that `SCCACHE_BASEDIRS` is set, and
+whatever lands under `bh-ftstx` is checked against `bh-k0z8wb`'s evidence before the workspace
+copies it.
 
 **What we do not copy.** beadhive-app's Nix path (`flake.nix`, `RUSTFMT_NIGHTLY`) is its own
 host setup. Our fleet provisions tools with mise. The pinned-nightly rule carries over; the Nix
@@ -459,21 +646,24 @@ pin's "kept in step" rule and the `unsafe_code = "deny"` exception.
 
 ## GO criteria G1–G9
 
-The decision bead (`bh-4ac0he`) scores each criterion as met, partially met or not met, with
-evidence links, and recommends GO or NO-GO to the operator. A split verdict is allowed. The
-criteria are copied from `bh-axeruy`'s design without change.
+The decision bead (`bh-4ac0he`) scored each criterion as met, partially met or not met, with
+evidence links, and recommended a verdict to the operator. A split verdict was allowed. The
+criteria are copied from `bh-axeruy`'s design, with **one amendment**: G3 names three targets,
+not four, because the operator dropped Intel macOS on 2026-12-01 (A2). The dry run's
+`x86_64-apple-darwin` row is informational only. The scores and their caveats are in the
+[verdict memo](../spikes/bh-4ac0he-verdict.md#scorecard) and summarised in [A1](#a1--verdict-go-with-conditions).
 
-| # | Criterion | Answered by |
-|---|---|---|
-| G1 | Warm shim overhead ≤ ~20 ms over invoking the Python payload directly (p50, isolated quiet-host perf suite). | `bh-1avl8r` (bootstrapper), scoped by `bh-37jb2y` (command profile) |
-| G2 | Exit codes, signals (INT/TERM), stdin passthrough and TTY detection are identical to invoking the payload directly — including under the plugin hooks and bh-mcp stdio. | `bh-1avl8r` |
-| G3 | Binaries for linux x86_64 + aarch64 and macOS arm64 + x86_64 build and are attested in CI on a branch dry run, alongside the existing wheel attestation. | `bh-jq2kyn` (release dry run) |
-| G4 | An offline install works with the payload embedded. | `bh-1avl8r`, packaged by `bh-jq2kyn` |
-| G5 | The workspace with our enforcement (fmt/clippy/deny/tests) fits the gate: added cost per Rust-touching change measured, near-zero for Python-only changes, sccache shared across worktrees with a measured hit rate, inside the validation-slot flock. | `bh-k0z8wb` (workspace and sccache) |
-| G6 | Nothing chosen forecloses Windows (recorded, not built). | Every spike, checked against [Decision 2](#decision-2--windows-is-deferred-but-intentional) |
-| G7 | A language-neutral plugin boundary exists that today's plugin kernel and the beadlog entry points can move to, with measured per-call cost and a migration path for first-party and third-party plugins. | `bh-jq2d7v` (plugin boundary) |
-| G8 | Every runtime Python dependency (root + `packages/` + extras) has a Rust replacement or a written plan; none is a blocking gap without one. ruamel.yaml comment-preserving round-trips and the backfill LLM-judge pieces are tried hands-on, not assumed. | `bh-n0tooh` (dependency inventory) |
-| G9 | A behaviour-recording oracle for bh commands is chosen (rust-anything, our own, or a mix) and shown to record and replay at least five catalog commands, including one that mutates a fixture hive, inside the hermetic fence. | `bh-y2pzwq` (rust-anything evaluation) |
+| # | Criterion | Answered by | Score (`bh-4ac0he`) |
+|---|---|---|---|
+| G1 | Warm shim overhead ≤ ~20 ms over invoking the Python payload directly (p50, isolated quiet-host perf suite). | `bh-1avl8r` (bootstrapper), scoped by `bh-37jb2y` (command profile) | **Met**: +1.4 ms (exec) and +2.3 ms (spawn) for the shim alone; measured on a loaded host, so the quiet-host run is an M1 acceptance item (A11) |
+| G2 | Exit codes, signals (INT/TERM), stdin passthrough and TTY detection are identical to invoking the payload directly — including under the plugin hooks and bh-mcp stdio. | `bh-1avl8r` | **Partially met**: identical on Linux; the macOS signal path is untested at runtime and the hooks' JSON was never compared (A11) |
+| G3 | Binaries for linux x86_64 + aarch64 and macOS arm64 build and are attested in CI on a branch dry run, alongside the existing wheel attestation. *(Amended, A2: was "macOS arm64 + x86_64".)* | `bh-jq2kyn` (release dry run) | **Met**: run 46582800275, 12 of 12 attestations verified; through `dist build` in our own workflow (A6) |
+| G4 | An offline install works with the payload embedded. | `bh-1avl8r`, packaged by `bh-jq2kyn` | **Partially met**: works on Linux as a prototype (83.5 MB, 3.7 s); never packaged, attested or smoke-tested in CI (A11) |
+| G5 | The workspace with our enforcement (fmt/clippy/deny/tests) fits the gate: added cost per Rust-touching change measured, near-zero for Python-only changes, sccache shared across worktrees with a measured hit rate, inside the validation-slot flock. | `bh-k0z8wb` (workspace and sccache) | **Met**, with four conditions: 9–18 s per Rust change warm, 0 s Python-only, 78–91.5% hit rate (A4) |
+| G6 | Nothing chosen forecloses Windows (recorded, not built). | Every spike, checked against [Decision 2](#decision-2--windows-is-deferred-but-intentional) | **Met**: every prototype cross-checks for `x86_64-pc-windows-msvc`; the console-event mapping is unwritten |
+| G7 | A language-neutral plugin boundary exists that today's plugin kernel and the beadlog entry points can move to, with measured per-call cost and a migration path for first-party and third-party plugins. | `bh-jq2d7v` (plugin boundary) | **Met**: `bh-plugin/1`, binding parity on real providers, +1.0 to +2.5 ms per real call (A7) |
+| G8 | Every runtime Python dependency (root + `packages/` + extras) has a Rust replacement or a written plan; none is a blocking gap without one. ruamel.yaml comment-preserving round-trips and the backfill LLM-judge pieces are tried hands-on, not assumed. | `bh-n0tooh` (dependency inventory) | **Met**: none blocking; yaml-edit 18 of 19 byte-identical, judge 15 of 15; residual risk is maturity (A8) |
+| G9 | A behaviour-recording oracle for bh commands is chosen (rust-anything, our own, or a mix) and shown to record and replay at least five catalog commands, including one that mutates a fixture hive, inside the hermetic fence. | `bh-y2pzwq` (rust-anything evaluation) | **Met**: 10 commands, 2 mutating, 10 of 10 inside the fence; the oracle is our own, borrowing the formats (A9) |
 
 Perf targets (G1) are measured in the isolated quiet-host perf suite (`@pytest.mark.perf`,
 `BH_PERF_TESTS=1`, per [TEST_PROCESS_POLICY.md](../TEST_PROCESS_POLICY.md)) and never asserted in
@@ -482,44 +672,229 @@ unit tests.
 ## Tooling provenance
 
 Per the drafting rule for this molecule, an external tool named here is either evidenced in one
-of our repos or marked as a suggestion that has not been verified.
+of our repos or marked as a suggestion that has not been verified. Amended by `bh-4ac0he`
+(A4–A9): each M0 spike verified or replaced the tools it covered. "Verified" means built and run
+on bh in a spike, not adopted in product code.
 
 | Tool | Role in this record | Status |
 |---|---|---|
-| PyApp | candidate bootstrapper for the pinned payload | **Planner suggestion, unverified.** `bh-1avl8r` compares it with a custom uv bootstrapper. |
-| uv | payload environment manager | In use: it is how bh is installed and developed today. Its use *from the shim* is unverified (`bh-1avl8r`). |
-| cargo-dist | binary release, installers, Homebrew bottles, attestation | **Planner suggestion, unverified.** `bh-jq2kyn` dry-runs it. |
-| maturin `bindings = "bin"` | moving the PyPI name to a binary wheel (M3 decision) | **Planner suggestion, unverified.** Not exercised in M0. |
-| cargo-binstall | binary install path for the crates.io crate | **Planner suggestion, unverified.** `bh-jq2kyn` records whether it is worth supporting. |
-| rmcp (official Rust MCP SDK) | a Rust `bh-mcp` when its operations are ported | In use in beadhive-app `crates/surface-mcp` (rmcp 3.1.4, stdio and streamable HTTP). **Not verified against bh-mcp's surface.** |
-| erkamyaman/rust-anything | recording, replay, drift and front-door tool | **Operator-introduced** (2026-12-01). Evaluated by `bh-y2pzwq`; never run through its `setup` command, which rewrites global agent configs. Its method is adopted in Decision 9 regardless. |
-| sccache, cargo-deny, rustfmt nightly, clippy | workspace enforcement | In use in beadhive-app; costs for this repo measured by `bh-k0z8wb`. |
+| PyApp | candidate bootstrapper for the pinned payload | **Rejected** (A5). Verified by `bh-1avl8r` (0.31.0): the warm cost ties with ours, but it cannot express the Decision 6 refusals, prints its program name as `-c`, and cannot place the payload under `$BH_HOME`. Kept as a comparison only. |
+| Custom uv bootstrapper | installs and checks the pinned payload, inside the shim crate | **Chosen** (A5). Prototyped in `bh-1avl8r`: 313 lines of Rust, +1.4 ms exec and +2.3 ms spawn, refusals exercised. |
+| uv | payload environment manager | In use: it is how bh is installed and developed today. **Verified from the shim** by `bh-1avl8r`. How the shim acquires uv is settled in M1 (A11). |
+| cargo-dist | binary archives, installer, Homebrew formula input, attestation | **Verified, restricted** (A6). `bh-jq2kyn` (0.34.0, Apache-2.0): used **only through `dist build`** in our own SHA-pinned workflow; never its generated `release.yml`, `host` or publish jobs. |
+| maturin `bindings = "bin"` | moving the PyPI name to a binary wheel (M3 decision) | **Verified viable** by `bh-jq2kyn` E9 (1.16.0). The payload distribution must be renamed first (A6). Not adopted until M3 decides. |
+| cargo-binstall | binary install path for the crates.io crate | **Deferred** (A6). `bh-jq2kyn` resolved the metadata but never fetched end to end (GPL-3.0, CLI use only). Revisit after the first real release. |
+| Homebrew bottles | macOS and Linux install | **Verified** by `bh-jq2kyn` E4: repacked from the dist archive and poured. Real bottles replace the from-source formula (A6). |
+| rmcp (official Rust MCP SDK) | a Rust `bh-mcp` when its operations are ported | In use in beadhive-app `crates/surface-mcp` (rmcp 3.1.4, stdio and streamable HTTP); 3.12.0 is current (`bh-n0tooh`). **Not verified against bh-mcp's surface.** |
+| erkamyaman/rust-anything | recording, replay, drift and front-door tool | **Operator-introduced** (2026-12-01). Evaluated by `bh-y2pzwq` (5.1.0): **borrow, not adopt** (A9). An optional, pinned cross-check only; never `setup`, never a gate dependency. Its method stays adopted in Decision 9. |
+| `bh-plugin/1` (JSON-RPC 2.0 over stdio) | the language-neutral plugin boundary | **Chosen** (A7). Prototyped by `bh-jq2d7v` with a Python and a Rust host. |
+| wasmtime + componentize-py | WASM plugin components | **Not the boundary** (A7). Measured by `bh-jq2d7v` (wasmtime 51.0.0, componentize-py 0.25.1): neither real port could run under WASI. Deferred, for pure-compute plugins only. |
+| yaml-edit, with yamlpatch as the fallback | comment-preserving config edits | **Accepted, pinned exactly** (A8). Verified hands-on by `bh-n0tooh` (0.3.6, 18 of 19 real edits byte-identical with ruamel). yamlpatch 1.33.1 is the block-style fallback. |
+| cosign (`verify-blob --bundle`) | release-catalog verification until sigstore-rs is stable | **Accepted** (A8): an external process, opt-in, HQ-only. |
+| sccache, cargo-deny, rustfmt nightly, clippy | workspace enforcement | In use in beadhive-app; costs for this repo measured by `bh-k0z8wb`. sccache 0.17.0 and cargo-deny 0.22.2 pinned through mise (A4). |
 
 ## Consequences
 
 - **The hook path stops paying imports** once the M3 commands are native. Until then nothing gets
   slower than today by more than the G1 overhead, because unrecognised work delegates unchanged.
+- **The value is per-call latency and installation, not aggregate time** (amended, A1). The
+  command profile (`bh-37jb2y`) found the M3 native set saves about 9% of all `bh` wall time
+  (about 1.1 h of 12.8 h per 14 days). 81% is in mutating `bh work` verbs whose time is real
+  work, which `bh-ez4hp4` owns. The gain is about 4 s on each of 48% of invocations, 4.3 s on
+  every SessionStart, and prebuilt, attested binaries in place of a from-source formula. The
+  Python-only lazy-import work (`bh-bpi6ws`) runs alongside M1, not after it.
 - **Every native command is held to published artifacts.** The catalog, the wire schemas, the
   envelope and the recorded corpus already exist or are mechanically generated, so a review asks
   "does it replay" rather than "does it look right".
 - **Two languages in the gate until M5.** The Rust half adds a toolchain, a lint policy and a
-  cache to every host. G5 is how we find out what that costs; the slot flock is unchanged.
+  cache to every host. G5 measured what that costs: 9–18 s per Rust change on a warm-cache verify
+  checkout, and 0 s for a Python-only change. The slot flock is unchanged.
 - **Release gets a second artifact family** (binaries next to the wheel), attested in lockstep.
-  `bh release preview` is pyproject-specific today (`bh-g4ac8`), which M1 must account for.
+  `bh release preview` is pyproject-specific today (`bh-g4ac8`), and the bump-recovery file sets
+  name only `pyproject.toml`, `uv.lock` and `CHANGELOG.md`, so M1 teaches `bh release` about
+  Cargo.
 - **Drift is a release blocker by design.** A Python-only fix to a natively-owned operation needs
-  its Rust port in the same release, or an audited switch back to Python.
+  its Rust port in the same release, or an audited switch back to Python. Replaying the corpus
+  costs 4 to 6 s per case serially, which is why M2's oracle needs a parallel runner before the
+  corpus grows.
 - **Rollback stays cheap through M3:** the PyPI name is unchanged and `BH_NATIVE=0` exists.
 
 ## Open questions for the operator
 
-None open. The four questions in the first draft were answered by the operator on 2026-12-01 and
-are folded into the decisions they amend: privileged operations always delegate at first
-([Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog)); the debug-only
-developer override ([Decision 6](#decision-6--lockstep-versions-package-and-wire)); the
-invocation counter from M3 and the checked-in audit log
-([Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), rules 5 and 8).
+None open in the draft. The four questions in the first draft were answered by the operator on
+2026-12-01 and are folded into the decisions they amend: privileged operations always delegate
+at first ([Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog)); the
+debug-only developer override ([Decision 6](#decision-6--lockstep-versions-package-and-wire));
+the invocation counter from M3 and the checked-in audit log
+([Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), rules 5 and 8). The
+dependency inventory's four questions were answered the same day (A8).
+
+**Residual items** from the verdict memo, none of which blocks acceptance. Each has a
+recommended default the replan uses unless the operator says otherwise
+([verdict memo](../spikes/bh-4ac0he-verdict.md#decisions-the-operator-still-owns)):
+
+1. **`config get` and the signed fleet layer.** Native for the host and hive layers; delegate
+   whenever the fleet layer takes part in the merge, until HQ authority verification is ported.
+2. **Publishing the `rust` key in HQ config** with the first `crates/` commit (operator-only).
+3. **Homebrew:** real bottles (the default here), or dist's binary formula if bottle runners
+   become a burden.
+4. **The glibc baseline:** 2.34 (ubuntu-22.04) for M1; `-musl` targets only if needed.
+5. **Whether the frame release manifest binds the shim digests** (a `v2` predicate): decided in
+   M1's release design.
+6. **HQ-touching operations in the M2 corpus:** excluded until M4.
 
 ## Amendments
 
-None yet. The decision bead `bh-4ac0he` records its verdict here: ACCEPTED with the chosen tools
-and any amendments the evidence forced, or REJECTED with the operator-reviewed gap-closing route.
+Each amendment records its date and source. All were written by the decision bead `bh-4ac0he`
+on 2026-12-01 and **take effect when the operator approves that bead's review gate**. The
+decisions they change carry an "amended, A*n*" note in place.
+
+### A1 — verdict: GO, with conditions
+
+- **Date and source:** 2026-12-01, `bh-4ac0he`
+  ([verdict memo](../spikes/bh-4ac0he-verdict.md)).
+- **What changes:** the status line, the [GO criteria](#go-criteria-g1g9) table (a score
+  column) and [Consequences](#consequences).
+- **Scores:** G1 met, G2 partially met, G3 met, G4 partially met, G5 met, G6 met, G7 met, G8
+  met, G9 met. None is not met.
+- **The verdict:** build the Rust front end (M1–M3) and keep the all-Rust end state as the
+  direction. M4 stays at idea beads until M3 proves the approach. The partial criteria are M1
+  acceptance conditions (A11), not a split verdict.
+- **The candid limit:** the M3 native set saves about 9% of `bh` wall time. The case rests on
+  per-call latency, session start and installation.
+
+### A2 — Intel (x86_64) macOS dropped
+
+- **Date and source:** 2026-12-01, operator comment on `bh-4ac0he` (06:24); `bh-wtk4pb`;
+  [`bh-jq2kyn` E6](../spikes/bh-jq2kyn-release-pipeline.md#e6-the-macos-x86_64-payload-does-not-install).
+- **What changes:**
+  - [Decision 2](#decision-2--windows-is-deferred-but-intentional) lists three supported targets;
+  - [G3](#go-criteria-g1g9) is scored on three targets, and its dry-run Intel row is
+    informational only;
+  - [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload)'s release targets are
+    linux x86_64, linux aarch64 and macOS arm64;
+  - the M1 release matrix excludes `x86_64-apple-darwin`.
+- **Why:** `cryptography` 49 and later ship no Intel-macOS wheels, so the payload cannot install
+  there.
+
+### A3 — the crates.io crate is `beadhive`, and only `beadhive`
+
+- **Date and source:** 2026-12-01, operator comment on `bh-4ac0he` (06:17).
+- **What changes:** [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload).
+- **The rule:** no other name, `bhshim` included, is published or reserved, although the dry run
+  found it free; `bh` is taken. The binary is `bh`. `bh-infra-pyb` is re-scoped at the M1 replan
+  to the single `beadhive` crate.
+
+### A4 — the workspace and gate, corrected by measurement
+
+- **Date and source:** 2026-12-01,
+  [`bh-k0z8wb`](../spikes/bh-k0z8wb-workspace-gate-cost.md#verdict--go-for-g5-with-conditions-g6-holds)
+  (E2, E4–E10, recommendations 1–6).
+- **What changes:** [Decision 10](#decision-10--a-cargo-workspace-in-this-repo-configured-like-our-rust-repos)
+  (the compiler-cache, gate-placement and disk rows, and G5's four conditions).
+- **The corrections:**
+  - **`SCCACHE_BASEDIRS` showed no measurable effect.** The draft said it made worktrees share
+    hits. Sharing is real (78–91.5%) but bounded by `OUT_DIR`, so acceptance checks a measured
+    hit rate.
+  - The wiring is lazy, in `scripts/rust-env.sh`, not in root justfile assignments.
+  - `CARGO_INCREMENTAL` is left unset, not empty, when no wrapper resolves.
+  - One `rust` impact key, with its own reservation, is published in HQ config with the first
+    `crates/` commit, and Pants owns the Rust files as one inert target.
+
+### A5 — the payload bootstrapper: custom on uv; PyApp rejected
+
+- **Date and source:** 2026-12-01,
+  [`bh-1avl8r`](../spikes/bh-1avl8r-payload-bootstrapper.md#verdict--go-for-the-custom-uv-bootstrapper-no-go-for-pyapp-as-the-shims-payload-layer).
+- **What changes:** [Decision 6](#decision-6--lockstep-versions-package-and-wire) ("How the shim
+  checks", the refusal codes, the wire gap) and the [tooling](#tooling-provenance) table.
+- **The decision:** a custom bootstrapper module inside the shim crate, with per-version payload
+  directories, an install marker, a `.bh-stamp`, and exec by default plus a tested
+  spawn-and-wait path. PyApp is rejected because it cannot express the lockstep refusals.
+- **M1 adds:** a first-run lock, a warm-path integrity policy, uv acquisition and a pinned Python
+  minor version.
+
+### A6 — release tooling: `dist build` in our own workflow
+
+- **Date and source:** 2026-12-01,
+  [`bh-jq2kyn`](../spikes/bh-jq2kyn-release-pipeline.md#verdict--go-on-g3-with-three-conditions-g6-not-foreclosed)
+  (E3, E4, E7–E9).
+- **What changes:** [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload) and the
+  [tooling](#tooling-provenance) table.
+- **The decision:**
+  - cargo-dist is used only through `dist build` inside our SHA-pinned `release.yml` jobs, never
+    its generated workflow, `host` or publish jobs;
+  - the tag ships both artifact families or neither;
+  - real Homebrew bottles replace the from-source formula;
+  - cargo-binstall is deferred;
+  - `index.json` is vendored into the crate for `cargo publish`;
+  - a maturin binary wheel is viable, but the payload distribution is renamed first.
+
+### A7 — the plugin boundary is `bh-plugin/1`, option (a)
+
+- **Date and source:** 2026-12-01,
+  [`bh-jq2d7v`](../spikes/bh-jq2d7v-plugin-boundary.md#verdict--go-option-a-the-out-of-process-bh-plugin1-protocol-g7-met).
+- **What changes:** [Decision 3](#decision-3--the-process-boundary-first-the-catalog-is-the-contract)
+  (a second process-boundary contract, published in the wire release) and
+  [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then) (tier 2 made
+  concrete, with P1 and P2 as Python-only steps parallel to M2–M3).
+- **The decision:** WASM is deferred to pure-compute plugins. Compiled-in Rust is how a ported
+  first-party provider sits behind a port.
+
+### A8 — the operator's four dependency answers
+
+- **Date and source:** 2026-12-01, operator comment on `bh-4ac0he` (07:32), answering
+  [`bh-n0tooh`](../spikes/bh-n0tooh-dependency-inventory.md#recommendation)'s open questions.
+- **The answers:**
+  1. **Config editor:** `yaml-edit`, pinned exactly, gated by `yaml_roundtrip.py`, with
+     `yamlpatch` as the fallback. bh does not write its own YAML editor. **TOML through
+     `toml_edit`** is recorded as a future option after the port, not an M1–M3 commitment
+     ([Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then)).
+  2. **Release verification:** an external `cosign verify-blob --bundle` call is accepted until
+     sigstore-rs is stable (opt-in, HQ-only). It is ported last (Decision 8, tier 3).
+  3. **Help and usage:** not byte-exact and not in the replay corpus. The Rust CLI is generated
+     from the same verb tree and argument and flag definitions as the catalog, and a check
+     compares commands, arguments and flags with the catalog
+     ([Decision 4](#decision-4--recognise-or-delegate-bh_native0),
+     [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything) rule 1).
+  4. **Port order:** `bh config set` and `bh config unset`, and `set --hive` where it is
+     host-level, move early, right after `config get` (Decision 8, tier 1; previously tier 3).
+     Writes that publish fleet config to HQ stay delegated under
+     [Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog).
+- **Also from `bh-n0tooh`:** the tier 3 order is refined by dependency risk.
+
+### A9 — the oracle: our own, borrowing rust-anything's formats
+
+- **Date and source:** 2026-12-01,
+  [`bh-y2pzwq`](../spikes/bh-y2pzwq-rust-anything-evaluation.md#verdict--borrow-its-formats-and-gate-checks-into-our-own-oracle);
+  the Python minor-version pin from
+  [`bh-n0tooh` E4](../spikes/bh-n0tooh-dependency-inventory.md#e4-the-backfill-llm-judge).
+- **What changes:** [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything)
+  (provenance, rules 1, 2 and 7) and the [tooling](#tooling-provenance) table.
+- **The decision:** the oracle is our own Python harness over `tests/harness`, inside
+  `scripts/hermetic.sh`. It uses trycmd-compatible cases, effect dumpers, named normalizers
+  printed on the verdict, and errors by kind. Recordings pin the Python minor version.
+  rust-anything is an optional cross-check, never a gate dependency, and never `setup`.
+
+### A10 — the release dry-run branch is kept until M5
+
+- **Date and source:** 2026-12-01, operator comment on `bh-2y1exo` (07:35).
+- **What changes:** [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload) and the M5
+  list in [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then).
+- **The rule:** `spike/bh-jq2kyn-release-dry-run` (tip `b1ef3789`, green run 46582800275) stays
+  on `origin` as the reference for the real paths. No sub-epic deletes it as cleanup; it goes in
+  M5, or when the operator says so.
+
+### A11 — M1 acceptance conditions from the partial criteria
+
+- **Date and source:** 2026-12-01, `bh-4ac0he`
+  ([closing the partial gaps](../spikes/bh-4ac0he-verdict.md#closing-the-partial-gaps)).
+- **The conditions:** M1 is not done until each of these holds:
+  1. **G1:** a quiet-host perf case (`@pytest.mark.perf`) measures the shim's overhead over its
+     own payload.
+  2. **G2:** a tested macOS signal handler replaces the `0x10001` stopgap, and the signal and TTY
+     fidelity tests run in the macOS CI leg. The hooks' JSON equality joins the M2 corpus as
+     `hive.context` cases.
+  3. **G4:** an optional offline bundle per target (uv, CPython, wheelhouse) is built, attested
+     and smoke-installed with no network in each release runner.
+  4. **uv acquisition:** settled and recorded. The recommendation is a hash-pinned download on
+     first run, with a `BH_UV` override and a `PATH` uv used only on a version match.
