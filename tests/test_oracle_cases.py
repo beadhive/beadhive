@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from harness import oracle_cases as oc
+from harness import oracle_kinds as ok
 from harness import oracle_normalizers as on
 
 WIRE = oc.latest_wire_release()
@@ -320,7 +321,7 @@ def test_toml_control_characters_round_trip(tmp_path):
 def test_json_error_case_is_recordable(tmp_path):
     record(
         tmp_path,
-        fake(stderr="boom\n", status=1),
+        fake(stderr="✗ RuntimeError: boom\n", status=1),
         operation="hive.ready",
         args=["hive", "ready", "--json"],
     )
@@ -614,3 +615,140 @@ def test_changed_guard_or_digest_key_changes_the_fingerprint():
 
 def test_fingerprints_accepts_a_generator():
     assert set(on.fingerprints(n for n in ("lease", "timestamp"))) == {"lease", "timestamp"}
+
+
+# --- errors by kind (bh-x2fmk1) ------------------------------------------------------------------
+
+TYPED = "✗ KeyError: 'name'\n"
+BD_MISSING = "Issue bh-zz not found\nHint: this ID may have never existed\n"
+
+
+def record_failure(root, stderr=TYPED, status=1, **kw):
+    return record(root, fake(stderr=stderr, status=status), **kw)
+
+
+def test_kind_is_the_exception_class_of_the_first_token_line():
+    assert ok.exception_kind("✗ KeyError: 'x'\n") == "exception:KeyError"
+    assert ok.exception_kind("warn\n✗ pkg.Err: m\n  ↳ Inner: m\n") == "exception:pkg.Err"
+    # not a token: indented, mid-line, no colon, free text, or a non-identifier
+    for text in ("  ✗ KeyError: x", "a ✗ KeyError: x", "✗ KeyError x", "✗ -a/--all only", ""):
+        assert ok.exception_kind(text) is None
+
+
+def test_record_stores_kind_and_comparison_mode_in_the_digest_covered_entry(tmp_path):
+    case = record_failure(tmp_path)
+    assert case.error_kind == "exception:KeyError"
+    entry = json.loads((tmp_path / "config.path" / "cases.json").read_text())["cases"]["plain"]
+    assert entry["error_kind"] == "exception:KeyError"
+    assert entry["stderr_compare"] == "kind"
+    ok_case = record(tmp_path, fake(stdout="x\n"), name="fine")
+    assert ok_case.error_kind == "none"
+
+
+def test_right_kind_with_different_wording_passes_and_is_flagged(tmp_path):
+    record_failure(tmp_path, stderr="✗ KeyError: 'name'\n")
+    report = oc.replay_case(
+        tmp_path / "config.path",
+        "plain",
+        fake(stderr="✗ KeyError: no such key 'other'\n", status=1),
+    )
+    assert report.ok, report.summary()
+    assert report.summary().splitlines()[0].startswith("FLAGGED[errors-by-kind]: ")
+
+
+def test_wrong_kind_fails_even_with_identical_text_shape(tmp_path):
+    record_failure(tmp_path)
+    folder = tmp_path / "config.path"
+    wrong = oc.replay_case(folder, "plain", fake(stderr="✗ ValueError: 'name'\n", status=1))
+    assert not wrong.ok
+    assert any(
+        "error kind exception:ValueError, recorded exception:KeyError" in p for p in wrong.problems
+    )
+    assert wrong.summary().splitlines()[0].startswith("FLAGGED[errors-by-kind]")
+    untyped = oc.replay_case(folder, "plain", fake(stderr="'name'\n", status=1))
+    assert not untyped.ok
+
+
+def test_exit_code_and_stdout_are_still_compared_for_errors(tmp_path):
+    record(tmp_path, fake(stdout="partial\n", stderr=TYPED, status=1))
+    folder = tmp_path / "config.path"
+    assert not oc.replay_case(folder, "plain", fake("partial\n", TYPED, status=2)).ok
+    assert not oc.replay_case(folder, "plain", fake("other\n", TYPED, status=1)).ok
+    assert oc.replay_case(folder, "plain", fake("partial\n", TYPED, status=1)).ok
+
+
+def test_a_success_still_compares_stderr_exactly_and_is_not_flagged(tmp_path):
+    record(tmp_path, fake(stderr="note\n"))
+    folder = tmp_path / "config.path"
+    assert not oc.replay_case(folder, "plain", fake(stderr="different\n")).ok
+    good = oc.replay_case(folder, "plain", fake(stderr="note\n"))
+    assert good.ok and not good.summary().startswith("FLAGGED")
+
+
+def test_error_recorded_but_replay_succeeds_fails(tmp_path):
+    record_failure(tmp_path)
+    report = oc.replay_case(tmp_path / "config.path", "plain", fake())
+    assert not report.ok
+
+
+def test_bd_passthrough_kind_is_declared_and_passes_on_any_bd_wording(tmp_path):
+    case = record(
+        tmp_path,
+        fake(stderr=BD_MISSING, status=1),
+        operation="work.issue",
+        args=["work", "issue", "bh-zz"],
+        bd_passthrough=True,
+    )
+    assert case.error_kind == "bd-passthrough"
+    folder = tmp_path / "work.issue"
+    assert oc.verify_corpus(tmp_path).ok
+    reworded = fake(stderr="no such issue bh-zz\n", status=1)
+    report = oc.replay_case(folder, "plain", reworded)
+    assert report.ok, report.summary()
+    assert "errors-by-kind" in report.summary().splitlines()[0]
+    # A port that raises a typed exception instead, or succeeds, is another kind.
+    assert not oc.replay_case(folder, "plain", fake(stderr=TYPED, status=1)).ok
+    assert not oc.replay_case(folder, "plain", fake(stderr="", status=0)).ok
+
+
+def test_failure_without_a_defined_kind_is_refused_and_writes_nothing(tmp_path):
+    with pytest.raises(ok.UnclassifiedError):
+        record_failure(tmp_path, stderr="boom\n")
+    assert not (tmp_path / "config.path").exists()
+    with pytest.raises(ok.UnclassifiedError):  # declared passthrough but typed
+        record_failure(tmp_path, bd_passthrough=True)
+    with pytest.raises(ok.UnclassifiedError):  # declared passthrough but exit 0
+        record(tmp_path, fake(), bd_passthrough=True)
+
+
+def test_kind_must_be_stable_across_the_two_runs(tmp_path):
+    outs = iter([fake(stderr=TYPED, status=1), fake(stderr="✗ OSError: x\n", status=1)])
+    with pytest.raises(oc.UnstableRecording):
+        record(tmp_path, lambda args: next(outs)(args))
+
+
+def test_edited_kind_or_mode_fails_verify(tmp_path):
+    record_failure(tmp_path)
+    folder = tmp_path / "config.path"
+    for key, value in (
+        ("error_kind", "exception:ValueError"),
+        ("stderr_compare", "exact"),
+        ("error_kind", None),
+    ):
+        _edit_index(tmp_path, lambda i, k=key, v=value: i["cases"]["plain"].__setitem__(k, v))
+        report = oc.verify_folder(folder)
+        assert not report.ok, key
+        record_failure(tmp_path)
+
+
+def test_entry_without_kind_fails_not_defaults_to_exact(tmp_path):
+    record(tmp_path, fake())
+    _edit_index(tmp_path, lambda i: i["cases"]["plain"].pop("error_kind"))
+    assert not oc.verify_folder(tmp_path / "config.path").ok
+
+
+def test_stderr_edit_that_changes_the_kind_fails_verify(tmp_path):
+    record_failure(tmp_path)
+    folder = tmp_path / "config.path"
+    (folder / "plain.stderr").write_text("✗ ValueError: x\n", encoding="utf-8")
+    assert not oc.verify_folder(folder).ok
