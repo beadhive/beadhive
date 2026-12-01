@@ -22,12 +22,14 @@ THE KINDS (the whole vocabulary; a recording that fits none is refused, not gues
 ``bd-passthrough``
     a verb that hands its argv to ``bd`` and exits non-zero with bd's own text (``Issue <id> not
     found``, ``Hint: ...``), so it prints NO ``✗ <Type>:`` token. It is DECLARED by the recorder
-    (``bd_passthrough=True``) and only for an operation the catalog marks
-    ``surfaces.cli.passthrough.mode == "opaque-argv"`` (``bd``, ``work.issue``, ``work.list``,
-    ``work.ready``, ...); declaring it on any other operation is refused at recording and fails
-    verify. Its stderr is the text of the same bd run in the same fixture, so it is compared
-    EXACTLY after the recorded normalizers: nothing is loosened. A traceback, a silent exit, a
-    missing-binary message or a typed token is therefore a different kind or a text mismatch.
+    (``bd_passthrough=True``) and only for the operations in ``BD_OPERATIONS`` (``bd``,
+    ``hq.bd``, ``work.issue``, ``work.list``, ``work.ready``) that the catalog also marks
+    ``surfaces.cli.passthrough.mode == "opaque-argv"``. Other opaque-argv operations (``git``,
+    ``hub``, ``toolchain.exec``, ``checkpoint.run``, ``hq.intake``) do not hand argv to bd, so
+    declaring it on them, or on any other operation, is refused at recording and fails verify.
+    Its stderr is the text of the same bd run in the same fixture, so it is compared EXACTLY after
+    the recorded normalizers: nothing is loosened. A traceback, a silent exit, a missing-binary
+    message or a typed token is therefore a different kind or a text mismatch.
 
 WHAT HAS NO KIND TODAY (unrecordable: ``classify`` raises ``UnclassifiedError``). These are for
 bh-m53a0u (copy this section there). A non-zero exit that prints no ``✗ <Type>:`` token and is not
@@ -46,9 +48,8 @@ module deliberately does not guess it.
 THE LOOSENING. For any case whose kind is ``exception:...`` the stderr TEXT is not compared on
 replay. That loosening is named ``errors-by-kind``, recorded in the entry
 (``stderr_compare: "kind"``, covered by the digest), printed on the first line of the verdict as
-``FLAGGED[errors-by-kind]``,
-and re-derived on verify: an entry whose recorded kind or comparison mode disagrees with its own
-files fails. Stdout and the exit status are still compared exactly.
+``FLAGGED[errors-by-kind]``, and re-derived on verify: an entry whose recorded kind or comparison
+mode disagrees with its own files fails. Stdout and the exit status are still compared exactly.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ import re
 from harness.oracle_errors import OracleError
 
 __all__ = [
+    "BD_OPERATIONS",
     "BD_PASSTHROUGH",
     "KIND_FLAG",
     "NONE",
@@ -68,16 +70,19 @@ __all__ = [
 ]
 
 NONE = "none"
+#: The only operations whose argv goes to ``bd``; a bd-passthrough kind is refused elsewhere.
+BD_OPERATIONS = frozenset({"bd", "hq.bd", "work.issue", "work.list", "work.ready"})
 BD_PASSTHROUGH = "bd-passthrough"
 EXCEPTION_PREFIX = "exception:"
 #: The name of the loosening, printed as ``FLAGGED[errors-by-kind]``.
 KIND_FLAG = "errors-by-kind"
 
-_NAME = r"[A-Z][A-Za-z0-9_]*"
+_NAME = r"[A-Z][A-Z0-9_]*[a-z][A-Za-z0-9_]*"  # a capital, and at least one lowercase letter
 # ``✗ <Type>:`` at the start of a line, as printed by cli_root.py.
 _TOKEN = re.compile(rf"^✗ ({_NAME}):", re.MULTILINE)
 _LEAF = re.compile(rf"^  ↳ ({_NAME}):", re.MULTILINE)
-_GENERIC = frozenset({"Error", "Usage", "Hint", "Warning", "Note"})
+_LEAF_BLOCK = re.compile(r"[^\n]*(?:\n|$)(?:  ↳ [^\n]*(?:\n|$))*")  # the contiguous leaf lines
+_GENERIC = frozenset({"Error", "Usage", "Hint", "Warning", "Note", "Refusing"})
 _GROUPS = frozenset({"ExceptionGroup", "BaseExceptionGroup"})
 
 
@@ -92,7 +97,8 @@ def exception_kind(stderr: str) -> str | None:
         if name in _GENERIC:
             continue
         if name in _GROUPS:
-            leaves = sorted(m.group(1) for m in _LEAF.finditer(stderr[match.end() :]))
+            block = _LEAF_BLOCK.match(stderr, match.end())
+            leaves = sorted(m.group(1) for m in _LEAF.finditer(block.group(0))) if block else []
             return f"{EXCEPTION_PREFIX}{name}[{','.join(leaves)}]"
         return EXCEPTION_PREFIX + name
     return None

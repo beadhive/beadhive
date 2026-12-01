@@ -231,10 +231,10 @@ def _catalog_operation(operation: str, wire_release: str, wire_root: Path) -> di
 
 def _require_passthrough_operation(op: Mapping[str, Any]) -> None:
     mode = (op["surfaces"].get("cli", {}).get("passthrough") or {}).get("mode")
-    if mode != "opaque-argv":
+    if op["name"] not in kinds.BD_OPERATIONS or mode != "opaque-argv":
         raise kinds.UnclassifiedError(
             f"{op['name']!r} does not hand its argv to bd (catalog passthrough mode {mode!r}); "
-            "bd-passthrough is only for opaque-argv operations"
+            f"bd-passthrough is only for {sorted(kinds.BD_OPERATIONS)}"
         )
 
 

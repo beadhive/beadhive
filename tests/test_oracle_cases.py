@@ -645,12 +645,25 @@ def test_kind_is_the_exception_class_of_the_first_token_line():
         "✗ Usage: bh config get KEY\n",
         "✗ hint: try again\n",
         "✗ pkg.Err: dotted is not a printed class name\n",
+        "✗ AUTHORITY_NOT_READY: the lease is stale\n",
+        "✗ PLACEMENT: no seat\n",
+        "✗ Refusing: not on main\n",
     ],
 )
 def test_free_text_refusals_are_not_exception_tokens(line):
     assert ok.exception_kind(line) is None
     with pytest.raises(ok.UnclassifiedError):
         ok.classify(1, line)
+
+
+@pytest.mark.parametrize("name", ["OSError", "IOError", "FileNotFoundError", "KeyError", "X1y"])
+def test_real_exception_class_names_still_match(name):
+    assert ok.exception_kind(f"✗ {name}: m\n") == f"exception:{name}"
+
+
+def test_exception_group_leaves_are_the_contiguous_block_only():
+    text = "✗ ExceptionGroup: x\n  ↳ OSError: a\nnote\n  ↳ KeyError: stray\n"
+    assert ok.exception_kind(text) == "exception:ExceptionGroup[OSError]"
 
 
 def test_exception_group_kind_includes_the_sorted_leaf_types():
@@ -795,6 +808,27 @@ def test_bd_passthrough_is_refused_outside_opaque_argv_operations(tmp_path):
     assert not (tmp_path / "config.get").exists()
 
 
+@pytest.mark.parametrize("operation", ["git", "hub", "toolchain.exec", "checkpoint.run"])
+def test_bd_passthrough_is_refused_on_opaque_argv_operations_that_are_not_bd(tmp_path, operation):
+    op = oc.load_catalog(WIRE)[operation]
+    argv = op["surfaces"]["cli"]["path"].split()
+    with pytest.raises(ok.UnclassifiedError, match="does not hand its argv to bd"):
+        record(
+            tmp_path,
+            fake(stderr="x\n", status=1),
+            operation=operation,
+            args=[*argv, "x"],
+            bd_passthrough=True,
+        )
+    assert not (tmp_path / operation).exists()
+
+
+@pytest.mark.parametrize("operation", sorted(ok.BD_OPERATIONS))
+def test_every_bd_operation_is_opaque_argv_in_the_catalog(operation):
+    op = oc.load_catalog(WIRE)[operation]
+    assert op["surfaces"]["cli"]["passthrough"]["mode"] == "opaque-argv"
+
+
 def test_bd_passthrough_on_a_non_passthrough_operation_fails_verify(tmp_path):
     record(
         tmp_path,
@@ -810,7 +844,7 @@ def test_bd_passthrough_on_a_non_passthrough_operation_fails_verify(tmp_path):
     _retarget(dst, "config.path")
     report = oc.verify_folder(dst)
     assert not report.ok
-    assert any("opaque-argv" in p for p in report.problems)
+    assert any("does not hand its argv to bd" in p for p in report.problems)
 
 
 def _retarget(folder, operation):
