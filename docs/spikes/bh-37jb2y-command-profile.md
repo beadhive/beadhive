@@ -35,7 +35,7 @@ Everything is reproducible from `docs/spikes/scripts/bh-37jb2y/` (results of the
    Load average 2.1-2.4 throughout (below the ~4 threshold; the factory is never idle, so this is
    "quiet enough", not idle). Mutating verbs are **not** executed; the verb floor is
    `bh work claim --help`.
-4. **Import cost** — `import_cost.sh` (`python -X importtime`) on `bh --version` and
+4. **Import cost** — `import_cost.py` (`python -X importtime`) on `bh --version` and
    `bh work issue`.
 5. **Ranking** — `rank.py` joins 1-3: cost = count x p50 (measured `M` where we have it,
    else transcript-observed `T`, else floor `F`); native saving = count x (p50 - native cost),
