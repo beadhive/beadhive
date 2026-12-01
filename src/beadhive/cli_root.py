@@ -1,10 +1,11 @@
 """The ``bh`` root callback and process boundary, shared by every command-tree composition.
 
-Both the full command tree (:mod:`beadhive.cli`) and the import-lazy intake fast path
-(:mod:`beadhive.cli_fastpath`, bh-lwz8a) mount :func:`_root` as their root callback and run
-through :func:`run`, so a verb behaves the same whichever tree carried it: the per-invocation
-config and identity memos, the best-effort migrations and warnings, telemetry, the setup gate and
-the hive-routing check. Keep this module's imports light: it is on the fast path.
+The full command tree (:mod:`beadhive.cli`) and the import-lazy trees of
+:mod:`beadhive.cli_fastpath` (intake bh-lwz8a, ``bd`` bh-zlsng, ``work`` bh-bpi6ws) all mount
+:func:`_root` as their root callback and run through :func:`run`, so a verb behaves the same
+whichever tree carried it: the per-invocation config and identity memos, the best-effort migrations
+and warnings, telemetry, the setup gate and the hive-routing check. Keep this module's imports
+light: it is on the fast path.
 """
 
 from __future__ import annotations
@@ -130,6 +131,13 @@ def _enforce_setup_gate(ctx: typer.Context) -> None:
     if not setup_mod.is_setup_complete():
         from . import setup_guide  # lazy, and only on the failing path
 
+        if (reason := setup_mod.unsupported_platform_reason()) is not None:
+            typer.echo(
+                f"✗ `{config.BINARY_ALIAS} {subcmd}` cannot run on this platform: {reason}\n"
+                f"  Once that is fixed, re-run `{config.BINARY_ALIAS} setup check`.",
+                err=True,
+            )
+            raise typer.Exit(1)
         typer.echo(
             f"✗ `{config.BINARY_ALIAS} {subcmd}` requires setup — "
             f"run `{config.BINARY_ALIAS} setup check` first.\n"

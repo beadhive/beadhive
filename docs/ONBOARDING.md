@@ -89,11 +89,7 @@ Follow any shell-profile instructions the installer prints. On Apple Silicon thi
 eval "$(/opt/homebrew/bin/brew shellenv)"
 ```
 
-On Intel Macs:
-
-```sh
-eval "$(/usr/local/bin/brew shellenv)"
-```
+Intel Macs are not a supported platform.
 
 Add the `eval` line to your shell profile (`~/.zshrc` or `~/.bash_profile`) so `brew` is on
 `PATH` in every future session. Verify:
@@ -277,6 +273,13 @@ pass, and writes a cache to `~/.beadhive/setup-state.json`. Every `bh` verb exce
 `config init`, `doctor`, `--version`, and `--help` is gated on a passing cache — running
 `bh <verb>` on a fresh install tells you to run `bh setup check` first. Re-running at any
 time refreshes the cache.
+
+`bh setup check` also exits 1 on an unsupported platform (Intel macOS): the human render prints
+`✗ unsupported platform: …` on stderr, and `--json` carries `platform: {os, arch, supported,
+reason, rosetta}` with `platform.supported` false and `satisfied` false. `rosetta` is true for
+an Apple Silicon Mac running an x86_64 Python or shell under Rosetta; the reason then asks for a
+native arm64 Python and terminal instead. The cache records setup
+incomplete, so every gated verb refuses too.
 
 If any tool is missing, `bh setup check` names it. Install the missing tools per the table
 below and re-run until it exits green.

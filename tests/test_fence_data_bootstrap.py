@@ -43,6 +43,18 @@ def test_bh_cli(fresh_port, monkeypatch):
     from beadhive.bootstrap import cli as boot
 
     monkeypatch.setattr(cli, "app", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["bh", "config", "path"])
+    boot.main()
+
+
+def test_bh_cli_work_leaf(fresh_port, monkeypatch):
+    """A ``bh work`` leaf runs on the work-only tree (bh-bpi6ws), through the same process
+    boundary, so it registers the resolver too."""
+    from beadhive import cli_fastpath
+    from beadhive.bootstrap import cli as boot
+
+    monkeypatch.setattr(cli_fastpath, "build_work_app", lambda: lambda: None)
+    monkeypatch.setattr(cli_fastpath, "prepare", lambda argv: None)
     monkeypatch.setattr(sys, "argv", ["bh", "work", "ready"])
     boot.main()
 

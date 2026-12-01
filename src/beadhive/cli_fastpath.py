@@ -1,4 +1,4 @@
-"""Import-lazy command trees for the external-report verbs (bh-lwz8a) and ``bh bd`` (bh-zlsng).
+"""Import-lazy command trees: external-report verbs (bh-lwz8a), ``bh bd`` (bh-zlsng), ``bh work``.
 
 ``bh work outbox <verb>``, ``bh work thread <verb>`` and ``bh work labels <verb>`` run once per
 operator step, and a single ``outbox send`` used to spend about 2.5 s importing the whole command
@@ -15,10 +15,20 @@ in that shared handler and :func:`beadhive.bd.passthrough`; this module only dec
 argv, whether the invocation is one it positively recognises (:func:`selects_bd`). Anything else
 (a root option, help, ``--``, a flag bd does not declare globally, a verb outside
 :func:`bd_verbs`) composes the full tree, which applies the same handler.
+
+Every other ``bh work <verb> ...`` leaf (bh-bpi6ws, :func:`selects_work`) mounts
+:data:`beadhive.work.app` under the same root callback: the very group object the full tree mounts,
+already projected from the catalog by :mod:`beadhive.work`, so no ``bh work`` invocation imports
+the host, doctor, alerts, plan, backfill or plugin command modules it never runs. Before the leaf
+runs, :func:`prepare` makes the startup config reads the full tree makes while it imports (logging,
+then the strict snapshot), so a host whose config the full tree refuses is refused the same way.
+Group help (``bh work --help``, ``bh work triage --help``), a root option in front, and shell
+completion still compose the full tree.
 """
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Sequence
 
 import typer
@@ -157,13 +167,14 @@ def bd_is_read(argv: Sequence[str]) -> bool:
 
 
 def prepare(argv: Sequence[str]) -> None:
-    """Before a fast-path ``bd`` WRITE runs, make the config reads the full tree makes while it
-    imports, in the same order and outside the hive-local scope: logging (best effort), then
-    :func:`beadhive.cli_root.strict_config_snapshot`, which raises when the effective config
-    cannot be loaded. A write therefore needs every config read the full tree would need before
-    bd can run: the startup read here and the guard's own read later, since the hive-local reads
-    inside the command do not reuse this one (bh-zlsng review). A read skips this."""
-    if not selects_bd(argv) or bd_is_read(argv):
+    """Before a fast-path ``bd`` WRITE or ``work`` leaf runs, make the config reads the full tree
+    makes while it imports, in the same order and outside the hive-local scope: logging (best
+    effort), then :func:`beadhive.cli_root.strict_config_snapshot`, which raises when the
+    effective config cannot be loaded. A write therefore needs every config read the full tree
+    would need before bd can run: the startup read here and the guard's own read later, since the
+    hive-local reads inside the command do not reuse this one (bh-zlsng review). A bd read skips
+    this; a ``work`` leaf never does, read or write (bh-bpi6ws)."""
+    if not selects_work(argv) and (not selects_bd(argv) or bd_is_read(argv)):
         return
     from . import cli_root, log
 
@@ -183,10 +194,60 @@ def build_bd_app() -> typer.Typer:
     return app
 
 
+# ---- bh work <verb> ---------------------------------------------------------------------------
+
+WORK = "work"
+
+
+@functools.cache
+def work_leaf_paths() -> frozenset[str]:
+    """Every ``work ...`` leaf path in the operation catalog (``work issue``, ``work triage
+    apply``, ...), the inventory :mod:`beadhive.work` projects onto its group. Cached: the
+    catalog is fixed for the life of a process and :func:`operations` copies it per call."""
+    from .kernel.operations import operations
+
+    return frozenset(
+        path
+        for spec in operations()
+        if (cli := spec.surfaces.get("cli")) is not None
+        and (path := cli["path"]).split()[0] == WORK
+    )
+
+
+def selects_work(argv: Sequence[str]) -> bool:
+    """Whether *argv* (without the program name) starts with a catalog ``work`` leaf path, with no
+    root option in front. What follows the leaf is the leaf's own business, ``--help`` included:
+    the leaf renders the same help on either tree. A group (``work``, ``work triage``) does not
+    select it, and neither does a :data:`GROUPS` leaf: those keep their own, smaller tree."""
+    if len(argv) < 2 or argv[0] != WORK or argv[1].startswith("-") or argv[1] in GROUPS:
+        return False
+    leaves = work_leaf_paths()
+    return " ".join(argv[:2]) in leaves or " ".join(argv[:3]) in leaves
+
+
+def build_work_app() -> typer.Typer:
+    """The root Typer app holding only the ``work`` group, mounted as the full tree mounts it."""
+    from . import cli_root, work
+    from .adapters.cli.declarations import parent_declarations
+
+    (declaration,) = (row for row in parent_declarations() if row.path == WORK)
+    app = typer.Typer(no_args_is_help=True, help="Workspace CLI.")
+    app.callback()(cli_root._root)
+    app.add_typer(
+        work.app,
+        name=WORK,
+        hidden=declaration.declared_hidden,
+        rich_help_panel=declaration.panel,
+    )
+    return app
+
+
 def app_for(argv: Sequence[str]) -> typer.Typer | None:
     """The fast-path app when *argv* selects one of its leaves, else ``None`` (full tree)."""
     if selects_bd(argv):
         return build_bd_app()
-    if not selects(argv) or " ".join(argv[:3]) not in leaf_paths():
-        return None
-    return build_app()
+    if selects(argv) and " ".join(argv[:3]) in leaf_paths():
+        return build_app()
+    if selects_work(argv):
+        return build_work_app()
+    return None
