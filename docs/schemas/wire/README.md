@@ -18,8 +18,9 @@ Supported release directories (1.5.0 and later) are immutable. A compatible chan
 version 1 is published in a new semver directory and added to `index.json`. A breaking change
 requires a new major. `just wire-schema-compat` compares the candidate tree with the target branch
 (override it with `BH_WIRE_SCHEMA_BASE_REF`) and enforces both directions of compatibility.
-Optional object properties may be added; removing or retyping properties, changing requiredness,
-or changing the members of an enum marked `x-beadhive-closed-union` is rejected within a major.
+Optional properties may be added only to open objects (whose `additionalProperties` is not
+`false`); removing or retyping properties, changing requiredness, or changing the members of an
+enum marked `x-beadhive-closed-union` is rejected within a major.
 Operation-catalog data is matched by operation name, so a new operation may land anywhere in the
 name-sorted list; CLI parent groups (`cli_parents`) are matched by `path` the same way, so a
 new group such as `work outbox` may land anywhere. Removing, renaming, or changing a published
