@@ -1,0 +1,38 @@
+| # | command | count | p50 s | src | window cost (n x p50) | share | native saving |
+|--:|---|--:|--:|:-:|--:|--:|--:|
+| 1 | `bh work assign` | 109 | 121.13 | T | 220.1 min | 28.6% | - |
+| 2 | `bh work submit` | 59 | 180.69 | T | 177.7 min | 23.1% | - |
+| 3 | `bh work claim` | 152 | 33.57 | T | 85.0 min | 11.0% | - |
+| 4 | `bh work check` | 28 | 120.11 | T | 56.1 min | 7.3% | - |
+| 5 | `bh work refine` | 126 | 18.35 | T | 38.5 min | 5.0% | - |
+| 6 | `bh work approve` | 125 | 12.74 | T | 26.5 min | 3.4% | - |
+| 7 | `bh work resume` | 48 | 28.22 | T | 22.6 min | 2.9% | - |
+| 8 | `bh bd show` | 354 | 2.80 | M | 16.5 min | 2.1% | 14.7 min |
+| 9 | `bh work issue` | 170 | 4.79 | M | 13.6 min | 1.8% | 12.7 min |
+| 10 | `bh plan file` | 16 | 33.76 | T | 9.0 min | 1.2% | - |
+| 11 | `bh work merge` | 30 | 17.18 | T | 8.6 min | 1.1% | - |
+| 12 | `bh work brief` | 97 | 4.81 | M | 7.8 min | 1.0% | 7.3 min |
+| 13 | `bh bd search` | 48 | 9.24 | T | 7.4 min | 1.0% | 7.1 min |
+| 14 | `bh work show` | 76 | 5.74 | M | 7.3 min | 0.9% | 7.2 min |
+| 15 | `bh bd create` | 54 | 7.33 | T | 6.6 min | 0.9% | - |
+| 16 | `bh work bounce` | 29 | 12.14 | T | 5.9 min | 0.8% | - |
+
+all 102 keys: 2278 invocations, 12.84 h total; recommended native set saves 1.12 h (8.7%); startup floor 4.02s x 2278 = 2.54 h
+native set invocations: 1094 (48.0%)
+
+### Startup-attributable ranking (n x min(p50, startup floor))
+
+| # | command | count | attributable | native-eligible (read-only) |
+|--:|---|--:|--:|:-:|
+| 1 | `bh bd show` | 354 | 16.5 min | yes |
+| 2 | `bh work issue` | 170 | 11.4 min | yes |
+| 3 | `bh work claim` | 152 | 10.2 min | no |
+| 4 | `bh work refine` | 126 | 8.4 min | no |
+| 5 | `bh work approve` | 125 | 8.4 min | no |
+| 6 | `bh work assign` | 109 | 7.3 min | no |
+| 7 | `bh work brief` | 97 | 6.5 min | yes |
+| 8 | `bh bd comments` | 121 | 5.6 min | yes |
+| 9 | `bh work show` | 76 | 5.1 min | yes |
+| 10 | `bh config get` | 72 | 4.8 min | yes |
+| 11 | `bh work submit` | 59 | 4.0 min | no |
+| 12 | `bh bd create` | 54 | 3.6 min | no |
