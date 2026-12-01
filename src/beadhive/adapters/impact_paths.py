@@ -154,6 +154,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     "beadhive-plugins": (
         "tests/test_build_verify_surfaces.py",
         "tests/test_github_projection.py",
+        "tests/test_plugin_wire_schemas.py",
         "tests/test_plugins.py",
         "tests/test_two_store_e2e_int.py",
     ),
