@@ -1,0 +1,88 @@
+{
+  "compiled_in_trait_call_64KiB": {
+    "min_ms": 0.002633,
+    "n": 100000,
+    "p50_ms": 0.003405,
+    "p95_ms": 0.003589
+  },
+  "compiled_in_trait_call_empty": {
+    "min_ms": 0.000049,
+    "n": 100000,
+    "p50_ms": 0.000051,
+    "p95_ms": 0.000102
+  },
+  "ping_64KiB_py_plugin": {
+    "min_ms": 0.566936,
+    "n": 500,
+    "p50_ms": 0.711481,
+    "p95_ms": 1.14021
+  },
+  "ping_64KiB_rust_echo": {
+    "min_ms": 0.318397,
+    "n": 500,
+    "p50_ms": 0.436057,
+    "p95_ms": 0.635519
+  },
+  "ping_empty_py_plugin": {
+    "min_ms": 0.038707,
+    "n": 5000,
+    "p50_ms": 0.060471,
+    "p95_ms": 0.101881
+  },
+  "ping_empty_rust_echo": {
+    "min_ms": 0.028885,
+    "n": 5000,
+    "p50_ms": 0.039124,
+    "p95_ms": 0.066305
+  },
+  "reader_docs_artifacts": 134,
+  "reader_docs_rust_host_py_plugin": {
+    "min_ms": 2033.759631,
+    "n": 7,
+    "p50_ms": 2261.413044,
+    "p95_ms": 2579.815483
+  },
+  "reader_git_artifacts": 4851,
+  "reader_git_rust_host_py_plugin": {
+    "min_ms": 2620.817585,
+    "n": 5,
+    "p50_ms": 3104.850841,
+    "p95_ms": 3297.566409
+  },
+  "spawn_bare_rust_process": {
+    "min_ms": 1.184499,
+    "n": 30,
+    "p50_ms": 1.894578,
+    "p95_ms": 2.294667
+  },
+  "spawn_initialize_py_readers_plugin": {
+    "min_ms": 221.592192,
+    "n": 30,
+    "p50_ms": 266.605964,
+    "p95_ms": 366.487305
+  },
+  "spawn_initialize_py_worktree_plugin": {
+    "min_ms": 144.217077,
+    "n": 30,
+    "p50_ms": 150.548947,
+    "p95_ms": 260.307565
+  },
+  "spawn_initialize_rust_echo_plugin": {
+    "min_ms": 1.24522,
+    "n": 30,
+    "p50_ms": 2.109984,
+    "p95_ms": 2.441767
+  },
+  "worktree_cycle_compiled_in_git": {
+    "min_ms": 29.638724,
+    "n": 100,
+    "p50_ms": 35.246059,
+    "p95_ms": 38.271367
+  },
+  "worktree_cycle_rust_host_py_plugin": {
+    "min_ms": 33.173514,
+    "n": 100,
+    "p50_ms": 37.749401,
+    "p95_ms": 39.981056
+  }
+}
