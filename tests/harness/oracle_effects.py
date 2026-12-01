@@ -380,6 +380,7 @@ def _identity_config(worktree: Path, volatile: Sequence[str]) -> list[list[str]]
 def git_dump(
     repo: Path,
     *,
+    integration: str = "refs/heads/main",
     normalize: Sequence[str] = (),
     scrub: Mapping[str, str] | None = None,
     volatile_config: Sequence[str] = GIT_CONFIG_VOLATILE,
@@ -387,16 +388,19 @@ def git_dump(
     """Dump the git state a bh command leaves OUTSIDE its cwd.
 
     Per ``repo`` (any worktree of the repository): every ref (name, object type, subject, object
-    alias) and, per worktree: path, checked-out branch (or ``detached``), HEAD alias, ``locked`` /
+    alias, and for a commit its MERGE-BASE alias against ``integration``) and, per worktree: path,
+    checked-out branch (or ``detached``), HEAD alias and its merge-base alias, ``locked`` /
     ``prunable`` state and the identity and signing config (every global, local and worktree key
     but ``GIT_CONFIG_DENYLIST``), tagged by scope.
 
-    Object names are aliased ``<type>-N`` in first-seen order (refs by name, then worktree HEADs):
-    two refs on the same commit share an alias and two on different commits never do, so a branch
-    forked from the wrong base shows. Paths are not rewritten unless the caller passes ``scrub``
-    (a World's tmp dir), so a worktree at the wrong place shows. A failing git read raises
-    ``OracleError``. Loosenings: oid aliasing, the deny-list, the masked ``volatile_config`` values,
-    ``scrub`` labels, ``normalize``.
+    Object names are aliased ``<type>-N`` in first-seen order (refs by name, each followed by its
+    merge base, then worktree HEADs): two refs on the same commit share an alias and two on
+    different commits never do. The merge base shows a branch forked from the wrong base even after
+    it has commits of its own (``none`` for unrelated history). ``integration`` must resolve to a
+    commit, or the dump raises. Paths are not rewritten unless the caller passes ``scrub`` (a
+    World's tmp dir), so a worktree at the wrong place shows. A failing git read raises
+    ``OracleError``. Loosenings: oid aliasing, the deny-list, the masked ``volatile_config``
+    values, ``scrub`` labels, ``normalize``.
     """
 
     volatile = tuple(k.lower() for k in volatile_config)
@@ -411,6 +415,14 @@ def git_dump(
                 aliases[oid] = f"{kind}-{counters[kind]}"
             return aliases[oid]
 
+        base = _git(repo, "rev-parse", "--verify", "-q", f"{integration}^{{commit}}", ok=(0, 1))
+        if not base.strip():
+            raise OracleError(f"git_dump: integration ref {integration!r} is not a commit")
+
+        def merge_base(oid: str) -> str:
+            found = _git(repo, "merge-base", base.strip(), oid, ok=(0, 1)).strip()
+            return alias(found, "commit") if found else "none"
+
         refs = []
         for line in _git(
             repo,
@@ -419,16 +431,20 @@ def git_dump(
             "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(contents:subject)",
         ).splitlines():
             name, kind, oid, subject = line.split("\0")
-            refs.append([name, kind, alias(oid, kind), subject])
+            entry = {"ref": name, "type": kind, "oid": alias(oid, kind), "subject": subject}
+            entry["merge_base"] = merge_base(oid) if kind == "commit" else None
+            refs.append(entry)
         trees: list[dict[str, Any]] = []
         for block in _worktree_blocks(repo):
             path = Path(block["path"])
             head = _git(path, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip()
+            oid = _git(path, "rev-parse", "HEAD").strip()
             trees.append(
                 {
                     "path": block["path"],
                     "head": head or "detached",
-                    "head_oid": alias(_git(path, "rev-parse", "HEAD").strip(), "commit"),
+                    "head_oid": alias(oid, "commit"),
+                    "merge_base": merge_base(oid),
                     "locked": block.get("locked"),
                     "prunable": block.get("prunable"),
                     "identity": _identity_config(path, volatile),
@@ -437,7 +453,7 @@ def git_dump(
         return _finish(canonical({"refs": refs, "worktrees": trees}), normalize, scrub)
 
     declared = {
-        "effects:alias-oids": _fp("alias-oids", "1"),
+        "effects:alias-oids": _fp("alias-oids", "2"),
         "effects:git-config-denylist": _fp("denylist", *GIT_CONFIG_DENYLIST),
         **{f"effects:git-config-volatile:{k}": _fp("volatile-config", k) for k in volatile},
         **_norm_loosenings(normalize),

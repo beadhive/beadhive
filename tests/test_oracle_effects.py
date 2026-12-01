@@ -83,8 +83,9 @@ def test_git_dump_sees_refs_worktrees_and_per_worktree_identity(tmp_path):
     after = dump()
     assert before != after
     report = json.loads(after)
-    assert [r[0] for r in report["refs"]] == ["refs/heads/main", "refs/heads/wt/bead/x"]
-    assert report["refs"][0][2] == report["refs"][1][2] == "commit-1"  # same commit, same alias
+    assert [r["ref"] for r in report["refs"]] == ["refs/heads/main", "refs/heads/wt/bead/x"]
+    assert report["refs"][0]["oid"] == report["refs"][1]["oid"] == "commit-1"  # same commit
+    assert report["refs"][1]["merge_base"] == "commit-1"
     paths = {w["path"]: w for w in report["worktrees"]}
     assert set(paths) == {"<TMP>/r", "<TMP>/wt"}
     assert paths["<TMP>/wt"]["head"] == "refs/heads/wt/bead/x"
@@ -110,6 +111,28 @@ def test_git_dump_shows_a_branch_forked_from_the_wrong_base(tmp_path):
     one = fx.git_dump(right, scrub={str(right): "<R>"})()
     two = fx.git_dump(wrong, scrub={str(wrong): "<R>"})()
     assert one != two
+
+
+def test_git_dump_shows_a_wrong_fork_base_after_the_branch_has_its_own_commit(tmp_path):
+    def build(name, base):
+        repo = _repo(tmp_path, name)
+        (repo / "f").write_text("2")
+        _git(repo, "commit", "-qam", "chore: second")
+        _git(repo, "checkout", "-q", "-b", "wt/bead/x", base)
+        (repo / "g").write_text("x")
+        _git(repo, "add", "g")
+        _git(repo, "commit", "-qm", "feat: work")
+        _git(repo, "checkout", "-q", "main")
+        return fx.git_dump(repo, scrub={str(repo): "<R>"})()
+
+    right, wrong = build("a", "main"), build("b", "main~1")
+    assert right != wrong  # the tips are both new commits; only the merge base differs
+    assert build("c", "main") == right
+
+
+def test_git_dump_raises_when_the_integration_ref_is_missing(tmp_path):
+    with pytest.raises(OracleError, match="integration ref"):
+        fx.git_dump(_repo(tmp_path), integration="refs/heads/trunk")()
 
 
 def test_git_dump_shows_wrong_worktree_dir_lock_and_non_identity_config(tmp_path):
