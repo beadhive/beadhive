@@ -165,7 +165,7 @@ def test_both_trees_configure_logging_the_same_way(tmp_path):
         ["--help"],
         ["work", "--help"],
         ["work", "outbox", "--help"],
-        ["work", "claim", "--help"],
+        ["work", "triage", "--help"],  # a work leaf (`work claim --help`) has its own tree
         ["hq", "authority", "--help"],
     ],
     ids=" ".join,
@@ -186,9 +186,10 @@ def test_everything_else_still_composes_the_full_tree(tmp_path, argv):
         (["work", "outbox", "nope"], False),  # not a catalog leaf: the full tree reports it
         (["work", "outbox", "--help"], False),  # group help lists the group: full tree
         (["work", "outbox"], False),
-        (["work", "triage", "review"], False),
+        (["work", "triage", "review"], True),  # a work leaf: the work tree (bh-bpi6ws)
         (["--hive", "x", "work", "outbox", "send", "ob1_x"], False),  # a root option
-        (["work", "claim", "x"], False),
+        (["work", "claim", "x"], True),  # every work leaf has the work tree (bh-bpi6ws)
+        (["work", "triage"], False),
         ([], False),
     ],
 )

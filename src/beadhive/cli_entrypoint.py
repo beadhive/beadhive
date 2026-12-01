@@ -110,9 +110,9 @@ def main() -> None:
     from . import config_store
 
     with config_store.process_load_memo():
-        # The external-report verbs (bh-lwz8a) and `bh bd <verb>` (bh-zlsng) import only their
-        # own path: a single outbox send or bead read paid for the whole command tree. Shell
-        # completion walks the full tree.
+        # The external-report verbs (bh-lwz8a), `bh bd <verb>` (bh-zlsng) and every other
+        # `bh work <verb>` leaf (bh-bpi6ws) import only their own path: a single outbox send or
+        # bead read paid for the whole command tree. Shell completion walks the full tree.
         if not _completing():
             from . import cli_fastpath
 
@@ -120,7 +120,7 @@ def main() -> None:
             if fast is not None:
                 from . import cli_root
 
-                cli_fastpath.prepare(argv)  # a bd write: the full tree's startup config reads
+                cli_fastpath.prepare(argv)  # bd write / work leaf: the full tree's startup reads
                 cli_root.run(fast)
                 return
         from . import cli
