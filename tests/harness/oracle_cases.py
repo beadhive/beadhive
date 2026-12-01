@@ -8,7 +8,8 @@ VERIFICATION only. Later beads plug into the marked extension points and are not
 * normalizers (``bh-7fq9mp``, landed): named noise rewrites in ``oracle_normalizers``, recorded by
   name, re-applied on replay, printed on the verdict's first line; a recording runs the command
   TWICE and refuses any difference the named normalizers do not cover;
-* effect dumpers (``bh-4bq1ed``): ``record_case(effects_dumper=...)``;
+* effect dumpers (``bh-4bq1ed``): ``record_case(effects_dumper=...)``; a dumper from
+  ``oracle_effects`` declares its loosenings, recorded in the entry and printed on replay;
 * errors by kind (``bh-x2fmk1``, landed): ``oracle_kinds``; a failing case is compared by exit
   status plus error KIND, with the loosened stderr named ``errors-by-kind`` on the first line.
 
@@ -97,6 +98,45 @@ class CommandResult:
 Runner = Callable[[Sequence[str]], CommandResult]
 EffectsDumper = Callable[[], str]
 
+#: The loosening a dumper with no ``loosenings`` attribute is recorded under: ``<prefix>:<name>``.
+UNDECLARED_LOOSENING = "effects:undeclared"
+
+
+def undeclared_loosening(name: str) -> dict[str, str]:
+    """The loosening map of a dumper that declares nothing: one ``effects:undeclared:<name>``."""
+    key = f"{UNDECLARED_LOOSENING}:{name}"
+    return {key: hashlib.sha256(key.encode()).hexdigest()}
+
+
+def dumper_loosenings(dumper: EffectsDumper | None, name: str = "effects_dumper") -> dict[str, str]:
+    """What ``dumper`` loosens, as ``{name: fingerprint}`` (ADR Decision 9 rule 3).
+
+    An ``oracle_effects.Dumper`` declares its map; an empty map means it loosens nothing. A plain
+    callable has no ``loosenings`` and may rewrite anything, so it is NEVER read as "loosens
+    nothing": it is ``effects:undeclared:<name>``, recorded and printed like any other loosening.
+    A ``loosenings`` that is not a ``{str: str}`` mapping raises ``OracleError``.
+    """
+    if dumper is None:
+        return {}
+    declared = getattr(dumper, "loosenings", None)
+    if declared is None:
+        return undeclared_loosening(name)
+    if not isinstance(declared, Mapping) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in declared.items()
+    ):
+        raise OracleError(f"{name}: 'loosenings' must map names to fingerprints")
+    return dict(declared)
+
+
+def before_run(dumper: EffectsDumper | None) -> None:
+    """Call the dumper's ``before_run`` hook, if it has one: the moment after fixture setup and
+    before the command runs (a bead dumper snapshots the ids that already exist there).
+    ``record_case`` calls it before EVERY run (after the reset) and ``replay_case`` before the
+    live run."""
+    hook = getattr(dumper, "before_run", None)
+    if hook is not None:
+        hook()
+
 
 @dataclass(frozen=True)
 class Provenance:
@@ -120,6 +160,8 @@ class Case:
     provenance: Provenance
     normalizers: tuple[str, ...] = ()
     error_kind: str = kinds.NONE
+    #: ``{name: fingerprint}`` of what the effects dumper loosens (``oracle_effects.Dumper``).
+    effects_loosenings: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -375,7 +417,11 @@ def record_case(
     or the second run sees the first run's effects. ``normalizers`` are names from
     ``oracle_normalizers.REGISTRY`` (or those registered objects). A non-zero exit must have a
     defined error kind (``oracle_kinds``): a ``✗ <Type>:`` token, or ``bd_passthrough=True`` for a
-    bd-passthrough failure; otherwise it is refused (``UnclassifiedError``).
+    bd-passthrough failure; otherwise it is refused (``UnclassifiedError``). ``effects_dumper`` is
+    called after EVERY run (before the next reset), its ``before_run`` hook before every run (see
+    ``before_run``), and the dumps must agree; what it loosens
+    (``dumper_loosenings``, ``effects:undeclared:effects_dumper`` for a plain callable) is recorded
+    in the entry and covered by the digest.
     """
     if runs < 2:
         raise OracleError("the two-runs rule needs at least 2 runs")
@@ -392,11 +438,17 @@ def record_case(
     op = _catalog_operation(operation, release, wire_root)
     _check_args_match_operation(op, args)
 
+    loosenings = dumper_loosenings(effects_dumper)
     results = []
+    dumps: list[str] = []
     for i in range(runs):
         if i and reset is not None:
             reset()
+        before_run(effects_dumper)
         results.append(runner(list(args)))
+        # Effects are dumped after EVERY run, before the next reset, and must agree (two-runs rule).
+        if effects_dumper is not None:
+            dumps.append(effects_dumper())
     result = results[0]
     wants_json = ("--json" in args) if expect_json is None else expect_json
     # Only a successful run owes the wire schema: an error exit prints a message, not the result.
@@ -422,6 +474,12 @@ def record_case(
                 f"normalizers [{', '.join(n.name for n in chosen)}]; name the noise or fix the case"
             )
 
+    if len(set(dumps)) > 1:
+        raise UnstableRecording(
+            f"{operation}/{name}: the effects dump differs between runs; name the noise in the "
+            "dumper (a declared loosening) or fix the case"
+        )
+
     if bd_passthrough:
         _require_passthrough_operation(op)
     # Runs agree on status and stderr above, so they agree on the kind.
@@ -433,7 +491,8 @@ def record_case(
         status=result.status,
         stdout=stdout,
         stderr=stderr,
-        effects=effects_dumper() if effects_dumper else "",
+        effects=dumps[0] if dumps else "",
+        effects_loosenings=loosenings,
         provenance=Provenance(operation, release, payload_version(), minor),
         normalizers=tuple(n.name for n in chosen),
         error_kind=error_kind,
@@ -461,6 +520,8 @@ def write_case(root: Path, case: Case) -> None:
         "stderr_compare": kinds.compare_mode(case.error_kind),
         **case.provenance.as_dict(),
     }
+    if case.effects_loosenings:
+        entry["effects_loosenings"] = dict(sorted(case.effects_loosenings.items()))
     entry["digest"] = case_digest(case.name, files, entry)
     index["cases"][case.name] = entry
     _write_index(folder, index)
@@ -480,6 +541,7 @@ def load_case(folder: Path, name: str) -> Case:
         provenance=Provenance(**{key: entry[key] for key in PROVENANCE_KEYS}),
         normalizers=tuple(entry.get("normalizers", ())),
         error_kind=entry["error_kind"],
+        effects_loosenings=dict(entry.get("effects_loosenings", {})),
     )
 
 
@@ -572,11 +634,19 @@ def verify_folder(
         if problem:
             report.problems.append(f"{label}: {problem}")
             continue
+        loosened = entry.get("effects_loosenings", {})
+        if not isinstance(loosened, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in loosened.items()
+        ):
+            report.problems.append(f"{label}: 'effects_loosenings' must map names to fingerprints")
+            continue
         if note_normalizers:
             if entry["stderr_compare"] == "kind":
                 report.flag(
                     kinds.KIND_FLAG, f"{label} compares errors by kind {entry['error_kind']}"
                 )
+            for n in loosened:
+                report.flag(n, f"{label} loosens its effects dump: {n}")
             for n in recorded:
                 report.flag(f"normalizer:{n}", f"{label} applies normalizer {n}")
         provenance = {key: entry.get(key) for key in PROVENANCE_KEYS}
@@ -654,7 +724,9 @@ def replay_case(
     The live stdout and stderr are rewritten with the normalizers RECORDED in the entry (by name,
     from the registry) before an exact comparison; the recorded files were rewritten the same way.
     A recorded name that is not registered fails in verification, before anything runs. Every
-    normalizer applied is flagged on the first line of the verdict.
+    normalizer applied is flagged on the first line of the verdict, and so is every recorded effects
+    loosening. The ``effects_dumper`` must declare exactly the recorded loosenings (a plain callable
+    declares ``effects:undeclared:effects_dumper``), or the replay fails before it is called.
     """
     report = Report()
     try:
@@ -672,6 +744,7 @@ def replay_case(
     label = f"{folder.name}/{name}"
     for n in case.normalizers:
         report.flag(f"normalizer:{n}", f"{label} applied normalizer {n}")
+    before_run(effects_dumper)
     live = runner(list(case.args))
     live = CommandResult(
         live.status, norms.apply(chosen, live.stdout), norms.apply(chosen, live.stderr)
@@ -693,10 +766,19 @@ def replay_case(
             live_kind = f"unclassified ({exc})"
         if live_kind != case.error_kind:
             report.problems.append(f"{label}: error kind {live_kind}, recorded {case.error_kind}")
-    if case.effects and effects_dumper is None:
+    for n in case.effects_loosenings:
+        report.flag(n, f"{label} loosens its effects dump: {n}")
+    if (case.effects or case.effects_loosenings) and effects_dumper is None:
         report.problems.append(f"{label}: effects recorded but no dumper supplied")
-    elif effects_dumper is not None and effects_dumper() != case.effects:
-        report.problems.append(f"{label}: effects differ from the recording")
+    elif effects_dumper is not None:
+        declared = dumper_loosenings(effects_dumper)
+        if declared != dict(case.effects_loosenings):
+            report.problems.append(
+                f"{label}: effects dumper declares loosenings {sorted(declared)} but the case "
+                f"recorded {sorted(case.effects_loosenings)} (or a fingerprint differs)"
+            )
+        elif effects_dumper() != case.effects:
+            report.problems.append(f"{label}: effects differ from the recording")
     return report
 
 
