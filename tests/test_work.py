@@ -7067,7 +7067,7 @@ def _background_state_push(hive, monkeypatch):
     hive.cfg_path.write_text(CONFIG_YAML.replace("work:\n", "work:\n  state_push: background\n", 1))
     spawned = []
 
-    def spawn(main, actor, message):
+    def spawn(main, actor, message, **_kwargs):
         spawned.append((Path(main), actor, message))
         return hive.root / "state-push.log"
 
@@ -7086,9 +7086,49 @@ def test_assign_hands_the_state_push_to_a_background_child_when_configured(
     work.assign(bead="mr-35", to="dev/carol", as_="disp/lead", hive="myrepo")
 
     assert fakebd.beads["mr-35"]["assignee"] == "dev/carol"
+    assert fakebd.did("dolt", "commit", "assign mr-35 -> dev/carol")  # committed inline
     assert not fakebd.did("dolt", "push")
     assert spawned == [(hive.main, "disp/lead", "assign mr-35 -> dev/carol")]
-    assert "state push continues in the background" in capsys.readouterr().out
+    assert "push continues in the background" in capsys.readouterr().out
+
+
+def test_assign_pushes_inline_when_the_background_child_cannot_start(
+    hive, fakebd, monkeypatch, capsys
+):
+    """A spawn failure never fails a verb whose mutation already landed: warn, push inline."""
+    from beadhive import state_push
+
+    _background_state_push(hive, monkeypatch)
+
+    def broken(*_a, **_k):
+        raise FileNotFoundError(2, "No such file or directory", "/proc/bh-nope/logs")
+
+    monkeypatch.setattr(state_push, "spawn", broken)
+    fakebd.seed("mr-38", title="t")
+
+    work.assign(bead="mr-38", to="dev/carol", as_="disp/lead", hive="myrepo")
+
+    assert fakebd.beads["mr-38"]["assignee"] == "dev/carol"
+    assert fakebd.did("dolt", "push")
+    assert "background state push could not start" in capsys.readouterr().err
+
+
+def test_submit_pushes_inline_when_the_background_child_cannot_start(
+    hive, fakebd, monkeypatch, capsys
+):
+    from beadhive import state_push
+
+    fakebd.seed("mr-39", title="t")
+    work.claim(bead="mr-39", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-39"), "feat: x")
+    _background_state_push(hive, monkeypatch)
+    monkeypatch.setattr(state_push, "spawn", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+
+    work.submit(bead="mr-39", hive="myrepo")
+
+    assert fakebd.states["mr-39"]["review"] == "pending"
+    assert fakebd.did("dolt", "push")
+    assert "background state push could not start" in capsys.readouterr().err
 
 
 def test_submit_hands_the_state_push_to_a_background_child_when_configured(

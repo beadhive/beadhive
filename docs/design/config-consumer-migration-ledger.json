@@ -2198,7 +2198,7 @@
       {
         "facade_target": "beadhive.config.max_commits",
         "kind": "direct-facade",
-        "line": 7931,
+        "line": 7971,
         "path": "tests/test_work.py",
         "target": "beadhive.config.max_commits"
       },

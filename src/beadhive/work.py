@@ -221,9 +221,20 @@ def _push_state(cfg, main, actor, message, entry=None) -> None:
     from . import engine, state_push
 
     if state_push.mode(cfg, entry) == "background":
-        log = state_push.spawn(main, actor, message)
-        typer.echo(f"→ state push continues in the background (work.state_push); log: {log}")
-        return
+        # The verb's own mutation already landed: a child that cannot start must never turn it
+        # into a failed verb (submit runs this after the review gate opened), so warn and push
+        # inline instead.
+        try:
+            log = state_push.start(cfg, main, actor, message)
+        except OSError as exc:
+            typer.echo(f"⚠ background state push could not start: {exc} — pushing inline", err=True)
+        else:
+            if log is not None:
+                typer.echo(
+                    f"→ state committed; push continues in the background (work.state_push); "
+                    f"log: {log}"
+                )
+                return
     res = engine.get_engine(cfg).push_state(main, actor=actor, message=message)
     if res.returncode != 0:
         typer.echo(f"⚠ state push failed: {bd.err_line(res)}", err=True)

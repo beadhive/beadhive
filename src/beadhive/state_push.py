@@ -11,17 +11,19 @@ change. On the factory's ~4 GB `bh` store that is about 5 minutes of one core pe
 
 * ``sync`` (default) — inline, exactly as before: the verb waits for the push and prints
   ``⚠ state push failed`` when it fails.
-* ``background`` — the verb starts a detached ``python -m beadhive.state_push`` child and
-  returns. The child takes the same push path (fences, fsck, transfer) and appends its outcome
-  to ``<bh home>/logs/state-push.log``. Children for the same store coalesce: at most one
-  pushes while at most one more waits, so a burst of verbs costs at most two pushes rather
-  than one per verb.
+* ``background`` — the verb runs ``bd dolt commit`` inline (about a second, so the lifecycle
+  history keeps the verb's own commit and timestamp) and then starts a detached
+  ``python -m beadhive.state_push`` child for ``bd dolt push`` alone. The child takes the same
+  push path (fences, fsck, transfer) and appends its outcome to
+  ``<bh home>/logs/state-push.log``. Children for the same store coalesce: at most one pushes
+  while at most one more waits, so a burst of verbs costs at most two pushes rather than one
+  per verb. When the child cannot start, the verb says so and pushes inline instead.
 
 Coalescing uses two ``flock`` files per store. A child first takes ``pending`` without
-blocking; failing that, another child is already queued and has not yet committed, so its
-push will carry this verb's writes, and this child exits. Holding ``pending``, it blocks on
-``running``, then releases ``pending`` BEFORE it commits and pushes, so any later writer that
-finds ``pending`` taken knows the holder's commit is still ahead of it.
+blocking; failing that, another child is already queued and has not started pushing, so its
+push will carry this verb's (already committed) writes, and this child exits. Holding
+``pending``, it blocks on ``running``, then releases ``pending`` BEFORE it pushes, so any later
+writer that finds ``pending`` taken knows the holder's push is still ahead of it.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import bd, engine
+from . import bd, engine, fence_orphan
 from .config_consumer_ports import work_settings as config
 
 MODES = ("sync", "background")
@@ -70,8 +72,11 @@ def store_key(main) -> str:
 
 
 def worker_argv(main, actor: str, message: str) -> list[str]:
+    """`-P` keeps the working directory off ``sys.path``, so no file in a hive can shadow a
+    module the child imports."""
     return [
         sys.executable,
+        "-P",
         "-m",
         "beadhive.state_push",
         "--cwd",
@@ -86,13 +91,15 @@ def worker_argv(main, actor: str, message: str) -> list[str]:
 def spawn(main, actor: str, message: str, *, popen=subprocess.Popen) -> Path:
     """Start the detached push child for ``main`` and return the log it appends to.
 
-    The child gets its own session, no stdin, and the log as stdout/stderr, so it outlives the
-    verb and never writes to the verb's terminal."""
+    The child gets its own session, no stdin, the log as stdout/stderr and the log directory as
+    its working directory, so it outlives the verb, never writes to the verb's terminal and
+    never runs from inside a hive. Raises ``OSError`` when it cannot start."""
     log = log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a", encoding="utf-8") as sink:
         popen(  # noqa: S603 - our own module, fixed argv
             worker_argv(main, actor, message),
+            cwd=str(log.parent),
             stdin=subprocess.DEVNULL,
             stdout=sink,
             stderr=subprocess.STDOUT,
@@ -100,6 +107,21 @@ def spawn(main, actor: str, message: str, *, popen=subprocess.Popen) -> Path:
             close_fds=True,
         )
     return log
+
+
+def start(cfg, main, actor: str, message: str, *, popen=subprocess.Popen) -> Path | None:
+    """Commit inline, then hand the push to the detached child; return the child's log.
+
+    ``None`` means the inline path must handle it: a forwarded checkout (whose push is the
+    primary's job, a no-op inline) or a commit that failed (the inline push re-runs it and
+    refuses through the fence preflight exactly as a ``sync`` hive would). ``OSError`` means
+    the child could not start; the caller warns and pushes inline."""
+    if engine.forwarded(main):
+        return None
+    committed = engine.get_engine(cfg).commit_state(main, actor=actor, message=message)
+    if fence_orphan.failed_commit(committed):
+        return None
+    return spawn(main, actor, message, popen=popen)
 
 
 def _open_lock(path: Path) -> int:
@@ -138,10 +160,14 @@ def _stamp() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
 
 
+def _load_config():
+    return config.load()
+
+
 def _push_once(main: str, actor: str, message: str) -> int:
-    cfg = config.load()
+    cfg = _load_config()
     started = time.monotonic()
-    res = engine.get_engine(cfg).push_state(main, actor=actor, message=message)
+    res = engine.get_engine(cfg).push_state(main, actor=actor, message=message, commit=False)
     elapsed = time.monotonic() - started
     if res.returncode != 0:
         print(
