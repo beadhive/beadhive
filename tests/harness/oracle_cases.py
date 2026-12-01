@@ -229,6 +229,15 @@ def _catalog_operation(operation: str, wire_release: str, wire_root: Path) -> di
     return catalog[operation]
 
 
+def _require_passthrough_operation(op: Mapping[str, Any]) -> None:
+    mode = (op["surfaces"].get("cli", {}).get("passthrough") or {}).get("mode")
+    if mode != "opaque-argv":
+        raise kinds.UnclassifiedError(
+            f"{op['name']!r} does not hand its argv to bd (catalog passthrough mode {mode!r}); "
+            "bd-passthrough is only for opaque-argv operations"
+        )
+
+
 def _check_args_match_operation(op: dict[str, Any], args: Sequence[str]) -> None:
     path = op["surfaces"].get("cli", {}).get("path")
     if path is None:
@@ -413,13 +422,10 @@ def record_case(
                 f"normalizers [{', '.join(n.name for n in chosen)}]; name the noise or fix the case"
             )
 
+    if bd_passthrough:
+        _require_passthrough_operation(op)
+    # Runs agree on status and stderr above, so they agree on the kind.
     error_kind = kinds.classify(result.status, stderr, bd_passthrough=bd_passthrough)
-    for other in results[1:]:
-        other_kind = kinds.classify(
-            other.status, norms.apply(chosen, other.stderr), bd_passthrough=bd_passthrough
-        )
-        if other_kind != error_kind:
-            raise UnstableRecording(f"{operation}/{name}: error kind differs between runs")
 
     case = Case(
         name=name,
@@ -566,9 +572,11 @@ def verify_folder(
         if problem:
             report.problems.append(f"{label}: {problem}")
             continue
-        if entry["stderr_compare"] == "kind":
-            report.flag(kinds.KIND_FLAG, f"{label} compares errors by kind {entry['error_kind']}")
         if note_normalizers:
+            if entry["stderr_compare"] == "kind":
+                report.flag(
+                    kinds.KIND_FLAG, f"{label} compares errors by kind {entry['error_kind']}"
+                )
             for n in recorded:
                 report.flag(f"normalizer:{n}", f"{label} applies normalizer {n}")
         provenance = {key: entry.get(key) for key in PROVENANCE_KEYS}
@@ -603,9 +611,12 @@ def _check_kind(folder: Path, name: str, entry: Mapping[str, Any]) -> str | None
         status = tomllib.loads((folder / f"{name}.toml").read_text(encoding="utf-8"))["status"][
             "code"
         ]
+        if kind == kinds.BD_PASSTHROUGH:
+            op = _catalog_operation(entry["operation"], entry["wire_release"], WIRE_ROOT)
+            _require_passthrough_operation(op)
         stderr = (folder / f"{name}.stderr").read_text(encoding="utf-8")
         derived = kinds.classify(status, stderr, bd_passthrough=(kind == kinds.BD_PASSTHROUGH))
-    except (OSError, KeyError, TypeError, ValueError, kinds.UnclassifiedError) as exc:
+    except (OSError, KeyError, TypeError, ValueError, OracleError) as exc:
         return f"error kind cannot be derived from the case files: {exc}"
     if derived != kind or mode != kinds.compare_mode(kind):
         return f"recorded error kind {kind!r}/{mode!r} disagrees with the files ({derived!r})"
