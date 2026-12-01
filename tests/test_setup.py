@@ -336,6 +336,70 @@ def test_cache_missing_returns_none(ws_home):
     assert setup_mod.read_cache() is None
 
 
+# ---- unsupported platform: Intel macOS -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "supported"),
+    [
+        ("Darwin", "x86_64", False),
+        ("Darwin", "AMD64", False),
+        ("Darwin", "arm64", True),
+        ("Linux", "x86_64", True),
+        ("Linux", "aarch64", True),
+    ],
+)
+def test_platform_support_matrix(system, machine, supported):
+    result = setup_mod.platform_support(system, machine)
+    assert result["supported"] is supported
+    assert (result["reason"] is None) is supported
+    if not supported:
+        assert "Intel macOS" in result["reason"]
+        assert "Apple Silicon" in result["reason"]
+
+
+def _intel_mac(monkeypatch):
+    """Every tool found, platform simulated as Intel macOS (never the host's)."""
+    all_found = {n: {"found": True, "version": "1.0"} for n, _, _ in setup_mod.PROBE_TABLE}
+    monkeypatch.setattr(setup_mod, "probe_tools", lambda: all_found)
+    monkeypatch.setattr(setup_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(setup_mod.platform, "machine", lambda: "x86_64")
+
+
+def test_run_check_intel_macos_exits_1_with_message(ws_home, monkeypatch, capsys):
+    """All tools present, Intel macOS: exit 1, stderr names the platform, cache is incomplete."""
+    _intel_mac(monkeypatch)
+    with pytest.raises(typer.Exit) as exc_info:
+        setup_mod.run_check()
+    assert exc_info.value.exit_code == 1
+    captured = capsys.readouterr()
+    assert "unsupported platform" in captured.err
+    assert "setup complete" not in captured.out
+    assert setup_mod.is_setup_complete() is False
+
+
+def test_run_check_intel_macos_json(ws_home, monkeypatch, capsys):
+    """--json: exit 1, platform.supported false with a reason, satisfied false, tools untouched."""
+    _intel_mac(monkeypatch)
+    with pytest.raises(typer.Exit) as exc_info:
+        setup_mod.run_check(as_json=True)
+    assert exc_info.value.exit_code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["platform"]["supported"] is False
+    assert "Intel macOS" in payload["platform"]["reason"]
+    assert payload["satisfied"] is False
+    assert payload["missing"] == []
+
+
+def test_run_check_apple_silicon_passes(ws_home, monkeypatch, capsys):
+    _intel_mac(monkeypatch)
+    monkeypatch.setattr(setup_mod.platform, "machine", lambda: "arm64")
+    setup_mod.run_check(as_json=True)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["platform"]["supported"] is True
+    assert payload["satisfied"] is True
+
+
 # ---- run_check CLI command --------------------------------------------------
 
 

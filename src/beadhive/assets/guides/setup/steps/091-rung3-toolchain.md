@@ -28,9 +28,10 @@ step:
         four tools bh drives stay whatever this machine already has.
 
       nix ABSENT AND `managed_route.supported` is false — refuse HARDER,
-        and permanently. On Intel macOS there is no managed path at all;
-        nixpkgs dropped darwin-x86_64. Installing nix would not help. Say
-        so plainly rather than leaving the user to discover it.
+        and permanently. Intel macOS is an unsupported platform and step 020
+        stops the walk before this step is ever reached; a machine that
+        arrives here regardless has no managed path (nixpkgs dropped
+        darwin-x86_64) and installing nix would not help. Say so plainly.
 
       nix PRESENT — offer, in order:
         bh setup toolchain     # bd, dolt, gh, git-workspace from the
@@ -111,9 +112,10 @@ it, re-run `scripts/preflight.sh` and re-enter.
 
 ## When nix would not help either
 
-On Intel macOS there is no managed path at all — nixpkgs dropped `darwin-x86_64`. Installing nix
-there buys nothing. Say that plainly and close the subject; leaving an unreachable rung on the
-table is worse than not mentioning it.
+Intel macOS is an unsupported platform, and step 020 stops the walk there, so this step should
+never see it. If one arrives anyway, there is no managed path — nixpkgs dropped `darwin-x86_64` —
+and installing nix buys nothing. Say that plainly and close the subject; leaving an unreachable
+rung on the table is worse than not mentioning it.
 
 ## Failure routing — two recoveries and one stop
 
@@ -132,11 +134,12 @@ decline is a legitimate outcome. The rescue Guide names nix explicitly as one of
 it accepts and never fills, so it records the refusal, states what not taking the rung costs
 (nothing structural — rungs 1, 2 and 4 are unaffected), and hands back.
 
-**`no-managed-path-on-this-platform` → `recover`, same target.** Intel macOS, which nixpkgs
-dropped. This was an `ask`, and `ask` was doubly wrong here: with no `recover_with` it resolves as
-abort, and the one option it *could* have offered — retry — cannot possibly help, because no
-amount of retrying restores a platform upstream removed. The intended answer is "say so and close
-the subject", which is exactly `gap-accepted`.
+**`no-managed-path-on-this-platform` → `recover`, same target.** A defensive clause: Intel macOS
+(which nixpkgs dropped, and which is unsupported) is stopped at step 020. This was an `ask`, and
+`ask` was doubly wrong here: with no `recover_with` it resolves as abort, and the one option it
+*could* have offered — retry — cannot possibly help, because no amount of retrying restores a
+platform upstream removed. The intended answer is "say so and close the subject", which is
+exactly `gap-accepted`.
 
 **`toolchain-gap-after-install` → `ask`, deliberately left as a stop.** `bh setup toolchain` ran
 and `bh setup check` still shows a gap, so the profile install did not take. There is nothing to

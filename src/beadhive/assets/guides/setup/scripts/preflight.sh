@@ -72,18 +72,29 @@ x86_64 | amd64) arch="x86_64" ;;
 *) arch="$uname_m" ;;
 esac
 
+# --- is this platform supported at all? -------------------------------------------------------
+# Intel (x86_64) macOS is NOT a supported platform (operator decision 2026-12-01): cryptography
+# 49+ publishes no Intel-macOS wheels, and nixpkgs dropped darwin-x86_64. There is no route to
+# fall back to, so step 020 STOPS rather than choosing one. Mirrors `bh setup check`'s
+# `platform` block (src/beadhive/setup.py platform_support()).
+platform_supported=true
+platform_unsupported=null
+if [ "$os" = "macos" ] && [ "$arch" != "arm64" ]; then
+	platform_supported=false
+	platform_unsupported=$(jstr "Intel macOS (x86_64) is not supported. Beadhive supports Linux (x86_64, arm64) and macOS on Apple Silicon only.")
+fi
+
 # --- can the managed route run here at all? ---------------------------------------------------
 # Two separable facts, deliberately not collapsed into one boolean:
-#   supported  — does a managed path EXIST for this OS/arch? Intel macOS is gone from nixpkgs,
-#                so there is none, and step 020 must FORCE PyPI rather than offer a fork it
-#                cannot honour.
+#   supported  — does a managed path EXIST for this OS/arch? Intel macOS is gone from nixpkgs
+#                (and is an unsupported platform outright, see above).
 #   nix        — is nix installed RIGHT NOW? Absent is recoverable: the human can install it.
 #                This Guide never does (ADR Decision 3).
 managed_supported=true
 managed_blocked=null
-if [ "$os" = "macos" ] && [ "$arch" != "arm64" ]; then
+if [ "$platform_supported" = "false" ]; then
 	managed_supported=false
-	managed_blocked=$(jstr "Intel macOS: nixpkgs dropped darwin-x86_64, so there is no managed path on this machine at all. PyPI is the route here, and that is not a downgrade — it is the only one.")
+	managed_blocked=$platform_unsupported
 elif [ "$os" = "other" ]; then
 	managed_supported=false
 	managed_blocked=$(jstr "the managed path targets macOS and Linux only; this machine reports neither.")
@@ -110,7 +121,9 @@ cat <<JSON
     "os": $(jstr "$os"),
     "arch": $(jstr "$arch"),
     "uname_s": $(jstr "$uname_s"),
-    "uname_m": $(jstr "$uname_m")
+    "uname_m": $(jstr "$uname_m"),
+    "supported": ${platform_supported},
+    "unsupported_reason": ${platform_unsupported}
   },
   "managed_route": {
     "supported": ${managed_supported},

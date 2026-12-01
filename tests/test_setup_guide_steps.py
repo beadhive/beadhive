@@ -278,14 +278,62 @@ def test_020_presents_the_fork_by_consequence_not_mechanism() -> None:
     assert "uv tool install" not in joined
 
 
-def test_020_forces_pypi_on_intel_macos_with_the_reason_shown() -> None:
-    """ACCEPTANCE (.4): forced, and the reason read out — a silent force reads as a bug."""
+def test_020_stops_on_intel_macos_with_the_reason_shown() -> None:
+    """Intel macOS is unsupported: 020 stops, reads the reason out, and never routes to PyPI."""
     prompt = _prompt(_step(20))
-    assert "managed_route.supported" in prompt
-    assert "blocked_reason" in prompt
+    assert "platform.supported" in prompt
+    assert "platform.unsupported_reason" in prompt
     assert "verbatim" in prompt
+    assert "STOP" in prompt
+    assert "do NOT fall back to PyPI" in prompt
+    # The non-Intel forced-route rule still reads blocked_reason.
+    assert "blocked_reason" in prompt
     probe = (_SCRIPTS_DIR / "preflight.sh").read_text(encoding="utf-8")
-    assert "Intel macOS" in probe, "the probe must carry the reason it is forcing the route"
+    assert "Intel macOS" in probe, "the probe must carry the reason it is refusing the platform"
+    assert "PyPI is the route here" not in probe
+
+
+def _run_preflight(tmp_path, uname_s: str, uname_m: str) -> dict:
+    """Run the real probe with a stubbed `uname`, so the host's platform never matters."""
+    import json
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "uname"
+    stub.write_text(
+        f'#!/bin/sh\nif [ "$1" = "-s" ]; then echo {uname_s}; else echo {uname_m}; fi\n'
+    )
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)}
+    out = subprocess.run(
+        ["sh", str(_SCRIPTS_DIR / "preflight.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(out)
+
+
+def test_preflight_reports_intel_macos_unsupported(tmp_path) -> None:
+    """Simulated Intel macOS: platform unsupported with a reason, managed route blocked, exit 0."""
+    state = _run_preflight(tmp_path, "Darwin", "x86_64")
+    assert state["platform"]["supported"] is False
+    assert "not supported" in state["platform"]["unsupported_reason"]
+    assert state["managed_route"]["supported"] is False
+    assert state["managed_route"]["blocked_reason"] == state["platform"]["unsupported_reason"]
+
+
+def test_preflight_reports_apple_silicon_and_linux_supported(tmp_path) -> None:
+    for s, m in (("Darwin", "arm64"), ("Linux", "x86_64"), ("Linux", "aarch64")):
+        case = tmp_path / f"{s}-{m}"
+        case.mkdir()
+        state = _run_preflight(case, s, m)
+        assert state["platform"]["supported"] is True
+        assert state["platform"]["unsupported_reason"] is None
+        assert state["managed_route"]["supported"] is True
 
 
 def test_020_offers_the_nix_installer_and_does_not_run_it() -> None:
@@ -625,7 +673,7 @@ def test_091_refuses_when_nix_is_absent_instead_of_installing_it() -> None:
 
 
 def test_091_closes_the_subject_where_the_rung_is_permanently_unreachable() -> None:
-    """Intel macOS: nixpkgs dropped darwin-x86_64, so no retry can ever help.
+    """Defensive clause (020 stops Intel macOS first); nixpkgs dropped darwin-x86_64.
 
     `ask` was doubly wrong here — with no `recover_with` it resolves as abort, and the one
     option it could have offered (retry) cannot restore a platform upstream removed.

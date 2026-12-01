@@ -118,8 +118,8 @@ HEAD and discovering six weeks later that your machine and your VM disagree.
 **Costs.** Root for the nix install; ~130 seconds and 2–3 GB cold (measured, Apple Silicon),
 almost all of it download rather than compilation.
 
-**Not available on.** Intel macOS — gone from nixpkgs, so there is no managed path there at
-all. Linux arm64 evaluates but has not been run in anger.
+**Not available on.** Intel macOS, which is not a supported platform (it is also gone from
+nixpkgs, so there is no managed path there at all). Linux arm64 evaluates but has not been run in anger.
 
 **Coming from ad-hoc PyPI.** [UPGRADING.md's "Ad-hoc PyPI → the managed
 path"](UPGRADING.md#ad-hoc-pypi--the-managed-path-any-version) is the ordered migration, and

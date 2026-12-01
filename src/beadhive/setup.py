@@ -387,6 +387,36 @@ def is_setup_complete() -> bool:
 # ---- command implementations ---------------------------------------------------
 
 
+#: The one platform statement (INSTALL.md, README.md and the setup Guide say the same thing).
+SUPPORTED_PLATFORMS = "Linux (x86_64, arm64) and macOS on Apple Silicon"
+
+
+def platform_support(system: str | None = None, machine: str | None = None) -> dict[str, Any]:
+    """Is this OS/arch a supported platform? Intel (x86_64) macOS is not (operator, 2026-12-01).
+
+    ``cryptography`` 49+ publishes no Intel-macOS wheels (so the PyPI install builds from source
+    and fails) and nixpkgs dropped ``darwin-x86_64`` (so there is no managed path either): no
+    route exists, and the check refuses rather than steering to one. *system* / *machine* default
+    to the host's and exist so tests simulate a platform instead of depending on the host.
+    Returns ``{"os", "arch", "supported", "reason"}``; ``reason`` is non-null exactly when
+    ``supported`` is false.
+    """
+    system = platform.system() if system is None else system
+    machine = (platform.machine() if machine is None else machine).lower()
+    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}.get(
+        machine, machine
+    )
+    if system == "Darwin" and arch != "arm64":
+        return {
+            "os": system,
+            "arch": arch,
+            "supported": False,
+            "reason": f"Intel macOS ({arch}) is not supported. Beadhive supports "
+            f"{SUPPORTED_PLATFORMS} only.",
+        }
+    return {"os": system, "arch": arch, "supported": True, "reason": None}
+
+
 def _missing_remedy(missing: list[str], manifest) -> str:
     """The advice line under ``✗ missing: …`` — which is sharply different inside the image.
 
@@ -534,6 +564,7 @@ def check_payload(
         for name, result in tools.items()
     ]
     missing = [r["name"] for r in rows if not r["satisfied"]]
+    plat = platform_support()
 
     advisories: list[dict[str, str]] = []
     # Advisory, not a gate (bh-gnqc): an affected bd is PRESENT and functional, so `found` stays
@@ -575,7 +606,10 @@ def check_payload(
             "os": platform.system(),
             "backend": _backend_tag(),
             "image": image_block(manifest),
-            "satisfied": not missing,
+            # An unsupported platform fails the check even with every tool present: the gate
+            # exists to say "bh can run here", and on Intel macOS it cannot be installed.
+            "platform": plat,
+            "satisfied": not missing and plat["supported"],
             "tools": rows,
             "missing": missing,
             "remedy": _missing_remedy(missing, manifest).strip() if missing else None,
@@ -604,8 +638,10 @@ def run_check(
 
     Inside a Beadhive image the component manifest replaces probing entirely — no
     ``--version`` subprocess runs at all.  Everywhere else this is the unchanged probe path.
-    Exits 1 when one or more required deps are missing.  Re-running refreshes the cache even
-    if it was previously passing.
+    Exits 1 when one or more required deps are missing, or when the platform is unsupported
+    (Intel macOS — see :func:`platform_support`; JSON ``platform.supported`` is false and
+    ``satisfied`` is false, the cache records setup incomplete).  Re-running refreshes the cache
+    even if it was previously passing.
 
     ``as_json`` renders :func:`check_payload` and nothing else on stdout — same probe, same
     cache write, same exit code, same information. The advisories and the remedies that the
@@ -642,6 +678,9 @@ def run_check(
     for advisory in payload["advisories"]:
         typer.echo(f"\n{advisory['message']}", err=True)
 
+    if not payload["platform"]["supported"]:
+        typer.echo(f"✗ unsupported platform: {payload['platform']['reason']}", err=True)
+        raise typer.Exit(1)
     if payload["satisfied"]:
         typer.echo("✓ setup complete — cache updated.")
     else:
