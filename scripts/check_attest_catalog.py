@@ -26,6 +26,7 @@ KEY_RECIPES = {
     "packages": ("attest-packages", ("packages-check", "beads-client-check")),
     "bd-cli": ("attest-bd-cli", ("bd-cli-check",)),
     "hq-storage": ("attest-hq-storage", ("hq-storage-check",)),
+    "rust": ("attest-rust", ("rust-fmt-check", "rust-lint", "rust-test", "rust-deny")),
 }
 ROOT = Path(__file__).resolve().parents[1]
 PANTS_FULL = (

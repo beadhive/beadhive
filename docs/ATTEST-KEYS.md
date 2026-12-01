@@ -211,7 +211,18 @@ attestation without interpreting key evidence as aggregate proof.
 | `packages` | `just attest-packages` | `attest:packages` | Ruff and sandboxed tests for every other `packages/*` distribution |
 | `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and sandboxed tests for `packages/beadhive-bd-cli` only |
 | `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and sandboxed tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
+| `rust` | `just attest-rust` | native paths | Cargo workspace: nightly rustfmt check, clippy, tests, cargo-deny; passes with a "no Cargo workspace" line until a root `Cargo.toml` exists |
 | `demos` | `just attest-demos` | `attest:demos` | Local-loop and live-ingress operator demos |
+
+The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Decision 10 of
+`docs/design/rust-front-end-python-payload-adr.md`). With no root `Cargo.toml` it prints
+`no Cargo workspace` and exits 0, so it is safe on a tree that predates the workspace. With one it
+runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rust-lint`, `rust-test`
+and `rust-deny`, each sourcing `scripts/rust-env.sh`. That helper wires sccache lazily:
+`CARGO_INCREMENTAL=0` only when a wrapper resolves, otherwise it stays unset, and
+`CARGO_BUILD_JOBS` is pinned to the key's reservation (2 to 4 CPUs, 2048 MB). Publish the key and
+add it to the `fast` and `inner` subsets in the same step as the first `crates/` commit; an active
+key without its recipe, or a recipe without its catalog entry, trips the drift check.
 
 `packages` owns the template, Beads client, core, plugins, and worktrees distributions. The
 template in `packages/_template` gives each package recursive source, resource, and test
