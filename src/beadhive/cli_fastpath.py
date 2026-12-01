@@ -28,6 +28,7 @@ completion still compose the full tree.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Sequence
 
 import typer
@@ -198,9 +199,11 @@ def build_bd_app() -> typer.Typer:
 WORK = "work"
 
 
+@functools.cache
 def work_leaf_paths() -> frozenset[str]:
     """Every ``work ...`` leaf path in the operation catalog (``work issue``, ``work triage
-    apply``, ...), the inventory :mod:`beadhive.work` projects onto its group."""
+    apply``, ...), the inventory :mod:`beadhive.work` projects onto its group. Cached: the
+    catalog is fixed for the life of a process and :func:`operations` copies it per call."""
     from .kernel.operations import operations
 
     return frozenset(
