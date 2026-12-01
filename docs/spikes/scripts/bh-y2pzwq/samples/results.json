@@ -1,0 +1,193 @@
+{
+  "control-canned": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/control-canned --json --build /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/controls.py canned-port",
+    "exit": 1,
+    "failing_cases": [
+      "claim",
+      "config-set"
+    ],
+    "passed": 8,
+    "skipped": 0,
+    "total": 10
+  },
+  "control-drop": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/control-drop --json",
+    "exit": 0,
+    "failing_cases": [],
+    "passed": 9,
+    "skipped": 0,
+    "total": 9
+  },
+  "control-edit": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/control-edit --json --case config-get",
+    "exit": 1,
+    "failing_cases": [
+      "config-get"
+    ],
+    "passed": 0,
+    "skipped": 0,
+    "total": 1
+  },
+  "control-edit-accept": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/control-edit-accept --json --build /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/controls.py edited-port --case config-get",
+    "exit": 0,
+    "failing_cases": [],
+    "passed": 1,
+    "skipped": 0,
+    "total": 1
+  },
+  "drift": {
+    "cases": 10,
+    "changed": [
+      {
+        "args": [
+          "--version"
+        ],
+        "case": "version",
+        "fields": [
+          "stdout"
+        ],
+        "verdict": "original changed, port still old"
+      }
+    ],
+    "command": "rust-anything app drift <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-drift --build /usr/bin/env BHY2_BH=<worktree>/docs/spikes/scripts/bh-y2pzwq/work/venvs/v0.42.4 /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh --json",
+    "drifted": true,
+    "exit": 1,
+    "failing": []
+  },
+  "front-door": {
+    "command": "rust-anything app front-door <worktree>/docs/spikes/scripts/bh-y2pzwq/work/front-door-scratch --no-check --json",
+    "exit": 0
+  },
+  "record": {
+    "cases": 10,
+    "command": "rust-anything app record <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app --inputs <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app/inputs.jsonl --name bh --timeout 180 --normalize timestamps --no-traps --db-reset /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py reset --db-dump /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py dump --json -- /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh",
+    "exit": 0,
+    "inputs": 10,
+    "noisy": [],
+    "timed_out": [],
+    "traps": 0,
+    "unstable": []
+  },
+  "record-drift": {
+    "cases": 10,
+    "command": "rust-anything app record <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-drift --inputs <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-drift/inputs.jsonl --name bh --timeout 180 --normalize timestamps --no-traps --db-reset /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py reset --db-dump /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py dump --json -- /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh",
+    "exit": 0,
+    "inputs": 10,
+    "noisy": [],
+    "timed_out": [],
+    "traps": 0,
+    "unstable": []
+  },
+  "record-traps": {
+    "cases": 158,
+    "command": "rust-anything app record <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-traps --inputs <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-traps/inputs.jsonl --name bh --timeout 180 --normalize timestamps --db-reset /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py reset --db-dump /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py dump --json -- /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh",
+    "exit": 0,
+    "inputs": 10,
+    "noisy": [],
+    "timed_out": [],
+    "traps": 148,
+    "unstable": []
+  },
+  "record-without-normalizer": {
+    "cases": 10,
+    "command": "rust-anything app record <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app --inputs <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app/inputs.jsonl --name bh --timeout 180 --no-traps --db-reset /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py reset --db-dump /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py dump --json -- /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh",
+    "exit": 0,
+    "inputs": 10,
+    "noisy": [
+      "claim"
+    ],
+    "timed_out": [],
+    "traps": 0,
+    "unstable": []
+  },
+  "replay": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app --json",
+    "exit": 0,
+    "failing_cases": [],
+    "passed": 10,
+    "skipped": 0,
+    "total": 10
+  },
+  "replay-front-door": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/front-door-scratch --build <worktree>/docs/spikes/scripts/bh-y2pzwq/work/front-door-scratch/rust/app/target/release/bh --json",
+    "exit": 0,
+    "failing_cases": [],
+    "fallback": {
+      "cases": 10,
+      "names": [
+        "brief",
+        "claim",
+        "config-get",
+        "config-set",
+        "hive-context-hook-json",
+        "issue-json",
+        "issue-missing-json",
+        "list-json",
+        "ready-json",
+        "version"
+      ],
+      "rate": 1.0,
+      "total": 10
+    },
+    "passed": 10,
+    "skipped": 0,
+    "total": 10
+  },
+  "replay-m0-container": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app --build /usr/bin/env BHY2_BH=<worktree>/docs/spikes/scripts/bh-y2pzwq/work/../../../../../.venv /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh --json",
+    "exit": 0,
+    "failing_cases": [],
+    "passed": 10,
+    "skipped": 0,
+    "total": 10
+  },
+  "replay-v0.42.4": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app --build /usr/bin/env BHY2_BH=<worktree>/docs/spikes/scripts/bh-y2pzwq/work/venvs/v0.42.4 /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh --json",
+    "exit": 1,
+    "failing_cases": [
+      "version"
+    ],
+    "passed": 9,
+    "skipped": 0,
+    "total": 10
+  },
+  "replay-without-normalizer": {
+    "command": "rust-anything app replay <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app --json",
+    "exit": 1,
+    "failing_cases": [
+      "claim"
+    ],
+    "passed": 9,
+    "skipped": 0,
+    "total": 10
+  },
+  "sandbox": {
+    "cases": 1,
+    "command": "rust-anything app record <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-sandbox --inputs <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-sandbox/inputs.jsonl --name bh --no-traps --sandbox --timeout 180 --json -- /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh",
+    "exit": 0,
+    "inputs": 1,
+    "noisy": [],
+    "timed_out": [],
+    "traps": 0,
+    "unstable": []
+  },
+  "sandbox-db": {
+    "cases": 1,
+    "command": "rust-anything app record <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-sandbox-db --inputs <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-sandbox-db/inputs.jsonl --name bh --no-traps --sandbox --timeout 180 --normalize timestamps --json -- /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh",
+    "exit": 0,
+    "inputs": 1,
+    "noisy": [],
+    "timed_out": [],
+    "traps": 0,
+    "unstable": []
+  },
+  "sandbox-db-dump": {
+    "command": "rust-anything app record <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-sandbox-db --inputs <worktree>/docs/spikes/scripts/bh-y2pzwq/work/app-sandbox-db/inputs.jsonl --name bh --no-traps --sandbox --timeout 180 --normalize timestamps --db-reset /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py reset --db-dump /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py dump --json -- /usr/bin/python3 <worktree>/docs/spikes/scripts/bh-y2pzwq/fixture.py bh",
+    "error": {
+      "code": "failed",
+      "message": "`--sandbox` gives the original a network of its own on Linux (bubblewrap's --unshare-net), so no loopback is shared with rust-anything: it cannot reach a server's port (`--http`) or let the original reach local effect sinks (`--effects`). Record those without `--sandbox`; on macOS loopback stays open"
+    },
+    "exit": 2
+  }
+}
