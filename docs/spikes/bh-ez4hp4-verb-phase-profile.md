@@ -168,6 +168,18 @@ observation only, nothing was run on that bead):
 | **state push: `dolt fsck --quiet` (286 s wall, 316.7 s CPU) + `dolt push origin main` (3.3 s)** | **292 s** | **32 %** |
 | **Total** | **916 s** | |
 
+This bead's own submit (code change, installed bh 0.42.5, sampled the same way) had the same
+shape:
+
+| Phase | Wall | Share |
+|---|--:|--:|
+| bh startup, guards, history checks, impact selection and verdict lookups | 58 s | 7 % |
+| `root-composition` key in a clean checkout | 147 s | 17 % |
+| `stateful` key in a second clean checkout | 360 s | 41 % |
+| gate, review state, local commit | 23 s | 3 % |
+| **state push: `dolt fsck --quiet` (284 s wall, 314.8 s CPU) + `dolt push origin main` (3.7 s)** | **290 s** | **33 %** |
+| **Total** | **879 s** (442.6 s user, 51.8 s sys) | |
+
 ### 7. What the fixes change
 
 **`work.state_push: background`** (new key, default `sync`): assign and submit hand the push
@@ -192,6 +204,28 @@ file identity is unchanged.
 (The installed bh runs Python 3.14 and the branch's venv Python 3.12; the lookup benchmark
 ran both variants on the same interpreter.) On a check that runs keys, the 45 to 60 s lookup
 phase drops by the same factor.
+
+## Coverage
+
+The bead asks for each verb on a quiet host, once for a docs-only bead and once for a code
+bead. This is what was measured and what was not:
+
+| Verb | Measured | Not measured, and why |
+|---|---|---|
+| assign | Phases from in-process timers on a scratch branch and on `bh-ez4hp4` itself, the fsck on a store copy, and the operator's four timed assigns, all of them standalone docs beads | No code bead, and no end-to-end assign under the sampler: assigning any bead other than this one was out of scope. Assign does no validation, so a code bead would only differ when it already has commits on its branch. |
+| claim | An idempotent re-claim of `bh-ez4hp4` | The first claim is estimated from its parts (dispatch gate, lease write, provisioning), because the bead was already claimed before profiling began. No code-bead claim, for the same reason as assign. |
+| check | Both cases: docs-only (138.4 s) and code (153.3 s) | — |
+| submit | The code case twice: this bead (879 s) and another developer's bead, observed passively (916 s) | No docs-only submit: each bead submits once, and this bead already carried code when it was submitted. The state push, a third of submit, does not depend on the change. |
+
+- **Load.** The host was not quiet. The 1-minute load average was 2.3 to 4.8 for most runs,
+  11 during the fsck run and 15 to 18 during the uv timings, while another developer's check
+  and submit were running. Wall
+  times are therefore upper bounds. CPU times (user and sys) are less affected and were used
+  to attribute the five minutes.
+- **State-push "after" figures.** The about 20 s assign and the submit without its 290 s push
+  are the sum of the phases that stay in the verb, not a measured run. The installed bh
+  predates the fix, so they can only be measured on the live hive after release with
+  `work.state_push: background` set.
 
 ## Verdict — **root cause found: the pre-push `dolt fsck`**
 

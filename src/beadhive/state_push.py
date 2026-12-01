@@ -144,8 +144,8 @@ def run_coalesced(locks: Path, key: str, push: Callable[[], int]) -> str:
         running = _open_lock(locks / f"{key}.running.lock")
         try:
             fcntl.flock(running, fcntl.LOCK_EX)
-            # Hand the queue slot to the next writer before committing: anyone who now finds
-            # `pending` taken is behind a holder whose commit has not happened yet.
+            # Hand the queue slot to the next writer before pushing: anyone who now finds
+            # `pending` taken is behind a holder whose push has not started yet.
             os.close(pending)
             pending = -1
             return "pushed" if push() == 0 else "failed"

@@ -1522,8 +1522,9 @@ which was almost all of a 5-minute `bh work assign` (bh-ez4hp4).
 
 In `background` mode a failed push no longer prints in the verb; read the log. The next
 assign or submit pushes every commit still pending, so waiting is the safe retry. To push the
-bead data by hand, run `bh bd dolt push` from the hive's main clone (raise
-`BEADS_FSCK_TIMEOUT` if the scan times out). It moves Dolt data only, but it is gated on this
+bead data by hand, run `BH_BD_PASS_ENABLED=1 bh bd dolt push` from the hive's main clone (the
+bd passthrough is off by default; raise `BEADS_FSCK_TIMEOUT` if the scan times out). It moves
+Dolt data only, but it is gated on this
 frame holding the hive lease and passing the writer fence, and can refuse there (bh-yfmxj6).
 Do not use `bh hive sync remotes <hive> --push` for this: it also pushes git code branches,
 including a `main` that is being held unpushed (bh-1upygq).
