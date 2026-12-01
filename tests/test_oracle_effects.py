@@ -616,17 +616,60 @@ def test_alias_ties_are_split_by_the_neighbours_not_the_raw_ids():
     assert _after(parents("bh-p", "bh-q")) == _after(parents("bh-q", "bh-p"))
 
 
-def test_alias_refuses_a_tie_it_cannot_settle():
-    # Two triangles of identical beads, each naming the next: refinement cannot split them, and
-    # swapping aliases across the triangles changes the dump, so the order would be arbitrary.
-    def ring(ids):
+def _permuted(make, ids):
+    """``make(*perm)`` dumped for every rotation of ``ids`` and of its reverse (a fixed sample of
+    raw-id orders), as a set of distinct dumps."""
+    orders = [ids[n:] + ids[:n] for n in range(len(ids))]
+    orders += [list(reversed(o)) for o in orders]
+    return {_after(make(*perm)) for perm in orders}
+
+
+def test_alias_orders_ties_whose_order_shows_without_the_raw_ids():
+    # Two identical epics, each with an identical child: refinement alone ties both pairs, and
+    # the raw ids decided which child named which epic's alias. Individualising settles it.
+    def two_epics(e1, e2, c1, c2):
         return [
-            _bead(i, "same", dependencies=[{"id": ids[(n + 1) % 3], "dependency_type": "related"}])
-            for n, i in enumerate(ids)
+            _bead(e1, "E"),
+            _bead(e2, "E"),
+            _bead(c1, "C", parent=e1),
+            _bead(c2, "C", parent=e2),
         ]
 
-    with pytest.raises(OracleError, match="pin one of them"):
-        _after(ring(["bh-a", "bh-b", "bh-c"]) + ring(["bh-d", "bh-e", "bh-f"]))
+    assert len(_permuted(two_epics, ["bh-a1", "bh-b2", "bh-c3", "bh-d4"])) == 1
+
+    # Two triangles of identical beads, each naming the next (colour refinement cannot split them).
+    def triangles(*ids):
+        def ring(three):
+            return [
+                _bead(
+                    i,
+                    "same",
+                    dependencies=[{"id": three[(n + 1) % 3], "dependency_type": "related"}],
+                )
+                for n, i in enumerate(three)
+            ]
+
+        return ring(ids[:3]) + ring(ids[3:])
+
+    assert len(_permuted(triangles, ["bh-a", "bh-b", "bh-c", "bh-d", "bh-e", "bh-f"])) == 1
+
+
+def test_alias_search_gives_up_with_a_remedy_the_caller_can_use(monkeypatch):
+    def two_epics(e1, e2, c1, c2):
+        return [
+            _bead(e1, "E"),
+            _bead(e2, "E"),
+            _bead(c1, "C", parent=e1),
+            _bead(c2, "C", parent=e2),
+        ]
+
+    monkeypatch.setattr(fx, "ALIAS_SEARCH_BUDGET", 0)
+    with pytest.raises(OracleError, match="alias_ids=False or make the entities distinguishable"):
+        _after(two_epics("bh-a1", "bh-b2", "bh-c3", "bh-d4"))
+    out = fx.beads_dump(
+        Path("."), read=_reader(two_epics("bh-a1", "bh-b2", "bh-c3", "bh-d4")), alias_ids=False
+    )()
+    assert "bh-a1" in out  # the remedy named in the error works
 
 
 def test_alias_keeps_fixture_ids_labelled_and_hierarchical_suffixes():
@@ -675,6 +718,16 @@ def test_nested_structural_and_volatile_keys_are_effects(key):
         return _now(_reader(rows))()
 
     assert dump("x") != dump("y")
+
+
+def test_dependents_are_compared_as_edges_and_the_projection_is_declared():
+    def dump(dependents):
+        return _now(_reader([_bead("bh-1", "a", dependents=dependents)]))()
+
+    assert dump([{"id": "ext-9", "dependency_type": "blocks"}]) != dump([])
+    edges = json.loads(dump([{"id": "ext-9", "dependency_type": "blocks"}]))["beads"]["bh-1"]
+    assert edges["dependents"] == [["ext-9", "blocks", "bh-1"]]
+    assert "effects:dependency-edges" in fx.beads_dump(Path("."), read=_reader([])).loosenings
 
 
 def test_a_nested_gate_key_is_an_effect():

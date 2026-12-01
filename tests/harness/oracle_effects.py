@@ -24,6 +24,8 @@ whose map differs from the recorded one. A plain callable with no ``loosenings``
   gate and comment row only (clock readings, content revisions); the same key nested anywhere
   else, such as ``metadata.revision``, is kept;
 * ``effects:comment-ids``       the per-comment UUID dropped (comments still compare in order);
+* ``effects:dependency-edges``  a bead's ``dependencies`` and ``dependents`` compared as
+  ``[from, type, to]`` edges (the rest of each row is bd's copy of the other bead);
 * ``effects:drop_keys=<keys>`` / ``effects:skip_paths=<paths>``  request-log body keys (at any
   depth) and request paths the caller removed;
 * ``effects:alias-ids``          bead and gate ids MINTED DURING THE RUN replaced by ordinals
@@ -118,9 +120,13 @@ VOLATILE_LOOSENING = "effects:volatile-keys:top-level"
 #: ``effects:comment-ids``) and comments are compared in bd's order by every other field.
 COMMENT_ID_LOOSENING = "effects:comment-ids"
 
-#: Top-level bead keys re-rendered by ``_bead_view`` (labels sorted, dependencies as edges,
-#: comments as rows); ``dependents`` are the same edges seen from the other end. Top level ONLY:
-#: a nested key of the same name (``metadata.labels``) is an ordinary value and is kept.
+#: Dependency and dependent rows are compared as ``[from, type, to]`` edges only.
+DEPENDENCY_EDGE_LOOSENING = "effects:dependency-edges"
+
+#: Top-level bead keys re-rendered by ``_bead_view``: labels sorted, comments as rows, and
+#: ``dependencies`` / ``dependents`` as ``[from, type, to]`` edges (declared
+#: ``effects:dependency-edges``: the rest of a dependency row is bd's copy of the other bead).
+#: Top level ONLY: a nested key of the same name (``metadata.labels``) is an ordinary value.
 STRUCTURAL_KEYS = frozenset({"comments", "dependencies", "dependents", "labels"})
 
 #: The derived lease length (``lease_expires_at`` minus ``heartbeat_at``, in seconds), added to a
@@ -294,6 +300,12 @@ def _dep_edge(owner: str, dep: Mapping[str, Any]) -> list[str]:
     return [str(source), str(dep.get("type") or dep.get("dependency_type") or ""), str(target)]
 
 
+def _dependent_edge(owner: str, dep: Mapping[str, Any]) -> list[str]:
+    source = dep.get("issue_id") or dep.get("id") or ""
+    target = dep.get("depends_on_id") or owner
+    return [str(source), str(dep.get("type") or dep.get("dependency_type") or ""), str(target)]
+
+
 def _seconds(value: Any) -> float | None:
     if not isinstance(value, str):
         return None
@@ -309,6 +321,9 @@ def _bead_view(shown: dict[str, Any]) -> dict[str, Any]:
     kept = _drop_top(shown, VOLATILE_KEYS | STRUCTURAL_KEYS)
     kept["labels"] = sorted(shown.get("labels") or [])
     kept["dependencies"] = sorted(deps)
+    kept["dependents"] = sorted(
+        _dependent_edge(shown["id"], d) for d in shown.get("dependents") or []
+    )
     kept["comments"] = comments
     start, end = _seconds(shown.get("heartbeat_at")), _seconds(shown.get("lease_expires_at"))
     if start is not None and end is not None:
@@ -316,7 +331,7 @@ def _bead_view(shown: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-ID_ALIAS_VERSION = "3"
+ID_ALIAS_VERSION = "4"
 _CHILD_ID = re.compile(r"^(.+)(\.\d+)$")
 #: Labels a caller may not pin an id to: they are the shape of an alias this module mints.
 _ALIAS_SHAPE = re.compile(r"^(?:bead|gate)-\d+(?:\.\d+)*$")
@@ -338,6 +353,7 @@ def _settle(kind: str, view: dict[str, Any]) -> dict[str, Any]:
     if kind == "bead":
         view["labels"] = sorted(view.get("labels") or [])
         view["dependencies"] = sorted(view.get("dependencies") or [])
+        view["dependents"] = sorted(view.get("dependents") or [])
     return view
 
 
@@ -366,6 +382,7 @@ class _Aliaser:
             for raw in everything
             if raw not in preexisting and raw not in fixed and raw not in self.parent
         }
+        self.referrers: dict[str, set[str]] | None = None
         names = sorted(everything | set(fixed), key=len, reverse=True)
         self.pattern = (
             re.compile(rf"(?<![\w-])(?:{'|'.join(re.escape(n) for n in names)})(?![\w-])")
@@ -405,14 +422,17 @@ class _Aliaser:
         view = self.render(raw, lambda o: as_ if o == mark else f"<{colour[o]}>")
         return json.dumps(view, sort_keys=True)
 
-    def refine(self) -> dict[str, int]:
-        """Colour refinement over the minted ids (see ``_alias_ids``): id-free colours."""
-        referrers: dict[str, set[str]] = {m: set() for m in self.minted}
-        for raw in self.entities:
-            for target in self.mentions(raw):
-                referrers[target].add(raw)
-        colour = {m: 0 for m in self.minted}
-        splits = 1
+    def refine(self, start: Mapping[str, int] | None = None) -> dict[str, int]:
+        """Colour refinement over the minted ids from ``start`` (all equal by default) until the
+        partition stops splitting (see ``_alias_ids``): id-free colours."""
+        if self.referrers is None:
+            self.referrers = {m: set() for m in self.minted}
+            for raw in self.entities:
+                for target in self.mentions(raw):
+                    self.referrers[target].add(raw)
+        referrers = self.referrers
+        colour = dict(start) if start is not None else {m: 0 for m in self.minted}
+        splits = len(set(colour.values()))
         while self.minted:
             signature = {
                 m: json.dumps(
@@ -441,32 +461,41 @@ class _Aliaser:
         return {r for r in found if r in self.minted and r != raw}
 
 
+#: How many individualisations ``_alias_ids`` may try before it gives up on a symmetric report.
+ALIAS_SEARCH_BUDGET = 5000
+
+
 def _alias_ids(
     report: dict[str, Any], fixed: Mapping[str, str], preexisting: set[str]
 ) -> dict[str, Any]:
     """Rewrite the ids MINTED DURING THE RUN to ``bead-N`` / ``gate-N``; pinned ids to labels.
 
-    ``preexisting`` is every id the store held when the dumper was built: those stay RAW (a run
-    that acts on the wrong existing bead shows), unless pinned in ``fixed``. A hierarchical child
+    ``preexisting`` is every id the store held in the snapshot: those stay RAW (a run that acts on
+    the wrong existing bead shows), unless pinned in ``fixed``. A hierarchical child
     (``<parent>.<n>``) keeps its suffix and follows its parent's name.
 
-    Ordinals do not depend on the random ids. The minted entities are partitioned by colour
-    refinement: an entity's colour starts equal for all, and each round becomes the rank of its
-    id-free signature, its own content (itself as ``<SELF>``, every other minted id as its current
-    colour, a pinned id as its label, a raw id as itself) plus how every entity that names it sees
-    it (that entity's content with this one as ``<TARGET>``). Rounds repeat until the partition
-    stops splitting; ordinals follow the final colour. Two entities can still tie only when the
-    refinement cannot tell them apart; that tie is settled by raw id and then CHECKED: swapping the
-    two aliases must leave the dump unchanged, or ``OracleError`` asks the caller to pin one.
+    Ordinals do not depend on the random ids (individualisation-refinement, as in canonical graph
+    labelling). The minted entities are partitioned by colour refinement: an entity's colour
+    starts equal for all, and each round becomes the rank of its id-free signature, its own content
+    (itself as ``<SELF>``, every other minted id as its current colour, a pinned id as its label, a
+    raw id as itself) plus how every entity that names it sees it (that entity's content with this
+    one as ``<TARGET>``). Rounds repeat until the partition stops splitting; ordinals follow the
+    colour. Entities still tied are interchangeable when swapping any two of their aliases leaves
+    the dump unchanged; then the order among them cannot show. Otherwise the first such tie (by
+    colour) is broken by trying EACH member as the distinct one, refining again, and keeping the
+    smallest dump, which no raw id can change. A report so symmetric that this takes more than
+    ``ALIAS_SEARCH_BUDGET`` tries raises ``OracleError``.
     """
     a = _Aliaser(report, fixed, preexisting)
-    colour = a.refine()
-    alias: dict[str, str] = {}
-    for kind in ("bead", "gate"):
-        ordered = sorted(
-            (m for m in a.minted if a.entities[m][0] == kind), key=lambda m: (colour[m], m)
-        )
-        alias.update({raw: f"{kind}-{n}" for n, raw in enumerate(ordered, start=1)})
+
+    def assign(colour: Mapping[str, int]) -> dict[str, str]:
+        alias: dict[str, str] = {}
+        for kind in ("bead", "gate"):
+            ordered = sorted(
+                (m for m in a.minted if a.entities[m][0] == kind), key=lambda m: (colour[m], m)
+            )
+            alias.update({raw: f"{kind}-{n}" for n, raw in enumerate(ordered, start=1)})
+        return alias
 
     def build(names: Mapping[str, str]) -> dict[str, Any]:
         base = names.__getitem__
@@ -480,21 +509,47 @@ def _alias_ids(
         out["gates"].sort(key=lambda g: str(g.get("id")))
         return out
 
-    out = build(alias)
-    text = canonical(out)
-    by_colour: dict[int, list[str]] = {}
-    for m in a.minted:
-        by_colour.setdefault(colour[m], []).append(m)
-    for tied in by_colour.values():
-        tied.sort()
-        for x, y in zip(tied, tied[1:], strict=False):
-            swapped = {**alias, x: alias[y], y: alias[x]}
-            if canonical(build(swapped)) != text:
+    def asymmetric_tie(colour: Mapping[str, int], alias: Mapping[str, str], text: str) -> list[str]:
+        """The first tie (by colour) whose order can show in the dump, or ``[]``."""
+        ties: dict[int, list[str]] = {}
+        for m in a.minted:
+            ties.setdefault(colour[m], []).append(m)
+        for c in sorted(ties):
+            tied = sorted(ties[c])
+            # Adjacent swaps generate every order of the tie, so if none of them shows, none does.
+            for x, y in zip(tied, tied[1:], strict=False):
+                if canonical(build({**alias, x: alias[y], y: alias[x]})) != text:
+                    return tied
+        return []
+
+    tries = 0
+
+    def search(colour: dict[str, int]) -> tuple[str, dict[str, Any]]:
+        nonlocal tries
+        alias = assign(colour)
+        out = build(alias)
+        text = canonical(out)
+        tied = asymmetric_tie(colour, alias, text)
+        if not tied:
+            return text, out
+        best: tuple[str, dict[str, Any]] | None = None
+        for x in tied:
+            tries += 1
+            if tries > ALIAS_SEARCH_BUDGET:
                 raise OracleError(
-                    f"ids {x} and {y} cannot be told apart by content, yet swapping their aliases "
-                    "changes the dump; pin one of them with fixed_ids"
+                    f"beads_dump: the minted entities are too symmetric to order within "
+                    f"{ALIAS_SEARCH_BUDGET} tries; use alias_ids=False or make the entities "
+                    "distinguishable"
                 )
-    return out
+            mine = colour[x]
+            split = {m: 2 * c + (1 if c == mine and m != x else 0) for m, c in colour.items()}
+            found = search(a.refine(split))
+            if best is None or found[0] < best[0]:
+                best = found
+        assert best is not None
+        return best
+
+    return search(a.refine())[1]
 
 
 #: Labels that would read as a refinement token (``<3>``, ``<SELF>``, ``<TARGET>``).
@@ -546,8 +601,8 @@ def beads_dump(
     edges sorted by (from, type, to), comments in bd's own order (it is the history), gates by
     id. ``VOLATILE_KEYS`` are dropped from the top level of each bead, gate and comment row;
     ``labels`` / ``dependencies`` / ``comments`` / ``dependents`` are re-rendered at the top level
-    only. A bead with both ``heartbeat_at`` and ``lease_expires_at`` also gets
-    ``derived:lease_seconds``.
+    only (dependencies and dependents as edges). A bead with both ``heartbeat_at`` and
+    ``lease_expires_at`` also gets ``derived:lease_seconds``.
 
     With ``alias_ids`` (default) the dumper's ``before_run`` hook takes a SNAPSHOT of the store's
     ids, after fixture setup and before the run: ``record_case`` and ``replay_case`` call it before
@@ -596,6 +651,7 @@ def beads_dump(
     declared = {
         VOLATILE_LOOSENING: _fp("volatile", "top-level", *sorted(VOLATILE_KEYS)),
         COMMENT_ID_LOOSENING: _fp("comment-ids", "1"),
+        DEPENDENCY_EDGE_LOOSENING: _fp("dependency-edges", "from", "type", "to"),
         **_norm_loosenings(normalize),
         **_scrub_loosenings(scrub),
     }
