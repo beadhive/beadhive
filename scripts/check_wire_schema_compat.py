@@ -1166,6 +1166,52 @@ def catalog_compatibility_errors(old: dict[str, Any], new: dict[str, Any]) -> li
     return errors
 
 
+PLUGIN_MANIFEST_ID = "urn:beadhive:wire-schema:plugin-manifest:1"
+
+# bh-id160a (ADR docs/design/rust-front-end-python-payload-adr.md Decisions 3 and 8 as amended by
+# A7, accepted by the operator 2026-12-01; bead acceptance under kickoff-approved epic bh-is01vy;
+# confirm at its human review gate): plugin-manifest:1 gains exactly one optional, closed
+# `runtime` member naming how an out-of-process bh-plugin/1 plugin is started. Every existing
+# manifest stays valid. A manifest that declares `runtime` is refused by an older host's closed
+# top level, which is the fail-closed outcome: an older host cannot spawn such a plugin anyway.
+# The generic rule above still forbids an optional addition to a closed object; only this exact
+# member is exempt, and only on the release that first adds it.
+_APPROVED_MANIFEST_RUNTIME: dict[str, Any] = {
+    "additionalProperties": False,
+    "description": (
+        "How an out-of-process plugin is started. Absent for a plugin loaded in process. The "
+        "host spawns the executable, resolved by basename inside the plugin's own install "
+        "directory (never an argv, shell command or path), and speaks the named protocol "
+        "major with it on stdio; discovery never starts it."
+    ),
+    "properties": {
+        "executable": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$", "type": "string"},
+        "protocol": {"pattern": "^bh-plugin/[1-9][0-9]*$", "type": "string"},
+    },
+    "required": ["protocol", "executable"],
+    "type": "object",
+}
+
+
+def _without_approved_manifest_runtime(
+    artifact_id: str, old: dict[str, Any], new: dict[str, Any]
+) -> dict[str, Any]:
+    """Drop bh-id160a's approved optional ``runtime`` member (only when it matches exactly)."""
+    if artifact_id != PLUGIN_MANIFEST_ID:
+        return new
+    old_properties = old.get("properties")
+    new_properties = new.get("properties")
+    if not isinstance(old_properties, dict) or not isinstance(new_properties, dict):
+        return new
+    if "runtime" in old_properties or "runtime" in new.get("required", []):
+        return new
+    if new_properties.get("runtime") != _APPROVED_MANIFEST_RUNTIME:
+        return new
+    candidate = deepcopy(new)
+    del candidate["properties"]["runtime"]
+    return candidate
+
+
 def compare_releases(old: Release, new: Release) -> list[str]:
     if old.major != new.major:
         return []
@@ -1188,9 +1234,11 @@ def compare_releases(old: Release, new: Release) -> list[str]:
             if old_artifact.artifact_type == CATALOG_DATA_ARTIFACT
             else compatibility_errors
         )
+        new_document = _without_approved_manifest_runtime(
+            artifact_id, old_artifact.document, new_artifact.document
+        )
         errors.extend(
-            f"{artifact_id} {error}"
-            for error in comparator(old_artifact.document, new_artifact.document)
+            f"{artifact_id} {error}" for error in comparator(old_artifact.document, new_document)
         )
     return errors
 

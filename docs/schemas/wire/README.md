@@ -100,3 +100,43 @@ row projection rather than changing shape in place.
 
 Release 1.5.0 is the supported baseline described above. It adds no new artifacts; its catalog
 is the live catalog at the time of the cut.
+
+## bh-plugin/1 (release 2.39.0)
+
+Release 2.39.0 publishes the out-of-process plugin boundary chosen by the
+[Rust front-end ADR](../../design/rust-front-end-python-payload-adr.md) (Decision 3 and
+amendment A7) and prototyped by [`bh-jq2d7v`](../../spikes/bh-jq2d7v-plugin-boundary.md). It
+moves nothing by default: no host speaks the protocol yet, and every plugin still loads in
+process.
+
+| Artifact | File | Source |
+|---|---|---|
+| `plugin-protocol:1` | `plugin-protocol-v1.schema.json` | Hand-written from the spike's draft. JSON-RPC 2.0 messages, one JSON object per line on the plugin's stdio. |
+| `port.worktree-manager:1` | `port-worktree-manager-v1.schema.json` | Generated from the `worktree.manager@1` port `Protocol` and the frozen dataclasses of its in-process provider. |
+| `bdlg-evidence:1` | `bdlg-evidence-v1.schema.json` | The packaged `beadlog_sources` schema of reader output, promoted under a wire URN. |
+| `bh-judge:1` | `bh-judge-v1.schema.json` | The packaged `bh-judge/1` envelope, the payload of the reverse `host/judge` call, promoted the same way. |
+
+There is one payload artifact per capability port major, named
+`urn:beadhive:wire-schema:port.<capability>:<major>`. Its root validates the params of one
+`capability/call` request. Its `$defs` follow a naming convention:
+
+- `<method>.params` is the call's `args`;
+- `<method>.result` is the result `value`;
+- `attributes` holds the constant port attributes from `initialize`;
+- `error.<kind>` is the `data` of a typed port error.
+
+`scripts/generate_plugin_wire_schemas.py` owns the port and promoted artifacts. With `--check`,
+which `just wire-schema-compat` runs, it fails when the latest release no longer matches the
+code. `tests/test_plugin_wire_schemas.py` holds the same line. A port type change is therefore a
+wire change. Run the generator without `--check` only while the latest release is unpublished on
+your branch. To add a port, register it in the script's `ports()`.
+
+`plugin-manifest:1` gains an optional `runtime` member,
+`{"protocol": "bh-plugin/<major>", "executable": "<basename>"}`. The executable is resolved
+inside the plugin's own install directory and is never an argv. Every existing manifest stays
+valid. The member is an optional property on a closed object, which the general rule above
+rejects. `scripts/check_wire_schema_compat.py` therefore exempts exactly this member, on the
+release that adds it (bh-id160a, under the accepted ADR). The plugin kernel parses the member
+into `PluginManifest.runtime`, and discovery never starts the plugin. A bh built before this
+release refuses a manifest that declares `runtime`. That is the intended fail-closed outcome,
+because such a host cannot spawn the plugin anyway.
