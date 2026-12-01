@@ -48,6 +48,38 @@ def test_config_layers_are_parsed_sorted_and_absent_is_marked(tmp_path):
     assert dump() != first
 
 
+def _layer(tmp_path, text):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(text)
+    return fx.config_layers_dump({"host": cfg}, normalize=())()
+
+
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [
+        ("a: yes\n", "a: true\n"),  # YAML 1.2 (bh's ruamel): ``yes`` is a string
+        ("a: 017\n", "a: 15\n"),  # YAML 1.2: 017 is 17, not octal 15
+        ("due: 2026-12-02\n", "due: '2026-12-02'\n"),  # a date is not the string of a date
+        ("1: a\n", "'1': a\n"),  # an int key is not a string key
+        ("a: 1\na: 2\n", "a: 2\n"),  # bh refuses a duplicate key; it is not "the last one"
+        ("a: {'!timestamp': '2026-12-02'}\n", "a: 2026-12-02\n"),  # a real '!' key is escaped
+        ("a: 1\n", "a: 1.0\n"),
+    ],
+)
+def test_config_layers_keep_the_types_bh_parses(tmp_path, one, two):
+    assert _layer(tmp_path, one) != _layer(tmp_path, two)
+
+
+def test_config_layers_dump_mixed_key_types_and_tag_non_json_values(tmp_path):
+    out = json.loads(_layer(tmp_path, "1: a\nb: !!binary aGk=\nc: !!set {x}\n"))
+    assert out["host"] == {"!int 1": "a", "b": {"!binary": "aGk="}, "c": {"!set": ["x"]}}
+
+
+def test_canonical_refuses_a_value_with_no_json_form():
+    with pytest.raises(OracleError):
+        fx.canonical({"when": __import__("datetime").date(2026, 12, 2)})
+
+
 def test_scrub_and_normalizers_are_applied_by_name(tmp_path):
     host = tmp_path / "config.yaml"
     host.write_text(f"root: {tmp_path}/x\nat: 2026-01-02T03:04:05Z\n")
@@ -426,6 +458,19 @@ def test_beads_dump_covers_deps_labels_comments_gates_and_is_stable(world):
     assert [g["title"] for g in report["gates"]] == ["gate-one"]
     beads.bd("comments", "add", a, "again", cwd=repo, capture=True)
     assert dump() != first
+
+
+# --- the World's config layers -----------------------------------------------------------------
+
+
+def test_world_config_layers_use_the_worlds_env_and_refuse_a_path_outside_it(world, monkeypatch):
+    layers = fx.world_config_layers(world)
+    assert layers == {"host": world.cfg_path, "fleet": world.home / "hq" / "fleet.yaml"}
+    monkeypatch.setenv("BH_HOME", str(world.tmp.parent / "not-the-world"))
+    assert fx.world_config_layers(world) == layers  # the World's BH_HOME, not the ambient one
+    monkeypatch.setenv("BH_HQ", str(world.tmp.parent / "elsewhere"))
+    with pytest.raises(OracleError, match="outside the World"):
+        fx.world_config_layers(world)
 
 
 # --- acceptance: a port that prints the right stdout but skips the effect ----------------------

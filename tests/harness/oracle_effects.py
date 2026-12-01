@@ -11,19 +11,24 @@ A dumper is a ``Dumper``: a zero-argument callable returning TEXT, plus ``loosen
 ``{name: fingerprint}`` map of everything it throws away or rewrites (ADR Decision 9 rule 3:
 loosening is never invisible). ``record_case`` stores the map in the case entry (covered by the
 digest), ``replay_case`` prints the names on the first line of the verdict and refuses a dumper
-whose map differs from the recorded one. Declared loosenings are:
+whose map differs from the recorded one. A plain callable with no ``loosenings`` is never read as
+"loosens nothing": ``oracle_cases.dumper_loosenings`` records it as
+``effects:undeclared:effects_dumper``, and ``compose`` records a plain section as
+``effects:undeclared:<section>``. The declared loosenings are:
 
 * ``effects:normalizer:<name>``  an ``oracle_normalizers`` rewrite (with its fingerprint);
 * ``effects:scrub:<label>``      a fixture root (a World's tmp dir ...) replaced by a label;
 * ``effects:volatile-keys``      bead keys dropped (clock readings, content revisions);
-* ``effects:drop_keys`` / ``effects:skip_paths``  request-log keys and paths the caller removed;
-* ``effects:alias-ids`` / ``effects:alias-oids``  random ids and git object names replaced by
-  ordinals (equal stays equal, different stays different, order of first sight is fixed);
+* ``effects:drop_keys=<keys>`` / ``effects:skip_paths=<paths>``  request-log body keys (at any
+  depth) and request paths the caller removed;
+* ``effects:alias-ids``          random bead and gate ids replaced by ordinals (``bead-N`` ...);
 * ``effects:fixture-id:<label>``  a bead id the caller pinned to a label;
+* ``effects:alias-oids``         git object names replaced by ordinals (``commit-N`` ...);
 * ``effects:git-config-denylist``  the platform-dependent git keys left out (all else is kept);
-* ``effects:yaml-parsed``        config layers compared as parsed data, not bytes.
-
-A plain callable put into ``compose`` is declared ``effects:undeclared:<section>``.
+* ``effects:git-config-volatile:<key>``  a git-config key that must exist but whose value is
+  masked (a per-run claim incarnation);
+* ``effects:yaml-parsed``        config layers compared as parsed data (ruamel, YAML 1.2, as bh
+  parses them), not bytes: comments, key order and quoting style are not effects, types are.
 
 Every dumper is deterministic and read-only. An unreadable fixture (a failing ``git`` or ``bd``
 read) raises ``OracleError``; it never dumps as empty. Only the fixture is read: a
@@ -35,8 +40,10 @@ fixture, opens the network or touches a live hive.
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -45,11 +52,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from harness import beads
 from harness import oracle_normalizers as norms
+from harness.oracle_cases import dumper_loosenings
 from harness.oracle_errors import OracleError
 
 __all__ = [
@@ -71,8 +80,9 @@ __all__ = [
     "world_config_layers",
 ]
 
-#: What a layer that does not exist dumps as, so "the port never wrote the file" is a difference.
-ABSENT = "<absent>"
+#: What a layer that does not exist dumps as (a tag no parsed document can produce), so "the port
+#: never wrote the file" is a difference.
+ABSENT: Mapping[str, Any] = {"!absent": True}
 
 #: Normalizers the bead and config dumpers apply unless told otherwise. By name; each one is a
 #: declared loosening. Git and request-log dumpers apply none by default.
@@ -149,8 +159,15 @@ def _finish(text: str, normalize: Sequence[str], scrub: Mapping[str, str] | None
 
 
 def canonical(value: Any) -> str:
-    """Stable JSON: sorted keys, two-space indent, trailing newline."""
-    return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False, default=str) + "\n"
+    """Stable JSON: sorted keys, two-space indent, trailing newline.
+
+    JSON types only. Nothing is stringified behind the caller's back (a date and the string of a
+    date would dump alike), so a value with no JSON form raises ``OracleError``.
+    """
+    try:
+        return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    except (TypeError, ValueError) as exc:
+        raise OracleError(f"effects dump has a value with no JSON form: {exc}") from exc
 
 
 def _strip(value: Any, drop: frozenset[str]) -> Any:
@@ -165,15 +182,13 @@ def compose(**sections: Callable[[], str]) -> Dumper:
     """One effects dumper out of named sections, e.g. ``compose(beads=..., git=...)``.
 
     The sections render under ``== name ==`` headers in name order, so adding a section later is a
-    visible difference. The loosenings of all sections are merged; two sections declaring the same
-    name with different fingerprints raise ``OracleError``.
+    visible difference. The loosenings of all sections are merged (a plain callable is
+    ``effects:undeclared:<section>``); two sections declaring the same name with different
+    fingerprints raise ``OracleError``.
     """
     merged: dict[str, str] = {}
     for name, section in sections.items():
-        declared = getattr(section, "loosenings", None)
-        if declared is None:
-            declared = {f"effects:undeclared:{name}": _fp("undeclared", name)}
-        for key, fingerprint in declared.items():
+        for key, fingerprint in dumper_loosenings(section, name).items():
             if merged.setdefault(key, fingerprint) != fingerprint:
                 raise OracleError(f"sections declare different {key!r} loosenings")
 
@@ -469,23 +484,79 @@ def world_config_layers(world: Any) -> dict[str, Path]:
     """The real config layer files of a ``World``: host ``config.yaml`` (``BH_CONFIG``) and the
     fleet layer at ``config.fleet_path()`` (``<BH_HOME>/hq/fleet.yaml``).
 
-    The fleet path is asked of ``beadhive.config`` in a child process under the current (World)
-    environment, so it is the path ``bh`` itself resolves and the harness takes no import
-    dependency on the config module (the config consumer ceiling counts importers). Call it while
-    the World's environment is applied, as the ``world`` fixture does."""
+    The fleet path is asked of ``beadhive.config`` in a child process, so it is the path ``bh``
+    itself resolves and the harness takes no import dependency on the config module (the config
+    consumer ceiling counts importers). The child gets the World's ``BH_HOME`` and ``BH_CONFIG``
+    explicitly, whatever the ambient environment says, and a path outside ``world.tmp`` raises
+    ``OracleError``: a dumper must never read a live host's config."""
+    env = {**os.environ, "BH_HOME": str(world.home), "BH_CONFIG": str(world.cfg_path)}
     done = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from beadhive import config; print(config.fleet_path())",
-        ],
+        [sys.executable, "-c", "from beadhive import config; print(config.fleet_path())"],
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
     if done.returncode != 0 or not done.stdout.strip():
         raise OracleError(f"cannot resolve the fleet layer path: {done.stderr.strip()}")
-    return {"host": Path(world.cfg_path), "fleet": Path(done.stdout.strip().splitlines()[-1])}
+    layers = {"host": Path(world.cfg_path), "fleet": Path(done.stdout.strip().splitlines()[-1])}
+    root = Path(world.tmp).resolve()
+    for name, path in layers.items():
+        if not path.resolve().is_relative_to(root):
+            raise OracleError(f"config layer {name} resolves outside the World: {path}")
+    return layers
+
+
+def _yaml_key(key: Any) -> str:
+    """A mapping key as a JSON string that keeps its YAML type: a string as itself (one leading
+    ``!`` doubled, so it never reads as a tag), anything else as ``!<type> <value>``."""
+    if isinstance(key, str):
+        return "!" + key if key.startswith("!") else key
+    if key is None:
+        return "!null"
+    if isinstance(key, bool):
+        return f"!bool {str(key).lower()}"
+    if isinstance(key, int):
+        return f"!int {key}"
+    if isinstance(key, float):
+        return f"!float {key!r}"
+    if isinstance(key, dt.date):
+        return f"!timestamp {key.isoformat()}"
+    raise OracleError(f"config layer key {key!r} of type {type(key).__name__} has no JSON form")
+
+
+def _yaml_typed(value: Any) -> Any:
+    """Parsed YAML as JSON without erasing a type: JSON's own types pass through; a timestamp,
+    binary, set or ordered map becomes a one-key ``{"!<tag>": ...}`` mapping (real keys that start
+    with ``!`` are escaped by ``_yaml_key``); anything else raises ``OracleError``."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dt.date):  # datetime is a date
+        return {"!timestamp": value.isoformat()}
+    if isinstance(value, bytes):
+        return {"!binary": base64.b64encode(value).decode()}
+    if isinstance(value, (set, frozenset)):
+        return {"!set": sorted(_yaml_key(v) for v in value)}
+    if isinstance(value, dict):
+        if type(value) is not dict:  # ``!!omap``: the order is part of the value
+            return {"!omap": [[_yaml_key(k), _yaml_typed(v)] for k, v in value.items()]}
+        return {_yaml_key(k): _yaml_typed(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_yaml_typed(v) for v in value]
+    if isinstance(value, tuple):  # ``!!pairs``
+        return {"!pairs": [_yaml_typed(v) for v in value]}
+    raise OracleError(f"config layer value of type {type(value).__name__} has no JSON form")
+
+
+def _parse_layer(text: str) -> Any:
+    """One layer as bh parses it: ruamel ``YAML(typ="safe")`` (YAML 1.2, so ``yes`` is a string
+    and ``017`` is 17), typed by ``_yaml_typed``. Unparseable text (a duplicate key ...) dumps as
+    ``{"!unparseable": <text>}``."""
+    try:
+        parsed = YAML(typ="safe").load(text)
+    except YAMLError:
+        return {"!unparseable": text}
+    return _yaml_typed(parsed)
 
 
 def config_layers_dump(
@@ -496,26 +567,24 @@ def config_layers_dump(
 ) -> Dumper:
     """Dump each named config layer (host ``config.yaml``, ``fleet.yaml`` ...) as parsed data.
 
-    Parsed, so a reordered or re-commented file is not an effect (declared ``effects:yaml-parsed``);
-    a missing layer is ``ABSENT`` so a port that never wrote it differs from one that did. An
-    unparseable layer dumps its raw text.
+    Parsed the way bh parses it (``_parse_layer``), so a reordered or re-commented file is not an
+    effect (declared ``effects:yaml-parsed``) while a change of type is: ``yes`` against ``true``,
+    ``017`` against ``0o17``, a date against the quoted string of a date, an int key against a
+    string key. A missing layer is ``ABSENT`` so a port that never wrote it differs from one that
+    did.
     """
 
     def dump() -> str:
         out: dict[str, Any] = {}
         for name, path in sorted(layers.items()):
             if not Path(path).is_file():
-                out[name] = ABSENT
+                out[name] = dict(ABSENT)
                 continue
-            text = Path(path).read_text(encoding="utf-8")
-            try:
-                out[name] = yaml.safe_load(text)
-            except yaml.YAMLError:
-                out[name] = {"raw": text}
+            out[name] = _parse_layer(Path(path).read_text(encoding="utf-8"))
         return _finish(canonical(out), normalize, scrub)
 
     declared = {
-        "effects:yaml-parsed": _fp("yaml-parsed"),
+        "effects:yaml-parsed": _fp("yaml-parsed", "ruamel-safe-1.2", "typed-1"),
         **_norm_loosenings(normalize),
         **_scrub_loosenings(scrub),
     }
