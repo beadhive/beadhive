@@ -36,13 +36,14 @@ def _just(cwd: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedPro
     )
 
 
-def _fake_cargo_dir(tmp_path: Path) -> tuple[Path, Path]:
-    """A PATH dir whose ``cargo`` logs its argv and succeeds (no toolchain needed)."""
+def _fake_cargo_dir(tmp_path: Path, fail_on: str | None = None) -> tuple[Path, Path]:
+    """A PATH dir whose ``cargo`` logs its argv and succeeds, or exits 1 when argv has *fail_on*."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "cargo.log"
     cargo = bin_dir / "cargo"
-    cargo.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{log}"\n')
+    failing = f'case " $* " in *" {fail_on} "*) exit 1;; esac\n' if fail_on else ""
+    cargo.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{log}"\n{failing}')
     cargo.chmod(cargo.stat().st_mode | stat.S_IXUSR)
     return bin_dir, log
 
@@ -92,11 +93,13 @@ def test_attest_rust_runs_the_four_leaves_in_a_throwaway_workspace(tmp_path: Pat
 
 
 def _real_toolchain_gap() -> str | None:
-    if shutil.which("cargo") is None:
+    """Why the real ``rust-test`` leaf cannot run here (it needs only a working cargo)."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
         return "cargo is not installed"
-    for tool in ("cargo-clippy", "cargo-deny"):
-        if shutil.which(tool) is None:
-            return f"{tool} is not installed"
+    probe = subprocess.run([cargo, "--version"], capture_output=True, text=True, check=False)
+    if probe.returncode != 0:
+        return "cargo has no usable default toolchain (rustup default not set)"
     return None
 
 
@@ -118,11 +121,12 @@ def test_real_cargo_runs_test_leaf_in_a_throwaway_workspace(tmp_path: Path) -> N
     assert result.returncode == 0, result.stderr
 
 
-def _wiring(path_dir: Path) -> dict[str, str | None]:
+def _wiring(path_dir: Path, **extra: str) -> dict[str, str | None]:
     """Source rust-env.sh under a PATH of only *path_dir* and report the resulting variables."""
     script = (
         f'. "{RUST_ENV}"\n'
-        "for v in RUSTC_WRAPPER CARGO_INCREMENTAL CARGO_BUILD_JOBS SCCACHE_CACHE_SIZE; do\n"
+        "for v in RUSTC_WRAPPER CARGO_INCREMENTAL CARGO_BUILD_JOBS SCCACHE_CACHE_SIZE\\\n"
+        "  SCCACHE_BASEDIRS; do\n"
         '  if [ "${!v+set}" = set ]; then echo "$v=${!v}"; else echo "$v=<unset>"; fi\n'
         "done\n"
     )
@@ -132,7 +136,7 @@ def _wiring(path_dir: Path) -> dict[str, str | None]:
         [bash, "-c", script],
         capture_output=True,
         text=True,
-        env={"PATH": str(path_dir), "HOME": str(path_dir)},
+        env={"PATH": str(path_dir), "HOME": str(path_dir), **extra},
         check=True,
     )
     pairs = (line.split("=", 1) for line in result.stdout.splitlines())
@@ -174,4 +178,36 @@ def test_rust_reservation_matches_the_key_spec() -> None:
     assert dict(reservation.pools) == {}
     assert DEFAULT_EXPECTED_SECONDS["rust"] == 20.0
     # CARGO_BUILD_JOBS is pinned to cpu_max so cargo cannot oversubscribe the grant.
-    assert 'CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"' in RUST_ENV.read_text()
+    assert "${BH_GRANT_CPUS:-4}" in RUST_ENV.read_text()
+
+
+def test_pants_build_files_carry_no_rust_attest_tag() -> None:
+    build_text = "\n".join(path.read_text() for path in ROOT.rglob("BUILD"))
+    assert "attest:rust" not in build_text
+
+
+@needs_bash
+def test_rust_env_unsets_inherited_empty_variables(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    got = _wiring(empty, CARGO_INCREMENTAL="", RUSTC_WRAPPER="")
+
+    assert got["CARGO_INCREMENTAL"] is None
+    assert got["RUSTC_WRAPPER"] is None
+
+
+@needs_bash
+def test_rust_env_honours_the_grant_and_an_inherited_basedirs(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sccache = bin_dir / "sccache"
+    sccache.write_text("#!/bin/sh\n")
+    sccache.chmod(sccache.stat().st_mode | stat.S_IXUSR)
+
+    granted = _wiring(bin_dir, BH_GRANT_CPUS="3", SCCACHE_BASEDIRS="/keep/me")
+    explicit = _wiring(bin_dir, BH_GRANT_CPUS="3", CARGO_BUILD_JOBS="7")
+
+    assert granted["CARGO_BUILD_JOBS"] == "3"
+    assert granted["SCCACHE_BASEDIRS"] == "/keep/me"
+    assert explicit["CARGO_BUILD_JOBS"] == "7"

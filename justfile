@@ -240,6 +240,11 @@ attest-rust:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ ! -f Cargo.toml ]; then
+        # A check that cannot run fails (ADR Decision 9 rule 4): Rust sources without a root manifest.
+        if [ -e crates ] || [ -e Cargo.lock ]; then
+            echo "attest-rust: crates/ or Cargo.lock exists without a root Cargo.toml; cannot check" >&2
+            exit 1
+        fi
         echo "attest-rust: no Cargo workspace (no Cargo.toml at the repo root); nothing to check"
         exit 0
     fi
@@ -255,13 +260,17 @@ rust-fmt:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
-    cargo "+nightly-$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)" fmt --all
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all
 
 rust-fmt-check:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
-    cargo "+nightly-$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)" fmt --all -- --check
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all -- --check
 
 rust-lint:
     #!/usr/bin/env bash

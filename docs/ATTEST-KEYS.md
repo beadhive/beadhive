@@ -129,8 +129,8 @@ above revert one feature each; `work.attest.impact.backend: native-full` (see
 
 ### Fleet example: the approved bh profiles
 
-This is hive bh's operator-selected policy (2026-10-14), after the configurable-profile fix
-(0.25.1), published at HQ revision `i0tfpfh7u0qj46cktgmtn3dat8jp5sol`.
+This is a dated snapshot (2026-10-14, before the `rust` key) of hive bh's operator-selected
+policy, after the configurable-profile fix (0.25.1), published at HQ revision `i0tfpfh7u0qj46cktgmtn3dat8jp5sol`.
 `fast` and `inner` are this hive's subset names, not prescribed profiles.
 Wall times were measured at `2e60e00f`.
 
@@ -216,13 +216,15 @@ attestation without interpreting key evidence as aggregate proof.
 
 The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Decision 10 of
 `docs/design/rust-front-end-python-payload-adr.md`). With no root `Cargo.toml` it prints
-`no Cargo workspace` and exits 0, so it is safe on a tree that predates the workspace. With one it
+`no Cargo workspace` and exits 0, so it is safe on a tree that predates the workspace; a `crates/`
+directory or `Cargo.lock` without a root `Cargo.toml` fails instead. With a root manifest it
 runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rust-lint`, `rust-test`
 and `rust-deny`, each sourcing `scripts/rust-env.sh`. That helper wires sccache lazily:
 `CARGO_INCREMENTAL=0` only when a wrapper resolves, otherwise it stays unset, and
-`CARGO_BUILD_JOBS` is pinned to the key's reservation (2 to 4 CPUs, 2048 MB). Publish the key and
-add it to the `fast` and `inner` subsets in the same step as the first `crates/` commit; an active
-key without its recipe, or a recipe without its catalog entry, trips the drift check.
+`CARGO_BUILD_JOBS` follows the broker grant (`BH_GRANT_CPUS`), else 4 (the key reserves 2 to 4
+CPUs, 2048 MB). Publish the key and add it to the `fast` and `inner` subsets in the same sitting
+as this recipe lands on main (M1.0, bh-wln2rd); an active key without its recipe, or a recipe
+without its catalog entry, trips the drift check.
 
 `packages` owns the template, Beads client, core, plugins, and worktrees distributions. The
 template in `packages/_template` gives each package recursive source, resource, and test
