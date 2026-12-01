@@ -98,6 +98,35 @@ class CommandResult:
 Runner = Callable[[Sequence[str]], CommandResult]
 EffectsDumper = Callable[[], str]
 
+#: The loosening a dumper with no ``loosenings`` attribute is recorded under: ``<prefix>:<name>``.
+UNDECLARED_LOOSENING = "effects:undeclared"
+
+
+def undeclared_loosening(name: str) -> dict[str, str]:
+    """The loosening map of a dumper that declares nothing: one ``effects:undeclared:<name>``."""
+    key = f"{UNDECLARED_LOOSENING}:{name}"
+    return {key: hashlib.sha256(key.encode()).hexdigest()}
+
+
+def dumper_loosenings(dumper: EffectsDumper | None, name: str = "effects_dumper") -> dict[str, str]:
+    """What ``dumper`` loosens, as ``{name: fingerprint}`` (ADR Decision 9 rule 3).
+
+    An ``oracle_effects.Dumper`` declares its map; an empty map means it loosens nothing. A plain
+    callable has no ``loosenings`` and may rewrite anything, so it is NEVER read as "loosens
+    nothing": it is ``effects:undeclared:<name>``, recorded and printed like any other loosening.
+    A ``loosenings`` that is not a ``{str: str}`` mapping raises ``OracleError``.
+    """
+    if dumper is None:
+        return {}
+    declared = getattr(dumper, "loosenings", None)
+    if declared is None:
+        return undeclared_loosening(name)
+    if not isinstance(declared, Mapping) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in declared.items()
+    ):
+        raise OracleError(f"{name}: 'loosenings' must map names to fingerprints")
+    return dict(declared)
+
 
 @dataclass(frozen=True)
 class Provenance:
@@ -378,7 +407,10 @@ def record_case(
     or the second run sees the first run's effects. ``normalizers`` are names from
     ``oracle_normalizers.REGISTRY`` (or those registered objects). A non-zero exit must have a
     defined error kind (``oracle_kinds``): a ``✗ <Type>:`` token, or ``bd_passthrough=True`` for a
-    bd-passthrough failure; otherwise it is refused (``UnclassifiedError``).
+    bd-passthrough failure; otherwise it is refused (``UnclassifiedError``). ``effects_dumper`` is
+    called after EVERY run (before the next reset) and the dumps must agree; what it loosens
+    (``dumper_loosenings``, ``effects:undeclared:effects_dumper`` for a plain callable) is recorded
+    in the entry and covered by the digest.
     """
     if runs < 2:
         raise OracleError("the two-runs rule needs at least 2 runs")
@@ -395,6 +427,7 @@ def record_case(
     op = _catalog_operation(operation, release, wire_root)
     _check_args_match_operation(op, args)
 
+    loosenings = dumper_loosenings(effects_dumper)
     results = []
     dumps: list[str] = []
     for i in range(runs):
@@ -447,7 +480,7 @@ def record_case(
         stdout=stdout,
         stderr=stderr,
         effects=dumps[0] if dumps else "",
-        effects_loosenings=dict(getattr(effects_dumper, "loosenings", None) or {}),
+        effects_loosenings=loosenings,
         provenance=Provenance(operation, release, payload_version(), minor),
         normalizers=tuple(n.name for n in chosen),
         error_kind=error_kind,
@@ -679,7 +712,9 @@ def replay_case(
     The live stdout and stderr are rewritten with the normalizers RECORDED in the entry (by name,
     from the registry) before an exact comparison; the recorded files were rewritten the same way.
     A recorded name that is not registered fails in verification, before anything runs. Every
-    normalizer applied is flagged on the first line of the verdict.
+    normalizer applied is flagged on the first line of the verdict, and so is every recorded effects
+    loosening. The ``effects_dumper`` must declare exactly the recorded loosenings (a plain callable
+    declares ``effects:undeclared:effects_dumper``), or the replay fails before it is called.
     """
     report = Report()
     try:
@@ -723,7 +758,7 @@ def replay_case(
     if case.effects and effects_dumper is None:
         report.problems.append(f"{label}: effects recorded but no dumper supplied")
     elif effects_dumper is not None:
-        declared = dict(getattr(effects_dumper, "loosenings", None) or {})
+        declared = dumper_loosenings(effects_dumper)
         if declared != dict(case.effects_loosenings):
             report.problems.append(
                 f"{label}: effects dumper declares loosenings {sorted(declared)} but the case "

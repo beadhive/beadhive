@@ -257,6 +257,34 @@ def test_a_dumper_declaring_other_loosenings_than_recorded_is_refused(tmp_path):
         assert not report.ok and "declares loosenings" in report.summary()
 
 
+def test_a_bare_callable_dumper_is_recorded_and_flagged_as_undeclared(tmp_path):
+    state = {"due": "2026-12-02T00:00:00Z"}
+
+    def bare():  # rewrites a timestamp and declares nothing
+        return fx._finish(fx.canonical(state), fx.BEAD_NORMALIZERS, None)
+
+    run = lambda args: oc.CommandResult(0, "ok\n", "")  # noqa: E731
+    case = oc.record_case(
+        tmp_path / "c",
+        name="x",
+        operation="config.path",
+        args=["config", "path"],
+        runner=run,
+        effects_dumper=bare,
+    )
+    assert set(case.effects_loosenings) == {"effects:undeclared:effects_dumper"}
+    state["due"] = "2031-01-01T00:00:00Z"
+    report = oc.replay_case(tmp_path / "c" / "config.path", "x", run, effects_dumper=bare)
+    first = report.summary().splitlines()[0]
+    assert first.startswith("FLAGGED[") and "effects:undeclared:effects_dumper" in first
+    entry = json.loads((tmp_path / "c" / "config.path" / "cases.json").read_text())["cases"]["x"]
+    assert "effects:undeclared:effects_dumper" in entry["effects_loosenings"]
+    declared = oc.replay_case(
+        tmp_path / "c" / "config.path", "x", run, effects_dumper=fx.Dumper(bare, {})
+    )
+    assert not declared.ok  # a Dumper that declares nothing is not the undeclared callable
+
+
 def test_recording_refuses_effects_that_differ_between_runs(tmp_path):
     import itertools
 
