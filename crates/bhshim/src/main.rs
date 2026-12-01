@@ -256,7 +256,14 @@ mod sig {
     extern "C" fn handler(sig: i32, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
         // A terminal-generated signal (Ctrl-C) already reached the child's process group; only a
         // kill(2)-style signal aimed at the shim alone is forwarded.
-        let from_tty = unsafe { (*info).si_code } == libc::SI_KERNEL;
+        // Linux marks a terminal-generated signal SI_KERNEL; macOS has no such constant, so there
+        // a signal is forwarded only when kill(2) sent it (SI_USER). bh-jq2kyn: first compiled on
+        // macOS by the release dry run; its runtime behaviour there is still untested.
+        let code = unsafe { (*info).si_code };
+        #[cfg(target_os = "linux")]
+        let from_tty = code == libc::SI_KERNEL;
+        #[cfg(not(target_os = "linux"))]
+        let from_tty = code != libc::SI_USER;
         let c = CHILD.load(Ordering::SeqCst);
         if c > 0 && !from_tty {
             unsafe { libc::kill(c, sig) };
