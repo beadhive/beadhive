@@ -6,15 +6,20 @@ against a World-built fixture hive and runs only inside ``scripts/hermetic.sh``.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import os
+import re
 import sys
 import tomllib
+import uuid
 from pathlib import Path
 
 import pytest
 
 from harness import oracle_cases as oc
+from harness import oracle_normalizers as on
 
 WIRE = oc.latest_wire_release()
 
@@ -438,6 +443,12 @@ def test_format_version_lookalikes_fail(tmp_path):
         assert not oc.verify_corpus(tmp_path).ok
 
 
+WT = "/home/u/.beadhive/worktrees/github/o/r/bh-7fq9mp"
+S256 = hashlib.sha256(b"x").hexdigest()
+S1 = hashlib.sha1(b"x").hexdigest()
+MD5 = hashlib.md5(b"x").hexdigest()
+UUID = uuid.UUID(int=0x1234567890ABCDEF1234567890ABCDEF)
+
 NORMALIZER_CASES = {
     "timestamp": [
         ("at 2026-12-01T10:03:07Z x", "at <TIMESTAMP> x"),
@@ -446,57 +457,142 @@ NORMALIZER_CASES = {
         ("2026-12-01T23:59:59-0500", "<TIMESTAMP>"),
     ],
     "lease": [
-        ("Lease: expires in 4 mins (heartbeat just now)", "Lease: <LEASE> (heartbeat just now)"),
-        ("expires in 30 seconds", "<LEASE>"),
+        (
+            "Lease: expires in 4 mins (heartbeat just now)",
+            "Lease: expires in <LEASE> (heartbeat just now)",
+        ),
+        ("lease expires in 30 seconds", "lease expires in <LEASE>"),
         ('lease_expires_at: "x1"', 'lease_expires_at: "<LEASE>"'),
         ("lease_expires_at=1764583000,", "lease_expires_at=<LEASE>,"),
+        ('{"lease_expires_at": "2026-12-01T10:00:00Z"}', '{"lease_expires_at": "<LEASE>"}'),
     ],
     "revision-hash": [
-        ("a" * 40, "<REVISION>"),
-        ("b" * 64, "<REVISION>"),
+        ("a1" * 20, "<REVISION>"),
+        ("see " + "b2" * 20 + " ok", "see <REVISION> ok"),
         ("at 1e569d2f0a done", "at 1e569d2f0a done"),
         ("commit 1e569d2f0a done", "commit <REVISION> done"),
+        ('"commit": "1e569d2f"', '"commit": "<REVISION>"'),
         ("rev=0123abc", "rev=<REVISION>"),
         ("dolt s7k0j8r4bi5ge3d6q1v2h9u0p4m8c1n3", "dolt <REVISION>"),
     ],
     "worktree-path": [
-        ("at /home/u/.beadhive/worktrees/gh/o/r/bh-7fq9mp now", "at <WORKTREE> now"),
-        ("cd '/x/worktrees/a/b/c'", "cd '<WORKTREE>'"),
-        ("worktrees/relative", "worktrees/relative"),
+        (f"at {WT} now", "at <WORKTREE> now"),
+        (f"{WT}/src/a.py:12: error", "<WORKTREE>/src/a.py:12: error"),
+        ("cd '/x/worktrees/gh/o/r/bh-7fq9mp.1/x'", "cd '<WORKTREE>/x'"),
     ],
 }
 
+# Per-normalizer must-not-touch text: bead ids, content digests, uuids, dates, non-bh dirs,
+# a null lease. Every normalizer is run over ALL of it, not only its own list.
 ORDINARY_TEXT = [
     "",
     "plain text, nothing volatile\n",
     "version 0.35.1 on 2026-12-01\n",
+    "Created: 2026-12-01 \u00b7 Started: 2026-12-01\n",
     "/home/user/.config/bh/config.yaml\n",
     "commit added and merged\n",
     "deadbeef cafe 12345\n",
     '{"ok": true, "n": 3}\n',
+    "bh-xk9y1k bh-7fq9mp.1 bh-3pt7x8 hq-vbha bh-ez4hp4\n",
+    "elapsed 00:01:02 at 2026-12-01 10:03\n",
+    "12026-12-01 10:03:07 and 2026-12-01T10:03:079\n",
+    f'{{"digest": "sha256:{S256}"}}\n',
+    f"sha256:{S256} sha256={S256}\n",
+    f'{{"sha1": "{S1}"}} sha1:{S1}\n',
+    f'{{"md5": "{MD5}"}} md5={MD5} checksum: {S1}\n',
+    f"session {UUID.hex} id {UUID}\n",
+    "x-" + "a1" * 20 + " " + "abcdefabcdefabcdefabcdefabcdef12\n",
+    "rev 20261201, revision 12345678 of schema, commit 1234567, sha 0000000, commit abcdefa\n",
+    "1e569d2f chore(merge): bead bh-ez4hp4\n",
+    "Lease: expires expired (heartbeat 57 mins ago)\n",
+    "token expires in 3 days; cert expires in 5 min\n",
+    '{"lease_expires_at": null, "a": {"lease_expires_at": false}}\n',
+    '{"my_lease_expires_at": 5, "xlease_expires_at": "2026"}\n',
+    "~/.beadhive/worktrees/x/y/bh-1 $HOME/worktrees/x/y/z/bh-1 /a/myworktrees/b/c/d/bh-1\n",
+    "file:///x/worktrees/a/b/c/bh-1 /repo/docs/worktrees/README.md worktrees/a/b/c/bh-1\n",
+    "/repo/worktrees/notes/bh-7fq9mp\n",
 ]
 
 
 @pytest.mark.parametrize("name", sorted(NORMALIZER_CASES))
 def test_each_normalizer_rewrites_its_shape_only(name):
-    from harness import oracle_normalizers as on
-
     norm = on.REGISTRY[name]
     assert norm.name == name
     for text, want in NORMALIZER_CASES[name]:
         assert norm(text) == want, text
         assert norm(norm(text)) == norm(text)  # idempotent, deterministic
-    on.assert_not_blanket(norm, ORDINARY_TEXT)
-    # The date alone, with no time, is not a timestamp: the normalizer cannot eat dates.
+
+
+@pytest.mark.parametrize("name", sorted(NORMALIZER_CASES))
+def test_no_normalizer_touches_ordinary_or_adversarial_text(name):
+    on.assert_not_blanket(on.REGISTRY[name], ORDINARY_TEXT)
+
+
+def test_worktree_normalizer_keeps_the_suffix_and_only_bh_roots():
+    norm = on.REGISTRY["worktree-path"]
+    a, b = norm(f"{WT}/src/a.py"), norm(f"{WT}/src/b.py")
+    assert (a, b) == ("<WORKTREE>/src/a.py", "<WORKTREE>/src/b.py")
+    assert norm(f"{WT}/src/a.py and {WT}/src/b.py") == "<WORKTREE>/src/a.py and <WORKTREE>/src/b.py"
+
+
+def test_timestamp_needs_a_time_and_whole_digit_runs():
+    norm = on.REGISTRY["timestamp"]
     assert norm("2026-12-01") == "2026-12-01"
+    assert norm("12026-12-01 10:03:07") == "12026-12-01 10:03:07"
 
 
-def test_registry_is_closed_and_blanket_guard_bites():
-    from harness import oracle_normalizers as on
-
+def test_registry_is_closed_read_only_and_names_match():
     assert set(on.REGISTRY) == {"timestamp", "lease", "revision-hash", "worktree-path"}
+    with pytest.raises(TypeError):
+        on.REGISTRY["extra"] = on.REGISTRY["lease"]  # type: ignore[index]
     with pytest.raises(on.UnknownNormalizer):
         on.resolve(["timestamp", "everything"])
-    wildcard = on.RegexNormalizer("all", __import__("re").compile(r".+", 16), "<X>")
+    assert on.UnknownNormalizer is oc.UnknownNormalizer
+    wildcard = on.RegexNormalizer("all", re.compile(r".+", re.S), "<X>")
     with pytest.raises(AssertionError):
         on.assert_not_blanket(wildcard, ORDINARY_TEXT)
+
+
+# Golden pins: a changed pattern must bump its version AND this table, on purpose (bh-7fq9mp S1).
+GOLDEN_FINGERPRINTS = {
+    "lease": ("c67df8573b1add45aacbcafaec5ed25d1dab693d17d10705e6f419878fe8e44b"),
+    "revision-hash": ("2c8e2b84878a66d57290b1e889c154d2f49a78295868dc6bd016a40a04642cee"),
+    "timestamp": ("6a15642ad410acda7c7c30bca570fbb5ee4f8fa8c3253f1f75a9303b4c1f1b7f"),
+    "worktree-path": ("f6930c876ca0cf138ae46ab13afe7e57d522dba4c734eb0a4fbf46e2c6792221"),
+}
+
+
+def test_pattern_fingerprints_are_pinned():
+    got = {n: on.fingerprint(on.REGISTRY[n]) for n in sorted(on.REGISTRY)}
+    assert got == GOLDEN_FINGERPRINTS, got
+
+
+def test_changed_normalizer_pattern_fails_verify_and_replay(tmp_path, monkeypatch):
+    record(tmp_path, fake(stderr=STAMP_A), normalizers=["timestamp"])
+    folder = tmp_path / "config.path"
+    assert oc.verify_corpus(tmp_path).ok
+    widened = dataclasses.replace(on.REGISTRY["timestamp"], pattern=re.compile(r"\d+"))
+    monkeypatch.setattr(on, "REGISTRY", {**on.REGISTRY, "timestamp": widened})
+    ran = fake(stderr=STAMP_A)
+    report = oc.replay_case(folder, "plain", ran)
+    assert not report.ok
+    assert ran.calls == []
+    assert any("fingerprints differ" in p for p in report.problems)
+    assert not oc.verify_corpus(tmp_path).ok
+
+
+def test_missing_or_edited_fingerprint_fails(tmp_path):
+    record(tmp_path, fake(), normalizers=["timestamp"])
+    _edit_index(tmp_path, lambda i: i["cases"]["plain"].pop("normalizer_fingerprints"))
+    assert not oc.verify_corpus(tmp_path).ok
+
+
+def test_reset_hook_runs_between_runs_only(tmp_path):
+    events = []
+
+    def run(args):
+        events.append("run")
+        return oc.CommandResult(0, "", "")
+
+    record(tmp_path, run, reset=lambda: events.append("reset"))
+    assert events == ["run", "reset", "run"]

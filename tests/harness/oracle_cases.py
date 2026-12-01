@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from harness import oracle_normalizers as norms
+from harness.oracle_errors import OracleError, UnknownNormalizer
 from harness.oracle_normalizers import Normalizer
 
 #: The Python minor every recording is pinned to (``.python-version``). Bumping it means a full
@@ -62,10 +63,6 @@ CASE_SUFFIXES = (".toml", ".stdout", ".stderr", ".effects")
 _REPO = Path(__file__).resolve().parents[2]
 WIRE_ROOT = _REPO / "docs" / "schemas" / "wire"
 PROVENANCE_KEYS = ("operation", "wire_release", "payload_version", "python_minor")
-
-
-class OracleError(Exception):
-    """Base class: the oracle refused to record or verify."""
 
 
 class FenceError(OracleError):
@@ -82,10 +79,6 @@ class SchemaViolation(OracleError):
 
 class UnstableRecording(OracleError):
     """Two runs of the same command differ after the named normalizers (unnamed noise)."""
-
-
-class UnknownNormalizer(OracleError):
-    """A recorded or requested normalizer name is not registered."""
 
 
 class UnknownOperation(OracleError):
@@ -333,10 +326,7 @@ def _resolve(normalizers: Sequence[str | Normalizer]) -> tuple[Normalizer, ...]:
     resolved: list[Normalizer] = []
     for item in normalizers:
         name = item if isinstance(item, str) else getattr(item, "name", None)
-        try:
-            (registered,) = norms.resolve([name])  # type: ignore[list-item]
-        except norms.UnknownNormalizer as exc:
-            raise UnknownNormalizer(str(exc)) from exc
+        (registered,) = norms.resolve([name])  # type: ignore[list-item]
         if not isinstance(item, str) and item is not registered:
             raise UnknownNormalizer(f"normalizer {name!r} is not the registered one")
         resolved.append(registered)
@@ -357,16 +347,19 @@ def record_case(
     expect_json: bool | None = None,
     normalizers: Sequence[str | Normalizer] = (),
     runs: int = 2,
+    reset: Callable[[], None] | None = None,
     effects_dumper: EffectsDumper | None = None,
 ) -> Case:
-    """Run ``args`` once through ``runner`` and write the case, its files and its digest.
+    """Run ``args`` ``runs`` times through ``runner`` and write the case, its files and its digest.
 
     Refused, with nothing written, when: the operation or argv is not in the catalog; the Python
     minor is not the pinned one; or ``--json`` stdout does not validate against the operation's
     wire schema (validated on the RAW stdout, before any normalizer rewrites it); or when the
     command run ``runs`` times (the TWO-RUNS rule, default 2, minimum 2) gives different status,
     stdout or stderr after the named normalizers. Noise that is not covered by a named normalizer
-    is a recording failure, never a silent wildcard. ``normalizers`` are names from
+    is a recording failure, never a silent wildcard. The runs share ONE fixture: a command that
+    mutates it (bh-4bq1ed, bh-0clmey) must pass ``reset``, called before every run after the first,
+    or the second run sees the first run's effects. ``normalizers`` are names from
     ``oracle_normalizers.REGISTRY`` (or those registered objects).
     """
     if runs < 2:
@@ -384,7 +377,11 @@ def record_case(
     op = _catalog_operation(operation, release, wire_root)
     _check_args_match_operation(op, args)
 
-    results = [runner(list(args)) for _ in range(runs)]
+    results = []
+    for i in range(runs):
+        if i and reset is not None:
+            reset()
+        results.append(runner(list(args)))
     result = results[0]
     wants_json = ("--json" in args) if expect_json is None else expect_json
     # Only a successful run owes the wire schema: an error exit prints a message, not the result.
@@ -436,7 +433,11 @@ def write_case(root: Path, case: Case) -> None:
     for suffix, data in files.items():
         (folder / f"{case.name}{suffix}").write_bytes(data)
     index = _read_index(folder)
-    entry: dict[str, Any] = {"normalizers": list(case.normalizers), **case.provenance.as_dict()}
+    entry: dict[str, Any] = {
+        "normalizers": list(case.normalizers),
+        "normalizer_fingerprints": norms.fingerprints(case.normalizers),
+        **case.provenance.as_dict(),
+    }
     entry["digest"] = case_digest(case.name, files, entry)
     index["cases"][case.name] = entry
     _write_index(folder, index)
@@ -533,9 +534,15 @@ def verify_folder(
             report.problems.append(f"{label}: 'normalizers' must be a list of names")
             continue
         try:
-            norms.resolve(recorded)
-        except norms.UnknownNormalizer as exc:
+            expected = norms.fingerprints(recorded)
+        except UnknownNormalizer as exc:
             report.problems.append(f"{label}: {exc}")
+            continue
+        if entry.get("normalizer_fingerprints") != expected:
+            report.problems.append(
+                f"{label}: normalizer fingerprints differ from the registry "
+                "(a pattern changed since the recording; re-record)"
+            )
             continue
         if note_normalizers:
             for n in recorded:
