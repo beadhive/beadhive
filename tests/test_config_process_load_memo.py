@@ -175,7 +175,7 @@ class _Recorder:
 
 @pytest.mark.parametrize(
     ("argv", "memoized"),
-    [(["work", "claim", "x"], True), (["host", "daemon"], False), (["mcp"], False)],
+    [(["plan", "show", "x"], True), (["host", "daemon"], False), (["mcp"], False)],
 )
 def test_the_entrypoint_opts_one_shot_verbs_in_before_the_tree_loads(
     monkeypatch, argv, memoized

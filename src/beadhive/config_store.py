@@ -21,10 +21,6 @@ from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
 from . import config_publish_signal
-from .hq_document_validation import (
-    DocumentValidationError,
-    validate_settings_mapping,
-)
 from .modules.config.adapters.yaml_store import RoundTripYamlStore, round_trip_yaml
 from .modules.config.application.resolution import deep_merge
 from .modules.config.domain.ports import ConfigScope, FleetConfigDocument
@@ -158,6 +154,11 @@ def load_path(api, path: Path, *, missing_ok: bool = False):
 
 
 def _validate_settings(api, document, *, scope: str) -> None:
+    # Imported on first validation, not with this module: the process entry point enters
+    # ``process_load_memo`` before any command tree is composed, and the validator's JSON Schema
+    # and contract graph belong to the config read itself, not to that startup (bh-bpi6ws).
+    from .hq_document_validation import DocumentValidationError, validate_settings_mapping
+
     # Preserve the canonical layer-qualified invalid/future version diagnostic
     # before the value-free raw-shape gate rejects the same document.
     api._assert_mutable_schema_version(document, scope)
