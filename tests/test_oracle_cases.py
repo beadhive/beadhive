@@ -129,31 +129,32 @@ def test_entry_without_files_and_missing_file_fail(tmp_path):
     assert any("missing files .stderr" in p for p in problems)
 
 
-def test_record_refused_under_other_python_minor(tmp_path):
+def test_record_refused_under_other_python_minor(tmp_path, monkeypatch):
+    monkeypatch.setattr(oc, "current_python_minor", lambda: "3.11")
     runner = fake()
     with pytest.raises(oc.PythonMinorError):
-        record(tmp_path, runner, python_minor="3.11")
+        record(tmp_path, runner)
     assert runner.calls == []
     assert list(tmp_path.iterdir()) == []
 
 
-def test_replay_under_other_python_minor_fails_unless_flagged(tmp_path):
+def test_replay_under_other_python_minor_fails_unless_flagged(tmp_path, monkeypatch):
     record(tmp_path, fake(stdout="s\n"))
     folder = tmp_path / "config.path"
-    refused = oc.replay_case(folder, "plain", fake(stdout="s\n"), running_minor="3.13")
+    monkeypatch.setattr(oc, "current_python_minor", lambda: "3.13")
+    refused = oc.replay_case(folder, "plain", fake(stdout="s\n"))
     assert not refused.ok
     assert any("running 3.13" in p for p in refused.problems)
-    flagged = oc.replay_case(
-        folder, "plain", fake(stdout="s\n"), running_minor="3.13", allow_minor_mismatch=True
-    )
+    flagged = oc.replay_case(folder, "plain", fake(stdout="s\n"), allow_minor_mismatch=True)
     assert flagged.ok
-    assert flagged.summary().startswith("FLAGGED: ")
+    assert flagged.summary().startswith("FLAGGED[allow-python-minor-mismatch]: ")
 
 
 def test_case_recorded_under_unpinned_minor_fails_verify(tmp_path, monkeypatch):
-    monkeypatch.setattr(oc, "PINNED_PYTHON_MINOR", "3.11")
-    record(tmp_path, fake(), python_minor="3.11")
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(oc, "PINNED_PYTHON_MINOR", "3.11")
+        patched.setattr(oc, "current_python_minor", lambda: "3.11")
+        record(tmp_path, fake())
     assert any("pinned" in p for p in oc.verify_corpus(tmp_path).problems)
 
 
@@ -232,6 +233,7 @@ def test_record_and_replay_real_bh_read_in_fence(tmp_path, world, monkeypatch):
     def runner(args):
         # bh logs a timestamped config warning on stderr. Named normalizers (bh-7fq9mp) will own
         # that noise; until they exist this test compares status and stdout only.
+        # TODO(bh-7fq9mp): drop this wrapper once the timestamp normalizer exists.
         result = real(args)
         return oc.CommandResult(result.status, result.stdout, "")
 
@@ -246,3 +248,80 @@ def test_record_and_replay_real_bh_read_in_fence(tmp_path, world, monkeypatch):
     folder = tmp_path / "corpus" / "config.path"
     assert oc.verify_corpus(tmp_path / "corpus").ok
     assert oc.replay_case(folder, "path", runner).ok
+
+
+def _edit_index(root, fn):
+    path = root / "config.path" / "cases.json"
+    index = json.loads(path.read_text())
+    fn(index)
+    path.write_text(json.dumps(index))
+
+
+def test_nonexistent_empty_and_caseless_corpus_fail(tmp_path):
+    assert not oc.verify_corpus(tmp_path / "nope").ok
+    (tmp_path / "empty").mkdir()
+    assert any("no operation folders" in p for p in oc.verify_corpus(tmp_path / "empty").problems)
+    (tmp_path / "empty" / "config.path").mkdir()
+    assert any("no cases" in p for p in oc.verify_corpus(tmp_path / "empty").problems)
+    assert oc.main(["verify", str(tmp_path / "nope")]) == 1
+
+
+def test_normalizers_extra_key_and_format_version_edits_fail(tmp_path):
+    for edit in (
+        lambda i: i["cases"]["plain"].__setitem__("normalizers", ["wildcard-everything"]),
+        lambda i: i["cases"]["plain"].__setitem__("extra", "x"),
+        lambda i: i.__setitem__("format_version", 99),
+    ):
+        root = tmp_path / str(id(edit))
+        record(root, fake())
+        _edit_index(root, edit)
+        assert not oc.verify_corpus(root).ok
+
+
+def test_case_rename_fails_on_digest(tmp_path):
+    record(tmp_path, fake())
+    folder = tmp_path / "config.path"
+    for suffix in oc.CASE_SUFFIXES:
+        (folder / f"plain{suffix}").rename(folder / f"renamed{suffix}")
+    _edit_index(tmp_path, lambda i: i["cases"].__setitem__("renamed", i["cases"].pop("plain")))
+    assert any("digest mismatch" in p for p in oc.verify_corpus(tmp_path).problems)
+
+
+def test_replay_compares_effects_and_requires_dumper(tmp_path):
+    record(tmp_path, fake(stdout="x\n"), effects_dumper=lambda: "bead open\n")
+    folder = tmp_path / "config.path"
+    missing = oc.replay_case(folder, "plain", fake(stdout="x\n"))
+    assert any("no dumper supplied" in p for p in missing.problems)
+    same = oc.replay_case(folder, "plain", fake(stdout="x\n"), effects_dumper=lambda: "bead open\n")
+    assert same.ok
+    drift = oc.replay_case(folder, "plain", fake(stdout="x\n"), effects_dumper=lambda: "closed\n")
+    assert any("effects differ" in p for p in drift.problems)
+
+
+def test_pinned_minor_matches_python_version_file():
+    version = (Path(__file__).resolve().parents[1] / ".python-version").read_text().strip()
+    assert ".".join(version.split(".")[:2]) == oc.PINNED_PYTHON_MINOR
+
+
+@pytest.mark.parametrize("cases", [["plain"], "x", {"plain": "x"}])
+def test_malformed_cases_json_reports_problem(tmp_path, cases):
+    record(tmp_path, fake())
+    _edit_index(tmp_path, lambda i: i.__setitem__("cases", cases))
+    assert not oc.verify_corpus(tmp_path).ok
+
+
+def test_toml_control_characters_round_trip(tmp_path):
+    arg = 'a\x7fb\x01c"d\\e'
+    record(tmp_path, fake(), args=["config", "path", arg])
+    spec = tomllib.loads((tmp_path / "config.path" / "plain.toml").read_text())
+    assert spec["args"] == ["config", "path", arg]
+
+
+def test_json_error_case_is_recordable(tmp_path):
+    record(
+        tmp_path,
+        fake(stderr="boom\n", status=1),
+        operation="hive.ready",
+        args=["hive", "ready", "--json"],
+    )
+    assert oc.verify_corpus(tmp_path).ok

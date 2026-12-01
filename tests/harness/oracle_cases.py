@@ -22,8 +22,11 @@ the catalog operation, the wire release, the payload version and the Python MINO
 CPython 3.12+ sums floats differently from 3.11 (``bh-n0tooh`` E4), so bytes differ across minors:
 a recording is refused under any minor but the pinned one (``PINNED_PYTHON_MINOR``), and a replay
 under another minor than the case was recorded under fails, loudly, unless the caller opts in.
+The minor is read from the running interpreter only; there is no override parameter.
 
-DIGEST. sha256 over the four files (by name, with lengths) and the canonical provenance. Verifying
+DIGEST. sha256 over the four files (by name, with lengths), the case name, the format version and
+the canonical JSON of the WHOLE ``cases.json`` entry minus the digest itself (provenance,
+normalizers, anything else), so no field of the entry can be edited unnoticed. Verifying
 a folder fails on a hand edit (digest mismatch), on a deleted digest entry (case files with no
 entry) and on an entry whose files are gone. There is no bypass: rust-anything's ``edit-accept``
 control passed silently, and ours must not (``bh-y2pzwq``).
@@ -126,7 +129,8 @@ class Report:
     """Result of verifying or replaying; ``ok`` is False when ``problems`` is non-empty.
 
     ``flags`` are loud-but-passing notes (an opted-in Python minor mismatch). They are printed on
-    the first line of ``summary()`` so loosening is never invisible.
+    the first line of ``summary()``, named by the opt-in that allowed them, so loosening is never
+    invisible.
     """
 
     problems: list[str] = field(default_factory=list)
@@ -138,7 +142,11 @@ class Report:
         return not self.problems
 
     def summary(self) -> str:
-        head = ("FLAGGED: " + "; ".join(self.flags) + "\n") if self.flags else ""
+        head = (
+            ("FLAGGED[allow-python-minor-mismatch]: " + "; ".join(self.flags) + "\n")
+            if self.flags
+            else ""
+        )
         verdict = "ok" if self.ok else f"FAILED ({len(self.problems)} problems)"
         body = "".join(f"\n  - {p}" for p in self.problems)
         return f"{head}{verdict}: {self.checked} cases checked{body}"
@@ -267,7 +275,12 @@ def validate_wire_json(
 
 
 def _toml_string(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    """A TOML basic string. JSON escaping covers C0 controls; DEL is escaped here too, and the
+    result is round-tripped through ``tomllib`` so an unrepresentable value fails loudly."""
+    text = json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+    if tomllib.loads(f"v = {text}")["v"] != value:
+        raise OracleError(f"cannot represent {value!r} in a TOML case file")
+    return text
 
 
 def render_case_toml(args: Sequence[str], status: int) -> str:
@@ -275,14 +288,17 @@ def render_case_toml(args: Sequence[str], status: int) -> str:
     return f'bin.name = "bh"\nargs = [{items}]\nstatus.code = {status}\nfs.sandbox = true\n'
 
 
-def case_digest(files: Mapping[str, bytes], provenance: Mapping[str, str]) -> str:
-    """sha256 over the four case files (name + length + bytes) and the canonical provenance."""
+def case_digest(name: str, files: Mapping[str, bytes], entry: Mapping[str, Any]) -> str:
+    """sha256 over the case name, the format version, the four case files (name + length +
+    bytes) and the canonical JSON of the ``cases.json`` entry minus its own ``digest``."""
     digest = hashlib.sha256()
+    digest.update(f"oracle-case/{FORMAT_VERSION}\n{name}\n".encode())
     for suffix in CASE_SUFFIXES:
         data = files[suffix]
         digest.update(f"{suffix}:{len(data)}\n".encode())
         digest.update(data)
-    digest.update(json.dumps(dict(provenance), sort_keys=True, separators=(",", ":")).encode())
+    body = {k: v for k, v in entry.items() if k != "digest"}
+    digest.update(json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
     return digest.hexdigest()
 
 
@@ -320,7 +336,6 @@ def record_case(
     expect_json: bool | None = None,
     normalizers: Sequence[Normalizer] = (),
     effects_dumper: EffectsDumper | None = None,
-    python_minor: str | None = None,
 ) -> Case:
     """Run ``args`` once through ``runner`` and write the case, its files and its digest.
 
@@ -329,7 +344,7 @@ def record_case(
     wire schema (validated on the RAW stdout, before any normalizer rewrites it).
     """
     release = wire_release or latest_wire_release(wire_root)
-    minor = python_minor or current_python_minor()
+    minor = current_python_minor()
     if minor != PINNED_PYTHON_MINOR:
         raise PythonMinorError(
             f"recording under Python {minor}; the oracle is pinned to {PINNED_PYTHON_MINOR} "
@@ -342,7 +357,9 @@ def record_case(
 
     result = runner(list(args))
     wants_json = ("--json" in args) if expect_json is None else expect_json
-    if wants_json:
+    # Only a successful run owes the wire schema: an error exit prints a message, not the result.
+    # Error cases by kind belong to bh-x2fmk1.
+    if wants_json and result.status == 0:
         validate_wire_json(operation, result.stdout, release, wire_root)
 
     case = Case(
@@ -371,11 +388,9 @@ def write_case(root: Path, case: Case) -> None:
     for suffix, data in files.items():
         (folder / f"{case.name}{suffix}").write_bytes(data)
     index = _read_index(folder)
-    index["cases"][case.name] = {
-        "digest": case_digest(files, case.provenance.as_dict()),
-        "normalizers": list(case.normalizers),
-        **case.provenance.as_dict(),
-    }
+    entry: dict[str, Any] = {"normalizers": list(case.normalizers), **case.provenance.as_dict()}
+    entry["digest"] = case_digest(case.name, files, entry)
+    index["cases"][case.name] = entry
     _write_index(folder, index)
 
 
@@ -410,7 +425,6 @@ def verify_folder(
     folder: Path,
     report: Report | None = None,
     *,
-    running_minor: str | None = None,
     allow_minor_mismatch: bool = False,
 ) -> Report:
     """Check every case in one operation folder against its digest. No silent bypass.
@@ -418,17 +432,32 @@ def verify_folder(
     A case fails when its files differ from the recorded digest, when its files exist with no
     digest entry (deleted entry), when an entry has no files, when a file of the four is missing,
     when the recording is not under the pinned Python minor, or when the running minor differs from
-    the recorded one (a flag instead of a failure only with ``allow_minor_mismatch=True``).
+    the recorded one (a flag instead of a failure only with ``allow_minor_mismatch=True``). A
+    folder with no cases, an unknown ``format_version`` and a malformed ``cases.json`` also fail.
     """
     report = report or Report()
-    running = running_minor or current_python_minor()
+    running = current_python_minor()
     try:
         index = _read_index(folder)
     except (json.JSONDecodeError, OSError) as exc:
         report.problems.append(f"{folder.name}: unreadable {CASES_FILE}: {exc}")
         return report
-    entries: dict[str, Any] = index.get("cases", {})
+    if not isinstance(index, dict) or index.get("format_version") != FORMAT_VERSION:
+        version = index.get("format_version") if isinstance(index, dict) else None
+        report.problems.append(
+            f"{folder.name}: unsupported {CASES_FILE} format_version {version!r}"
+            f" (expected {FORMAT_VERSION})"
+        )
+        return report
+    entries = index.get("cases")
+    if not isinstance(entries, dict) or not all(isinstance(e, dict) for e in entries.values()):
+        report.problems.append(
+            f"{folder.name}: malformed {CASES_FILE}: 'cases' must map names to objects"
+        )
+        return report
     on_disk = _on_disk_case_names(folder)
+    if not on_disk and not entries:
+        report.problems.append(f"{folder.name}: operation folder has no cases")
 
     for name in sorted(on_disk - entries.keys()):
         report.problems.append(f"{folder.name}/{name}: files exist but no digest entry")
@@ -443,12 +472,12 @@ def verify_folder(
             report.problems.append(f"{label}: missing files {', '.join(missing)}")
             continue
         provenance = {key: entry.get(key) for key in PROVENANCE_KEYS}
-        if any(v is None for v in provenance.values()):
+        if any(not isinstance(v, str) for v in provenance.values()):
             report.problems.append(f"{label}: incomplete provenance in {CASES_FILE}")
             continue
         if provenance["operation"] != folder.name:
             report.problems.append(f"{label}: provenance operation is {provenance['operation']!r}")
-        if case_digest(_case_files(folder, name), provenance) != entry.get("digest"):
+        if case_digest(name, _case_files(folder, name), entry) != entry.get("digest"):
             report.problems.append(f"{label}: digest mismatch (edited by hand or re-recorded)")
         recorded_minor = provenance["python_minor"]
         if recorded_minor != PINNED_PYTHON_MINOR:
@@ -465,11 +494,20 @@ def verify_folder(
 
 
 def verify_corpus(root: Path, **options: Any) -> Report:
-    """Verify every operation folder under ``root``; a ``cases.json``-less folder with case files
-    fails (its digests were deleted)."""
+    """Verify every operation folder under ``root``. A missing root, a root with no operation
+    folders and a corpus with no cases at all FAIL: a typo'd path must never read as green. A
+    folder with case files but no ``cases.json`` fails too (its digests were deleted)."""
     report = Report()
-    for folder in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
+    if not root.is_dir():
+        report.problems.append(f"{root}: corpus root is not a directory")
+        return report
+    folders = sorted(p for p in root.iterdir() if p.is_dir())
+    if not folders:
+        report.problems.append(f"{root}: corpus has no operation folders")
+    for folder in folders:
         verify_folder(folder, report, **options)
+    if folders and report.checked == 0 and report.ok:
+        report.problems.append(f"{root}: corpus has no cases")
     return report
 
 
@@ -478,7 +516,7 @@ def replay_case(
     name: str,
     runner: Runner,
     *,
-    running_minor: str | None = None,
+    effects_dumper: EffectsDumper | None = None,
     allow_minor_mismatch: bool = False,
 ) -> Report:
     """Verify the case's digest FIRST, then run it and compare status, stdout and stderr.
@@ -487,13 +525,14 @@ def replay_case(
     recorded in the entry before comparing, once they exist.
     """
     report = Report()
-    index = _read_index(folder)
-    if name not in index.get("cases", {}):
+    try:
+        known = _read_index(folder).get("cases", {})
+    except (json.JSONDecodeError, OSError, AttributeError):
+        known = {}
+    if not isinstance(known, dict) or name not in known:
         report.problems.append(f"{folder.name}/{name}: no digest entry")
         return report
-    verify_folder(
-        folder, report, running_minor=running_minor, allow_minor_mismatch=allow_minor_mismatch
-    )
+    verify_folder(folder, report, allow_minor_mismatch=allow_minor_mismatch)
     if not report.ok:
         return report
     case = load_case(folder, name)
@@ -505,6 +544,10 @@ def replay_case(
         report.problems.append(f"{label}: stdout differs from the recording")
     if live.stderr != case.stderr:
         report.problems.append(f"{label}: stderr differs from the recording")
+    if case.effects and effects_dumper is None:
+        report.problems.append(f"{label}: effects recorded but no dumper supplied")
+    elif effects_dumper is not None and effects_dumper() != case.effects:
+        report.problems.append(f"{label}: effects differ from the recording")
     return report
 
 
