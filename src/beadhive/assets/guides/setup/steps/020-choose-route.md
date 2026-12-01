@@ -13,10 +13,18 @@ step:
 
       Resolve it in this order, stopping at the first rule that fires:
 
-      1. preflight `managed_route.supported == false` — the route is FORCED
-         to `pypi`. Do NOT present the choice. Tell the user which route
-         they are on AND read them `managed_route.blocked_reason` verbatim,
-         because a forced choice with an unstated reason reads as a bug.
+      0. preflight `platform.supported == false` (Intel macOS, or an
+         x86_64 shell under Rosetta: `platform.rosetta` true) — STOP.
+         Intel macOS is an unsupported platform: there is NO route, not
+         even PyPI. Read `platform.unsupported_reason` verbatim, say that
+         Beadhive supports Linux (x86_64, arm64) and macOS on Apple Silicon
+         only, record no route, and end the walk. Do NOT present the
+         choice, do NOT offer nix, do NOT fall back to PyPI.
+      1. preflight `managed_route.supported == false` for any other reason
+         (neither macOS nor Linux) — the route is FORCED to `pypi`. Do NOT
+         present the choice. Tell the user which route they are on AND read
+         them `managed_route.blocked_reason` verbatim, because a forced
+         choice with an unstated reason reads as a bug.
       2. preflight `managed_route.nix_present == false` and the user wants
          the managed route — offer the nix installer command below, explain
          what it does to the machine, and WAIT. Do not run it. If they run
@@ -94,11 +102,19 @@ the decision record, Decision 2.
 
 ## When the choice is not the user's to make
 
-If preflight reported `managed_route.supported == false`, **do not present the fork.** The
-route is PyPI, and the user is told so together with the reason:
+If preflight reported `platform.supported == false`, **stop.** That is Intel macOS, which is an
+unsupported platform (operator decision 2026-12-01): `cryptography` 49+ publishes no Intel-macOS
+wheels, so the PyPI install builds from source and fails, and nixpkgs dropped `darwin-x86_64`, so
+there is no managed path either. There is no route to choose. Read `platform.unsupported_reason`
+out, name the supported platforms (Linux x86_64/arm64, macOS Apple Silicon) and end the walk. This
+mirrors `bh setup check`, which exits 1 with `platform.supported: false` on the same machine.
+If `platform.rosetta` is true the Mac is Apple Silicon but the shell (or Python) is an x86_64
+process under Rosetta: the reason says so, and the remedy is a native arm64 terminal and Python,
+after which preflight is re-run.
 
-- **Intel macOS** — nixpkgs dropped `darwin-x86_64`. There is no managed path on that machine
-  at all, so PyPI is not a downgrade, it is the only route.
+Otherwise, if preflight reported `managed_route.supported == false`, **do not present the
+fork.** The route is PyPI, and the user is told so together with the reason:
+
 - Anything that is neither macOS nor Linux — the managed path targets those two.
 
 A forced choice presented as a choice wastes the user's time; a forced choice with the reason

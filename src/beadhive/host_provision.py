@@ -281,6 +281,8 @@ def _step_setup_check(*, dry_run: bool) -> StepResult:
         pass  # the re-read below is the verdict, not the exit code
     if setup_mod.is_setup_complete():
         return StepResult("setup check", "done", "dependencies probed; cache written")
+    if (reason := setup_mod.unsupported_platform_reason()) is not None:
+        return StepResult("setup check", "failed", f"unsupported platform: {reason}")
     return StepResult("setup check", "failed", "missing dependencies — see the probe output")
 
 
