@@ -22,6 +22,7 @@ from harness import oracle_effects as fx
 from harness.beads_service_fake import FakeBeadsService
 from harness.fake_hq_service import FakeHqService
 from harness.hive import make_hive
+from harness.oracle_errors import OracleError
 
 FENCED = pytest.mark.skipif(
     os.environ.get("BH_HERMETIC_FENCE") != "1", reason="drives real bh/bd: fenced runs only"
@@ -59,7 +60,7 @@ def test_scrub_and_normalizers_are_applied_by_name(tmp_path):
 
 def _repo(tmp_path, name="r"):
     repo = tmp_path / name
-    repo.mkdir()
+    repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.name", "T")
     _git(repo, "config", "user.email", "t@x")
@@ -83,19 +84,56 @@ def test_git_dump_sees_refs_worktrees_and_per_worktree_identity(tmp_path):
     assert before != after
     report = json.loads(after)
     assert [r[0] for r in report["refs"]] == ["refs/heads/main", "refs/heads/wt/bead/x"]
+    assert report["refs"][0][2] == report["refs"][1][2] == "commit-1"  # same commit, same alias
     paths = {w["path"]: w for w in report["worktrees"]}
     assert set(paths) == {"<TMP>/r", "<TMP>/wt"}
     assert paths["<TMP>/wt"]["head"] == "refs/heads/wt/bead/x"
     assert ["worktree", "user.name", "Dev One"] in paths["<TMP>/wt"]["identity"]
     assert ["worktree", "user.signingkey", "<TMP>/key"] in paths["<TMP>/wt"]["identity"]
-    assert all(len(h) != 40 for r in report["refs"] for h in r[2:3])  # object ids are masked
+    assert paths["<TMP>/wt"]["locked"] is None and paths["<TMP>/wt"]["prunable"] is None
 
 
-def test_git_dump_masks_hashes_so_two_repos_with_the_same_history_match(tmp_path):
+def test_git_dump_aliases_hashes_so_two_repos_with_the_same_history_match(tmp_path):
     a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
     one = fx.git_dump(a, scrub={str(a): "<R>"})()
     two = fx.git_dump(b, scrub={str(b): "<R>"})()
     assert one == two
+
+
+def test_git_dump_shows_a_branch_forked_from_the_wrong_base(tmp_path):
+    right, wrong = _repo(tmp_path, "a"), _repo(tmp_path, "b")
+    for repo in (right, wrong):
+        (repo / "f").write_text("2")
+        _git(repo, "commit", "-qam", "chore: init")  # same subject, different commit
+    _git(right, "branch", "wt/bead/x", "main")
+    _git(wrong, "branch", "wt/bead/x", "main~1")
+    one = fx.git_dump(right, scrub={str(right): "<R>"})()
+    two = fx.git_dump(wrong, scrub={str(wrong): "<R>"})()
+    assert one != two
+
+
+def test_git_dump_shows_wrong_worktree_dir_lock_and_non_identity_config(tmp_path):
+    def layout(name, wt_name, lock=False, cfg=None):
+        repo = _repo(tmp_path / name)
+        wt = tmp_path / name / wt_name
+        _git(repo, "worktree", "add", "-q", "-b", "wt/bead/x", str(wt))
+        if lock:
+            _git(repo, "worktree", "lock", str(wt))
+        if cfg:
+            _git(repo, "config", *cfg)
+        return fx.git_dump(repo, scrub={str(tmp_path / name): "<R>"})()
+
+    base = layout("a", "bh-abc")
+    assert layout("b", "bh-zzz") != base
+    assert layout("c", "bh-abc", lock=True) != base
+    assert layout("d", "bh-abc", cfg=["branch.wt/bead/x.remote", "origin"]) != base
+    locked = json.loads(layout("e", "bh-abc", lock=True))["worktrees"]
+    assert [w["locked"] for w in locked if w["path"].endswith("bh-abc")] == [""]
+
+
+def test_git_dump_raises_on_an_unreadable_fixture(tmp_path):
+    with pytest.raises(OracleError):
+        fx.git_dump(tmp_path / "missing")()
 
 
 # --- request logs ------------------------------------------------------------------------------
@@ -127,7 +165,7 @@ def test_request_log_signature_is_deterministic_across_services():
     )
 
 
-def test_beads_service_log_skips_negotiation_and_drops_volatile_keys():
+def test_beads_service_log_skips_negotiation_and_drops_only_named_keys():
     class Bd:
         issues: dict = {}
 
@@ -141,12 +179,172 @@ def test_beads_service_log_skips_negotiation_and_drops_volatile_keys():
     )()
     rows = json.loads(text.rpartition("signature: ")[0])
     assert [r["path"] for r in rows] == ["/v0/beads/dependencies:add"]
-    assert rows[0]["body"] == {"edges": []}
+    assert rows[0]["body"] == {"edges": [], "updated_at": "now"}  # only the named key went
 
 
-def test_compose_headers_every_section_in_name_order(tmp_path):
-    out = fx.compose(b=lambda: "2\n", a=lambda: "1\n")()
-    assert out == "== a ==\n1\n== b ==\n2\n"
+def test_request_log_keeps_cas_revisions_and_dates_by_default_and_declares_drops():
+    def run(revision, **options):
+        service = FakeHqService(lambda: 1000.0)
+        client = httpx.Client(transport=service.transport(), base_url="http://hq.test")
+        client.post("/v0/hive/incarnations", json={"principal": "p", "revision": revision})
+        return fx.signed_request_log(service, **options)
+
+    assert run(1)() != run(7)()  # a CAS revision is behaviour: nothing is dropped by default
+    assert run(1, drop_keys=["revision"])() == run(7, drop_keys=["revision"])()
+    assert "effects:drop_keys=revision" in run(1, drop_keys=["revision"]).loosenings
+    assert not any(k.startswith("effects:drop_keys") for k in run(1).loosenings)
+
+
+def test_compose_headers_every_section_in_name_order_and_merges_loosenings(tmp_path):
+    host = tmp_path / "c.yaml"
+    dumper = fx.compose(b=lambda: "2\n", a=fx.config_layers_dump({"h": host}))
+    assert dumper().endswith("== b ==\n2\n") and dumper().startswith("== a ==\n")
+    assert "effects:undeclared:b" in dumper.loosenings
+    assert "effects:yaml-parsed" in dumper.loosenings
+    assert "effects:normalizer:timestamp" in dumper.loosenings
+
+
+# --- declared loosenings (ADR Decision 9 rule 3) -----------------------------------------------
+
+
+def _record_cfg(tmp_path, cfg, **options):
+    run = lambda args: oc.CommandResult(0, "ok\n", "")  # noqa: E731
+    dumper = fx.config_layers_dump({"host": cfg}, **options)
+    oc.record_case(
+        tmp_path / "c",
+        name="x",
+        operation="config.path",
+        args=["config", "path"],
+        runner=run,
+        effects_dumper=dumper,
+    )
+    return tmp_path / "c" / "config.path", run
+
+
+def test_loosenings_are_recorded_in_the_digest_and_printed_on_the_first_line(tmp_path):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("due: 2026-12-02T00:00:00Z\n")
+    folder, run = _record_cfg(tmp_path, cfg, scrub={str(tmp_path): "<T>"})
+    entry = json.loads((folder / "cases.json").read_text())["cases"]["x"]
+    assert {"effects:yaml-parsed", "effects:scrub:<T>", "effects:normalizer:timestamp"} <= set(
+        entry["effects_loosenings"]
+    )
+    report = oc.replay_case(
+        folder,
+        "x",
+        run,
+        effects_dumper=fx.config_layers_dump({"host": cfg}, scrub={str(tmp_path): "<T>"}),
+    )
+    assert report.ok, report.summary()
+    assert report.summary().startswith("FLAGGED[")
+    assert "effects:scrub:<T>" in report.summary().splitlines()[0]
+    entry["effects_loosenings"]["effects:extra"] = "x"  # editing the record fails the digest
+    (folder / "cases.json").write_text(json.dumps({"format_version": 1, "cases": {"x": entry}}))
+    assert not oc.verify_folder(folder).ok
+
+
+def test_a_dumper_declaring_other_loosenings_than_recorded_is_refused(tmp_path):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("a: 1\n")
+    folder, run = _record_cfg(tmp_path, cfg)
+    for other in (
+        fx.compose(),  # an empty dumper (nothing declared)
+        fx.config_layers_dump({"host": cfg}, normalize=()),  # fewer normalizers
+        fx.config_layers_dump({"host": cfg}, scrub={str(tmp_path): "<T>"}),  # extra scrub
+        lambda: oc.Case,  # a plain callable declares nothing
+    ):
+        report = oc.replay_case(folder, "x", run, effects_dumper=other)
+        assert not report.ok and "declares loosenings" in report.summary()
+
+
+def test_recording_refuses_effects_that_differ_between_runs(tmp_path):
+    import itertools
+
+    n = itertools.count()
+    with pytest.raises(oc.UnstableRecording):
+        oc.record_case(
+            tmp_path / "c",
+            name="x",
+            operation="config.path",
+            args=["config", "path"],
+            runner=lambda args: oc.CommandResult(0, "ok\n", ""),
+            effects_dumper=lambda: f"{next(n)}\n",
+        )
+
+
+# --- beads with a scripted reader --------------------------------------------------------------
+
+
+def _reader(rows, gates=()):
+    def read(*args):
+        if args[0] == "list":
+            return [dict(r) for r in rows]
+        if args[0] == "show":
+            return [dict(next(r for r in rows if r["id"] == args[1]))]
+        if args[0] == "comments":
+            return []
+        return list(gates)
+
+    return read
+
+
+def _bead(bead_id, title, **kw):
+    return {"id": bead_id, "title": title, "issue_type": "task", "status": "open", **kw}
+
+
+def test_beads_dump_unreadable_fixture_raises_not_empty():
+    with pytest.raises(OracleError):
+        fx.beads_dump(Path("."), read=lambda *a: None)()
+    with pytest.raises(OracleError):
+        fx.beads_dump(Path("."), read=lambda *a: None if a[0] == "gate" else [])()
+
+
+def test_beads_dump_catches_wrong_label_actor_and_dependency_direction():
+    dep = [{"id": "bh-2", "dependency_type": "blocks"}]
+    good = [_bead("bh-1", "a", labels=["x"], assignee="me", dependencies=dep), _bead("bh-2", "b")]
+    base = fx.beads_dump(Path("."), read=_reader(good))()
+    wrong_label = [
+        _bead("bh-1", "a", labels=["y"], assignee="me", dependencies=dep),
+        _bead("bh-2", "b"),
+    ]
+    wrong_actor = [
+        _bead("bh-1", "a", labels=["x"], assignee="you", dependencies=dep),
+        _bead("bh-2", "b"),
+    ]
+    reversed_dep = [
+        _bead("bh-1", "a", labels=["x"], assignee="me"),
+        _bead("bh-2", "b", dependencies=[{"id": "bh-1", "dependency_type": "blocks"}]),
+    ]
+    for bad in (wrong_label, wrong_actor, reversed_dep):
+        assert fx.beads_dump(Path("."), read=_reader(bad))() != base
+
+
+def test_alias_ordinals_follow_content_not_raw_ids():
+    def rows(first, second):
+        return [
+            _bead(first, "State change", labels=["L"]),
+            _bead(second, "State change"),
+        ]
+
+    one = fx.beads_dump(Path("."), read=_reader(rows("bh-aaa", "bh-zzz")))()
+    two = fx.beads_dump(Path("."), read=_reader(rows("bh-zzz", "bh-aaa")))()
+    assert one == two  # the labelled one is bead-N in both, whichever raw id it got
+    swapped = [_bead("bh-aaa", "State change"), _bead("bh-zzz", "State change", labels=["L"])]
+    assert fx.beads_dump(Path("."), read=_reader(swapped))() == one
+
+
+def test_alias_keeps_fixture_ids_labelled_and_hierarchical_suffixes():
+    rows = [_bead("bh-epic", "epic"), _bead("bh-new1", "new"), _bead("bh-new1.1", "child")]
+    dumper = fx.beads_dump(Path("."), read=_reader(rows), fixed_ids={"bh-epic": "<EPIC>"})
+    out = json.loads(dumper())
+    assert sorted(out["beads"]) == ["<EPIC>", "bead-1", "bead-1.1"]
+    assert "effects:fixture-id:<EPIC>" in dumper.loosenings
+
+
+def test_volatile_bead_keys_are_declared_and_dropped():
+    one = fx.beads_dump(Path("."), read=_reader([_bead("bh-1", "a", updated_at="x")]))()
+    two = fx.beads_dump(Path("."), read=_reader([_bead("bh-2", "a", updated_at="y")]))()
+    assert one == two
 
 
 # --- real bd store -----------------------------------------------------------------------------
@@ -163,12 +361,15 @@ def test_beads_dump_covers_deps_labels_comments_gates_and_is_stable(world):
     beads.bd("comments", "add", a, "hello", cwd=repo, capture=True)
     beads.bd("create", "gate-one", "--type", "gate", cwd=repo, capture=True)
     dump = fx.beads_dump(repo)
+    assert "effects:alias-ids" in dump.loosenings and "effects:volatile-keys" in dump.loosenings
     first = dump()
     assert dump() == first
     report = json.loads(first)
-    alpha = report["beads"]["bead-1"]
-    assert alpha["title"] == "alpha" and alpha["labels"] == ["x"]
-    assert alpha["dependencies"] == [["bead-1", "blocks", "bead-2"]]
+    (alpha_id,) = [k for k, v in report["beads"].items() if v["title"] == "alpha"]
+    (beta_id,) = [k for k, v in report["beads"].items() if v["title"] == "beta"]
+    alpha = report["beads"][alpha_id]
+    assert alpha["labels"] == ["x"]
+    assert alpha["dependencies"] == [[alpha_id, "blocks", beta_id]]
     assert alpha["comments"] == [{"author": "Human Dev", "text": "hello"}]
     assert "created_at" not in alpha and a not in first and b not in first
     assert [g["title"] for g in report["gates"]] == ["gate-one"]
@@ -196,7 +397,8 @@ def _canned(real_stdout):
 def test_config_set_effects_catch_a_port_that_skips_the_write(tmp_path, world, monkeypatch):
     monkeypatch.setenv("BH_SKIP_SETUP_CHECK", "1")
     real = oc.subprocess_runner([str(_bh())], env=dict(os.environ))
-    layers = {"host": world.cfg_path, "fleet": world.cfg_path.parent / "fleet.yaml"}
+    layers = fx.world_config_layers(world)
+    assert layers["fleet"].name == "fleet.yaml" and layers["fleet"].parent.name == "hq"
     scrub = {str(world.tmp): "<WORLD>"}
     dumper = fx.config_layers_dump(layers, scrub=scrub)
     original = world.cfg_path.read_text()
@@ -235,7 +437,7 @@ def test_work_claim_effects_catch_a_port_that_skips_the_claim(tmp_path, world, m
     real = oc.subprocess_runner([str(_bh())], env=env, cwd=hive.main)
     scrub = {str(world.tmp): "<WORLD>", bead: "<BEAD>"}
     dumper = fx.compose(
-        beads=fx.beads_dump(hive.main, scrub=scrub),
+        beads=fx.beads_dump(hive.main, fixed_ids={bead: "<BEAD>"}),
         git=fx.git_dump(hive.main, scrub=scrub),
     )
     before = dumper()
@@ -260,7 +462,9 @@ def test_work_claim_effects_catch_a_port_that_skips_the_claim(tmp_path, world, m
         effects_dumper=dumper,
     )
     assert case.status == 0, case.stderr
-    assert "in_progress" in case.effects and "wt/bead/issue/<BEAD>" in case.effects
+    assert "in_progress" in case.effects
+    assert "wt/bead/issue/<BEAD>" in case.effects  # the branch name is a real effect
+    assert "effects:alias-oids" in case.effects_loosenings
     assert dumper() == case.effects  # identical across runs
     folder = root / "work.claim"
 

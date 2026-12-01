@@ -7,27 +7,40 @@ those effects part of recorded behaviour, so ``oracle_cases.record_case(effects_
 a dumper built here and ``replay_case`` compares it, failing when a port prints the right stdout
 and skips the effect.
 
-A dumper is a zero-argument callable returning TEXT. Every dumper here is deterministic:
+A dumper is a ``Dumper``: a zero-argument callable returning TEXT, plus ``loosenings``, a
+``{name: fingerprint}`` map of everything it throws away or rewrites (ADR Decision 9 rule 3:
+loosening is never invisible). ``record_case`` stores the map in the case entry (covered by the
+digest), ``replay_case`` prints the names on the first line of the verdict and refuses a dumper
+whose map differs from the recorded one. Declared loosenings are:
 
-* keys are sorted and every collection is sorted by a stable key (or kept in the order the
-  system itself guarantees, e.g. comments and request logs);
-* volatile fields are dropped by NAME (``VOLATILE_KEYS``: timestamps, revisions) and the rest goes
-  through named ``oracle_normalizers`` (default: timestamp, revision-hash, worktree-path), so the
-  recorded names, not an ad hoc wildcard, say what was loosened;
-* ``scrub`` replaces literal fixture roots (a World's tmp dir, an ssh key path) with a label.
+* ``effects:normalizer:<name>``  an ``oracle_normalizers`` rewrite (with its fingerprint);
+* ``effects:scrub:<label>``      a fixture root (a World's tmp dir ...) replaced by a label;
+* ``effects:volatile-keys``      bead keys dropped (clock readings, content revisions);
+* ``effects:drop_keys`` / ``effects:skip_paths``  request-log keys and paths the caller removed;
+* ``effects:alias-ids`` / ``effects:alias-oids``  random ids and git object names replaced by
+  ordinals (equal stays equal, different stays different, order of first sight is fixed);
+* ``effects:fixture-id:<label>``  a bead id the caller pinned to a label;
+* ``effects:git-config-denylist``  the platform-dependent git keys left out (all else is kept);
+* ``effects:yaml-parsed``        config layers compared as parsed data, not bytes.
 
-Only the fixture is read: a ``harness.world.World`` (hermetic env, isolated shared Dolt server),
-a ``harness.hive.Hive``, and the in-process ``FakeHqService`` / ``FakeBeadsService`` request logs.
-Nothing here builds a fixture, opens the network or touches a live hive.
+A plain callable put into ``compose`` is declared ``effects:undeclared:<section>``.
+
+Every dumper is deterministic and read-only. An unreadable fixture (a failing ``git`` or ``bd``
+read) raises ``OracleError``; it never dumps as empty. Only the fixture is read: a
+``harness.world.World`` (hermetic env, isolated shared Dolt server), a ``harness.hive.Hive`` and
+the in-process ``FakeHqService`` / ``FakeBeadsService`` request logs. Nothing here builds a
+fixture, opens the network or touches a live hive.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -36,33 +49,36 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from harness import beads
 from harness import oracle_normalizers as norms
-from harness.oracle_normalizers import Normalizer
+from harness.oracle_errors import OracleError
 
 __all__ = [
     "ABSENT",
-    "DEFAULT_NORMALIZERS",
+    "BEAD_NORMALIZERS",
     "FIXTURE_KEY_SEED",
-    "IDENTITY_KEY_PREFIXES",
+    "GIT_CONFIG_DENYLIST",
+    "GIT_CONFIG_VOLATILE",
     "VOLATILE_KEYS",
+    "Dumper",
     "beads_dump",
     "canonical",
     "compose",
     "config_layers_dump",
     "fixture_public_key",
     "git_dump",
-    "request_log_dump",
     "signed_request_log",
     "verify_request_log",
+    "world_config_layers",
 ]
 
 #: What a layer that does not exist dumps as, so "the port never wrote the file" is a difference.
 ABSENT = "<absent>"
 
-#: Normalizers every dumper applies unless told otherwise. By name, so a reader can see them.
-DEFAULT_NORMALIZERS: tuple[str, ...] = ("timestamp", "revision-hash", "worktree-path")
+#: Normalizers the bead and config dumpers apply unless told otherwise. By name; each one is a
+#: declared loosening. Git and request-log dumpers apply none by default.
+BEAD_NORMALIZERS: tuple[str, ...] = ("timestamp", "revision-hash")
 
-#: Keys dropped from a bead row: clock readings and content revisions that differ per run and say
-#: nothing about WHAT the command did.
+#: Bead keys dropped: clock readings and content revisions that differ per run. Declared as
+#: ``effects:volatile-keys``. Request logs never drop these (a ``revision`` there is a CAS value).
 VOLATILE_KEYS = frozenset(
     {
         "created_at",
@@ -79,25 +95,48 @@ VOLATILE_KEYS = frozenset(
     }
 )
 
-#: ``git config`` keys that form a worktree's identity and signing setup.
-IDENTITY_KEY_PREFIXES: tuple[str, ...] = (
-    "user.",
-    "author.",
-    "committer.",
-    "gpg.",
-    "commit.gpgsign",
-    "tag.gpgsign",
-    "core.hookspath",
-    "extensions.worktreeconfig",
+#: ``git config`` keys left out of the worktree config dump because they differ by platform, not
+#: by behaviour. Every other key of the global, local and worktree scopes is dumped.
+GIT_CONFIG_DENYLIST: tuple[str, ...] = (
+    "core.filemode",
+    "core.ignorecase",
+    "core.logallrefupdates",
+    "core.precomposeunicode",
+    "core.symlinks",
 )
+
+#: git-config keys that must EXIST but whose VALUE is minted per run (a random claim incarnation).
+#: The key stays in the dump with its value masked; each is a declared loosening.
+GIT_CONFIG_VOLATILE: tuple[str, ...] = ("beadhive.claimincarnation",)
 
 #: A FIXTURE key, never a real one: the 32-byte seed is public so any run reproduces the same
 #: Ed25519 signature (RFC 8032 signatures are deterministic).
 FIXTURE_KEY_SEED = bytes(range(32))
 
 
-def _normalizers(names: Iterable[str]) -> tuple[Normalizer, ...]:
-    return norms.resolve(names)
+def _fp(*parts: str) -> str:
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Dumper:
+    """An effects dumper: call it for the text; ``loosenings`` names what it loosens."""
+
+    fn: Callable[[], str]
+    loosenings: Mapping[str, str] = field(default_factory=dict)
+
+    def __call__(self) -> str:
+        return self.fn()
+
+
+def _norm_loosenings(names: Iterable[str]) -> dict[str, str]:
+    names = list(names)
+    norms.resolve(names)
+    return {f"effects:normalizer:{n}": norms.fingerprints([n])[n] for n in names}
+
+
+def _scrub_loosenings(scrub: Mapping[str, str] | None) -> dict[str, str]:
+    return {f"effects:scrub:{label}": _fp("scrub", label) for label in (scrub or {}).values()}
 
 
 def _finish(text: str, normalize: Sequence[str], scrub: Mapping[str, str] | None) -> str:
@@ -105,7 +144,7 @@ def _finish(text: str, normalize: Sequence[str], scrub: Mapping[str, str] | None
     for literal, label in sorted((scrub or {}).items(), key=lambda kv: -len(kv[0])):
         if literal:
             text = text.replace(literal, label)
-    return norms.apply(_normalizers(normalize), text)
+    return norms.apply(norms.resolve(normalize), text)
 
 
 def canonical(value: Any) -> str:
@@ -121,24 +160,47 @@ def _strip(value: Any, drop: frozenset[str]) -> Any:
     return value
 
 
-def compose(**sections: Callable[[], str]) -> Callable[[], str]:
+def compose(**sections: Callable[[], str]) -> Dumper:
     """One effects dumper out of named sections, e.g. ``compose(beads=..., git=...)``.
 
     The sections render under ``== name ==`` headers in name order, so adding a section later is a
-    visible difference and a port cannot hide an effect by omitting a dumper's output.
+    visible difference. The loosenings of all sections are merged; two sections declaring the same
+    name with different fingerprints raise ``OracleError``.
     """
+    merged: dict[str, str] = {}
+    for name, section in sections.items():
+        declared = getattr(section, "loosenings", None)
+        if declared is None:
+            declared = {f"effects:undeclared:{name}": _fp("undeclared", name)}
+        for key, fingerprint in declared.items():
+            if merged.setdefault(key, fingerprint) != fingerprint:
+                raise OracleError(f"sections declare different {key!r} loosenings")
 
     def dump() -> str:
         return "".join(f"== {name} ==\n{sections[name]()}" for name in sorted(sections))
 
-    return dump
+    return Dumper(dump, merged)
 
 
 # --- beads -------------------------------------------------------------------------------------
 
 
 def _bd_reader(repo: Path) -> Callable[..., Any]:
-    return lambda *args: beads.bd_json(*args, cwd=repo)
+    def read(*args: str) -> Any:
+        # ``bd ... --json`` prints ``null`` for an empty list; a failed bd or unparseable output is
+        # an unreadable fixture (None), never an empty one.
+        done = beads.bd(*args, "--json", cwd=repo, check=False, capture=True)
+        if done.returncode != 0:
+            return None
+        text = (done.stdout or "").strip()
+        if text in ("", "null"):
+            return []
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
+
+    return read
 
 
 def _as_list(value: Any) -> list[dict[str, Any]]:
@@ -148,6 +210,14 @@ def _as_list(value: Any) -> list[dict[str, Any]]:
                 return value[key]
         return [value]
     return [row for row in value or [] if isinstance(row, dict)]
+
+
+def _read(reader: Callable[..., Any], *args: str) -> list[dict[str, Any]]:
+    """One ``bd`` read as rows. ``None`` means bd failed or printed nothing parseable: refuse."""
+    value = reader(*args)
+    if value is None:
+        raise OracleError(f"bd {' '.join(args)}: unreadable fixture (no JSON from bd)")
+    return _as_list(value)
 
 
 def _dep_edge(owner: str, dep: Mapping[str, Any]) -> list[str]:
@@ -169,149 +239,236 @@ def _bead_view(shown: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _alias_ids(report: dict[str, Any]) -> dict[str, Any]:
-    ordered = sorted(
-        report["beads"].items(),
-        key=lambda kv: (kv[1].get("title", ""), kv[1].get("issue_type", ""), kv[0]),
-    )
-    mapping = {bead_id: f"bead-{n}" for n, (bead_id, _) in enumerate(ordered, start=1)}
-    gates = sorted(report["gates"], key=lambda g: (g.get("title", ""), str(g.get("id"))))
-    mapping.update({str(g.get("id")): f"gate-{n}" for n, g in enumerate(gates, start=1)})
+ID_ALIAS_VERSION = "2"
+_CHILD_ID = re.compile(r"^(.+)\.\d+$")
+
+
+def _alias_ids(report: dict[str, Any], fixed: Mapping[str, str]) -> dict[str, Any]:
+    """Rewrite the ids minted DURING the run to ``bead-N`` / ``gate-N``; pinned ids to labels.
+
+    ``fixed`` maps ids that existed before the run (and are named by the caller) to a label.
+    Ordinals follow the entity's id-free canonical content (its own id as ``<SELF>``, any other
+    minted id as ``<ID>``, a pinned id as its label), so they do not depend on the random ids; only
+    entities identical in content can tie, and swapping those is invisible by construction.
+    A hierarchical child (``<parent>.<n>``) keeps its suffix: it follows its parent's rewrite.
+    """
+    gates = report["gates"]
+    entities: dict[str, tuple[str, Any]] = {k: ("bead", v) for k, v in report["beads"].items()}
+    entities.update({str(g.get("id")): ("gate", g) for g in gates})
+    everything = set(entities)
+
+    def is_child(raw: str) -> bool:
+        m = _CHILD_ID.match(raw)
+        return bool(m and m.group(1) in everything)
+
+    minted = {raw for raw in everything if raw not in fixed and not is_child(raw)}
+
+    def shape(raw: str) -> str:
+        text = json.dumps(entities[raw][1], sort_keys=True)
+        for other in sorted(everything, key=len, reverse=True):
+            repl = "<SELF>" if other == raw else fixed.get(other, "<ID>")
+            text = re.sub(rf"(?<![\w-]){re.escape(other)}(?![\w-])", repl, text)
+        return text
+
+    mapping = dict(fixed)
+    for kind in ("bead", "gate"):
+        ordered = sorted((r for r in minted if entities[r][0] == kind), key=lambda r: (shape(r), r))
+        mapping.update({raw: f"{kind}-{n}" for n, raw in enumerate(ordered, start=1)})
     text = json.dumps({"beads": report["beads"], "gates": gates})
-    for raw in sorted(mapping, key=len, reverse=True):
-        text = re.sub(rf"(?<![\w-]){re.escape(raw)}(?![\w-])", mapping[raw], text)
-    return json.loads(text)
+    pattern = "|".join(re.escape(r) for r in sorted(mapping, key=len, reverse=True))
+    if pattern:
+        text = re.sub(rf"(?<![\w-])(?:{pattern})(?![\w-])", lambda m: mapping[m.group(0)], text)
+    out = json.loads(text)
+    out["gates"].sort(key=lambda g: str(g.get("id")))
+    return out
 
 
 def beads_dump(
     repo: Path,
     *,
     read: Callable[..., Any] | None = None,
-    normalize: Sequence[str] = DEFAULT_NORMALIZERS,
+    normalize: Sequence[str] = BEAD_NORMALIZERS,
     scrub: Mapping[str, str] | None = None,
     alias_ids: bool = True,
-) -> Callable[[], str]:
+    fixed_ids: Mapping[str, str] | None = None,
+) -> Dumper:
     """Dump every bead of ``repo``'s store: fields, labels, dependency edges, comments and gates.
 
     ``read(*bd_args)`` returns parsed ``bd ... --json`` output (default: the harness's
-    ``beads.bd_json`` against ``repo``, the World's isolated store). Ordering is by bead id, edges
-    by (from, type, to); comments keep bd's own order (it is the history).
+    ``beads.bd_json`` against ``repo``, the World's isolated store); ``None`` (bd failed) raises
+    ``OracleError`` and ``[]`` is an empty list. Beads are keyed by id, edges sorted by (from, type,
+    to), comments in bd's own order (it is the history), gates by id.
 
-    bd mints a random id for every bead a run creates, so a rebuilt fixture would never match its
-    recording. With ``alias_ids`` (default) each bead and gate id is rewritten to ``bead-N`` /
-    ``gate-N`` in (title, type, id) order everywhere it appears (keys, edges, text); only two
-    beads with the same title AND type could swap places. Turn it off for a fixed-id template.
+    bd mints a random id for every bead a run creates, so with ``alias_ids`` (default) those ids
+    become ``bead-N`` / ``gate-N`` everywhere they appear (see ``_alias_ids``). An id that existed
+    before the run is NOT aliased unless named in ``fixed_ids`` (``{id: label}``), which pins it to
+    its label. Turn aliasing off for a fixed-id template.
+    Loosenings: the volatile keys, the aliasing (and each pinned id), normalizers, scrub labels.
     """
     reader = read or _bd_reader(repo)
+    fixed = dict(fixed_ids or {})
 
     def dump() -> str:
-        rows = _as_list(reader("list", "--all", "--limit", "0"))
         out: dict[str, Any] = {"beads": {}, "gates": []}
-        for row in sorted(rows, key=lambda r: str(r.get("id"))):
-            shown = _as_list(reader("show", row["id"]))
+        for row in sorted(_read(reader, "list", "--all", "--limit", "0"), key=lambda r: r["id"]):
+            shown = _read(reader, "show", row["id"])
             full = {**row, **(shown[0] if shown else {})}
-            full["comments"] = _as_list(reader("comments", row["id"])) or full.get("comments", [])
+            full["comments"] = _read(reader, "comments", row["id"])
             out["beads"][full["id"]] = _bead_view(full)
-        gates = _as_list(reader("gate", "list", "--all"))
-        out["gates"] = [_strip(g, VOLATILE_KEYS) for g in gates]
+        out["gates"] = [_strip(g, VOLATILE_KEYS) for g in _read(reader, "gate", "list", "--all")]
         if alias_ids:
-            out = _alias_ids(out)
+            out = _alias_ids(out, fixed)
         else:
             out["gates"].sort(key=lambda g: str(g.get("id")))
         return _finish(canonical(out), normalize, scrub)
 
-    return dump
+    declared = {
+        "effects:volatile-keys": _fp("volatile", *sorted(VOLATILE_KEYS)),
+        **_norm_loosenings(normalize),
+        **_scrub_loosenings(scrub),
+    }
+    if alias_ids:
+        declared["effects:alias-ids"] = _fp("alias-ids", ID_ALIAS_VERSION)
+        for label in fixed.values():
+            declared[f"effects:fixture-id:{label}"] = _fp("fixture-id", label)
+    return Dumper(dump, declared)
 
 
 # --- git ---------------------------------------------------------------------------------------
 
 
-def _git(repo: Path, *args: str) -> str:
+def _git(repo: Path, *args: str, ok: Iterable[int] = (0,)) -> str:
     done = subprocess.run(
         ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
     )
-    return done.stdout if done.returncode == 0 else ""
+    if done.returncode not in tuple(ok):
+        raise OracleError(
+            f"git {' '.join(args)} in {repo}: exit {done.returncode}: {done.stderr.strip()}"
+        )
+    return done.stdout
 
 
-def _worktree_paths(repo: Path) -> list[Path]:
-    paths = [
-        Path(line.removeprefix("worktree "))
-        for line in _git(repo, "worktree", "list", "--porcelain").splitlines()
-        if line.startswith("worktree ")
-    ]
-    return sorted(paths)
+def _worktree_blocks(repo: Path) -> list[dict[str, str]]:
+    """``git worktree list --porcelain`` as one dict per worktree (``locked``/``prunable`` carry
+    their reason, possibly empty, and are absent when not set)."""
+    blocks: list[dict[str, str]] = []
+    for line in _git(repo, "worktree", "list", "--porcelain").splitlines():
+        if not line:
+            continue
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            blocks.append({"path": value})
+        elif blocks:
+            blocks[-1][key] = value
+    return sorted(blocks, key=lambda b: b["path"])
 
 
-def _identity_config(worktree: Path) -> list[list[str]]:
-    # ``--list`` with no scope shows every layer visible from this worktree: the repo's shared
-    # config plus its own ``config.worktree``. The origin tells them apart.
+def _identity_config(worktree: Path, volatile: Sequence[str]) -> list[list[str]]:
+    """Every key of the global, local and worktree git-config scopes except the deny-list; the
+    value of a ``volatile`` key is masked to ``<VOLATILE>`` (the key still has to be there)."""
     entries: list[list[str]] = []
     for line in _git(worktree, "config", "--list", "--show-scope").splitlines():
         scope, _, kv = line.partition("\t")
         key, _, value = kv.partition("=")
-        if scope in {"local", "worktree"} and key.lower().startswith(IDENTITY_KEY_PREFIXES):
-            entries.append([scope, key, value])
+        if scope in {"global", "local", "worktree"} and key.lower() not in GIT_CONFIG_DENYLIST:
+            masked = "<VOLATILE>" if key.lower() in volatile else value
+            entries.append([scope, key, masked])
     return sorted(entries)
 
 
 def git_dump(
     repo: Path,
     *,
-    normalize: Sequence[str] = DEFAULT_NORMALIZERS,
+    normalize: Sequence[str] = (),
     scrub: Mapping[str, str] | None = None,
-) -> Callable[[], str]:
+    volatile_config: Sequence[str] = GIT_CONFIG_VOLATILE,
+) -> Dumper:
     """Dump the git state a bh command leaves OUTSIDE its cwd.
 
-    Per ``repo`` (any worktree of the repository): every ref with its object type and subject, each
-    worktree's checked-out branch and ``detached``/``locked`` state, and each worktree's identity
-    and signing config tagged by scope. Object ids are masked by the ``revision-hash`` normalizer,
-    so a ref that points somewhere new shows as a changed subject or a missing ref, never as noise.
+    Per ``repo`` (any worktree of the repository): every ref (name, object type, subject, object
+    alias) and, per worktree: path, checked-out branch (or ``detached``), HEAD alias, ``locked`` /
+    ``prunable`` state and the identity and signing config (every global, local and worktree key
+    but ``GIT_CONFIG_DENYLIST``), tagged by scope.
+
+    Object names are aliased ``<type>-N`` in first-seen order (refs by name, then worktree HEADs):
+    two refs on the same commit share an alias and two on different commits never do, so a branch
+    forked from the wrong base shows. Paths are not rewritten unless the caller passes ``scrub``
+    (a World's tmp dir), so a worktree at the wrong place shows. A failing git read raises
+    ``OracleError``. Loosenings: oid aliasing, the deny-list, the masked ``volatile_config`` values,
+    ``scrub`` labels, ``normalize``.
     """
 
+    volatile = tuple(k.lower() for k in volatile_config)
+
     def dump() -> str:
-        refs = [
-            line.split("\0")
-            for line in _git(
-                repo,
-                "for-each-ref",
-                "--sort=refname",
-                "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(contents:subject)",
-            ).splitlines()
-        ]
+        aliases: dict[str, str] = {}
+        counters: dict[str, int] = {}
+
+        def alias(oid: str, kind: str) -> str:
+            if oid not in aliases:
+                counters[kind] = counters.get(kind, 0) + 1
+                aliases[oid] = f"{kind}-{counters[kind]}"
+            return aliases[oid]
+
+        refs = []
+        for line in _git(
+            repo,
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(contents:subject)",
+        ).splitlines():
+            name, kind, oid, subject = line.split("\0")
+            refs.append([name, kind, alias(oid, kind), subject])
         trees: list[dict[str, Any]] = []
-        for path in _worktree_paths(repo):
-            head = _git(path, "symbolic-ref", "-q", "HEAD").strip()
+        for block in _worktree_blocks(repo):
+            path = Path(block["path"])
+            head = _git(path, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip()
             trees.append(
                 {
-                    "path": str(path),
+                    "path": block["path"],
                     "head": head or "detached",
-                    "identity": _identity_config(path),
+                    "head_oid": alias(_git(path, "rev-parse", "HEAD").strip(), "commit"),
+                    "locked": block.get("locked"),
+                    "prunable": block.get("prunable"),
+                    "identity": _identity_config(path, volatile),
                 }
             )
-        porcelain = [
-            line
-            for line in _git(repo, "worktree", "list", "--porcelain").splitlines()
-            if line.startswith(("locked", "prunable", "bare"))
-        ]
-        report = {"refs": refs, "worktrees": trees, "worktree_flags": sorted(porcelain)}
-        return _finish(canonical(report), normalize, scrub)
+        return _finish(canonical({"refs": refs, "worktrees": trees}), normalize, scrub)
 
-    return dump
+    declared = {
+        "effects:alias-oids": _fp("alias-oids", "1"),
+        "effects:git-config-denylist": _fp("denylist", *GIT_CONFIG_DENYLIST),
+        **{f"effects:git-config-volatile:{k}": _fp("volatile-config", k) for k in volatile},
+        **_norm_loosenings(normalize),
+        **_scrub_loosenings(scrub),
+    }
+    return Dumper(dump, declared)
 
 
 # --- config layers -----------------------------------------------------------------------------
 
 
+def world_config_layers(world: Any) -> dict[str, Path]:
+    """The real config layer files of a ``World``: host ``config.yaml`` (``BH_CONFIG``) and the
+    fleet layer at ``config.fleet_path()`` (``<BH_HOME>/hq/fleet.yaml``). Call it while the World's
+    environment is applied (the ``world`` fixture does that), so the paths are the ones ``bh``
+    itself resolves."""
+    from beadhive import config
+
+    return {"host": Path(world.cfg_path), "fleet": Path(config.fleet_path())}
+
+
 def config_layers_dump(
     layers: Mapping[str, Path],
     *,
-    normalize: Sequence[str] = DEFAULT_NORMALIZERS,
+    normalize: Sequence[str] = BEAD_NORMALIZERS,
     scrub: Mapping[str, str] | None = None,
-) -> Callable[[], str]:
+) -> Dumper:
     """Dump each named config layer (host ``config.yaml``, ``fleet.yaml`` ...) as parsed data.
 
-    Parsed, so a reordered or re-commented file is not an effect; a missing layer is ``ABSENT`` so
-    a port that never wrote it differs from one that did. An unparseable layer dumps its raw text.
+    Parsed, so a reordered or re-commented file is not an effect (declared ``effects:yaml-parsed``);
+    a missing layer is ``ABSENT`` so a port that never wrote it differs from one that did. An
+    unparseable layer dumps its raw text.
     """
 
     def dump() -> str:
@@ -327,7 +484,12 @@ def config_layers_dump(
                 out[name] = {"raw": text}
         return _finish(canonical(out), normalize, scrub)
 
-    return dump
+    declared = {
+        "effects:yaml-parsed": _fp("yaml-parsed"),
+        **_norm_loosenings(normalize),
+        **_scrub_loosenings(scrub),
+    }
+    return Dumper(dump, declared)
 
 
 # --- request logs of fake services -------------------------------------------------------------
@@ -349,40 +511,45 @@ def _request_rows(service: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def request_log_dump(
+def signed_request_log(
     service: Any,
     *,
+    sign: bool = True,
     drop_keys: Iterable[str] = (),
     skip_paths: Iterable[str] = (),
-    normalize: Sequence[str] = DEFAULT_NORMALIZERS,
+    normalize: Sequence[str] = ("timestamp",),
     scrub: Mapping[str, str] | None = None,
-) -> str:
-    """The service's requests, in arrival order, as canonical text (before signing).
+) -> Dumper:
+    """A dumper for a fake service's request log (fake HQ or fake ``bd serve``), in arrival order.
 
-    Order is kept: it is the behaviour. ``drop_keys`` removes named volatile body keys (a nonce, a
-    client-minted id); ``skip_paths`` drops session negotiation the test did not exercise.
+    NOTHING is dropped by default: a ``revision`` or head in a body is a CAS value and part of the
+    behaviour. ``drop_keys`` (body keys, at any depth) and ``skip_paths`` (session negotiation the
+    test did not exercise) are named by the caller and declared as loosenings; so are the
+    normalizers (default: ``timestamp`` only).
+
+    With ``sign`` (default) the text ends in ``signature: <base64 Ed25519>`` over the canonical
+    log, made with the public FIXTURE key. That is a fixture-only, decorative integrity check: it
+    makes a log self-describing and tamper-evident in a corpus, but the key is public, so it proves
+    nothing about who produced the log. Ed25519 is deterministic, so two runs of the same
+    behaviour give the same dump.
     """
     skip = set(skip_paths)
-    drop = VOLATILE_KEYS | frozenset(drop_keys)
-    rows = [_strip(r, drop) for r in _request_rows(service) if r["path"] not in skip]
-    return _finish(canonical(rows), normalize, scrub)
-
-
-def signed_request_log(service: Any, **options: Any) -> Callable[[], str]:
-    """A dumper for a fake service's request log, signed with the FIXTURE key.
-
-    The text is the canonical log followed by ``signature: <base64 Ed25519>`` over those exact
-    bytes. Ed25519 is deterministic, so two runs of the same behaviour give the same dump and any
-    change to the log changes the signature line as well as the body.
-    """
+    drop = frozenset(drop_keys)
 
     def dump() -> str:
-        body = request_log_dump(service, **options)
+        rows = [_strip(r, drop) for r in _request_rows(service) if r["path"] not in skip]
+        body = _finish(canonical(rows), normalize, scrub)
+        if not sign:
+            return body
         key = Ed25519PrivateKey.from_private_bytes(FIXTURE_KEY_SEED)
-        signature = base64.b64encode(key.sign(body.encode())).decode()
-        return f"{body}signature: {signature}\n"
+        return f"{body}signature: {base64.b64encode(key.sign(body.encode())).decode()}\n"
 
-    return dump
+    declared = {**_norm_loosenings(normalize), **_scrub_loosenings(scrub)}
+    if drop:
+        declared[f"effects:drop_keys={','.join(sorted(drop))}"] = _fp("drop", *sorted(drop))
+    if skip:
+        declared[f"effects:skip_paths={','.join(sorted(skip))}"] = _fp("skip", *sorted(skip))
+    return Dumper(dump, declared)
 
 
 def verify_request_log(dump: str, public_key: str | None = None) -> bool:
