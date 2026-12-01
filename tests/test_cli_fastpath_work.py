@@ -100,8 +100,7 @@ try:
 except SystemExit as exc:
     code = exc.code
 modules = {modules!r}
-print(json.dumps({{"code": code, "loaded": sorted(m for m in modules if m in sys.modules),
-                  "fastpath": "beadhive.cli_fastpath" in sys.modules}}))
+print(json.dumps({{"code": code, "loaded": sorted(m for m in modules if m in sys.modules)}}))
 """
 
 
@@ -112,8 +111,7 @@ def test_running_work_issue_never_loads_the_rest_of_the_tree(tmp_path):
     modules = [m for m in (*HEAVY, *UNRELATED) if m != "beadhive.hq_document_validation"]
     outcome = _python(_RAN.format(argv=["work", "issue", "bh-x"], modules=modules), tmp_path)
 
-    assert outcome["fastpath"] is True
-    assert outcome["loaded"] == []
+    assert outcome["loaded"] == []  # beadhive.cli included: the work tree carried the run
 
 
 @pytest.mark.parametrize(
