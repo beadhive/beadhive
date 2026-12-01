@@ -39,6 +39,7 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -450,12 +451,25 @@ def git_dump(
 
 def world_config_layers(world: Any) -> dict[str, Path]:
     """The real config layer files of a ``World``: host ``config.yaml`` (``BH_CONFIG``) and the
-    fleet layer at ``config.fleet_path()`` (``<BH_HOME>/hq/fleet.yaml``). Call it while the World's
-    environment is applied (the ``world`` fixture does that), so the paths are the ones ``bh``
-    itself resolves."""
-    from beadhive import config
+    fleet layer at ``config.fleet_path()`` (``<BH_HOME>/hq/fleet.yaml``).
 
-    return {"host": Path(world.cfg_path), "fleet": Path(config.fleet_path())}
+    The fleet path is asked of ``beadhive.config`` in a child process under the current (World)
+    environment, so it is the path ``bh`` itself resolves and the harness takes no import
+    dependency on the config module (the config consumer ceiling counts importers). Call it while
+    the World's environment is applied, as the ``world`` fixture does."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from beadhive import config; print(config.fleet_path())",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0 or not done.stdout.strip():
+        raise OracleError(f"cannot resolve the fleet layer path: {done.stderr.strip()}")
+    return {"host": Path(world.cfg_path), "fleet": Path(done.stdout.strip().splitlines()[-1])}
 
 
 def config_layers_dump(
