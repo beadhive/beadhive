@@ -1,0 +1,780 @@
+{
+ "durations_from_transcripts": {
+  "bh work issue": {
+   "n": 76,
+   "p50": 5.623,
+   "p95": 32.004,
+   "total_s": 794.993
+  },
+  "bh work list": {
+   "n": 7,
+   "p50": 7.325,
+   "p95": 12.593,
+   "total_s": 57.026
+  },
+  "bh work assign": {
+   "n": 38,
+   "p50": 121.134,
+   "p95": 371.132,
+   "total_s": 7299.2789999999995
+  },
+  "bh bd gate": {
+   "n": 3,
+   "p50": 9.201,
+   "p95": 9.248,
+   "total_s": 25.857
+  },
+  "bh release": {
+   "n": 3,
+   "p50": 5.041,
+   "p95": 5.122,
+   "total_s": 14.774000000000001
+  },
+  "bh work approve": {
+   "n": 76,
+   "p50": 12.74,
+   "p95": 78.597,
+   "total_s": 2736.793
+  },
+  "bh bd search": {
+   "n": 13,
+   "p50": 9.238,
+   "p95": 33.965,
+   "total_s": 224.186
+  },
+  "bh work bounce": {
+   "n": 25,
+   "p50": 12.137,
+   "p95": 35.615,
+   "total_s": 337.606
+  },
+  "bh work merge": {
+   "n": 6,
+   "p50": 17.181,
+   "p95": 27.171,
+   "total_s": 97.618
+  },
+  "bh bd show": {
+   "n": 155,
+   "p50": 5.637,
+   "p95": 35.755,
+   "total_s": 1607.393
+  },
+  "bh work": {
+   "n": 7,
+   "p50": 4.967,
+   "p95": 30.941,
+   "total_s": 65.175
+  },
+  "bh bd list": {
+   "n": 19,
+   "p50": 5.935,
+   "p95": 55.873,
+   "total_s": 375.015
+  },
+  "bh bd merge-slot": {
+   "n": 1,
+   "p50": 13.944,
+   "p95": 13.944,
+   "total_s": 13.944
+  },
+  "bh plan approve": {
+   "n": 3,
+   "p50": 18.366,
+   "p95": 28.243,
+   "total_s": 51.382999999999996
+  },
+  "bh work start": {
+   "n": 5,
+   "p50": 13.591,
+   "p95": 18.0,
+   "total_s": 57.783
+  },
+  "bh host": {
+   "n": 16,
+   "p50": 7.619,
+   "p95": 19.303,
+   "total_s": 171.448
+  },
+  "bh hive list": {
+   "n": 3,
+   "p50": 4.866,
+   "p95": 6.349,
+   "total_s": 15.609
+  },
+  "bh hive": {
+   "n": 3,
+   "p50": 4.449,
+   "p95": 5.578,
+   "total_s": 14.154
+  },
+  "bh hive repair": {
+   "n": 1,
+   "p50": 4.314,
+   "p95": 4.314,
+   "total_s": 4.314
+  },
+  "bh hive add": {
+   "n": 1,
+   "p50": 4.398,
+   "p95": 4.398,
+   "total_s": 4.398
+  },
+  "bh $c": {
+   "n": 4,
+   "p50": 20.502,
+   "p95": 26.165,
+   "total_s": 81.238
+  },
+  "bh hive init": {
+   "n": 3,
+   "p50": 4.683,
+   "p95": 5.348,
+   "total_s": 14.504
+  },
+  "bh config get": {
+   "n": 24,
+   "p50": 6.259,
+   "p95": 39.183,
+   "total_s": 248.047
+  },
+  "bh config set": {
+   "n": 3,
+   "p50": 4.402,
+   "p95": 4.564,
+   "total_s": 13.128
+  },
+  "bh bd create": {
+   "n": 31,
+   "p50": 7.335,
+   "p95": 15.138,
+   "total_s": 280.945
+  },
+  "bh bd comments": {
+   "n": 41,
+   "p50": 6.954,
+   "p95": 42.545,
+   "total_s": 823.1229999999999
+  },
+  "bh plan repair": {
+   "n": 1,
+   "p50": 4.316,
+   "p95": 4.316,
+   "total_s": 4.316
+  },
+  "bh plugin herdr": {
+   "n": 4,
+   "p50": 5.283,
+   "p95": 5.531,
+   "total_s": 20.514
+  },
+  "bh bd dolt": {
+   "n": 3,
+   "p50": 15.781,
+   "p95": 17.146,
+   "total_s": 40.962
+  },
+  "bh bd dep": {
+   "n": 2,
+   "p50": 8.263,
+   "p95": 20.966,
+   "total_s": 29.229
+  },
+  "bh work resume": {
+   "n": 40,
+   "p50": 28.216,
+   "p95": 45.314,
+   "total_s": 1220.074
+  },
+  "bh work ready": {
+   "n": 4,
+   "p50": 5.903,
+   "p95": 7.695,
+   "total_s": 25.389
+  },
+  "bh plan status": {
+   "n": 1,
+   "p50": 8.817,
+   "p95": 8.817,
+   "total_s": 8.817
+  },
+  "bh work claim": {
+   "n": 41,
+   "p50": 33.566,
+   "p95": 43.823,
+   "total_s": 1281.218
+  },
+  "bh hive ready": {
+   "n": 4,
+   "p50": 4.697,
+   "p95": 5.242,
+   "total_s": 14.512
+  },
+  "bh --version": {
+   "n": 28,
+   "p50": 4.244,
+   "p95": 45.647,
+   "total_s": 225.061
+  },
+  "bh plan file": {
+   "n": 4,
+   "p50": 33.763,
+   "p95": 44.088,
+   "total_s": 111.951
+  },
+  "bh plan": {
+   "n": 1,
+   "p50": 4.105,
+   "p95": 4.105,
+   "total_s": 4.105
+  },
+  "bh bd close": {
+   "n": 2,
+   "p50": 6.707,
+   "p95": 113.018,
+   "total_s": 119.725
+  },
+  "bh bd ready": {
+   "n": 1,
+   "p50": 3.715,
+   "p95": 3.715,
+   "total_s": 3.715
+  },
+  "bh worktree rm": {
+   "n": 1,
+   "p50": 4.045,
+   "p95": 4.045,
+   "total_s": 4.045
+  },
+  "bh worktree prune": {
+   "n": 1,
+   "p50": 24.021,
+   "p95": 24.021,
+   "total_s": 24.021
+  },
+  "bh work schedule": {
+   "n": 2,
+   "p50": 5.988,
+   "p95": 26.785,
+   "total_s": 32.773
+  },
+  "bh hq status": {
+   "n": 2,
+   "p50": 7.512,
+   "p95": 9.553,
+   "total_s": 17.065
+  },
+  "bh work finish": {
+   "n": 4,
+   "p50": 4.741,
+   "p95": 74.615,
+   "total_s": 87.919
+  },
+  "bh bd local/factory/hq": {
+   "n": 1,
+   "p50": 5.608,
+   "p95": 5.608,
+   "total_s": 5.608
+  },
+  "bh plan check": {
+   "n": 2,
+   "p50": 4.444,
+   "p95": 5.291,
+   "total_s": 9.735
+  },
+  "bh --help": {
+   "n": 5,
+   "p50": 4.636,
+   "p95": 19.097,
+   "total_s": 38.013000000000005
+  },
+  "bh worktree": {
+   "n": 1,
+   "p50": 4.78,
+   "p95": 4.78,
+   "total_s": 4.78
+  },
+  "bh work show": {
+   "n": 51,
+   "p50": 7.26,
+   "p95": 30.514,
+   "total_s": 596.184
+  },
+  "bh work abandon": {
+   "n": 2,
+   "p50": 4.391,
+   "p95": 4.798,
+   "total_s": 9.189
+  },
+  "bh report": {
+   "n": 1,
+   "p50": 10.527,
+   "p95": 10.527,
+   "total_s": 10.527
+  },
+  "bh bd supersede": {
+   "n": 1,
+   "p50": 52.254,
+   "p95": 52.254,
+   "total_s": 52.254
+  },
+  "bh hq authority": {
+   "n": 8,
+   "p50": 5.361,
+   "p95": 20.94,
+   "total_s": 61.146
+  },
+  "bh work attest": {
+   "n": 1,
+   "p50": 4.472,
+   "p95": 4.472,
+   "total_s": 4.472
+  },
+  "bh release attest": {
+   "n": 1,
+   "p50": 4.637,
+   "p95": 4.637,
+   "total_s": 4.637
+  },
+  "bh bd version": {
+   "n": 1,
+   "p50": 19.198,
+   "p95": 19.198,
+   "total_s": 19.198
+  },
+  "bh release preflight": {
+   "n": 1,
+   "p50": 30.769,
+   "p95": 30.769,
+   "total_s": 30.769
+  },
+  "bh release preview": {
+   "n": 2,
+   "p50": 4.801,
+   "p95": 35.482,
+   "total_s": 40.283
+  },
+  "bh bd sql": {
+   "n": 1,
+   "p50": 45.531,
+   "p95": 45.531,
+   "total_s": 45.531
+  },
+  "bh config": {
+   "n": 2,
+   "p50": 4.192,
+   "p95": 9.143,
+   "total_s": 13.335
+  },
+  "bh work refine": {
+   "n": 104,
+   "p50": 18.35,
+   "p95": 120.272,
+   "total_s": 3350.466
+  },
+  "bh hq": {
+   "n": 3,
+   "p50": 5.209,
+   "p95": 5.445,
+   "total_s": 15.18
+  },
+  "bh work brief": {
+   "n": 16,
+   "p50": 6.124,
+   "p95": 16.512,
+   "total_s": 135.315
+  },
+  "bh work submit": {
+   "n": 25,
+   "p50": 180.687,
+   "p95": 181.572,
+   "total_s": 3321.3940000000002
+  },
+  "bh config show": {
+   "n": 1,
+   "p50": 5.887,
+   "p95": 5.887,
+   "total_s": 5.887
+  },
+  "bh config path": {
+   "n": 2,
+   "p50": 4.889,
+   "p95": 5.164,
+   "total_s": 10.053
+  },
+  "bh work check": {
+   "n": 13,
+   "p50": 120.115,
+   "p95": 180.342,
+   "total_s": 1462.243
+  },
+  "bh escalate": {
+   "n": 1,
+   "p50": 14.471,
+   "p95": 14.471,
+   "total_s": 14.471
+  },
+  "bh plan show": {
+   "n": 9,
+   "p50": 6.343,
+   "p95": 18.281,
+   "total_s": 70.661
+  },
+  "bh work reclaim": {
+   "n": 1,
+   "p50": 24.241,
+   "p95": 24.241,
+   "total_s": 24.241
+  },
+  "bh work review": {
+   "n": 7,
+   "p50": 9.64,
+   "p95": 180.566,
+   "total_s": 241.953
+  },
+  "bh validation": {
+   "n": 1,
+   "p50": 4.901,
+   "p95": 4.901,
+   "total_s": 4.901
+  },
+  "bh comment": {
+   "n": 1,
+   "p50": 18.63,
+   "p95": 18.63,
+   "total_s": 18.63
+  },
+  "bh config validate": {
+   "n": 4,
+   "p50": 13.151,
+   "p95": 14.723,
+   "total_s": 44.39
+  },
+  "bh frame": {
+   "n": 1,
+   "p50": 4.685,
+   "p95": 4.685,
+   "total_s": 4.685
+  },
+  "bh bd update": {
+   "n": 1,
+   "p50": 11.63,
+   "p95": 11.63,
+   "total_s": 11.63
+  },
+  "bh toolchain": {
+   "n": 1,
+   "p50": 4.323,
+   "p95": 4.323,
+   "total_s": 4.323
+  },
+  "bh worktree status": {
+   "n": 1,
+   "p50": 8.983,
+   "p95": 8.983,
+   "total_s": 8.983
+  },
+  "bh plan verify": {
+   "n": 1,
+   "p50": 11.449,
+   "p95": 11.449,
+   "total_s": 11.449
+  },
+  "bh hive sync": {
+   "n": 2,
+   "p50": 26.246,
+   "p95": 538.273,
+   "total_s": 564.519
+  },
+  "bh sync": {
+   "n": 3,
+   "p50": 4.965,
+   "p95": 300.732,
+   "total_s": 310.60900000000004
+  },
+  "bh hq placement": {
+   "n": 1,
+   "p50": 5.505,
+   "p95": 5.505,
+   "total_s": 5.505
+  },
+  "bh bd sync": {
+   "n": 2,
+   "p50": 289.873,
+   "p95": 446.401,
+   "total_s": 736.274
+  }
+ },
+ "window_days": 14,
+ "start": "2026-11-17T01:44:07.943169+00:00",
+ "end": "2026-12-01T01:44:07.943169+00:00",
+ "first_event": "2026-11-17T01:45:02.294000+00:00",
+ "last_event": "2026-12-01T01:44:07.729000+00:00",
+ "files": 257,
+ "main_sessions_started_in_window": 18,
+ "sessions": 18,
+ "unique_tool_uses": 18512,
+ "bash_calls": 14653,
+ "bh_invocations": 2278,
+ "mcp_calls": 7,
+ "bh": {
+  "bh bd show": 354,
+  "bh work issue": 170,
+  "bh work claim": 152,
+  "bh work refine": 126,
+  "bh work approve": 125,
+  "bh bd comments": 121,
+  "bh work assign": 109,
+  "bh work brief": 97,
+  "bh work show": 76,
+  "bh config get": 72,
+  "bh work submit": 59,
+  "bh bd create": 54,
+  "bh bd search": 48,
+  "bh work resume": 48,
+  "bh bd list": 47,
+  "bh --version": 37,
+  "bh host": 34,
+  "bh work merge": 30,
+  "bh work bounce": 29,
+  "bh work check": 28,
+  "bh plan show": 23,
+  "bh bd dep": 22,
+  "bh plan verify": 18,
+  "bh work start": 17,
+  "bh bd update": 17,
+  "bh plan approve": 16,
+  "bh plan file": 16,
+  "bh work ready": 15,
+  "bh work list": 14,
+  "bh work": 14,
+  "bh plan check": 13,
+  "bh bd comment": 12,
+  "bh hq authority": 12,
+  "bh bd gate": 11,
+  "bh worktree path": 11,
+  "bh --help": 10,
+  "bh hive list": 9,
+  "bh plugin herdr": 9,
+  "bh bd close": 9,
+  "bh config validate": 9,
+  "bh work review": 8,
+  "bh config path": 7,
+  "bh work schedule": 6,
+  "bh config set": 6,
+  "bh hq": 6,
+  "bh hive ready": 6,
+  "bh worktree rm": 6,
+  "bh work finish": 6,
+  "bh config": 6,
+  "bh hive": 5,
+  "bh hive init": 5,
+  "bh bd dolt": 5,
+  "bh worktree list": 5,
+  "bh hive sync": 5,
+  "bh bd sql": 5,
+  "bh release": 4,
+  "bh $c": 4,
+  "bh plan repair": 4,
+  "bh plan status": 4,
+  "bh hq status": 4,
+  "bh worktree status": 4,
+  "bh config show": 4,
+  "bh bd ": 4,
+  "bh worktree prune": 3,
+  "bh bd supersede": 3,
+  "bh release attest": 3,
+  "bh validation": 3,
+  "bh config schema": 3,
+  "bh sync": 3,
+  "bh bd sync": 3,
+  "bh plan": 2,
+  "bh bd label": 2,
+  "bh work close": 2,
+  "bh bd defer": 2,
+  "bh worktree": 2,
+  "bh bd history": 2,
+  "bh work abandon": 2,
+  "bh release preflight": 2,
+  "bh release preview": 2,
+  "bh escalate": 2,
+  "bh work reclaim": 2,
+  "bh frame": 2,
+  "bh hive status": 2,
+  "bh bd merge-slot": 1,
+  "bh hive repair": 1,
+  "bh hive add": 1,
+  "bh hq config": 1,
+  "bh bd ready": 1,
+  "bh bd local/factory/hq": 1,
+  "bh dispatch": 1,
+  "bh report": 1,
+  "bh work attest": 1,
+  "bh bd recompute-blocked": 1,
+  "bh bd version": 1,
+  "bh bd config": 1,
+  "bh bead": 1,
+  "bh bd reclaim": 1,
+  "bh comment": 1,
+  "bh toolchain": 1,
+  "bh hq placement": 1,
+  "bh bd bh": 1,
+  "bh config list": 1
+ },
+ "mcp": {
+  "bd_create": 7
+ },
+ "by_kind": {
+  "main": {
+   "bh bd show": 178,
+   "bh work approve": 122,
+   "bh work assign": 94,
+   "bh bd comments": 59,
+   "bh work issue": 56,
+   "bh config get": 52,
+   "bh bd list": 43,
+   "bh bd create": 41,
+   "bh work merge": 30,
+   "bh work bounce": 28,
+   "bh host": 27,
+   "bh bd search": 24,
+   "bh --version": 22,
+   "bh bd dep": 21,
+   "bh plan verify": 18,
+   "bh bd update": 17,
+   "bh plan approve": 16,
+   "bh plan file": 16,
+   "bh work start": 15,
+   "bh work ready": 13,
+   "bh plan check": 13,
+   "bh plan show": 10,
+   "bh bd comment": 10,
+   "bh work list": 9,
+   "bh hive list": 9,
+   "bh plugin herdr": 9,
+   "bh hq authority": 9,
+   "bh work": 8,
+   "bh work show": 7,
+   "mcp:bd_create": 7,
+   "bh worktree rm": 6,
+   "bh work finish": 6,
+   "bh bd gate": 5,
+   "bh work schedule": 5,
+   "bh hive": 5,
+   "bh hive init": 5,
+   "bh config set": 5,
+   "bh bd dolt": 5,
+   "bh work resume": 5,
+   "bh bd close": 5,
+   "bh work claim": 5,
+   "bh worktree list": 5,
+   "bh --help": 5,
+   "bh work brief": 5,
+   "bh hive sync": 5,
+   "bh bd sql": 5,
+   "bh $c": 4,
+   "bh hq": 4,
+   "bh plan repair": 4,
+   "bh plan status": 4,
+   "bh hive ready": 4,
+   "bh hq status": 4,
+   "bh work submit": 4,
+   "bh worktree status": 4,
+   "bh release": 3,
+   "bh worktree prune": 3,
+   "bh bd supersede": 3,
+   "bh config": 3,
+   "bh release attest": 3,
+   "bh work check": 3,
+   "bh sync": 3,
+   "bh bd sync": 3,
+   "bh plan": 2,
+   "bh work refine": 2,
+   "bh work close": 2,
+   "bh bd defer": 2,
+   "bh worktree": 2,
+   "bh bd history": 2,
+   "bh config show": 2,
+   "bh bd ": 2,
+   "bh release preflight": 2,
+   "bh validation": 2,
+   "bh release preview": 2,
+   "bh hive status": 2,
+   "bh bd merge-slot": 1,
+   "bh hive repair": 1,
+   "bh hive add": 1,
+   "bh hq config": 1,
+   "bh bd label": 1,
+   "bh bd ready": 1,
+   "bh bd local/factory/hq": 1,
+   "bh dispatch": 1,
+   "bh work abandon": 1,
+   "bh report": 1,
+   "bh work attest": 1,
+   "bh config validate": 1,
+   "bh bd recompute-blocked": 1,
+   "bh bd version": 1,
+   "bh bd config": 1,
+   "bh toolchain": 1,
+   "bh frame": 1,
+   "bh hq placement": 1,
+   "bh bd bh": 1,
+   "bh config list": 1,
+   "bh config path": 1
+  },
+  "subagent": {
+   "bh bd show": 176,
+   "bh work claim": 147,
+   "bh work refine": 124,
+   "bh work issue": 114,
+   "bh work brief": 92,
+   "bh work show": 69,
+   "bh bd comments": 62,
+   "bh work submit": 55,
+   "bh work resume": 43,
+   "bh work check": 25,
+   "bh bd search": 24,
+   "bh config get": 20,
+   "bh --version": 15,
+   "bh work assign": 15,
+   "bh bd create": 13,
+   "bh plan show": 13,
+   "bh worktree path": 11,
+   "bh config validate": 8,
+   "bh work review": 8,
+   "bh host": 7,
+   "bh config path": 6,
+   "bh bd gate": 6,
+   "bh work": 6,
+   "bh --help": 5,
+   "bh work list": 5,
+   "bh bd list": 4,
+   "bh bd close": 4,
+   "bh config": 3,
+   "bh hq authority": 3,
+   "bh work approve": 3,
+   "bh config schema": 3,
+   "bh hq": 2,
+   "bh config show": 2,
+   "bh bd comment": 2,
+   "bh escalate": 2,
+   "bh bd ": 2,
+   "bh work reclaim": 2,
+   "bh work start": 2,
+   "bh work ready": 2,
+   "bh hive ready": 2,
+   "bh bd dep": 1,
+   "bh bd label": 1,
+   "bh bead": 1,
+   "bh bd reclaim": 1,
+   "bh work abandon": 1,
+   "bh work schedule": 1,
+   "bh validation": 1,
+   "bh comment": 1,
+   "bh config set": 1,
+   "bh release": 1,
+   "bh frame": 1,
+   "bh work bounce": 1
+  }
+ }
+}
