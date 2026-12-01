@@ -659,20 +659,27 @@ def git_dump(
 ) -> Dumper:
     """Dump the git state a bh command leaves OUTSIDE its cwd.
 
-    Per ``repo`` (any worktree of the repository): every ref (name, object type, subject, object
-    alias, and for a commit its MERGE-BASE alias against ``integration``) and, per worktree: path,
-    checked-out branch (or ``detached``), HEAD alias and its merge-base alias, ``locked`` /
-    ``prunable`` state and the identity and signing config (every global, local and worktree key
-    but ``GIT_CONFIG_DENYLIST``), tagged by scope.
+    Per ``repo`` (any worktree of the repository): ``integration`` (the ref fork bases are measured
+    against), every ref and every worktree. A ref has its name, object type, subject and object
+    alias; an annotated tag also has its PEELED alias (``%(*objectname)``). For a commit (or a tag
+    peeling to one) it has the alias of its MERGE BASE with ``integration`` (``none`` for unrelated
+    history) and ``contains``: the name of every OTHER ref whose tip it contains
+    (``for-each-ref --merged``). A worktree has its path, checked-out branch (``detached`` /
+    ``bare``) and HEAD alias from ``git worktree list --porcelain``, the same merge base and
+    ``contains``, its ``locked`` / ``prunable`` state, and the identity and signing config (every
+    global, local and worktree key but ``GIT_CONFIG_DENYLIST``, tagged by scope); a prunable
+    worktree, whose directory is gone, has ``identity: null`` and is not read.
 
     Object names are aliased ``<type>-N`` in first-seen order (refs by name, each followed by its
-    merge base, then worktree HEADs): two refs on the same commit share an alias and two on
-    different commits never do. The merge base shows a branch forked from the wrong base even after
-    it has commits of its own (``none`` for unrelated history). ``integration`` must resolve to a
-    commit, or the dump raises. Paths are not rewritten unless the caller passes ``scrub`` (a
-    World's tmp dir), so a worktree at the wrong place shows. A failing git read raises
-    ``OracleError``. Loosenings: oid aliasing, the deny-list, the masked ``volatile_config``
-    values, ``scrub`` labels, ``normalize``.
+    peeled object and merge base, then worktree HEADs): two refs on the same commit share an alias
+    and two on different commits never do. ``contains`` shows a branch forked from the wrong base
+    even after it has commits of its own, whatever the integration branch is: a bead forked off
+    ``main`` does not contain its ``wt/bead/epic/*`` container. ``integration`` must resolve to a
+    commit, or the dump raises; it is declared as ``effects:git-integration:<ref>``, so a replay
+    against another integration ref is refused by name. Paths are not rewritten unless the caller
+    passes ``scrub`` (a World's tmp dir), so a worktree at the wrong place shows. A failing git
+    read raises ``OracleError``. Loosenings: oid aliasing, the deny-list, the masked
+    ``volatile_config`` values, ``scrub`` labels, ``normalize``.
     """
 
     volatile = tuple(k.lower() for k in volatile_config)
@@ -691,41 +698,56 @@ def git_dump(
         if not base.strip():
             raise OracleError(f"git_dump: integration ref {integration!r} is not a commit")
 
-        def merge_base(oid: str) -> str:
+        def ancestry(oid: str, own: str | None) -> dict[str, Any]:
             found = _git(repo, "merge-base", base.strip(), oid, ok=(0, 1)).strip()
-            return alias(found, "commit") if found else "none"
+            merged = _git(repo, "for-each-ref", f"--merged={oid}", "--format=%(refname)")
+            return {
+                "merge_base": alias(found, "commit") if found else "none",
+                "contains": sorted(r for r in merged.splitlines() if r and r != own),
+            }
 
         refs = []
         for line in _git(
             repo,
             "for-each-ref",
             "--sort=refname",
-            "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(contents:subject)",
+            "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00"
+            "%(*objectname)%00%(contents:subject)",
         ).splitlines():
-            name, kind, oid, subject = line.split("\0")
-            entry = {"ref": name, "type": kind, "oid": alias(oid, kind), "subject": subject}
-            entry["merge_base"] = merge_base(oid) if kind == "commit" else None
+            name, kind, oid, peeled_kind, peeled, subject = line.split("\0")
+            entry: dict[str, Any] = {
+                "ref": name,
+                "type": kind,
+                "oid": alias(oid, kind),
+                "peeled": alias(peeled, peeled_kind) if peeled else None,
+                "subject": subject,
+            }
+            commit = oid if kind == "commit" else (peeled if peeled_kind == "commit" else None)
+            if commit:
+                entry.update(ancestry(commit, name))
+            else:
+                entry.update({"merge_base": None, "contains": None})
             refs.append(entry)
         trees: list[dict[str, Any]] = []
         for block in _worktree_blocks(repo):
-            path = Path(block["path"])
-            head = _git(path, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).strip()
-            oid = _git(path, "rev-parse", "HEAD").strip()
-            trees.append(
-                {
-                    "path": block["path"],
-                    "head": head or "detached",
-                    "head_oid": alias(oid, "commit"),
-                    "merge_base": merge_base(oid),
-                    "locked": block.get("locked"),
-                    "prunable": block.get("prunable"),
-                    "identity": _identity_config(path, volatile),
-                }
-            )
-        return _finish(canonical({"refs": refs, "worktrees": trees}), normalize, scrub)
+            oid = block.get("HEAD")
+            prunable = "prunable" in block
+            tree: dict[str, Any] = {
+                "path": block["path"],
+                "head": block.get("branch") or ("bare" if "bare" in block else "detached"),
+                "head_oid": alias(oid, "commit") if oid else None,
+            }
+            tree.update(ancestry(oid, None) if oid else {"merge_base": None, "contains": None})
+            tree["locked"] = block.get("locked")
+            tree["prunable"] = block.get("prunable")
+            tree["identity"] = None if prunable else _identity_config(Path(block["path"]), volatile)
+            trees.append(tree)
+        report = {"integration": integration, "refs": refs, "worktrees": trees}
+        return _finish(canonical(report), normalize, scrub)
 
     declared = {
-        "effects:alias-oids": _fp("alias-oids", "2"),
+        "effects:alias-oids": _fp("alias-oids", "3"),
+        f"effects:git-integration:{integration}": _fp("git-integration", integration),
         "effects:git-config-denylist": _fp("denylist", *GIT_CONFIG_DENYLIST),
         **{f"effects:git-config-volatile:{k}": _fp("volatile-config", k) for k in volatile},
         **_norm_loosenings(normalize),

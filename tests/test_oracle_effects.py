@@ -162,6 +162,73 @@ def test_git_dump_shows_a_wrong_fork_base_after_the_branch_has_its_own_commit(tm
     assert build("c", "main") == right
 
 
+def test_git_dump_shows_a_bead_forked_off_main_instead_of_its_container(tmp_path):
+    def build(name, base):
+        repo = _repo(tmp_path, name)
+        _git(repo, "checkout", "-q", "-b", "wt/bead/epic/bh-e")
+        (repo / "c").write_text("container")
+        _git(repo, "add", "c")
+        _git(repo, "commit", "-qm", "feat: container")
+        _git(repo, "checkout", "-q", "-b", "wt/bead/issue/bh-x", base)
+        (repo / "g").write_text("x")
+        _git(repo, "add", "g")
+        _git(repo, "commit", "-qm", "feat: work")
+        _git(repo, "checkout", "-q", "main")
+        return fx.git_dump(repo, scrub={str(repo): "<R>"})()  # integration stays main
+
+    right, wrong = build("a", "wt/bead/epic/bh-e"), build("b", "main")
+    assert right != wrong
+    bead = next(r for r in json.loads(right)["refs"] if r["ref"] == "refs/heads/wt/bead/issue/bh-x")
+    assert bead["contains"] == ["refs/heads/main", "refs/heads/wt/bead/epic/bh-e"]
+
+
+def test_git_dump_records_and_declares_its_integration_ref(tmp_path):
+    repo = _repo(tmp_path)
+    _git(repo, "branch", "wt/bead/epic/bh-e")
+    on_main = fx.git_dump(repo)
+    on_container = fx.git_dump(repo, integration="refs/heads/wt/bead/epic/bh-e")
+    assert json.loads(on_main())["integration"] == "refs/heads/main"
+    assert "effects:git-integration:refs/heads/main" in on_main.loosenings
+    run = lambda args: oc.CommandResult(0, "ok\n", "")  # noqa: E731
+    oc.record_case(
+        tmp_path / "c",
+        name="x",
+        operation="config.path",
+        args=["config", "path"],
+        runner=run,
+        effects_dumper=on_main,
+    )
+    report = oc.replay_case(tmp_path / "c" / "config.path", "x", run, effects_dumper=on_container)
+    assert not report.ok and "git-integration" in " ".join(report.problems)
+
+
+def test_git_dump_shows_an_annotated_tag_on_the_wrong_commit(tmp_path):
+    def tagged(name, target):
+        repo = _repo(tmp_path, name)
+        (repo / "f").write_text("2")
+        _git(repo, "commit", "-qam", "chore: second")
+        _git(repo, "tag", "-a", "v1", "-m", "release v1", target)
+        return fx.git_dump(repo, scrub={str(repo): "<R>"})()
+
+    right = tagged("a", "main")
+    assert right != tagged("b", "main~1")
+    tag = next(r for r in json.loads(right)["refs"] if r["ref"] == "refs/tags/v1")
+    assert tag["type"] == "tag" and tag["peeled"] == "commit-1"
+
+
+def test_git_dump_reads_a_prunable_worktree_from_porcelain(tmp_path):
+    import shutil
+
+    repo = _repo(tmp_path)
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "-b", "wt/bead/x", str(wt))
+    shutil.rmtree(wt)  # the directory is gone; git still lists the worktree as prunable
+    out = json.loads(fx.git_dump(repo, scrub={str(tmp_path): "<TMP>"})())
+    gone = next(w for w in out["worktrees"] if w["path"] == "<TMP>/wt")
+    assert gone["prunable"] is not None and gone["identity"] is None
+    assert gone["head"] == "refs/heads/wt/bead/x" and gone["head_oid"] == "commit-1"
+
+
 def test_git_dump_raises_when_the_integration_ref_is_missing(tmp_path):
     with pytest.raises(OracleError, match="integration ref"):
         fx.git_dump(_repo(tmp_path), integration="refs/heads/trunk")()
