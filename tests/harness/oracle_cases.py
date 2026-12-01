@@ -128,6 +128,16 @@ def dumper_loosenings(dumper: EffectsDumper | None, name: str = "effects_dumper"
     return dict(declared)
 
 
+def before_run(dumper: EffectsDumper | None) -> None:
+    """Call the dumper's ``before_run`` hook, if it has one: the moment after fixture setup and
+    before the command runs (a bead dumper snapshots the ids that already exist there).
+    ``record_case`` calls it before EVERY run (after the reset) and ``replay_case`` before the
+    live run."""
+    hook = getattr(dumper, "before_run", None)
+    if hook is not None:
+        hook()
+
+
 @dataclass(frozen=True)
 class Provenance:
     operation: str
@@ -408,7 +418,8 @@ def record_case(
     ``oracle_normalizers.REGISTRY`` (or those registered objects). A non-zero exit must have a
     defined error kind (``oracle_kinds``): a ``✗ <Type>:`` token, or ``bd_passthrough=True`` for a
     bd-passthrough failure; otherwise it is refused (``UnclassifiedError``). ``effects_dumper`` is
-    called after EVERY run (before the next reset) and the dumps must agree; what it loosens
+    called after EVERY run (before the next reset), its ``before_run`` hook before every run (see
+    ``before_run``), and the dumps must agree; what it loosens
     (``dumper_loosenings``, ``effects:undeclared:effects_dumper`` for a plain callable) is recorded
     in the entry and covered by the digest.
     """
@@ -433,6 +444,7 @@ def record_case(
     for i in range(runs):
         if i and reset is not None:
             reset()
+        before_run(effects_dumper)
         results.append(runner(list(args)))
         # Effects are dumped after EVERY run, before the next reset, and must agree (two-runs rule).
         if effects_dumper is not None:
@@ -732,6 +744,7 @@ def replay_case(
     label = f"{folder.name}/{name}"
     for n in case.normalizers:
         report.flag(f"normalizer:{n}", f"{label} applied normalizer {n}")
+    before_run(effects_dumper)
     live = runner(list(case.args))
     live = CommandResult(
         live.status, norms.apply(chosen, live.stdout), norms.apply(chosen, live.stderr)
@@ -755,7 +768,7 @@ def replay_case(
             report.problems.append(f"{label}: error kind {live_kind}, recorded {case.error_kind}")
     for n in case.effects_loosenings:
         report.flag(n, f"{label} loosens its effects dump: {n}")
-    if case.effects and effects_dumper is None:
+    if (case.effects or case.effects_loosenings) and effects_dumper is None:
         report.problems.append(f"{label}: effects recorded but no dumper supplied")
     elif effects_dumper is not None:
         declared = dumper_loosenings(effects_dumper)

@@ -7,9 +7,11 @@ those effects part of recorded behaviour, so ``oracle_cases.record_case(effects_
 a dumper built here and ``replay_case`` compares it, failing when a port prints the right stdout
 and skips the effect.
 
-A dumper is a ``Dumper``: a zero-argument callable returning TEXT, plus ``loosenings``, a
-``{name: fingerprint}`` map of everything it throws away or rewrites (ADR Decision 9 rule 3:
-loosening is never invisible). ``record_case`` stores the map in the case entry (covered by the
+A dumper is a ``Dumper``: a zero-argument callable returning TEXT, plus a REQUIRED
+``loosenings``, a ``{name: fingerprint}`` map of everything it throws away or rewrites (ADR
+Decision 9 rule 3: loosening is never invisible; ``{}`` says "nothing"), plus an optional
+``before_run`` hook that ``record_case`` / ``replay_case`` call after fixture setup and before
+every run. ``record_case`` stores the map in the case entry (covered by the
 digest), ``replay_case`` prints the names on the first line of the verdict and refuses a dumper
 whose map differs from the recorded one. A plain callable with no ``loosenings`` is never read as
 "loosens nothing": ``oracle_cases.dumper_loosenings`` records it as
@@ -52,7 +54,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -150,10 +152,23 @@ def _fp(*parts: str) -> str:
 
 @dataclass(frozen=True)
 class Dumper:
-    """An effects dumper: call it for the text; ``loosenings`` names what it loosens."""
+    """An effects dumper: call it for the text; ``loosenings`` names what it loosens.
+
+    ``loosenings`` is REQUIRED: a dumper that loosens nothing says so with ``{}``, so wrapping a
+    callable never silently drops what it rewrites. ``before_run`` (optional) is called after
+    fixture setup and before the command runs; ``oracle_cases.record_case`` and ``replay_case``
+    call it before every run, and a caller dumping by hand calls it at the same moment.
+    """
 
     fn: Callable[[], str]
-    loosenings: Mapping[str, str] = field(default_factory=dict)
+    loosenings: Mapping[str, str]
+    before_run: Callable[[], None] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.loosenings, Mapping) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in self.loosenings.items()
+        ):
+            raise OracleError("Dumper.loosenings must map names to fingerprints ({} for none)")
 
     def __call__(self) -> str:
         return self.fn()
@@ -208,20 +223,25 @@ def compose(**sections: Callable[[], str]) -> Dumper:
     """One effects dumper out of named sections, e.g. ``compose(beads=..., git=...)``.
 
     The sections render under ``== name ==`` headers in name order, so adding a section later is a
-    visible difference. The loosenings of all sections are merged (a plain callable is
-    ``effects:undeclared:<section>``); two sections declaring the same name with different
-    fingerprints raise ``OracleError``.
+    visible difference. Each section's ``before_run`` hook runs from the composed one. The
+    loosenings of all sections are merged (a plain callable is ``effects:undeclared:<section>``);
+    two sections declaring the same name with different fingerprints raise ``OracleError``.
     """
     merged: dict[str, str] = {}
     for name, section in sections.items():
         for key, fingerprint in dumper_loosenings(section, name).items():
             if merged.setdefault(key, fingerprint) != fingerprint:
                 raise OracleError(f"sections declare different {key!r} loosenings")
+    hooks = [h for s in sections.values() if (h := getattr(s, "before_run", None)) is not None]
 
     def dump() -> str:
         return "".join(f"== {name} ==\n{sections[name]()}" for name in sorted(sections))
 
-    return Dumper(dump, merged)
+    def before_run() -> None:
+        for hook in hooks:
+            hook()
+
+    return Dumper(dump, merged, before_run if hooks else None)
 
 
 # --- beads -------------------------------------------------------------------------------------
@@ -477,18 +497,32 @@ def _alias_ids(
     return out
 
 
-def _check_fixed(fixed: Mapping[str, str], preexisting: set[str]) -> None:
+#: Labels that would read as a refinement token (``<3>``, ``<SELF>``, ``<TARGET>``).
+_TOKEN_SHAPE = re.compile(r"^<(?:\d+|SELF|TARGET)>$")
+
+
+def _check_labels(fixed: Mapping[str, str]) -> None:
+    """The ``fixed_ids`` checks that need no store: labels are non-empty strings, unique, and not
+    the shape of an alias (``bead-3``) or of a refinement token (``<3>``)."""
     labels = list(fixed.values())
     for raw, label in fixed.items():
         if not isinstance(label, str) or not label.strip():
             raise OracleError(f"fixed_ids: {raw!r} needs a non-empty string label")
         if _ALIAS_SHAPE.match(label):
             raise OracleError(f"fixed_ids: label {label!r} has the shape of a minted alias")
-        if label in preexisting or label in fixed:
-            raise OracleError(f"fixed_ids: label {label!r} is itself a bead id")
+        if _TOKEN_SHAPE.match(label):
+            raise OracleError(f"fixed_ids: label {label!r} has the shape of a refinement token")
         if labels.count(label) > 1:
             raise OracleError(f"fixed_ids: label {label!r} is given to more than one id")
-        if raw not in preexisting:
+
+
+def _check_pinned(fixed: Mapping[str, str], ids: set[str], *, before: bool) -> None:
+    """The ``fixed_ids`` checks against the store's ``ids``: no label is itself an id, and (in
+    the snapshot ``before`` the run) every pinned id exists."""
+    for raw, label in fixed.items():
+        if label in ids or label in fixed:
+            raise OracleError(f"fixed_ids: label {label!r} is itself a bead id")
+        if before and raw not in ids:
             raise OracleError(
                 f"fixed_ids: {raw!r} is not in the store; only an id that exists before the run "
                 "can be pinned"
@@ -515,24 +549,34 @@ def beads_dump(
     only. A bead with both ``heartbeat_at`` and ``lease_expires_at`` also gets
     ``derived:lease_seconds``.
 
-    With ``alias_ids`` (default) the dumper takes a SNAPSHOT of the store's ids when it is BUILT:
-    those are pre-existing and stay raw, except the ones named in ``fixed_ids`` (``{id: label}``),
-    which are pinned to their label. Every id minted later becomes ``bead-N`` / ``gate-N`` (see
-    ``_alias_ids``). So build the dumper on the fixture BEFORE the command runs. A pinned id must be
-    in the snapshot, and a label must be unique, non-empty, not an id and not alias-shaped
-    (``bead-3``). Turn aliasing off for a fixed-id template.
+    With ``alias_ids`` (default) the dumper's ``before_run`` hook takes a SNAPSHOT of the store's
+    ids, after fixture setup and before the run: ``record_case`` and ``replay_case`` call it before
+    every run, and a caller dumping by hand must call it at that moment, or the dump raises
+    ``OracleError``. The snapshot ids are pre-existing and stay raw, except the ones named in
+    ``fixed_ids`` (``{id: label}``), which are pinned to their label. Every id minted later becomes
+    ``bead-N`` / ``gate-N`` (see ``_alias_ids``). A pinned id must be in the snapshot, and a label
+    must be unique, non-empty, never an id of the store, and not the shape of an alias (``bead-3``)
+    or a refinement token (``<3>``). Turn aliasing off for a fixed-id template.
     Loosenings: the volatile keys, the aliasing (and each pinned id), normalizers, scrub labels.
     """
     reader = read or _bd_reader(repo)
     fixed = dict(fixed_ids or {})
-    preexisting: set[str] = set()
-    if alias_ids:
-        preexisting = _store_ids(reader)
-        _check_fixed(fixed, preexisting)
-    elif fixed:
+    if fixed and not alias_ids:
         raise OracleError("fixed_ids needs alias_ids")
+    _check_labels(fixed)
+    snapshot: dict[str, set[str]] = {}
+
+    def before_run() -> None:
+        ids = _store_ids(reader)
+        _check_pinned(fixed, ids, before=True)
+        snapshot["ids"] = ids
 
     def dump() -> str:
+        if alias_ids and "ids" not in snapshot:
+            raise OracleError(
+                "beads_dump: no id snapshot; call before_run() after fixture setup and before the "
+                "run (record_case and replay_case do it before every run)"
+            )
         out: dict[str, Any] = {"beads": {}, "gates": []}
         for row in sorted(_read(reader, "list", "--all", "--limit", "0"), key=lambda r: r["id"]):
             shown = _read(reader, "show", row["id"])
@@ -541,7 +585,10 @@ def beads_dump(
             out["beads"][full["id"]] = _bead_view(full)
         out["gates"] = [_drop_top(g, VOLATILE_KEYS) for g in _read(reader, "gate", "list", "--all")]
         if alias_ids:
-            out = _alias_ids(out, fixed, preexisting)
+            _check_pinned(
+                fixed, set(out["beads"]) | {str(g.get("id")) for g in out["gates"]}, before=False
+            )
+            out = _alias_ids(out, fixed, snapshot["ids"])
         else:
             out["gates"].sort(key=lambda g: str(g.get("id")))
         return _finish(canonical(out), normalize, scrub)
@@ -552,11 +599,12 @@ def beads_dump(
         **_norm_loosenings(normalize),
         **_scrub_loosenings(scrub),
     }
-    if alias_ids:
-        declared["effects:alias-ids"] = _fp("alias-ids", ID_ALIAS_VERSION)
-        for label in fixed.values():
-            declared[f"effects:fixture-id:{label}"] = _fp("fixture-id", label)
-    return Dumper(dump, declared)
+    if not alias_ids:
+        return Dumper(dump, declared)
+    declared["effects:alias-ids"] = _fp("alias-ids", ID_ALIAS_VERSION)
+    for label in fixed.values():
+        declared[f"effects:fixture-id:{label}"] = _fp("fixture-id", label)
+    return Dumper(dump, declared, before_run)
 
 
 # --- git ---------------------------------------------------------------------------------------

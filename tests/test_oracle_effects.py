@@ -340,6 +340,30 @@ def test_a_bare_callable_dumper_is_recorded_and_flagged_as_undeclared(tmp_path):
     assert not declared.ok  # a Dumper that declares nothing is not the undeclared callable
 
 
+def test_a_dumper_must_declare_its_loosenings():
+    with pytest.raises(TypeError):
+        fx.Dumper(lambda: "x\n")  # no silent "loosens nothing"
+    for bad in (None, {"effects:x": 1}, ["effects:x"]):
+        with pytest.raises(OracleError, match="loosenings"):
+            fx.Dumper(lambda: "x\n", bad)
+    assert fx.compose(cfg=fx.Dumper(lambda: "x\n", {})).loosenings == {}
+
+
+def test_recorded_loosenings_need_a_dumper_on_replay(tmp_path):
+    run = lambda args: oc.CommandResult(0, "ok\n", "")  # noqa: E731
+    dumper = fx.Dumper(lambda: "", {"effects:x": "1"})  # an empty dump, loosened all the same
+    oc.record_case(
+        tmp_path / "c",
+        name="x",
+        operation="config.path",
+        args=["config", "path"],
+        runner=run,
+        effects_dumper=dumper,
+    )
+    report = oc.replay_case(tmp_path / "c" / "config.path", "x", run, effects_dumper=None)
+    assert not report.ok and any("no dumper supplied" in p for p in report.problems)
+
+
 def test_recording_refuses_effects_that_differ_between_runs(tmp_path):
     import itertools
 
@@ -379,12 +403,19 @@ def _live(state):
 
 
 def _after(rows, *, before=(), gates=(), **options):
-    """The dump of ``rows`` (and ``gates``) by a dumper built while the store held ``before``:
-    every other id was minted by the run."""
+    """The dump of ``rows`` (and ``gates``) by a dumper whose snapshot saw ``before``: every other
+    id was minted by the run."""
     state = {"rows": list(before), "gates": []}
-    dumper = fx.beads_dump(Path("."), read=_live(state), **options)
+    dumper = _now(_live(state), **options)
     state["rows"], state["gates"] = list(rows), list(gates)
     return dumper()
+
+
+def _now(read, **options):
+    """A bead dumper over ``read`` with its snapshot taken now (after setup, before the run)."""
+    dumper = fx.beads_dump(Path("."), read=read, **options)
+    dumper.before_run()
+    return dumper
 
 
 def _bead(bead_id, title, **kw):
@@ -392,22 +423,66 @@ def _bead(bead_id, title, **kw):
 
 
 def test_beads_dump_unreadable_fixture_raises_not_empty():
-    with pytest.raises(OracleError):  # at build, taking the id snapshot
-        fx.beads_dump(Path("."), read=lambda *a: None)
+    with pytest.raises(OracleError):  # taking the id snapshot
+        _now(lambda *a: None)
     with pytest.raises(OracleError):
-        fx.beads_dump(Path("."), read=lambda *a: None if a[0] == "gate" else [])
+        _now(lambda *a: None if a[0] == "gate" else [])
     state = {"rows": [], "gates": [], "broken": False}
     live = _live(state)
-    dumper = fx.beads_dump(Path("."), read=lambda *a: None if state["broken"] else live(*a))
+    dumper = _now(lambda *a: None if state["broken"] else live(*a))
     state["broken"] = True
     with pytest.raises(OracleError):  # at dump time
         dumper()
 
 
+def test_bead_ids_are_snapshotted_before_each_run_not_when_the_dumper_is_built(tmp_path):
+    state = {"rows": [], "gates": []}
+    dumper = fx.beads_dump(Path("."), read=_live(state))  # built BEFORE the fixture's beads
+    twins = [_bead("bh-aaa", "twin"), _bead("bh-zzz", "twin")]
+    state["rows"] = list(twins)  # fixture setup
+    with pytest.raises(OracleError, match="no id snapshot"):
+        dumper()  # dumping by hand without the snapshot fails loudly
+
+    def claim(target):
+        def run(args):
+            state["rows"] = [
+                {**r, "status": "in_progress"} if r["id"] == target else dict(r) for r in twins
+            ]
+            return oc.CommandResult(0, "ok\n", "")
+
+        return run
+
+    def reset():
+        state["rows"] = list(twins)
+
+    case = oc.record_case(
+        tmp_path / "c",
+        name="x",
+        operation="config.path",
+        args=["config", "path"],
+        runner=claim("bh-aaa"),
+        reset=reset,
+        effects_dumper=dumper,
+    )
+    assert '"bh-aaa"' in case.effects  # snapshotted after the setup: the twins stay raw
+    reset()
+    folder = tmp_path / "c" / "config.path"
+    assert oc.replay_case(folder, "x", claim("bh-aaa"), effects_dumper=dumper).ok
+    reset()
+    wrong = oc.replay_case(folder, "x", claim("bh-zzz"), effects_dumper=dumper)
+    assert any("effects differ" in p for p in wrong.problems)
+
+
+def test_a_label_may_not_equal_an_id_minted_by_the_run():
+    rows = [_bead("bh-1", "a"), _bead("bh-2", "b")]
+    with pytest.raises(OracleError, match="itself a bead id"):
+        _after([*rows, _bead("bh-3", "c")], before=rows, fixed_ids={"bh-1": "bh-3"})
+
+
 def test_beads_dump_catches_wrong_label_actor_and_dependency_direction():
     dep = [{"id": "bh-2", "dependency_type": "blocks"}]
     good = [_bead("bh-1", "a", labels=["x"], assignee="me", dependencies=dep), _bead("bh-2", "b")]
-    base = fx.beads_dump(Path("."), read=_reader(good))()
+    base = _now(_reader(good))()
     wrong_label = [
         _bead("bh-1", "a", labels=["y"], assignee="me", dependencies=dep),
         _bead("bh-2", "b"),
@@ -421,7 +496,7 @@ def test_beads_dump_catches_wrong_label_actor_and_dependency_direction():
         _bead("bh-2", "b", dependencies=[{"id": "bh-1", "dependency_type": "blocks"}]),
     ]
     for bad in (wrong_label, wrong_actor, reversed_dep):
-        assert fx.beads_dump(Path("."), read=_reader(bad))() != base
+        assert _now(_reader(bad))() != base
 
 
 def test_preexisting_ids_stay_raw_so_acting_on_the_wrong_existing_bead_shows():
@@ -504,13 +579,16 @@ def test_alias_keeps_fixture_ids_labelled_and_hierarchical_suffixes():
         ({"bh-1": "<F>", "bh-2": "<F>"}, "more than one id"),
         ({"bh-1": "bh-2"}, "itself a bead id"),
         ({"bh-1": ""}, "non-empty"),
+        ({"bh-1": "<0>"}, "refinement token"),
+        ({"bh-1": "<SELF>"}, "refinement token"),
+        ({"bh-1": "<TARGET>"}, "refinement token"),
         ({"bh-9": "<GONE>"}, "not in the store"),
     ],
 )
 def test_fixed_ids_labels_are_validated(fixed, why):
     rows = [_bead("bh-1", "a"), _bead("bh-2", "b")]
     with pytest.raises(OracleError, match=why):
-        fx.beads_dump(Path("."), read=_reader(rows), fixed_ids=fixed)
+        _now(_reader(rows), fixed_ids=fixed)
 
 
 def test_volatile_bead_keys_are_dropped_at_the_top_level_and_declared():
@@ -527,7 +605,7 @@ def test_volatile_bead_keys_are_dropped_at_the_top_level_and_declared():
 def test_nested_structural_and_volatile_keys_are_effects(key):
     def dump(value):
         rows = [_bead("bh-1", "a", metadata={key: [value], "keep": 1})]
-        return fx.beads_dump(Path("."), read=_reader(rows))()
+        return _now(_reader(rows))()
 
     assert dump("x") != dump("y")
 
@@ -535,7 +613,7 @@ def test_nested_structural_and_volatile_keys_are_effects(key):
 def test_a_nested_gate_key_is_an_effect():
     def dump(revision):
         gate = {"id": "g-1", "title": "t", "metadata": {"revision": revision}}
-        return fx.beads_dump(Path("."), read=_reader([], gates=[gate]))()
+        return _now(_reader([], gates=[gate]))()
 
     assert dump(1) != dump(2)
 
@@ -543,7 +621,7 @@ def test_a_nested_gate_key_is_an_effect():
 def test_the_lease_length_is_an_effect_though_its_timestamps_are_normalized():
     def dump(expires):
         row = _bead("bh-1", "a", heartbeat_at="2026-12-01T10:00:00Z", lease_expires_at=expires)
-        return fx.beads_dump(Path("."), read=_reader([row]))()
+        return _now(_reader([row]))()
 
     short, long = dump("2026-12-01T10:10:00Z"), dump("2026-12-01T11:00:00Z")
     assert short != long
@@ -558,7 +636,8 @@ def test_beads_dump_covers_deps_labels_comments_gates_and_is_stable(world):
     hive = make_hive(world)
     repo = hive.main
     old = beads.create(repo, "existing")
-    dump = fx.beads_dump(repo)  # built BEFORE the "run": only ``old`` pre-exists
+    dump = fx.beads_dump(repo)
+    dump.before_run()  # after the fixture setup, before the "run": only ``old`` pre-exists
     a = beads.create(repo, "alpha")
     b = beads.create(repo, "beta")
     beads.dep_add(repo, a, b)
@@ -660,6 +739,7 @@ def test_work_claim_effects_catch_a_port_that_skips_the_claim(tmp_path, world, m
         beads=fx.beads_dump(hive.main, fixed_ids={bead: "<BEAD>"}),
         git=fx.git_dump(hive.main, scrub=scrub),
     )
+    dumper.before_run()
     before = dumper()
 
     def unclaim():
