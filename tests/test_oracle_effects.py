@@ -359,16 +359,32 @@ def test_recording_refuses_effects_that_differ_between_runs(tmp_path):
 
 
 def _reader(rows, gates=()):
+    """A fixed store: every id in it pre-exists when a dumper is built on it."""
+    return _live({"rows": rows, "gates": gates})
+
+
+def _live(state):
+    """A store whose rows (``state['rows']`` / ``state['gates']``) can change after the build."""
+
     def read(*args):
         if args[0] == "list":
-            return [dict(r) for r in rows]
+            return [dict(r) for r in state["rows"]]
         if args[0] == "show":
-            return [dict(next(r for r in rows if r["id"] == args[1]))]
+            return [dict(next(r for r in state["rows"] if r["id"] == args[1]))]
         if args[0] == "comments":
             return []
-        return list(gates)
+        return [dict(g) for g in state.get("gates", ())]
 
     return read
+
+
+def _after(rows, *, before=(), gates=(), **options):
+    """The dump of ``rows`` (and ``gates``) by a dumper built while the store held ``before``:
+    every other id was minted by the run."""
+    state = {"rows": list(before), "gates": []}
+    dumper = fx.beads_dump(Path("."), read=_live(state), **options)
+    state["rows"], state["gates"] = list(rows), list(gates)
+    return dumper()
 
 
 def _bead(bead_id, title, **kw):
@@ -376,10 +392,16 @@ def _bead(bead_id, title, **kw):
 
 
 def test_beads_dump_unreadable_fixture_raises_not_empty():
+    with pytest.raises(OracleError):  # at build, taking the id snapshot
+        fx.beads_dump(Path("."), read=lambda *a: None)
     with pytest.raises(OracleError):
-        fx.beads_dump(Path("."), read=lambda *a: None)()
-    with pytest.raises(OracleError):
-        fx.beads_dump(Path("."), read=lambda *a: None if a[0] == "gate" else [])()
+        fx.beads_dump(Path("."), read=lambda *a: None if a[0] == "gate" else [])
+    state = {"rows": [], "gates": [], "broken": False}
+    live = _live(state)
+    dumper = fx.beads_dump(Path("."), read=lambda *a: None if state["broken"] else live(*a))
+    state["broken"] = True
+    with pytest.raises(OracleError):  # at dump time
+        dumper()
 
 
 def test_beads_dump_catches_wrong_label_actor_and_dependency_direction():
@@ -402,6 +424,16 @@ def test_beads_dump_catches_wrong_label_actor_and_dependency_direction():
         assert fx.beads_dump(Path("."), read=_reader(bad))() != base
 
 
+def test_preexisting_ids_stay_raw_so_acting_on_the_wrong_existing_bead_shows():
+    # Two identical beads exist before the run; the right port claims bh-aaa, a wrong one bh-zzz.
+    good = [_bead("bh-aaa", "twin", status="in_progress", assignee="me"), _bead("bh-zzz", "twin")]
+    bad = [_bead("bh-aaa", "twin"), _bead("bh-zzz", "twin", status="in_progress", assignee="me")]
+    before = [_bead("bh-aaa", "twin"), _bead("bh-zzz", "twin")]
+    one, two = _after(good, before=before), _after(bad, before=before)
+    assert one != two
+    assert "bh-aaa" in one and "bead-1" not in one  # nothing here was minted by the run
+
+
 def test_alias_ordinals_follow_content_not_raw_ids():
     def rows(first, second):
         return [
@@ -409,25 +441,113 @@ def test_alias_ordinals_follow_content_not_raw_ids():
             _bead(second, "State change"),
         ]
 
-    one = fx.beads_dump(Path("."), read=_reader(rows("bh-aaa", "bh-zzz")))()
-    two = fx.beads_dump(Path("."), read=_reader(rows("bh-zzz", "bh-aaa")))()
+    one = _after(rows("bh-aaa", "bh-zzz"))
+    two = _after(rows("bh-zzz", "bh-aaa"))
     assert one == two  # the labelled one is bead-N in both, whichever raw id it got
     swapped = [_bead("bh-aaa", "State change"), _bead("bh-zzz", "State change", labels=["L"])]
-    assert fx.beads_dump(Path("."), read=_reader(swapped))() == one
+    assert _after(swapped) == one
+
+
+def test_alias_ties_are_split_by_the_neighbours_not_the_raw_ids():
+    # The children are identical but for their parent; the parents differ only in their title.
+    def children(x, z, p, q):
+        return [
+            _bead(x, "child", parent=p),
+            _bead(z, "child", parent=q),
+            _bead(p, "P"),
+            _bead(q, "Q"),
+        ]
+
+    one = _after(children("bh-aaa", "bh-zzz", "bh-p", "bh-q"))
+    assert one == _after(children("bh-zzz", "bh-aaa", "bh-p", "bh-q"))
+    assert one == _after(children("bh-aaa", "bh-zzz", "bh-q2", "bh-p2"))
+
+    # The parents are identical; only the child that names one of them is labelled (an in-edge).
+    def parents(p, q):
+        return [
+            _bead("bh-c1", "child", parent=p, labels=["L"]),
+            _bead("bh-c2", "child", parent=q),
+            _bead(p, "P"),
+            _bead(q, "P"),
+        ]
+
+    assert _after(parents("bh-p", "bh-q")) == _after(parents("bh-q", "bh-p"))
+
+
+def test_alias_refuses_a_tie_it_cannot_settle():
+    # Two triangles of identical beads, each naming the next: refinement cannot split them, and
+    # swapping aliases across the triangles changes the dump, so the order would be arbitrary.
+    def ring(ids):
+        return [
+            _bead(i, "same", dependencies=[{"id": ids[(n + 1) % 3], "dependency_type": "related"}])
+            for n, i in enumerate(ids)
+        ]
+
+    with pytest.raises(OracleError, match="pin one of them"):
+        _after(ring(["bh-a", "bh-b", "bh-c"]) + ring(["bh-d", "bh-e", "bh-f"]))
 
 
 def test_alias_keeps_fixture_ids_labelled_and_hierarchical_suffixes():
     rows = [_bead("bh-epic", "epic"), _bead("bh-new1", "new"), _bead("bh-new1.1", "child")]
-    dumper = fx.beads_dump(Path("."), read=_reader(rows), fixed_ids={"bh-epic": "<EPIC>"})
-    out = json.loads(dumper())
-    assert sorted(out["beads"]) == ["<EPIC>", "bead-1", "bead-1.1"]
+    rows.append(_bead("bh-epic.1", "state change"))
+    out = json.loads(_after(rows, before=rows[:1], fixed_ids={"bh-epic": "<EPIC>"}))
+    assert sorted(out["beads"]) == ["<EPIC>", "<EPIC>.1", "bead-1", "bead-1.1"]
+    dumper = fx.beads_dump(Path("."), read=_reader(rows[:1]), fixed_ids={"bh-epic": "<EPIC>"})
     assert "effects:fixture-id:<EPIC>" in dumper.loosenings
 
 
-def test_volatile_bead_keys_are_declared_and_dropped():
-    one = fx.beads_dump(Path("."), read=_reader([_bead("bh-1", "a", updated_at="x")]))()
-    two = fx.beads_dump(Path("."), read=_reader([_bead("bh-2", "a", updated_at="y")]))()
+@pytest.mark.parametrize(
+    ("fixed", "why"),
+    [
+        ({"bh-1": "bead-1"}, "shape of a minted alias"),
+        ({"bh-1": "gate-2.1"}, "shape of a minted alias"),
+        ({"bh-1": "<F>", "bh-2": "<F>"}, "more than one id"),
+        ({"bh-1": "bh-2"}, "itself a bead id"),
+        ({"bh-1": ""}, "non-empty"),
+        ({"bh-9": "<GONE>"}, "not in the store"),
+    ],
+)
+def test_fixed_ids_labels_are_validated(fixed, why):
+    rows = [_bead("bh-1", "a"), _bead("bh-2", "b")]
+    with pytest.raises(OracleError, match=why):
+        fx.beads_dump(Path("."), read=_reader(rows), fixed_ids=fixed)
+
+
+def test_volatile_bead_keys_are_dropped_at_the_top_level_and_declared():
+    one = _after([_bead("bh-1", "a", updated_at="x", revision="1")])
+    two = _after([_bead("bh-2", "a", updated_at="y", revision="2")])
     assert one == two
+    dumper = fx.beads_dump(Path("."), read=_reader([]))
+    assert "effects:volatile-keys:top-level" in dumper.loosenings
+
+
+@pytest.mark.parametrize(
+    "key", ["labels", "comments", "dependencies", "dependents", "started_at", "revision"]
+)
+def test_nested_structural_and_volatile_keys_are_effects(key):
+    def dump(value):
+        rows = [_bead("bh-1", "a", metadata={key: [value], "keep": 1})]
+        return fx.beads_dump(Path("."), read=_reader(rows))()
+
+    assert dump("x") != dump("y")
+
+
+def test_a_nested_gate_key_is_an_effect():
+    def dump(revision):
+        gate = {"id": "g-1", "title": "t", "metadata": {"revision": revision}}
+        return fx.beads_dump(Path("."), read=_reader([], gates=[gate]))()
+
+    assert dump(1) != dump(2)
+
+
+def test_the_lease_length_is_an_effect_though_its_timestamps_are_normalized():
+    def dump(expires):
+        row = _bead("bh-1", "a", heartbeat_at="2026-12-01T10:00:00Z", lease_expires_at=expires)
+        return fx.beads_dump(Path("."), read=_reader([row]))()
+
+    short, long = dump("2026-12-01T10:10:00Z"), dump("2026-12-01T11:00:00Z")
+    assert short != long
+    assert json.loads(short)["beads"]["bh-1"]["derived:lease_seconds"] == 600
 
 
 # --- real bd store -----------------------------------------------------------------------------
@@ -437,14 +557,17 @@ def test_volatile_bead_keys_are_declared_and_dropped():
 def test_beads_dump_covers_deps_labels_comments_gates_and_is_stable(world):
     hive = make_hive(world)
     repo = hive.main
+    old = beads.create(repo, "existing")
+    dump = fx.beads_dump(repo)  # built BEFORE the "run": only ``old`` pre-exists
     a = beads.create(repo, "alpha")
     b = beads.create(repo, "beta")
     beads.dep_add(repo, a, b)
     beads.bd("label", "add", a, "x", cwd=repo, capture=True)
     beads.bd("comments", "add", a, "hello", cwd=repo, capture=True)
     beads.bd("create", "gate-one", "--type", "gate", cwd=repo, capture=True)
-    dump = fx.beads_dump(repo)
-    assert "effects:alias-ids" in dump.loosenings and "effects:volatile-keys" in dump.loosenings
+    assert {"effects:alias-ids", "effects:volatile-keys:top-level", "effects:comment-ids"} <= set(
+        dump.loosenings
+    )
     first = dump()
     assert dump() == first
     report = json.loads(first)
@@ -453,8 +576,9 @@ def test_beads_dump_covers_deps_labels_comments_gates_and_is_stable(world):
     alpha = report["beads"][alpha_id]
     assert alpha["labels"] == ["x"]
     assert alpha["dependencies"] == [[alpha_id, "blocks", beta_id]]
-    assert alpha["comments"] == [{"author": "Human Dev", "text": "hello"}]
+    assert alpha["comments"] == [{"author": "Human Dev", "issue_id": alpha_id, "text": "hello"}]
     assert "created_at" not in alpha and a not in first and b not in first
+    assert old in report["beads"]  # a pre-existing id stays raw
     assert [g["title"] for g in report["gates"]] == ["gate-one"]
     beads.bd("comments", "add", a, "again", cwd=repo, capture=True)
     assert dump() != first
@@ -560,6 +684,8 @@ def test_work_claim_effects_catch_a_port_that_skips_the_claim(tmp_path, world, m
     assert case.status == 0, case.stderr
     assert "in_progress" in case.effects
     assert "wt/bead/issue/<BEAD>" in case.effects  # the branch name is a real effect
+    assert '"derived:lease_seconds"' in case.effects  # the claim's lease length, stable per run
+    assert '"merge_base": "commit-1"' in case.effects  # the bead branch forks from main
     assert "effects:alias-oids" in case.effects_loosenings
     assert dumper() == case.effects  # identical across runs
     folder = root / "work.claim"

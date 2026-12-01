@@ -18,11 +18,15 @@ whose map differs from the recorded one. A plain callable with no ``loosenings``
 
 * ``effects:normalizer:<name>``  an ``oracle_normalizers`` rewrite (with its fingerprint);
 * ``effects:scrub:<label>``      a fixture root (a World's tmp dir ...) replaced by a label;
-* ``effects:volatile-keys``      bead keys dropped (clock readings, content revisions);
+* ``effects:volatile-keys:top-level``  ``VOLATILE_KEYS`` dropped from the TOP LEVEL of each bead,
+  gate and comment row only (clock readings, content revisions); the same key nested anywhere
+  else, such as ``metadata.revision``, is kept;
+* ``effects:comment-ids``       the per-comment UUID dropped (comments still compare in order);
 * ``effects:drop_keys=<keys>`` / ``effects:skip_paths=<paths>``  request-log body keys (at any
   depth) and request paths the caller removed;
-* ``effects:alias-ids``          random bead and gate ids replaced by ordinals (``bead-N`` ...);
-* ``effects:fixture-id:<label>``  a bead id the caller pinned to a label;
+* ``effects:alias-ids``          bead and gate ids MINTED DURING THE RUN replaced by ordinals
+  (``bead-N`` / ``gate-N``); ids that existed when the dumper was built stay raw;
+* ``effects:fixture-id:<label>``  a pre-existing bead id the caller pinned to a label;
 * ``effects:alias-oids``         git object names replaced by ordinals (``commit-N`` ...);
 * ``effects:git-config-denylist``  the platform-dependent git keys left out (all else is kept);
 * ``effects:git-config-volatile:<key>``  a git-config key that must exist but whose value is
@@ -88,8 +92,9 @@ ABSENT: Mapping[str, Any] = {"!absent": True}
 #: declared loosening. Git and request-log dumpers apply none by default.
 BEAD_NORMALIZERS: tuple[str, ...] = ("timestamp", "revision-hash")
 
-#: Bead keys dropped: clock readings and content revisions that differ per run. Declared as
-#: ``effects:volatile-keys``. Request logs never drop these (a ``revision`` there is a CAS value).
+#: Keys dropped from the TOP LEVEL of a bead, gate or comment row: clock readings and content
+#: revisions that differ per run. Declared as ``effects:volatile-keys:top-level``; nested
+#: occurrences are kept. Request logs never drop these (a ``revision`` there is a CAS value).
 VOLATILE_KEYS = frozenset(
     {
         "created_at",
@@ -105,6 +110,20 @@ VOLATILE_KEYS = frozenset(
         "content_hash",
     }
 )
+VOLATILE_LOOSENING = "effects:volatile-keys:top-level"
+
+#: A comment row's ``id`` is a UUID minted per comment; it is dropped (declared
+#: ``effects:comment-ids``) and comments are compared in bd's order by every other field.
+COMMENT_ID_LOOSENING = "effects:comment-ids"
+
+#: Top-level bead keys re-rendered by ``_bead_view`` (labels sorted, dependencies as edges,
+#: comments as rows); ``dependents`` are the same edges seen from the other end. Top level ONLY:
+#: a nested key of the same name (``metadata.labels``) is an ordinary value and is kept.
+STRUCTURAL_KEYS = frozenset({"comments", "dependencies", "dependents", "labels"})
+
+#: The derived lease length (``lease_expires_at`` minus ``heartbeat_at``, in seconds), added to a
+#: bead row that has both: the timestamps themselves are normalized, the claim TTL is behaviour.
+LEASE_SECONDS_KEY = "derived:lease_seconds"
 
 #: ``git config`` keys left out of the worktree config dump because they differ by platform, not
 #: by behaviour. Every other key of the global, local and worktree scopes is dumped.
@@ -170,7 +189,14 @@ def canonical(value: Any) -> str:
         raise OracleError(f"effects dump has a value with no JSON form: {exc}") from exc
 
 
+def _drop_top(row: Mapping[str, Any], drop: Iterable[str]) -> dict[str, Any]:
+    """``row`` without the keys in ``drop``, at the TOP LEVEL only."""
+    gone = frozenset(drop)
+    return {k: v for k, v in row.items() if k not in gone}
+
+
 def _strip(value: Any, drop: frozenset[str]) -> Any:
+    """``value`` without the keys in ``drop`` at ANY depth (request-log ``drop_keys`` only)."""
     if isinstance(value, dict):
         return {k: _strip(v, drop) for k, v in sorted(value.items()) if k not in drop}
     if isinstance(value, list):
@@ -236,67 +262,237 @@ def _read(reader: Callable[..., Any], *args: str) -> list[dict[str, Any]]:
     return _as_list(value)
 
 
+def _store_ids(reader: Callable[..., Any]) -> set[str]:
+    """Every bead and gate id in the store now."""
+    rows = _read(reader, "list", "--all", "--limit", "0") + _read(reader, "gate", "list", "--all")
+    return {str(row["id"]) for row in rows if "id" in row}
+
+
 def _dep_edge(owner: str, dep: Mapping[str, Any]) -> list[str]:
     source = dep.get("issue_id") or owner
     target = dep.get("depends_on_id") or dep.get("id") or ""
-    return [source, str(dep.get("type") or dep.get("dependency_type") or ""), target]
+    return [str(source), str(dep.get("type") or dep.get("dependency_type") or ""), str(target)]
+
+
+def _seconds(value: Any) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def _bead_view(shown: dict[str, Any]) -> dict[str, Any]:
-    comments = [
-        {"author": c.get("author") or "", "text": c.get("text") or c.get("body") or ""}
-        for c in shown.get("comments") or []
-    ]
-    deps = sorted(_dep_edge(shown["id"], d) for d in shown.get("dependencies") or [])
-    kept = _strip(shown, VOLATILE_KEYS | {"comments", "dependencies", "dependents", "labels"})
+    comments = [_drop_top(c, VOLATILE_KEYS | {"id"}) for c in shown.get("comments") or []]
+    deps = [_dep_edge(shown["id"], d) for d in shown.get("dependencies") or []]
+    kept = _drop_top(shown, VOLATILE_KEYS | STRUCTURAL_KEYS)
     kept["labels"] = sorted(shown.get("labels") or [])
-    kept["dependencies"] = deps
+    kept["dependencies"] = sorted(deps)
     kept["comments"] = comments
+    start, end = _seconds(shown.get("heartbeat_at")), _seconds(shown.get("lease_expires_at"))
+    if start is not None and end is not None:
+        kept[LEASE_SECONDS_KEY] = round(end - start)
     return kept
 
 
-ID_ALIAS_VERSION = "2"
-_CHILD_ID = re.compile(r"^(.+)\.\d+$")
+ID_ALIAS_VERSION = "3"
+_CHILD_ID = re.compile(r"^(.+)(\.\d+)$")
+#: Labels a caller may not pin an id to: they are the shape of an alias this module mints.
+_ALIAS_SHAPE = re.compile(r"^(?:bead|gate)-\d+(?:\.\d+)*$")
 
 
-def _alias_ids(report: dict[str, Any], fixed: Mapping[str, str]) -> dict[str, Any]:
-    """Rewrite the ids minted DURING the run to ``bead-N`` / ``gate-N``; pinned ids to labels.
+def _walk(value: Any, rename: Callable[[str], str]) -> Any:
+    """``value`` with ``rename`` applied to every string and every mapping key."""
+    if isinstance(value, dict):
+        return {rename(k): _walk(v, rename) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_walk(v, rename) for v in value]
+    if isinstance(value, str):
+        return rename(value)
+    return value
 
-    ``fixed`` maps ids that existed before the run (and are named by the caller) to a label.
-    Ordinals follow the entity's id-free canonical content (its own id as ``<SELF>``, any other
-    minted id as ``<ID>``, a pinned id as its label), so they do not depend on the random ids; only
-    entities identical in content can tie, and swapping those is invisible by construction.
-    A hierarchical child (``<parent>.<n>``) keeps its suffix: it follows its parent's rewrite.
+
+def _settle(kind: str, view: dict[str, Any]) -> dict[str, Any]:
+    """Re-sort the set-like lists of a renamed bead (their order followed the raw ids)."""
+    if kind == "bead":
+        view["labels"] = sorted(view.get("labels") or [])
+        view["dependencies"] = sorted(view.get("dependencies") or [])
+    return view
+
+
+class _Aliaser:
+    """Rename the ids of one bead report (see ``_alias_ids``)."""
+
+    def __init__(
+        self, report: dict[str, Any], fixed: Mapping[str, str], preexisting: set[str]
+    ) -> None:
+        self.entities: dict[str, tuple[str, Any]] = {
+            k: ("bead", v) for k, v in report["beads"].items()
+        }
+        for gate in report["gates"]:
+            if str(gate.get("id")) in self.entities:
+                raise OracleError(f"id {gate.get('id')} is listed twice (bead and gate, or gates)")
+            self.entities[str(gate.get("id"))] = ("gate", gate)
+        self.fixed = fixed
+        everything = set(self.entities)
+        self.parent = {}
+        for raw in everything:
+            m = _CHILD_ID.match(raw)
+            if m and m.group(1) in everything:
+                self.parent[raw] = m.group(1)
+        self.minted = {
+            raw
+            for raw in everything
+            if raw not in preexisting and raw not in fixed and raw not in self.parent
+        }
+        names = sorted(everything | set(fixed), key=len, reverse=True)
+        self.pattern = (
+            re.compile(rf"(?<![\w-])(?:{'|'.join(re.escape(n) for n in names)})(?![\w-])")
+            if names
+            else None
+        )
+
+    def root(self, raw: str) -> str:
+        while raw in self.parent and raw not in self.fixed:
+            raw = self.parent[raw]
+        return raw
+
+    def name(self, raw: str, base: Callable[[str], str]) -> str:
+        """Pinned -> label; a child -> its parent's name plus its suffix; minted -> ``base``;
+        anything else (pre-existing, or not in the store) stays raw."""
+        if raw in self.fixed:
+            return self.fixed[raw]
+        if raw in self.parent:
+            return self.name(self.parent[raw], base) + raw[len(self.parent[raw]) :]
+        if raw in self.minted:
+            return base(raw)
+        return raw
+
+    def render(self, raw: str, base: Callable[[str], str]) -> Any:
+        kind, view = self.entities[raw]
+        return _settle(kind, self.rename(view, base))
+
+    def rename(self, value: Any, base: Callable[[str], str]) -> Any:
+        if self.pattern is None:
+            return value
+        pattern = self.pattern
+        return _walk(value, lambda s: pattern.sub(lambda m: self.name(m.group(0), base), s))
+
+    def seen(self, raw: str, mark: str, as_: str, colour: Mapping[str, int]) -> str:
+        """``raw``'s content with the minted id ``mark`` as ``as_`` and every other minted id as
+        its colour: no raw minted id is left in it."""
+        view = self.render(raw, lambda o: as_ if o == mark else f"<{colour[o]}>")
+        return json.dumps(view, sort_keys=True)
+
+    def refine(self) -> dict[str, int]:
+        """Colour refinement over the minted ids (see ``_alias_ids``): id-free colours."""
+        referrers: dict[str, set[str]] = {m: set() for m in self.minted}
+        for raw in self.entities:
+            for target in self.mentions(raw):
+                referrers[target].add(raw)
+        colour = {m: 0 for m in self.minted}
+        splits = 1
+        while self.minted:
+            signature = {
+                m: json.dumps(
+                    [
+                        self.entities[m][0],
+                        colour[m],
+                        self.seen(m, m, "<SELF>", colour),
+                        sorted(self.seen(r, m, "<TARGET>", colour) for r in referrers[m]),
+                    ]
+                )
+                for m in self.minted
+            }
+            ranks = {s: i for i, s in enumerate(sorted(set(signature.values())))}
+            colour = {m: ranks[signature[m]] for m in self.minted}
+            if len(ranks) == splits:
+                break
+            splits = len(ranks)
+        return colour
+
+    def mentions(self, raw: str) -> set[str]:
+        """The minted roots ``raw``'s entity names (through a child id too), itself excluded."""
+        if self.pattern is None:
+            return set()
+        text = json.dumps(self.entities[raw][1])
+        found = {self.root(m.group(0)) for m in self.pattern.finditer(text)}
+        return {r for r in found if r in self.minted and r != raw}
+
+
+def _alias_ids(
+    report: dict[str, Any], fixed: Mapping[str, str], preexisting: set[str]
+) -> dict[str, Any]:
+    """Rewrite the ids MINTED DURING THE RUN to ``bead-N`` / ``gate-N``; pinned ids to labels.
+
+    ``preexisting`` is every id the store held when the dumper was built: those stay RAW (a run
+    that acts on the wrong existing bead shows), unless pinned in ``fixed``. A hierarchical child
+    (``<parent>.<n>``) keeps its suffix and follows its parent's name.
+
+    Ordinals do not depend on the random ids. The minted entities are partitioned by colour
+    refinement: an entity's colour starts equal for all, and each round becomes the rank of its
+    id-free signature, its own content (itself as ``<SELF>``, every other minted id as its current
+    colour, a pinned id as its label, a raw id as itself) plus how every entity that names it sees
+    it (that entity's content with this one as ``<TARGET>``). Rounds repeat until the partition
+    stops splitting; ordinals follow the final colour. Two entities can still tie only when the
+    refinement cannot tell them apart; that tie is settled by raw id and then CHECKED: swapping the
+    two aliases must leave the dump unchanged, or ``OracleError`` asks the caller to pin one.
     """
-    gates = report["gates"]
-    entities: dict[str, tuple[str, Any]] = {k: ("bead", v) for k, v in report["beads"].items()}
-    entities.update({str(g.get("id")): ("gate", g) for g in gates})
-    everything = set(entities)
-
-    def is_child(raw: str) -> bool:
-        m = _CHILD_ID.match(raw)
-        return bool(m and m.group(1) in everything)
-
-    minted = {raw for raw in everything if raw not in fixed and not is_child(raw)}
-
-    def shape(raw: str) -> str:
-        text = json.dumps(entities[raw][1], sort_keys=True)
-        for other in sorted(everything, key=len, reverse=True):
-            repl = "<SELF>" if other == raw else fixed.get(other, "<ID>")
-            text = re.sub(rf"(?<![\w-]){re.escape(other)}(?![\w-])", repl, text)
-        return text
-
-    mapping = dict(fixed)
+    a = _Aliaser(report, fixed, preexisting)
+    colour = a.refine()
+    alias: dict[str, str] = {}
     for kind in ("bead", "gate"):
-        ordered = sorted((r for r in minted if entities[r][0] == kind), key=lambda r: (shape(r), r))
-        mapping.update({raw: f"{kind}-{n}" for n, raw in enumerate(ordered, start=1)})
-    text = json.dumps({"beads": report["beads"], "gates": gates})
-    pattern = "|".join(re.escape(r) for r in sorted(mapping, key=len, reverse=True))
-    if pattern:
-        text = re.sub(rf"(?<![\w-])(?:{pattern})(?![\w-])", lambda m: mapping[m.group(0)], text)
-    out = json.loads(text)
-    out["gates"].sort(key=lambda g: str(g.get("id")))
+        ordered = sorted(
+            (m for m in a.minted if a.entities[m][0] == kind), key=lambda m: (colour[m], m)
+        )
+        alias.update({raw: f"{kind}-{n}" for n, raw in enumerate(ordered, start=1)})
+
+    def build(names: Mapping[str, str]) -> dict[str, Any]:
+        base = names.__getitem__
+        out: dict[str, Any] = {"beads": {}, "gates": []}
+        for raw, (kind, _view) in a.entities.items():
+            view = a.render(raw, base)
+            if kind == "bead":
+                out["beads"][a.name(raw, base)] = view
+            else:
+                out["gates"].append(view)
+        out["gates"].sort(key=lambda g: str(g.get("id")))
+        return out
+
+    out = build(alias)
+    text = canonical(out)
+    by_colour: dict[int, list[str]] = {}
+    for m in a.minted:
+        by_colour.setdefault(colour[m], []).append(m)
+    for tied in by_colour.values():
+        tied.sort()
+        for x, y in zip(tied, tied[1:], strict=False):
+            swapped = {**alias, x: alias[y], y: alias[x]}
+            if canonical(build(swapped)) != text:
+                raise OracleError(
+                    f"ids {x} and {y} cannot be told apart by content, yet swapping their aliases "
+                    "changes the dump; pin one of them with fixed_ids"
+                )
     return out
+
+
+def _check_fixed(fixed: Mapping[str, str], preexisting: set[str]) -> None:
+    labels = list(fixed.values())
+    for raw, label in fixed.items():
+        if not isinstance(label, str) or not label.strip():
+            raise OracleError(f"fixed_ids: {raw!r} needs a non-empty string label")
+        if _ALIAS_SHAPE.match(label):
+            raise OracleError(f"fixed_ids: label {label!r} has the shape of a minted alias")
+        if label in preexisting or label in fixed:
+            raise OracleError(f"fixed_ids: label {label!r} is itself a bead id")
+        if labels.count(label) > 1:
+            raise OracleError(f"fixed_ids: label {label!r} is given to more than one id")
+        if raw not in preexisting:
+            raise OracleError(
+                f"fixed_ids: {raw!r} is not in the store; only an id that exists before the run "
+                "can be pinned"
+            )
 
 
 def beads_dump(
@@ -310,19 +506,31 @@ def beads_dump(
 ) -> Dumper:
     """Dump every bead of ``repo``'s store: fields, labels, dependency edges, comments and gates.
 
-    ``read(*bd_args)`` returns parsed ``bd ... --json`` output (default: the harness's
-    ``beads.bd_json`` against ``repo``, the World's isolated store); ``None`` (bd failed) raises
-    ``OracleError`` and ``[]`` is an empty list. Beads are keyed by id, edges sorted by (from, type,
-    to), comments in bd's own order (it is the history), gates by id.
+    ``read(*bd_args)`` returns parsed ``bd <bd_args> --json`` output; the default runs the real
+    ``bd`` in ``repo`` (the World's isolated store) and returns ``None`` when bd fails or prints
+    no JSON, and ``[]`` for bd's ``null``. ``None`` raises ``OracleError``. Beads are keyed by id,
+    edges sorted by (from, type, to), comments in bd's own order (it is the history), gates by
+    id. ``VOLATILE_KEYS`` are dropped from the top level of each bead, gate and comment row;
+    ``labels`` / ``dependencies`` / ``comments`` / ``dependents`` are re-rendered at the top level
+    only. A bead with both ``heartbeat_at`` and ``lease_expires_at`` also gets
+    ``derived:lease_seconds``.
 
-    bd mints a random id for every bead a run creates, so with ``alias_ids`` (default) those ids
-    become ``bead-N`` / ``gate-N`` everywhere they appear (see ``_alias_ids``). An id that existed
-    before the run is NOT aliased unless named in ``fixed_ids`` (``{id: label}``), which pins it to
-    its label. Turn aliasing off for a fixed-id template.
+    With ``alias_ids`` (default) the dumper takes a SNAPSHOT of the store's ids when it is BUILT:
+    those are pre-existing and stay raw, except the ones named in ``fixed_ids`` (``{id: label}``),
+    which are pinned to their label. Every id minted later becomes ``bead-N`` / ``gate-N`` (see
+    ``_alias_ids``). So build the dumper on the fixture BEFORE the command runs. A pinned id must be
+    in the snapshot, and a label must be unique, non-empty, not an id and not alias-shaped
+    (``bead-3``). Turn aliasing off for a fixed-id template.
     Loosenings: the volatile keys, the aliasing (and each pinned id), normalizers, scrub labels.
     """
     reader = read or _bd_reader(repo)
     fixed = dict(fixed_ids or {})
+    preexisting: set[str] = set()
+    if alias_ids:
+        preexisting = _store_ids(reader)
+        _check_fixed(fixed, preexisting)
+    elif fixed:
+        raise OracleError("fixed_ids needs alias_ids")
 
     def dump() -> str:
         out: dict[str, Any] = {"beads": {}, "gates": []}
@@ -331,15 +539,16 @@ def beads_dump(
             full = {**row, **(shown[0] if shown else {})}
             full["comments"] = _read(reader, "comments", row["id"])
             out["beads"][full["id"]] = _bead_view(full)
-        out["gates"] = [_strip(g, VOLATILE_KEYS) for g in _read(reader, "gate", "list", "--all")]
+        out["gates"] = [_drop_top(g, VOLATILE_KEYS) for g in _read(reader, "gate", "list", "--all")]
         if alias_ids:
-            out = _alias_ids(out, fixed)
+            out = _alias_ids(out, fixed, preexisting)
         else:
             out["gates"].sort(key=lambda g: str(g.get("id")))
         return _finish(canonical(out), normalize, scrub)
 
     declared = {
-        "effects:volatile-keys": _fp("volatile", *sorted(VOLATILE_KEYS)),
+        VOLATILE_LOOSENING: _fp("volatile", "top-level", *sorted(VOLATILE_KEYS)),
+        COMMENT_ID_LOOSENING: _fp("comment-ids", "1"),
         **_norm_loosenings(normalize),
         **_scrub_loosenings(scrub),
     }
