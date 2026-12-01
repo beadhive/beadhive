@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/bhshim"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# cargo-dist builds with the `dist` profile (bh-jq2kyn spike).
+[profile.dist]
+inherits = "release"

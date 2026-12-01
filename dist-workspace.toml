@@ -1,0 +1,12 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for cargo-dist (bh-jq2kyn spike)
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell", "homebrew"]
+tap = "beadhive/homebrew-tap"
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu"]
+github-attestations = true
+allow-dirty = ["ci"]
