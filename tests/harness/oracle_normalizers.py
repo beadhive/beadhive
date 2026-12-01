@@ -20,6 +20,7 @@ longer exists must FAIL a replay, never be skipped).
 from __future__ import annotations
 
 import hashlib
+import inspect
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -60,6 +61,7 @@ class RegexNormalizer:
     replacement: str
     version: int = 1
     guard: Guard | None = None
+    context: str = ""  # patterns the guard relies on; part of the fingerprint
 
     def __call__(self, text: str) -> str:
         def sub(m: re.Match[str]) -> str:
@@ -71,14 +73,19 @@ class RegexNormalizer:
 
 
 def fingerprint(normalizer: RegexNormalizer) -> str:
-    """sha256 over everything that decides what a normalizer rewrites (the guard is covered by
-    ``version``: a guard change is a version bump)."""
+    """sha256 over everything that decides what a normalizer rewrites: name, version, pattern,
+    flags, replacement, the guard's qualified name and SOURCE (or "none"), and ``context`` (the
+    patterns the guard uses). Dropping or editing a guard therefore changes the fingerprint."""
+    guard = normalizer.guard
+    guard_id = "none" if guard is None else f"{guard.__qualname__}\n{inspect.getsource(guard)}"
     parts = (
         normalizer.name,
         str(normalizer.version),
         normalizer.pattern.pattern,
         str(int(normalizer.pattern.flags)),
         normalizer.replacement,
+        guard_id,
+        normalizer.context,
     )
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
@@ -118,11 +125,15 @@ def _not_a_digest(m: re.Match[str], text: str) -> bool:
     return _DIGEST_KEY.search(text[line_start : m.start()]) is None
 
 
+def _revision_guard(m: re.Match[str], text: str) -> bool:
+    return m.group(1) is not None or _not_a_digest(m, text)
+
+
 # A revision, three shapes:
 #   * a 40-hex git object name, standing alone (not after ``-``, ``:``, ``/`` or ``.``, so
 #     ``sha256:<hex>`` and ids like ``x-<hex>`` are not touched);
-#   * a 32-char Dolt commit hash (base32 0-9a-v), which must contain a letter g-v, so md5 and uuid
-#     hex (0-9a-f only) never match;
+#   * a 32-char Dolt commit hash (base32 0-9a-v), which must contain a letter g-v and a digit, so
+#     md5, uuid hex (0-9a-f only) and 32-letter words never match;
 #   * a 7-39 char abbreviated hash right after a ``commit``/``rev``/``revision``/``sha`` key, which
 #     must contain both a digit and a hex letter (so a date, a number or a word never matches).
 # A run after a digest/checksum/sha1/sha256/md5 key is left alone for the first two.
@@ -130,12 +141,13 @@ REVISION = RegexNormalizer(
     "revision-hash",
     re.compile(
         r"(?<![\w:./-])[0-9a-f]{40}(?![\w-])"
-        r"|(?<![\w:./-])(?=[0-9a-v]*[g-v])[0-9a-v]{32}(?![\w-])"
+        r"|(?<![\w:./-])(?=[0-9a-v]*[g-v])(?=[0-9a-v]*\d)[0-9a-v]{32}(?![\w-])"
         r"|(?i:(\b(?:commit|rev|revision|sha)(?:[\"']?\s*[:=]\s*[\"']?|\s+))"
         r"(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,39}\b)"
     ),
     r"\1<REVISION>",
-    guard=lambda m, text: m.group(1) is not None or _not_a_digest(m, text),
+    guard=_revision_guard,
+    context=_DIGEST_KEY.pattern,
 )
 
 _PATH_PART = r"[A-Za-z0-9_.-]+"
@@ -170,6 +182,7 @@ def resolve(names: Iterable[str]) -> tuple[Normalizer, ...]:
 
 def fingerprints(names: Iterable[str]) -> dict[str, str]:
     """``{name: fingerprint}`` for registered ``names``; an unknown name raises."""
+    names = list(names)
     resolve(names)
     return {name: fingerprint(REGISTRY[name]) for name in names}
 

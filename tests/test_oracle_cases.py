@@ -474,6 +474,7 @@ NORMALIZER_CASES = {
         ('"commit": "1e569d2f"', '"commit": "<REVISION>"'),
         ("rev=0123abc", "rev=<REVISION>"),
         ("dolt s7k0j8r4bi5ge3d6q1v2h9u0p4m8c1n3", "dolt <REVISION>"),
+        ("dolt " + "s7k0j8r4" * 4, "dolt <REVISION>"),
     ],
     "worktree-path": [
         (f"at {WT} now", "at <WORKTREE> now"),
@@ -511,6 +512,7 @@ ORDINARY_TEXT = [
     "~/.beadhive/worktrees/x/y/bh-1 $HOME/worktrees/x/y/z/bh-1 /a/myworktrees/b/c/d/bh-1\n",
     "file:///x/worktrees/a/b/c/bh-1 /repo/docs/worktrees/README.md worktrees/a/b/c/bh-1\n",
     "/repo/worktrees/notes/bh-7fq9mp\n",
+    "ghijklmnopqrstuvghijklmnopqrstuv is 32 letters, no digit\n",
 ]
 
 
@@ -555,10 +557,10 @@ def test_registry_is_closed_read_only_and_names_match():
 
 # Golden pins: a changed pattern must bump its version AND this table, on purpose (bh-7fq9mp S1).
 GOLDEN_FINGERPRINTS = {
-    "lease": ("c67df8573b1add45aacbcafaec5ed25d1dab693d17d10705e6f419878fe8e44b"),
-    "revision-hash": ("2c8e2b84878a66d57290b1e889c154d2f49a78295868dc6bd016a40a04642cee"),
-    "timestamp": ("6a15642ad410acda7c7c30bca570fbb5ee4f8fa8c3253f1f75a9303b4c1f1b7f"),
-    "worktree-path": ("f6930c876ca0cf138ae46ab13afe7e57d522dba4c734eb0a4fbf46e2c6792221"),
+    "lease": ("a81006861b49a2c9361eb2fa5d4155aa079ea9338c672b6299319d9cb4e9302d"),
+    "revision-hash": ("b28250c86d22f6f873bd985c55ba87a3aaa0aa54c2d09a0caa17d0b58e891c01"),
+    "timestamp": ("872d216ac27f96fa091b04cefdb43e41f0b2bb39a7eecc341fbea98fbf586e0d"),
+    "worktree-path": ("2c429347b385c90f12263d0e910423d4e0cd8ef86cb519177f7e933bfd1ee752"),
 }
 
 
@@ -596,3 +598,19 @@ def test_reset_hook_runs_between_runs_only(tmp_path):
 
     record(tmp_path, run, reset=lambda: events.append("reset"))
     assert events == ["run", "reset", "run"]
+
+
+def test_changed_guard_or_digest_key_changes_the_fingerprint():
+    rev = on.REGISTRY["revision-hash"]
+    base = on.fingerprint(rev)
+    assert on.fingerprint(dataclasses.replace(rev, guard=None)) != base
+    assert on.fingerprint(dataclasses.replace(rev, context=rev.context + "|x")) != base
+    assert on.fingerprint(dataclasses.replace(rev, guard=lambda m, text: True)) != base
+    # and the guard really is what keeps a digest out
+    unguarded = dataclasses.replace(rev, guard=None)
+    assert unguarded(f'"sha1": "{S1}"') != f'"sha1": "{S1}"'
+    assert rev(f'"sha1": "{S1}"') == f'"sha1": "{S1}"'
+
+
+def test_fingerprints_accepts_a_generator():
+    assert set(on.fingerprints(n for n in ("lease", "timestamp"))) == {"lease", "timestamp"}
