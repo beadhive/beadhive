@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -28,12 +29,22 @@ def _wire_release_module(root: Path):
 class WireReleaseHook(BuildHookInterface):
     PLUGIN_NAME = "custom"
 
+    _staging: Path | None = None
+
     def initialize(self, version: str, build_data: dict) -> None:
-        if self.target_name != "wheel":
+        # Hatchling builds an editable install as target "wheel" with version "editable"; stamping
+        # it would let release_measurement.installed_release() attest an editable tree.
+        if self.target_name != "wheel" or version == "editable":
             return
         root = Path(self.root)
         module = _wire_release_module(root)
         data = module.record_from_index(root / module.INDEX_RELATIVE)
-        out = Path(tempfile.mkdtemp(prefix="bh-wire-release-")) / module.STAMP_NAME
+        self._staging = Path(tempfile.mkdtemp(prefix="bh-wire-release-"))
+        out = self._staging / module.STAMP_NAME
         out.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
         build_data["force_include"][str(out)] = f"beadhive/{module.STAMP_NAME}"
+
+    def finalize(self, version: str, build_data: dict, artifact_path: str) -> None:
+        if self._staging is not None:
+            shutil.rmtree(self._staging, ignore_errors=True)
+            self._staging = None

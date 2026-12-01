@@ -68,15 +68,57 @@ def test_stamped_file_is_preferred(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert wire_release.record() == stamped
 
 
-def test_build_hook_stamps_the_wheel(monkeypatch: pytest.MonkeyPatch) -> None:
+def _hook_instance(monkeypatch: pytest.MonkeyPatch, target: str = "wheel") -> object:
     hook_cls = _hook().WireReleaseHook
     monkeypatch.setattr(hook_cls, "root", property(lambda self: str(ROOT)))
-    monkeypatch.setattr(hook_cls, "target_name", property(lambda self: "wheel"))
+    monkeypatch.setattr(hook_cls, "target_name", property(lambda self: target))
+    return object.__new__(hook_cls)
+
+
+def test_build_hook_stamps_the_wheel_and_cleans_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    hook = _hook_instance(monkeypatch)
     build_data: dict = {"force_include": {}}
-    object.__new__(hook_cls).initialize("0.0.0", build_data)
+    hook.initialize("0.0.0", build_data)
     ((source, dest),) = build_data["force_include"].items()
     assert dest == "beadhive/wire_release.json"
     assert json.loads(Path(source).read_text()) == wire_release.record_from_index(INDEX)
+    hook.finalize("0.0.0", build_data, "x.whl")
+    assert not Path(source).parent.exists()
+
+
+def test_build_hook_leaves_editable_builds_unstamped(monkeypatch: pytest.MonkeyPatch) -> None:
+    hook = _hook_instance(monkeypatch)
+    build_data: dict = {"force_include": {}}
+    hook.initialize("editable", build_data)
+    assert build_data["force_include"] == {}
+    hook.finalize("editable", build_data, "x.whl")
+
+
+def test_installed_release_still_refuses_an_editable_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from beadhive import release_measurement
+    from beadhive.hq_framelease_contracts import HeartbeatError
+
+    class _Editable:
+        version = "0.0.0"
+        files = (Path("_beadhive.pth"), Path("beadhive-0.0.0.dist-info/METADATA"))
+
+        def locate_file(self, item: Path) -> Path:
+            return ROOT / "no-such-install" / item
+
+    monkeypatch.setattr(
+        release_measurement.importlib.metadata, "distribution", lambda n: _Editable()
+    )
+    with pytest.raises(HeartbeatError, match="editable installs cannot attest"):
+        release_measurement.installed_release()
+
+
+def test_record_names_a_latest_missing_from_releases(tmp_path: Path) -> None:
+    fake = tmp_path / "index.json"
+    fake.write_text(json.dumps({"latest": "9.9.9", "releases": []}))
+    with pytest.raises(ValueError, match="9.9.9"):
+        wire_release.record_from_index(fake)
 
 
 def test_module_path_prints_one_json_object() -> None:
@@ -91,10 +133,16 @@ def test_module_path_prints_one_json_object() -> None:
 
 def test_version_fast_path_never_loads_the_stamp_module() -> None:
     code = (
-        "import sys, beadhive.bootstrap.cli, beadhive.cli_entrypoint;"
-        "print('beadhive.wire_release' in sys.modules)"
+        "import sys\n"
+        "sys.argv = ['bh', '--version']\n"
+        "from beadhive.cli_entrypoint import main\n"
+        "try:\n"
+        "    main()\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "print('beadhive.wire_release' in sys.modules)\n"
     )
     out = subprocess.run(
         [sys.executable, "-c", code], check=True, capture_output=True, text=True
     ).stdout
-    assert out.strip() == "False"
+    assert out.strip().splitlines()[-1] == "False"

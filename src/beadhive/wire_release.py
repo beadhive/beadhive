@@ -2,10 +2,9 @@
 
 ``docs/schemas/wire`` is outside the wheel, so an installed payload could not say which wire
 release its operation catalog was published as. The wheel build (``scripts/hatch_build.py``)
-therefore
-stamps ``beadhive/wire_release.json`` from ``latest`` in ``docs/schemas/wire/index.json`` as it
-stands at build time. The Rust shim's version check reads this as an independent value from the
-package version (ADR Decision 6, "Gap M1 must close").
+therefore stamps ``beadhive/wire_release.json`` from ``latest`` in
+``docs/schemas/wire/index.json`` as it stands at build time. The Rust shim's version check reads
+this as an independent value from the package version (ADR Decision 6, "Gap M1 must close").
 
 Machine-readable path, stable for the shim::
 
@@ -38,7 +37,9 @@ def record_from_index(index_path: Path) -> dict[str, object]:
     raw = index_path.read_bytes()
     index = json.loads(raw)
     latest = index["latest"]
-    entry = next(r for r in index["releases"] if r["version"] == latest)
+    entry = next((r for r in index["releases"] if r["version"] == latest), None)
+    if entry is None:
+        raise ValueError(f"{index_path}: latest {latest!r} has no entry in releases")
     return {
         "format_version": FORMAT_VERSION,
         "wire_release": latest,
