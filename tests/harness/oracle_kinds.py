@@ -25,8 +25,10 @@ THE KINDS (the whole vocabulary; a recording that fits none is refused, not gues
     (``bd_passthrough=True``) and only for the operations in ``BD_OPERATIONS`` (``bd``,
     ``hq.bd``, ``work.issue``, ``work.list``, ``work.ready``) that the catalog also marks
     ``surfaces.cli.passthrough.mode == "opaque-argv"``. Other opaque-argv operations (``git``,
-    ``hub``, ``toolchain.exec``, ``checkpoint.run``, ``hq.intake``) do not hand argv to bd, so
-    declaring it on them, or on any other operation, is refused at recording and fails verify.
+    ``hub``, ``toolchain.exec``, ``checkpoint.run``) do not hand argv to bd, so declaring it on them
+    or on any other operation is refused at recording and fails verify. ``hq.intake`` does hand
+    argv to bd, but it is left out because it prints its own bh banner on stderr, so its stderr is
+    not bd's alone.
     Its stderr is the text of the same bd run in the same fixture, so it is compared EXACTLY after
     the recorded normalizers: nothing is loosened. A traceback, a silent exit, a missing-binary
     message or a typed token is therefore a different kind or a text mismatch.
@@ -81,7 +83,6 @@ _NAME = r"[A-Z][A-Z0-9_]*[a-z][A-Za-z0-9_]*"  # a capital, and at least one lowe
 # ``✗ <Type>:`` at the start of a line, as printed by cli_root.py.
 _TOKEN = re.compile(rf"^✗ ({_NAME}):", re.MULTILINE)
 _LEAF = re.compile(rf"^  ↳ ({_NAME}):", re.MULTILINE)
-_LEAF_BLOCK = re.compile(r"[^\n]*(?:\n|$)(?:  ↳ [^\n]*(?:\n|$))*")  # the contiguous leaf lines
 _GENERIC = frozenset({"Error", "Usage", "Hint", "Warning", "Note", "Refusing"})
 _GROUPS = frozenset({"ExceptionGroup", "BaseExceptionGroup"})
 
@@ -97,8 +98,9 @@ def exception_kind(stderr: str) -> str | None:
         if name in _GENERIC:
             continue
         if name in _GROUPS:
-            block = _LEAF_BLOCK.match(stderr, match.end())
-            leaves = sorted(m.group(1) for m in _LEAF.finditer(block.group(0))) if block else []
+            # cli_root prints the leaves last, so every ``  ↳ <Type>:`` line after the group is one
+            # (a multi-line message cannot hide a leaf behind a contiguous-block rule).
+            leaves = sorted(m.group(1) for m in _LEAF.finditer(stderr, match.end()))
             return f"{EXCEPTION_PREFIX}{name}[{','.join(leaves)}]"
         return EXCEPTION_PREFIX + name
     return None

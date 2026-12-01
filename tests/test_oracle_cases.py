@@ -661,9 +661,30 @@ def test_real_exception_class_names_still_match(name):
     assert ok.exception_kind(f"✗ {name}: m\n") == f"exception:{name}"
 
 
-def test_exception_group_leaves_are_the_contiguous_block_only():
-    text = "✗ ExceptionGroup: x\n  ↳ OSError: a\nnote\n  ↳ KeyError: stray\n"
-    assert ok.exception_kind(text) == "exception:ExceptionGroup[OSError]"
+def _cli_stderr(exc, capsys):
+    from beadhive import cli_root
+
+    cli_root._handle_cli_error(exc)
+    return capsys.readouterr().err
+
+
+def test_group_kind_from_the_real_cli_error_handler_keeps_every_leaf(capsys):
+    group = ExceptionGroup("g", [RuntimeError("line1\nline2"), KeyError("k")])
+    err = _cli_stderr(group, capsys)
+    assert ok.exception_kind(err) == "exception:ExceptionGroup[KeyError,RuntimeError]"
+
+
+def test_group_kind_with_a_multi_line_group_message(capsys):
+    group = ExceptionGroup("first\nsecond\nthird", [OSError("a"), ValueError("b")])
+    err = _cli_stderr(group, capsys)
+    assert ok.exception_kind(err) == "exception:ExceptionGroup[OSError,ValueError]"
+
+
+def test_group_kind_of_a_nested_group_lists_the_flattened_leaves(capsys):
+    inner = ExceptionGroup("inner", [KeyError("k"), OSError("o")])
+    group = ExceptionGroup("outer", [inner, ValueError("v")])
+    err = _cli_stderr(group, capsys)
+    assert ok.exception_kind(err) == "exception:ExceptionGroup[KeyError,OSError,ValueError]"
 
 
 def test_exception_group_kind_includes_the_sorted_leaf_types():
