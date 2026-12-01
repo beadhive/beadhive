@@ -259,7 +259,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "joserfc", specifier = ">=1.7,<2" },
     { name = "jsonschema", specifier = ">=4" },
-    { name = "mcp", specifier = ">=1.9,<2" },
+    { name = "mcp", specifier = ">=1.27.2,<2" },
     { name = "opentelemetry-exporter-otlp", marker = "extra == 'otel'", specifier = ">=1.37,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.37,<2" },
     { name = "packaging", specifier = ">=24" },

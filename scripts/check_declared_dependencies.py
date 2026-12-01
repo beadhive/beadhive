@@ -42,7 +42,11 @@ _KNOWN_IMPORT_NAMES: dict[str, str] = {
     "attr": "attrs",
     "attrs": "attrs",
     "dateutil": "python-dateutil",
+    "markdown_it": "markdown-it-py",
 }
+
+# Marker module name for a file that cannot be parsed: reported, never skipped (fail closed).
+_UNPARSEABLE = "<unparseable>"
 
 # Namespace import packages with no single owning distribution (not in the environment unless the
 # extra is installed). Kept explicit: a prefix match would let `pydantic-settings` declare
@@ -62,9 +66,14 @@ _TEST_SUPPORT_ALLOWED: frozenset[tuple[str, str]] = frozenset(
     for module in ("pytest", "hypothesis")
 )
 
-# Modules that are optional-import probes or false positives: first-party fallbacks that exist only
-# as hook-copy names, never installed from an index.
-_IGNORED_MODULES: frozenset[str] = frozenset({"beadyard_identity", "manifest_guard"})
+# First-party fallbacks that exist only as hook-copy names, never installed from an index, scoped
+# to the one file that imports them: (path suffix, module).
+_IGNORED_MODULES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("beadhive/hq_authority_guard.py", "beadyard_identity"),
+        ("beadhive/hq_authority_guard.py", "manifest_guard"),
+    }
+)
 
 
 @dataclass(frozen=True, order=True)
@@ -75,6 +84,8 @@ class Violation:
     owner: str
 
     def render(self) -> str:
+        if self.module == _UNPARSEABLE:
+            return f"{self.path}:{self.line}: file cannot be parsed, so its imports are unchecked"
         return (
             f"{self.path}:{self.line}: third-party module {self.module!r} is imported but not "
             f"declared by {self.owner}"
@@ -109,8 +120,10 @@ def imported_modules(path: Path) -> list[tuple[str, int]]:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # old escape sequences in shipped sources
             tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (SyntaxError, UnicodeDecodeError):
-        return []
+    except SyntaxError as exc:
+        return [(_UNPARSEABLE, exc.lineno or 1)]
+    except UnicodeDecodeError:
+        return [(_UNPARSEABLE, 1)]
     found: list[tuple[str, int]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -180,9 +193,14 @@ def check(root: Path = ROOT) -> list[Violation]:
         for directory in dirs:
             for file in _py_files(directory) if directory.is_dir() else []:
                 for module, line in imported_modules(file):
-                    if module in stdlib or module in first_party or module in _IGNORED_MODULES:
-                        continue
                     rel = file.relative_to(root).as_posix()
+                    if module == _UNPARSEABLE:
+                        violations.add(Violation(rel, line, module, owner))
+                        continue
+                    if module in stdlib or module in first_party:
+                        continue
+                    if any(rel.endswith(p) and module == m for p, m in _IGNORED_MODULES):
+                        continue
                     if any(rel.endswith(p) and module == m for p, m in _TEST_SUPPORT_ALLOWED):
                         continue
                     dists = set(import_to_dists.get(module, set()))

@@ -851,3 +851,8 @@ def test_slot_root_is_the_platformdirs_user_cache_dir(monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", "/xdg")
     if sys.platform.startswith("linux"):
         assert validation_admission.slot_root() == Path("/xdg/beadhive/validation-slots")
+    if sys.platform == "darwin":
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+        assert validation_admission.slot_root() == Path(
+            "/home/pin/Library/Caches/beadhive/validation-slots"
+        )

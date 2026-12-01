@@ -67,14 +67,15 @@ dependencies = [
     # end must compute the same slot path; tests/test_validation_admission.py pins the behaviour.
     "platformdirs>=3",
     # mcp (the MCP Python SDK): daemon_auth, host_daemon and mcp.py import mcp.types and
-    # mcp.server.auth.{middleware.bearer_auth,provider}; those auth modules landed in 1.9. Capped
-    # <2 like fastmcp, which pins its own range inside it.
-    "mcp>=1.9,<2",
+    # mcp.server.auth.{middleware.bearer_auth,provider} (auth modules since 1.7.0) and use
+    # authorization_context and AccessToken(subject=, claims=), which first ship in 1.27.2
+    # (fastmcp-slim alone allows mcp>=1.24). Capped <2 like fastmcp.
+    "mcp>=1.27.2,<2",
     # pydantic: 33 modules build models on it directly. 2.7 is pydantic-settings>=2.11's floor and
     # the oldest line with the v2 validator/serializer API the models use.
     "pydantic>=2.7,<3",
     # pydantic_core: PydanticCustomError / PydanticUndefined (dolt_remote.py, config contracts).
-    # Version-locked to pydantic (2.7 requires core 2.18.2), so it is the matching floor and the
+    # Version-locked to pydantic (2.7.x pins core 2.18.x), so it is the matching floor and the
     # pin stays pydantic's to move.
     "pydantic-core>=2.18",
 ]

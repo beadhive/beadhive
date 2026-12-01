@@ -84,3 +84,25 @@ def test_main_exits_nonzero_on_a_violation(monkeypatch, capsys) -> None:
     monkeypatch.setattr(MODULE, "check", lambda: [MODULE.Violation("a.py", 3, "zzz", "demo")])
     assert MODULE.main() == 1
     assert "a.py:3" in capsys.readouterr().err
+
+
+def test_unparseable_source_fails_closed(tmp_path: Path) -> None:
+    _tree(tmp_path, "", "import os\n")
+    _write(tmp_path / "src" / "demo" / "broken.py", "def (:\n")
+    _write(tmp_path / "src" / "demo" / "bad.py", "")
+    (tmp_path / "src" / "demo" / "bad.py").write_bytes(b"\xff\xfe\x00bad")
+    found = {(v.path, v.module) for v in MODULE.check(tmp_path)}
+    assert found == {
+        ("src/demo/broken.py", "<unparseable>"),
+        ("src/demo/bad.py", "<unparseable>"),
+    }
+
+
+def test_known_import_names_do_not_depend_on_the_installed_environment(monkeypatch) -> None:
+    monkeypatch.setattr(MODULE, "_import_to_dists", lambda: {})
+    assert MODULE.check(ROOT) == []
+
+
+def test_ignored_hook_copy_names_are_scoped_to_their_file(tmp_path: Path) -> None:
+    _tree(tmp_path, "", "import manifest_guard\n")
+    assert [v.module for v in MODULE.check(tmp_path)] == ["manifest_guard"]
