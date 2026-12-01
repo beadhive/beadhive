@@ -139,7 +139,7 @@ class ShellWorkspace:
         _work()._pull_state(self._cfg, self._main)
 
     def publish(self, actor: str, message: str) -> None:
-        _work()._push_state(self._cfg, self._main, actor, message)
+        _work()._push_state(self._cfg, self._main, actor, message, entry=self._entry)
 
     def dispatch_gate(self, issue: Any, bead: str) -> None:
         try:

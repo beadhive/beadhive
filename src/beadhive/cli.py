@@ -20,7 +20,6 @@ import typer
 from typer.core import TyperGroup
 
 from . import (
-    alerts,
     backfill_cli,
     bd_passthrough_cli,
     checkpoint,
@@ -4556,6 +4555,8 @@ def alerts_show(
     as_json: bool = typer.Option(False, "--json", help="emit the normalized alert list as JSON"),
 ):
     """Print active alerts, or an explicit clean result when there are none."""
+    from . import alerts
+
     rows = alerts.active()
     if as_json:
         jsonout.emit(rows)

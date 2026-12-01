@@ -13,6 +13,19 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.42.6 (2026-12-01)
+
+### Fix
+
+- **deps**: raise the mcp floor to 1.27.2 and make the dependency guard fail closed
+- **deps**: declare the five transitively-resolved modules and guard against recurrence
+- **work**: commit inline and start the background push child safely
+
+### Perf
+
+- **validation**: parse each run manifest once per selective validation
+- **work**: let assign and submit push bead state in the background
+
 ## v0.42.5 (2026-11-30)
 
 ### Fix

@@ -1498,6 +1498,7 @@
             ],
             "precious_min_bytes": 1048576,
             "push_remote": "origin",
+            "state_push": "sync",
             "review_gate": "gh:pr",
             "routing": {
               "policy": "loose",

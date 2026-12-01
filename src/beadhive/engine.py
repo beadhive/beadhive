@@ -443,6 +443,11 @@ def _forward_noop(cwd, args):
     )
 
 
+def forwarded(cwd) -> bool:
+    """Whether ``cwd`` is a forwarded checkout, whose state push is the primary's job."""
+    return _forward_noop(cwd, ["dolt", "push"]) is not None
+
+
 class Engine(Protocol):
     """The operations `bh` needs from a beads-compatible backend."""
 
@@ -530,10 +535,16 @@ class Engine(Protocol):
         remote: str = "",
         force: bool = False,
         extra_env=None,
+        commit: bool = True,
     ):
         """Publish authoritative bead state (commit + push for `bd`/Dolt). `remote` targets a
         named remote instead of the default; `force` overwrites remote changes (`bd dolt push
-        --remote/--force`). `extra_env` adds host credentials to the push child only."""
+        --remote/--force`). `extra_env` adds host credentials to the push child only.
+        `commit=False` skips the commit, for a caller that already ran `commit_state`."""
+        ...
+
+    def commit_state(self, cwd, actor: str = "", message: str = ""):
+        """Commit pending bead state locally without publishing it (`bd dolt commit`)."""
         ...
 
     def pull_state(self, cwd, *, remote: str = "", extra_env=None):
@@ -811,15 +822,30 @@ class BdEngine:
             pin_process_cwd=True,
         )
 
-    def push_state(self, cwd, actor="", message="", *, remote="", force=False, extra_env=None):
+    def commit_state(self, cwd, actor="", message=""):
+        return self._state_call(["dolt", "commit", "-m", message], cwd, actor=actor)
+
+    def push_state(
+        self,
+        cwd,
+        actor="",
+        message="",
+        *,
+        remote="",
+        force=False,
+        extra_env=None,
+        commit=True,
+    ):
         # Extracted from report.py's `file_report()` cache-push tail: commit (result unchecked,
         # matching the original — an empty commit is not itself a failure) then push.
         # Both go through `_state_call`: the push is the network leg, and the commit can itself
-        # block on the dolt LOCK a wedged sibling process is holding.
+        # block on the dolt LOCK a wedged sibling process is holding. `commit=False` is the
+        # background half of `work.state_push` (bh-ez4hp4): the verb already committed inline
+        # and checked that commit, so there is no commit result for the preflight to refuse on.
         skipped = _forward_noop(cwd, ["dolt", "push"])
         if skipped is not None:
             return skipped
-        committed = self._state_call(["dolt", "commit", "-m", message], cwd, actor=actor)
+        committed = self.commit_state(cwd, actor=actor, message=message) if commit else None
         args = ["dolt", "push"]
         if remote:
             args += ["--remote", remote]

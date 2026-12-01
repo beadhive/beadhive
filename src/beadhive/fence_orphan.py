@@ -284,6 +284,11 @@ def _failed_commit(result: object) -> str:
     return text.strip()[:400] or f"exit {result.returncode}"
 
 
+def failed_commit(result: object) -> str:
+    """Public name for :func:`_failed_commit`: non-empty when ``bd dolt commit`` failed."""
+    return _failed_commit(result)
+
+
 def is_non_fast_forward(result: object) -> bool:
     """Whether a failed push reads as a lost race (non-fast-forward), not an unreachable remote."""
     from .fence_data import _NON_FF_MARKERS

@@ -779,7 +779,10 @@ def run(
     """
     # The whole selective run already holds one cfg; the inter-lane verdict/carry/tree reads
     # resolve the workspace root from it rather than re-loading config per git call (bh-931we).
-    with identity.config_scope(cfg if isinstance(cfg, Mapping) else None):
+    with (
+        identity.config_scope(cfg if isinstance(cfg, Mapping) else None),
+        validation_records.manifest_cache(),
+    ):
         return _run(
             entry,
             cfg,

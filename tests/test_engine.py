@@ -183,6 +183,21 @@ def test_push_state_commits_then_pushes_matching_report_shape(monkeypatch):
     assert result.returncode == 0  # the push result, per report.py's original contract
 
 
+def test_push_state_without_commit_only_pushes_and_commit_state_only_commits(monkeypatch):
+    """`work.state_push: background` (bh-ez4hp4) commits inline and pushes in a child."""
+    calls = []
+    monkeypatch.setattr(bd, "_run", lambda cmd, **k: calls.append(cmd) or Completed(0, "", ""))
+    eng = engine.BdEngine()
+
+    eng.commit_state("/hive", actor="dev/a", message="assign mr-1 -> dev/b")
+    eng.push_state("/hive", actor="dev/a", message="assign mr-1 -> dev/b", commit=False)
+
+    assert calls == [
+        ["bd", "-C", "/hive", "--actor", "dev/a", "dolt", "commit", "-m", "assign mr-1 -> dev/b"],
+        ["bd", "-C", "/hive", "--actor", "dev/a", "dolt", "push"],
+    ]
+
+
 def test_push_state_returns_push_failure_even_if_commit_is_a_noop(monkeypatch):
     """Matches report.py's original: commit's result is never checked (an empty commit isn't a
     failure); only push's exit code is."""

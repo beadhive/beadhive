@@ -1509,6 +1509,26 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.state_push` — where assign and submit push bead state {#work-state-push}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.state_push` | `sync` | `sync`, `background`; per hive or global | `bh work assign` and `bh work submit` end with a best-effort push of the hive's bead state to its Dolt remote. `sync` runs it inline: the verb waits and prints `⚠ state push failed` on failure. `background` runs `bd dolt commit` inline (about a second), then starts a detached child for `bd dolt push` alone and returns. The child takes the same push path and appends its outcome to `<bh home>/logs/state-push.log`. Children for the same store coalesce: at most one pushes while one more waits, so a burst of verbs costs at most two pushes. If the child cannot start, the verb prints `⚠ background state push could not start` and pushes inline. Suits single-host or forwarded hives: another host sees the change only after the push lands, so a claim from another host right after an assign may not see the assignment for 5 to 10 minutes. Rollback: `sync`. |
+
+Why it matters: `bd dolt push` runs `dolt fsck` over the whole local store before it transfers
+anything, so each push costs CPU in proportion to the store, not to the change. On the
+factory's `bh` store (about 4 GB, December 2026) that is about 5 minutes of one core per push,
+which was almost all of a 5-minute `bh work assign` (bh-ez4hp4).
+
+In `background` mode a failed push no longer prints in the verb; read the log. The next
+assign or submit pushes every commit still pending, so waiting is the safe retry. To push the
+bead data by hand, run `BH_BD_PASS_ENABLED=1 bh bd dolt push` from the hive's main clone (the
+bd passthrough is off by default; raise `BEADS_FSCK_TIMEOUT` if the scan times out). It moves
+Dolt data only, but it is gated on this
+frame holding the hive lease and passing the writer fence, and can refuse there (bh-yfmxj6).
+Do not use `bh hive sync remotes <hive> --push` for this: it also pushes git code branches,
+including a `main` that is being held unpushed (bh-1upygq).
+
 ## `work.runtime` — what wakes the lifecycle
 
 | Key | Default | Values | Meaning |

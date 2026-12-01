@@ -3,7 +3,11 @@ name = "beadhive-pants"
 version = "0.17.1"
 description = "Pants build-impact plugin for Beadhive"
 requires-python = ">=3.11"
-dependencies = ["beadhive"]
+dependencies = [
+    "beadhive",
+    # cli.py imports typer directly; declared rather than reached through beadhive (bh-g999e7).
+    "typer>=0.12,<0.30",
+]
 
 [tool.uv.sources]
 beadhive = { workspace = true }

@@ -46,7 +46,8 @@ Every later step consumes this JSON rather than re-probing. The keys that carry 
 
 | Key | Read by | For |
 |---|---|---|
-| `managed_route.supported` | 020 | false on Intel macOS → the route is **forced** to PyPI |
+| `platform.supported` | 020 | false on Intel macOS → **unsupported platform: stop**, no route is chosen; `platform.unsupported_reason` is read out verbatim; `platform.rosetta` true means an Apple Silicon Mac running an x86_64 shell, whose remedy is a native arm64 terminal and Python |
+| `managed_route.supported` | 020 | false whenever the managed path cannot exist (an unsupported platform, or neither macOS nor Linux) |
 | `managed_route.nix_present` | 020, 091 | absent → offer the nix installer, never run it |
 | `package_managers.*` | 030 | which PyPI installer command to offer |
 | `tools.bh` | 030, 040 | the version *before* the install, to compare against after |

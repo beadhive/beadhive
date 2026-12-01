@@ -1482,6 +1482,16 @@ class WorkConfig(_Section):
     push_remote: str = Field(
         "origin", description="Remote branch pushes target (submit gh:* publish + landing: pr)."
     )
+    state_push: Literal["sync", "background"] = Field(
+        "sync",
+        description=(
+            "Where assign/submit run their best-effort bead-state push: sync (inline, the "
+            "verb waits) | background (a detached child that coalesces with other pushes for "
+            "the same store and logs to <bh home>/logs/state-push.log). The push's "
+            "pre-transfer `dolt fsck` scans the whole store, so on a large store it is minutes "
+            "of CPU per verb."
+        ),
+    )
     integration_branch: str = Field(
         "main", description="Base the bead branch merges back to / is measured against."
     )

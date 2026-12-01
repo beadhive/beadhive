@@ -351,6 +351,7 @@ def _write_cache(
     tools: dict[str, dict[str, Any]],
     success: bool,
     image: dict[str, Any] | None = None,
+    plat: dict[str, Any] | None = None,
 ) -> None:
     """Write the setup-state cache, creating ``~/.ws/`` if needed.
 
@@ -366,12 +367,30 @@ def _write_cache(
     }
     if image:
         state["image"] = image
+    if plat is not None:
+        state["platform"] = plat
     p = setup_state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(state, indent=2))
 
 
 # ---- gate helper ---------------------------------------------------------------
+
+
+def unsupported_platform_reason() -> str | None:
+    """The cached unsupported-platform reason, or None (supported, or no cache / no record).
+
+    A cached verdict can go stale (the user ran a native arm64 Python after a Rosetta refusal),
+    so it only counts while a live :func:`platform_support` still says unsupported; otherwise
+    None, and callers fall back to the ordinary "run `bh setup check`" advice.
+    """
+    cache = read_cache()
+    plat = (cache or {}).get("platform")
+    if not (isinstance(plat, dict) and plat.get("supported") is False):
+        return None
+    if platform_support()["supported"]:
+        return None
+    return str(plat.get("reason") or "unsupported platform")
 
 
 def is_setup_complete() -> bool:
@@ -385,6 +404,73 @@ def is_setup_complete() -> bool:
 
 
 # ---- command implementations ---------------------------------------------------
+
+
+#: The one platform statement (INSTALL.md, README.md and the setup Guide say the same thing).
+SUPPORTED_PLATFORMS = "Linux (x86_64, arm64) and macOS on Apple Silicon"
+
+
+def _running_under_rosetta() -> bool:
+    """True when this process is x86_64 code translated by Rosetta 2 on an Apple Silicon Mac."""
+    try:
+        out = subprocess.run(
+            ["sysctl", "-in", "sysctl.proc_translated"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out == "1"
+
+
+def platform_support(
+    system: str | None = None,
+    machine: str | None = None,
+    translated: bool | None = None,
+) -> dict[str, Any]:
+    """Is this OS/arch a supported platform? Intel (x86_64) macOS is not (operator, 2026-12-01).
+
+    ``supported`` means "not known to be unsupported": only Darwin with arch ``x86_64`` is
+    refused; an unknown or empty arch is not guessed at.
+
+    ``cryptography`` 49+ publishes no Intel-macOS wheels (so the PyPI install builds from source
+    and fails) and nixpkgs dropped ``darwin-x86_64`` (so there is no managed path either): no
+    route exists, and the check refuses rather than steering to one. Under Rosetta on an Apple
+    Silicon Mac an x86_64 interpreter reports ``x86_64`` too and is refused for the same reason,
+    but with a distinct reason and remedy (``rosetta`` is true): use a native arm64 Python.
+    *system* / *machine* / *translated* default to the host's and exist so tests simulate a
+    platform instead of depending on the host. Returns ``{"os", "arch", "supported", "reason",
+    "rosetta"}``; ``reason`` is non-null exactly when ``supported`` is false.
+    """
+    system = platform.system() if system is None else system
+    machine = (platform.machine() if machine is None else machine).lower()
+    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}.get(
+        machine, machine
+    )
+    if system == "Darwin" and arch == "x86_64":
+        if translated is None:
+            translated = _running_under_rosetta()
+        if translated:
+            reason = (
+                "This Mac is Apple Silicon but bh is running under Rosetta (an x86_64 Python or "
+                "shell), which cannot install bh's dependencies. Reinstall bh with a native "
+                f"arm64 Python and open a native terminal. Beadhive supports {SUPPORTED_PLATFORMS}."
+            )
+        else:
+            reason = (
+                f"Intel macOS ({arch}) is not supported. Beadhive supports "
+                f"{SUPPORTED_PLATFORMS} only."
+            )
+        return {
+            "os": system,
+            "arch": arch,
+            "supported": False,
+            "reason": reason,
+            "rosetta": bool(translated),
+        }
+    return {"os": system, "arch": arch, "supported": True, "reason": None, "rosetta": False}
 
 
 def _missing_remedy(missing: list[str], manifest) -> str:
@@ -534,6 +620,7 @@ def check_payload(
         for name, result in tools.items()
     ]
     missing = [r["name"] for r in rows if not r["satisfied"]]
+    plat = platform_support()
 
     advisories: list[dict[str, str]] = []
     # Advisory, not a gate (bh-gnqc): an affected bd is PRESENT and functional, so `found` stays
@@ -575,7 +662,10 @@ def check_payload(
             "os": platform.system(),
             "backend": _backend_tag(),
             "image": image_block(manifest),
-            "satisfied": not missing,
+            # An unsupported platform fails the check even with every tool present: the gate
+            # exists to say "bh can run here", and on Intel macOS it cannot be installed.
+            "platform": plat,
+            "satisfied": not missing and plat["supported"],
             "tools": rows,
             "missing": missing,
             "remedy": _missing_remedy(missing, manifest).strip() if missing else None,
@@ -604,8 +694,10 @@ def run_check(
 
     Inside a Beadhive image the component manifest replaces probing entirely — no
     ``--version`` subprocess runs at all.  Everywhere else this is the unchanged probe path.
-    Exits 1 when one or more required deps are missing.  Re-running refreshes the cache even
-    if it was previously passing.
+    Exits 1 when one or more required deps are missing, or when the platform is unsupported
+    (Intel macOS — see :func:`platform_support`; JSON ``platform.supported`` is false and
+    ``satisfied`` is false, the cache records setup incomplete).  Re-running refreshes the cache
+    even if it was previously passing.
 
     ``as_json`` renders :func:`check_payload` and nothing else on stdout — same probe, same
     cache write, same exit code, same information. The advisories and the remedies that the
@@ -625,7 +717,12 @@ def run_check(
         probed=True,
         daemon_advisories=daemon_advisories,
     )
-    _write_cache(_cache_tools(payload), success=payload["satisfied"], image=payload["image"])
+    _write_cache(
+        _cache_tools(payload),
+        success=payload["satisfied"],
+        image=payload["image"],
+        plat=payload["platform"],
+    )
 
     if as_json:
         jsonout.emit(payload)
@@ -642,6 +739,11 @@ def run_check(
     for advisory in payload["advisories"]:
         typer.echo(f"\n{advisory['message']}", err=True)
 
+    # The platform verdict supersedes the missing-tools remedy: no install fixes an unsupported
+    # platform, so it is reported (and exits 1) before "✗ missing: …" advice could mislead.
+    if not payload["platform"]["supported"]:
+        typer.echo(f"✗ unsupported platform: {payload['platform']['reason']}", err=True)
+        raise typer.Exit(1)
     if payload["satisfied"]:
         typer.echo("✓ setup complete — cache updated.")
     else:
@@ -662,6 +764,8 @@ def run_show() -> None:
 
     status = "complete" if cache.get("setup") else "incomplete"
     typer.echo(f"setup: {status}")
+    if (reason := unsupported_platform_reason()) is not None:
+        typer.echo(f"  unsupported platform: {reason}")
     typer.echo(f"  checked_at: {cache.get('checked_at', '(unknown)')}")
     typer.echo(f"  os:         {cache.get('os', '(unknown)')}")
     typer.echo(f"  backend:    {cache.get('backend', '(unknown)')}")

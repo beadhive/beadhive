@@ -128,6 +128,14 @@ things — a **package install** (puts `bh` on your PATH) and a one-time
 Whoever is installing (agent or human) should **ask before running each
 command**.
 
+## Supported platforms
+
+Linux (x86_64, arm64) and macOS on Apple Silicon. **Intel (x86_64) macOS is not supported**:
+`cryptography` 49+ publishes no Intel-macOS wheels, so the PyPI install would build from source
+and fail, and nixpkgs dropped `darwin-x86_64`, so there is no managed path either. On an Intel
+Mac `bh setup check` exits 1 and reports `platform.supported: false` (with `--json`); the setup
+Guide stops rather than choosing a route.
+
 ## 1. Install `bh` (pick ONE)
 
 `bh` doesn't work alone — it drives four other tools: `bd` (beads), `dolt`, `gh`
@@ -218,8 +226,8 @@ step b, almost all of it download rather than compilation.
 
 **Requirements and limits, stated up front:**
 
-- **macOS: Apple Silicon only.** Intel Macs are gone from nixpkgs, so there is no
-  managed path for them — use the PyPI route below.
+- **macOS: Apple Silicon only.** Intel Macs are not a supported platform (see
+  [Supported platforms](#supported-platforms)).
 - **Linux: x86_64 is proven**; arm64 evaluates but hasn't been run in anger.
 - **nix ≥ 2.30** for `nix profile add`, which 2.30.0 renamed from `nix profile
   install` (tag dated 2025-07-08; `add` is absent in 2.29.0). Step a's installer

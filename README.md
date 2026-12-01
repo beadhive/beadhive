@@ -25,6 +25,9 @@ Beadhive is conceptually, rather than how to drive it, see [beadhive.ai](https:/
 
 ## Install
 
+**Supported platforms:** Linux (x86_64, arm64) and macOS on Apple Silicon. Intel (x86_64)
+macOS is not supported.
+
 **Agents:** point your agent at [`INSTALL.md`](INSTALL.md) — the preferred install path. It
 carries a structured `install:` frontmatter block (the agent reads it, discloses the plan,
 and asks before each command) plus a prose fallback any agent or human can follow.
