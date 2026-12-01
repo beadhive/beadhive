@@ -1,0 +1,37 @@
+{
+ "compile_cold_ms": 1530.812712,
+ "component_bytes": 24577685,
+ "experiment_docs_read_first_add": {
+  "ms": 92.055497,
+  "reply": {
+   "kind": "SourceError",
+   "message": "cannot run git: [Errno 58] wasi does not support processes.",
+   "ok": false
+  }
+ },
+ "experiment_docs_read_no_git": {
+  "ms": 80.630676,
+  "reply": {
+   "kind": "LookupError",
+   "message": "unknown encoding: utf-16-be",
+   "ok": false
+  }
+ },
+ "experiment_subprocess": {
+  "ms": 1.951961,
+  "reply": {
+   "kind": "OSError",
+   "message": "[Errno 58] wasi does not support processes.",
+   "ok": false
+  }
+ },
+ "experiment_worktree_create": {
+  "ms": 2.297898,
+  "reply": {
+   "kind": "OSError",
+   "message": "[Errno 58] wasi does not support processes.",
+   "ok": false
+  }
+ },
+ "note": "first guest build, before app.py imported every codec: the docs reader died on a lazily looked-up codec"
+}

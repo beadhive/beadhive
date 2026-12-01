@@ -1,0 +1,168 @@
+{
+ "load_start": [
+  3.34814453125,
+  3.71533203125,
+  3.69775390625
+ ],
+ "python": "3.12.13",
+ "host": "python (today's payload shape)",
+ "parity": {
+  "discovery_errors": [],
+  "selected_owner": "spike-worktree-native",
+  "bound_type": "RemoteWorktreeManager",
+  "attributes_equal": true,
+  "initialize": {
+   "protocol": "bh-plugin/1",
+   "plugin_id": "spike-worktree-native",
+   "plugin_version": "0.1.0",
+   "manifest_sha256": "344c0162f9ec190d59776af007d92c756a8c7d810f0baf673da4490e604c0f8b",
+   "serves": {
+    "capabilities": [
+     {
+      "capability": "worktree.manager@1",
+      "methods": [
+       "attach",
+       "create",
+       "remove"
+      ],
+      "attributes": {
+       "binds": [],
+       "remove_releases_bindings": false
+      }
+     }
+    ],
+    "readers": [],
+    "subscriptions": [
+     "spike-worktree-native.note-created"
+    ]
+   }
+  },
+  "results": {
+   "local": {
+    "handle_is_spec_handle": true,
+    "removed_handle_equal": true
+   },
+   "remote": {
+    "handle_is_spec_handle": true,
+    "removed_handle_equal": true
+   }
+  },
+  "error_local": [
+   "WorktreeManagerError",
+   255,
+   "/tmp/bh-jq2d7v-11iirk9z/bad-X"
+  ],
+  "error_remote": [
+   "WorktreeManagerError",
+   255,
+   "/tmp/bh-jq2d7v-11iirk9z/bad-X"
+  ],
+  "error_identity_equal": true,
+  "lifecycle_deliver": {},
+  "exit_code": 0
+ },
+ "ping": {
+  "inprocess_noop_call": {
+   "n": 5000,
+   "p50_ms": 0.0003,
+   "p95_ms": 0.0005,
+   "min_ms": 0.0002
+  },
+  "oop_ping_empty": {
+   "n": 5000,
+   "p50_ms": 0.0927,
+   "p95_ms": 0.1712,
+   "min_ms": 0.0775
+  },
+  "oop_ping_64KiB": {
+   "n": 500,
+   "p50_ms": 1.1187,
+   "p95_ms": 1.6419,
+   "min_ms": 0.9112
+  }
+ },
+ "worktree": {
+  "inprocess_create_remove": {
+   "n": 100,
+   "p50_ms": 36.3141,
+   "p95_ms": 39.4777,
+   "min_ms": 31.696
+  },
+  "oop_create_remove": {
+   "n": 100,
+   "p50_ms": 37.3181,
+   "p95_ms": 41.7132,
+   "min_ms": 32.1518
+  },
+  "added_p50_ms_per_cycle_2_calls": 1.004
+ },
+ "spawn": {
+  "spawn_initialize_worktree_plugin": {
+   "n": 30,
+   "p50_ms": 151.6622,
+   "p95_ms": 198.6829,
+   "min_ms": 141.1983
+  },
+  "spawn_initialize_readers_plugin": {
+   "n": 30,
+   "p50_ms": 303.5291,
+   "p95_ms": 442.3312,
+   "min_ms": 258.577
+  },
+  "python_c_pass": {
+   "n": 30,
+   "p50_ms": 29.8984,
+   "p95_ms": 31.4174,
+   "min_ms": 27.188
+  }
+ },
+ "reader_docs": {
+  "codec_encode_ms": 46.2,
+  "codec_decode_verify_ms": 62.7,
+  "artifacts": 134,
+  "wire_bytes": 183162,
+  "artifacts_equal": true,
+  "header_options_equal": true,
+  "inprocess_read": {
+   "n": 7,
+   "p50_ms": 2227.1902,
+   "p95_ms": 2715.6557,
+   "min_ms": 2055.1851
+  },
+  "oop_read": {
+   "n": 7,
+   "p50_ms": 2287.9081,
+   "p95_ms": 2766.7297,
+   "min_ms": 1989.2578
+  },
+  "added_p50_ms": 60.72,
+  "added_us_per_artifact": 453.1
+ },
+ "reader_git": {
+  "codec_encode_ms": 1264.2,
+  "codec_decode_verify_ms": 1808.7,
+  "artifacts": 4851,
+  "wire_bytes": 4815978,
+  "artifacts_equal": true,
+  "header_options_equal": true,
+  "inprocess_read": {
+   "n": 5,
+   "p50_ms": 2007.7114,
+   "p95_ms": 2236.0656,
+   "min_ms": 1890.6891
+  },
+  "oop_read": {
+   "n": 5,
+   "p50_ms": 4198.1621,
+   "p95_ms": 4300.0597,
+   "min_ms": 3835.2331
+  },
+  "added_p50_ms": 2190.45,
+  "added_us_per_artifact": 451.5
+ },
+ "load_end": [
+  3.27783203125,
+  3.55419921875,
+  3.63671875
+ ]
+}
