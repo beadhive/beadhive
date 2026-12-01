@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:beadhive:wire-schema:plugin-protocol:1",
   "title": "bh-plugin/1 out-of-process plugin protocol messages",
-  "description": "One message of bh-plugin/1, the language-neutral plugin boundary (docs/design/rust-front-end-python-payload-adr.md Decision 3, amendment A7; docs/spikes/bh-jq2d7v-plugin-boundary.md). Messages are JSON-RPC 2.0 objects, one UTF-8 JSON object per line (NDJSON) on the plugin's stdin and stdout, as in MCP's stdio transport. stdout carries protocol messages only; stderr is free-form diagnostics. The host starts the plugin lazily, sends `initialize`, then calls; a `shutdown` request followed by EOF on stdin ends it, and a hung plugin is killed, never signalled. Port payloads are versioned separately, one wire artifact per capability major: `capability/call` args and results follow urn:beadhive:wire-schema:port.<capability>:<major> (for example port.worktree-manager:1), reader items are urn:beadhive:wire-schema:bdlg-evidence:1 artifact records and `host/judge` carries urn:beadhive:wire-schema:bh-judge:1 envelopes. Result shapes are in $defs (InitializeResult, CallResult, ReadResult, HeaderOptionsResult, DeliverResult); a JSON-RPC result does not name its method, so the root validates the envelope only.",
+  "description": "One message of bh-plugin/1, the language-neutral plugin boundary (docs/design/rust-front-end-python-payload-adr.md Decision 3, amendment A7; docs/spikes/bh-jq2d7v-plugin-boundary.md). Messages are JSON-RPC 2.0 objects, one UTF-8 JSON object per line (NDJSON) on the plugin's stdin and stdout, as in MCP's stdio transport. stdout carries protocol messages only; stderr is free-form diagnostics. The host starts the plugin lazily, sends `initialize`, then calls; a `shutdown` request followed by EOF on stdin ends it, and a hung plugin is killed, never signalled. Port payloads are versioned separately, one wire artifact per capability major: `capability/call` args and results follow urn:beadhive:wire-schema:port.<capability>:<major> (for example port.worktree-manager:1), reader items are urn:beadhive:wire-schema:bdlg-evidence:1 artifact records and `host/judge` carries urn:beadhive:wire-schema:bh-judge:1 envelopes. Result shapes are in $defs (InitializeResult, CallResult, ReadResult, HeaderOptionsResult, DeliverResult, HostJudgeResult); a JSON-RPC result does not name its method, so the root validates the envelope only. Three rules settled by bh-352g4t (docs/schemas/wire/README.md, \"bh-plugin/1\"): (1) reverse calls: each side numbers its own requests, so a response is matched against the receiver's own outstanding requests; a plugin may send a plugin-to-host request only while a host request is outstanding, naming it in params.request, and only a method the host offered in initialize host_methods; while its own request is outstanding the host keeps reading the plugin's stdout and answers reverse requests, and it never sends the plugin a new request while serving one; (2) backpressure: reader/read streams under a credit window, see ReadParams.window and the reader/credit notification; (3) paths: every filesystem path is a Path, a string when its OS bytes are valid UTF-8 and otherwise {\"bytes\": base64}; every string in a message is valid Unicode (no lone surrogate escapes). Conformance fixtures recorded from the Python providers are urn:beadhive:wire-fixtures:plugin-conformance:1 in the same release.",
   "oneOf": [
     {"$ref": "#/$defs/Request"},
     {"$ref": "#/$defs/Notification"},
@@ -11,6 +11,20 @@
   ],
   "$defs": {
     "Id": {"type": "integer", "minimum": 0},
+    "Path": {
+      "description": "A filesystem path (the non-UTF-8 escape, bh-352g4t). Take the path's OS bytes: the raw bytes on POSIX, the WTF-8 form of the UTF-16 path on Windows. When they are valid UTF-8 the path is that JSON string; only otherwise is it {\"bytes\": <canonical padded RFC 4648 base64 of the bytes>}. The form is canonical: a receiver refuses a bytes form whose bytes are valid UTF-8, an empty path and a path containing NUL with -32602. A string never carries a lone surrogate escape (Python's surrogateescape form); that is what the bytes form is for.",
+      "anyOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bytes"],
+          "properties": {
+            "bytes": {"type": "string", "minLength": 4, "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", "contentEncoding": "base64"}
+          }
+        }
+      ]
+    },
     "SemVer": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
     "CapabilityRef": {
       "description": "`<capability id>@<api major>`, as CapabilityRef.render() prints it. Many-provider registries use keyed capability ids, for example beadlog.reader.docs@1.",
@@ -25,7 +39,7 @@
         "jsonrpc": {"const": "2.0"},
         "id": {"$ref": "#/$defs/Id"},
         "method": {
-          "description": "Host-to-plugin requests, plus `host/judge`, the one plugin-to-host request (the reverse JudgmentPort of beadlog strategies).",
+          "description": "Host-to-plugin requests, plus `host/judge`, the one plugin-to-host request (the reverse JudgmentPort of beadlog strategies). A plugin sends `host/judge` only while a host request is outstanding and only when the host listed it in InitializeParams.host_methods; otherwise the host answers -32601.",
           "enum": [
             "initialize",
             "shutdown",
@@ -50,7 +64,9 @@
         {"if": {"properties": {"method": {"const": "reader/header-options"}}},
          "then": {"properties": {"params": {"$ref": "#/$defs/HeaderOptionsParams"}}, "required": ["params"]}},
         {"if": {"properties": {"method": {"const": "lifecycle/deliver"}}},
-         "then": {"properties": {"params": {"$ref": "#/$defs/DeliverParams"}}, "required": ["params"]}}
+         "then": {"properties": {"params": {"$ref": "#/$defs/DeliverParams"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "host/judge"}}},
+         "then": {"properties": {"params": {"$ref": "#/$defs/HostJudgeParams"}}, "required": ["params"]}}
       ]
     },
     "Notification": {
@@ -59,12 +75,14 @@
       "required": ["jsonrpc", "method", "params"],
       "properties": {
         "jsonrpc": {"const": "2.0"},
-        "method": {"enum": ["reader/items", "$/cancel", "$/log"], "x-beadhive-closed-union": true},
+        "method": {"enum": ["reader/items", "reader/credit", "$/cancel", "$/log"], "x-beadhive-closed-union": true},
         "params": {"type": "object"}
       },
       "allOf": [
         {"if": {"properties": {"method": {"const": "reader/items"}}},
          "then": {"properties": {"params": {"$ref": "#/$defs/ReaderItems"}}}},
+        {"if": {"properties": {"method": {"const": "reader/credit"}}},
+         "then": {"properties": {"params": {"$ref": "#/$defs/CreditParams"}}}},
         {"if": {"properties": {"method": {"const": "$/cancel"}}},
          "then": {"properties": {"params": {"$ref": "#/$defs/CancelParams"}}}}
       ]
@@ -128,6 +146,12 @@
           "description": "Resolved values of the manifest's declared credentials that the operator granted, by credential id. Absent ids were not granted. Never logged.",
           "type": "object",
           "additionalProperties": {"type": "string"}
+        },
+        "host_methods": {
+          "description": "The plugin-to-host request methods this host serves on this connection. Absent or empty: none, and the plugin must not send a reverse request.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["host/judge"], "x-beadhive-closed-union": true}
         }
       }
     },
@@ -195,16 +219,17 @@
       "properties": {"value": true}
     },
     "ReadParams": {
-      "description": "Start one reader run. The plugin streams `reader/items` notifications carrying this request's id, then answers with a ReadResult.",
+      "description": "Start one reader run. The plugin streams `reader/items` notifications carrying this request's id, then answers with a ReadResult, which costs no credit.",
       "type": "object",
       "additionalProperties": false,
       "required": ["reader", "root", "options"],
       "properties": {
         "reader": {"type": "string", "minLength": 1},
-        "root": {"type": "string"},
+        "root": {"$ref": "#/$defs/Path"},
         "options": {"type": "object"},
         "cursor": true,
-        "batch": {"type": "integer", "minimum": 1, "maximum": 10000}
+        "batch": {"description": "The most items in one `reader/items` batch.", "type": "integer", "minimum": 1, "maximum": 10000, "default": 256},
+        "window": {"description": "The credit window (backpressure, bh-352g4t): the plugin starts with this many batch credits, spends one per `reader/items` notification and, with none left, sends nothing more for this request until a `reader/credit` notification returns some. While it waits it keeps reading stdin, so `$/cancel` still applies. The host returns credit as it consumes batches. Because the host must keep reading the plugin's stdout to serve reverse requests, the pipe's own blocking cannot bound its memory; the window does, at window x batch items per stream.", "type": "integer", "minimum": 1, "maximum": 1024, "default": 8}
       }
     },
     "ReadResult": {
@@ -214,7 +239,7 @@
       "properties": {"count": {"type": "integer", "minimum": 0}}
     },
     "ReaderItems": {
-      "description": "Params of the `reader/items` notification: one batch of a running `reader/read`. `items` are bdlg-evidence/1 artifact records (Artifact.to_json()); the host re-verifies each id on arrival.",
+      "description": "Params of the `reader/items` notification: one batch of a running `reader/read`, costing one credit of its window. `items` are bdlg-evidence/1 artifact records (Artifact.to_json()); the host re-verifies each id on arrival.",
       "type": "object",
       "additionalProperties": false,
       "required": ["request", "items"],
@@ -247,6 +272,29 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {}
+    },
+    "CreditParams": {
+      "description": "Params of the host-to-plugin `reader/credit` notification: return `batches` credits to the running `reader/read` named by `request`. Credit for a request that is no longer running is ignored.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "batches"],
+      "properties": {"request": {"$ref": "#/$defs/Id"}, "batches": {"type": "integer", "minimum": 1, "maximum": 1024}}
+    },
+    "HostJudgeParams": {
+      "description": "Params of the plugin-to-host `host/judge` request: `request` is the id of the outstanding host request this judgement serves; `query` is a bh-judge:1 request envelope (choice_request or score_request). The host answers with a HostJudgeResult, or -32602 for a malformed query or a `request` that is not outstanding.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "query"],
+      "properties": {
+        "request": {"$ref": "#/$defs/Id"},
+        "query": {"type": "object", "required": ["schema", "type", "kind"], "properties": {"schema": {"const": "bh-judge/1"}, "type": {"const": "request"}}}
+      }
+    },
+    "HostJudgeResult": {
+      "description": "The result of `host/judge`: a bh-judge:1 response envelope (judgment_response). `outcome` null means the host's judge abstained.",
+      "type": "object",
+      "required": ["schema", "type"],
+      "properties": {"schema": {"const": "bh-judge/1"}, "type": {"const": "response"}}
     },
     "CancelParams": {
       "description": "Params of the `$/cancel` notification: the id of the request to cancel. A cancelled request answers -32004.",

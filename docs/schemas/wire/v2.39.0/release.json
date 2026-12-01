@@ -107,6 +107,11 @@
       "id": "urn:beadhive:wire-catalog:operations:1",
       "contract_version": 2,
       "path": "operation-catalog-v1.json"
+    },
+    {
+      "id": "urn:beadhive:wire-fixtures:plugin-conformance:1",
+      "contract_version": 2,
+      "path": "plugin-conformance-v1.json"
     }
   ],
   "conformance_fixtures": "conformance.json"

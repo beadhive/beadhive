@@ -42,6 +42,7 @@ SCHEMA_DRAFT = "https://json-schema.org/draft/2020-12/schema"
 WIRE_PREFIX = "urn:beadhive:wire-schema:"
 PROTOCOL = "bh-plugin/1"
 PATH_DEF = "Path"
+BASE64_PATTERN = "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,41 @@ PROMOTED = (
 # -- type to JSON Schema ---------------------------------------------------------------------
 
 
+def path_schema() -> dict[str, Any]:
+    """``Path`` in a port payload: the non-UTF-8 escape of plugin-protocol:1 (bh-352g4t).
+
+    A port artifact is self-contained, so it carries its own copy of the protocol's
+    ``$defs/Path``; ``tests/test_plugin_conformance.py`` holds the two equal.
+    """
+    return {
+        "description": (
+            "A filesystem path (the non-UTF-8 escape, bh-352g4t). Take the path's OS bytes: the "
+            "raw bytes on POSIX, the WTF-8 form of the UTF-16 path on Windows. When they are "
+            'valid UTF-8 the path is that JSON string; only otherwise is it {"bytes": <canonical '
+            "padded RFC 4648 base64 of the bytes>}. The form is canonical: a receiver refuses a "
+            "bytes form whose bytes are valid UTF-8, an empty path and a path containing NUL with "
+            "-32602. A string never carries a lone surrogate escape (Python's surrogateescape "
+            "form); that is what the bytes form is for."
+        ),
+        "anyOf": [
+            {"type": "string", "minLength": 1},
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["bytes"],
+                "properties": {
+                    "bytes": {
+                        "type": "string",
+                        "minLength": 4,
+                        "pattern": BASE64_PATTERN,
+                        "contentEncoding": "base64",
+                    }
+                },
+            },
+        ],
+    }
+
+
 class _Defs:
     """Collects ``$defs`` while converting, refusing two different shapes under one name."""
 
@@ -182,10 +218,7 @@ def _schema_for(annotation: Any, defs: _Defs, bindings: Mapping[Any, type]) -> d
     if annotation is str:
         return {"type": "string"}
     if isinstance(annotation, type) and issubclass(annotation, PurePath):
-        return defs.add(
-            PATH_DEF,
-            {"description": "A filesystem path as a JSON string.", "type": "string"},
-        )
+        return defs.add(PATH_DEF, path_schema())
     if origin in (typing.Union, types.UnionType):
         return {"anyOf": [_schema_for(arg, defs, bindings) for arg in args]}
     if origin is tuple and len(args) == 2 and args[1] is Ellipsis:

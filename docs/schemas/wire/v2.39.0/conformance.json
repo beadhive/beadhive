@@ -553,6 +553,69 @@
         "context": "",
         "model": null
       }
+    },
+    {
+      "name": "plugin-protocol-read-non-utf8-root-valid",
+      "artifact_id": "urn:beadhive:wire-schema:plugin-protocol:1",
+      "schema_valid": true,
+      "decoder_result": {"ok": true},
+      "input": {"jsonrpc": "2.0", "id": 4, "method": "reader/read", "params": {"reader": "docs", "root": {"bytes": "L3JlcG8vY2Fm6S5tZA=="}, "options": {}, "batch": 256, "window": 8}}
+    },
+    {
+      "name": "plugin-protocol-path-bytes-unpadded-invalid",
+      "artifact_id": "urn:beadhive:wire-schema:plugin-protocol:1",
+      "schema_valid": false,
+      "decoder_result": {"ok": false, "reason": "invalid"},
+      "input": {"jsonrpc": "2.0", "id": 4, "method": "reader/read", "params": {"reader": "docs", "root": {"bytes": "L3JlcG8vY2Fm6S5tZA"}, "options": {}, "batch": 256, "window": 8}}
+    },
+    {
+      "name": "plugin-protocol-read-window-zero-invalid",
+      "artifact_id": "urn:beadhive:wire-schema:plugin-protocol:1",
+      "schema_valid": false,
+      "decoder_result": {"ok": false, "reason": "invalid"},
+      "input": {"jsonrpc": "2.0", "id": 4, "method": "reader/read", "params": {"reader": "docs", "root": "/repo", "options": {}, "batch": 256, "window": 0}}
+    },
+    {
+      "name": "plugin-protocol-reader-credit-valid",
+      "artifact_id": "urn:beadhive:wire-schema:plugin-protocol:1",
+      "schema_valid": true,
+      "decoder_result": {"ok": true},
+      "input": {"jsonrpc": "2.0", "method": "reader/credit", "params": {"request": 4, "batches": 1}}
+    },
+    {
+      "name": "plugin-protocol-reader-credit-zero-invalid",
+      "artifact_id": "urn:beadhive:wire-schema:plugin-protocol:1",
+      "schema_valid": false,
+      "decoder_result": {"ok": false, "reason": "invalid"},
+      "input": {"jsonrpc": "2.0", "method": "reader/credit", "params": {"request": 4, "batches": 0}}
+    },
+    {
+      "name": "plugin-protocol-host-judge-valid",
+      "artifact_id": "urn:beadhive:wire-schema:plugin-protocol:1",
+      "schema_valid": true,
+      "decoder_result": {"ok": true},
+      "input": {"jsonrpc": "2.0", "id": 1, "method": "host/judge", "params": {"request": 4, "query": {"schema": "bh-judge/1", "type": "request", "kind": "score", "family": "status", "question": "How far along?", "criteria": ["accepted", "proposed"], "context": "Status: proposed", "model": null}}}
+    },
+    {
+      "name": "plugin-protocol-host-judge-without-request-invalid",
+      "artifact_id": "urn:beadhive:wire-schema:plugin-protocol:1",
+      "schema_valid": false,
+      "decoder_result": {"ok": false, "reason": "invalid"},
+      "input": {"jsonrpc": "2.0", "id": 1, "method": "host/judge", "params": {"query": {"schema": "bh-judge/1", "type": "request", "kind": "score"}}}
+    },
+    {
+      "name": "plugin-protocol-initialize-host-methods-unknown-invalid",
+      "artifact_id": "urn:beadhive:wire-schema:plugin-protocol:1",
+      "schema_valid": false,
+      "decoder_result": {"ok": false, "reason": "invalid"},
+      "input": {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocol": "bh-plugin/1", "host": {"beadhive": "0.42.6", "plugin_kernel": "1.0.0", "wire_release": "2.39.0"}, "plugin_id": "repowise", "config": {}, "host_methods": ["host/exec"]}}
+    },
+    {
+      "name": "port-worktree-manager-non-utf8-path-valid",
+      "artifact_id": "urn:beadhive:wire-schema:port.worktree-manager:1",
+      "schema_valid": true,
+      "decoder_result": {"ok": true},
+      "input": {"capability": "worktree.manager@1", "method": "create", "args": {"spec": {"main": "/repo", "branch": "wt/bead/issue/ab-1", "path": {"bytes": "L3dvcmt0cmVlcy9jYWbp"}}}}
     }
   ]
 }
