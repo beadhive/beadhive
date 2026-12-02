@@ -288,6 +288,7 @@ rust-deny:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo deny --version
     cargo deny check
 
 rust-build:
@@ -747,9 +748,10 @@ cve-report: sbom
 image-cve-report: image-sbom
     @scripts/image-cve-gate.sh {{image_cve_mode}} dist/image-sbom.cdx.json
 
-# format
+# format: Python with ruff, and the Rust workspace (nightly rustfmt) when there is one
 fmt:
     uv run ruff format
+    @if [ -f Cargo.toml ]; then just rust-fmt; fi
 
 # Test selection (a pytest -m expression). FAST excludes the slow real-bd integration harness;
 # FULL ("") runs the complete suite. Valid `set`: "not integration" (FAST) | "integration" | "" (FULL).

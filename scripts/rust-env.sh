@@ -6,9 +6,9 @@
 #   an inherited CARGO_BUILD_JOBS, else the `rust` key's cpu_max of 4, so cargo cannot
 #   oversubscribe the grant even when the caller's shell exports its own value.
 # - cargo comes from PATH, else rustup's proxy directory (${CARGO_HOME:-$HOME/.cargo}/bin), which
-#   a non-login agent shell, and so a bh verify checkout, often lacks. cargo-deny comes from PATH,
-#   else `mise which cargo-deny` (.mise.toml pins it); its directory joins PATH so `cargo deny`
-#   resolves the subcommand.
+#   a non-login agent shell, and so a bh verify checkout, often lacks. cargo-deny comes from
+#   `mise which cargo-deny` (.mise.toml pins it) ahead of PATH: its directory is prepended so
+#   `cargo deny` resolves the pinned subcommand; with no mise answer, PATH's cargo-deny is used.
 # - RUSTC_WRAPPER comes from PATH, then `mise which sccache` (.mise.toml pins it). With neither it
 #   is left UNSET: cargo treats that as "no wrapper", a true no-op.
 # - CARGO_INCREMENTAL=0 is set ONLY when a wrapper resolved (incremental output is not
@@ -16,7 +16,8 @@
 #   an empty value is not unset and disables incremental builds (bh-app-6h0e).
 # - SCCACHE_CACHE_SIZE is always bounded so the cache cannot relocate the disk-exhaustion bug.
 # - CARGO_TARGET_DIR moves OFF a memory-backed (tmpfs/ramfs) checkout root, so target/ never spends
-#   RAM (bh-k0z8wb recommendation 6). It goes to a per-checkout directory under
+#   RAM (bh-k0z8wb recommendation 6). It goes to a per-checkout directory (the flattened path plus
+#   a short hash of it, so /a_b and /a/b differ) under
 #   ${BH_CARGO_TARGET_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}/beadhive/cargo-target}. Nothing reclaims
 #   those directories yet; that sweep belongs to bh-c5b0t. An inherited CARGO_TARGET_DIR wins.
 
@@ -29,13 +30,13 @@ if ! command -v cargo >/dev/null 2>&1; then
     fi
     unset _rust_bin
 fi
-if ! command -v cargo-deny >/dev/null 2>&1; then
-    _rust_deny="$(mise which cargo-deny 2>/dev/null || true)"
-    if [ -n "$_rust_deny" ]; then
-        export PATH="${_rust_deny%/*}:$PATH"
-    fi
-    unset _rust_deny
+# The mise pin comes FIRST: a cargo-deny already on PATH (an older `cargo install` in
+# ~/.cargo/bin, say) would otherwise win silently, and its version can change the verdict.
+_rust_deny="$(mise which cargo-deny 2>/dev/null || true)"
+if [ -n "$_rust_deny" ]; then
+    export PATH="${_rust_deny%/*}:$PATH"
 fi
+unset _rust_deny
 
 if [ -n "${RUSTC_WRAPPER:-}" ]; then
     _rust_wrapper="$RUSTC_WRAPPER"
@@ -58,6 +59,16 @@ else
 fi
 unset _rust_wrapper
 
+# A short, pure-bash djb2 hash (32-bit, hex) of $1: no external tool, so it works on any host.
+_rust_path_hash() {
+    local s="$1" h=5381 i c
+    for ((i = 0; i < ${#s}; i++)); do
+        printf -v c '%d' "'${s:i:1}"
+        h=$(((h * 33 + c) & 0xffffffff))
+    done
+    printf '%08x' "$h"
+}
+
 # `stat -f -c %T` is GNU (Linux) statfs; elsewhere it fails or prints something else, and the
 # path counts as disk, as beadhive.config_paths.statfs_type does off Linux. Like that function, a
 # path not created yet is judged by its nearest existing ancestor.
@@ -75,13 +86,14 @@ if [ -z "${CARGO_TARGET_DIR:-}" ]; then
     _rust_root="$(pwd -P)"
     if _rust_memory_backed "$_rust_root"; then
         _rust_base="${BH_CARGO_TARGET_BASE:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/beadhive/cargo-target}"
-        export CARGO_TARGET_DIR="$_rust_base/${_rust_root//\//_}"
+        _rust_leaf="${_rust_root//\//_}-$(_rust_path_hash "$_rust_root")"
+        export CARGO_TARGET_DIR="$_rust_base/$_rust_leaf"
         echo "rust-env: $_rust_root is memory-backed; CARGO_TARGET_DIR=$CARGO_TARGET_DIR" >&2
         if _rust_memory_backed "$_rust_base"; then
             echo "rust-env: warning: $_rust_base is memory-backed too; set BH_CARGO_TARGET_BASE" >&2
         fi
-        unset _rust_base
+        unset _rust_base _rust_leaf
     fi
     unset _rust_root
 fi
-unset -f _rust_memory_backed
+unset -f _rust_memory_backed _rust_path_hash

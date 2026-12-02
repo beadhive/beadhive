@@ -89,6 +89,7 @@ def test_attest_rust_runs_the_four_leaves_in_a_throwaway_workspace(tmp_path: Pat
         "+nightly-2026-08-01 fmt --all -- --check",
         "clippy --workspace --all-targets -- -D warnings",
         "test --workspace",
+        "deny --version",
         "deny check",
     ]
 
@@ -125,6 +126,11 @@ def _real_cargo_env(scratch: Path) -> tuple[dict[str, str] | None, str]:
     # cargo's own state (registry, global cache) goes to scratch, never the real CARGO_HOME.
     env["CARGO_HOME"] = str(scratch / "cargo-home")
     env["CARGO_TARGET_DIR"] = str(scratch / "target")
+    # Opt out of sccache: an unfenced run must not attach to the user's long-lived server. A
+    # pass-through wrapper resolves first in rust-env.sh, so no sccache is looked up at all.
+    wrapper = scratch / "bin" / "no-sccache"
+    _executable(wrapper, 'exec "$@"\n')
+    env["RUSTC_WRAPPER"] = str(wrapper)
     probe = subprocess.run(
         [cargo, "--version"], cwd=scratch, env=env, capture_output=True, text=True, check=False
     )
@@ -281,6 +287,33 @@ def test_rust_env_finds_rustups_cargo_and_mises_cargo_deny_off_path(tmp_path: Pa
 
 
 @needs_bash
+def test_rust_env_prefers_the_mise_pinned_cargo_deny_over_an_older_one_on_path(
+    tmp_path: Path,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    _executable(bin_dir / "cargo")
+    _executable(bin_dir / "cargo-deny", 'echo "cargo-deny 0.20.2"\n')  # an older `cargo install`
+    pinned = _executable(tmp_path / "pinned" / "cargo-deny", 'echo "cargo-deny 0.22.2"\n')
+    _executable(
+        bin_dir / "mise",
+        f'[ "$1 $2" = "which cargo-deny" ] && echo "{pinned}" && exit 0\nexit 1\n',
+    )
+    script = f'. "{RUST_ENV}"\ncargo-deny --version\n'
+    bash = shutil.which("bash")
+    assert bash
+
+    result = subprocess.run(
+        [bash, "-c", script],
+        capture_output=True,
+        text=True,
+        env={"PATH": str(bin_dir), "HOME": str(bin_dir)},
+        check=True,
+    )
+
+    assert result.stdout.strip() == "cargo-deny 0.22.2"
+
+
+@needs_bash
 def test_rust_env_leaves_path_alone_when_cargo_and_cargo_deny_resolve(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     _executable(bin_dir / "cargo")
@@ -290,6 +323,27 @@ def test_rust_env_leaves_path_alone_when_cargo_and_cargo_deny_resolve(tmp_path: 
     got = _wiring(bin_dir, CARGO_HOME=str(tmp_path / "cargo-home"))
 
     assert got["PATH"] == str(bin_dir)
+
+
+def _djb2(text: str) -> str:
+    value = 5381
+    for char in text:
+        value = (value * 33 + ord(char)) & 0xFFFFFFFF
+    return f"{value:08x}"
+
+
+@needs_bash
+def test_rust_env_target_names_differ_for_paths_that_flatten_alike(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    _executable(bin_dir / "stat", "echo tmpfs\n")
+    (tmp_path / "a_b").mkdir()
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    base = str(tmp_path / "targets")
+
+    flat = _wiring(bin_dir, cwd=(tmp_path / "a_b").resolve(), BH_CARGO_TARGET_BASE=base)
+    nested = _wiring(bin_dir, cwd=(tmp_path / "a" / "b").resolve(), BH_CARGO_TARGET_BASE=base)
+
+    assert flat["CARGO_TARGET_DIR"] != nested["CARGO_TARGET_DIR"]
 
 
 @needs_bash
@@ -310,6 +364,8 @@ def test_rust_env_moves_target_off_a_memory_backed_root(tmp_path: Path) -> None:
     kept = _wiring(bin_dir, cwd=checkout, CARGO_TARGET_DIR="/keep/target")
     on_disk = _wiring(bin_dir, cwd=tmp_path, BH_CARGO_TARGET_BASE=str(base))
 
-    assert moved["CARGO_TARGET_DIR"] == f"{base}/{str(checkout).replace('/', '_')}"
+    assert moved["CARGO_TARGET_DIR"] == (
+        f"{base}/{str(checkout).replace('/', '_')}-{_djb2(str(checkout))}"
+    )
     assert kept["CARGO_TARGET_DIR"] == "/keep/target"
     assert on_disk["CARGO_TARGET_DIR"] is None
