@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://beadhive.ai",
-  "version": "0.42.6",
+  "version": "0.43.0",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "beadhive",
-      "version": "0.42.6",
+      "version": "0.43.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -37,7 +37,7 @@
             "command": "uvx",
             "args": [
               "--from",
-              "beadhive==0.42.6",
+              "beadhive==0.43.0",
               "bh-mcp"
             ]
           }
