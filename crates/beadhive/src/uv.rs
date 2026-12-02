@@ -9,6 +9,7 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -81,12 +82,32 @@ pub(crate) struct UvInstaller {
     pub(crate) path: Option<OsString>,
 }
 
+/// uv's stdin: on Unix a clone of the locked first-run lock file. A `flock` belongs to
+/// the open file description, so the lock is held until uv (and anything it starts) exits
+/// too, even if the shim is killed mid-install; uv does not read stdin. Elsewhere stdin
+/// is null. TODO(bh-k9tx85): a job object, so killing the shim ends uv on Windows.
+// The Unix branch can fail; the other cannot.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+fn lock_holding_stdin(lock: &File) -> Result<Stdio, String> {
+    #[cfg(unix)]
+    {
+        lock.try_clone().map(Stdio::from).map_err(|e| {
+            format!("cannot install the Python payload: cannot pass the install lock to uv: {e}")
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = lock;
+        Ok(Stdio::null())
+    }
+}
+
 impl UvInstaller {
-    fn run(uv: &Path, args: &mut Command, what: &str) -> Result<(), String> {
+    fn run(uv: &Path, args: &mut Command, lock: &File, what: &str) -> Result<(), String> {
         // stdout goes nowhere: it may be an MCP channel or a hook's JSON. uv's errors reach
         // stderr.
         match args
-            .stdin(Stdio::null())
+            .stdin(lock_holding_stdin(lock)?)
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .status()
@@ -105,14 +126,20 @@ impl UvInstaller {
 }
 
 impl Installer for UvInstaller {
-    fn install(&self, env: &Path, package: &str, python_minor: &str) -> Result<(), String> {
+    fn install(
+        &self,
+        env: &Path,
+        package: &str,
+        python_minor: &str,
+        lock: &File,
+    ) -> Result<(), String> {
         let uv = locate_uv(self.uv_var.clone(), self.path.as_deref())?;
         let entry = self.entry;
         eprintln!(
             "{entry}: installing the Python payload beadhive=={package} (Python {python_minor}) into {}",
             env.display()
         );
-        // `--allow-existing`: the directory exists already and holds the install marker.
+        // `--allow-existing`: the (empty) directory exists already.
         Self::run(
             &uv,
             Command::new(&uv)
@@ -120,6 +147,7 @@ impl Installer for UvInstaller {
                 .arg("--python")
                 .arg(python_minor)
                 .arg(env),
+            lock,
             "uv venv",
         )?;
         Self::run(
@@ -128,6 +156,7 @@ impl Installer for UvInstaller {
                 .args(["pip", "install", "--quiet", "--no-config", "--python"])
                 .arg(home::python(env))
                 .arg(format!("beadhive=={package}")),
+            lock,
             "uv pip install",
         )
     }

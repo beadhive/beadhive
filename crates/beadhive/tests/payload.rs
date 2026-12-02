@@ -10,7 +10,7 @@ mod support;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -53,6 +53,7 @@ fn a_cold_install_builds_the_pinned_environment_and_stamps_it() {
         assert!(stamp.lines().any(|l| l == line), "{line} in\n{stamp}");
     }
     assert!(stamp.lines().any(|l| l.starts_with("hash=sha256:")));
+    assert!(!fx.marker().exists());
     assert!(!env.join(".installing").exists());
 }
 
@@ -180,8 +181,7 @@ fn two_concurrent_first_runs_serialize_on_the_lock_into_one_environment() {
     // No sleeps: the FIFO and the "waiting" line are the coordination.
     let fx = Fixture::new("concurrent");
     let gate = fx.root.join("gate");
-    let made = spawning(|| Command::new("mkfifo").arg(&gate).status()).unwrap();
-    assert!(made.success());
+    Fixture::mkfifo(&gate);
 
     let (tx, rx) = mpsc::channel::<(usize, String)>();
     let mut children = Vec::new();
@@ -325,4 +325,110 @@ fn a_release_build_has_no_checkout_override() {
     // Ignored: the shim installs and runs its own environment.
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(fx.env_dir().join(".bh-stamp").is_file());
+}
+
+#[test]
+fn an_environment_with_no_marker_no_stamp_and_no_interpreter_is_reinstalled() {
+    let fx = installed("no-interpreter");
+    fs::remove_file(fx.env_dir().join(".bh-stamp")).unwrap();
+    fs::remove_file(fx.env_dir().join("bin").join("python")).unwrap();
+    let out = fx.run("bh", &[], &[], "");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let pips = fx
+        .uv_calls()
+        .iter()
+        .filter(|c| c.starts_with("pip "))
+        .count();
+    assert_eq!(pips, 2, "reinstalled, not refused 73");
+}
+
+#[test]
+fn a_shim_killed_mid_install_holds_the_lock_until_its_uv_exits() {
+    // Killing only the shim (the hook's parent gave up, say) leaves its uv running. The
+    // next run must wait for that uv, not wipe the directory under it, then rebuild.
+    // Coordination is two FIFOs and the "waiting" line; nothing is timed.
+    let fx = Fixture::new("killed");
+    let (gate, entered) = (fx.root.join("gate"), fx.root.join("entered"));
+    Fixture::mkfifo(&gate);
+    Fixture::mkfifo(&entered);
+    let release = |gate: std::path::PathBuf| {
+        std::thread::spawn(move || {
+            let _ = writeln!(fs::OpenOptions::new().write(true).open(gate).unwrap());
+        })
+    };
+    // A watchdog only, so a regression fails instead of hanging; passing never waits on it.
+    let watchdog = Duration::from_mins(5);
+
+    let mut first = fx.command("bh");
+    first
+        .env("FAKE_UV_GATE", &gate)
+        .env("FAKE_UV_ENTERED", &entered)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut first = spawning(|| first.spawn()).unwrap();
+
+    // Opening `entered` for reading returns once the fake uv opens it inside pip install.
+    let (tx, rx) = mpsc::channel();
+    let entered_reader = entered.clone();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(fs::File::open(entered_reader).unwrap()).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    if rx.recv_timeout(watchdog).is_err() {
+        let _ = first.kill();
+        panic!("the first run never reached uv pip install");
+    }
+    // Kill the shim only: a pid this test started. Its uv is orphaned, still in the install.
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert!(fx.marker().exists(), "the killed install left its marker");
+
+    let mut second = fx.command("bh");
+    second
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut second = spawning(|| second.spawn()).unwrap();
+    let err = second.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let mut lines = Vec::new();
+    loop {
+        match rx.recv_timeout(watchdog) {
+            Ok(line) => {
+                let waiting = line.contains("waiting for another bh to finish installing");
+                lines.push(line);
+                if waiting {
+                    break;
+                }
+            }
+            Err(e) => {
+                release(gate.clone());
+                panic!("the second run did not wait for the orphaned uv ({e}): {lines:?}");
+            }
+        }
+    }
+    // Let the orphaned uv finish; only then is the lock free.
+    release(gate.clone()).join().unwrap();
+
+    let out = second.wait_with_output().unwrap();
+    reader.join().unwrap();
+    lines.extend(rx.iter());
+    assert_eq!(out.status.code(), Some(0), "{lines:?}");
+    assert!(stdout(&out).starts_with("payload bh 0\n"));
+    assert!(!lines.iter().any(|l| l.contains("os error")), "{lines:?}");
+    let pips = fx
+        .uv_calls()
+        .iter()
+        .filter(|c| c.starts_with("pip "))
+        .count();
+    assert_eq!(pips, 2, "the orphaned install, then the rebuild");
+    assert!(!fx.marker().exists());
+    assert!(fx.stamp().contains(&format!("package={PACKAGE_VERSION}")));
 }

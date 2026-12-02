@@ -52,7 +52,8 @@ pub(crate) fn write_script(path: &Path, body: &str) {
 
 const FAKE_UV: &str = r#"#!/bin/sh
 # A stand-in for uv (see tests/support/mod.rs). FAKE_REPORT_PACKAGE / FAKE_REPORT_WIRE make
-# the installed python report other versions; FAKE_UV_GATE names a FIFO the install blocks on.
+# the installed python report other versions; FAKE_UV_GATE names a FIFO the install blocks on;
+# FAKE_UV_ENTERED names a FIFO it writes one line to first, once inside `pip install`.
 set -eu
 echo "$*" >> "$FAKE_LOG_DIR/uv.log"
 for last in "$@"; do :; done
@@ -68,6 +69,7 @@ pip)
         if [ "$prev" = "--python" ]; then py="$arg"; fi
         prev="$arg"
     done
+    if [ -n "${FAKE_UV_ENTERED:-}" ]; then echo in > "$FAKE_UV_ENTERED"; fi
     if [ -n "${FAKE_UV_GATE:-}" ]; then read -r _ < "$FAKE_UV_GATE"; fi
     env="${py%/bin/python}"
     version="${last#beadhive==}"
@@ -219,6 +221,19 @@ impl Fixture {
     /// Every start of a payload's python so far (its first two arguments).
     pub(crate) fn python_starts(&self) -> Vec<String> {
         self.log("python.log")
+    }
+
+    /// Makes a FIFO at `path`.
+    pub(crate) fn mkfifo(path: &Path) {
+        let made = spawning(|| Command::new("mkfifo").arg(path).status()).unwrap();
+        assert!(made.success());
+    }
+
+    /// The install marker beside the environment.
+    pub(crate) fn marker(&self) -> PathBuf {
+        self.home
+            .join("payload")
+            .join(format!("{}.installing", beadhive::PACKAGE_VERSION))
     }
 
     /// The installed environment's stamp, as text.

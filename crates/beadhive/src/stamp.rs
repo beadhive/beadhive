@@ -32,9 +32,6 @@ use sha2::{Digest, Sha256};
 /// The stamp's file name inside a payload environment.
 pub(crate) const STAMP_FILE: &str = ".bh-stamp";
 
-/// Present while an environment is being built; an environment holding it is rebuilt.
-pub(crate) const INSTALLING_MARKER: &str = ".installing";
-
 const FORMAT: &str = "1";
 
 /// What the shim knows about the `RECORD` file without reading it: one `stat`.

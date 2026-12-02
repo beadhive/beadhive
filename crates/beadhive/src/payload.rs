@@ -7,9 +7,10 @@
 //! ```text
 //! $BH_HOME/payload/            (~/.beadhive/payload by default)
 //!   <version>.lock             the first-run lock for <version>; never deleted
+//!   <version>.installing       present from before the old directory is wiped until the
+//!                              new one is stamped: while it exists, <version>/ is rebuilt
 //!   <version>/                 the environment, built IN PLACE (console-script shebangs
 //!                              hold absolute paths, so it is never moved)
-//!     .installing              present while it is being built: rebuild it
 //!     .bh-stamp                written once the payload has vouched for itself
 //!     bin/ (Scripts\ on Windows), lib/, pyvenv.cfg, ...
 //! ```
@@ -17,10 +18,20 @@
 //! Versions sit side by side, so an upgrade installs beside the old version and a
 //! rollback (an older shim again) finds its environment warm.
 //!
+//! # Crash safety
+//!
+//! The install marker sits BESIDE the environment, so no interruption can leave an
+//! environment that looks complete: it is created before the old directory is wiped and
+//! removed only after the stamp is written, and a directory with no stamp and no
+//! interpreter is rebuilt too. On Unix, uv inherits the locked file as its stdin, so the
+//! first-run lock is held until uv itself exits: a shim killed mid-install cannot let the
+//! next run wipe the directory under a uv that is still writing it.
+//!
 //! # The warm path starts no Python
 //!
 //! It reads the stamp, compares its package version and wire release with the values
-//! built into the shim, checks that no `.installing` marker is present and `stat`s the
+//! built into the shim, checks that no `<version>.installing` marker is present and
+//! `stat`s the
 //! payload's `RECORD`. Then the shim execs the entry point. Nothing else runs.
 //!
 //! # Integrity policy (recorded on bh-dtlxfa)
@@ -51,11 +62,12 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
-use crate::stamp::{record_hash, RecordState, Stamp, INSTALLING_MARKER};
+use crate::stamp::{record_hash, RecordState, Stamp};
 
-/// The Python minor version every payload environment is built with: the minor the M2
-/// oracle records its corpus under (`python_minor` in `tests/oracle/corpus`; ADR A9).
-/// `CPython` 3.12 sums floats differently from 3.11, so the payload's bytes depend on it.
+/// The Python minor version every payload environment is built with: the repo's pin in
+/// `.python-version` (a unit test keeps them equal), which the M2 replay oracle records
+/// its cases under (ADR A9). `CPython` 3.12 sums floats differently from 3.11, so the
+/// payload's bytes depend on it.
 pub const PYTHON_MINOR: &str = "3.12";
 
 /// Exit code when the payload cannot be installed, found or started (`EX_UNAVAILABLE`).
@@ -118,8 +130,16 @@ pub(crate) struct Report {
 /// Builds a payload environment in place. Implemented on uv (`crate::uv`).
 pub(crate) trait Installer {
     /// Creates the environment `env` with Python `python_minor` and installs exactly
-    /// `beadhive==<package>` into it. `env` exists and holds the `.installing` marker.
-    fn install(&self, env: &Path, package: &str, python_minor: &str) -> Result<(), String>;
+    /// `beadhive==<package>` into it. `env` exists, empty, behind the install marker.
+    /// `lock` is the held first-run lock: an implementation that starts processes hands
+    /// them a clone of it, so the lock outlives a shim killed mid-install.
+    fn install(
+        &self,
+        env: &Path,
+        package: &str,
+        python_minor: &str,
+        lock: &File,
+    ) -> Result<(), String>;
 }
 
 /// Asks a payload environment's own Python which versions it holds. Only the cold path
@@ -219,7 +239,7 @@ fn repair_for(source: Source, env: &Path, package: &str) -> String {
 
 /// Holds the first-run lock until dropped.
 #[derive(Debug)]
-pub(crate) struct InstallLock(#[allow(dead_code)] File);
+pub(crate) struct InstallLock(File);
 
 /// The bootstrapper for one payload version under one payload root.
 pub(crate) struct Bootstrap<'a> {
@@ -252,18 +272,24 @@ impl Bootstrap<'_> {
         self.root.join(format!("{}.lock", self.expected.package))
     }
 
+    /// `<root>/<package version>.installing`: beside the environment, never inside it.
+    pub(crate) fn marker_path(&self) -> PathBuf {
+        self.root
+            .join(format!("{}.installing", self.expected.package))
+    }
+
     /// Returns the verified environment, installing it first if needed.
     pub(crate) fn prepare(&self) -> Result<PathBuf, PayloadError> {
         let env = self.env_dir();
         if let Some(warm) = self.warm(&env) {
             return warm.map(|()| env);
         }
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
         // Another first run may have finished while this one waited.
         if let Some(warm) = self.warm(&env) {
             return warm.map(|()| env);
         }
-        self.cold(&env)?;
+        self.cold(&env, &lock)?;
         Ok(env)
     }
 
@@ -288,7 +314,7 @@ impl Bootstrap<'_> {
     /// a `RECORD` whose `stat` changed). Starts no process.
     fn warm(&self, env: &Path) -> Option<Result<(), PayloadError>> {
         let stamp = Stamp::read(env)?;
-        if env.join(INSTALLING_MARKER).exists() {
+        if self.marker_path().exists() {
             return None;
         }
         if let Err(refused) = self.check(
@@ -332,13 +358,20 @@ impl Bootstrap<'_> {
     }
 
     /// Under the lock: build the environment, or re-verify a complete one.
-    fn cold(&self, env: &Path) -> Result<(), PayloadError> {
-        if !env.is_dir() || env.join(INSTALLING_MARKER).exists() {
-            return self.install(env);
+    fn cold(&self, env: &Path, lock: &InstallLock) -> Result<(), PayloadError> {
+        let stamp = Stamp::read(env);
+        // Rebuild when an install was interrupted (the marker), when there is no
+        // directory, and when there is neither a stamp nor an interpreter to ask: nothing
+        // to verify, so nothing to refuse.
+        if self.marker_path().exists()
+            || !env.is_dir()
+            || (stamp.is_none() && !crate::home::python(env).exists())
+        {
+            return self.install(env, lock);
         }
         // A complete environment whose stamp is missing or unreadable, or whose RECORD's
         // stat changed. If RECORD's content did not change, refresh the stat and run.
-        if let Some(stamp) = Stamp::read(env) {
+        if let Some(stamp) = stamp {
             let record = stamp.record_path(env);
             if let (Some(state), Ok(hash)) = (RecordState::of(&record), record_hash(&record)) {
                 if hash == stamp.hash {
@@ -351,22 +384,31 @@ impl Bootstrap<'_> {
         self.vouch(env)
     }
 
-    /// Builds `env` in place behind an `.installing` marker, then lets the payload vouch.
-    fn install(&self, env: &Path) -> Result<(), PayloadError> {
+    /// Builds `env` in place behind the install marker, then lets the payload vouch.
+    ///
+    /// Order is what makes it crash-safe: the marker is written BEFORE anything is wiped
+    /// and removed only AFTER the stamp, so a kill at any point leaves the marker and the
+    /// next run rebuilds.
+    fn install(&self, env: &Path, lock: &InstallLock) -> Result<(), PayloadError> {
         let failed = |what: &str, e: &dyn fmt::Display| {
             PayloadError::Unavailable(format!(
                 "cannot install the Python payload into {}: {what}: {e}",
                 env.display()
             ))
         };
-        if env.exists() {
-            fs::remove_dir_all(env).map_err(|e| failed("removing a partial install", &e))?;
-        }
-        fs::create_dir_all(env).map_err(|e| failed("creating the directory", &e))?;
-        let marker = env.join(INSTALLING_MARKER);
+        let marker = self.marker_path();
         fs::write(&marker, "").map_err(|e| failed("writing the install marker", &e))?;
+        match fs::symlink_metadata(env) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(env),
+            // A file (or a link) where the directory belongs: remove just that.
+            Ok(_) => fs::remove_file(env),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+        .map_err(|e| failed("removing a previous or partial install", &e))?;
+        fs::create_dir_all(env).map_err(|e| failed("creating the directory", &e))?;
         self.installer
-            .install(env, self.expected.package, PYTHON_MINOR)
+            .install(env, self.expected.package, PYTHON_MINOR, &lock.0)
             .map_err(PayloadError::Unavailable)?;
         self.vouch(env)?;
         fs::remove_file(&marker).map_err(|e| failed("removing the install marker", &e))
@@ -449,12 +491,15 @@ impl Bootstrap<'_> {
     }
 
     fn unverifiable(&self, source: Source, env: &Path, why: &str) -> PayloadError {
-        self.refused(
-            Refusal::Unverifiable,
-            source,
-            env,
-            format!("no readable version stamp, and the payload cannot report its versions: {why}"),
-        )
+        let payload = match source {
+            Source::Installed => format!(
+                "no readable version stamp, and the payload cannot report its versions: {why}"
+            ),
+            Source::Checkout => {
+                format!("the checkout's payload cannot report its versions: {why}")
+            }
+        };
+        self.refused(Refusal::Unverifiable, source, env, payload)
     }
 
     fn refused(
@@ -504,19 +549,37 @@ mod tests {
     }
 
     impl Installer for FakeInstaller {
-        fn install(&self, env: &Path, package: &str, python_minor: &str) -> Result<(), String> {
+        fn install(
+            &self,
+            env: &Path,
+            package: &str,
+            python_minor: &str,
+            lock: &File,
+        ) -> Result<(), String> {
             self.calls.set(self.calls.get() + 1);
+            let root = env.parent().unwrap();
             assert!(
-                env.join(INSTALLING_MARKER).is_file(),
-                "built behind a marker"
+                root.join(format!("{package}.installing")).is_file(),
+                "built behind the marker beside it"
             );
+            assert_eq!(fs::read_dir(env).unwrap().count(), 0, "starts empty");
             assert_eq!(python_minor, PYTHON_MINOR);
+            // The lock handed in is the held first-run lock.
+            let other = File::options()
+                .write(true)
+                .open(root.join(format!("{package}.lock")))
+                .unwrap();
+            assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+            assert!(lock.try_clone().is_ok());
             if self.fail {
                 return Err("fake install failed".into());
             }
             let record = env.join(format!("beadhive-{package}.dist-info"));
             fs::create_dir_all(&record).unwrap();
             fs::write(record.join("RECORD"), format!("RECORD of {package}\n")).unwrap();
+            let python = crate::home::python(env);
+            fs::create_dir_all(python.parent().unwrap()).unwrap();
+            fs::write(python, "").unwrap();
             Ok(())
         }
     }
@@ -614,7 +677,7 @@ mod tests {
         let env = boot(&root, "1.0.0", &installer, &probe).prepare().unwrap();
         assert_eq!(env, root.join("1.0.0"));
         assert_eq!((installer.calls.get(), probe.calls.get()), (1, 1));
-        assert!(!env.join(INSTALLING_MARKER).exists());
+        assert!(!root.join("1.0.0.installing").exists());
         let stamp = Stamp::read(&env).unwrap();
         assert_eq!(stamp.package, "1.0.0");
         assert_eq!(stamp.wire, WIRE);
@@ -654,16 +717,76 @@ mod tests {
         assert_eq!((installer.calls.get(), probe.calls.get()), (2, 2));
     }
 
-    #[test]
-    fn an_interrupted_install_is_rebuilt() {
-        let root = scratch("interrupted");
+    /// Installs 1.0.0, then leaves the state a kill at some point of the NEXT install
+    /// would leave, via `crash`; the run after it must rebuild, never refuse, and end
+    /// warm.
+    fn rebuilt_after(name: &str, crash: impl FnOnce(&Path, &Path)) {
+        let root = scratch(name);
         let (installer, probe) = (FakeInstaller::default(), FakeProbe::default());
         let b = boot(&root, "1.0.0", &installer, &probe);
         let env = b.prepare().unwrap();
-        fs::write(env.join(INSTALLING_MARKER), "").unwrap();
+        crash(&root, &env);
+        assert_eq!(b.prepare().unwrap(), env, "{name}");
+        assert_eq!(installer.calls.get(), 2, "{name}: rebuilt");
+        assert!(!b.marker_path().exists(), "{name}");
+        assert!(Stamp::read(&env).is_some(), "{name}");
         b.prepare().unwrap();
-        assert_eq!(installer.calls.get(), 2);
-        assert!(!env.join(INSTALLING_MARKER).exists());
+        assert_eq!(installer.calls.get(), 2, "{name}: warm afterwards");
+    }
+
+    fn mark(root: &Path) {
+        fs::write(root.join("1.0.0.installing"), "").unwrap();
+    }
+
+    #[test]
+    fn a_kill_after_the_marker_before_or_during_the_wipe_rebuilds() {
+        // Nothing wiped yet: the old stamp is still there, and must not be trusted.
+        rebuilt_after("kill-before-wipe", |root, _| mark(root));
+        // Part-way through remove_dir_all: the interpreter gone, the stamp left behind.
+        rebuilt_after("kill-mid-wipe", |root, env| {
+            mark(root);
+            fs::remove_dir_all(crate::home::bin_dir(env)).unwrap();
+        });
+        // The directory gone entirely.
+        rebuilt_after("kill-after-wipe", |root, env| {
+            mark(root);
+            fs::remove_dir_all(env).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_kill_after_creating_the_directory_rebuilds() {
+        rebuilt_after("kill-after-create", |root, env| {
+            mark(root);
+            fs::remove_dir_all(env).unwrap();
+            fs::create_dir_all(env).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_kill_after_uv_before_the_stamp_rebuilds() {
+        // Everything installed but not yet vouched for: rebuilt, not refused 73.
+        rebuilt_after("kill-before-stamp", |root, env| {
+            mark(root);
+            fs::remove_file(env.join(STAMP_FILE)).unwrap();
+        });
+    }
+
+    #[test]
+    fn no_marker_no_stamp_and_no_interpreter_is_reinstalled_not_refused() {
+        // e.g. a directory left half-deleted by hand, or by the older in-env marker layout.
+        rebuilt_after("no-interpreter", |_, env| {
+            fs::remove_file(env.join(STAMP_FILE)).unwrap();
+            fs::remove_dir_all(crate::home::bin_dir(env)).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_file_where_the_environment_belongs_is_replaced() {
+        rebuilt_after("env-is-a-file", |_, env| {
+            fs::remove_dir_all(env).unwrap();
+            fs::write(env, "not a directory").unwrap();
+        });
     }
 
     #[test]
@@ -678,7 +801,7 @@ mod tests {
             .prepare()
             .unwrap_err();
         assert_eq!(err.exit_code(), EXIT_PAYLOAD_UNAVAILABLE);
-        assert!(root.join("1.0.0").join(INSTALLING_MARKER).exists());
+        assert!(root.join("1.0.0.installing").exists());
         let working = FakeInstaller::default();
         boot(&root, "1.0.0", &working, &probe).prepare().unwrap();
         assert_eq!(working.calls.get(), 1);
@@ -802,6 +925,13 @@ mod tests {
         let err = b.verify_checkout(&checkout).unwrap_err();
         assert_eq!(err.refusal(), Some(Refusal::WireMismatch));
         assert!(err.to_string().contains("checkout"));
+        probe.broken.set(true);
+        let err = b.verify_checkout(&checkout).unwrap_err().to_string();
+        assert!(
+            err.contains("the checkout's payload cannot report its versions"),
+            "{err}"
+        );
+        assert!(!err.contains("version stamp"), "{err}");
         assert_eq!(installer.calls.get(), 0);
     }
 
