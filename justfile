@@ -288,8 +288,12 @@ rust-deny:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
-    cargo deny --version
-    cargo deny check
+    # Invoke cargo-deny directly: `cargo deny` resolves the subcommand with $CARGO_HOME/bin AHEAD
+    # of PATH, so an older `cargo install`ed copy there would shadow the mise pin.
+    deny="$(mise which cargo-deny 2>/dev/null || command -v cargo-deny || true)"
+    [ -n "$deny" ] || { echo "rust-deny: cargo-deny not found (mise install)" >&2; exit 1; }
+    "$deny" --version
+    "$deny" check
 
 rust-build:
     #!/usr/bin/env bash
