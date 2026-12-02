@@ -10,6 +10,10 @@
 //! A check that cannot run fails (rule 4): an unreadable index, catalog or ownership
 //! table, an empty catalog, or an owned operation the catalog does not know fails the
 //! build.
+//!
+//! It also embeds the facts the payload version check compares against (ADR Decision 6):
+//! the payload package version (`[project] version` in `pyproject.toml`), the wire
+//! release (`latest`) and the wire releases the index marks deprecated.
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -24,6 +28,66 @@ fn read_json(path: &PathBuf) -> Res<Value> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(serde_json::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))?)
+}
+
+/// `version` in the `[project]` table of `pyproject.toml`: the payload package version.
+///
+/// TODO(bh-vhh6cu): the crate version is a 0.0.0 placeholder until the wheel and the
+/// crate share one version; then this must equal `CARGO_PKG_VERSION` (its sync check
+/// enforces it).
+fn project_version(path: &PathBuf) -> Res<String> {
+    println!("cargo:rerun-if-changed={}", path.display());
+    let text =
+        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut in_project = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_project = line == "[project]";
+        } else if in_project {
+            if let Some(value) = line
+                .strip_prefix("version")
+                .map(str::trim_start)
+                .and_then(|rest| rest.strip_prefix('='))
+            {
+                // A basic string, `version = "1.2.3"`, with an optional trailing comment.
+                let version = value
+                    .trim()
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.split_once('"'))
+                    .map(|(version, _)| version)
+                    .filter(|v| !v.is_empty() && !v.contains('\\'));
+                return version.map(str::to_string).ok_or_else(|| {
+                    format!(
+                        "{}: [project] version is not a plain string",
+                        path.display()
+                    )
+                    .into()
+                });
+            }
+        }
+    }
+    Err(format!(
+        "{}: no static `version = \"...\"` in [project]; the payload version check cannot run",
+        path.display()
+    )
+    .into())
+}
+
+/// The wire releases the index marks `"deprecated": true` (the shim's refusal 3).
+fn deprecated_releases(index: &Value) -> Res<Vec<String>> {
+    Ok(index
+        .get("releases")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("deprecated").and_then(Value::as_bool) == Some(true))
+        .map(|r| {
+            r.get("version")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or("a deprecated wire index entry has no string `version`")
+        })
+        .collect::<Result<_, _>>()?)
 }
 
 fn main() -> Res<()> {
@@ -50,12 +114,16 @@ fn main() -> Res<()> {
         .flatten()
         .find(|r| r.get("version").and_then(Value::as_str) == Some(latest.as_str()))
         .ok_or_else(|| format!("wire index has no `releases` entry for `latest` {latest}; the deprecation check cannot run"))?;
-    let deprecated = release.get("deprecated").and_then(Value::as_bool) == Some(true);
-    if deprecated {
+    let deprecated_latest = release.get("deprecated").and_then(Value::as_bool) == Some(true);
+    if deprecated_latest {
         return Err(
             format!("wire index `latest` {latest} is deprecated: refusing to build").into(),
         );
     }
+
+    let deprecated = deprecated_releases(&index)?;
+
+    let package = project_version(&root.join("pyproject.toml"))?;
 
     let catalog = read_json(
         &root
@@ -118,7 +186,11 @@ fn main() -> Res<()> {
              /// Operations in that release's catalog.\n\
              pub const OPERATIONS_TOTAL: usize = {total};\n\
              /// Operations the ownership table lists as native-owned.\n\
-             pub const OPERATIONS_NATIVE: usize = {owned};\n"
+             pub const OPERATIONS_NATIVE: usize = {owned};\n\
+             /// The payload package version this shim installs and accepts.\n\
+             pub const PACKAGE_VERSION: &str = {package:?};\n\
+             /// Wire releases the embedded index marks deprecated (refusal 3).\n\
+             pub const DEPRECATED_WIRE_RELEASES: &[&str] = &{deprecated:?};\n"
         ),
     )?;
     Ok(())

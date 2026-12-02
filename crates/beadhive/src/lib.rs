@@ -11,9 +11,17 @@
 //! payload version, the contract claude-plugin's `bh-preflight.sh` parses (ADR Decision
 //! 6).
 //!
-//! How the payload is found is deliberately small and replaceable (see
-//! [`locate_payload`]); the per-version environments, uv acquisition and process fidelity
-//! are later beads (bh-dtlxfa, bh-7yc7wi, bh-k9tx85).
+//! The payload is an exact-version Python environment the shim installs and checks itself
+//! (the [`payload`] module: per-version environments under `$BH_HOME/payload/`, the
+//! `.bh-stamp`, the four lockstep refusals with exit codes 70 to 73, and a first-run
+//! lock). There is no variable that skips that check, and no `PATH` search for the
+//! payload. uv acquisition and process fidelity are later beads (bh-7yc7wi, bh-k9tx85).
+//!
+//! A debug build (never a release build) honours `BH_SHIM_DEV_CHECKOUT`: the path of an
+//! editable payload checkout whose `.venv` it runs instead of its own environment. It
+//! changes where the payload is found, never whether it is checked: the checkout's
+//! payload is asked for its versions on every run and refused exactly as an installed one
+//! would be.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -22,15 +30,16 @@ use std::process::{Command, ExitCode};
 
 include!(concat!(env!("OUT_DIR"), "/static_share.rs"));
 
+mod home;
+pub mod payload;
+mod stamp;
+mod uv;
+
+pub use payload::{PayloadError, Refusal, EXIT_PAYLOAD_UNAVAILABLE, PYTHON_MINOR};
+pub use uv::UV_VAR;
+
 /// The crate's name on crates.io, the only name this repo publishes (ADR amendment A3).
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
-
-/// Directory holding the payload's console scripts. A stand-in for the per-version
-/// payload environment of bh-dtlxfa, which replaces it as the primary locator.
-pub const PAYLOAD_BIN_DIR_VAR: &str = "BH_PAYLOAD_BIN_DIR";
-
-/// Exit code when the payload cannot be found or started (sysexits `EX_UNAVAILABLE`).
-pub const EXIT_PAYLOAD_UNAVAILABLE: u8 = 69;
 
 /// The payload entry points the shim answers to, by invoked name.
 pub const ENTRY_POINTS: [&str; 5] = [
@@ -40,6 +49,14 @@ pub const ENTRY_POINTS: [&str; 5] = [
     "beadlog",
     "beadhive-frame-bridge",
 ];
+
+/// Debug builds only: the editable payload checkout to run instead of the installed
+/// environment (its `.venv`). Release builds do not have the override at all.
+#[cfg(debug_assertions)]
+pub const DEV_CHECKOUT_VAR: &str = "BH_SHIM_DEV_CHECKOUT";
+
+/// Whether this build has the editable-checkout override (debug builds only).
+pub const HAS_DEV_CHECKOUT_OVERRIDE: bool = cfg!(debug_assertions);
 
 /// Picks the payload entry point from the name the shim was invoked as (`argv[0]`).
 /// An unknown name behaves as `bh`.
@@ -67,20 +84,6 @@ pub fn static_fallback_share() -> f64 {
     share
 }
 
-fn exe_name(name: &str) -> String {
-    format!("{name}{}", env::consts::EXE_SUFFIX)
-}
-
-/// Why no payload could be chosen.
-#[derive(Debug, PartialEq, Eq)]
-pub enum LocateError {
-    /// Nothing named `<entry>` that could run.
-    NotFound,
-    /// The chosen file is this shim (same device and inode on Unix), so running it would
-    /// loop.
-    IsSelf(PathBuf),
-}
-
 /// True when `candidate` is the very file the shim runs from: the same device and inode
 /// on Unix (which also catches hardlinks), the same canonical path elsewhere.
 fn is_same_file(candidate: &Path, own: &Path) -> bool {
@@ -98,67 +101,62 @@ fn is_same_file(candidate: &Path, own: &Path) -> bool {
     }
 }
 
-/// True when `path` is a file the OS would execute (an execute bit on Unix, like
-/// `execvp`).
-fn is_runnable(path: &Path) -> bool {
-    let Ok(meta) = path.metadata() else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+/// The editable checkout a debug build was pointed at, if any.
+#[cfg(debug_assertions)]
+fn dev_checkout() -> Option<PathBuf> {
+    env::var_os(DEV_CHECKOUT_VAR)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
-/// Finds the payload's console script for `entry`.
-///
-/// 1. `BH_PAYLOAD_BIN_DIR`, if set: exactly `<dir>/<entry>`, no fallback.
-/// 2. Otherwise the first executable `<entry>` on `PATH` that is not this shim itself, so
-///    a shim installed as `bh` ahead of a uv-installed payload does not call itself.
-///
-/// A candidate that is this shim (the bin-dir one included) is an error, never a
-/// hand-off.
-///
-/// TODO(bh-dtlxfa): replace both with the per-version payload environment under
-/// `$BH_HOME/payload/<version>/`, including the version stamp check.
-///
-/// # Errors
-/// [`LocateError::NotFound`] when nothing runnable is found; [`LocateError::IsSelf`] when
-/// the bin-dir candidate is this shim.
-pub fn locate_payload(
-    entry: &str,
-    path: Option<&OsStr>,
-    bin_dir: Option<&OsStr>,
-    own_exe: Option<&Path>,
-) -> Result<PathBuf, LocateError> {
-    let file = exe_name(entry);
-    let is_self = |candidate: &Path| own_exe.is_some_and(|own| is_same_file(candidate, own));
-    if let Some(dir) = bin_dir {
-        let candidate = Path::new(dir).join(file);
-        return if is_self(&candidate) {
-            Err(LocateError::IsSelf(candidate))
-        } else {
-            Ok(candidate)
-        };
+#[cfg(not(debug_assertions))]
+fn dev_checkout() -> Option<PathBuf> {
+    None
+}
+
+/// The payload environment for this run, verified: the installed one (installing it on
+/// first run), or a debug build's checkout.
+fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
+    let home = home::bh_home(&|name| env::var_os(name)).ok_or_else(|| {
+        PayloadError::Unavailable(
+            "cannot find a home directory for the payload (set BH_HOME)".to_string(),
+        )
+    })?;
+    let installer = uv::UvInstaller {
+        entry,
+        uv_var: env::var_os(UV_VAR),
+        path: env::var_os("PATH"),
+    };
+    let on_wait = |lock: &Path| {
+        eprintln!(
+            "{entry}: waiting for another bh to finish installing the payload (lock {})",
+            lock.display()
+        );
+    };
+    let boot = payload::Bootstrap {
+        root: home::payload_root(&home),
+        expected: payload::Expected {
+            package: PACKAGE_VERSION,
+            wire: WIRE_RELEASE,
+            deprecated: DEPRECATED_WIRE_RELEASES,
+        },
+        installer: &installer,
+        probe: &uv::PythonProbe,
+        on_wait: &on_wait,
+    };
+    match dev_checkout() {
+        Some(checkout) => {
+            let env = checkout.join(".venv");
+            boot.verify_checkout(&env)?;
+            Ok(env)
+        }
+        None => boot.prepare(),
     }
-    env::split_paths(path.ok_or(LocateError::NotFound)?)
-        .map(|dir| dir.join(&file))
-        .filter(|candidate| is_runnable(candidate))
-        .find(|candidate| !is_self(candidate))
-        .ok_or(LocateError::NotFound)
 }
 
 /// Set to the shim's pid just before it execs. `exec` keeps the pid, so a shim that finds
 /// its own pid here has been exec'd by itself (through copies no file identity check can
-/// match).
+/// match). The payload unsets it at startup, so it only ever spans shim-to-shim hops.
 pub const LOOP_GUARD_VAR: &str = "BH_SHIM_EXEC_PID";
 
 /// Runs the shim: forwards to the payload and returns only if it could not.
@@ -168,36 +166,32 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     let argv0 = args.next().unwrap_or_default();
     let entry = entry_point(&argv0);
     let pid = std::process::id().to_string();
+    let own_exe = env::current_exe().ok();
     if env::var(LOOP_GUARD_VAR).is_ok_and(|v| v == pid) {
-        let exe =
-            env::current_exe().map_or_else(|_| "the shim".into(), |p| p.display().to_string());
-        eprintln!("{entry}: refusing to run: this shim exec'd itself ({exe}); check PATH and {PAYLOAD_BIN_DIR_VAR} for a second copy of the shim");
+        let exe = own_exe
+            .as_deref()
+            .map_or_else(|| "the shim".into(), |p| p.display().to_string());
+        eprintln!("{entry}: refusing to run: this shim exec'd itself ({exe}); is a copy of the shim installed as the payload's `{entry}`?");
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
-    let own_exe = env::current_exe().ok();
-    let path = env::var_os("PATH");
-    let bin_dir = env::var_os(PAYLOAD_BIN_DIR_VAR).filter(|v| !v.is_empty());
-    match locate_payload(
-        entry,
-        path.as_deref(),
-        bin_dir.as_deref(),
-        own_exe.as_deref(),
-    ) {
-        Ok(payload) => forward(entry, &payload, args.collect(), &pid),
-        Err(LocateError::NotFound) => {
-            eprintln!(
-                "{entry}: cannot find the Python payload's `{entry}` on PATH (set {PAYLOAD_BIN_DIR_VAR} to the directory holding it)"
-            );
-            ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE)
+    let payload = match payload_env(entry) {
+        Ok(env) => home::executable(&env, entry),
+        Err(err) => {
+            eprintln!("{entry}: {err}");
+            return ExitCode::from(err.exit_code());
         }
-        Err(LocateError::IsSelf(path)) => {
-            eprintln!(
-                "{entry}: refusing to run: {} is this shim, not the Python payload ({PAYLOAD_BIN_DIR_VAR} must name the payload's directory)",
-                path.display()
-            );
-            ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE)
-        }
+    };
+    if own_exe
+        .as_deref()
+        .is_some_and(|own| is_same_file(&payload, own))
+    {
+        eprintln!(
+            "{entry}: refusing to run: {} is this shim, not the Python payload",
+            payload.display()
+        );
+        return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
+    forward(entry, &payload, args.collect(), &pid)
 }
 
 /// Hands over to the payload: `exec` on Unix (identical pid, signals and exit status).
@@ -265,21 +259,9 @@ mod tests {
     }
 
     #[test]
-    fn bin_dir_wins_and_is_not_searched() {
-        let got = locate_payload(
-            "bh",
-            Some(OsStr::new("/nonexistent")),
-            Some(OsStr::new("/payload/bin")),
-            None,
-        );
-        assert_eq!(got, Ok(Path::new("/payload/bin").join(exe_name("bh"))));
-    }
-
-    #[test]
-    fn no_path_and_no_bin_dir_finds_nothing() {
-        assert_eq!(
-            locate_payload("bh", None, None, None),
-            Err(LocateError::NotFound)
-        );
+    fn the_embedded_versions_are_consistent() {
+        assert!(!PACKAGE_VERSION.is_empty());
+        assert!(!DEPRECATED_WIRE_RELEASES.contains(&WIRE_RELEASE));
+        assert_eq!(HAS_DEV_CHECKOUT_OVERRIDE, cfg!(debug_assertions));
     }
 }

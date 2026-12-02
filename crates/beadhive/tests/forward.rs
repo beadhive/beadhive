@@ -1,244 +1,113 @@
 //! The shim forwards argv, stdio and the exit code to the payload entry point chosen by
-//! the invoked name. The payload here is a set of shell stubs, so the checks are
-//! deterministic and need no Python. Unix only: the stubs are `sh` scripts and the links
-//! are symlinks.
+//! the invoked name. The payload here is the fake one `support` installs (shell stubs),
+//! so the checks are deterministic and need no Python. Unix only.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::{PoisonError, RwLock};
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
 
-const NAMES: [&str; 5] = [
-    "bh",
-    "bh-mcp",
-    "bh-host-daemon",
-    "beadlog",
-    "beadhive-frame-bridge",
-];
+use support::{spawning, stderr, stdout, write_script, writing, Fixture, NAMES};
 
-/// ETXTBSY guard. A child forked while another test thread holds a fixture open for
-/// writing inherits that descriptor until its own exec, and exec'ing a file with a writer
-/// fails with "Text file busy". Fixture writes take the write lock; every spawn takes the
-/// read lock, so a fork can never overlap a write (spawns still run concurrently with
-/// each other).
-static FIXTURE_LOCK: RwLock<()> = RwLock::new(());
-
-fn writing<T>(f: impl FnOnce() -> T) -> T {
-    let _guard = FIXTURE_LOCK.write().unwrap_or_else(PoisonError::into_inner);
-    f()
-}
-
-fn spawning<T>(f: impl FnOnce() -> T) -> T {
-    let _guard = FIXTURE_LOCK.read().unwrap_or_else(PoisonError::into_inner);
-    f()
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("forward-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// A payload directory of stubs that print who they are, their argv and stdin, write to
-/// stderr and exit with the code in `STUB_EXIT` (default 0).
-fn payload_dir(root: &Path) -> PathBuf {
-    let dir = root.join("payload");
-    fs::create_dir_all(&dir).unwrap();
-    for name in NAMES {
-        let script = dir.join(name);
-        let body = format!(
-            "#!/bin/sh\necho \"payload {name} $#\"\nfor a in \"$@\"; do echo \"arg:$a\"; done\n\
-             read -r line; echo \"stdin:$line\"\necho \"err {name}\" >&2\nexit \"${{STUB_EXIT:-0}}\"\n"
-        );
-        writing(|| fs::write(&script, body)).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    dir
-}
-
-/// A directory of links to the shim, one per entry-point name.
-fn shim_dir(root: &Path) -> PathBuf {
-    let dir = root.join("shim");
-    fs::create_dir_all(&dir).unwrap();
-    for name in NAMES {
-        symlink(env!("CARGO_BIN_EXE_bh"), dir.join(name)).unwrap();
-    }
-    dir
-}
-
-fn run(shim: &Path, name: &str, args: &[&str], envs: &[(&str, &str)], stdin: &str) -> Output {
-    use std::io::Write;
-    let mut child = spawning(|| {
-        Command::new(shim.join(name))
-            .args(args)
-            .env_remove("BH_PAYLOAD_BIN_DIR")
-            .envs(envs.iter().copied())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-    })
-    .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
+/// A fixture whose payload is installed already, so later runs are warm (no install
+/// chatter on stderr).
+fn installed(name: &str) -> Fixture {
+    let fx = Fixture::new(name);
+    let out = fx.run("bh", &[], &[], "");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    fx
 }
 
 #[test]
 fn every_name_forwards_argv_stdio_and_exit_code() {
-    let root = scratch("names");
-    let (payload, shim) = (payload_dir(&root), shim_dir(&root));
+    let fx = installed("names");
+    let bin = fx.env_dir().join("bin");
     for name in NAMES {
         let direct = spawning(|| {
-            Command::new(payload.join(name))
+            Command::new(bin.join(name))
                 .args(["--flag", "two words", "-"])
                 .env("STUB_EXIT", "3")
-                .stdin(fs::File::open("/dev/null").unwrap())
+                .stdin(Stdio::null())
                 .output()
         })
         .unwrap();
-        let via = run(
-            &shim,
+        let via = fx.run(
             name,
             &["--flag", "two words", "-"],
-            &[
-                ("BH_PAYLOAD_BIN_DIR", payload.to_str().unwrap()),
-                ("STUB_EXIT", "3"),
-            ],
+            &[("STUB_EXIT", "3")],
             "",
         );
         assert_eq!(via.status.code(), Some(3), "{name}: exit code");
         assert_eq!(via.stdout, direct.stdout, "{name}: stdout");
         assert_eq!(via.stderr, direct.stderr, "{name}: stderr");
-        assert!(String::from_utf8_lossy(&via.stdout).contains(&format!("payload {name} 3")));
+        assert!(stdout(&via).contains(&format!("payload {name} 3")));
     }
 }
 
 #[test]
 fn stdin_reaches_the_payload() {
-    let root = scratch("stdin");
-    let (payload, shim) = (payload_dir(&root), shim_dir(&root));
-    let out = run(
-        &shim,
-        "bh-mcp",
-        &[],
-        &[("BH_PAYLOAD_BIN_DIR", payload.to_str().unwrap())],
-        "hello\n",
-    );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("stdin:hello"));
+    let fx = installed("stdin");
+    let out = fx.run("bh-mcp", &[], &[], "hello\n");
+    assert!(stdout(&out).contains("stdin:hello"));
 }
 
 #[test]
-fn path_lookup_skips_the_shim_itself() {
-    let root = scratch("path");
-    let (payload, shim) = (payload_dir(&root), shim_dir(&root));
-    // The shim directory comes FIRST on PATH, so a naive lookup would call the shim again.
-    let path = format!("{}:{}", shim.display(), payload.display());
-    let out = run(&shim, "bh", &["version"], &[("PATH", path.as_str())], "");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("payload bh 1\n"));
-}
-
-#[test]
-fn missing_payload_fails_with_a_clear_message() {
-    let root = scratch("missing");
-    let shim = shim_dir(&root);
-    let out = run(
-        &shim,
-        "beadlog",
-        &[],
-        &[("PATH", shim.to_str().unwrap())],
-        "",
-    );
-    assert_eq!(out.status.code(), Some(69));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("cannot find the Python payload's `beadlog`")
-    );
+fn a_first_run_keeps_stdout_for_the_payload() {
+    // bh-mcp's stdout is a JSON-RPC channel and a hook's stdout is JSON: the install says
+    // what it does on stderr only.
+    let fx = Fixture::new("coldstdout");
+    let out = fx.run("bh-mcp", &["serve"], &[], "");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "payload bh-mcp 1\narg:serve\nstdin:\n");
+    assert!(stderr(&out).contains("installing the Python payload"));
 }
 
 #[test]
 fn version_output_passes_the_preflight_parse() {
     // bh-preflight.sh: `bh --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1` is the
     // payload version. The shim must not print anything of its own ahead of it.
-    let root = scratch("version");
-    let payload = root.join("payload");
-    fs::create_dir_all(&payload).unwrap();
-    let script = payload.join("bh");
-    writing(|| fs::write(&script, "#!/bin/sh\necho 'bh 0.43.0'\n")).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let shim = shim_dir(&root);
-    let out = run(
-        &shim,
-        "bh",
-        &["--version"],
-        &[("BH_PAYLOAD_BIN_DIR", payload.to_str().unwrap())],
-        "",
+    let fx = installed("version");
+    write_script(
+        &fx.env_dir().join("bin").join("bh"),
+        "#!/bin/sh\necho 'bh 0.43.0'\n",
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "bh 0.43.0\n");
-}
-
-fn copy_shim(to: &Path) {
-    fs::create_dir_all(to.parent().unwrap()).unwrap();
-    writing(|| fs::copy(env!("CARGO_BIN_EXE_bh"), to)).unwrap();
+    let out = fx.run("bh", &["--version"], &[], "");
+    assert_eq!(stdout(&out), "bh 0.43.0\n");
 }
 
 #[test]
-fn bin_dir_naming_the_shims_own_dir_is_refused() {
-    let root = scratch("selfdir");
-    let shim = shim_dir(&root);
-    let out = run(
-        &shim,
-        "bh",
-        &[],
-        &[("BH_PAYLOAD_BIN_DIR", shim.to_str().unwrap())],
-        "",
-    );
+fn a_shim_installed_as_the_payload_entry_point_stops_instead_of_looping() {
+    let fx = installed("selfentry");
+    let entry = fx.env_dir().join("bin").join("bh");
+
+    // A HARDLINK to the shim (same inode): refused before the exec.
+    writing(|| {
+        fs::remove_file(&entry)?;
+        fs::hard_link(env!("CARGO_BIN_EXE_bh"), &entry)
+    })
+    .unwrap();
+    let out = fx.run("bh", &[], &[], "");
     assert_eq!(out.status.code(), Some(69));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("is this shim"));
-}
+    assert!(stderr(&out).contains("is this shim"), "{}", stderr(&out));
 
-#[test]
-fn a_hardlinked_shim_in_another_path_dir_is_skipped() {
-    let root = scratch("hardlink");
-    let (payload, shim) = (payload_dir(&root), shim_dir(&root));
-    let other = root.join("other");
-    fs::create_dir_all(&other).unwrap();
-    fs::hard_link(env!("CARGO_BIN_EXE_bh"), other.join("bh")).unwrap();
-    let path = format!("{}:{}", other.display(), payload.display());
-    let out = run(&shim, "bh", &[], &[("PATH", path.as_str())], "");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("payload bh 0\n"));
-}
-
-#[test]
-fn two_shim_copies_ahead_of_the_payload_stop_instead_of_looping() {
-    let root = scratch("copies");
-    let payload = payload_dir(&root);
-    let (a, b) = (root.join("a"), root.join("b"));
-    copy_shim(&a.join("bh"));
-    copy_shim(&b.join("bh"));
-    // Copies have different inodes, so only the pid guard can break the cycle a -> b -> a.
-    let path = format!("{}:{}:{}", a.display(), b.display(), payload.display());
-    let out = run(&a, "bh", &[], &[("PATH", path.as_str())], "");
-    // a skips itself, execs b (a copy, so a different inode), and b sees a's pid in the
-    // guard.
+    // A COPY (another inode): the shim execs it, and the copy finds its own pid in the
+    // loop guard.
+    writing(|| {
+        fs::remove_file(&entry)?;
+        fs::copy(env!("CARGO_BIN_EXE_bh"), &entry)
+    })
+    .unwrap();
+    let out = fx.run("bh", &[], &[], "");
     assert_eq!(out.status.code(), Some(69));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("exec'd itself"));
+    assert!(stderr(&out).contains("exec'd itself"), "{}", stderr(&out));
 }
 
 #[test]
 fn a_shim_that_finds_its_own_pid_in_the_guard_refuses() {
-    let root = scratch("guard");
-    let shim = shim_dir(&root);
+    let fx = Fixture::new("guard");
     // Run the shim through a shell that exports the shell's pid, then execs the shim (same
     // pid).
     let out = spawning(|| {
@@ -246,26 +115,57 @@ fn a_shim_that_finds_its_own_pid_in_the_guard_refuses() {
             .arg("-c")
             .arg(format!(
                 "BH_SHIM_EXEC_PID=$$ exec {}",
-                shim.join("bh").display()
+                fx.shim.join("bh").display()
             ))
-            .env_remove("BH_PAYLOAD_BIN_DIR")
+            .env("BH_HOME", &fx.home)
             .output()
     })
     .unwrap();
     assert_eq!(out.status.code(), Some(69));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("exec'd itself"));
+    assert!(stderr(&out).contains("exec'd itself"));
 }
 
 #[test]
-fn a_non_executable_bh_earlier_on_path_is_skipped() {
-    let root = scratch("noexec");
-    let (payload, shim) = (payload_dir(&root), shim_dir(&root));
-    let dead = root.join("dead");
-    fs::create_dir_all(&dead).unwrap();
-    writing(|| fs::write(dead.join("bh"), "#!/bin/sh\necho wrong\n")).unwrap();
-    fs::set_permissions(dead.join("bh"), fs::Permissions::from_mode(0o644)).unwrap();
-    let path = format!("{}:{}", dead.display(), payload.display());
-    let out = run(&shim, "bh", &[], &[("PATH", path.as_str())], "");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("payload bh 0\n"));
+fn uv_on_path_must_have_an_exec_bit_and_run() {
+    // Without BH_UV, uv comes from PATH. A uv with no execute bit, and one that has the bit
+    // but cannot start (as a mode-0700 file owned by someone else cannot), are skipped.
+    let fx = Fixture::new("uvpath");
+    let (noexec, broken, good) = (
+        fx.root.join("noexec"),
+        fx.root.join("broken"),
+        fx.uv.parent().unwrap().to_path_buf(),
+    );
+    for dir in [&noexec, &broken] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    writing(|| fs::write(noexec.join("uv"), "#!/bin/sh\nexit 0\n")).unwrap();
+    fs::set_permissions(noexec.join("uv"), fs::Permissions::from_mode(0o644)).unwrap();
+    write_script(&broken.join("uv"), "#!/nonexistent/interpreter\n");
+    let path = format!(
+        "{}:{}:{}:/usr/bin:/bin",
+        noexec.display(),
+        broken.display(),
+        good.display()
+    );
+    let mut cmd = fx.command("bh");
+    cmd.env_remove("BH_UV")
+        .env("PATH", &path)
+        .stdin(Stdio::null());
+    let out = spawning(|| cmd.output()).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(fx.uv_calls().iter().any(|c| c.starts_with("pip install")));
+}
+
+#[test]
+fn no_uv_is_a_clear_unavailable() {
+    let fx = Fixture::new("nouv");
+    let mut cmd = fx.command("beadlog");
+    cmd.env_remove("BH_UV").stdin(Stdio::null());
+    let out = spawning(|| cmd.output()).unwrap();
+    assert_eq!(out.status.code(), Some(69));
+    assert!(
+        stderr(&out).contains("beadlog: cannot install the Python payload: no runnable uv"),
+        "{}",
+        stderr(&out)
+    );
 }
