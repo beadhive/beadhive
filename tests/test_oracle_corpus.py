@@ -248,35 +248,62 @@ _SECRET_SHAPES = re.compile(
 )
 
 
-def _host_pairs() -> list[tuple[str, str]]:
-    """(label, value) pairs of host values a recording must not hold. Values live ONLY here and in
-    ``leak_report``'s frame; callers get labels back, so a failing assert can show no value."""
-    pairs = [
+class _Secret:
+    """A host value whose repr, str and pickle-free display are redacted, so no frame, traceback
+    or ``pytest -l`` listing can show it. Only ``found_in`` looks at the value."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def __repr__(self) -> str:
+        return "<redacted>"
+
+    __str__ = __repr__
+
+    def found_in(self, text: str) -> bool:
+        return self._value in text
+
+
+def _host_pairs() -> list[tuple[str, _Secret]]:
+    """(label, redacted value) pairs of host values a recording must not hold."""
+    raw = [
         ("home directory", str(Path.home())),
         ("/home/bees", "/home/bees"),
         ("/data/bees", "/data/bees"),
         ("repository root", str(Path(__file__).resolve().parents[1])),
     ]
-    return pairs + [
+    raw += [
         (f"env {k}", v)
         for k, v in os.environ.items()
         if len(v) >= 8
         and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL|AUTH", k, re.I)
     ]
+    return [(label, _Secret(value)) for label, value in raw]
 
 
 def leak_report(files: list[Path], base: Path) -> list[str]:
-    """``<file>: <label>`` for every host value (or credential-shaped text) found; never a value."""
+    """``<file>: <label>`` for every host value (or credential-shaped text) found; never a value.
+
+    Nothing in here may raise: an exception raised in this frame is shown with its locals by
+    ``pytest -l``. A file that cannot be read or named is reported as a label instead, and the
+    values are ``_Secret`` objects that print as ``<redacted>`` whatever shows them."""
     pairs = _host_pairs()
     found: list[str] = []
     for path in files:
-        # bytes, decoded leniently: a read or decode error here would print THIS frame's ``pairs``
-        # under ``pytest -l``
-        text = path.read_bytes().decode("utf-8", "replace")
-        name = str(path.relative_to(base))
+        try:
+            name = str(path.relative_to(base))
+        except ValueError:
+            name = path.name
+        try:
+            text = path.read_bytes().decode("utf-8", "replace")
+        except OSError as exc:
+            found.append(f"{name}: unreadable ({type(exc).__name__})")
+            continue
         if _SECRET_SHAPES.search(text):
             found.append(f"{name}: credential-shaped text")
-        found += [f"{name}: {label}" for label, value in pairs if value in text]
+        found += [f"{name}: {label}" for label, value in pairs if value.found_in(text)]
     return found
 
 
@@ -537,20 +564,30 @@ def test_unrecorded_error_paths_print_what_this_table_says(tmp_path):
             kinds.classify(result.status, result.stderr)
 
 
-def test_a_non_utf8_file_in_the_scan_neither_crashes_nor_prints_a_value(tmp_path):
-    """Under ``env -i`` with a minimal PATH/HOME: pytest -l on a scan that includes a non-UTF-8
-    file and a planted dummy must show no value (a read error would print the helper's locals)."""
+def test_unreadable_and_odd_files_in_the_scan_never_print_a_value(tmp_path, monkeypatch):
+    """pytest -l, under a minimal explicit environment (no inherited variable), on a scan that holds
+    a non-UTF-8 file, a mode-000 file, a directory, a missing file and one outside the base, next to
+    a planted dummy: each is a label, and no value is shown."""
+    monkeypatch.setenv("PLANTED_TOKEN", _PLANTED)
+    assert _PLANTED not in repr(_host_pairs()) + str(_host_pairs())  # the holder is redacted
     import subprocess
     import sys
 
     case = tmp_path / "test_planted_bytes.py"
     case.write_text(
         "import os\n"
+        "from pathlib import Path\n"
         "import test_oracle_corpus as t\n\n"
         "def test_leaks(tmp_path):\n"
         "    (tmp_path / 'bad.bin').write_bytes(b'\\xff\\xfe\\x00 not utf-8 \\x80')\n"
+        "    locked = tmp_path / 'locked.txt'\n"
+        "    locked.write_text('x')\n"
+        "    locked.chmod(0)\n"
+        "    (tmp_path / 'adir').mkdir()\n"
         "    (tmp_path / 'f.txt').write_text('a ' + os.environ['PLANTED_TOKEN'] + ' b')\n"
-        "    leaks = t.leak_report([tmp_path / 'bad.bin', tmp_path / 'f.txt'], tmp_path)\n"
+        "    files = [tmp_path / 'bad.bin', tmp_path / 'f.txt', locked, tmp_path / 'adir',\n"
+        "             tmp_path / 'missing.txt', Path('/etc/hostname')]\n"
+        "    leaks = t.leak_report(files, tmp_path)\n"
         "    assert not leaks, f'host values found (names only): {leaks}'\n"
     )
     env = {
@@ -567,4 +604,9 @@ def test_a_non_utf8_file_in_the_scan_neither_crashes_nor_prints_a_value(tmp_path
     output = done.stdout + done.stderr
     assert done.returncode == 1 and "f.txt: env PLANTED_TOKEN" in output
     assert "bad.bin" not in output.split("host values found")[1]  # the odd file is just not a leak
+    for label in ("adir: unreadable (IsADirectoryError)", "missing.txt: unreadable (FileNotFound"):
+        assert label in output
+    if os.geteuid() != 0:  # root reads a mode-000 file
+        assert "locked.txt: unreadable (PermissionError)" in output
+    assert "<redacted>" in output or _PLANTED not in output
     assert _PLANTED not in output
