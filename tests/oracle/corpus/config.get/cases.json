@@ -1,7 +1,7 @@
 {
   "cases": {
     "as-a-hive-sees-it": {
-      "digest": "5d679cd865e159ff3ee0592b6e900ec814b17314b6d310fe7332bc1b5b801d55",
+      "digest": "45a07582c078bed07c64bc855a1343a1a50d77549d505e49740726db21714792",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -16,7 +16,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "1c5fe300c59f23106d8200e0777205ee2611b6f5358d30cc92652e36a5fd87e4",
+        "digest": "9770d328ca32ec62525cbeb94e5c3a0e5c99ca3efff0daf2bf6fe00ca04434ef",
         "effects": "hive",
         "template": "hive-fx",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -30,7 +30,7 @@
       "wire_release": "2.38.0"
     },
     "int": {
-      "digest": "5c41a47134105107f2bd879681e13eb9760655571defddec546514df8515d042",
+      "digest": "7ca2deec6e7adad3b20976734f9c04913876d77175f6ceded9e39ce78288f4f6",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -38,7 +38,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
+        "digest": "25901e619cf4ef83ff6c762df109f9f047df79cbf1323a2d0a104fa43f395a50",
         "effects": "config",
         "template": "config-host",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -52,7 +52,7 @@
       "wire_release": "2.38.0"
     },
     "list": {
-      "digest": "e27ac2d8e8a3576c35090d4a73eaf7e0efe4ec6cb2db8f479fd9eb012e9c56da",
+      "digest": "987583112512bed796d377daec8a57e613898c7f07ff455c2d4658f19a698de5",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -60,7 +60,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
+        "digest": "25901e619cf4ef83ff6c762df109f9f047df79cbf1323a2d0a104fa43f395a50",
         "effects": "config",
         "template": "config-host",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -74,7 +74,7 @@
       "wire_release": "2.38.0"
     },
     "map": {
-      "digest": "2cb3d025b26417073095bcebc20de3cf88c0e2506ddbb2e0b1726b0c0d05139e",
+      "digest": "d2a9c16a5236b9d5ba02cf13730034d054658139ccfe22598cfbb17f632ceece",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -82,7 +82,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
+        "digest": "25901e619cf4ef83ff6c762df109f9f047df79cbf1323a2d0a104fa43f395a50",
         "effects": "config",
         "template": "config-host",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -96,7 +96,7 @@
       "wire_release": "2.38.0"
     },
     "scope-host": {
-      "digest": "93303835504c5f120936201e998a661b22a0702def11086ffc1681071aa9a3f3",
+      "digest": "3f1901e7d2e0c2307e2f4030c4bf6e21978dc31a6ebdd19c3946b51616a659dd",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -104,7 +104,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
+        "digest": "25901e619cf4ef83ff6c762df109f9f047df79cbf1323a2d0a104fa43f395a50",
         "effects": "config",
         "template": "config-host",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -118,7 +118,7 @@
       "wire_release": "2.38.0"
     },
     "string": {
-      "digest": "12f1687cb4502affa827afcbf07015ad16e19fc97f211444ede36fc5afd9ed0c",
+      "digest": "d3c937161072b69ea36f767e6b6db1142066965e8326a2a033303820e6fc52a7",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -126,7 +126,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
+        "digest": "25901e619cf4ef83ff6c762df109f9f047df79cbf1323a2d0a104fa43f395a50",
         "effects": "config",
         "template": "config-host",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"

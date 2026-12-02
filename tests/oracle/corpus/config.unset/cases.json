@@ -1,14 +1,14 @@
 {
   "cases": {
     "key": {
-      "digest": "2bded21585cc0667a5fc06cc02ec6f2f2d6001f018a6ac72c27957b28a87f1d0",
+      "digest": "db4797de03ded2151b83b08cced76f62e3012775eb9b23df843fb66b730b58b2",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa"
       },
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
+        "digest": "25901e619cf4ef83ff6c762df109f9f047df79cbf1323a2d0a104fa43f395a50",
         "effects": "config-bytes",
         "template": "config-host",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -22,14 +22,14 @@
       "wire_release": "2.38.0"
     },
     "scope-host": {
-      "digest": "eba9c15ebcc2e5976ebfbb1cc3a780a015e0cdfef8b7362d91ce273b421fc46e",
+      "digest": "701b3259f446e56c6dfa8e8e02b8e382e63a4b8f61c558d95123272578000d28",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa"
       },
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
+        "digest": "25901e619cf4ef83ff6c762df109f9f047df79cbf1323a2d0a104fa43f395a50",
         "effects": "config-bytes",
         "template": "config-host",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -43,14 +43,14 @@
       "wire_release": "2.38.0"
     },
     "whole-section": {
-      "digest": "d8c55f3e977940395db2a449ccf3dd679e7a6606b2fad2fd4831db8bac3a1e25",
+      "digest": "41724b21943902a171a95db58c75d9e7a3ba8675d9347115855c483ffc230944",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa"
       },
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
+        "digest": "25901e619cf4ef83ff6c762df109f9f047df79cbf1323a2d0a104fa43f395a50",
         "effects": "config-bytes",
         "template": "config-host",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
