@@ -444,6 +444,64 @@ may read and check. `plugin_kernel` is core-owned discovery policy:
 (`capability.id@MAJOR` to plugin id) and `allow_external_entry_points` (default `false`). Both
 are **host-owned**: a fleet push cannot switch a plugin on. Both are absent by default.
 
+#### Out-of-process plugins (`bh-plugin/1`) {#out-of-process-plugins}
+
+A plugin can run as its own process and speak `bh-plugin/1` instead of being imported (wire
+release 2.39.0). This is **off by default** and changes nothing until both gates are open:
+
+1. `plugin_kernel.allow_external_entry_points: true`; and
+2. `plugin_kernel.enabled.<plugin_id>: true`, the per-plugin opt-in. Unlike a built-in plugin, a
+   process plugin is never on by default, and `false` or an absent key keeps it unloaded.
+
+The plugin is then selected for a slot by `plugin_kernel.capability_owners`, for example
+`worktree.manager@1: my-manager`. An owner that names a third-party id (anything but `native`)
+is a process plugin. Today only the `worktree.manager@1` slot has a published payload schema,
+so it is the one slot a process plugin can serve. `worktrees.manager` stays `native`.
+
+An owner that cannot be used (a closed gate, a plugin that is not installed, a failed discovery
+or handshake) makes the worktree command refuse with the reason. It never falls back to the
+built-in manager.
+
+A plugin is installed as one directory per plugin id below a plugin root: `<root>/<id>/manifest.json`
+beside the executable the manifest's `runtime.executable` names. The roots are the
+`BH_PLUGIN_PATH` list (default `~/.beadhive/plugins`). Discovery reads the manifest files and
+starts nothing; the process starts when the slot is first used. The host passes the plugin only
+its own `plugins.<plugin_id>` settings and a scrubbed environment (`PATH`, `HOME`, locale and
+temp-directory variables), so an ambient token such as `GH_TOKEN` is not inherited.
+
+Safety rules the host enforces:
+
+- The executable and `manifest.json` must resolve inside the plugin's directory. Anything that
+  fails the trust rules below is refused as a manifest source failure.
+- The `initialize` digest covers the manifest only. It ties the running plugin to the manifest
+  discovery validated; it does not hash the executable, so the trust rules below are what
+  protect the executable.
+- Version probes of declared executables (for example `git`) run only after discovery validated
+  the manifest, on a plain basename, with the same scrubbed environment.
+- `BH_PLUGIN_HANDSHAKE_TIMEOUT` (seconds, default 30, `0` for none) bounds the handshake and
+  `BH_PLUGIN_CALL_TIMEOUT` (default none) bounds each reply wait. A plugin that exits, hangs
+  past a deadline or sends garbage is reported as one error naming it (`✗ plugin '<id>'
+  failed: ...`, exit 1) and torn down at once.
+- A request the plugin refuses as invalid (`-32602`, for example a bytes-form path with an empty
+  identity) is reported as a worktree manager error carrying the plugin's message.
+- With the gates on, `bh doctor` and build-verify also read the process manifests, so a
+  configured owner is not reported as missing. They start no plugin. The only thing they run is a
+  `--version` probe of the executables a process plugin's own manifest declares (scrubbed
+  environment, plain basenames); built-in plugins' executables are not probed.
+- A plugin that fails (exits, hangs, or sends an invalid reply) stays failed for the life of the
+  bh process: later calls raise the same error and the plugin is not respawned.
+- The plugin's directory, every directory between it and the executable, and every ancestor of
+  the plugin directory must be trusted: owned by you or root, and not writable by group or
+  others. The ancestor walk ends at your home directory when the plugin root is inside it, and
+  otherwise goes all the way to `/`. A sticky directory that is not yours (`/tmp`) is accepted as
+  an ancestor. Inside a user namespace (a container or sandbox) an owner the kernel cannot map
+  (the overflow uid, `nobody`, when no mapped range contains it) counts as root there; on a
+  normal host it does not. The plugin path is walked component by component without resolving
+  it first: the directory holding every component, link or not, and every link target's chain,
+  must be trusted. The plugin is spawned with its resolved directory as its working directory.
+  The checks are repeated immediately before every spawn. If a refusal says "writable by group
+  or others" because your umask is `002`, run the `chmod g-w,o-w` it prints.
+
 #### Third-party plugin settings {#third-party-plugin-settings}
 
 A third-party plugin, such as a [runtime package](RUNTIME-INTEGRATION.md#plugin-settings), owns

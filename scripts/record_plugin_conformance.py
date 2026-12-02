@@ -15,17 +15,18 @@ It also holds the path cases of the non-UTF-8 escape rule. The rules these fixtu
 (reverse calls, the ``reader/read`` credit window, the path escape) are in
 ``docs/schemas/wire/README.md`` under "bh-plugin/1".
 
-This module is also the reference implementation those rules are tested against: a plugin
-server that serves Python port objects, a host session that serves reverse requests while it
-waits, the path codec and a payload codec driven by the same port ``Protocol`` that
-``scripts/generate_plugin_wire_schemas.py`` publishes. It is test and recording code: the
-product host (P2) and the plugin SDK are separate beads and do not import it.
+This module is also the reference plugin side those rules are tested against: a plugin server
+that serves Python port objects and a payload codec driven by the same port ``Protocol`` that
+``scripts/generate_plugin_wire_schemas.py`` publishes. The wire layer (framing, the path codec,
+the full-duplex reader, the payload codec) is ``beadhive_plugins.wire`` and the host is the
+product's own ``beadhive.kernel.plugins.process.Connection`` (bh-icjn2i): ``HostSession`` here
+only logs it. The plugin SDK (bh-yogyfo) is a separate bead and does not import this script.
 
 Usage::
 
     uv run python scripts/record_plugin_conformance.py          # rewrite the fixture file
     uv run python scripts/record_plugin_conformance.py --check  # record twice, refuse drift
-    python scripts/record_plugin_conformance.py --serve NAME    # one reference plugin on stdio
+    uv run python scripts/record_plugin_conformance.py --serve NAME   # one plugin on stdio
 
 Rewrite the file only while the latest wire release is unpublished on your branch.
 """
@@ -33,9 +34,6 @@ Rewrite the file only while the latest wire release is unpublished on your branc
 from __future__ import annotations
 
 import argparse
-import base64
-import binascii
-import collections.abc
 import dataclasses
 import hashlib
 import importlib.util
@@ -55,34 +53,58 @@ from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path, PurePath
-from typing import Any, BinaryIO
+from pathlib import Path
+from typing import Any
+
+from beadhive.kernel.plugins.process import Connection, ReverseRefused  # noqa: E402
+from beadhive_plugins.wire import (  # noqa: E402,F401 - the codec this script records against
+    CANCELLED,
+    DEFAULT_BATCH,
+    DEFAULT_WINDOW,
+    HOST_METHODS,
+    INCOMPATIBLE,
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    MAX_BATCH,
+    MAX_WINDOW,
+    METHOD_NOT_FOUND,
+    NOT_INITIALIZED,
+    PARSE_ERROR,
+    PORT_ERROR,
+    PROTOCOL,
+    UNKNOWN_TARGET,
+    Channel,
+    ProtocolError,
+    ReadAhead,
+    StdioChannel,
+    WirePathError,
+    WireValueError,
+    decode_message,
+    encode_message,
+    from_wire,
+    path_from_wire,
+    path_to_wire,
+    to_wire,
+)
+from beadhive_plugins.wire import NOTHING as _NOTHING  # noqa: E402
+from beadhive_plugins.wire import (
+    bounded as _bounded,
+)
+from beadhive_plugins.wire import (
+    fail as _fail,
+)
+from beadhive_plugins.wire import (
+    note as _note,
+)
+from beadhive_plugins.wire import (
+    ok as _ok,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WIRE = ROOT / "docs" / "schemas" / "wire"
 ARTIFACT_ID = "urn:beadhive:wire-fixtures:plugin-conformance:1"
 FILENAME = "plugin-conformance-v1.json"
-PROTOCOL = "bh-plugin/1"
-
-PARSE_ERROR = -32700
-INVALID_REQUEST = -32600
-METHOD_NOT_FOUND = -32601
-INVALID_PARAMS = -32602
-INTERNAL_ERROR = -32603
-PORT_ERROR = -32001
-INCOMPATIBLE = -32002
-NOT_INITIALIZED = -32003
-CANCELLED = -32004
-UNKNOWN_TARGET = -32005
-
-#: ``reader/read`` defaults when the host omits ``batch`` / ``window``, and their schema bounds.
-DEFAULT_BATCH = 256
-DEFAULT_WINDOW = 8
-MAX_BATCH = 10000
-MAX_WINDOW = 1024
-
-#: Reverse (plugin-to-host) request methods a host may offer in ``initialize``.
-HOST_METHODS = ("host/judge",)
 
 #: The scripted host's identity in every recorded ``initialize`` (fixture constants).
 FIXTURE_HOST = {"beadhive": "0.42.6", "plugin_kernel": "1.0.0", "wire_release": "2.39.0"}
@@ -103,153 +125,6 @@ def _generator() -> types.ModuleType:
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
-
-
-# -- paths: the non-UTF-8 escape ---------------------------------------------------------------
-
-
-class WireValueError(ValueError):
-    """A value that has no wire form, or a wire value the receiver refuses (-32602)."""
-
-
-class WirePathError(WireValueError):
-    """A path the escape rule refuses."""
-
-
-def path_to_wire(path: str | bytes | os.PathLike[Any]) -> str | dict[str, str]:
-    """A filesystem path as its bh-plugin/1 wire value.
-
-    The path's OS bytes (``os.fsencode``: the raw bytes on POSIX, the WTF-8 form of the UTF-16
-    path on Windows) travel as a JSON string when they are valid UTF-8, and only otherwise as
-    ``{"bytes": <padded RFC 4648 base64 of those bytes>}``. The form is canonical: a sender
-    never escapes a path that a string can carry.
-    """
-    raw = os.fsencode(path)
-    if b"\0" in raw:
-        raise WirePathError("a path cannot contain NUL")
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return {"bytes": base64.b64encode(raw).decode("ascii")}
-
-
-def path_from_wire(value: Any) -> str:
-    """The OS path (``os.fsdecode`` of its bytes) of a wire value; refuses a non-canonical one."""
-    if isinstance(value, str):
-        try:
-            raw = value.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise WirePathError(
-                "a path string must be valid Unicode; escape a non-UTF-8 path as {'bytes': ...}"
-            ) from exc
-    elif isinstance(value, Mapping) and set(value) == {"bytes"} and isinstance(value["bytes"], str):
-        try:
-            raw = base64.b64decode(value["bytes"], validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise WirePathError("bytes must be padded RFC 4648 base64") from exc
-        if base64.b64encode(raw).decode("ascii") != value["bytes"]:
-            raise WirePathError("bytes must be canonical padded RFC 4648 base64")
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError:
-            pass
-        else:
-            raise WirePathError("a valid UTF-8 path travels as a string, never escaped")
-    else:
-        raise WirePathError("a path is a string or {'bytes': <base64>}")
-    if not raw:
-        raise WirePathError("a path cannot be empty")
-    if b"\0" in raw:
-        raise WirePathError("a path cannot contain NUL")
-    return os.fsdecode(raw)
-
-
-# -- framing -----------------------------------------------------------------------------------
-
-
-def encode_message(message: Mapping[str, Any]) -> bytes:
-    """One NDJSON line. Refuses a lone surrogate: every string on the wire is valid Unicode."""
-    try:
-        text = json.dumps(message, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        return text.encode("utf-8") + b"\n"
-    except UnicodeEncodeError as exc:
-        raise WireValueError("a string in a message is not valid Unicode") from exc
-
-
-def _refuse_surrogates(value: Any) -> None:
-    if isinstance(value, str):
-        try:
-            value.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise WireValueError("a string in a message is not valid Unicode") from exc
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            _refuse_surrogates(key)
-            _refuse_surrogates(item)
-    elif isinstance(value, list):
-        for item in value:
-            _refuse_surrogates(item)
-
-
-def decode_message(line: bytes) -> dict[str, Any]:
-    """Parse one NDJSON line; refuses non-UTF-8 bytes and lone-surrogate escapes."""
-    try:
-        message = json.loads(line.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise WireValueError(f"not a UTF-8 JSON line: {exc}") from exc
-    _refuse_surrogates(message)
-    if not isinstance(message, dict):
-        raise WireValueError("a message is a JSON object")
-    return message
-
-
-def _bounded(params: Mapping[str, Any], name: str, default: int, maximum: int) -> int:
-    """An integer parameter as plugin-protocol:1 types it: 1..maximum, never a bool."""
-    value = params.get(name, default)
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
-        raise WireValueError(f"{name} must be an integer from 1 to {maximum}")
-    return value
-
-
-def _ok(rid: Any, result: Any) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": rid, "result": result}
-
-
-def _fail(rid: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-    error: dict[str, Any] = {"code": code, "message": message}
-    if data is not None:
-        error["data"] = data
-    return {"jsonrpc": "2.0", "id": rid, "error": error}
-
-
-def _note(method: str, params: dict[str, Any]) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "method": method, "params": params}
-
-
-class Channel(typing.Protocol):
-    def send(self, message: dict[str, Any]) -> None: ...
-
-    def recv(self) -> dict[str, Any] | None: ...
-
-
-class StdioChannel:
-    """NDJSON over a byte stream pair (a plugin's stdin/stdout, or a host's pipes)."""
-
-    def __init__(self, rx: BinaryIO, tx: BinaryIO) -> None:
-        self._rx = rx
-        self._tx = tx
-
-    def send(self, message: dict[str, Any]) -> None:
-        self._tx.write(encode_message(message))
-        self._tx.flush()
-
-    def recv(self) -> dict[str, Any] | None:
-        while True:
-            line = self._rx.readline()
-            if not line:
-                return None
-            if line.strip():
-                return decode_message(line)
 
 
 class QueueChannel:
@@ -278,147 +153,6 @@ def channel_pair() -> tuple[QueueChannel, QueueChannel]:
     to_plugin: queue.Queue[bytes | None] = queue.Queue()
     to_host: queue.Queue[bytes | None] = queue.Queue()
     return QueueChannel(to_host, to_plugin), QueueChannel(to_plugin, to_host)
-
-
-class ProtocolError(RuntimeError):
-    """The peer broke bh-plugin/1."""
-
-
-_NOTHING: Any = object()
-
-
-class ReadAhead:
-    """The full-duplex rule: a thread reads the peer's messages whatever this side is writing.
-
-    A side that reads only between its own writes can deadlock over real pipes: both block
-    writing into full pipe buffers and neither reads. Wrapping a channel in ``ReadAhead`` keeps
-    its input drained into a queue, so a pending write never stops reading, and ``poll`` lets
-    the owner apply what has arrived (credit, ``$/cancel``) without blocking.
-    """
-
-    def __init__(
-        self,
-        channel: Channel,
-        *,
-        timeout: float | None = None,
-        on_receive: Callable[[dict[str, Any]], None] | None = None,
-    ) -> None:
-        self._channel = channel
-        self._timeout = timeout
-        self._on_receive = on_receive
-        self._queue: queue.Queue[Any] = queue.Queue()
-        self._eof = False
-        thread = threading.Thread(target=self._run, name="bh-plugin-read-ahead", daemon=True)
-        thread.start()
-
-    def _run(self) -> None:
-        try:
-            while True:
-                message = self._channel.recv()
-                self._queue.put(message)
-                if message is None:
-                    return
-                if self._on_receive is not None:
-                    self._on_receive(message)
-        except BaseException as exc:  # noqa: BLE001 - handed to the reading side
-            self._queue.put(exc)
-
-    def _take(self, item: Any) -> dict[str, Any] | None:
-        if isinstance(item, BaseException):
-            self._eof = True
-            raise item
-        if item is None:
-            self._eof = True
-        return typing.cast("dict[str, Any] | None", item)
-
-    def send(self, message: dict[str, Any]) -> None:
-        self._channel.send(message)
-
-    def recv(self) -> dict[str, Any] | None:
-        if self._eof:
-            return None
-        try:
-            return self._take(self._queue.get(timeout=self._timeout))
-        except queue.Empty:
-            raise ProtocolError("the peer sent nothing: a deadlock or a hung peer") from None
-
-    def poll(self) -> Any:
-        """The next message already received, or ``_NOTHING`` without waiting."""
-        if self._eof:
-            return None
-        try:
-            return self._take(self._queue.get_nowait())
-        except queue.Empty:
-            return _NOTHING
-
-
-# -- payloads: the codec of a generated port ---------------------------------------------------
-
-
-def to_wire(value: Any) -> Any:
-    """The wire form of a port payload: dataclasses by field, paths by the escape rule."""
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {item.name: to_wire(getattr(value, item.name)) for item in dataclasses.fields(value)}
-    if isinstance(value, PurePath):
-        return path_to_wire(value)
-    if isinstance(value, Mapping):
-        return {str(key): to_wire(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [to_wire(item) for item in value]
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    raise WireValueError(f"{type(value).__name__} has no wire form")
-
-
-def from_wire(raw: Any, annotation: Any, bindings: Mapping[Any, type]) -> Any:
-    """Decode ``raw`` as ``annotation`` (type variables resolved through ``bindings``)."""
-    annotation = bindings.get(annotation, annotation)
-    origin = typing.get_origin(annotation)
-    args = typing.get_args(annotation)
-    if annotation is Any:
-        return raw
-    if isinstance(annotation, type) and issubclass(annotation, PurePath):
-        return annotation(path_from_wire(raw))
-    if origin in (typing.Union, types.UnionType):
-        if raw is None and type(None) in args:
-            return None
-        others = [arg for arg in args if arg is not type(None)]
-        if len(others) != 1:
-            raise WireValueError(f"{annotation!r}: an ambiguous union has no wire decoding")
-        return from_wire(raw, others[0], bindings)
-    if dataclasses.is_dataclass(annotation) and isinstance(annotation, type):
-        if not isinstance(raw, Mapping):
-            raise WireValueError(f"{annotation.__name__} must be an object")
-        hints = typing.get_type_hints(annotation)
-        names = [item.name for item in dataclasses.fields(annotation)]
-        unknown = sorted(set(raw) - set(names))
-        if unknown:
-            raise WireValueError(f"{annotation.__name__}: unknown members {unknown}")
-        values = {
-            name: from_wire(raw[name], hints[name], bindings) for name in names if name in raw
-        }
-        try:
-            return annotation(**values)
-        except TypeError as exc:
-            raise WireValueError(f"{annotation.__name__}: {exc}") from exc
-    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
-        if not isinstance(raw, list):
-            raise WireValueError(f"{annotation!r} must be an array")
-        return tuple(from_wire(item, args[0], bindings) for item in raw)
-    if origin in (dict, collections.abc.Mapping) and len(args) == 2:
-        if not isinstance(raw, Mapping):
-            raise WireValueError(f"{annotation!r} must be an object")
-        return {str(key): from_wire(item, args[1], bindings) for key, item in raw.items()}
-    if annotation is bool:
-        if not isinstance(raw, bool):
-            raise WireValueError("expected a boolean")
-        return raw
-    if annotation in (int, float, str):
-        accepted = (int, float) if annotation is float else annotation
-        if isinstance(raw, bool) or not isinstance(raw, accepted):
-            raise WireValueError(f"expected {annotation.__name__}")
-        return raw
-    raise WireValueError(f"no wire decoding for {annotation!r}")
 
 
 @dataclass
@@ -799,92 +533,41 @@ class PluginServer:
 # -- the host side -------------------------------------------------------------------------------
 
 
-class HostSession:
-    """The host side of one connection, logged as the host sees it.
+class HostSession(Connection):
+    """The product host's connection (:class:`~beadhive.kernel.plugins.process.Connection`),
+    logged as the host sees it.
 
-    Its input is read by a thread (:class:`ReadAhead`, the full-duplex rule). While a request
-    of its own is outstanding it serves reverse requests (``host/judge`` when it has a judge and
-    offered it in ``initialize``), consumes ``reader/items`` and returns credit coalesced: one
-    ``reader/credit`` once it has consumed ``ceil(window / 2)`` batches since the last one. The
-    log interleaves both directions in the order the host received and sent them, which is
-    deterministic for a conforming plugin.
+    The host engine is the product's, not a copy: the full-duplex input thread, reverse requests
+    served while a request of its own is outstanding (``host/judge`` when it has a judge, offered
+    in ``initialize`` by the script) and credit returned coalesced, one ``reader/credit`` once
+    ``ceil(window / 2)`` batches have been consumed. The log interleaves both directions in the
+    order the host sent and received them, which is deterministic for a conforming plugin.
     """
 
     def __init__(self, channel: Channel, *, judge: Any = None) -> None:
-        self.channel = channel
-        self.judge = judge
         self.log: list[dict[str, Any]] = []
-        self._ids = itertools.count(1)
-        self._input: ReadAhead | None = None
+        self.judge = judge
+        super().__init__(
+            channel,
+            reverse={"host/judge": self._judge} if judge is not None else {},
+            timeout=CHANNEL_TIMEOUT_SECONDS,
+            on_send=lambda message: self.log.append({"from": "host", "message": message}),
+            on_receive=lambda message: self.log.append({"from": "plugin", "message": message}),
+        )
 
-    def _send(self, message: dict[str, Any]) -> None:
-        self.log.append({"from": "host", "message": message})
-        self.channel.send(message)
-
-    def _recv(self) -> dict[str, Any]:
-        if self._input is None:
-            self._input = ReadAhead(self.channel, timeout=CHANNEL_TIMEOUT_SECONDS)
-        message = self._input.recv()
-        if message is None:
-            raise ProtocolError("the plugin closed its stdout")
-        self.log.append({"from": "plugin", "message": message})
-        return message
-
-    def request(
-        self,
-        method: str,
-        params: dict[str, Any] | None = None,
-        *,
-        on_items: Callable[[list[dict[str, Any]]], None] | None = None,
-    ) -> dict[str, Any]:
-        """Send one request; serve the plugin until its response arrives, and return it."""
-        rid = next(self._ids)
-        message: dict[str, Any] = {"jsonrpc": "2.0", "id": rid, "method": method}
-        if params is not None:
-            message["params"] = params
-        self._send(message)
-        window = DEFAULT_WINDOW
-        if method == "reader/read" and params is not None:
-            window = int(params.get("window", DEFAULT_WINDOW))
-        threshold = (window + 1) // 2  # ceil(window / 2): the plugin can never starve
-        consumed = 0
-        while True:
-            reply = self._recv()
-            kind = reply.get("method")
-            if kind is None:
-                if reply.get("id") != rid:
-                    raise ProtocolError(f"a response to unknown request {reply.get('id')!r}")
-                return reply
-            if kind == "reader/items":
-                if reply["params"]["request"] != rid:
-                    raise ProtocolError("reader/items for a request that is not reading")
-                if on_items is not None:
-                    on_items(reply["params"]["items"])
-                consumed += 1
-                if consumed >= threshold:
-                    self._send(_note("reader/credit", {"request": rid, "batches": consumed}))
-                    consumed = 0
-            elif "id" in reply:
-                self._send(self._serve(reply, rid))
-
-    def _serve(self, request: dict[str, Any], outstanding: int) -> dict[str, Any]:
+    def _judge(self, params: dict[str, Any]) -> dict[str, Any]:
         from beadlog_sources.contracts import ChoiceQuery
         from beadlog_sources.judges import JudgeProtocolError, judgment_response, parse_request
 
-        rid, params = request["id"], request.get("params") or {}
-        if request.get("method") != "host/judge" or self.judge is None:
-            return _fail(rid, METHOD_NOT_FOUND, f"the host does not serve {request.get('method')}")
-        if params.get("request") != outstanding:
-            return _fail(rid, INVALID_PARAMS, "host/judge must name the outstanding host request")
         try:
             query, _model = parse_request(params.get("query"))
         except JudgeProtocolError as exc:
-            return _fail(rid, INVALID_PARAMS, str(exc))
+            raise ReverseRefused(f"params.query: {exc}") from None
         if isinstance(query, ChoiceQuery):
             judgment = self.judge.choose(query)
         else:
             judgment = self.judge.score(query)
-        return _ok(rid, judgment_response(judgment))
+        return judgment_response(judgment)
 
 
 def run_in_process(
