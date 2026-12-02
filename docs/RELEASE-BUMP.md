@@ -1,6 +1,9 @@
 # Choosing the version with `just bump`
 
-`just bump` is the local, reversible half of a release (signed release commit, changelog, tag). It first runs the oracle drift gate (`just check-oracle-drift`): a native-owned operation whose Python no longer matches its recorded corpus refuses the bump and names the operation (ADR Decision 9 rule 6).
+`just bump` is the local, reversible half of a release (signed release commit, changelog, tag).
+It first runs the oracle drift gate (`just check-oracle-drift`): a native-owned operation whose
+Python no longer matches its recorded corpus refuses the bump and names the operation (ADR
+Decision 9 rule 6).
 `just release` stays the one-way step. The version is chosen one of three mutually exclusive ways:
 
 | Form | Meaning |
