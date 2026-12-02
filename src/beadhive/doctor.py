@@ -2767,6 +2767,9 @@ _KNOWN_HOME_ENTRIES = frozenset(
         "setup-state.json",
         "backups",
         "retros",
+        # The Rust `bh` shim's per-version Python payload environments (bh-dtlxfa): regenerable,
+        # rebuilt by the shim on its next run if removed.
+        "payload",
         # migrate-storage's own bookkeeping — small, machine-local, written at the top level.
         # Classified here (and in the contract doc) by bh-5009a: relocating
         # `storage-migrate-backups/` under `backups/` left these two as the only unexplained

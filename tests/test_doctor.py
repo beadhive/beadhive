@@ -2384,7 +2384,7 @@ def test_layout_flags_an_unrecognized_entry():
 
 def test_layout_known_fixed_entries_are_not_flagged():
     home = config.home()
-    dirs = ("hq-backups", "backups", "retros")
+    dirs = ("hq-backups", "backups", "retros", "payload")
     for name in doctor._KNOWN_HOME_ENTRIES:
         (home / name).mkdir() if name in dirs else (home / name).touch()
     d = doctor._data_layout({})

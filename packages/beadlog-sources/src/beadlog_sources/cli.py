@@ -369,6 +369,9 @@ def main(
     runner: Runner | None = None,
 ) -> int:
     """Console entry point of ``beadlog``."""
+    # The Rust `bh` shim's loop guard (bh-dtlxfa): it covers shim-to-shim hops only, so it must
+    # not reach this process's children (the shim also answers to `beadlog`).
+    os.environ.pop("BH_SHIM_EXEC_PID", None)
     out = stdout or sys.stdout
     err = stderr or sys.stderr
     try:

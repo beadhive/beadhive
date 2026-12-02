@@ -66,6 +66,7 @@ is the `config.py` (or module-local) function that resolves its path — `doctor
 | `.env` | machine-local | `config.env_file()` | Secrets (tokens, etc.) for the compose stack. Never synced, never templated after the initial copy. |
 | `.env.example` | artifact | (copied from `config.template("env.example")` by `bh config init`) | Reference copy of the template; not read by anything, safe to overwrite/delete. |
 | `setup-state.json` | regenerable | `setup.setup_state_path()` | `bh setup check`'s dependency-probe cache. Deleting it just forces one re-probe. |
+| `payload/` | regenerable | the Rust `bh` shim (`crates/beadhive`, `payload` module) | One Python environment per payload version, `payload/<version>/`, each with its `.bh-stamp`, plus a `<version>.lock` first-run lock and, while an install is in progress or was interrupted, a `<version>.installing` marker beside it. Written only by the native shim, never by the Python payload (bh-dtlxfa; [ADR Decision 6](rust-front-end-python-payload-adr.md#decision-6--lockstep-versions-package-and-wire)). Deleting a version's directory makes the next `bh` reinstall it; older versions are kept so a rollback is instant, and nothing prunes them yet. |
 
 **What a fresh host must obtain** (durable, not locally re-derivable): `hq/` (via `bh hq
 clone`), plus whatever `retros/`-equivalent notes the operator personally keeps — nothing
