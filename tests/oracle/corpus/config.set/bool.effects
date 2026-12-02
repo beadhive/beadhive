@@ -1,0 +1,19 @@
+{
+  "fleet": {
+    "!absent": true
+  },
+  "host": {
+    "passthrough": {
+      "bd_enabled": true
+    },
+    "providers": [
+      "github"
+    ],
+    "schema_version": 1,
+    "work": {
+      "max_commits": 4,
+      "review_gate": "human",
+      "validate_cmd": "true"
+    }
+  }
+}

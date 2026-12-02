@@ -1,0 +1,8 @@
+{
+  "kind": "hive",
+  "org": "fixorg",
+  "repo": "fixhive",
+  "prefix": "fx",
+  "bead_branches": ["fx-aaa"],
+  "worktrees": ["fx-aaa"]
+}

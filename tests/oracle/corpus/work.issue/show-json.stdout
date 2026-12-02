@@ -1,0 +1,23 @@
+[
+  {
+    "id": "fx-aaa",
+    "title": "Fixture task A",
+    "description": "Task A body.\n\nIt has two paragraphs.",
+    "acceptance_criteria": "A works.",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "fixture@example.invalid",
+    "created_at": "2026-01-01T00:00:00Z",
+    "created_by": "Fixture",
+    "updated_at": "2026-01-01T00:00:00Z",
+    "labels": [
+      "area:fixture"
+    ],
+    "dependent_count": 1,
+    "dependency_count": 0,
+    "comment_count": 1,
+    "comments_omitted": true,
+    "revision": "<REVISION>"
+  }
+]

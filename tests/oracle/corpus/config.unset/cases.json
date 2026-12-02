@@ -1,0 +1,68 @@
+{
+  "cases": {
+    "key": {
+      "digest": "f402aefe82aca2181ff03bf8ec9af53feba5b22e80566660c504a5c18b1c2bf5",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "effects": "config",
+        "template": "config-host"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.unset",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "scope-host": {
+      "digest": "803734112af6687a50c49b5ac73ab41d17f1bf284becf417b57fe31a94b79b39",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "effects": "config",
+        "template": "config-host"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.unset",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "whole-section": {
+      "digest": "8a8c24b782390a9747026e38cf4dd56bc170e3db6f29243b03fd2c832df4882c",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "effects": "config",
+        "template": "config-host"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.unset",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    }
+  },
+  "format_version": 1
+}

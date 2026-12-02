@@ -1,0 +1,11 @@
+{
+  "fleet": {
+    "!absent": true
+  },
+  "host": {
+    "providers": [
+      "github"
+    ],
+    "schema_version": 1
+  }
+}

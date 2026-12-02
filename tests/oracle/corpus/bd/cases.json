@@ -1,0 +1,513 @@
+{
+  "cases": {
+    "comments": {
+      "digest": "78bf9c8990f5c92226032d382d6f8cd96209ea14361033529c5ce78b022c8c59",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "comments-json": {
+      "digest": "afd2ea23e50b6f98c9e02ae0b72df9b329f173a84192e64028f21b92dcbfc195",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "comments-none": {
+      "digest": "3cc96738e0a81db2352c2006409c69e7ba000e0a0fc301d0c7e1cc9677d826d5",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "comments-not-found": {
+      "digest": "83aa2de64e1999f345038c8df783a9cd5dc3156d26e0f7f16b6b4ca5870994bf",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "bd-passthrough",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "list": {
+      "digest": "88c112764b80cbe3c207384bab99294190dfc15fb98c38817f126dfd2cae011d",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "list-all": {
+      "digest": "b100218c46751e10a4980131808598118ea02afe379c6120719c27bef1ac4981",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "list-bad-status": {
+      "digest": "13911eb557d22750839410263205c931d4a4a77a272a8a514c2230bc8ca8f126",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "bd-passthrough",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "list-json": {
+      "digest": "79d7839be9024a38dd3b3e8231693f615d4bf675c5bf9d2031c4612ad1541bcf",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "list-status-closed": {
+      "digest": "9d4df5edc2e08cc6a576bf6bcb2163f68876aa35c4883ceaceec4f27af6e20ae",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "search": {
+      "digest": "ed9c9157058cd1ddb45f8e36485ad56045d0af30ae5a4b4b564ab9cbf8483361",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "search-bad-flag": {
+      "digest": "db312c212c6c95e308f51ba0130e31b70724aa9819bece94e0ed960029fc0560",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "bd-passthrough",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "search-json": {
+      "digest": "40662086117d983a49b2cd3439904e678cf7abcea13bcd8c0d930fd802087053",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "search-no-match": {
+      "digest": "8cc80c14e025106bc9df55ed0a6d29093a1d1bd0b179dfd1f81f0a50f6e5a13f",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "show": {
+      "digest": "c5cb5b8bdb17a6832a63506186599ff0b3199825aedaefcec3bac4ae0b09b45f",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "show-closed": {
+      "digest": "62eb527cefcf44f73b77a2a063ba0877f87d378db986b135dd50ab3ee02feec8",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "show-json": {
+      "digest": "747d191aa910472833446ac536755a58163f396097c0626ba4bf73bc2beae423",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {
+        "bd-revision": "0b9ef8827f450b3946002cbac5623cd56cfa6aaf4d75fadc5260ea2b1ea64327"
+      },
+      "normalizers": [
+        "bd-revision"
+      ],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "show-not-found": {
+      "digest": "d79107ba011e03259d88014b9280a1fd1399b4de5e60a66e0363f54c12efd528",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "bd-passthrough",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "show-without-an-id": {
+      "digest": "796bcead3014e486ff8fb00a4227ed5533d8c0faf7e964702ae9700c6306f3e2",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "bd-passthrough",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "effects": "hive",
+        "template": "hive-fx"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    }
+  },
+  "format_version": 1
+}

@@ -1,0 +1,16 @@
+schema_version: 1
+providers: [github]
+passthrough:
+  bd_enabled: true
+managed_repos:
+- provider: github
+  org: fixorg
+  repo: fixhive
+  prefix: fx
+  kind: personal
+  work:
+    validate_cmd: 'true'
+    review_gate: human
+    integration_branch: main
+    beads:
+      route: api+cli-fallback

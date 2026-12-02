@@ -1,0 +1,110 @@
+{
+  "cases": {
+    "bool": {
+      "digest": "d9f007598ad02d903fcb8580a9efc27a889685c3672911a0049b6d40f37a8425",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "effects": "config",
+        "template": "config-host"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.set",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "int": {
+      "digest": "6d93866b401708b956b1d67fe64ec2d928226119ae5f95a8e8e85748f6130d4a",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "effects": "config",
+        "template": "config-host"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.set",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "json-list": {
+      "digest": "1dbbf8c75feb80ce707152bead101d7f834be2b2541cf8c2a9d07d892994116d",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "effects": "config",
+        "template": "config-host"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.set",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "scope-host": {
+      "digest": "bc25fc1994cd73e00d55b448f5c0c1687a11de9f001a32187333011c39859ab6",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "effects": "config",
+        "template": "config-host"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.set",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "string": {
+      "digest": "f19580b9d263e28b364cf7a4f24c9ec259935185a16ce352f05ea1eb148bf00c",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "world",
+        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "effects": "config",
+        "template": "config-host"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "config.set",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    }
+  },
+  "format_version": 1
+}

@@ -1,0 +1,16 @@
+{
+  "fleet": {
+    "!absent": true
+  },
+  "host": {
+    "providers": [
+      "github"
+    ],
+    "schema_version": 1,
+    "work": {
+      "max_commits": 4,
+      "review_gate": "agent",
+      "validate_cmd": "true"
+    }
+  }
+}
