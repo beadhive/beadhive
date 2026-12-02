@@ -77,11 +77,24 @@ class TemplateError(OracleError):
 
 
 def builder_digest() -> str:
-    """sha256 over the SOURCE of the functions that build a template, so changing what the builder
-    makes changes every template digest (and needs a re-record) with no hand-bumped version."""
+    """sha256 over everything that decides what a template and its per-case world contain: the
+    SOURCE of the build functions (including the per-case worktree step in ``build_case_fixture``)
+    and the constants they use. Changing any of them changes every template digest (and needs a
+    re-record) with no hand-bumped version."""
     parts = [
-        inspect.getsource(fn) for fn in (world_env, _commit_env, _run, build_template, _build_hive)
+        inspect.getsource(fn)
+        for fn in (
+            world_env,
+            _commit_env,
+            _run,
+            hive_main,
+            load_spec,
+            build_template,
+            _build_hive,
+            build_case_fixture,
+        )
     ]
+    parts += [f"FIXED_DATE={FIXED_DATE!r}", f"_BEAD_BRANCH={_BEAD_BRANCH!r}"]
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 

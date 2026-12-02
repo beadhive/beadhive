@@ -248,38 +248,85 @@ _SECRET_SHAPES = re.compile(
 )
 
 
-def test_the_corpus_and_templates_hold_no_host_secret_path_or_token():
-    # (label, value) pairs: a failure may name a label, NEVER print a value
+def _host_pairs() -> list[tuple[str, str]]:
+    """(label, value) pairs of host values a recording must not hold. Values live ONLY here and in
+    ``leak_report``'s frame; callers get labels back, so a failing assert can show no value."""
     pairs = [
         ("home directory", str(Path.home())),
         ("/home/bees", "/home/bees"),
         ("/data/bees", "/data/bees"),
         ("repository root", str(Path(__file__).resolve().parents[1])),
     ]
-    pairs += [
+    return pairs + [
         (f"env {k}", v)
         for k, v in os.environ.items()
         if len(v) >= 8
         and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL|AUTH", k, re.I)
     ]
-    files = [p for root in (CORPUS, TEMPLATES) for p in root.rglob("*") if p.is_file()]
-    assert len(files) > 100
-    shaped, leaked = [], []
+
+
+def leak_report(files: list[Path], base: Path) -> list[str]:
+    """``<file>: <label>`` for every host value (or credential-shaped text) found; never a value."""
+    pairs = _host_pairs()
+    found: list[str] = []
     for path in files:
         text = path.read_text(encoding="utf-8")
+        name = str(path.relative_to(base))
         if _SECRET_SHAPES.search(text):
-            shaped.append(str(path.relative_to(CORPUS.parent)))
-        leaked += [f"{path.relative_to(CORPUS.parent)}: {label}" for label, v in pairs if v in text]
-    assert not shaped, f"credential-shaped text in {shaped}"  # file names only
-    assert not leaked, f"host values found (names only): {leaked}"
+            found.append(f"{name}: credential-shaped text")
+        found += [f"{name}: {label}" for label, value in pairs if value in text]
+    return found
 
 
-def test_the_leak_check_names_a_secret_without_printing_it(tmp_path):
-    secret = "planted-secret-value-0123456789"
-    pairs = [("env PLANTED_TOKEN", secret)]
-    leaked = [label for label, v in pairs if v in f"x {secret} y"]
-    message = f"host values found (names only): {leaked}"
-    assert leaked == ["env PLANTED_TOKEN"] and secret not in message
+def test_the_corpus_and_templates_hold_no_host_secret_path_or_token():
+    files = [p for root in (CORPUS, TEMPLATES) for p in root.rglob("*") if p.is_file()]
+    assert len(files) > 100
+    leaks = leak_report(files, CORPUS.parent)  # labels only: no value is in this frame
+    assert not leaks, f"host values found (names only): {leaks}"
+
+
+_PLANTED = "planted-secret-value-0123456789"
+
+
+def test_the_real_leak_check_names_a_secret_without_printing_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLANTED_TOKEN", _PLANTED)
+    leaky = tmp_path / "leaky.txt"
+    leaky.write_text(f"x {_PLANTED} y")
+    report = leak_report([leaky], tmp_path)
+    assert report == ["leaky.txt: env PLANTED_TOKEN"]
+    assert _PLANTED not in str(report)
+
+
+def test_a_failing_leak_check_prints_no_value_even_with_showlocals(tmp_path):
+    """Runs pytest -l on a small failing case that uses the REAL helper, with a planted dummy."""
+    import subprocess
+    import sys
+
+    case = tmp_path / "test_planted.py"
+    case.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "import test_oracle_corpus as t\n\n"
+        "def test_leaks(tmp_path):\n"
+        "    (tmp_path / 'f.txt').write_text('a ' + os.environ['PLANTED_TOKEN'] + ' b')\n"
+        "    leaks = t.leak_report([tmp_path / 'f.txt'], tmp_path)\n"
+        "    assert not leaks, f'host values found (names only): {leaks}'\n"
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "PYTHONPATH": str(Path(__file__).resolve().parent),
+        "PLANTED_TOKEN": _PLANTED,
+        "HOME": str(tmp_path),
+        "BH_HERMETIC_FENCE": os.environ.get("BH_HERMETIC_FENCE", ""),
+    }
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-l", "-p", "no:cacheprovider", "-p", "no:xdist",
+         "-o", "addopts=", "--rootdir", str(tmp_path), str(case)],
+        capture_output=True, text=True, env=env, cwd=tmp_path, check=False,
+    )  # fmt: skip
+    output = done.stdout + done.stderr
+    assert done.returncode == 1 and "env PLANTED_TOKEN" in output  # it failed, showing the label
+    assert _PLANTED not in output
 
 
 def test_every_planted_value_is_a_fixture_value():
@@ -428,18 +475,31 @@ def test_every_case_records_the_tool_versions_it_was_recorded_with():
         )
 
 
-def test_a_tool_version_change_fails_the_case_by_name_not_as_drift(tmp_path, monkeypatch):
+def test_a_tool_version_change_fails_the_case_by_name_not_as_drift(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(oco, "tool_versions", lambda: "bd: bd version 9.9.9; git: git version 9")
     factory = _factory(CORPUS)
     with pytest.raises(oco.TemplateError, match="tool versions changed since the recording"):
         factory(tmp_path / "case", "config.get", "int")
+    # and through the drift CLI: a failed check that names the tools, with no DRIFT verdict
+    owners = tmp_path / "owners.json"
+    owners.write_text(json.dumps({"native": ["config.get"], "python_audit": {}}))
+    code = rn.main(["drift", "--corpus", str(CORPUS), "--owners", str(owners), "-j", "1"])
+    out = capsys.readouterr().out
+    assert code == 1 and "tool versions changed since the recording" in out
+    assert "DRIFT" not in out
 
 
-def test_the_builder_digest_follows_the_builder_source(monkeypatch):
+@pytest.mark.parametrize(
+    "target", ["FIXED_DATE", "_BEAD_BRANCH", "hive_main", "load_spec", "build_case_fixture"]
+)
+def test_the_builder_digest_follows_everything_the_world_is_built_from(monkeypatch, target):
     before = oco.builder_digest()
     assert before == oco.builder_digest()
-    monkeypatch.setattr(oco, "_run", lambda *a, **k: "")  # a different builder function
-    assert oco.builder_digest() != before
+    if target in ("FIXED_DATE", "_BEAD_BRANCH"):
+        monkeypatch.setattr(oco, target, "changed")
+    else:
+        monkeypatch.setattr(oco, target, lambda *a, **k: None)  # a different function body
+    assert oco.builder_digest() != before, target
 
 
 @FENCED
