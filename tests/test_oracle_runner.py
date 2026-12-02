@@ -144,8 +144,9 @@ def test_every_case_gets_its_own_directory_and_state(corpus):
 
 
 def test_a_mutating_case_never_sees_another_cases_write(corpus, tmp_path):
-    # set-alpha and get-alpha both name the key "alpha"; if the store were shared, one run's write
-    # would turn the other's recorded "unset" into "on" and its effects dump would differ.
+    # The fake keeps its state under the claimed bh_home. set-alpha and get-alpha both name the key
+    # "alpha": were that state shared, one write would turn the other's recorded "unset" into "on".
+    # This shows isolation for what a factory claims, not for anything it leaves unclaimed.
     result = rn.replay_parallel(corpus, FakeBh(), jobs=4)
     assert result.report.ok, result.report.summary()
 
@@ -332,10 +333,164 @@ def test_a_native_operation_with_no_recording_fails(corpus, tmp_path):
     assert not report.ok and any("config.show" in p for p in report.problems)
 
 
-def test_nothing_native_yet_has_nothing_to_replay_and_passes(tmp_path):
+def test_nothing_native_yet_passes_but_is_flagged_on_the_first_line(tmp_path):
     own = rn.load_ownership(owners(tmp_path, []))
     report = rn.drift_check(tmp_path / "no-corpus", own, FakeBh())
     assert report.ok and report.checked == 0
+    assert report.summary().startswith("FLAGGED[drift:no-native-operations]")
+
+
+def test_a_case_that_could_not_run_is_not_reported_as_drift(corpus, tmp_path):
+    own = rn.load_ownership(owners(tmp_path, ["config.get", "config.set"]))
+
+    def broken(case_dir, operation, name):
+        raise FileNotFoundError("bh binary is missing")
+
+    report = rn.drift_check(corpus, own, broken)
+    assert not report.ok
+    assert not any(p.startswith("DRIFT") for p in report.problems)
+    assert all("could not run" in p for p in report.problems) and len(report.problems) == 8
+    assert "switch" not in report.summary()
+
+
+def test_a_failed_cleanup_is_its_own_failure_not_drift(corpus, tmp_path):
+    own = rn.load_ownership(owners(tmp_path, ["config.set"]))
+    bh = FakeBh()
+
+    def factory(case_dir, operation, name):
+        fixture = bh(case_dir, operation, name)
+
+        def boom():
+            raise OSError("busy")
+
+        fixture.cleanup = boom
+        return fixture
+
+    report = rn.drift_check(corpus, own, factory)
+    assert not report.ok
+    assert all("fixture cleanup failed" in p for p in report.problems)
+
+
+def test_a_real_difference_next_to_an_unrun_case_is_still_drift(corpus, tmp_path):
+    own = rn.load_ownership(owners(tmp_path, ["config.get"]))
+    bh = FakeBh(get_suffix="!")
+
+    def factory(case_dir, operation, name):
+        if name == "get-beta":
+            raise RuntimeError("no sandbox")
+        return bh(case_dir, operation, name)
+
+    problems = rn.drift_check(corpus, own, factory).problems
+    assert problems[0].startswith("DRIFT config.get") and "3 of 4" in problems[0]
+    assert any("get-beta: could not run" in p for p in problems)
+
+
+def test_main_with_nothing_native_passes_unfenced(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("BH_HERMETIC_FENCE", raising=False)
+    path = owners(tmp_path, [])
+    code = rn.main(["drift", "--corpus", str(tmp_path / "c"), "--owners", str(path)])
+    assert code == 0
+    assert capsys.readouterr().out.startswith("FLAGGED[drift:no-native-operations]")
+
+
+def test_unfenced_with_a_native_operation_fails_as_could_not_run(
+    corpus, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("BH_HERMETIC_FENCE", raising=False)
+    path = owners(tmp_path, ["config.path"])
+    code = rn.main(["drift", "--corpus", str(corpus), "--owners", str(path)])
+    out = capsys.readouterr().out
+    assert code == 1 and "could not run: FenceError" in out and "DRIFT" not in out
+
+
+# --- the CLI's own fixtures --------------------------------------------------------------------
+
+
+def test_cli_fixture_has_its_own_tmpdir_claimed_as_a_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")  # lets the spawn guard pass outside the fence
+    fixture = rn.config_fixture_factory(["/usr/bin/env"])(tmp_path / "c", "config.get", "x")
+    rn.check_isolation(tmp_path / "c", fixture.roots)
+    tmp = fixture.roots["tmp"]
+    assert tmp == tmp_path / "c" / "tmp" and tmp.is_dir()
+    assert f"TMPDIR={tmp}\n" in fixture.runner([]).stdout
+
+
+def test_a_spawned_command_gets_no_stdin(monkeypatch):
+    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    result = oc.subprocess_runner(["/usr/bin/cat"], timeout=20)([])
+    assert result == oc.CommandResult(0, "", "")
+
+
+def test_copy_template_refuses_a_gitdir_file_and_commondir(tmp_path):
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n")
+    with pytest.raises(rn.IsolationError, match="gitdir file"):
+        rn.copy_template(linked, tmp_path / "linked-copy")
+    common = tmp_path / "common"
+    (common / ".git").mkdir(parents=True)
+    (common / ".git" / "commondir").write_text("../..\n")
+    with pytest.raises(rn.IsolationError, match="common directory"):
+        rn.copy_template(common, tmp_path / "common-copy")
+
+
+def test_default_jobs_honours_the_granted_cpus(monkeypatch):
+    monkeypatch.setenv("BH_GRANT_CPUS", "2")
+    assert rn.default_jobs() == 1
+    monkeypatch.setenv("BH_GRANT_CPUS", "16")
+    assert rn.default_jobs() == rn.DEFAULT_JOBS_CAP
+    monkeypatch.setenv("BH_GRANT_CPUS", "bogus")
+    assert 1 <= rn.default_jobs() <= rn.DEFAULT_JOBS_CAP
+
+
+def test_a_case_directory_that_cannot_be_made_fails_that_case(corpus, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "00000").write_text("in the way")
+    report = rn.replay_parallel(corpus, FakeBh(), jobs=1, work_dir=work).report
+    assert [p.split(":")[0] for p in report.problems] == ["config.get/get-alpha"]
+    assert "could not run: FileExistsError" in report.problems[0]
+
+
+# --- real bh, fenced ---------------------------------------------------------------------------
+
+
+def _template(root, enabled):
+    root.mkdir()
+    (root / "config.yaml").write_text(f"otel:\n  enabled: {enabled}\n")
+    return root
+
+
+@FENCED
+def test_real_bh_planted_drift_is_refused_end_to_end_through_main(tmp_path, capsys):
+    green = _template(tmp_path / "green", "true")
+    planted = _template(tmp_path / "planted", "false")  # stands in for a Python-side change
+    factory = rn.config_fixture_factory(rn._default_argv0(), green)
+    root = tmp_path / "corpus"
+    for name in ("get-a", "get-b"):
+        fixture = factory(tmp_path / "rec" / name, "config.get", name)
+        oc.record_case(
+            root,
+            name=name,
+            operation="config.get",
+            args=["config", "get", "otel.enabled"],
+            runner=fixture.runner,
+            normalizers=["timestamp"],
+        )
+    path = owners(tmp_path, ["config.get"])
+    base = ["drift", "--corpus", str(root), "--owners", str(path), "-j", "2"]
+    assert rn.main([*base, "--template", str(green)]) == 0
+    capsys.readouterr()
+    assert rn.main([*base, "--template", str(planted)]) == 1
+    out = capsys.readouterr().out
+    assert "DRIFT config.get" in out and "2 of 2 cases differ" in out
+    serial = rn.replay_parallel(
+        root, rn.config_fixture_factory(rn._default_argv0(), planted), jobs=1
+    )
+    parallel = rn.replay_parallel(
+        root, rn.config_fixture_factory(rn._default_argv0(), planted), jobs=2
+    )
+    assert parallel.report.summary() == serial.report.summary()
 
 
 @pytest.mark.parametrize(
@@ -367,29 +522,3 @@ def test_a_missing_ownership_file_fails(tmp_path):
 def test_the_checked_in_ownership_file_loads():
     path = Path(__file__).resolve().parent / "oracle" / "native-owned.json"
     assert rn.load_ownership(path).native == ()
-
-
-# --- real bh, fenced ---------------------------------------------------------------------------
-
-
-@FENCED
-def test_real_bh_replays_in_parallel_with_the_serial_verdict(tmp_path):
-    template = tmp_path / "template"
-    template.mkdir()
-    (template / "config.yaml").write_text("otel:\n  enabled: true\nwork:\n  max_commits: 5\n")
-    factory = rn.config_fixture_factory(rn._default_argv0(), template)
-    root = tmp_path / "corpus"
-    for key in ("otel.enabled", "work.max_commits"):
-        fixture = factory(tmp_path / "rec" / key, "config.get", key)
-        oc.record_case(
-            root,
-            name=f"get-{key}",
-            operation="config.get",
-            args=["config", "get", key],
-            runner=fixture.runner,
-            normalizers=["timestamp"],
-        )
-    serial = rn.replay_parallel(root, factory, jobs=1)
-    parallel = rn.replay_parallel(root, factory, jobs=2)
-    assert serial.report.ok, serial.report.summary()
-    assert parallel.report.summary() == serial.report.summary()

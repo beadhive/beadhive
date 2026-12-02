@@ -21,6 +21,10 @@ in that order, so the verdict of ``-j1`` and ``-jN`` is the same text. ``replay_
 per case, so the dumpers' ``before_run`` runs after the fixture is built and before the run, as it
 does when recording.
 
+ISOLATION IS ONLY AS STRONG AS THE ROOTS A FACTORY CLAIMS: the runner checks what is claimed
+(``roots``) and cannot see a port, a store or a path the factory leaves unclaimed. The CLI's own
+factory also gives each case its own ``TMPDIR``.
+
 NOTHING VACUOUS. A missing corpus, an operation without recordings, an empty case set, a fixture
 that would not start and a case that raised are failures (rule 4), never "nothing to check".
 
@@ -32,6 +36,11 @@ verdict's first line (rule 3). The ownership file format::
 
     {"native": ["config.get"],
      "python_audit": {"hive.context": {"reason": "...", "by": "..."}}}
+
+INTERIM TABLE. ``tests/oracle/native-owned.json`` is an interim ownership table: ``bh-fplzbl``
+takes it over and replaces ``python_audit`` with its append-only audit log and gate. Until then,
+REMOVING an operation from ``native`` silently drops it from the check (only review notices), and
+an empty ``native`` list passes with the first-line flag ``drift:no-native-operations``.
 
 ``python3 tests/harness/oracle_runner.py drift --corpus DIR --owners FILE [-j N]`` is the gate
 ``just check-oracle-drift`` runs before ``just bump``.
@@ -59,6 +68,9 @@ OWNERS_KEY = "native"
 AUDIT_KEY = "python_audit"
 AUDIT_FIELDS = ("reason", "by")
 REQUIRED_ROOT = "bh_home"
+NO_NATIVE_FLAG = "drift:no-native-operations"
+#: Problem texts of a case that did not run to a comparison (not drift).
+UNRUN_MARKERS = (": could not run:", ": fixture cleanup failed:")
 
 
 class IsolationError(OracleError):
@@ -96,7 +108,11 @@ class RunResult:
 
 
 def default_jobs() -> int:
-    return max(1, min(DEFAULT_JOBS_CAP, (os.cpu_count() or 2) // 2))
+    """Modest: at most half the CPUs, at most ``DEFAULT_JOBS_CAP``; ``BH_GRANT_CPUS`` (the CPUs
+    this validation key was granted) replaces the CPU count when it is a positive integer."""
+    granted = os.environ.get("BH_GRANT_CPUS", "")
+    cpus = int(granted) if granted.isdecimal() and int(granted) > 0 else (os.cpu_count() or 2)
+    return max(1, min(DEFAULT_JOBS_CAP, cpus // 2))
 
 
 def _inside(path: Path, parent: Path) -> bool:
@@ -127,6 +143,10 @@ def copy_template(template: Path, dest: Path) -> Path:
     for path in sorted(dest.rglob("*")):
         if path.is_symlink() and not _inside(path.resolve(), root):
             raise IsolationError(f"{path} links outside the fixture copy")
+        if path.name == ".git" and path.is_file():
+            raise IsolationError(f"{path} is a gitdir file pointing at a repository elsewhere")
+        if path.name == "commondir" and path.is_file():
+            raise IsolationError(f"{path} shares another repository's common directory")
         if path.name == "alternates" and path.parent.name == "info":
             raise IsolationError(f"{path} shares a git object store with another repository")
     return dest
@@ -152,11 +172,11 @@ def _replay_one(
     allow_minor_mismatch: bool,
 ) -> oc.Report:
     label = _label(folder.name, name)
-    case_dir.mkdir(parents=True)
     fixture: CaseFixture | None = None
     report = oc.Report()
     try:
         try:
+            case_dir.mkdir(parents=True)
             fixture = factory(case_dir, folder.name, name)
             check_isolation(case_dir, fixture.roots)
             report = oc.replay_case(
@@ -284,6 +304,12 @@ def load_ownership(
     return Ownership(tuple(sorted(native)), {op: dict(audit[op]) for op in sorted(audit)})
 
 
+def _differed(report: oc.Report) -> bool:
+    """The case RAN and its result differed. A case that could not run, or whose cleanup failed,
+    is a failure of the check, not drift, and is reported under its own message."""
+    return any(not any(m in p for m in UNRUN_MARKERS) for p in report.problems)
+
+
 def drift_check(
     corpus: Path,
     ownership: Ownership,
@@ -306,6 +332,7 @@ def drift_check(
             f"{op} runs Python by audit entry ({entry['reason']}; {entry['by']})",
         )
     if not ownership.native:
+        report.flag(NO_NATIVE_FLAG, "nothing is native-owned; the drift gate replayed 0 cases")
         return report
     run = replay_parallel(
         corpus,
@@ -315,9 +342,9 @@ def drift_check(
         allow_minor_mismatch=allow_minor_mismatch,
         work_dir=work_dir,
     )
-    drifted = sorted({op for op, _name, r in run.cases if not r.ok})
-    for op in drifted:
-        failed = [name for o, name, r in run.cases if o == op and not r.ok]
+    differed = [(op, name) for op, name, r in run.cases if _differed(r)]
+    for op in sorted({op for op, _ in differed}):
+        failed = [name for o, name in differed if o == op]
         total = sum(1 for o, _n, _r in run.cases if o == op)
         report.problems.append(
             f"DRIFT {op}: Python changed and the port has not followed "
@@ -343,7 +370,8 @@ def config_fixture_factory(argv0: Sequence[str], template: Path | None = None) -
 
     def build(case_dir: Path, operation: str, name: str) -> CaseFixture:
         home, dirs, wts = case_dir / "bh-home", case_dir / "home", case_dir / "worktrees"
-        for d in (home, dirs, wts):
+        tmp = case_dir / "tmp"  # bh writes fixed-name dirs under TMPDIR; never share the fence's
+        for d in (home, dirs, wts, tmp):
             d.mkdir(parents=True)
         cfg = case_dir / "config.yaml"
         source = template / "config.yaml" if template is not None else None
@@ -351,6 +379,7 @@ def config_fixture_factory(argv0: Sequence[str], template: Path | None = None) -
         env = {
             "PATH": path,
             "HOME": str(dirs),
+            "TMPDIR": str(tmp),
             "BH_HOME": str(home),
             "BH_CONFIG": str(cfg),
             "BH_WORKTREES": str(wts),
@@ -358,7 +387,7 @@ def config_fixture_factory(argv0: Sequence[str], template: Path | None = None) -
             "BH_HERMETIC_FENCE": os.environ.get("BH_HERMETIC_FENCE", ""),
         }
         runner = oc.subprocess_runner(list(argv0), env=env, cwd=case_dir)
-        return CaseFixture(runner, {REQUIRED_ROOT: home, "home": dirs, "config": cfg})
+        return CaseFixture(runner, {REQUIRED_ROOT: home, "home": dirs, "config": cfg, "tmp": tmp})
 
     return build
 
@@ -379,7 +408,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("--owners", type=Path, required=True)
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
-        oc.require_fence()
         factory = config_fixture_factory(_default_argv0(), args.template)
         if args.command == "drift":
             report = drift_check(args.corpus, load_ownership(args.owners), factory, jobs=args.jobs)
