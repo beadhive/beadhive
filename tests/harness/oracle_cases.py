@@ -11,7 +11,9 @@ VERIFICATION only. Later beads plug into the marked extension points and are not
 * effect dumpers (``bh-4bq1ed``): ``record_case(effects_dumper=...)``; a dumper from
   ``oracle_effects`` declares its loosenings, recorded in the entry and printed on replay;
 * errors by kind (``bh-x2fmk1``, landed): ``oracle_kinds``; a failing case is compared by exit
-  status plus error KIND, with the loosened stderr named ``errors-by-kind`` on the first line.
+  status plus error KIND, with the loosened stderr named ``errors-by-kind`` on the first line;
+* declared ``refusal`` (``bh-3pt7x8.3``): a free-text refusal or click usage error, compared by exit
+  status plus EXACT stderr, named ``declared-refusal`` on the first line.
 
 LAYOUT. One folder per catalog operation, named by the operation (``config.get``)::
 
@@ -409,6 +411,7 @@ def record_case(
     reset: Callable[[], None] | None = None,
     effects_dumper: EffectsDumper | None = None,
     bd_passthrough: bool = False,
+    refusal: bool = False,
     fixture: Mapping[str, str] | None = None,
 ) -> Case:
     """Run ``args`` ``runs`` times through ``runner`` and write the case, its files and its digest.
@@ -423,7 +426,8 @@ def record_case(
     or the second run sees the first run's effects. ``normalizers`` are names from
     ``oracle_normalizers.REGISTRY`` (or those registered objects). A non-zero exit must have a
     defined error kind (``oracle_kinds``): a ``✗ <Type>:`` token, or ``bd_passthrough=True`` for a
-    bd-passthrough failure; otherwise it is refused (``UnclassifiedError``). ``effects_dumper`` is
+    bd-passthrough failure, or ``refusal=True`` for a free-text refusal compared by exact stderr;
+    otherwise it is refused (``UnclassifiedError``). ``effects_dumper`` is
     called after EVERY run (before the next reset), its ``before_run`` hook before every run (see
     ``before_run``), and the dumps must agree; what it loosens
     (``dumper_loosenings``, ``effects:undeclared:effects_dumper`` for a plain callable) is recorded
@@ -490,7 +494,9 @@ def record_case(
     if bd_passthrough:
         _require_passthrough_operation(op)
     # Runs agree on status and stderr above, so they agree on the kind.
-    error_kind = kinds.classify(result.status, stderr, bd_passthrough=bd_passthrough)
+    error_kind = kinds.classify(
+        result.status, stderr, bd_passthrough=bd_passthrough, refusal=refusal
+    )
 
     case = Case(
         name=name,
@@ -661,6 +667,10 @@ def verify_folder(
             report.problems.append(f"{label}: 'fixture' must map names to non-empty strings")
             continue
         if note_normalizers:
+            if entry["error_kind"] == kinds.REFUSAL:
+                report.flag(
+                    kinds.REFUSAL_FLAG, f"{label} declares a refusal (exact stderr compared)"
+                )
             if entry["stderr_compare"] == "kind":
                 report.flag(
                     kinds.KIND_FLAG, f"{label} compares errors by kind {entry['error_kind']}"
@@ -705,7 +715,12 @@ def _check_kind(folder: Path, name: str, entry: Mapping[str, Any]) -> str | None
             op = _catalog_operation(entry["operation"], entry["wire_release"], WIRE_ROOT)
             _require_passthrough_operation(op)
         stderr = (folder / f"{name}.stderr").read_text(encoding="utf-8")
-        derived = kinds.classify(status, stderr, bd_passthrough=(kind == kinds.BD_PASSTHROUGH))
+        derived = kinds.classify(
+            status,
+            stderr,
+            bd_passthrough=(kind == kinds.BD_PASSTHROUGH),
+            refusal=(kind == kinds.REFUSAL),
+        )
     except (OSError, KeyError, TypeError, ValueError, OracleError) as exc:
         return f"error kind cannot be derived from the case files: {exc}"
     if derived != kind or mode != kinds.compare_mode(kind):
@@ -773,6 +788,8 @@ def replay_case(
         report.problems.append(f"{label}: status {live.status}, recorded {case.status}")
     if live.stdout != case.stdout:
         report.problems.append(f"{label}: stdout differs from the recording")
+    if case.error_kind == kinds.REFUSAL:
+        report.flag(kinds.REFUSAL_FLAG, f"{label} declares a refusal (exact stderr compared)")
     if kinds.compare_mode(case.error_kind) == "exact":
         if live.stderr != case.stderr:
             report.problems.append(f"{label}: stderr differs from the recording")

@@ -46,29 +46,19 @@ M3_OPERATIONS = (
 PASSTHROUGH = ("bd", "work.issue", "work.list", "work.ready")
 MUTATING = ("config.set", "config.unset")
 
-#: Error paths that CANNOT be recorded today: (args, template, cwd, exit status, stderr PREFIX the
-#: command really prints). ``test_unrecorded_error_paths_really_have_no_error_kind`` proves
-#: ``oracle_kinds.classify`` refuses every one (no ``✗ <Type>:`` token, not a bd passthrough), and
-#: the fenced ``test_unrecorded_error_paths_print_what_this_table_says`` runs each command for real,
-#: so the table cannot go stale. They need a declared ``refusal`` kind, which bh-3pt7x8.3 adds
-#: before it records them.
-UNRECORDED_ERRORS = {
-    "config.get: missing key": (("config", "get", "nope.key"), "config-host", "world", 1,
-                                "✗ nope.key is not set\n"),
-    "config.set: schema violation": (("config", "set", "work.max_commits", "notanint"),
-                                     "config-host", "world", 1,
-                                     "✗ host document invalid at work.max_commits"),
-    "config.unset: missing key": (("config", "unset", "nope.key"), "config-host", "world", 1,
-                                  "✗ nope.key is not set\n"),
-    "work.brief: missing bead": (("work", "brief", "fx-nope"), "hive-fx", "hive", 1,
-                                 "✗ no such bead: fx-nope\n"),
-    "worktree.path: no managed worktree": (("worktree", "path", "--bead", "fx-nope"), "hive-fx",
-                                           "hive", 1, "✗ no managed worktree: "),
-    "click usage error (work issue, no id)": (("work", "issue"), "hive-fx", "hive", 2,
-                                              "Usage: bh work issue"),
-    "bd passthrough disabled": (("bd", "show", "fx-aaa"), "config-host", "world", 1,
-                                "✗ `bh bd` passthrough is disabled"),
-}  # fmt: skip
+#: No error path of the M3 operations is unrecordable any more: every free-text refusal and the
+#: click usage error is a declared ``refusal`` (bh-3pt7x8.3). ``bh --version`` has no catalog
+#: operation; bh-ormz3p checks it directly.
+#: The recorded refusals: (operation, case) -> (exit status, stderr PREFIX the command prints).
+REFUSALS = {
+    ("config.get", "missing-key"): (1, "✗ nope.key is not set\n"),
+    ("config.set", "schema-violation"): (1, "✗ host document invalid at work.max_commits"),
+    ("config.unset", "missing-key"): (1, "✗ nope.key is not set\n"),
+    ("work.brief", "missing-bead"): (1, "✗ no such bead: fx-nope\n"),
+    ("worktree.path", "no-managed-worktree"): (1, "✗ no managed worktree: "),
+    ("work.issue", "usage-error-no-id"): (2, "Usage: bh work issue"),
+    ("bd", "passthrough-disabled"): (1, "✗ `bh bd` passthrough is disabled"),
+}
 
 
 def _entries(operation: str) -> dict[str, dict]:
@@ -107,8 +97,8 @@ def test_every_m3_operation_has_cases_and_a_success():
 
 def test_a_recordable_error_path_is_recorded_for_every_passthrough_operation():
     for operation in PASSTHROUGH:
-        failures = [_case(operation, n) for n in _entries(operation)]
-        failing = [c for c in failures if c.status != 0]
+        cases = {n: _case(operation, n) for n in _entries(operation)}
+        failing = [c for n, c in cases.items() if c.status != 0 and (operation, n) not in REFUSALS]
         assert failing, f"{operation} has no recorded error case"
         assert all(c.error_kind == kinds.BD_PASSTHROUGH for c in failing), operation
         assert all(c.stderr.strip() for c in failing), operation  # bd's own text, compared exactly
@@ -120,19 +110,42 @@ def test_a_missing_branch_is_recorded_as_work_show_prints_it():
     assert case.error_kind == kinds.NONE
 
 
-def test_unrecorded_error_paths_really_have_no_error_kind():
-    """Each path is refused by ``classify`` today; bh-3pt7x8.3 adds the ``refusal`` kind and
-    records them, and this test then moves with it."""
-    for _args, _template, _cwd, status, prefix in UNRECORDED_ERRORS.values():
-        with pytest.raises(kinds.UnclassifiedError):
-            kinds.classify(status, prefix + "\n")
+def test_every_free_text_error_path_is_recorded_as_a_declared_refusal():
+    for (operation, name), (status, prefix) in REFUSALS.items():
+        case = _case(operation, name)
+        assert case.error_kind == kinds.REFUSAL, (operation, name)
+        assert (case.status, case.stderr.startswith(prefix)) == (status, True), (operation, name)
+        entry = _entries(operation)[name]
+        assert entry["stderr_compare"] == "exact"  # exact stderr: the message is the contract
+    refusals = {(op, n) for op, n in _all_cases() if _case(op, n).error_kind == kinds.REFUSAL}
+    assert refusals == set(REFUSALS)
+
+
+def test_a_refusal_case_is_never_a_typed_token_or_a_bd_passthrough():
+    for operation, name in REFUSALS:
+        case = _case(operation, name)
+        assert kinds.exception_kind(case.stderr) is None
+        assert kinds.classify(case.status, case.stderr, refusal=True) == kinds.REFUSAL
+        with pytest.raises(kinds.UnclassifiedError):  # not auto-detected: it must be declared
+            kinds.classify(case.status, case.stderr)
+
+
+def test_the_click_usage_error_is_recorded_as_printed():
+    case = _case("work.issue", "usage-error-no-id")
+    assert case.status == 2 and "Error" in case.stderr and "╭" in case.stderr
+
+
+def test_the_bd_disabled_refusal_is_bh_text_not_a_bd_passthrough():
+    case = _case("bd", "passthrough-disabled")
+    assert case.error_kind == kinds.REFUSAL != kinds.BD_PASSTHROUGH
 
 
 def test_no_typed_exception_loosening_is_needed_by_this_corpus():
-    # every failure is a bd passthrough (exact stderr); nothing relies on errors-by-kind
+    # every failure is a bd passthrough or a refusal (exact stderr); none relies on by-kind
     assert {c.error_kind for op, n in _all_cases() for c in [_case(op, n)]} <= {
         kinds.NONE,
         kinds.BD_PASSTHROUGH,
+        kinds.REFUSAL,
     }
 
 
@@ -152,7 +165,7 @@ def test_a_mutating_operation_records_its_effect_on_the_host_config(operation):
     from ruamel.yaml import YAML
 
     seed = YAML(typ="safe").load((TEMPLATES / "config-host" / "config.yaml").read_text())
-    names = _entries(operation)
+    names = [n for n in _entries(operation) if (operation, n) not in REFUSALS]
     assert names
     for name in names:
         case = _case(operation, name)
@@ -463,6 +476,14 @@ def test_config_set_and_unset_record_the_raw_file_bytes_not_parsed_yaml():
     assert "  review_gate: human   # planted" in kept  # and so is the inline one
 
 
+def test_a_rejected_config_write_leaves_the_host_file_byte_identical():
+    seed = (TEMPLATES / "config-host" / "config.yaml").read_text()
+    for operation, name in (("config.set", "schema-violation"), ("config.unset", "missing-key")):
+        case = _case(operation, name)
+        assert case.fixture["effects"] == "config-bytes"
+        assert case.effects == "== host config.yaml ==\n" + seed, f"{operation}/{name}"
+
+
 def test_a_comment_dropping_or_key_reordering_config_write_fails_the_bytes_dump(tmp_path):
     world = tmp_path / "world"
     world.mkdir()
@@ -545,23 +566,24 @@ def test_the_builder_digest_follows_everything_the_world_is_built_from(monkeypat
 
 
 @FENCED
-def test_unrecorded_error_paths_print_what_this_table_says(tmp_path):
+def test_recorded_refusals_print_what_this_table_says(tmp_path):
+    """The table cannot go stale: each refusal is run for real in its recorded fixture."""
     cache = oco.TemplateCache(TEMPLATES)
-    for index, (label, (args, template, cwd, status, prefix)) in enumerate(
-        UNRECORDED_ERRORS.items()
-    ):
+    specs = {(c.operation, c.name): c for c in oco.CASES}
+    for index, ((operation, name), (status, prefix)) in enumerate(REFUSALS.items()):
+        spec = specs[(operation, name)]
         built = oco.build_case_fixture(
             tmp_path / f"{index:02d}",
-            cache.get(template),
-            oco.load_spec(TEMPLATES, template),
-            cwd=cwd,
+            cache.get(spec.template),
+            oco.load_spec(TEMPLATES, spec.template),
+            cwd=spec.cwd,
             effects="none",
             argv0=rn._default_argv0(),
         )
-        result = built.fixture.runner(list(args))
-        assert (result.status, result.stderr.startswith(prefix)) == (status, True), label
-        with pytest.raises(kinds.UnclassifiedError):
-            kinds.classify(result.status, result.stderr)
+        result = built.fixture.runner(list(spec.args))
+        assert (result.status, result.stderr.startswith(prefix)) == (status, True), name
+        assert spec.refusal
+        assert kinds.classify(result.status, result.stderr, refusal=True) == kinds.REFUSAL
 
 
 def test_unreadable_and_odd_files_in_the_scan_never_print_a_value(tmp_path, monkeypatch):
