@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +16,6 @@ import pytest
 
 from beadhive import cli_plugin_mounts
 from beadhive.adapters.cli.declarations import command_declarations, parent_declarations
-from beadhive.plugin_runtime_catalog import PLUGIN_CLI_RUNTIME_CATALOG, PLUGIN_RUNTIME_CATALOG
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -135,19 +133,14 @@ print(json.dumps(sorted(g.name for g in plugin.typer_instance.registered_groups)
     assert names["default"] == sorted(cli_plugin_mounts.PLUGIN_GROUP_IDS)
 
 
-def test_plugin_group_ids_cover_every_mountable_plugin_subtree() -> None:
-    mountable = (
-        {entry.plugin_id for entry in PLUGIN_RUNTIME_CATALOG}
-        | {entry.plugin_id for entry in PLUGIN_CLI_RUNTIME_CATALOG}
-        | {"git-workspace"}
-    )
+def test_plugin_group_ids_cover_every_catalog_plugin_subtree() -> None:
+    mountable = set(cli_plugin_mounts.PLUGIN_GROUP_IDS)
     catalog_owners = {
         row.path.split()[1]
         for row in (*command_declarations(), *parent_declarations())
-        if row.path.startswith("plugin ") and len(row.path.split()) >= 3
+        if row.path.startswith("plugin ") and len(row.path.split()) >= 2
     }
 
-    assert set(cli_plugin_mounts.PLUGIN_GROUP_IDS) == mountable
     assert catalog_owners <= mountable
 
 
@@ -159,7 +152,26 @@ def test_only_a_plugin_or_verbless_invocation_needs_the_groups(verb: str, needs:
     assert cli_plugin_mounts.verb_needs_plugin_groups(verb) is needs
 
 
-def test_entrypoint_defers_for_every_other_verb_but_not_completion() -> None:
-    source = (ROOT / "src" / "beadhive" / "cli_entrypoint.py").read_text(encoding="utf-8")
+def test_shell_completion_still_lists_the_plugin_groups(tmp_path: Path) -> None:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(tmp_path),
+        "_BH_COMPLETE": "complete_bash",
+        "COMP_WORDS": "bh plugin ",
+        "COMP_CWORD": "2",
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            'import sys; sys.argv = ["bh"]; from beadhive.cli_entrypoint import main; main()',
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,  # hang guard only
+    )
 
-    assert re.search(r"not _completing\(\) and not cli_plugin_mounts\.verb_needs", source)
+    offered = {line.split(",", 1)[-1] for line in result.stdout.splitlines()}
+    assert {"orca", "herdr", "git-workspace"} <= offered, result.stdout + result.stderr[-300:]

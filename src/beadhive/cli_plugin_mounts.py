@@ -14,21 +14,15 @@ command's behaviour, trust checks and environment do not change; nothing is exec
 
 from __future__ import annotations
 
-#: Every id that owns a ``bh plugin <id> ...`` subtree in the operation catalog: the built-in
-#: runtime plugins, the package-projected ones, and the required ``git-workspace`` dependency.
-#: ``tests/test_cli_plugin_mounts.py`` checks it against the catalog.
+from .plugin_runtime_catalog import PLUGIN_CLI_RUNTIME_CATALOG, PLUGIN_RUNTIME_CATALOG
+
+#: Every id that owns a ``bh plugin <id> ...`` subtree: the built-in runtime plugins, the
+#: package-projected ones, and the required ``git-workspace`` dependency. Derived from the static
+#: runtime catalogs (data only, no plugin import), so a new catalog entry is covered.
 PLUGIN_GROUP_IDS: frozenset[str] = frozenset(
-    {
-        "beadlog-xtdb",
-        "git-workspace",
-        "herdr",
-        "hitch",
-        "observaloop",
-        "orca",
-        "pants",
-        "repowise",
-        "tracker-github",
-    }
+    {entry.plugin_id for entry in PLUGIN_RUNTIME_CATALOG}
+    | {entry.plugin_id for entry in PLUGIN_CLI_RUNTIME_CATALOG}
+    | {"git-workspace"}
 )
 
 _deferred = False
