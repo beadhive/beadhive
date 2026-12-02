@@ -238,6 +238,7 @@ def subprocess_runner(
             [*argv0, *args],
             env=dict(env) if env is not None else None,
             cwd=cwd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,

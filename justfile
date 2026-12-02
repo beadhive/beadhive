@@ -1082,6 +1082,18 @@ bump-preview *cz_flags:
     ./scripts/next-version.sh {{ cz_flags }}
     uv run cz changelog --incremental --dry-run
 
+# THE DRIFT GATE (ADR rust-front-end-python-payload-adr.md Decision 9 rule 6, bh-0clmey). Every
+# release, patch releases included, replays the recorded corpus of each NATIVE-OWNED operation
+# against THIS tree's Python. A recording that no longer matches means Python changed and the port
+# has not followed: the bump REFUSES, naming the operation, until the port follows or the operation
+# is switched back to Python with an audit entry in tests/oracle/native-owned.json (named on the
+# verdict's first line). Run first in `just bump`, while a refusal is still free. An empty
+# `native` list (nothing is native yet) has nothing to replay and passes; a missing ownership
+# file or a native operation with no recordings FAILS. Fenced; modest parallelism by default.
+# refuse a release when a native-owned operation's Python no longer matches its recorded corpus
+check-oracle-drift *flags:
+    PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_runner.py drift --corpus tests/oracle/corpus --owners tests/oracle/native-owned.json {{ flags }}
+
 # bump version (pyproject.toml) + uv.lock + CHANGELOG.md, tag, and commit as one unit
 # (--changelog keeps them atomic — never a version bump without its changelog entry or vice
 # versa). uv.lock rides along via commitizen's pre_bump_hooks (see pyproject.toml), so the tag
@@ -1121,6 +1133,7 @@ bump-preview *cz_flags:
 # `just release` stays the one-way step.
 # BUMP: version + changelog + uv.lock + signed LOCAL tag. Nothing leaves this machine.
 bump *args:
+    just check-oracle-drift
     python3 scripts/release_transaction.py bump -- {{ args }}
     ${BH_EXEC:-bh} release attest --if-needed
 
