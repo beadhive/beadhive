@@ -469,6 +469,25 @@ starts nothing; the process starts when the slot is first used. The host passes 
 its own `plugins.<plugin_id>` settings and a scrubbed environment (`PATH`, `HOME`, locale and
 temp-directory variables), so an ambient token such as `GH_TOKEN` is not inherited.
 
+Safety rules the host enforces:
+
+- The plugin's directory, `manifest.json` and executable must be owned by the current user (or
+  root) and writable by neither group nor others, and the executable must resolve inside the
+  plugin's directory. Anything else is refused as a manifest source failure.
+- The `initialize` digest covers the manifest only. It ties the running plugin to the manifest
+  discovery validated; it does not hash the executable, so the permission rules above are what
+  protect the executable.
+- Version probes of declared executables (for example `git`) run only after discovery validated
+  the manifest, on a plain basename, with the same scrubbed environment.
+- `BH_PLUGIN_HANDSHAKE_TIMEOUT` (seconds, default 30, `0` for none) bounds the handshake and
+  `BH_PLUGIN_CALL_TIMEOUT` (default none) bounds each reply wait. A plugin that exits, hangs
+  past a deadline or sends garbage is reported as one error naming it (`✗ plugin '<id>'
+  failed: ...`, exit 1) and torn down at once.
+- A request the plugin refuses as invalid (`-32602`, for example a bytes-form path with an empty
+  identity) is reported as a worktree manager error carrying the plugin's message.
+- With the gates on, `bh doctor` and build-verify discover the process manifests too (read
+  only, nothing started), so a configured owner is not reported as missing.
+
 #### Third-party plugin settings {#third-party-plugin-settings}
 
 A third-party plugin, such as a [runtime package](RUNTIME-INTEGRATION.md#plugin-settings), owns

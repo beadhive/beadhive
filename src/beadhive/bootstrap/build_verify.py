@@ -18,8 +18,8 @@ from ..kernel.plugins import (
     BEADHIVE_COMPATIBILITY_VERSION,
     PLUGIN_KERNEL_VERSION,
     builtin_manifest_source,
-    discover_plugins,
 )
+from ..kernel.plugins.process_gate import discover_for_root
 from ..modules.config.contracts import AttestConfig
 
 
@@ -46,7 +46,7 @@ def collect_build_verify_diagnostics(
     providers: Sequence[BuildVerifierProvider] = BUILTIN_BUILD_VERIFIER_PROVIDERS,
 ) -> tuple[PluginDiagnostic, ...]:
     """Discover the selected verifier and return its stable diagnostics."""
-    discovery = discover_plugins(
+    discovery = discover_for_root(
         tuple(sources) if sources is not None else (builtin_manifest_source(),),
         config=plugin_kernel,
         beadhive_version=BEADHIVE_COMPATIBILITY_VERSION,

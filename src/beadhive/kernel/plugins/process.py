@@ -23,6 +23,9 @@ import inspect
 import itertools
 import json
 import os
+import re
+import shutil
+import stat
 import subprocess
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -66,6 +69,7 @@ __all__ = [
     "InstalledPlugin",
     "PluginCallError",
     "PluginPortError",
+    "PluginProcessError",
     "PortSpec",
     "ProcessManifestSource",
     "ProcessPlugin",
@@ -105,6 +109,14 @@ class PluginCallError(RuntimeError):
         self.data: Mapping[str, Any] = error.get("data") or {}
         kind = self.data.get("kind")
         self.kind: str | None = kind if isinstance(kind, str) else None
+
+
+class PluginProcessError(ProtocolError):
+    """The plugin process failed or broke the protocol; the message names the plugin."""
+
+    def __init__(self, plugin_id: str, problem: str) -> None:
+        super().__init__(f"plugin {plugin_id!r} failed: {problem}")
+        self.plugin_id = plugin_id
 
 
 class PluginPortError(PluginCallError):
@@ -178,7 +190,11 @@ class Connection:
     def _send(self, message: dict[str, Any]) -> None:
         if self._on_send is not None:
             self._on_send(message)
-        self.channel.send(message)
+        try:
+            self.channel.send(message)
+        except (OSError, ValueError) as exc:
+            self._broken = f"the plugin's input is closed: {exc}"
+            raise ProtocolError(self._broken) from exc
 
     def _recv(self, timeout: float | None) -> dict[str, Any]:
         if self._input is None:
@@ -188,6 +204,9 @@ class Connection:
         except ProtocolError as exc:
             self._broken = str(exc)
             raise
+        except Exception as exc:  # noqa: BLE001 - garbage or a dead pipe ends the connection
+            self._broken = f"the plugin sent an unusable message: {exc}"
+            raise ProtocolError(self._broken) from exc
         if message is None:
             self._broken = "the plugin closed its stdout"
             raise ProtocolError(self._broken)
@@ -293,6 +312,23 @@ class InstalledPlugin:
         return hashlib.sha256(self.manifest).hexdigest()
 
 
+def untrusted_reason(path: Path) -> str:
+    """Why ``path`` may not be trusted to hold a plugin, StrictModes-style; ``""`` if it may.
+
+    On POSIX a plugin's directory, manifest and executable must be owned by the current user or
+    root and writable by neither group nor others: whoever can edit them can make bh run
+    anything. Not checked where there is no POSIX ownership model (Windows).
+    """
+    if os.name != "posix":
+        return ""
+    info = path.stat()
+    if info.st_uid not in {os.geteuid(), 0}:
+        return f"{path} is owned by another user"
+    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return f"{path} is writable by group or others"
+    return ""
+
+
 def _executable_problem(directory: Path, runtime: Any) -> tuple[Path | None, str]:
     if not isinstance(runtime, dict):
         return None, "the manifest declares no runtime"
@@ -309,7 +345,14 @@ def _executable_problem(directory: Path, runtime: Any) -> tuple[Path | None, str
     path = directory / name
     if not path.is_file() or not os.access(path, os.X_OK):
         return None, f"runtime.executable {name!r} is not an executable file in {directory}"
-    return path, ""
+    resolved = path.resolve()
+    if not resolved.is_relative_to(directory.resolve()):
+        return None, f"runtime.executable {name!r} resolves outside the plugin directory"
+    for checked in (directory, directory / "manifest.json", resolved):
+        reason = untrusted_reason(checked)
+        if reason:
+            return None, reason
+    return resolved, ""
 
 
 @dataclass
@@ -408,22 +451,33 @@ class ProcessManifestSource:
         return SourceRead(tuple(documents), tuple(diagnostics))
 
 
+_EXECUTABLE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+
 def probe_executable_versions(names: Iterable[str]) -> dict[str, str]:
     """``name -> x.y.z`` for each executable on PATH whose ``--version`` prints one.
 
-    Discovery checks a manifest's declared executables against these; an absent or unparsable
-    one is simply missing, which discovery reports as its own diagnostic.
+    Call it only with names a validated manifest declared. It still refuses anything that is
+    not a plain basename (never a path), looks it up on the scrubbed ``PATH`` and runs it with
+    the scrubbed environment, so a probe child sees no ambient secret. An absent or unparsable
+    executable is simply missing, which discovery reports as its own diagnostic.
     """
-    import re
-    import shutil
-
+    env = _scrubbed_environment()
     found: dict[str, str] = {}
     for name in sorted(set(names)):
-        if shutil.which(name) is None:
+        if _EXECUTABLE_NAME.fullmatch(name) is None:
+            continue
+        located = shutil.which(name, path=env.get("PATH"))
+        if located is None:
             continue
         try:
-            out = subprocess.run(  # noqa: S603 - a name the manifest declared, no shell
-                [name, "--version"], capture_output=True, text=True, timeout=30, check=False
+            out = subprocess.run(  # noqa: S603 - a validated basename, no shell
+                [located, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+                env=env,
             ).stdout
         except (OSError, subprocess.SubprocessError):
             continue
@@ -459,6 +513,7 @@ class ProcessPlugin:
         reverse: Mapping[str, ReverseHandler] | None = None,
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        handshake_timeout: float | None = 30.0,
         shutdown_timeout: float = 10.0,
     ) -> None:
         self.installed = installed
@@ -468,6 +523,7 @@ class ProcessPlugin:
         self.reverse = dict(reverse or {})
         self.env = dict(env) if env is not None else _scrubbed_environment()
         self.timeout = timeout
+        self.handshake_timeout = handshake_timeout
         self.shutdown_timeout = shutdown_timeout
         self.serves: dict[str, Any] = {}
         self._process: subprocess.Popen[bytes] | None = None
@@ -483,13 +539,16 @@ class ProcessPlugin:
         with self._lock:
             if self._connection is not None:
                 return self.serves
-            process = subprocess.Popen(  # noqa: S603 - the executable is a manifest basename
-                [str(self.installed.executable)],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                cwd=self.installed.directory,
-                env=self.env,
-            )
+            try:
+                process = subprocess.Popen(  # noqa: S603 - the executable is a manifest basename
+                    [str(self.installed.executable)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    cwd=self.installed.directory,
+                    env=self.env,
+                )
+            except OSError as exc:
+                raise PluginProcessError(self.installed.plugin_id, f"cannot start: {exc}") from exc
             assert process.stdin is not None and process.stdout is not None
             connection = Connection(
                 StdioChannel(process.stdout, process.stdin),
@@ -499,6 +558,12 @@ class ProcessPlugin:
             self._process, self._connection = process, connection
             try:
                 self._handshake(connection)
+            except PluginProcessError:
+                self._shutdown(polite=False)
+                raise
+            except ProtocolError as exc:
+                self._shutdown(polite=False)
+                raise PluginProcessError(self.installed.plugin_id, str(exc)) from exc
             except BaseException:
                 self._shutdown(polite=False)
                 raise
@@ -520,7 +585,7 @@ class ProcessPlugin:
 
     def _handshake(self, connection: Connection) -> None:
         params = self.initialize_params()
-        result = connection.call("initialize", params)
+        result = connection.call("initialize", params, timeout=self.handshake_timeout)
         if result.get("protocol") != PROTOCOL:
             raise ProtocolError(f"the plugin answered protocol {result.get('protocol')!r}")
         if result.get("plugin_id") != self.installed.plugin_id:
@@ -539,7 +604,19 @@ class ProcessPlugin:
         return self._connection
 
     def call(self, method: str, params: Mapping[str, Any] | None = None, **kwargs: Any) -> Any:
-        return self.connection.call(method, params, **kwargs)
+        """Call the plugin; a failed or protocol-breaking process raises ``PluginProcessError``.
+
+        The broken process is torn down at once, without the polite shutdown wait.
+        """
+        connection = self.connection
+        try:
+            return connection.call(method, params, **kwargs)
+        except PluginProcessError:
+            raise
+        except ProtocolError as exc:
+            with self._lock:
+                self._shutdown(polite=False)
+            raise PluginProcessError(self.installed.plugin_id, str(exc)) from exc
 
     def close(self) -> int | None:
         """Shut the plugin down; the exit status of the process, ``None`` if never started."""
@@ -557,6 +634,8 @@ class ProcessPlugin:
                 connection.call("shutdown", {}, timeout=self.shutdown_timeout)
             except (ProtocolError, PluginCallError, OSError):
                 pass
+        if not polite:
+            process.kill()  # a broken or refused plugin: the one process this host started
         try:
             process.stdin.close()  # EOF: the plugin's cue to exit, whether or not it replied
         except OSError:

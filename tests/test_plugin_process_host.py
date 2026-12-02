@@ -20,7 +20,6 @@ import importlib.util
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import threading
@@ -51,7 +50,7 @@ from beadhive.modules.worktrees.process_manager import (
     process_worktree_manager,
 )
 from beadhive_plugins.wire import ProtocolError, WireValueError, from_wire
-from beadhive_plugins.worktree_slots import WorktreeManager
+from beadhive_plugins.worktree_slots import WORKTREE_MANAGER, WorktreeManager
 from beadhive_worktrees import NativeGitWorktreeManager
 from beadhive_worktrees.domain import (
     WorktreeHandle,
@@ -227,13 +226,14 @@ def _install(root: Path, plugin_id: str, manifest: dict[str, Any], body: str = "
     executable = directory / str(manifest.get("runtime", {}).get("executable", "plugin"))
     if "/" not in executable.name:
         executable.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-        executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
+        executable.chmod(0o755)
+    directory.chmod(0o755)  # explicit: the host refuses group- or world-writable plugin files
+    (directory / "manifest.json").chmod(0o644)
     return directory
 
 
 def _manifest(plugin_id: str, **runtime: Any) -> dict[str, Any]:
     document = json.loads(REC._manifest(plugin_id, ["worktree.manager"], "p", "x"))
-    document["compatibility"]["beadhive"]["minimum_inclusive"] = "0.15.0"
     document["runtime"] = {"protocol": "bh-plugin/1", "executable": "plugin", **runtime}
     return document
 
@@ -312,10 +312,24 @@ spec = importlib.util.spec_from_file_location("record_plugin_conformance", {scri
 rec = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = rec
 spec.loader.exec_module(rec)
-manifest = (Path(__file__).resolve().parent / "manifest.json").read_bytes()
-raise SystemExit(
-    rec._worktree_plugin(manifest).serve(rec.StdioChannel(sys.stdin.buffer, sys.stdout.buffer))
-)
+here = Path(__file__).resolve().parent
+manifest = (here / "manifest.json").read_bytes()
+server = rec._worktree_plugin(manifest)
+channel = rec.StdioChannel(sys.stdin.buffer, sys.stdout.buffer)
+mode = (here / "mode").read_text().strip() if (here / "mode").exists() else ""
+if mode == "hang":  # never answers initialize
+    sys.stdin.buffer.read()
+    raise SystemExit(0)
+if mode:
+    first = channel.recv()
+    channel.send(server._initialize(first["id"], first["params"]))
+    if mode == "garbage":  # a non-JSON line in reply to the next request
+        channel.recv()
+        sys.stdout.buffer.write(b"not json\\n")
+        sys.stdout.buffer.flush()
+        sys.stdin.buffer.read()
+    raise SystemExit(0)  # mode "exit": gone right after the handshake
+raise SystemExit(server.serve(channel))
 """
 
 
@@ -325,13 +339,13 @@ def plugin_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     if len(sys.executable) > 100:
         pytest.skip("the interpreter path is too long for a shebang line")
     root = tmp_path / "plugins"
-    manifest = json.loads(REC.SESSIONS[0].manifest_text)
-    manifest["compatibility"]["beadhive"]["minimum_inclusive"] = "0.15.0"
+    manifest = json.loads(REC.SESSIONS[0].manifest_text)  # compatibility.beadhive >= 0.42.0
     directory = _install(root, PLUGIN_ID, manifest, LAUNCHER.format(script=str(SCRIPT)))
     # The launcher reads the exact bytes the host validated; the digest ties them together.
     (directory / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    (directory / "manifest.json").chmod(0o644)
     # ``_install`` names the executable after the manifest's runtime (the plugin id).
     monkeypatch.setenv(process_policy.PLUGIN_PATH_ENV, str(root))
     yield root
@@ -486,7 +500,12 @@ def test_a_plugin_that_refuses_the_host_is_refused_with_its_code(plugin_root: Pa
 
 def test_close_ends_the_plugin_and_its_reader_thread(plugin_root: Path) -> None:
     """The reference plugin exits only at EOF after its shutdown reply: close sends it."""
-    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    plugin = ProcessPlugin(
+        _installed(plugin_root),
+        host=FIXTURE_IDENTITY,
+        timeout=WATCHDOG,
+        shutdown_timeout=WATCHDOG,  # a hang guard: the clean path never waits on it
+    )
     plugin.start()
     connection = plugin.connection
     assert plugin.close() == 0
@@ -564,3 +583,191 @@ def test_the_stub_directory_listing_never_starts_a_process(
     monkeypatch.setattr(subprocess, "Popen", refuse)
     read = ProcessManifestSource([plugin_root], frozenset({PLUGIN_ID})).read(allow_external=True)
     assert len(read.documents) == 1
+
+
+# -- review round 1 ------------------------------------------------------------------------------
+
+
+def _set_mode(plugin_root: Path, mode: str) -> None:
+    (plugin_root / PLUGIN_ID / "mode").write_text(mode, encoding="utf-8")
+
+
+def _tool(directory: Path, name: str, body: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_the_version_probe_runs_a_basename_with_no_ambient_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B1: the probe child sees a planted dummy variable as absent; the answer proves it."""
+    monkeypatch.setenv("BH_PLANTED_DUMMY", "not-a-real-secret")
+    _tool(
+        tmp_path / "bin",
+        "probe-tool",
+        "import os\nprint('9.9.9' if 'BH_PLANTED_DUMMY' in os.environ else '1.2.3')\n",
+    )
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    assert host.probe_executable_versions(["probe-tool"]) == {"probe-tool": "1.2.3"}
+
+
+def test_the_version_probe_never_runs_a_path(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    tool = _tool(tmp_path / "bin", "tool", f"open({str(marker)!r}, 'w').close()\nprint('1.0.0')\n")
+    assert host.probe_executable_versions([str(tool), "../bin/tool", "bin/tool"]) == {}
+    assert not marker.exists()
+
+
+def test_a_manifest_naming_a_path_as_an_executable_is_refused_before_anything_runs(
+    plugin_root: Path, tmp_path: Path
+) -> None:
+    marker = tmp_path / "ran"
+    tool = _tool(tmp_path / "evil", "tool", f"open({str(marker)!r}, 'w').close()\nprint('1.0.0')\n")
+    manifest_path = plugin_root / PLUGIN_ID / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["security"]["executables"] = [
+        {
+            "name": str(tool),
+            "required": True,
+            "version": manifest["security"]["executables"][0]["version"],
+        }
+    ]
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+    with pytest.raises(ProcessSelectionError):
+        process_worktree_manager(_config())
+    assert not marker.exists()
+
+
+def test_a_plugin_that_never_answers_the_handshake_is_cut_off(plugin_root: Path) -> None:
+    """S1: the deadline is configurable; the plugin never answers, so the outcome is fixed."""
+    _set_mode(plugin_root, "hang")
+    plugin = ProcessPlugin(
+        _installed(plugin_root),
+        host=FIXTURE_IDENTITY,
+        handshake_timeout=0.2,
+        shutdown_timeout=WATCHDOG,
+    )
+    with pytest.raises(host.PluginProcessError, match=f"plugin '{PLUGIN_ID}' failed"):
+        plugin.start()
+    assert not plugin.started
+
+
+def test_the_handshake_deadline_comes_from_the_environment(
+    plugin_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_mode(plugin_root, "hang")
+    monkeypatch.setenv("BH_PLUGIN_HANDSHAKE_TIMEOUT", "0.2")
+    with pytest.raises(ProcessSelectionError, match="failed to start"):
+        process_worktree_manager(_config())
+    monkeypatch.setenv("BH_PLUGIN_HANDSHAKE_TIMEOUT", "soon")
+    with pytest.raises(ProcessSelectionError, match="BH_PLUGIN_HANDSHAKE_TIMEOUT"):
+        process_worktree_manager(_config())
+
+
+def test_other_roots_do_not_report_a_configured_process_owner_as_missing(
+    plugin_root: Path,
+) -> None:
+    """S2: with the gate on, a root that binds nothing still sees the owner, and no error."""
+    from beadhive.kernel.plugins import builtin_manifest_source
+    from beadhive.kernel.plugins.process_gate import discover_for_root
+
+    kernel = _config()["plugin_kernel"]
+    common = {
+        "beadhive_version": "0.15.1",
+        "kernel_version": "1.0.0",
+    }
+    seen = discover_for_root([builtin_manifest_source()], config=kernel, **common)
+    assert seen.owner_of(WORKTREE_MANAGER) == PLUGIN_ID
+    assert seen.errors == ()
+    closed = dict(kernel, allow_external_entry_points=False)
+    refused = discover_for_root([builtin_manifest_source()], config=closed, **common)
+    assert any("no available provider" in d.detail for d in refused.errors)
+
+
+def test_a_process_plugin_is_checked_against_the_running_host_version() -> None:
+    """S3: the manifest minimum (0.42.0) is judged by the real version, not the 0.15.1 constant."""
+    version = process_policy.discovery_beadhive_version()
+    assert version == process_policy.host_identity().beadhive
+    assert tuple(int(p) for p in version.split(".")[:2]) >= (0, 42)
+
+
+@pytest.mark.parametrize("mode", ["exit", "garbage"])
+def test_a_plugin_that_fails_mid_session_is_one_error_naming_it(
+    plugin_root: Path, mode: str
+) -> None:
+    """S4: gone after the handshake, or garbage mid-call: ✗-able error, no polite wait."""
+    _set_mode(plugin_root, mode)
+    manager = process_worktree_manager(_config())
+    main = _repository(plugin_root.parent)
+    spec = WorktreeSpec(main, "wt/x", plugin_root.parent / "wt-x", "main", "x")
+    with pytest.raises(WorktreeManagerError, match=f"plugin '{PLUGIN_ID}' failed"):
+        manager.create(spec)
+    assert not (plugin_root.parent / "wt-x").exists()
+    plugin = process_policy.POOL._plugins[PLUGIN_ID]
+    assert not plugin.started  # torn down at once
+
+
+def test_the_worktree_root_prints_the_failure_and_exits_nonzero(
+    plugin_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import typer
+
+    from beadhive import worktree
+
+    _set_mode(plugin_root, "exit")
+    with pytest.raises(typer.Exit) as raised:
+        worktree._do_add(
+            _config(),
+            {"prefix": "t"},
+            _repository(plugin_root.parent),
+            "wt/y",
+            plugin_root.parent / "wt-y",
+            new_branch=True,
+        )
+    assert raised.value.exit_code == 1
+    assert f"✗ plugin '{PLUGIN_ID}' failed" in capsys.readouterr().err
+
+
+def test_an_executable_resolving_outside_the_plugin_directory_is_refused(tmp_path: Path) -> None:
+    """S5."""
+    outside = _tool(tmp_path / "elsewhere", "real", "")
+    directory = _install(tmp_path / "plugins", "alpha", _manifest("alpha"))
+    (directory / "plugin").unlink()
+    (directory / "plugin").symlink_to(outside)
+    read = ProcessManifestSource([tmp_path / "plugins"], frozenset({"alpha"})).read(
+        allow_external=True
+    )
+    assert read.documents == ()
+    assert "resolves outside the plugin directory" in read.diagnostics[0].detail
+
+
+@pytest.mark.parametrize("target", ["directory", "manifest", "executable"])
+@pytest.mark.parametrize("mode", [0o775, 0o757])
+def test_group_or_world_writable_plugin_files_are_refused(
+    tmp_path: Path, target: str, mode: int
+) -> None:
+    directory = _install(tmp_path, "alpha", _manifest("alpha"))
+    path = {
+        "directory": directory,
+        "manifest": directory / "manifest.json",
+        "executable": directory / "plugin",
+    }[target]
+    path.chmod(mode)
+    read = ProcessManifestSource([tmp_path], frozenset({"alpha"})).read(allow_external=True)
+    assert read.documents == ()
+    assert "writable by group or others" in read.diagnostics[0].detail
+
+
+def test_a_foreign_owned_plugin_file_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root owns everything it may trust")
+    directory = _install(tmp_path, "alpha", _manifest("alpha"))
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(directory).st_uid + 1)
+    read = ProcessManifestSource([tmp_path], frozenset({"alpha"})).read(allow_external=True)
+    assert read.documents == ()
+    assert "owned by another user" in read.diagnostics[0].detail

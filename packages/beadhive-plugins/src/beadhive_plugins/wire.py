@@ -1,8 +1,9 @@
 """The bh-plugin/1 wire layer: framing, the path escape, the payload codec and full-duplex reads.
 
-Stdlib only. Both sides of the protocol use it: the host (``beadhive_plugins.process``) and the
-reference plugin and recorder in ``scripts/record_plugin_conformance.py``, which this module was
-factored out of (bh-icjn2i) so the product host and the conformance reference cannot diverge.
+Stdlib only. Both sides of the protocol use it: the host (``beadhive.kernel.plugins.process``)
+and the reference plugin and recorder in
+``scripts/record_plugin_conformance.py``, which this module was factored out of (bh-icjn2i) so
+the product host and the conformance reference cannot diverge.
 The rules are in ``docs/schemas/wire/README.md`` under "bh-plugin/1".
 """
 

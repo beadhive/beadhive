@@ -43,6 +43,7 @@ from .kernel.plugins import (
     discover_plugins,
     parse_kernel_config,
 )
+from .kernel.plugins.process_gate import discover_for_root
 from .kernel.telemetry import SemanticTelemetryPort
 from .plugin_runtime_catalog import PLUGIN_CLI_RUNTIME_CATALOG, PLUGIN_RUNTIME_MODULES
 
@@ -188,7 +189,7 @@ def _compose(
         allow_external_entry_points=policy.allow_external_entry_points,
     )
     return _CompatibilityComposition(
-        discover_plugins(
+        discover_for_root(
             [builtin_manifest_source()],
             config=merged_policy,
             beadhive_version=BEADHIVE_COMPATIBILITY_VERSION,
