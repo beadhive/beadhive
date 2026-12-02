@@ -101,6 +101,24 @@ INHERITED_ENVIRONMENT = (
 )
 
 
+def _is_id(value: Any) -> bool:
+    """A JSON-RPC id as bh-plugin/1 types it: an integer, never a bool or a float."""
+    return type(value) is int
+
+
+def _error_problem(error: Any) -> str:
+    """Why a JSON-RPC ``error`` member is malformed, ``""`` if it is well formed."""
+    if not isinstance(error, dict):
+        return "error is not an object"
+    if type(error.get("code")) is not int:
+        return "error.code is not an integer"
+    if not isinstance(error.get("message", ""), str):
+        return "error.message is not a string"
+    if error.get("data") is not None and not isinstance(error["data"], dict):
+        return "error.data is not an object"
+    return ""
+
+
 class PluginCallError(RuntimeError):
     """The plugin answered a request with a JSON-RPC error: ``code`` and ``kind`` survive."""
 
@@ -118,6 +136,7 @@ class PluginProcessError(ProtocolError):
     def __init__(self, plugin_id: str, problem: str) -> None:
         super().__init__(f"plugin {plugin_id!r} failed: {problem}")
         self.plugin_id = plugin_id
+        self.problem = problem
 
 
 class PluginPortError(PluginCallError):
@@ -241,7 +260,7 @@ class Connection:
                 reply = self._recv(timeout)
                 kind = reply.get("method")
                 if kind is None:
-                    if reply.get("id") != rid:
+                    if not _is_id(reply.get("id")) or reply.get("id") != rid:
                         self._broken = f"a response to unknown request {reply.get('id')!r}"
                         raise ProtocolError(self._broken)
                     return reply
@@ -257,6 +276,9 @@ class Connection:
                         self._send(note("reader/credit", {"request": rid, "batches": consumed}))
                         consumed = 0
                 elif "id" in reply:
+                    if not _is_id(reply["id"]):
+                        self._broken = "a reverse request has an id that is not an integer"
+                        raise ProtocolError(self._broken)
                     self._send(self._serve(reply, rid))
 
     def call(
@@ -270,6 +292,10 @@ class Connection:
         """:meth:`request`, returning the result or raising :class:`PluginCallError`."""
         reply = self.request(method, params, on_items=on_items, timeout=timeout)
         if "error" in reply:
+            problem = _error_problem(reply["error"])
+            if problem:
+                self._broken = f"the plugin sent a malformed error member: {problem}"
+                raise ProtocolError(self._broken)
             raise PluginCallError(reply["error"])
         return reply.get("result")
 
@@ -326,15 +352,33 @@ def untrusted_reason(path: Path, *, ancestor: bool = False) -> str:
         return ""
     info = path.stat()
     trusted_owners = {os.geteuid(), 0}
-    if ancestor:
-        trusted_owners.add(_overflow_uid())  # root as seen from a user namespace (a sandbox)
+    if ancestor and _in_user_namespace():
+        # An owner the sandbox cannot map shows as the overflow uid: root outside it. On a real
+        # host that uid is an ordinary account, so it is trusted only inside a user namespace.
+        trusted_owners.add(_overflow_uid())
     if info.st_uid not in trusted_owners:
         return f"{path} is owned by another user"
     if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
         if ancestor and info.st_mode & stat.S_ISVTX and info.st_uid != os.geteuid():
             return ""
-        return f"{path} is writable by group or others"
+        return f"{path} is writable by group or others (fix: chmod g-w,o-w {path})"
     return ""
+
+
+def _non_initial_uid_map(text: str) -> bool:
+    """Whether a ``/proc/<pid>/uid_map`` is not the initial namespace's identity map."""
+    return [line.split() for line in text.splitlines() if line.strip()] != [
+        ["0", "0", "4294967295"]
+    ]
+
+
+def _in_user_namespace() -> bool:
+    """Whether this process runs in a non-initial user namespace (a sandbox or container)."""
+    try:
+        with open("/proc/self/uid_map", encoding="ascii") as handle:
+            return _non_initial_uid_map(handle.read())
+    except OSError:
+        return False
 
 
 def _overflow_uid() -> int:
@@ -374,10 +418,16 @@ def trust_problem(directory: Path, executable: Path) -> str:
         home: Path | None = Path.home().resolve()
     except (RuntimeError, OSError):
         home = None
-    for parent in real.parents:
-        checks.append((parent, True))
-        if parent == home:
-            break
+
+    def walk(start: Path) -> None:
+        for parent in (start, *start.parents):
+            checks.append((parent, True))
+            if parent == home:
+                break
+
+    walk(real.parent)
+    if directory.is_symlink():  # the directory holding the link is as trusted as the target
+        walk(directory.parent.resolve())
     for path, ancestor in checks:
         reason = untrusted_reason(path, ancestor=ancestor)
         if reason:
@@ -611,6 +661,16 @@ class ProcessPlugin:
         self._shutdown(polite=False)
         return failure
 
+    def _again(self) -> PluginProcessError:
+        """A fresh error for a plugin that already failed, caused by the stored one.
+
+        Raising the stored object again would grow its traceback on every re-raise.
+        """
+        assert self._failure is not None
+        error = PluginProcessError(self._failure.plugin_id, self._failure.problem)
+        error.__cause__ = self._failure
+        return error
+
     @property
     def failure(self) -> PluginProcessError | None:
         """The error that ended this plugin, re-raised by every later use (no respawn)."""
@@ -624,7 +684,7 @@ class ProcessPlugin:
         """
         with self._lock:
             if self._failure is not None:
-                raise self._failure
+                raise self._again()
             if self._connection is not None:
                 return self.serves
             problem = installed_problem(self.installed)
@@ -698,6 +758,8 @@ class ProcessPlugin:
         The broken process is torn down at once, without the polite shutdown wait.
         """
         connection = self.connection
+        if self._failure is not None:
+            raise self._again()
         try:
             return connection.call(method, params, **kwargs)
         except PluginProcessError:

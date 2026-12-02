@@ -491,9 +491,14 @@ Safety rules the host enforces:
 - A plugin that fails (exits, hangs, or sends an invalid reply) stays failed for the life of the
   bh process: later calls raise the same error and the plugin is not respawned.
 - The plugin's directory, every directory between it and the executable, and every ancestor of
-  the plugin directory up to your home directory must be trusted: owned by you or root, and not
-  writable by group or others (a root-owned sticky directory such as `/tmp` is accepted as an
-  ancestor). These checks are repeated immediately before every spawn.
+  the plugin directory must be trusted: owned by you or root, and not writable by group or
+  others. The ancestor walk ends at your home directory when the plugin root is inside it, and
+  otherwise goes all the way to `/`. A sticky directory that is not yours (`/tmp`) is accepted as
+  an ancestor. Inside a user namespace (a container or sandbox) an owner the kernel cannot map
+  (the overflow uid, `nobody`) counts as root there; on a normal host it does not. A plugin
+  directory that is a symlink is judged by its target, and the directory holding the link is
+  checked as well. The checks are repeated immediately before every spawn. If a refusal says
+  "writable by group or others" because your umask is `002`, run the `chmod g-w,o-w` it prints.
 
 #### Third-party plugin settings {#third-party-plugin-settings}
 

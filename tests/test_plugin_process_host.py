@@ -324,6 +324,22 @@ channel = rec.StdioChannel(sys.stdin.buffer, sys.stdout.buffer)
 if mode == "hang":  # never answers initialize
     sys.stdin.buffer.read()
     raise SystemExit(0)
+if mode in ("rawinit", "rawcall"):  # one raw reply line, from raw.json, RID is the request id
+    first = channel.recv()
+    raw = (here / "raw.json").read_text()
+
+    def say(request):
+        line = raw.replace("RID", str(request["id"])) + "\\n"
+        sys.stdout.buffer.write(line.encode())
+        sys.stdout.buffer.flush()
+
+    if mode == "rawinit":
+        say(first)
+    else:
+        channel.send(server._initialize(first["id"], first["params"]))
+        say(channel.recv())
+    sys.stdin.buffer.read()
+    raise SystemExit(0)
 if mode in ("nullinit", "noserves"):
     first = channel.recv()
     reply = server._initialize(first["id"], first["params"])
@@ -823,7 +839,9 @@ def test_a_failed_plugin_stays_failed_and_is_never_respawned(
         plugin.call("ping", {})
     with pytest.raises(host.PluginProcessError):
         plugin.start()
-    assert second.value is first.value is plugin.failure
+    assert first.value is plugin.failure
+    assert second.value.__cause__ is plugin.failure  # a fresh error, caused by the stored one
+    assert str(second.value) == str(first.value)
     assert len(started) == 1
 
 
@@ -1048,3 +1066,160 @@ def test_reader_items_for_a_request_that_is_not_a_read_break_the_connection() ->
     thread.join(WATCHDOG)
     host_end.close()
     assert connection.broken is not None
+
+
+# -- review round 3 ------------------------------------------------------------------------------
+
+ERROR_SHAPES = [
+    '"boom"',
+    "null",
+    "[1]",
+    '{"code":-32001,"message":"m","data":"text"}',
+    '{"code":-32001,"message":"m","data":[1]}',
+    '{"code":"abc","message":"m"}',
+    '{"code":1e400,"message":"m"}',
+    '{"code":true,"message":"m"}',
+    '{"code":-1.5,"message":"m"}',
+    '{"code":-1,"message":5}',
+    "{}",
+]
+
+
+def _raw(plugin_root: Path, mode: str, line: str) -> None:
+    _set_mode(plugin_root, mode)
+    (plugin_root / PLUGIN_ID / "raw.json").write_text(line, encoding="utf-8")
+
+
+@pytest.mark.parametrize("shape", ERROR_SHAPES)
+def test_a_malformed_error_member_is_a_recorded_failure_naming_the_plugin(
+    plugin_root: Path, shape: str
+) -> None:
+    _raw(plugin_root, "rawcall", '{"jsonrpc":"2.0","id":RID,"error":' + shape + "}")
+    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    with pytest.raises(host.PluginProcessError, match=f"plugin '{PLUGIN_ID}' failed.*malformed"):
+        plugin.call("ping", {})
+    assert plugin.failure is not None and not plugin.started
+    with pytest.raises(host.PluginProcessError):  # and it stays failed
+        plugin.call("ping", {})
+
+
+@pytest.mark.parametrize("shape", ERROR_SHAPES)
+def test_a_malformed_error_member_during_initialize_is_the_same_failure(
+    plugin_root: Path, shape: str
+) -> None:
+    _raw(plugin_root, "rawinit", '{"jsonrpc":"2.0","id":RID,"error":' + shape + "}")
+    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    with pytest.raises(host.PluginProcessError, match=f"plugin '{PLUGIN_ID}' failed.*malformed"):
+        plugin.start()
+    assert plugin.failure is not None
+    with pytest.raises(host.PluginProcessError):
+        plugin.start()
+
+
+def test_a_well_formed_error_still_reports_its_code_and_kind(plugin_root: Path) -> None:
+    _raw(
+        plugin_root,
+        "rawcall",
+        '{"jsonrpc":"2.0","id":RID,"error":{"code":-32001,"message":"m","data":{"kind":"K"}}}',
+    )
+    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    with pytest.raises(PluginCallError) as refused:
+        plugin.call("ping", {})
+    assert (refused.value.code, refused.value.kind) == (-32001, "K")
+    assert plugin.failure is None
+    plugin.close()
+
+
+@pytest.mark.parametrize("ident", ["true", "1.0", '"2"', "null"])
+def test_a_reply_id_that_is_not_an_integer_is_refused(plugin_root: Path, ident: str) -> None:
+    """``true == 1`` and ``1.0 == 1`` in Python; neither is the id the host sent."""
+    _raw(plugin_root, "rawcall", '{"jsonrpc":"2.0","id":' + ident + ',"result":{}}')
+    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    with pytest.raises(host.PluginProcessError, match="unknown request"):
+        plugin.call("ping", {})
+
+
+def test_a_failed_plugin_does_not_grow_its_stored_traceback(plugin_root: Path) -> None:
+    import traceback
+
+    _set_mode(plugin_root, "exit")
+    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    with pytest.raises(host.PluginProcessError):
+        plugin.call("ping", {})
+    assert plugin.failure is not None
+    depth = len(traceback.extract_tb(plugin.failure.__traceback__))
+    for _ in range(3):
+        with pytest.raises(host.PluginProcessError):
+            plugin.call("ping", {})
+    assert len(traceback.extract_tb(plugin.failure.__traceback__)) == depth
+
+
+def test_the_directory_holding_a_plugin_link_must_be_trusted_too(tmp_path: Path) -> None:
+    """A writable, non-sticky root lets anyone repoint the link, whatever it points at."""
+    target = _install(tmp_path / "store", "alpha", _manifest("alpha"))
+    root = tmp_path / "plugins"
+    root.mkdir()
+    (root / "alpha").symlink_to(target)
+    root.chmod(0o777)
+    read = ProcessManifestSource([root], frozenset({"alpha"})).read(allow_external=True)
+    assert read.documents == ()
+    assert str(root) in read.diagnostics[0].detail
+    assert "chmod g-w,o-w" in read.diagnostics[0].detail
+    root.chmod(0o755)
+    again = ProcessManifestSource([root], frozenset({"alpha"})).read(allow_external=True)
+    assert [d.provenance.source_name for d in again.documents] == ["alpha"]
+
+
+def test_the_overflow_uid_is_trusted_only_inside_a_user_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = os.stat(tmp_path).st_uid
+    monkeypatch.setattr(os, "geteuid", lambda: mine + 1)
+    monkeypatch.setattr(host, "_overflow_uid", lambda: mine)
+    monkeypatch.setattr(host, "_in_user_namespace", lambda: False)
+    assert "owned by another user" in host.untrusted_reason(tmp_path, ancestor=True)
+    monkeypatch.setattr(host, "_in_user_namespace", lambda: True)
+    assert host.untrusted_reason(tmp_path, ancestor=True) == ""
+    assert "owned by another user" in host.untrusted_reason(tmp_path)  # never for the plugin
+
+
+def test_the_uid_map_decides_whether_this_is_a_user_namespace() -> None:
+    assert not host._non_initial_uid_map("         0          0 4294967295\n")
+    assert host._non_initial_uid_map("         0       1000          1\n")
+    assert host._non_initial_uid_map("         0          0 1\n")
+
+
+def test_a_sticky_directory_that_is_not_yours_is_an_ancestor_anchor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    mine = os.stat(shared).st_uid
+    # your own sticky, world-writable directory is not an anchor: you could be swapped out of it
+    assert "writable by group or others" in host.untrusted_reason(shared, ancestor=True)
+    # root's is (``/tmp``): model root as another uid the host trusts
+    monkeypatch.setattr(os, "geteuid", lambda: mine + 1)
+    monkeypatch.setattr(host, "_in_user_namespace", lambda: True)
+    monkeypatch.setattr(host, "_overflow_uid", lambda: mine)
+    assert host.untrusted_reason(shared, ancestor=True) == ""
+    shared.chmod(0o777)  # not sticky: refused whoever owns it
+    assert "writable by group or others" in host.untrusted_reason(shared, ancestor=True)
+
+
+def test_the_ancestor_walk_stops_at_the_home_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    above = tmp_path / "above"
+    home = above / "home"
+    directory = _install(home / "plugins", "alpha", _manifest("alpha"))
+    home.chmod(0o755)
+    above.chmod(0o777)  # writable, and above home: out of scope
+    executable = directory / "plugin"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    assert host.trust_problem(directory, executable) == ""
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "elsewhere"))
+    assert str(above) in host.trust_problem(directory, executable)  # outside home: to /
+    home.chmod(0o777)  # at home and below it is checked
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    assert str(home) in host.trust_problem(directory, executable)
