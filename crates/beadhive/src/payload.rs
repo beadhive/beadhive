@@ -57,8 +57,9 @@
 //!
 //! When the payload cannot be installed or started at all (no uv, a failed download or
 //! install, no home directory, a first-run lock wait that outlasted its limit), the shim
-//! exits 69 (`EX_UNAVAILABLE`), as before. A downloaded uv whose sha256 is not the pinned
-//! one is refused with 74 (`EX_IOERR`) (`crate::acquire`); nothing from it is run.
+//! exits 69 (`EX_UNAVAILABLE`), as before. With the off-by-default `uv-download` feature,
+//! a downloaded uv whose sha256 is not the pinned one is refused with 74 (`EX_IOERR`)
+//! (`crate::acquire`); nothing from it is run.
 //!
 //! # The lock wait is bounded
 //!
@@ -83,7 +84,9 @@ pub const PYTHON_MINOR: &str = "3.12";
 /// Exit code when the payload cannot be installed, found or started (`EX_UNAVAILABLE`).
 pub const EXIT_PAYLOAD_UNAVAILABLE: u8 = 69;
 
-/// Exit code when a downloaded uv fails its sha256 check (`EX_IOERR`).
+/// Exit code when a downloaded uv fails its sha256 check (`EX_IOERR`); `uv-download`
+/// only.
+#[cfg(feature = "uv-download")]
 pub const EXIT_UV_REJECTED: u8 = 74;
 
 /// How often a bounded lock wait looks at the lock again.
@@ -221,6 +224,7 @@ pub enum PayloadError {
     /// The payload could not be installed or reached.
     Unavailable(String),
     /// The downloaded uv's sha256 is not the pinned one; nothing from it was run.
+    #[cfg(feature = "uv-download")]
     UvRejected(String),
 }
 
@@ -231,6 +235,7 @@ impl PayloadError {
         match self {
             Self::Refused { refusal, .. } => refusal.exit_code(),
             Self::Unavailable(_) => EXIT_PAYLOAD_UNAVAILABLE,
+            #[cfg(feature = "uv-download")]
             Self::UvRejected(_) => EXIT_UV_REJECTED,
         }
     }
@@ -240,7 +245,9 @@ impl PayloadError {
     pub fn refusal(&self) -> Option<Refusal> {
         match self {
             Self::Refused { refusal, .. } => Some(*refusal),
-            Self::Unavailable(_) | Self::UvRejected(_) => None,
+            Self::Unavailable(_) => None,
+            #[cfg(feature = "uv-download")]
+            Self::UvRejected(_) => None,
         }
     }
 }
@@ -261,7 +268,9 @@ impl fmt::Display for PayloadError {
                 refusal.exit_code(),
                 env.display()
             ),
-            Self::Unavailable(why) | Self::UvRejected(why) => f.write_str(why),
+            Self::Unavailable(why) => f.write_str(why),
+            #[cfg(feature = "uv-download")]
+            Self::UvRejected(why) => f.write_str(why),
         }
     }
 }

@@ -127,9 +127,9 @@ fn a_shim_that_finds_its_own_pid_in_the_guard_refuses() {
 
 #[test]
 fn uv_on_path_must_have_an_exec_bit_and_run() {
-    // Without BH_UV, uv comes from PATH, and only one of the pinned version. A uv with no
-    // execute bit, one that has the bit but cannot start (as a mode-0700 file owned by
-    // someone else cannot), and one of another version, are skipped.
+    // Without BH_UV, uv comes from PATH, and only one at least the floor version. A uv with
+    // no execute bit, one that has the bit but cannot start (as a mode-0700 file owned by
+    // someone else cannot), and one older than the floor, are skipped.
     let fx = Fixture::new("uvpath");
     let (noexec, broken, good) = (
         fx.root.join("noexec"),
@@ -167,9 +167,35 @@ fn uv_on_path_must_have_an_exec_bit_and_run() {
     let out = spawning(|| cmd.output()).unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(fx.uv_calls().iter().any(|c| c.starts_with("pip install")));
-    assert!(!wrong_version_log.exists(), "the other-version uv was used");
+    assert!(!wrong_version_log.exists(), "the older uv was used");
 }
 
+#[cfg(not(feature = "uv-download"))]
+#[test]
+fn no_uv_is_69_with_an_install_hint_and_downloads_nothing() {
+    // No BH_UV and nothing on PATH: the shim says what to install, and goes nowhere near
+    // the network (this build has no HTTP client).
+    let fx = Fixture::new("nouv");
+    let mut cmd = fx.command("beadlog");
+    cmd.env_remove("BH_UV").stdin(Stdio::null());
+    let out = spawning(|| cmd.output()).unwrap();
+    assert_eq!(out.status.code(), Some(69));
+    let text = stderr(&out);
+    assert!(
+        text.contains("beadlog: cannot install the Python payload: no uv >= "),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "install uv >= {}, or set BH_UV",
+            beadhive::UV_VERSION
+        )),
+        "{text}"
+    );
+    assert!(!fx.home.join("tools").exists());
+}
+
+#[cfg(feature = "uv-download")]
 #[test]
 fn no_uv_and_no_network_is_a_clear_unavailable() {
     // No BH_UV, nothing on PATH, and the download address refuses connections.

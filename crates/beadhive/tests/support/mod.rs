@@ -274,6 +274,8 @@ pub(crate) fn stderr(out: &Output) -> String {
 }
 
 /// A local address nothing listens on: connections to it are refused at once.
+#[cfg(feature = "uv-download")]
+#[allow(dead_code)]
 pub(crate) fn dead_url() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     format!("http://{}", listener.local_addr().unwrap())
@@ -281,6 +283,8 @@ pub(crate) fn dead_url() -> String {
 
 /// Answers every request on 127.0.0.1 with `body` and 200 until `connections` have been
 /// served; returns the base URL and the requests' first lines.
+#[cfg(feature = "uv-download")]
+#[allow(dead_code)]
 pub(crate) fn serve(
     body: Vec<u8>,
     connections: usize,

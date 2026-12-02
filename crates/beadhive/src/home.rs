@@ -40,7 +40,8 @@ pub(crate) fn payload_root(home: &Path) -> PathBuf {
     home.join("payload")
 }
 
-/// `<home>/tools/uv`: the downloaded, verified uv.
+/// `<home>/tools/uv`: the downloaded, verified uv (`uv-download` only).
+#[cfg(feature = "uv-download")]
 pub(crate) fn uv_dir(home: &Path) -> PathBuf {
     home.join("tools").join("uv")
 }

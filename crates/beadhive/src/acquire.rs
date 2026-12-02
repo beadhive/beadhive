@@ -1,3 +1,21 @@
+//! # NOT ENABLED BY DEFAULT: known defects to fix before anyone turns `uv-download` on
+//!
+//! The review of bh-7yc7wi (round 1) found, and the operator's re-plan (ADR A12, "D+B")
+//! left unfixed here because the feature is off:
+//!
+//! * **B1, a TOCTOU between the hash and the extraction.** The sha256 is computed while
+//!   the archive is written, but `unpack` then REOPENS the archive by path, and the
+//!   staging directory (`<version>-<target>.partial`) is shared by every shim version
+//!   that wants the same uv. A second shim (another package version, so another install
+//!   lock) can overwrite the archive between the hash check and the reopen, so unverified
+//!   bytes get extracted and run (reproduced 3 times out of 3). The fix: extract from the
+//!   SAME `create_new` handle after `seek(0)`; use a per-process staging directory with
+//!   mode 0700; take a separate `tools/uv` lock (the payload lock is per version); check
+//!   that the bytes copied out equal the tar header's size; and add a `FakeFetch` swap
+//!   test that replaces the archive between the check and the extraction.
+//! * Also noted, lower priority: **S2**; **N1-cache** (a cached uv is trusted by its
+//!   `--version` output alone); **N2**; **N4**.
+//!
 //! Acquiring uv for the payload: a hash-pinned download on first run (bh-7yc7wi; ADR
 //! Decision 6, verdict memo M1).
 //!
@@ -21,12 +39,12 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use crate::payload::{PayloadError, EXIT_UV_REJECTED};
+use crate::uv::version_of;
 
 /// The most an archive may be, as a guard against a runaway response: uv's are about
 /// 20 MB, so 256 MiB is far past any real one.
@@ -109,21 +127,6 @@ impl<W: Write> Write for Hashing<'_, W> {
 /// The uv executable's file name.
 fn uv_name() -> String {
     format!("uv{}", std::env::consts::EXE_SUFFIX)
-}
-
-/// The version a uv reports: the second word of `uv --version` (`uv 0.12.1 (...)`).
-/// `None` when it does not run, or does not answer like uv.
-pub(crate) fn version_of(uv: &Path) -> Option<String> {
-    let out = Command::new(uv)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut words = text.split_whitespace();
-    (words.next() == Some("uv")).then(|| words.next().map(str::to_string))?
 }
 
 /// True when `uv` runs and is exactly `version`.
@@ -282,7 +285,7 @@ fn create_executable(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

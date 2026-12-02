@@ -2,14 +2,16 @@
 //!
 //! uv is called directly, never through a shell (ADR Decision 2, item 4).
 //!
-//! Which uv is used (bh-7yc7wi), in order:
+//! Which uv is used (bh-7yc7wi; ADR A12: uv is a prerequisite of the standalone shim):
 //!
 //! 1. `BH_UV`, as given (a broken override fails loudly rather than falling back);
-//! 2. the first uv on `PATH` that runs AND reports exactly the pinned version;
-//! 3. the verified download under `$BH_HOME/tools/uv` (`crate::acquire`), fetched on
-//!    first run when it is not already there.
+//! 2. the first uv on `PATH` that runs AND reports a version at least the floor (0.12.1,
+//!    the repo's pin: a floor, not an exact match);
+//! 3. otherwise exit 69 with an install hint. With the off-by-default `uv-download`
+//!    feature, a sha256-verified download of the pinned uv (`crate::acquire`) comes
+//!    before that.
 //!
-//! A `PATH` uv of any other version is ignored. uv runs with `--no-config`, and on Unix
+//! A `PATH` uv older than the floor is ignored. uv runs with `--no-config`, and on Unix
 //! its stdin (and the Python probe's) is a clone of the held first-run lock.
 
 use std::env;
@@ -18,6 +20,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[cfg(feature = "uv-download")]
 use crate::acquire::{self, Fetch, Pin};
 use crate::home;
 use crate::payload::{Installer, PayloadError, Probe, Report};
@@ -45,14 +48,46 @@ pub(crate) fn has_exec_bit(path: &Path) -> bool {
     }
 }
 
+/// The version a uv reports: the second word of `uv --version` (`uv 0.12.1 (...)`).
+/// `None` when it does not run, or does not answer like uv.
+pub(crate) fn version_of(uv: &Path) -> Option<String> {
+    let out = Command::new(uv)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut words = text.split_whitespace();
+    (words.next() == Some("uv")).then(|| words.next().map(str::to_string))?
+}
+
+/// The numeric `major.minor.patch` of a version string; a pre-release or build suffix
+/// (`0.13.0-rc1`, `1.0.0+x`) is cut off, a missing part counts as 0. `None` when the
+/// first part is not a number.
+fn numeric_version(version: &str) -> Option<[u64; 3]> {
+    let mut parts = [0_u64; 3];
+    for (slot, part) in parts.iter_mut().zip(version.split('.')) {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        *slot = digits.parse().ok()?;
+    }
+    Some(parts)
+}
+
+/// True when `version` is at least `floor`.
+pub(crate) fn at_least(version: &str, floor: &str) -> bool {
+    matches!((numeric_version(version), numeric_version(floor)), (Some(v), Some(f)) if v >= f)
+}
+
 /// `BH_UV` when set and non-empty (used as given: a broken override fails loudly rather
 /// than falling back), else the first `uv` on `path` that has an execute bit and runs as
-/// exactly `version` (the "executable by this user" test of bh-42b8ob F5, then
-/// bh-7yc7wi's version match). `None` when neither exists.
+/// at least version `floor` (the "executable by this user" test of bh-42b8ob F5, then
+/// bh-7yc7wi's version floor). `None` when neither exists.
 pub(crate) fn locate_uv(
     var: Option<OsString>,
     path: Option<&OsStr>,
-    version: &str,
+    floor: &str,
 ) -> Option<PathBuf> {
     if let Some(uv) = var.filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(uv));
@@ -62,7 +97,9 @@ pub(crate) fn locate_uv(
         .into_iter()
         .flatten()
         .map(|dir| dir.join(&name))
-        .find(|candidate| has_exec_bit(candidate) && acquire::is_version(candidate, version))
+        .find(|candidate| {
+            has_exec_bit(candidate) && version_of(candidate).is_some_and(|v| at_least(&v, floor))
+        })
 }
 
 /// Builds the payload environment with uv: `uv venv`, then `uv pip install`.
@@ -72,12 +109,21 @@ pub(crate) struct UvInstaller<'a> {
     pub(crate) entry: &'static str,
     pub(crate) uv_var: Option<OsString>,
     pub(crate) path: Option<OsString>,
+    /// The oldest uv accepted from `PATH` (the repo's pin).
+    pub(crate) floor: &'a str,
+    /// The first-run download, when this build has it.
+    #[cfg(feature = "uv-download")]
+    pub(crate) download: Download<'a>,
+}
+
+/// What the `uv-download` feature needs to fetch the pinned uv.
+#[cfg(feature = "uv-download")]
+#[derive(Debug)]
+pub(crate) struct Download<'a> {
     /// `$BH_HOME/tools/uv`: where a downloaded uv is kept.
     pub(crate) tools: PathBuf,
     /// The pinned uv for this build's target; `None` for a target with no pin.
     pub(crate) pin: Option<Pin<'a>>,
-    /// The version the pin is for, named when there is no pin for the target.
-    pub(crate) version: &'a str,
     pub(crate) target: &'a str,
     pub(crate) base_url: String,
     pub(crate) fetch: &'a dyn Fetch,
@@ -107,21 +153,31 @@ fn lock_holding_stdin(lock: Option<&File>) -> Result<Stdio, String> {
 }
 
 impl UvInstaller<'_> {
-    /// The uv to use: `BH_UV`, a matching one on `PATH`, else the verified download.
+    /// The uv to use: `BH_UV`, one on `PATH` at the floor, else (with `uv-download`) the
+    /// verified download.
     fn resolve(&self) -> Result<PathBuf, PayloadError> {
-        if let Some(uv) = locate_uv(self.uv_var.clone(), self.path.as_deref(), self.version) {
+        let floor = self.floor;
+        if let Some(uv) = locate_uv(self.uv_var.clone(), self.path.as_deref(), floor) {
             return Ok(uv);
         }
-        let entry = self.entry;
-        let Some(pin) = self.pin else {
-            return Err(PayloadError::Unavailable(format!(
-                "cannot install the Python payload: no uv {} on PATH, and this build (target {}) has no pinned uv to download (install uv {}, or set {UV_VAR} to one)",
-                self.version, self.target, self.version
-            )));
-        };
-        acquire::acquire(&self.tools, &pin, &self.base_url, self.fetch, &|msg| {
-            eprintln!("{entry}: {msg}");
-        })
+        #[cfg(feature = "uv-download")]
+        {
+            let entry = self.entry;
+            let d = &self.download;
+            let Some(pin) = d.pin else {
+                return Err(PayloadError::Unavailable(format!(
+                    "cannot install the Python payload: no uv >= {floor} on PATH, and this build (target {}) has no pinned uv to download (install uv >= {floor}, or set {UV_VAR} to one)",
+                    d.target
+                )));
+            };
+            acquire::acquire(&d.tools, &pin, &d.base_url, d.fetch, &|msg| {
+                eprintln!("{entry}: {msg}");
+            })
+        }
+        #[cfg(not(feature = "uv-download"))]
+        Err(PayloadError::Unavailable(format!(
+            "cannot install the Python payload: no uv >= {floor} on PATH (install uv >= {floor}, or set {UV_VAR} to one)"
+        )))
     }
 
     fn run(uv: &Path, args: &mut Command, lock: &File, what: &str) -> Result<(), PayloadError> {
@@ -303,7 +359,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn only_a_path_uv_of_the_pinned_version_is_used() {
+    fn only_a_path_uv_at_the_floor_or_newer_is_used() {
         use crate::testing::{exclusive, write_script};
         let root = scratch("path");
         let (old, good) = (root.join("old"), root.join("good"));
@@ -317,7 +373,14 @@ mod tests {
         );
         let path = std::env::join_paths([&old, &good]).unwrap();
         let found = exclusive(|| locate_uv(None, Some(&path), "1.2.3"));
-        assert_eq!(found, Some(good.join("uv")));
+        assert_eq!(found, Some(good.join("uv")), "the older one is skipped");
+        // A newer one than the floor is accepted too.
+        let newer = exclusive(|| locate_uv(None, Some(&path), "1.2.0"));
+        assert_eq!(newer, Some(good.join("uv")));
+        assert_eq!(
+            exclusive(|| locate_uv(None, Some(&path), "0.1.0")),
+            Some(old.join("uv"))
+        );
         let only_old = std::env::join_paths([&old]).unwrap();
         assert_eq!(
             exclusive(|| locate_uv(None, Some(&only_old), "1.2.3")),
@@ -350,6 +413,20 @@ mod tests {
         assert_eq!(report.package, "1.2.3");
         // Without a lock the probe's stdin is null: nothing to read, so no report.
         assert!(exclusive(|| PythonProbe.ask(&env, None)).is_err());
+    }
+
+    #[test]
+    fn versions_compare_numerically_not_as_text() {
+        assert!(at_least("0.12.1", "0.12.1"));
+        assert!(at_least("0.12.10", "0.12.9"));
+        assert!(at_least("0.13.0", "0.12.1"));
+        assert!(at_least("1.0.0", "0.12.1"));
+        assert!(at_least("0.13.0-rc1", "0.12.1"));
+        assert!(at_least("0.12.1+build", "0.12.1"));
+        assert!(!at_least("0.12.0", "0.12.1"));
+        assert!(!at_least("0.9.99", "0.12.1"));
+        assert!(!at_least("garbage", "0.12.1"));
+        assert!(!at_least("", "0.12.1"));
     }
 
     #[test]

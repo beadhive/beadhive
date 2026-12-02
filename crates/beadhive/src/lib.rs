@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/static_share.rs"));
 
+#[cfg(feature = "uv-download")]
 mod acquire;
 mod home;
 pub mod payload;
@@ -41,9 +42,9 @@ mod stamp;
 mod testing;
 mod uv;
 
-pub use payload::{
-    PayloadError, Refusal, EXIT_PAYLOAD_UNAVAILABLE, EXIT_UV_REJECTED, PYTHON_MINOR,
-};
+#[cfg(feature = "uv-download")]
+pub use payload::EXIT_UV_REJECTED;
+pub use payload::{PayloadError, Refusal, EXIT_PAYLOAD_UNAVAILABLE, PYTHON_MINOR};
 pub use uv::UV_VAR;
 
 /// Overrides where the pinned uv archive is downloaded from
@@ -51,13 +52,16 @@ pub use uv::UV_VAR;
 /// built-in sha256 wherever it comes from.
 pub const UV_BASE_URL_VAR: &str = "BH_UV_BASE_URL";
 
-/// Seconds the uv download may take, connect to last byte (default 300).
+/// Seconds the uv download may take, connect to last byte (default 300). `uv-download`
+/// only.
+#[cfg(feature = "uv-download")]
 pub const UV_DOWNLOAD_TIMEOUT_VAR: &str = "BH_UV_DOWNLOAD_TIMEOUT_SECS";
 
 /// Seconds a first run waits for another's install lock before exiting 69 (default 600;
 /// 0 waits without limit).
 pub const LOCK_WAIT_VAR: &str = "BH_INSTALL_LOCK_WAIT_SECS";
 
+#[cfg(feature = "uv-download")]
 const DEFAULT_DOWNLOAD_SECS: u64 = 300;
 const DEFAULT_LOCK_WAIT_SECS: u64 = 600;
 
@@ -167,7 +171,8 @@ fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
         )
     })?;
     let var = |name: &str| env::var_os(name);
-    let download = acquire::HttpFetch {
+    #[cfg(feature = "uv-download")]
+    let fetch = acquire::HttpFetch {
         timeout: Duration::from_secs(seconds(
             &var,
             UV_DOWNLOAD_TIMEOUT_VAR,
@@ -181,15 +186,18 @@ fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
         entry,
         uv_var: env::var_os(UV_VAR),
         path: env::var_os("PATH"),
-        tools: home::uv_dir(&home),
-        pin: acquire::pin_for(TARGET),
-        version: UV_VERSION,
-        target: TARGET,
-        base_url: env::var(UV_BASE_URL_VAR)
-            .ok()
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| UV_BASE_URL.to_string()),
-        fetch: &download,
+        floor: UV_VERSION,
+        #[cfg(feature = "uv-download")]
+        download: uv::Download {
+            tools: home::uv_dir(&home),
+            pin: acquire::pin_for(TARGET),
+            target: TARGET,
+            base_url: env::var(UV_BASE_URL_VAR)
+                .ok()
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| UV_BASE_URL.to_string()),
+            fetch: &fetch,
+        },
     };
     let on_wait = |lock: &Path| {
         eprintln!(
@@ -324,6 +332,7 @@ mod tests {
         assert!(!WIRE_RELEASE.is_empty());
     }
 
+    #[cfg(feature = "uv-download")]
     #[test]
     fn the_uv_pin_is_embedded_and_covers_the_release_targets_and_windows() {
         assert!(!UV_VERSION.is_empty());
@@ -347,6 +356,23 @@ mod tests {
             None,
             "Intel macOS is unsupported"
         );
+    }
+
+    #[test]
+    fn the_uv_floor_is_embedded_and_every_pinned_target_is_recorded() {
+        assert!(uv::at_least(UV_VERSION, "0.12.1"), "{UV_VERSION}");
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            // Recorded, not built (ADR Decision 2).
+            "x86_64-pc-windows-msvc",
+        ] {
+            let row = UV_PINS.iter().find(|(t, _, _)| *t == target).unwrap();
+            assert!(row.1.starts_with(&format!("uv-{target}.")), "{target}");
+            assert_eq!(row.2.len(), 64);
+        }
+        assert!(UV_PINS.iter().all(|(t, _, _)| *t != "x86_64-apple-darwin"));
     }
 
     #[test]
