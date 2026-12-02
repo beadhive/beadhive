@@ -28,20 +28,24 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/static_share.rs"));
 
 #[cfg(feature = "uv-download")]
 mod acquire;
+mod guard;
 mod home;
 pub mod payload;
+pub mod process;
 mod stamp;
 #[cfg(test)]
 mod testing;
 mod uv;
 
+pub use guard::{LOOP_GUARD_VAR, MAX_HOPS};
+use guard::Loop;
 #[cfg(feature = "uv-download")]
 pub use payload::EXIT_UV_REJECTED;
 pub use payload::{PayloadError, Refusal, EXIT_PAYLOAD_UNAVAILABLE, PYTHON_MINOR};
@@ -228,11 +232,6 @@ fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
     }
 }
 
-/// Set to the shim's pid just before it execs. `exec` keeps the pid, so a shim that finds
-/// its own pid here has been exec'd by itself (through copies no file identity check can
-/// match). The payload unsets it at startup, so it only ever spans shim-to-shim hops.
-pub const LOOP_GUARD_VAR: &str = "BH_SHIM_EXEC_PID";
-
 /// Runs the shim: forwards to the payload and returns only if it could not.
 #[must_use]
 pub fn run(args: Vec<OsString>) -> ExitCode {
@@ -241,11 +240,17 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     let entry = entry_point(&argv0);
     let pid = std::process::id().to_string();
     let own_exe = env::current_exe().ok();
-    if env::var(LOOP_GUARD_VAR).is_ok_and(|v| v == pid) {
+    let guard = env::var(LOOP_GUARD_VAR).ok();
+    let own_id = own_exe.as_deref().and_then(guard::identity);
+    if let Some(looped) = guard::check(guard.as_deref(), &pid, own_id.as_deref()) {
         let exe = own_exe
             .as_deref()
             .map_or_else(|| "the shim".into(), |p| p.display().to_string());
-        eprintln!("{entry}: refusing to run: this shim exec'd itself ({exe}); is a copy of the shim installed as the payload's `{entry}`?");
+        eprintln!("{entry}: refusing to run: {}; is a copy of the shim installed as the payload's `{entry}`?", match looped {
+            Loop::ExecedItself => format!("this shim exec'd itself ({exe})"),
+            Loop::Revisited => format!("this shim already forwarded on the way here ({exe})"),
+            Loop::TooDeep => format!("{} shims have already forwarded on the way here", guard::MAX_HOPS),
+        });
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
     let payload = match payload_env(entry) {
@@ -265,36 +270,36 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         );
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
-    forward(entry, &payload, args.collect(), &pid)
+    let args: Vec<OsString> = args.collect();
+    forward(entry, &payload, &args, &pid, guard.as_deref(), own_id.as_deref())
 }
 
-/// Hands over to the payload: `exec` on Unix (identical pid, signals and exit status).
-#[cfg(unix)]
-fn forward(entry: &str, payload: &Path, args: Vec<OsString>, pid: &str) -> ExitCode {
-    use std::os::unix::process::CommandExt;
-
-    // `exec` only returns on failure.
-    let err = Command::new(payload)
-        .args(args)
-        .env(LOOP_GUARD_VAR, pid)
-        .exec();
-    eprintln!("{entry}: cannot run {}: {err}", payload.display());
-    ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE)
-}
-
-/// Spawn and wait where there is no `exec`. TODO(bh-k9tx85): the tested spawn path with
-/// signal forwarding; this is the minimum that keeps the exit code.
-#[cfg(not(unix))]
-fn forward(entry: &str, payload: &Path, args: Vec<OsString>, pid: &str) -> ExitCode {
-    match Command::new(payload)
-        .args(args)
-        .env(LOOP_GUARD_VAR, pid)
-        .status()
-    {
-        Ok(status) => status
-            .code()
-            .and_then(|c| u8::try_from(c & 0xff).ok())
-            .map_or(ExitCode::FAILURE, ExitCode::from),
+/// Hands over to the payload: `exec` on Unix by default (identical pid, signals and exit
+/// status), spawn and wait where there is no `exec` or when [`process::SPAWN_VAR`] asks for it.
+fn forward(
+    entry: &str,
+    payload: &Path,
+    args: &[OsString],
+    pid: &str,
+    guard: Option<&str>,
+    own_id: Option<&str>,
+) -> ExitCode {
+    #[cfg(unix)]
+    if !process::spawn_requested(env::var_os(process::SPAWN_VAR).as_deref()) {
+        // `exec` only returns on failure.
+        let env = [(OsString::from(LOOP_GUARD_VAR), OsString::from(pid))];
+        let err = process::exec(payload, args, &env);
+        eprintln!("{entry}: cannot run {}: {err}", payload.display());
+        return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
+    }
+    // The pid changes across a spawn, so the guard carries file identities instead.
+    let _ = pid;
+    let env = [(
+        OsString::from(LOOP_GUARD_VAR),
+        OsString::from(guard::spawn_value(guard, own_id)),
+    )];
+    match process::spawn_and_wait(payload, args, &env) {
+        Ok(outcome) => process::finish(outcome),
         Err(err) => {
             eprintln!("{entry}: cannot run {}: {err}", payload.display());
             ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE)
