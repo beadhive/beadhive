@@ -1,7 +1,7 @@
 {
   "cases": {
     "branch-not-found": {
-      "digest": "b03784030ff19fa4eea3629fb83bfcd90ec5936978a15c79a47b8e4597c79e8a",
+      "digest": "658bbc66db7a5732377981e54a91844fe6892e944d55770edbde8f147596dd49",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -16,7 +16,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "9770d328ca32ec62525cbeb94e5c3a0e5c99ca3efff0daf2bf6fe00ca04434ef",
+        "digest": "a4f3265484d9000fbe9fe2f67a9fadeeb69b2c0d58f49559b40254144591e09f",
         "effects": "hive",
         "template": "hive-fx",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -30,7 +30,7 @@
       "wire_release": "2.38.0"
     },
     "json": {
-      "digest": "e01a0daf9076241fdb7ed0bb37c9799c0f7f5ee73db458f9c0f5c50e878037e1",
+      "digest": "af8b1d3e5da6a1b19d48e2f9ab232d45d6e38b20ac09f4a082ea8824c5fce4f8",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -45,7 +45,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "9770d328ca32ec62525cbeb94e5c3a0e5c99ca3efff0daf2bf6fe00ca04434ef",
+        "digest": "a4f3265484d9000fbe9fe2f67a9fadeeb69b2c0d58f49559b40254144591e09f",
         "effects": "hive",
         "template": "hive-fx",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -59,7 +59,7 @@
       "wire_release": "2.38.0"
     },
     "log": {
-      "digest": "a9fab6cd9697a081d5ce781b4388f7c9cb4ceabccc96a8de52612c1a47caf050",
+      "digest": "1fb870f38cedcdd011d71cce8da628a6f059342f15f7477ba2b89e6d7a1fea33",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -74,7 +74,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "9770d328ca32ec62525cbeb94e5c3a0e5c99ca3efff0daf2bf6fe00ca04434ef",
+        "digest": "a4f3265484d9000fbe9fe2f67a9fadeeb69b2c0d58f49559b40254144591e09f",
         "effects": "hive",
         "template": "hive-fx",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
@@ -88,7 +88,7 @@
       "wire_release": "2.38.0"
     },
     "log-and-stat": {
-      "digest": "f004bec646e4c0fab58ab70d59a59f785e26413454cceaf83fc2b9485f5bda12",
+      "digest": "92140be24641c7a42b08353f02587439782f6c9f661765b649a042d214c5a1b1",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -103,7 +103,7 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "9770d328ca32ec62525cbeb94e5c3a0e5c99ca3efff0daf2bf6fe00ca04434ef",
+        "digest": "a4f3265484d9000fbe9fe2f67a9fadeeb69b2c0d58f49559b40254144591e09f",
         "effects": "hive",
         "template": "hive-fx",
         "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
