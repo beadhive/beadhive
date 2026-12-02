@@ -962,3 +962,95 @@ def test_stderr_edit_that_changes_the_kind_fails_verify(tmp_path):
     folder = tmp_path / "config.path"
     (folder / "plain.stderr").write_text("✗ ValueError: x\n", encoding="utf-8")
     assert not oc.verify_folder(folder).ok
+
+
+# --- the declared refusal kind (bh-3pt7x8.3) ---------------------------------------------------
+
+REFUSAL_TEXT = "✗ nope.key is not set\n"
+
+
+def record_refusal(root, stderr=REFUSAL_TEXT, **kw):
+    return record(root, fake(stderr=stderr, status=1), refusal=True, **kw)
+
+
+def test_refusal_is_declared_recorded_in_the_digest_covered_entry_and_compared_exactly(tmp_path):
+    case = record_refusal(tmp_path)
+    assert case.error_kind == "refusal"
+    folder = tmp_path / "config.path"
+    entry = json.loads((folder / "cases.json").read_text())["cases"]["plain"]
+    assert (entry["error_kind"], entry["stderr_compare"]) == ("refusal", "exact")
+    assert oc.verify_corpus(tmp_path).ok
+    same = oc.replay_case(folder, "plain", fake(stderr=REFUSAL_TEXT, status=1))
+    assert same.ok, same.summary()
+
+
+def test_refusal_is_named_on_the_first_line_of_verify_and_replay(tmp_path):
+    record_refusal(tmp_path)
+    folder = tmp_path / "config.path"
+    assert oc.verify_corpus(tmp_path).summary().startswith("FLAGGED[declared-refusal]: ")
+    replay = oc.replay_case(folder, "plain", fake(stderr=REFUSAL_TEXT, status=1))
+    assert replay.summary().splitlines()[0].startswith("FLAGGED[declared-refusal]: ")
+    assert "errors-by-kind" not in replay.flag_names  # it loosens nothing
+
+
+@pytest.mark.parametrize(
+    "stderr,status",
+    [
+        ("✗ nope.key is unset\n", 1),  # a port with different wording FAILS
+        ("✗ nope.key is not set", 1),
+        ("", 1),
+        (REFUSAL_TEXT, 2),
+        (REFUSAL_TEXT, 0),
+        ("✗ KeyError: nope.key\n", 1),
+    ],
+)
+def test_refusal_fails_on_any_different_wording_status_or_kind(tmp_path, stderr, status):
+    record_refusal(tmp_path)
+    folder = tmp_path / "config.path"
+    assert not oc.replay_case(folder, "plain", fake(stderr=stderr, status=status)).ok
+
+
+def test_refusal_is_refused_when_a_typed_token_is_present(tmp_path):
+    with pytest.raises(ok.UnclassifiedError, match="exception"):
+        record_refusal(tmp_path, stderr="✗ KeyError: 'name'\n")
+    assert not (tmp_path / "config.path").exists()
+
+
+def test_refusal_is_refused_on_a_bd_passthrough_or_an_exit_zero(tmp_path):
+    with pytest.raises(ok.UnclassifiedError, match="not both"):
+        record(
+            tmp_path,
+            fake(stderr=BD_MISSING, status=1),
+            operation="work.issue",
+            args=["work", "issue", "bh-zz"],
+            bd_passthrough=True,
+            refusal=True,
+        )
+    with pytest.raises(ok.UnclassifiedError, match="exited 0"):
+        record(tmp_path, fake(), refusal=True)
+    assert not any(tmp_path.iterdir())
+
+
+def test_refusal_is_never_auto_detected(tmp_path):
+    with pytest.raises(ok.UnclassifiedError):
+        record(tmp_path, fake(stderr=REFUSAL_TEXT, status=1))
+
+
+def test_refusal_is_re_derived_on_verify(tmp_path):
+    record_refusal(tmp_path)
+    folder = tmp_path / "config.path"
+    (folder / "plain.stderr").write_text("✗ ValueError: x\n", encoding="utf-8")
+    assert not oc.verify_folder(folder).ok  # a typed token is no refusal
+    record_refusal(tmp_path)
+    _recompute(folder, lambda e: e.__setitem__("error_kind", "none"))
+    assert not oc.verify_folder(folder).ok
+    record_refusal(tmp_path)
+    _recompute(folder, lambda e: e.__setitem__("stderr_compare", "kind"))
+    assert not oc.verify_folder(folder).ok
+
+
+def test_a_typed_case_cannot_be_relabelled_a_refusal(tmp_path):
+    record_failure(tmp_path)
+    folder = tmp_path / "config.path"
+    _recompute(folder, lambda e: e.__setitem__("error_kind", "refusal"))
+    assert not oc.verify_folder(folder).ok

@@ -33,19 +33,21 @@ THE KINDS (the whole vocabulary; a recording that fits none is refused, not gues
     the recorded normalizers: nothing is loosened. A traceback, a silent exit, a missing-binary
     message or a typed token is therefore a different kind or a text mismatch.
 
-WHAT HAS NO KIND TODAY (unrecordable: ``classify`` raises ``UnclassifiedError``). These are for
-bh-m53a0u (copy this section there). A non-zero exit that prints no ``✗ <Type>:`` token and is not
-a bd passthrough:
+``refusal``
+    a non-zero exit whose MESSAGE is the contract and that names no class: a free-text
+    ``✗ <message>`` refusal (``✗ nope.key is not set``, ``✗ no such bead: ...``), or a click usage
+    error (exit 2, printed as a rich ``Error`` box). It is DECLARED per case by the recorder
+    (``refusal=True``), never auto-detected, and its stderr is compared EXACTLY after the recorded
+    normalizers, so a port that rewords the message FAILS. Recording is REFUSED when the stderr
+    carries a line-anchored ``✗ <Type>:`` token (use ``exception:<Type>`` then), when the case is a
+    declared bd-passthrough (bd's text is not bh's), or when the command exited 0. Exact stderr
+    loosens nothing, but the declaration is a choice, so it is recorded in the digest-covered entry,
+    re-derived on verify, and named on the first line of the verdict as
+    ``FLAGGED[declared-refusal]``.
 
-* the ``config get`` / ``config set`` / ``config unset`` free-text refusals (``src/beadhive/cli.py``
-  4191-4236), such as ``✗ no config key named foo``;
-* click usage errors (exit 2, ``Usage: ...`` / ``Error: ...`` text);
-* other ``✗ <free text>`` refusals: ``✗ refusing:`` (retire, host_retire), ``✗ bh:``, onboard,
-  hive_fence_cli, ``✗ runtime_unavailable:``, work_dispatch, work_reads.
-
-They need a declared ``refusal`` kind with EXACT stderr (their message is the contract, since there
-is no class to name), added by a bead of its own, with a catalog or per-case declaration; this
-module deliberately does not guess it.
+WHAT HAS NO KIND (unrecordable: ``classify`` raises ``UnclassifiedError``): a non-zero exit that
+declares neither ``bd_passthrough`` nor ``refusal`` and prints no ``✗ <Type>:`` token. The recorder
+must pick one; this module never guesses. ``bh --version`` has no catalog operation (bh-ormz3p).
 
 THE LOOSENING. For any case whose kind is ``exception:...`` the stderr TEXT is not compared on
 replay. That loosening is named ``errors-by-kind``, recorded in the entry
@@ -65,6 +67,8 @@ __all__ = [
     "BD_PASSTHROUGH",
     "KIND_FLAG",
     "NONE",
+    "REFUSAL",
+    "REFUSAL_FLAG",
     "UnclassifiedError",
     "classify",
     "compare_mode",
@@ -75,9 +79,12 @@ NONE = "none"
 #: The only operations whose argv goes to ``bd``; a bd-passthrough kind is refused elsewhere.
 BD_OPERATIONS = frozenset({"bd", "hq.bd", "work.issue", "work.list", "work.ready"})
 BD_PASSTHROUGH = "bd-passthrough"
+REFUSAL = "refusal"
 EXCEPTION_PREFIX = "exception:"
 #: The name of the loosening, printed as ``FLAGGED[errors-by-kind]``.
 KIND_FLAG = "errors-by-kind"
+#: The name of the declaration that a case compares a free-text refusal exactly (loosens nothing).
+REFUSAL_FLAG = "declared-refusal"
 
 _NAME = r"[A-Z][A-Z0-9_]*[a-z][A-Za-z0-9_]*"  # a capital, and at least one lowercase letter
 # ``✗ <Type>:`` at the start of a line, as printed by cli_root.py.
@@ -106,11 +113,24 @@ def exception_kind(stderr: str) -> str | None:
     return None
 
 
-def classify(status: int, stderr: str, *, bd_passthrough: bool = False) -> str:
+def classify(
+    status: int, stderr: str, *, bd_passthrough: bool = False, refusal: bool = False
+) -> str:
     """The error kind of one run. Raises ``UnclassifiedError`` when it has none (see module doc)."""
     if type(status) is not int:
         raise UnclassifiedError(f"exit status {status!r} is not an int")
     token = exception_kind(stderr)
+    if refusal and bd_passthrough:
+        raise UnclassifiedError("a case is either a refusal or a bd-passthrough, not both")
+    if refusal:
+        if status == 0:
+            raise UnclassifiedError("refusal declared but the command exited 0")
+        if token is not None:
+            raise UnclassifiedError(
+                f"declared refusal but stderr carries a typed token ({token}); "
+                "record it as that exception kind"
+            )
+        return REFUSAL
     if status == 0:
         if bd_passthrough:
             raise UnclassifiedError("bd_passthrough declared but the command exited 0")

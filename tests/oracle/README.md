@@ -23,11 +23,21 @@ Seeds are checked in, not built trees: a `.git` directory cannot be committed, b
 git-ignored, and a linked worktree's `.git` file is refused by `copy_template` on purpose. The
 built template is made once per process and copied per case.
 
+## Error cases
+
+A non-zero exit needs a declared error kind (`oracle_kinds`); the recorder picks it per case:
+
+- `exception:<Type>`: a typed `✗ <Type>:` line; the stderr text is loosened (`errors-by-kind`).
+- `bd-passthrough`: bd's own text, on the bd operations only; stderr compared exactly.
+- `refusal` (`CaseSpec(refusal=True)`): a message that is the contract and names no class. Exit
+  status plus EXACT stderr (after the recorded normalizers), so a port with different wording
+  fails. It is refused at record time if a `✗ <Type>:` token is present or the case is a
+  bd-passthrough, it is digest-covered, re-derived on verify, and named `declared-refusal` on the
+  verdict's first line. Recorded: `config get/set/unset` rejections, `work brief` and `worktree
+  path` misses, the `bh bd` "passthrough is disabled" refusal (bh text), and a click usage error
+  (`work issue` with no id, exit 2, the rich `Error` box exactly as printed).
+
 ## Not recorded
 
-A non-zero exit that prints no `✗ <Type>:` token and is not a declared bd passthrough has no
-error kind yet (`oracle_kinds`), so it cannot be recorded: the free-text refusals of
-`config get/set/unset`, `work brief` and `worktree path`, every click usage error (exit 2), and the
-`bh bd` "passthrough is disabled" refusal. They wait for a declared `refusal` kind and are
-recorded by `bh-3pt7x8.3`. `bh --version` has no catalog operation (the catalog excludes the root
-callback), so it is not in the corpus: `bh-ormz3p` checks it directly.
+Nothing with a catalog operation. `bh --version` has no catalog operation (the catalog excludes
+the root callback), so it is not in the corpus: `bh-ormz3p` checks it directly.

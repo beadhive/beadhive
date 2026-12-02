@@ -482,6 +482,8 @@ class CaseSpec:
     normalizers: tuple[str, ...] = ()
     #: bd's own non-zero exit and text (opaque-argv operations; recorded as ``bd-passthrough``).
     bd_passthrough: bool = False
+    #: a free-text refusal or click usage error with no class to name (declared ``refusal``).
+    refusal: bool = False
     #: the command rewrites the fixture, so the second run needs a reset (the config file).
     mutates: bool = False
     expect_json: bool | None = None
@@ -497,6 +499,8 @@ _HOOK = {"expect_json": True}
 _CFG = {"template": "config-host", "cwd": "world", "effects": "config"}
 _SET = {**_CFG, "effects": "config-bytes", "mutates": True}
 _PASS = {"bd_passthrough": True}
+_REFUSE = {"refusal": True}
+_REFUSE_SET = {**_CFG, "effects": "config-bytes", **_REFUSE}  # the file must stay untouched
 
 CASES: tuple[CaseSpec, ...] = (
     # --- hive context: the SessionStart hook output (G2) is JSON and non-empty in a hive --------
@@ -523,11 +527,15 @@ CASES: tuple[CaseSpec, ...] = (
     _c("bd", "search-json", "bd", "search", "Fixture", "--json"),
     _c("bd", "search-no-match", "bd", "search", "zzz-no-such-text"),
     _c("bd", "search-bad-flag", "bd", "search", "Fixture", "--bogus", **_PASS),
+    # bh's own refusal text (not bd's): the host config has passthrough.bd_enabled off
+    _c("bd", "passthrough-disabled", "bd", "show", "fx-aaa", **_CFG, **_REFUSE),
     # --- work issue / list / ready: bd passthrough with first-class names -----------------------
     _c("work.issue", "show", "work", "issue", "fx-aaa"),
     _c("work.issue", "show-json", "work", "issue", "fx-aaa", "--json", normalizers=_REV),
     _c("work.issue", "show-with-a-dependency", "work", "issue", "fx-bbb"),
     _c("work.issue", "not-found", "work", "issue", "fx-nope", **_PASS),
+    # click rejects the argv before bh runs: the rich Error box is the contract (exit 2)
+    _c("work.issue", "usage-error-no-id", "work", "issue", **_REFUSE),
     _c("work.list", "list", "work", "list"),
     _c("work.list", "list-json", "work", "list", "--json"),
     _c("work.list", "list-status-open", "work", "list", "--status", "open"),
@@ -539,12 +547,23 @@ CASES: tuple[CaseSpec, ...] = (
     _c("work.brief", "brief", "work", "brief", "fx-aaa"),
     _c("work.brief", "brief-without-acceptance", "work", "brief", "fx-bbb"),
     _c("work.brief", "brief-for-a-hive", "work", "brief", "fx-aaa", "--hive", "fx"),
+    _c("work.brief", "missing-bead", "work", "brief", "fx-nope", **_REFUSE),
     _c("work.show", "log", "work", "show", "fx-aaa"),
     _c("work.show", "log-and-stat", "work", "show", "fx-aaa", "--view", "log", "--view", "stat"),
     _c("work.show", "json", "work", "show", "fx-aaa", "--json"),
     _c("work.show", "branch-not-found", "work", "show", "fx-nope"),
     # --- worktree path ----------------------------------------------------------------------------
     _c("worktree.path", "by-bead", "worktree", "path", "--bead", "fx-aaa", normalizers=_WT),
+    _c(
+        "worktree.path",
+        "no-managed-worktree",
+        "worktree",
+        "path",
+        "--bead",
+        "fx-nope",
+        normalizers=_WT,
+        **_REFUSE,
+    ),  # fmt: skip
     _c("worktree.path", "by-ref", "worktree", "path", "fx-aaa", normalizers=_WT),
     # --- config get: host and hive layers, never the fleet layer (HQ is out until M4) ------------
     _c("config.get", "int", "config", "get", "work.max_commits", **_CFG),
@@ -553,6 +572,7 @@ CASES: tuple[CaseSpec, ...] = (
     _c("config.get", "list", "config", "get", "providers", **_CFG),
     _c("config.get", "scope-host", "config", "get", "--scope", "host", "work.max_commits", **_CFG),
     _c("config.get", "as-a-hive-sees-it", "config", "get", "--hive", "fx", "providers"),
+    _c("config.get", "missing-key", "config", "get", "nope.key", **_CFG, **_REFUSE),
     # --- config set / unset: host level only, with the file as the effect -------------------------
     _c("config.set", "int", "config", "set", "work.max_commits", "9", **_SET),
     _c("config.set", "string", "config", "set", "work.review_gate", "agent", **_SET),
@@ -579,6 +599,16 @@ CASES: tuple[CaseSpec, ...] = (
         "7",
         **_SET,
     ),
+    _c(
+        "config.set",
+        "schema-violation",
+        "config",
+        "set",
+        "work.max_commits",
+        "notanint",
+        **_REFUSE_SET,
+    ),  # fmt: skip
+    _c("config.unset", "missing-key", "config", "unset", "nope.key", **_REFUSE_SET),
     _c("config.unset", "key", "config", "unset", "work.validate_cmd", **_SET),
     _c(
         "config.unset",
@@ -647,6 +677,7 @@ def record(
                 reset=built.reset if spec.mutates else None,
                 effects_dumper=built.fixture.dumper,
                 bd_passthrough=spec.bd_passthrough,
+                refusal=spec.refusal,
                 fixture={
                     "template": spec.template,
                     "digest": template_digest(templates_root, spec.template),

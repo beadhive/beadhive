@@ -261,6 +261,28 @@
       "stderr_compare": "exact",
       "wire_release": "2.38.0"
     },
+    "passthrough-disabled": {
+      "digest": "234c812a3a19ceaa826a1485030fd4887a357f06c1b241ae3bb594582bdc2ced",
+      "effects_loosenings": {
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "refusal",
+      "fixture": {
+        "cwd": "world",
+        "digest": "88a772083eb9a5c72b8834d7712a968663b35528bd36f21ab7cefcbd9fa379dc",
+        "effects": "config",
+        "template": "config-host",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "bd",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
     "search": {
       "digest": "5239232a1fb5e4116ed6a5f96cfc03f1e3d6374ecc8bd8cd334e74f76bb7a050",
       "effects_loosenings": {
