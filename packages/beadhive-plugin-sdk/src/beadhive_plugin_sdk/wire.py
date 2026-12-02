@@ -1,9 +1,9 @@
 """The bh-plugin/1 wire layer: framing, the path escape, the payload codec and full-duplex reads.
 
 Stdlib only. Both sides of the protocol use it: the host (``beadhive.kernel.plugins.process``)
-and the reference plugin and recorder in
-``scripts/record_plugin_conformance.py``, which this module was factored out of (bh-icjn2i) so
-the product host and the conformance reference cannot diverge.
+and the plugin SDK's server (:mod:`beadhive_plugin_sdk.server`). It was factored out of the
+conformance recorder (bh-icjn2i) and now lives in the SDK (bh-yogyfo), the one distribution a
+plugin author installs, so the host, the SDK and the conformance reference cannot diverge.
 The rules are in ``docs/schemas/wire/README.md`` under "bh-plugin/1".
 """
 
@@ -333,10 +333,18 @@ def _wrong(where: str, problem: str) -> WireValueError:
     return WireValueError(f"{where}: {problem}" if where else problem)
 
 
-def from_wire(raw: Any, annotation: Any, bindings: Mapping[Any, type], where: str = "") -> Any:
+def from_wire(
+    raw: Any,
+    annotation: Any,
+    bindings: Mapping[Any, type],
+    where: str = "",
+    refinements: Mapping[str, Callable[[Any, str], None]] | None = None,
+) -> Any:
     """Decode ``raw`` as ``annotation`` (type variables resolved through ``bindings``).
 
     ``where`` names the member being decoded, so a refusal (-32602) names the failing field.
+    ``refinements`` maps a dataclass name to a check run on its wire value before it is decoded
+    (a rule the dataclass cannot carry); a check raises :class:`WireValueError` to refuse.
     """
     annotation = bindings.get(annotation, annotation)
     origin = typing.get_origin(annotation)
@@ -354,17 +362,34 @@ def from_wire(raw: Any, annotation: Any, bindings: Mapping[Any, type], where: st
         others = [arg for arg in args if arg is not type(None)]
         if len(others) != 1:
             raise _wrong(where, f"{annotation!r}: an ambiguous union has no wire decoding")
-        return from_wire(raw, others[0], bindings, where)
+        return from_wire(raw, others[0], bindings, where, refinements)
     if dataclasses.is_dataclass(annotation) and isinstance(annotation, type):
         if not isinstance(raw, Mapping):
             raise _wrong(where, f"{annotation.__name__} must be an object")
+        check = (refinements or {}).get(annotation.__name__)
+        if check is not None:
+            check(raw, where)
         hints = typing.get_type_hints(annotation)
         names = [item.name for item in dataclasses.fields(annotation)]
         unknown = sorted(set(raw) - set(names))
         if unknown:
             raise _wrong(where, f"{annotation.__name__}: unknown members {unknown}")
+        for item in dataclasses.fields(annotation):
+            if (
+                item.name not in raw
+                and item.init
+                and item.default is dataclasses.MISSING
+                and item.default_factory is dataclasses.MISSING
+            ):
+                raise _wrong(f"{where}.{item.name}" if where else item.name, "required")
         values = {
-            name: from_wire(raw[name], hints[name], bindings, f"{where}.{name}" if where else name)
+            name: from_wire(
+                raw[name],
+                hints[name],
+                bindings,
+                f"{where}.{name}" if where else name,
+                refinements,
+            )
             for name in names
             if name in raw
         }
@@ -376,14 +401,16 @@ def from_wire(raw: Any, annotation: Any, bindings: Mapping[Any, type], where: st
         if not isinstance(raw, list):
             raise _wrong(where, f"{annotation!r} must be an array")
         return tuple(
-            from_wire(item, args[0], bindings, f"{where}[{index}]")
+            from_wire(item, args[0], bindings, f"{where}[{index}]", refinements)
             for index, item in enumerate(raw)
         )
     if origin in (dict, collections.abc.Mapping) and len(args) == 2:
         if not isinstance(raw, Mapping):
             raise _wrong(where, f"{annotation!r} must be an object")
         return {
-            str(key): from_wire(item, args[1], bindings, f"{where}.{key}" if where else str(key))
+            str(key): from_wire(
+                item, args[1], bindings, f"{where}.{key}" if where else str(key), refinements
+            )
             for key, item in raw.items()
         }
     if annotation is bool:

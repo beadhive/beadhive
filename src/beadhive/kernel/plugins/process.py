@@ -33,15 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from beadhive_plugins.contracts import (
-    DiagnosticCode,
-    DiagnosticSeverity,
-    ManifestDocument,
-    ManifestProvenance,
-    PluginDiagnostic,
-    SourceRead,
-)
-from beadhive_plugins.wire import (
+from beadhive_plugin_sdk.ports import PortSpec
+from beadhive_plugin_sdk.wire import (
     DEFAULT_WINDOW,
     HOST_METHODS,
     INVALID_PARAMS,
@@ -62,6 +55,14 @@ from beadhive_plugins.wire import (
     return_annotation,
     signature_members,
     to_wire,
+)
+from beadhive_plugins.contracts import (
+    DiagnosticCode,
+    DiagnosticSeverity,
+    ManifestDocument,
+    ManifestProvenance,
+    PluginDiagnostic,
+    SourceRead,
 )
 
 __all__ = [
@@ -169,7 +170,7 @@ ReverseHandler = Callable[[dict[str, Any]], Any]
 class Connection:
     """The host end of one bh-plugin/1 connection over ``channel``.
 
-    Its input is read by a thread (:class:`~beadhive_plugins.wire.ReadAhead`), the full-duplex
+    Its input is read by a thread (:class:`~beadhive_plugin_sdk.wire.ReadAhead`), the full-duplex
     rule: a pending write never stops it reading. While a request of its own is outstanding it
 
     * serves reverse requests through ``reverse`` (a method name to a handler of the params; it
@@ -881,32 +882,6 @@ class ProcessPluginPool:
 
 
 # -- typed proxies -------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class PortSpec:
-    """One capability port major that crosses bh-plugin/1 ``capability/call``.
-
-    ``protocol`` is the runtime-checkable port ``Protocol``; ``bindings`` binds its type
-    variables to the concrete frozen dataclasses; ``attributes`` is the dataclass of the
-    constant port attributes reported by ``initialize``; ``errors`` the typed port errors.
-    ``refinements`` adds JSON Schema keywords to a named payload definition, for a wire rule the
-    dataclass cannot carry. The payload artifact is generated from this by
-    ``scripts/generate_plugin_wire_schemas.py`` and the proxy is built from it by
-    :func:`port_proxy`, so the published schema and the host cannot disagree.
-    """
-
-    capability: str
-    api_version: int
-    protocol: type
-    bindings: Mapping[Any, type]
-    attributes: type
-    errors: tuple[type[BaseException], ...]
-    refinements: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
-
-    @property
-    def ref(self) -> str:
-        return f"{self.capability}@{self.api_version}"
 
 
 def _decode_error(spec: PortSpec, error: PluginCallError) -> BaseException:

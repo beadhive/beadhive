@@ -36,8 +36,8 @@ from importlib import resources
 from pathlib import Path, PurePath
 from typing import Any
 
-from beadhive.kernel.plugins.process import PortSpec
-from beadhive_plugins.wire import (
+from beadhive_plugin_sdk.ports import PortSpec
+from beadhive_plugin_sdk.wire import (
     protocol_attributes,
     protocol_methods,
     return_annotation,
@@ -57,7 +57,7 @@ BASE64_PATTERN = "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)
 class Port(PortSpec):
     """One capability port major whose payloads cross bh-plugin/1 ``capability/call``.
 
-    The port's types are the product host's own :class:`~beadhive.kernel.plugins.process.PortSpec`
+    The port's types are the SDK's :class:`~beadhive_plugin_sdk.ports.PortSpec`
     (bh-icjn2i), so the published schema and the host's typed proxy come from one description.
     This adds only the artifact's name and location.
     """

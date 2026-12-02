@@ -49,7 +49,7 @@ from beadhive.modules.worktrees.process_manager import (
     WORKTREE_MANAGER_PORT,
     process_worktree_manager,
 )
-from beadhive_plugins.wire import ProtocolError, WireValueError, from_wire
+from beadhive_plugin_sdk.wire import ProtocolError, WireValueError, from_wire
 from beadhive_plugins.worktree_slots import WORKTREE_MANAGER, WorktreeManager
 from beadhive_worktrees import NativeGitWorktreeManager
 from beadhive_worktrees.domain import (
@@ -591,7 +591,7 @@ def test_an_unserved_method_and_an_unserved_capability_are_refused(
 
 
 def test_a_port_error_the_host_has_no_class_for_keeps_its_kind(plugin_root: Path) -> None:
-    from beadhive_plugins.wire import PORT_ERROR
+    from beadhive_plugin_sdk.wire import PORT_ERROR
 
     spec = WORKTREE_MANAGER_PORT
     stripped = host.PortSpec(
@@ -613,8 +613,8 @@ def test_a_port_error_the_host_has_no_class_for_keeps_its_kind(plugin_root: Path
 def test_the_conformance_reference_is_the_product_host() -> None:
     """One implementation: the recorder's host is a subclass of the product connection."""
     assert issubclass(REC.HostSession, Connection)
-    assert REC.ReadAhead.__module__ == "beadhive_plugins.wire"
-    assert REC.path_to_wire.__module__ == "beadhive_plugins.wire"
+    assert REC.ReadAhead.__module__ == "beadhive_plugin_sdk.wire"
+    assert REC.path_to_wire.__module__ == "beadhive_plugin_sdk.wire"
 
 
 def test_the_stub_directory_listing_never_starts_a_process(

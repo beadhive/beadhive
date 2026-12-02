@@ -462,6 +462,11 @@ An owner that cannot be used (a closed gate, a plugin that is not installed, a f
 or handshake) makes the worktree command refuse with the reason. It never falls back to the
 built-in manager.
 
+A Python plugin is written with the stdlib-only `beadhive-plugin-sdk` package
+(`packages/beadhive-plugin-sdk/README.md`): it serves the provider class that implements the port
+in process today, unchanged, and keeps the protocol's rules (full duplex, shutdown then EOF,
+valid Unicode, refusals that name the field).
+
 A plugin is installed as one directory per plugin id below a plugin root: `<root>/<id>/manifest.json`
 beside the executable the manifest's `runtime.executable` names. The roots are the
 `BH_PLUGIN_PATH` list (default `~/.beadhive/plugins`). Discovery reads the manifest files and
