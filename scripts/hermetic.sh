@@ -289,6 +289,15 @@ for dir in .local/bin .local/lib .local/share/mise .local/share/uv/python .nix-p
     [ -e "${HOME}/${dir}" ] && args+=(--ro-bind "${HOME}/${dir}" "${HOME}/${dir}")
 done
 
+# rustup's toolchains and its cargo proxies, read-only, so a test that drives the Rust recipes
+# finds the same pinned toolchain the `rust` key uses (bh-3aosny). Only the proxy BINARY directory
+# of CARGO_HOME, never the whole of it: its registry and caches stay on the tmpfs, and a test
+# that builds points CARGO_HOME at its own scratch anyway.
+RUST_TOOLCHAIN_DIRS=("${RUSTUP_HOME:-${HOME}/.rustup}" "${CARGO_HOME:-${HOME}/.cargo}/bin")
+for dir in "${RUST_TOOLCHAIN_DIRS[@]}"; do
+    [ -d "${dir}" ] && args+=(--ro-bind "${dir}" "${dir}")
+done
+
 # uv's cache is the one host path that must stay WRITABLE: uv takes a lock file inside it on
 # every run and dies with "Could not acquire lock ... Read-only file system" otherwise. It is a
 # content-addressed download cache, not project or hive state, so it is outside what this fence
