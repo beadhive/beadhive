@@ -90,6 +90,11 @@ build dependencies and has drifted to 0.8.3.
   is positively recognised (`selects()`, `selects_bd()`), and sends everything else — a root
   option, help, `--`, a flag bd does not declare globally, an unknown verb, shell completion — to
   the full tree. The shim generalises the same rule across a process boundary.
+- **Plugin groups are composed only for `bh plugin ...` (`bh-fxmuta`).**
+  [`cli_plugin_mounts.py`](../../src/beadhive/cli_plugin_mounts.py): the entry point leaves the
+  `bh plugin <id>` groups out of the full tree for every other one-shot verb, so no plugin module
+  is imported. Help, shell completion, `plugin`, `mcp` and `host` still compose them, in the same
+  process; nothing is exec'd.
 - **The process entry points** are declared in `pyproject.toml` `[project.scripts]`: `bh`,
   `bh-mcp`, `bh-host-daemon`, `beadlog`, `beadhive-frame-bridge`.
 
