@@ -42,8 +42,9 @@ takes it over and replaces ``python_audit`` with its append-only audit log and g
 REMOVING an operation from ``native`` silently drops it from the check (only review notices), and
 an empty ``native`` list passes with the first-line flag ``drift:no-native-operations``.
 
-``python3 tests/harness/oracle_runner.py drift --corpus DIR --owners FILE [-j N]`` is the gate
-``just check-oracle-drift`` runs before ``just bump``.
+``python3 tests/harness/oracle_runner.py drift --corpus DIR --owners FILE [-j N]
+[--templates DIR]`` is the gate ``just check-oracle-drift`` runs before ``just bump``. The fixture
+of each case is the one its entry records (``oracle_corpus.corpus_fixture_factory``).
 """
 
 from __future__ import annotations
@@ -403,12 +404,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--corpus", type=Path, required=True)
         p.add_argument("--template", type=Path, default=None)
+        p.add_argument("--templates", type=Path, default=None)
         p.add_argument("-j", "--jobs", type=int, default=None)
         if name == "drift":
             p.add_argument("--owners", type=Path, required=True)
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
-        factory = config_fixture_factory(_default_argv0(), args.template)
+        # Each case is built in the fixture ITS ENTRY names (bh-m53a0u): the template is part of the
+        # corpus, so an unplanted case cannot read as drift. ``--template`` is only the fallback
+        # for a case that records no fixture.
+        from harness import oracle_corpus
+
+        factory = oracle_corpus.corpus_fixture_factory(
+            args.corpus,
+            args.templates or oracle_corpus.TEMPLATES_ROOT,
+            _default_argv0(),
+            fallback_template=args.template,
+        )
         if args.command == "drift":
             report = drift_check(args.corpus, load_ownership(args.owners), factory, jobs=args.jobs)
         else:

@@ -150,6 +150,16 @@ REVISION = RegexNormalizer(
     context=_DIGEST_KEY.pattern,
 )
 
+# bd's own ``"revision": "<integer>"`` row in ``bd show --json``: a number derived from the Dolt
+# commit of the store, which carries the commit time and the store's random project id, so two
+# builds of the same seeds differ (bh-m53a0u). Only that JSON shape: a key line whose value is a
+# quoted run of at least 10 digits (never a revision NAME, a hash, a date or a version number).
+BD_REVISION = RegexNormalizer(
+    "bd-revision",
+    re.compile(r'(?m)^(\s*"revision":\s*")-?\d{10,}(")'),
+    r"\1<REVISION>\2",
+)
+
 _PATH_PART = r"[A-Za-z0-9_.-]+"
 # A bh worktree ROOT: ``.../worktrees/<provider>/<org>/<repo>/<bead-id>``. Only the root is
 # replaced; the suffix inside the worktree is kept so two different files stay different. A
@@ -166,7 +176,7 @@ WORKTREE_PATH = RegexNormalizer(
 )
 
 REGISTRY: Mapping[str, RegexNormalizer] = MappingProxyType(
-    {n.name: n for n in (TIMESTAMP, LEASE, REVISION, WORKTREE_PATH)}
+    {n.name: n for n in (TIMESTAMP, LEASE, REVISION, BD_REVISION, WORKTREE_PATH)}
 )
 
 

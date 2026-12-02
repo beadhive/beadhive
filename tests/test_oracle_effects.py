@@ -126,6 +126,26 @@ def test_git_dump_sees_refs_worktrees_and_per_worktree_identity(tmp_path):
     assert paths["<TMP>/wt"]["locked"] is None and paths["<TMP>/wt"]["prunable"] is None
 
 
+def test_git_dump_reads_git_config_only_through_the_env_it_is_given(tmp_path, monkeypatch):
+    """A dump that read the PROCESS's global git config would put a host identity into a recording
+    and differ between a test runner and a plain run (bh-m53a0u)."""
+    repo = _repo(tmp_path)
+    leaked = tmp_path / "global-gitconfig"
+    leaked.write_text("[user]\n\tsigningkey = host-secret-key\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(leaked))
+    own = tmp_path / "own-gitconfig"
+    own.write_text("[init]\n\tdefaultBranch = main\n")
+    scoped = {
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_GLOBAL": str(own),
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+    }
+    process = fx.git_dump(repo)()
+    isolated = fx.git_dump(repo, env=scoped)()
+    assert "host-secret-key" in process  # the default is the process's environment
+    assert "host-secret-key" not in isolated and "init.defaultbranch" in isolated
+
+
 def test_git_dump_aliases_hashes_so_two_repos_with_the_same_history_match(tmp_path):
     a, b = _repo(tmp_path, "a"), _repo(tmp_path, "b")
     one = fx.git_dump(a, scrub={str(a): "<R>"})()
