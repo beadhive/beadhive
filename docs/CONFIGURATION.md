@@ -444,6 +444,31 @@ may read and check. `plugin_kernel` is core-owned discovery policy:
 (`capability.id@MAJOR` to plugin id) and `allow_external_entry_points` (default `false`). Both
 are **host-owned**: a fleet push cannot switch a plugin on. Both are absent by default.
 
+#### Out-of-process plugins (`bh-plugin/1`) {#out-of-process-plugins}
+
+A plugin can run as its own process and speak `bh-plugin/1` instead of being imported (wire
+release 2.39.0). This is **off by default** and changes nothing until both gates are open:
+
+1. `plugin_kernel.allow_external_entry_points: true`; and
+2. `plugin_kernel.enabled.<plugin_id>: true`, the per-plugin opt-in. Unlike a built-in plugin, a
+   process plugin is never on by default, and `false` or an absent key keeps it unloaded.
+
+The plugin is then selected for a slot by `plugin_kernel.capability_owners`, for example
+`worktree.manager@1: my-manager`. An owner that names a third-party id (anything but `native`)
+is a process plugin. Today only the `worktree.manager@1` slot has a published payload schema,
+so it is the one slot a process plugin can serve. `worktrees.manager` stays `native`.
+
+An owner that cannot be used (a closed gate, a plugin that is not installed, a failed discovery
+or handshake) makes the worktree command refuse with the reason. It never falls back to the
+built-in manager.
+
+A plugin is installed as one directory per plugin id below a plugin root: `<root>/<id>/manifest.json`
+beside the executable the manifest's `runtime.executable` names. The roots are the
+`BH_PLUGIN_PATH` list (default `~/.beadhive/plugins`). Discovery reads the manifest files and
+starts nothing; the process starts when the slot is first used. The host passes the plugin only
+its own `plugins.<plugin_id>` settings and a scrubbed environment (`PATH`, `HOME`, locale and
+temp-directory variables), so an ambient token such as `GH_TOKEN` is not inherited.
+
 #### Third-party plugin settings {#third-party-plugin-settings}
 
 A third-party plugin, such as a [runtime package](RUNTIME-INTEGRATION.md#plugin-settings), owns

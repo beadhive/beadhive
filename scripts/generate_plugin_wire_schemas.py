@@ -30,11 +30,19 @@ import json
 import sys
 import types
 import typing
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path, PurePath
 from typing import Any
+
+from beadhive.kernel.plugins.process import PortSpec
+from beadhive_plugins.wire import (
+    protocol_attributes,
+    protocol_methods,
+    return_annotation,
+    signature_members,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WIRE = ROOT / "docs" / "schemas" / "wire"
@@ -46,28 +54,13 @@ BASE64_PATTERN = "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)
 
 
 @dataclass(frozen=True)
-class Port:
+class Port(PortSpec):
     """One capability port major whose payloads cross bh-plugin/1 ``capability/call``.
 
-    ``protocol`` is the runtime-checkable port ``Protocol``; ``bindings`` binds its type
-    variables to the concrete frozen dataclasses; ``attributes`` is the dataclass of the
-    constant port attributes reported by ``initialize``; ``errors`` the typed port errors.
-    ``refinements`` adds JSON Schema keywords to a named payload definition, for a wire rule the
-    dataclass cannot carry (bh-352g4t: a worktree spec whose path is in bytes form must name its
-    identity).
+    The port's types are the product host's own :class:`~beadhive.kernel.plugins.process.PortSpec`
+    (bh-icjn2i), so the published schema and the host's typed proxy come from one description.
+    This adds only the artifact's name and location.
     """
-
-    capability: str
-    api_version: int
-    protocol: type
-    bindings: Mapping[Any, type]
-    attributes: type
-    errors: tuple[type[BaseException], ...]
-    refinements: Mapping[str, Mapping[str, Any]] = dataclasses.field(default_factory=dict)
-
-    @property
-    def ref(self) -> str:
-        return f"{self.capability}@{self.api_version}"
 
     @property
     def slug(self) -> str:
@@ -107,50 +100,12 @@ class Promoted:
 
 def ports() -> tuple[Port, ...]:
     """Every port whose payload artifact is generated. Imports stay local to the generator."""
-    from beadhive_plugins.worktree_slots import (
-        WORKTREE_MANAGER,
-        HandleT,
-        RemovedT_co,
-        SpecT_contra,
-        WorktreeManager,
-    )
-    from beadhive_worktrees.domain import (
-        WorktreeHandle,
-        WorktreeManagerCapabilities,
-        WorktreeManagerError,
-        WorktreeRemoved,
-        WorktreeSpec,
-    )
+    from beadhive.modules.worktrees.process_manager import WORKTREE_MANAGER_PORT
 
-    return (
-        Port(
-            capability=WORKTREE_MANAGER.capability_id,
-            api_version=WORKTREE_MANAGER.api_version,
-            protocol=WorktreeManager,
-            bindings={
-                SpecT_contra: WorktreeSpec,
-                HandleT: WorktreeHandle,
-                RemovedT_co: WorktreeRemoved,
-            },
-            attributes=WorktreeManagerCapabilities,
-            errors=(WorktreeManagerError,),
-            refinements={"WorktreeSpec": SPEC_IDENTITY_FOR_BYTES_PATH},
-        ),
+    return tuple(
+        Port(**{item.name: getattr(spec, item.name) for item in dataclasses.fields(spec)})
+        for spec in (WORKTREE_MANAGER_PORT,)
     )
-
-
-#: WorktreeHandle.of(spec) derives an empty identity from the path's name. A path in bytes
-#: form is not valid UTF-8, so neither is that name, and the handle would have no wire form
-#: after the worktree already exists. The spec must therefore name its identity (bh-352g4t).
-SPEC_IDENTITY_FOR_BYTES_PATH: Mapping[str, Any] = {
-    "description": (
-        "When `path` is in bytes form (not valid UTF-8), `identity` must be non-empty: the "
-        "handle would otherwise derive it from the path's name, which has no wire form. A "
-        "receiver refuses such a spec with -32602 before running the provider."
-    ),
-    "if": {"required": ["path"], "properties": {"path": {"type": "object"}}},
-    "then": {"required": ["identity"], "properties": {"identity": {"minLength": 1}}},
-}
 
 
 PROMOTED = (
@@ -292,42 +247,18 @@ def _dataclass_schema(cls: type, defs: _Defs, bindings: Mapping[Any, type]) -> d
     return _object(members, defs, bindings)
 
 
-def _signature_members(function: Callable[..., Any]) -> list[tuple[str, Any, Any]]:
-    """``(name, annotation, default)`` of every named parameter; refuses what has no wire form."""
-    hints = typing.get_type_hints(function)
-    members: list[tuple[str, Any, Any]] = []
-    for name, parameter in inspect.signature(function).parameters.items():
-        if name == "self":
-            continue
-        if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
-            raise TypeError(
-                f"{function.__qualname__}: variadic parameter {name!r} has no wire form"
-            )
-        if name not in hints:
-            raise TypeError(f"{function.__qualname__}: parameter {name!r} is unannotated")
-        members.append((name, hints[name], parameter.default))
-    return members
-
-
-def _return_annotation(function: Callable[..., Any]) -> Any:
-    hints = typing.get_type_hints(function)
-    if "return" not in hints:
-        raise TypeError(f"{function.__qualname__}: the return type is unannotated")
-    return hints["return"]
+_signature_members = signature_members
+_return_annotation = return_annotation
 
 
 def port_methods(port: Port) -> list[str]:
     """The port's call methods, in declaration order: its Protocol's plain functions."""
-    return [
-        name
-        for name, member in vars(port.protocol).items()
-        if not name.startswith("_") and inspect.isfunction(member)
-    ]
+    return protocol_methods(port.protocol)
 
 
 def port_attribute_names(port: Port) -> list[str]:
     """The port's constant attributes: its Protocol's properties."""
-    return [name for name, member in vars(port.protocol).items() if isinstance(member, property)]
+    return protocol_attributes(port.protocol)
 
 
 def render_port(port: Port) -> dict[str, Any]:

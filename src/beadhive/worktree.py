@@ -554,6 +554,21 @@ def _selected_worktree_manager(cfg):
     except ValueError as exc:  # config.ConfigError — refuse loudly, never fall back to native
         typer.echo(f"✗ {exc}", err=True)
         raise typer.Exit(1) from None
+    # An out-of-process owner, selected by plugin_kernel.capability_owners behind both plugin
+    # gates (bh-icjn2i), replaces native. With no owner named this is a cheap config read and the
+    # native path below is untouched; a named owner that cannot be used refuses, never falls back.
+    kernel_section = cfg.get("plugin_kernel") if hasattr(cfg, "get") else None
+    if hasattr(kernel_section, "get") and kernel_section.get("capability_owners"):
+        from .kernel.plugins.process_policy import ProcessSelectionError
+        from .modules.worktrees.process_manager import process_worktree_manager
+
+        try:
+            process_port = process_worktree_manager(cfg)
+        except ProcessSelectionError as exc:
+            typer.echo(f"✗ {exc}", err=True)
+            raise typer.Exit(1) from None
+        if process_port is not None:
+            return process_port
     # Native is a built-in default, not a discovered plugin: compose the one-entry discovery
     # result that selects it and obtain the port through the declared worktree.manager slot with
     # bind_application_port, mirroring how compose_application() binds the built-in

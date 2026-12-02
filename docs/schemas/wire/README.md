@@ -148,13 +148,14 @@ because such a host cannot spawn the plugin anyway.
 The spike left three questions open (`bh-jq2d7v`, open questions 1, 2 and 6). Release 2.39.0
 answers them in `plugin-protocol-v1.schema.json`, where each rule is stated in the descriptions
 of the definitions named below. `tests/test_plugin_conformance.py` tests each rule against the
-reference plugin and host in `scripts/record_plugin_conformance.py`.
+reference plugin in `scripts/record_plugin_conformance.py` and the product host in
+`beadhive.kernel.plugins.process`.
 
 All three rest on one transport rule: **both sides are full duplex.** Each side reads its input
 independently of its writes, with a reader thread or asynchronous I/O, so a pending write never
 stops it reading. A side that reads only between its own writes can deadlock over real pipes:
-both block writing into full pipe buffers and neither reads. The reference plugin and host
-read through a thread (`ReadAhead`).
+both block writing into full pipe buffers and neither reads. The reference plugin and the product
+host read through a thread (`ReadAhead`, `beadhive_plugins.wire`).
 
 **1. Reverse calls (`host/judge`).** A beadlog strategy calls its `JudgmentPort` synchronously,
 in the middle of a host request, so the plugin has to ask the host and wait.
