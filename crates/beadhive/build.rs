@@ -14,8 +14,13 @@
 //! It also embeds the facts the payload version check compares against (ADR Decision 6):
 //! the payload package version (`[project] version` in `pyproject.toml`), the wire
 //! release (`latest`) and the wire releases the index marks deprecated.
+//!
+//! And the uv pin (`uv-pin.json`, bh-7yc7wi): the uv version and, per target, the archive
+//! name and sha256 the shim downloads on first run. A malformed pin fails the build, as
+//! does a sha256 that is not 64 lower-case hex digits.
 
 use std::error::Error;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::{env, fs};
 
@@ -90,9 +95,62 @@ fn deprecated_releases(index: &Value) -> Res<Vec<String>> {
         .collect::<Result<_, _>>()?)
 }
 
+/// Renders the uv pin as Rust constants: `UV_VERSION`, `UV_BASE_URL`, `UV_PINS` and
+/// `TARGET`.
+fn uv_pin(path: &PathBuf) -> Res<String> {
+    let pin = read_json(path)?;
+    let text = |value: &Value, key: &str| -> Res<String> {
+        Ok(value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("{}: missing string `{key}`", path.display()))?
+            .to_string())
+    };
+    let version = text(&pin, "version")?;
+    let base_url = text(&pin, "base_url")?;
+    let targets = pin
+        .get("targets")
+        .and_then(Value::as_object)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| format!("{}: no `targets`", path.display()))?;
+    let mut rows = String::new();
+    for (target, entry) in targets {
+        let archive = text(entry, "archive")?;
+        let sha256 = text(entry, "sha256")?;
+        if sha256.len() != 64
+            || !sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(format!(
+                "{}: {target}: sha256 is not 64 lower-case hex digits",
+                path.display()
+            )
+            .into());
+        }
+        if archive.contains('/') || archive.contains('\\') {
+            return Err(format!("{}: {target}: archive is not a file name", path.display()).into());
+        }
+        writeln!(rows, "    ({target:?}, {archive:?}, {sha256:?}),")?;
+    }
+    Ok(format!(
+        "/// The uv version the shim downloads (and accepts on `PATH`): `uv-pin.json`.\n\
+         pub const UV_VERSION: &str = {version:?};\n\
+         /// Where uv archives are downloaded from, before `<version>/<archive>`.\n\
+         pub const UV_BASE_URL: &str = {base_url:?};\n\
+         /// `(target, archive file name, sha256)` for every target with a pinned uv.\n\
+         pub const UV_PINS: &[(&str, &str, &str)] = &[\n{rows}];\n\
+         /// The target this shim was built for.\n\
+         pub const TARGET: &str = {:?};\n",
+        env::var("TARGET")?
+    ))
+}
+
 fn main() -> Res<()> {
     println!("cargo:rerun-if-changed=build.rs");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
+    let uv = uv_pin(&manifest.join("uv-pin.json"))?;
     let root = manifest.join("..").join("..");
 
     let index = read_json(
@@ -190,7 +248,7 @@ fn main() -> Res<()> {
              /// The payload package version this shim installs and accepts.\n\
              pub const PACKAGE_VERSION: &str = {package:?};\n\
              /// Wire releases the embedded index marks deprecated (refusal 3).\n\
-             pub const DEPRECATED_WIRE_RELEASES: &[&str] = &{deprecated:?};\n"
+             pub const DEPRECATED_WIRE_RELEASES: &[&str] = &{deprecated:?};\n{uv}"
         ),
     )?;
     Ok(())

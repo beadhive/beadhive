@@ -40,6 +40,11 @@ pub(crate) fn payload_root(home: &Path) -> PathBuf {
     home.join("payload")
 }
 
+/// `<home>/tools/uv`: the downloaded, verified uv.
+pub(crate) fn uv_dir(home: &Path) -> PathBuf {
+    home.join("tools").join("uv")
+}
+
 /// The directory of a payload environment's executables.
 pub(crate) fn bin_dir(env: &Path) -> PathBuf {
     env.join(if cfg!(windows) { "Scripts" } else { "bin" })

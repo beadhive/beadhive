@@ -2,10 +2,15 @@
 //!
 //! uv is called directly, never through a shell (ADR Decision 2, item 4).
 //!
-//! TODO(bh-7yc7wi): acquire uv properly: a hash-pinned uv downloaded on first run
-//! (version and per-target sha256 built in), `BH_UV` kept as the override, and a uv on
-//! `PATH` used only when its version matches. Until then uv is located by [`locate_uv`]:
-//! `BH_UV`, else the first `uv` on `PATH` that runs.
+//! Which uv is used (bh-7yc7wi), in order:
+//!
+//! 1. `BH_UV`, as given (a broken override fails loudly rather than falling back);
+//! 2. the first uv on `PATH` that runs AND reports exactly the pinned version;
+//! 3. the verified download under `$BH_HOME/tools/uv` (`crate::acquire`), fetched on
+//!    first run when it is not already there.
+//!
+//! A `PATH` uv of any other version is ignored. uv runs with `--no-config`, and on Unix
+//! its stdin (and the Python probe's) is a clone of the held first-run lock.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -13,8 +18,9 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::acquire::{self, Fetch, Pin};
 use crate::home;
-use crate::payload::{Installer, Probe, Report};
+use crate::payload::{Installer, PayloadError, Probe, Report};
 
 /// The uv to install the payload with, when set (a path, used as given).
 pub const UV_VAR: &str = "BH_UV";
@@ -39,60 +45,58 @@ pub(crate) fn has_exec_bit(path: &Path) -> bool {
     }
 }
 
-/// True when `uv --version` runs and succeeds. This is the "executable by this user" test
-/// (bh-42b8ob F5): a mode-0700 file owned by someone else has an execute bit but fails to
-/// start, and is skipped as `execvp` would skip it. It is also where bh-7yc7wi's version
-/// match goes.
-fn runs(uv: &Path) -> bool {
-    Command::new(uv)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
 /// `BH_UV` when set and non-empty (used as given: a broken override fails loudly rather
-/// than falling back), else the first `uv` on `path` that has an execute bit and runs.
-///
-/// # Errors
-/// A message for the operator when no uv can be found.
-pub(crate) fn locate_uv(var: Option<OsString>, path: Option<&OsStr>) -> Result<PathBuf, String> {
+/// than falling back), else the first `uv` on `path` that has an execute bit and runs as
+/// exactly `version` (the "executable by this user" test of bh-42b8ob F5, then
+/// bh-7yc7wi's version match). `None` when neither exists.
+pub(crate) fn locate_uv(
+    var: Option<OsString>,
+    path: Option<&OsStr>,
+    version: &str,
+) -> Option<PathBuf> {
     if let Some(uv) = var.filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(uv));
+        return Some(PathBuf::from(uv));
     }
     let name = format!("uv{}", env::consts::EXE_SUFFIX);
     path.map(env::split_paths)
         .into_iter()
         .flatten()
         .map(|dir| dir.join(&name))
-        .find(|candidate| has_exec_bit(candidate) && runs(candidate))
-        .ok_or_else(|| {
-            format!("cannot install the Python payload: no runnable uv on PATH (install uv, or set {UV_VAR} to one)")
-        })
+        .find(|candidate| has_exec_bit(candidate) && acquire::is_version(candidate, version))
 }
 
 /// Builds the payload environment with uv: `uv venv`, then `uv pip install`.
 #[derive(Debug)]
-pub(crate) struct UvInstaller {
+pub(crate) struct UvInstaller<'a> {
     /// The entry point name, for messages.
     pub(crate) entry: &'static str,
     pub(crate) uv_var: Option<OsString>,
     pub(crate) path: Option<OsString>,
+    /// `$BH_HOME/tools/uv`: where a downloaded uv is kept.
+    pub(crate) tools: PathBuf,
+    /// The pinned uv for this build's target; `None` for a target with no pin.
+    pub(crate) pin: Option<Pin<'a>>,
+    /// The version the pin is for, named when there is no pin for the target.
+    pub(crate) version: &'a str,
+    pub(crate) target: &'a str,
+    pub(crate) base_url: String,
+    pub(crate) fetch: &'a dyn Fetch,
 }
 
-/// uv's stdin: on Unix a clone of the locked first-run lock file. A `flock` belongs to
-/// the open file description, so the lock is held until uv (and anything it starts) exits
-/// too, even if the shim is killed mid-install; uv does not read stdin. Elsewhere stdin
-/// is null. TODO(bh-k9tx85): a job object, so killing the shim ends uv on Windows.
+/// A child's stdin: on Unix a clone of the locked first-run lock file, when there is one.
+/// A `flock` belongs to the open file description, so the lock is held until the child
+/// (and anything it starts) exits too, even if the shim is killed mid-install; uv and the
+/// probe do not read stdin. Elsewhere, and with no lock, stdin is null. TODO(bh-k9tx85):
+/// a job object, so killing the shim ends uv on Windows.
 // The Unix branch can fail; the other cannot.
 #[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
-fn lock_holding_stdin(lock: &File) -> Result<Stdio, String> {
+fn lock_holding_stdin(lock: Option<&File>) -> Result<Stdio, String> {
     #[cfg(unix)]
     {
-        lock.try_clone().map(Stdio::from).map_err(|e| {
-            format!("cannot install the Python payload: cannot pass the install lock to uv: {e}")
+        lock.map_or(Ok(Stdio::null()), |lock| {
+            lock.try_clone()
+                .map(Stdio::from)
+                .map_err(|e| format!("cannot pass the install lock to a child process: {e}"))
         })
     }
     #[cfg(not(unix))]
@@ -102,38 +106,59 @@ fn lock_holding_stdin(lock: &File) -> Result<Stdio, String> {
     }
 }
 
-impl UvInstaller {
-    fn run(uv: &Path, args: &mut Command, lock: &File, what: &str) -> Result<(), String> {
+impl UvInstaller<'_> {
+    /// The uv to use: `BH_UV`, a matching one on `PATH`, else the verified download.
+    fn resolve(&self) -> Result<PathBuf, PayloadError> {
+        if let Some(uv) = locate_uv(self.uv_var.clone(), self.path.as_deref(), self.version) {
+            return Ok(uv);
+        }
+        let entry = self.entry;
+        let Some(pin) = self.pin else {
+            return Err(PayloadError::Unavailable(format!(
+                "cannot install the Python payload: no uv {} on PATH, and this build (target {}) has no pinned uv to download (install uv {}, or set {UV_VAR} to one)",
+                self.version, self.target, self.version
+            )));
+        };
+        acquire::acquire(&self.tools, &pin, &self.base_url, self.fetch, &|msg| {
+            eprintln!("{entry}: {msg}");
+        })
+    }
+
+    fn run(uv: &Path, args: &mut Command, lock: &File, what: &str) -> Result<(), PayloadError> {
+        let unavailable = |why: String| PayloadError::Unavailable(why);
         // stdout goes nowhere: it may be an MCP channel or a hook's JSON. uv's errors reach
         // stderr.
         match args
-            .stdin(lock_holding_stdin(lock)?)
+            .stdin(
+                lock_holding_stdin(Some(lock))
+                    .map_err(|e| unavailable(format!("cannot install the Python payload: {e}")))?,
+            )
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .status()
         {
             Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!(
+            Ok(status) => Err(unavailable(format!(
                 "cannot install the Python payload: {what} failed ({status}); uv was {}",
                 uv.display()
-            )),
-            Err(e) => Err(format!(
+            ))),
+            Err(e) => Err(unavailable(format!(
                 "cannot install the Python payload: cannot run uv {}: {e}",
                 uv.display()
-            )),
+            ))),
         }
     }
 }
 
-impl Installer for UvInstaller {
+impl Installer for UvInstaller<'_> {
     fn install(
         &self,
         env: &Path,
         package: &str,
         python_minor: &str,
         lock: &File,
-    ) -> Result<(), String> {
-        let uv = locate_uv(self.uv_var.clone(), self.path.as_deref())?;
+    ) -> Result<(), PayloadError> {
+        let uv = self.resolve()?;
         let entry = self.entry;
         eprintln!(
             "{entry}: installing the Python payload beadhive=={package} (Python {python_minor}) into {}",
@@ -219,11 +244,11 @@ pub(crate) fn parse_report(stdout: &[u8]) -> Option<Report> {
 }
 
 impl Probe for PythonProbe {
-    fn ask(&self, env: &Path) -> Result<Report, String> {
+    fn ask(&self, env: &Path, lock: Option<&File>) -> Result<Report, String> {
         let python = home::python(env);
         let out = Command::new(&python)
             .args(["-I", "-c", PROBE_SCRIPT])
-            .stdin(Stdio::null())
+            .stdin(lock_holding_stdin(lock)?)
             .output()
             .map_err(|e| format!("cannot run {}: {e}", python.display()))?;
         if !out.status.success() {
@@ -268,17 +293,83 @@ mod tests {
         assert_eq!(parse_report(b""), None);
     }
 
+    #[cfg(unix)]
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("beadhive-uv-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn bh_uv_is_used_as_given() {
+    fn only_a_path_uv_of_the_pinned_version_is_used() {
+        use crate::testing::{exclusive, write_script};
+        let root = scratch("path");
+        let (old, good) = (root.join("old"), root.join("good"));
+        for dir in [&old, &good] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        write_script(&old.join("uv"), "#!/bin/sh\necho 'uv 0.1.0 (old)'\n");
+        write_script(
+            &good.join("uv"),
+            "#!/bin/sh\necho 'uv 1.2.3 (x86_64-unknown-linux-gnu)'\n",
+        );
+        let path = std::env::join_paths([&old, &good]).unwrap();
+        let found = exclusive(|| locate_uv(None, Some(&path), "1.2.3"));
+        assert_eq!(found, Some(good.join("uv")));
+        let only_old = std::env::join_paths([&old]).unwrap();
         assert_eq!(
-            locate_uv(Some("/opt/uv".into()), Some(OsStr::new("/nonexistent"))),
-            Ok(PathBuf::from("/opt/uv"))
+            exclusive(|| locate_uv(None, Some(&only_old), "1.2.3")),
+            None,
+            "a non-matching uv is ignored"
+        );
+        // BH_UV wins over a matching PATH uv, and is not version-checked.
+        assert_eq!(
+            exclusive(|| locate_uv(Some(old.join("uv").into()), Some(&path), "1.2.3")),
+            Some(old.join("uv"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_probe_reads_the_lock_clone_as_its_stdin() {
+        use crate::testing::{exclusive, write_script};
+        let env = scratch("probe");
+        let python = home::python(&env);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        // The stub takes its "package version" from stdin: the locked file's first line.
+        write_script(
+            &python,
+            "#!/bin/sh\nread v\nprintf 'package=%s\\nwire=2.0.0\\npython=3.12\\n' \"$v\"\n",
+        );
+        let lock_path = env.join("lock");
+        std::fs::write(&lock_path, "1.2.3\n").unwrap();
+        let lock = File::open(&lock_path).unwrap();
+        let report = exclusive(|| PythonProbe.ask(&env, Some(&lock))).unwrap();
+        assert_eq!(report.package, "1.2.3");
+        // Without a lock the probe's stdin is null: nothing to read, so no report.
+        assert!(exclusive(|| PythonProbe.ask(&env, None)).is_err());
+    }
+
+    #[test]
+    fn bh_uv_is_used_as_given_without_a_version_check() {
+        assert_eq!(
+            locate_uv(
+                Some("/opt/uv".into()),
+                Some(OsStr::new("/nonexistent")),
+                "1.2.3"
+            ),
+            Some(PathBuf::from("/opt/uv"))
         );
     }
 
     #[test]
-    fn no_uv_anywhere_is_a_clear_error() {
-        let err = locate_uv(Some(OsString::new()), None).unwrap_err();
-        assert!(err.contains("BH_UV"), "{err}");
+    fn no_uv_anywhere_is_none() {
+        assert_eq!(locate_uv(Some(OsString::new()), None, "1.2.3"), None);
+        assert_eq!(
+            locate_uv(None, Some(OsStr::new("/nonexistent")), "1.2.3"),
+            None
+        );
     }
 }

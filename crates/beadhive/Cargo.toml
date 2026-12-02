@@ -25,4 +25,7 @@ workspace = true
 
 [dependencies]
 dirs = "6.0.0"
+flate2 = "1.1.11"
 sha2 = "0.10.9"
+tar = { version = "0.4.46", default-features = false }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
