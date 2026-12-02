@@ -19,7 +19,8 @@ const NAMES: [&str; 5] = [
 ];
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("forward-{name}"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("forward-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -164,4 +165,86 @@ fn version_output_passes_the_preflight_parse() {
         "",
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), "bh 0.43.0\n");
+}
+
+fn copy_shim(to: &Path) {
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_bh"), to).unwrap();
+}
+
+#[test]
+fn bin_dir_naming_the_shims_own_dir_is_refused() {
+    let root = scratch("selfdir");
+    let shim = shim_dir(&root);
+    let out = run(
+        &shim,
+        "bh",
+        &[],
+        &[("BH_PAYLOAD_BIN_DIR", shim.to_str().unwrap())],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(69));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is this shim"));
+}
+
+#[test]
+fn a_hardlinked_shim_in_another_path_dir_is_skipped() {
+    let root = scratch("hardlink");
+    let (payload, shim) = (payload_dir(&root), shim_dir(&root));
+    let other = root.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::hard_link(env!("CARGO_BIN_EXE_bh"), other.join("bh")).unwrap();
+    let path = format!("{}:{}", other.display(), payload.display());
+    let out = run(&shim, "bh", &[], &[("PATH", path.as_str())], "");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("payload bh 0\n"));
+}
+
+#[test]
+fn two_shim_copies_ahead_of_the_payload_stop_instead_of_looping() {
+    let root = scratch("copies");
+    let payload = payload_dir(&root);
+    let (a, b) = (root.join("a"), root.join("b"));
+    copy_shim(&a.join("bh"));
+    copy_shim(&b.join("bh"));
+    // Copies have different inodes, so only the pid guard can break the cycle a -> b -> a.
+    let path = format!("{}:{}:{}", a.display(), b.display(), payload.display());
+    let out = run(&a, "bh", &[], &[("PATH", path.as_str())], "");
+    // a skips itself, execs b (a copy, so a different inode), and b sees a's pid in the
+    // guard.
+    assert_eq!(out.status.code(), Some(69));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("exec'd itself"));
+}
+
+#[test]
+fn a_shim_that_finds_its_own_pid_in_the_guard_refuses() {
+    let root = scratch("guard");
+    let shim = shim_dir(&root);
+    // Run the shim through a shell that exports the shell's pid, then execs the shim (same
+    // pid).
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "BH_SHIM_EXEC_PID=$$ exec {}",
+            shim.join("bh").display()
+        ))
+        .env_remove("BH_PAYLOAD_BIN_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(69));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("exec'd itself"));
+}
+
+#[test]
+fn a_non_executable_bh_earlier_on_path_is_skipped() {
+    let root = scratch("noexec");
+    let (payload, shim) = (payload_dir(&root), shim_dir(&root));
+    let dead = root.join("dead");
+    fs::create_dir_all(&dead).unwrap();
+    fs::write(dead.join("bh"), "#!/bin/sh\necho wrong\n").unwrap();
+    fs::set_permissions(dead.join("bh"), fs::Permissions::from_mode(0o644)).unwrap();
+    let path = format!("{}:{}", dead.display(), payload.display());
+    let out = run(&shim, "bh", &[], &[("PATH", path.as_str())], "");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("payload bh 0\n"));
 }

@@ -43,15 +43,14 @@ fn main() -> Res<()> {
         .and_then(Value::as_str)
         .ok_or("wire index has no string `latest`")?
         .to_string();
-    let deprecated = index
+    let release = index
         .get("releases")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .any(|r| {
-            r.get("version").and_then(Value::as_str) == Some(latest.as_str())
-                && r.get("deprecated").and_then(Value::as_bool) == Some(true)
-        });
+        .find(|r| r.get("version").and_then(Value::as_str) == Some(latest.as_str()))
+        .ok_or_else(|| format!("wire index has no `releases` entry for `latest` {latest}; the deprecation check cannot run"))?;
+    let deprecated = release.get("deprecated").and_then(Value::as_bool) == Some(true);
     if deprecated {
         return Err(
             format!("wire index `latest` {latest} is deprecated: refusing to build").into(),
@@ -92,9 +91,16 @@ fn main() -> Res<()> {
         .into());
     }
 
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(dup) = native.iter().find(|n| !seen.insert(**n)) {
+        return Err(format!("native-owned.json lists `{dup}` more than once").into());
+    }
+
     let total = names.len();
     let owned = native.len();
-    let fallback = total - owned;
+    let fallback = total
+        .checked_sub(owned)
+        .ok_or("more native-owned operations than the catalog has")?;
     // Integer arithmetic: tenths of a percent, rounded down, with no float casts.
     let tenths = fallback * 1000 / total;
     println!(
