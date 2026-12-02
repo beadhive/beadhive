@@ -155,7 +155,8 @@ All three rest on one transport rule: **both sides are full duplex.** Each side 
 independently of its writes, with a reader thread or asynchronous I/O, so a pending write never
 stops it reading. A side that reads only between its own writes can deadlock over real pipes:
 both block writing into full pipe buffers and neither reads. The reference plugin and the product
-host read through a thread (`ReadAhead`, `beadhive_plugins.wire`).
+host read through a thread (`ReadAhead`, `beadhive_plugin_sdk.wire`). A Python plugin gets the
+plugin side from the stdlib-only `beadhive-plugin-sdk` package, which keeps all three rules.
 
 **1. Reverse calls (`host/judge`).** A beadlog strategy calls its `JudgmentPort` synchronously,
 in the middle of a host request, so the plugin has to ask the host and wait.

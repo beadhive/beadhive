@@ -15,12 +15,14 @@ It also holds the path cases of the non-UTF-8 escape rule. The rules these fixtu
 (reverse calls, the ``reader/read`` credit window, the path escape) are in
 ``docs/schemas/wire/README.md`` under "bh-plugin/1".
 
-This module is also the reference plugin side those rules are tested against: a plugin server
-that serves Python port objects and a payload codec driven by the same port ``Protocol`` that
-``scripts/generate_plugin_wire_schemas.py`` publishes. The wire layer (framing, the path codec,
-the full-duplex reader, the payload codec) is ``beadhive_plugins.wire`` and the host is the
-product's own ``beadhive.kernel.plugins.process.Connection`` (bh-icjn2i): ``HostSession`` here
-only logs it. The plugin SDK (bh-yogyfo) is a separate bead and does not import this script.
+This module is also the reference the rules are tested against, and it records through the
+product on both sides. The plugin side is the plugin SDK, ``beadhive_plugin_sdk.PluginServer``
+(bh-yogyfo): this script adds only the ``beadlog_sources`` request class and a check of every
+call against the published payload artifact, which the stdlib-only SDK cannot run. The wire
+layer (framing, the path codec, the full-duplex reader, the payload codec) is
+``beadhive_plugin_sdk.wire`` and the host is the product's own
+``beadhive.kernel.plugins.process.Connection`` (bh-icjn2i): ``HostSession`` here only logs it.
+The recorded fixtures are therefore a test of the SDK through the real host.
 
 Usage::
 
@@ -34,11 +36,7 @@ Rewrite the file only while the latest wire release is unpublished on your branc
 from __future__ import annotations
 
 import argparse
-import dataclasses
-import hashlib
 import importlib.util
-import inspect
-import itertools
 import json
 import os
 import queue
@@ -49,15 +47,20 @@ import tempfile
 import threading
 import types
 import typing
-from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from beadhive.kernel.plugins.process import Connection, ReverseRefused  # noqa: E402
-from beadhive_plugins.wire import (  # noqa: E402,F401 - the codec this script records against
+from beadhive_plugin_sdk import (  # noqa: E402,F401 - the plugin side this script records
+    HostCallError,
+    ServedMethods,
+    ServedPort,
+)
+from beadhive_plugin_sdk import PluginServer as SdkPluginServer  # noqa: E402
+from beadhive_plugin_sdk.wire import (  # noqa: E402,F401 - the codec this script records against  # noqa: E402,F401
     CANCELLED,
     DEFAULT_BATCH,
     DEFAULT_WINDOW,
@@ -70,6 +73,7 @@ from beadhive_plugins.wire import (  # noqa: E402,F401 - the codec this script r
     MAX_WINDOW,
     METHOD_NOT_FOUND,
     NOT_INITIALIZED,
+    NOTHING,
     PARSE_ERROR,
     PORT_ERROR,
     PROTOCOL,
@@ -80,25 +84,16 @@ from beadhive_plugins.wire import (  # noqa: E402,F401 - the codec this script r
     StdioChannel,
     WirePathError,
     WireValueError,
+    bounded,
     decode_message,
     encode_message,
+    fail,
     from_wire,
+    note,
+    ok,
     path_from_wire,
     path_to_wire,
     to_wire,
-)
-from beadhive_plugins.wire import NOTHING as _NOTHING  # noqa: E402
-from beadhive_plugins.wire import (
-    bounded as _bounded,
-)
-from beadhive_plugins.wire import (
-    fail as _fail,
-)
-from beadhive_plugins.wire import (
-    note as _note,
-)
-from beadhive_plugins.wire import (
-    ok as _ok,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,30 +150,18 @@ def channel_pair() -> tuple[QueueChannel, QueueChannel]:
     return QueueChannel(to_host, to_plugin), QueueChannel(to_plugin, to_host)
 
 
-@dataclass
-class ServedPort:
-    """A generated port (``generate_plugin_wire_schemas.ports()``) served by a Python provider."""
+class SchemaServedPort(ServedPort):
+    """The SDK's :class:`ServedPort`, checked first against the published payload artifact.
 
-    port: Any
-    provider: Any
-    _validator: Any = field(default=None, init=False, repr=False)
+    The SDK decodes with the port's own types and refuses what it refuses with no JSON Schema
+    library (it is stdlib only). The recorder additionally validates every call against the
+    generated artifact, so a refusal the artifact would not make, or one it makes and the SDK
+    does not, shows up here rather than in a plugin author's hands.
+    """
 
-    @property
-    def ref(self) -> str:
-        return str(self.port.ref)
+    _validator: Any = None
 
-    def methods(self) -> list[str]:
-        return list(_generator().port_methods(self.port))
-
-    def attributes(self) -> dict[str, Any]:
-        return {
-            item.name: to_wire(getattr(self.provider, item.name))
-            for item in dataclasses.fields(self.port.attributes)
-        }
-
-    def call(self, method: str, args: Mapping[str, Any]) -> Any:
-        # Refuse what the port artifact refuses (-32602) before the provider runs: an effect
-        # must never precede a refusal (a spec with a bytes-form path and no identity).
+    def decode(self, method: str, args: Mapping[str, Any]) -> list[Any]:
         if self._validator is None:
             from jsonschema import Draft202012Validator
 
@@ -187,347 +170,17 @@ class ServedPort:
         problem = next(iter(self._validator.iter_errors(call)), None)
         if problem is not None:
             raise WireValueError(f"{method}: args do not match {self.ref}: {problem.message}")
-        members = _generator()._signature_members(vars(self.port.protocol)[method])
-        unknown = sorted(set(args) - {name for name, _, _ in members})
-        if unknown:
-            raise WireValueError(f"{method}: unknown arguments {unknown}")
-        values: list[Any] = []
-        for name, annotation, default in members:
-            if name in args:
-                values.append(from_wire(args[name], annotation, self.port.bindings))
-            elif default is not inspect.Parameter.empty:
-                values.append(default)
-            else:
-                raise WireValueError(f"{method}: missing argument {name!r}")
-        return to_wire(getattr(self.provider, method)(*values))
-
-    def error(self, exc: BaseException) -> dict[str, Any] | None:
-        """The ``data`` of a typed port error, ``None`` for an exception the port does not type."""
-        for declared in self.port.errors:
-            if isinstance(exc, declared):
-                members = _generator()._signature_members(declared.__init__)
-                fields = {name: to_wire(getattr(exc, name)) for name, _, _ in members}
-                return {"kind": declared.__name__, "fields": fields}
-        return None
+        return super().decode(method, args)
 
 
-@dataclass
-class ServedMethods:
-    """A capability served from plain functions of the JSON ``args`` (conformance probes)."""
+class PluginServer(SdkPluginServer):
+    """The SDK's plugin server, reading with ``beadlog_sources``' own ``ReadRequest``."""
 
-    ref: str
-    functions: Mapping[str, Callable[[Mapping[str, Any]], Any]]
-    attribute_values: Mapping[str, Any] = field(default_factory=dict)
-
-    def methods(self) -> list[str]:
-        return list(self.functions)
-
-    def attributes(self) -> dict[str, Any]:
-        return dict(self.attribute_values)
-
-    def call(self, method: str, args: Mapping[str, Any]) -> Any:
-        return self.functions[method](args)
-
-    def error(self, exc: BaseException) -> dict[str, Any] | None:
-        return None
-
-
-# -- the plugin side -----------------------------------------------------------------------------
-
-
-class _Cancelled(BaseException):
-    """The current host request was cancelled. A BaseException, so a provider's
-    ``except Exception`` cannot swallow it."""
-
-
-class _HostGone(BaseException):
-    """The host closed the plugin's stdin."""
-
-
-class HostCallError(RuntimeError):
-    """The host answered a reverse request with an error; ``code`` and ``kind`` survive."""
-
-    def __init__(self, code: int, message: str, kind: str | None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.kind = kind
-
-
-@dataclass
-class _Stream:
-    credit: int
-
-
-class PluginServer:
-    """The plugin side of bh-plugin/1, serving Python objects over one channel.
-
-    It answers host requests in arrival order. Its input is read by a thread
-    (:class:`ReadAhead`), so a pending write never stops it reading: before each batch it
-    applies whatever credit and ``$/cancel`` have arrived, and it blocks only when its window
-    is spent or it waits for its own reverse request. A host request that arrives meanwhile is
-    queued until the current one is answered. ``serve(..., read_ahead=False)`` reads only when
-    it blocks; tests use it to drive the server synchronously.
-    """
-
-    def __init__(
-        self,
-        *,
-        plugin_id: str,
-        plugin_version: str,
-        manifest: bytes,
-        capabilities: Mapping[str, ServedPort | ServedMethods] | None = None,
-        readers: Mapping[str, Any] | None = None,
-        subscriptions: Mapping[str, Callable[[str, dict[str, Any]], None]] | None = None,
-        plugin_kernel_major: int = 1,
-    ) -> None:
-        self.plugin_id = plugin_id
-        self.plugin_version = plugin_version
-        self.manifest = manifest
-        self.capabilities = dict(capabilities or {})
-        self.readers = dict(readers or {})
-        self.subscriptions = dict(subscriptions or {})
-        self.plugin_kernel_major = plugin_kernel_major
-        self.host_methods: frozenset[str] = frozenset()
-        self._initialized = False
-        self._channel: Channel | None = None
-        self._inbox: deque[dict[str, Any]] = deque()
-        self._streams: dict[int, _Stream] = {}
-        self._cancelled: set[int] = set()
-        self._responses: dict[int, dict[str, Any]] = {}
-        self._reverse_ids = itertools.count(1)
-        self._current: int | None = None
-
-    # -- the loop ------------------------------------------------------------------------------
-
-    def serve(self, channel: Channel, *, read_ahead: bool = True) -> int:
-        if read_ahead and not isinstance(channel, ReadAhead):
-            channel = ReadAhead(channel)
-        self._channel = channel
-        while True:
-            message = self._inbox.popleft() if self._inbox else channel.recv()
-            if message is None:
-                return 0  # EOF: the host went away
-            if "method" not in message or "id" not in message:
-                continue  # a stale credit, cancel or response, or a $/log: nothing waits on it
-            rid = message["id"]
-            if message.get("method") == "shutdown":
-                channel.send(_ok(rid, None))
-                # shutdown is followed by EOF: wait for it, so the input thread ends first.
-                while channel.recv() is not None:
-                    pass
-                return 0
-            self._current = rid
-            try:
-                reply = self._dispatch(message)
-            except _HostGone:
-                return 0
-            finally:
-                self._current = None
-                self._cancelled.discard(rid)
-            try:
-                channel.send(reply)
-            except WireValueError as exc:
-                # A reply with no wire form (a non-path string that is not valid Unicode, such
-                # as a name derived from a non-UTF-8 path) fails closed, never as a surrogate.
-                channel.send(_fail(rid, INTERNAL_ERROR, f"the reply has no wire form: {exc}"))
-
-    def _pump(self) -> None:
-        """Read one message while busy (blocking), applying it."""
-        assert self._channel is not None
-        self._apply(self._channel.recv())
-
-    def _drain(self) -> None:
-        """Apply every message that has already arrived, without blocking."""
-        poll = getattr(self._channel, "poll", None)
-        if poll is None:
-            return
-        while (message := poll()) is not _NOTHING:
-            self._apply(message)
-
-    def _apply(self, message: dict[str, Any] | None) -> None:
-        """Apply one message read while busy: notifications at once, new requests held."""
-        if message is None:
-            raise _HostGone
-        method = message.get("method")
-        params = message.get("params") or {}
-        if method is None:
-            if isinstance(message.get("id"), int):
-                self._responses[message["id"]] = message
-        elif "id" in message:
-            self._inbox.append(message)
-        elif method == "reader/credit":
-            stream = self._streams.get(params.get("request"))
-            batches = params.get("batches")
-            if stream is not None and isinstance(batches, int) and batches >= 1:
-                stream.credit += batches
-        elif method == "$/cancel":
-            if isinstance(params.get("id"), int):
-                self._cancelled.add(params["id"])
-
-    def _check_cancelled(self) -> None:
-        if self._current is not None and self._current in self._cancelled:
-            raise _Cancelled
-
-    # -- reverse calls ---------------------------------------------------------------------------
-
-    def reverse(self, method: str, params: dict[str, Any]) -> Any:
-        """Send one plugin-to-host request scoped to the current host request; wait for it."""
-        assert self._channel is not None
-        if self._current is None:
-            raise ProtocolError("a reverse request needs an outstanding host request")
-        if method not in self.host_methods:
-            raise HostCallError(METHOD_NOT_FOUND, f"the host does not serve {method}", None)
-        rid = next(self._reverse_ids)
-        message = {"jsonrpc": "2.0", "id": rid, "method": method}
-        message["params"] = {"request": self._current, **params}
-        self._channel.send(message)
-        while rid not in self._responses:
-            self._check_cancelled()
-            self._pump()
-        reply = self._responses.pop(rid)
-        if "error" in reply:
-            error = reply["error"]
-            kind = (error.get("data") or {}).get("kind")
-            raise HostCallError(error.get("code", 0), error.get("message", ""), kind)
-        return reply.get("result")
-
-    # -- dispatch --------------------------------------------------------------------------------
-
-    def _dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
-        rid, method = message["id"], message.get("method")
-        params = message.get("params") or {}
-        if message.get("jsonrpc") != "2.0" or not isinstance(params, dict):
-            return _fail(rid, INVALID_REQUEST, "not a JSON-RPC 2.0 request")
-        if method == "initialize":
-            return self._initialize(rid, params)
-        if method == "ping":
-            return _ok(rid, params)
-        if not self._initialized:
-            return _fail(rid, NOT_INITIALIZED, "initialize first")
-        try:
-            if method == "capability/call":
-                return self._call(rid, params)
-            if method == "reader/read":
-                return self._read(rid, params)
-            if method == "reader/header-options":
-                return self._header_options(rid, params)
-            if method == "lifecycle/deliver":
-                return self._deliver(rid, params)
-        except _Cancelled:
-            return _fail(rid, CANCELLED, "cancelled")
-        except (WireValueError, KeyError, TypeError) as exc:
-            return _fail(rid, INVALID_PARAMS, f"invalid params: {exc}")
-        return _fail(rid, METHOD_NOT_FOUND, f"unknown method {method!r}")
-
-    def _initialize(self, rid: int, params: dict[str, Any]) -> dict[str, Any]:
-        if params.get("protocol") != PROTOCOL:
-            return _fail(rid, INCOMPATIBLE, f"protocol {params.get('protocol')!r} != {PROTOCOL}")
-        kernel = str((params.get("host") or {}).get("plugin_kernel", "")).split(".", 1)[0]
-        if kernel != str(self.plugin_kernel_major):
-            return _fail(rid, INCOMPATIBLE, f"plugin kernel major {kernel!r} is not supported")
-        self.host_methods = frozenset(params.get("host_methods") or ())
-        self._initialized = True
-        serves: dict[str, Any] = {
-            "capabilities": [
-                {
-                    "capability": ref,
-                    "methods": sorted(served.methods()),
-                    "attributes": served.attributes(),
-                }
-                for ref, served in sorted(self.capabilities.items())
-            ],
-            "readers": [
-                {
-                    "name": name,
-                    "version": str(reader.version),
-                    "categories": [str(category) for category in reader.categories],
-                    "header_options": hasattr(reader, "header_options"),
-                }
-                for name, reader in sorted(self.readers.items())
-            ],
-            "subscriptions": sorted(self.subscriptions),
-        }
-        return _ok(
-            rid,
-            {
-                "protocol": PROTOCOL,
-                "plugin_id": self.plugin_id,
-                "plugin_version": self.plugin_version,
-                "manifest_sha256": hashlib.sha256(self.manifest).hexdigest(),
-                "serves": serves,
-            },
-        )
-
-    def _call(self, rid: int, params: dict[str, Any]) -> dict[str, Any]:
-        ref, method, args = params["capability"], params["method"], params["args"]
-        served = self.capabilities.get(ref)
-        if served is None or method not in served.methods():
-            return _fail(rid, UNKNOWN_TARGET, f"{ref} does not serve {method!r}")
-        if not isinstance(args, dict):
-            raise WireValueError("args must be an object")
-        try:
-            value = served.call(method, args)
-        except WireValueError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - every port failure crosses as a typed error
-            data = served.error(exc) or {"kind": type(exc).__name__}
-            return _fail(rid, PORT_ERROR, str(exc), data)
-        return _ok(rid, {"value": value})
-
-    def _read(self, rid: int, params: dict[str, Any]) -> dict[str, Any]:
+    def __init__(self, **kwargs: Any) -> None:
         from beadlog_sources.readers import ReadRequest
 
-        reader = self.readers.get(params["reader"])
-        if reader is None:
-            return _fail(rid, UNKNOWN_TARGET, f"no reader {params['reader']!r}")
-        batch_size = _bounded(params, "batch", DEFAULT_BATCH, MAX_BATCH)
-        window = _bounded(params, "window", DEFAULT_WINDOW, MAX_WINDOW)
-        request = ReadRequest(
-            Path(path_from_wire(params["root"])), params["options"], params.get("cursor")
-        )
-        stream = self._streams[rid] = _Stream(credit=window)
-        count = 0
-        batch: list[dict[str, Any]] = []
-        try:
-            for artifact in reader.read(request):
-                batch.append(artifact.to_json())
-                count += 1
-                if len(batch) == batch_size:
-                    self._emit(rid, stream, batch)
-                    batch = []
-            if batch:
-                self._emit(rid, stream, batch)
-        except Exception as exc:  # noqa: BLE001 - a reader failure ends the stream, typed
-            return _fail(rid, PORT_ERROR, str(exc), {"kind": type(exc).__name__})
-        finally:
-            del self._streams[rid]
-        return _ok(rid, {"count": count})
-
-    def _emit(self, rid: int, stream: _Stream, items: list[dict[str, Any]]) -> None:
-        """Send one batch, spending one credit; with none left, wait for ``reader/credit``."""
-        assert self._channel is not None
-        self._drain()
-        self._check_cancelled()
-        while stream.credit == 0:
-            self._pump()
-            self._check_cancelled()
-        stream.credit -= 1
-        self._channel.send(_note("reader/items", {"request": rid, "items": items}))
-
-    def _header_options(self, rid: int, params: dict[str, Any]) -> dict[str, Any]:
-        reader = self.readers.get(params["reader"])
-        if reader is None:
-            return _fail(rid, UNKNOWN_TARGET, f"no reader {params['reader']!r}")
-        options = params["options"]
-        function = getattr(reader, "header_options", None)
-        return _ok(rid, dict(function(options)) if function else dict(options))
-
-    def _deliver(self, rid: int, params: dict[str, Any]) -> dict[str, Any]:
-        handler = self.subscriptions.get(params["subscription_id"])
-        if handler is None:
-            return _fail(rid, UNKNOWN_TARGET, f"no subscription {params['subscription_id']!r}")
-        handler(params["event"], params["context"])
-        return _ok(rid, {})
+        kwargs.setdefault("request_factory", ReadRequest)
+        super().__init__(**kwargs)
 
 
 # -- the host side -------------------------------------------------------------------------------
@@ -836,7 +489,7 @@ def _worktree_plugin(manifest: bytes) -> PluginServer:
         plugin_id="conformance-worktree-native",
         plugin_version="1.0.0",
         manifest=manifest,
-        capabilities={port.ref: ServedPort(port, NativeGitWorktreeManager(run_git))},
+        capabilities={port.ref: SchemaServedPort(port, NativeGitWorktreeManager(run_git))},
     )
 
 

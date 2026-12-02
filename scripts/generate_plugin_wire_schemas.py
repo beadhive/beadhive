@@ -37,7 +37,7 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from beadhive.kernel.plugins.process import PortSpec
-from beadhive_plugins.wire import (
+from beadhive_plugin_sdk.wire import (
     protocol_attributes,
     protocol_methods,
     return_annotation,

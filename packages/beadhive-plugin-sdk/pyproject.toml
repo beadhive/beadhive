@@ -1,0 +1,18 @@
+[project]
+name = "beadhive-plugin-sdk"
+version = "0.1.0"
+description = "Stdlib-only SDK for writing a bh-plugin/1 process plugin: the wire codec and a server for Python providers"
+requires-python = ">=3.11"
+# Depends on nothing: no third-party package and no other in-repo package, and it never imports
+# `beadhive`. A plugin author installs this and the provider code they already have
+# (docs/design/rust-front-end-python-payload-adr.md, A7 and the P2 step). It stays
+# `Private :: Do Not Upload` until the operator publishes it.
+dependencies = []
+classifiers = ["Private :: Do Not Upload"]
+
+[build-system]
+requires = ["hatchling", "editables>=0.5"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/beadhive_plugin_sdk"]
