@@ -46,22 +46,29 @@ M3_OPERATIONS = (
 PASSTHROUGH = ("bd", "work.issue", "work.list", "work.ready")
 MUTATING = ("config.set", "config.unset")
 
-#: Error paths that CANNOT be recorded today, each with the stderr the command really prints and
-#: the exit status. ``test_unrecorded_error_paths_really_have_no_error_kind`` proves every one is
-#: refused by ``oracle_kinds.classify`` (no ``✗ <Type>:`` token, not a bd passthrough), so the list
-#: cannot go stale without a failing test. They need a declared ``refusal`` kind (their own bead).
+#: Error paths that CANNOT be recorded today: (args, template, cwd, exit status, stderr PREFIX the
+#: command really prints). ``test_unrecorded_error_paths_really_have_no_error_kind`` proves
+#: ``oracle_kinds.classify`` refuses every one (no ``✗ <Type>:`` token, not a bd passthrough), and
+#: the fenced ``test_unrecorded_error_paths_print_what_this_table_says`` runs each command for real,
+#: so the table cannot go stale. They need a declared ``refusal`` kind, which bh-3pt7x8.3 adds
+#: before it records them.
 UNRECORDED_ERRORS = {
-    "config.get: missing key": (1, "✗ nope.key is not set\n"),
-    "config.set: schema violation": (
-        1,
-        "✗ host document invalid at work.max_commits: schema_type\n",
-    ),
-    "config.unset: missing key": (1, "✗ nope.key is not set\n"),
-    "work.brief: missing bead": (1, "✗ no such bead: fx-nope\n"),
-    "worktree.path: no managed worktree": (1, "✗ no managed worktree: /x/worktrees/a/b/c/fx-aaa\n"),
-    "click usage error (any verb)": (2, "Usage: bh work issue [OPTIONS] <id>\nError: Missing\n"),
-    "bd passthrough disabled": (1, "✗ `bh bd` passthrough is disabled (default off)\n"),
-}
+    "config.get: missing key": (("config", "get", "nope.key"), "config-host", "world", 1,
+                                "✗ nope.key is not set\n"),
+    "config.set: schema violation": (("config", "set", "work.max_commits", "notanint"),
+                                     "config-host", "world", 1,
+                                     "✗ host document invalid at work.max_commits"),
+    "config.unset: missing key": (("config", "unset", "nope.key"), "config-host", "world", 1,
+                                  "✗ nope.key is not set\n"),
+    "work.brief: missing bead": (("work", "brief", "fx-nope"), "hive-fx", "hive", 1,
+                                 "✗ no such bead: fx-nope\n"),
+    "worktree.path: no managed worktree": (("worktree", "path", "--bead", "fx-nope"), "hive-fx",
+                                           "hive", 1, "✗ no managed worktree: "),
+    "click usage error (work issue, no id)": (("work", "issue"), "hive-fx", "hive", 2,
+                                              "Usage: bh work issue"),
+    "bd passthrough disabled": (("bd", "show", "fx-aaa"), "config-host", "world", 1,
+                                "✗ `bh bd` passthrough is disabled"),
+}  # fmt: skip
 
 
 def _entries(operation: str) -> dict[str, dict]:
@@ -114,10 +121,11 @@ def test_a_missing_branch_is_recorded_as_work_show_prints_it():
 
 
 def test_unrecorded_error_paths_really_have_no_error_kind():
-    for path, (status, stderr) in UNRECORDED_ERRORS.items():
+    """Each path is refused by ``classify`` today; bh-3pt7x8.3 adds the ``refusal`` kind and
+    records them, and this test then moves with it."""
+    for _args, _template, _cwd, status, prefix in UNRECORDED_ERRORS.values():
         with pytest.raises(kinds.UnclassifiedError):
-            kinds.classify(status, stderr)
-        assert path  # the label is the documentation
+            kinds.classify(status, prefix + "\n")
 
 
 def test_no_typed_exception_loosening_is_needed_by_this_corpus():
@@ -149,10 +157,8 @@ def test_a_mutating_operation_records_its_effect_on_the_host_config(operation):
     for name in names:
         case = _case(operation, name)
         assert case.status == 0, f"{operation}/{name}: {case.stderr}"
-        assert "effects:yaml-parsed" in case.effects_loosenings
-        host = json.loads(case.effects)["host"]
-        assert "!absent" not in host
-        assert host != seed, f"{operation}/{name}: the recorded effect is the unchanged seed"
+        body = case.effects.split("\n", 1)[1]
+        assert YAML(typ="safe").load(body) != seed, f"{operation}/{name}: effect is the seed"
 
 
 def test_every_case_records_its_fixture_and_the_template_has_not_changed():
@@ -243,25 +249,37 @@ _SECRET_SHAPES = re.compile(
 
 
 def test_the_corpus_and_templates_hold_no_host_secret_path_or_token():
-    needles = [
-        str(Path.home()),
-        "/home/bees",
-        "/data/bees",
-        str(Path(__file__).resolve().parents[1]),
+    # (label, value) pairs: a failure may name a label, NEVER print a value
+    pairs = [
+        ("home directory", str(Path.home())),
+        ("/home/bees", "/home/bees"),
+        ("/data/bees", "/data/bees"),
+        ("repository root", str(Path(__file__).resolve().parents[1])),
     ]
-    needles += [
-        v
+    pairs += [
+        (f"env {k}", v)
         for k, v in os.environ.items()
         if len(v) >= 8
         and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL|AUTH", k, re.I)
     ]
     files = [p for root in (CORPUS, TEMPLATES) for p in root.rglob("*") if p.is_file()]
     assert len(files) > 100
+    shaped, leaked = [], []
     for path in files:
         text = path.read_text(encoding="utf-8")
-        assert not _SECRET_SHAPES.search(text), f"{path}: looks like a credential"
-        for needle in needles:
-            assert needle not in text, f"{path} contains a host value"
+        if _SECRET_SHAPES.search(text):
+            shaped.append(str(path.relative_to(CORPUS.parent)))
+        leaked += [f"{path.relative_to(CORPUS.parent)}: {label}" for label, v in pairs if v in text]
+    assert not shaped, f"credential-shaped text in {shaped}"  # file names only
+    assert not leaked, f"host values found (names only): {leaked}"
+
+
+def test_the_leak_check_names_a_secret_without_printing_it(tmp_path):
+    secret = "planted-secret-value-0123456789"
+    pairs = [("env PLANTED_TOKEN", secret)]
+    leaked = [label for label, v in pairs if v in f"x {secret} y"]
+    message = f"host values found (names only): {leaked}"
+    assert leaked == ["env PLANTED_TOKEN"] and secret not in message
 
 
 def test_every_planted_value_is_a_fixture_value():
@@ -349,3 +367,96 @@ def test_a_template_edited_after_the_recording_fails_the_case_by_name(tmp_path, 
     assert code == 1
     assert "fixture template 'config-host' changed since the recording" in out
     assert "DRIFT" not in out  # a changed template is a failed check, not drift
+
+
+# --- config bytes, tool versions, unrecorded paths (round 1 of the review) ---------------------
+
+
+def test_config_set_and_unset_record_the_raw_file_bytes_not_parsed_yaml():
+    for operation in MUTATING:
+        for name in _entries(operation):
+            case = _case(operation, name)
+            assert case.fixture["effects"] == "config-bytes", f"{operation}/{name}"
+            assert "effects:yaml-parsed" not in case.effects_loosenings
+            assert set(case.effects_loosenings) == {"effects:scrub:<WORLD>"}
+            assert case.effects.startswith("== host config.yaml ==\n")
+    kept = _case("config.set", "int").effects
+    assert (
+        "# Fixture host config for the M3 oracle corpus" in kept
+    )  # comments are part of the bytes
+    assert "  review_gate: human   # planted" in kept  # and so is the inline one
+
+
+def test_a_comment_dropping_or_key_reordering_config_write_fails_the_bytes_dump(tmp_path):
+    world = tmp_path / "world"
+    world.mkdir()
+    config = world / "config.yaml"
+    original = "# keep me\na: 1\nb:\n  c: 2  # inline\n"
+    config.write_text(original)
+    scrub = oco._scrub(world)
+    raw = oco.config_bytes_dump(world, scrub)
+    parsed = oco.effects_dumper("config", world, None)
+    recorded_raw, recorded_parsed = raw(), parsed()
+    for rewrite in (
+        "a: 1\nb:\n  c: 2  # inline\n",
+        "b:\n  c: 2  # inline\na: 1\n# keep me\n",
+    ):
+        config.write_text(rewrite)
+        assert raw() != recorded_raw  # the bytes dump catches the port
+    config.write_text("a: 1\nb:\n  c: 2\n")  # a port that drops every comment
+    assert raw() != recorded_raw
+    assert parsed() == recorded_parsed  # the parsed dump (config get) is blind to that
+    config.write_text(original)
+    assert raw() == recorded_raw
+
+
+def test_the_bytes_dump_scrubs_the_world_path_and_declares_only_that(tmp_path):
+    world = tmp_path / "world"
+    world.mkdir()
+    (world / "config.yaml").write_text(f"path: {world}/x\n")
+    dumper = oco.config_bytes_dump(world, oco._scrub(world))
+    assert "<WORLD>/x" in dumper() and str(world) not in dumper()
+    assert set(dumper.loosenings) == {"effects:scrub:<WORLD>"}
+
+
+def test_every_case_records_the_tool_versions_it_was_recorded_with():
+    installed = oco.tool_versions()
+    assert installed.startswith("bd: ") and "; git: " in installed
+    for operation, name in _all_cases():
+        assert _case(operation, name).fixture["tools"] == installed, (
+            f"{operation}/{name}: bd/git changed since the recording; re-record"
+        )
+
+
+def test_a_tool_version_change_fails_the_case_by_name_not_as_drift(tmp_path, monkeypatch):
+    monkeypatch.setattr(oco, "tool_versions", lambda: "bd: bd version 9.9.9; git: git version 9")
+    factory = _factory(CORPUS)
+    with pytest.raises(oco.TemplateError, match="tool versions changed since the recording"):
+        factory(tmp_path / "case", "config.get", "int")
+
+
+def test_the_builder_digest_follows_the_builder_source(monkeypatch):
+    before = oco.builder_digest()
+    assert before == oco.builder_digest()
+    monkeypatch.setattr(oco, "_run", lambda *a, **k: "")  # a different builder function
+    assert oco.builder_digest() != before
+
+
+@FENCED
+def test_unrecorded_error_paths_print_what_this_table_says(tmp_path):
+    cache = oco.TemplateCache(TEMPLATES)
+    for index, (label, (args, template, cwd, status, prefix)) in enumerate(
+        UNRECORDED_ERRORS.items()
+    ):
+        built = oco.build_case_fixture(
+            tmp_path / f"{index:02d}",
+            cache.get(template),
+            oco.load_spec(TEMPLATES, template),
+            cwd=cwd,
+            effects="none",
+            argv0=rn._default_argv0(),
+        )
+        result = built.fixture.runner(list(args))
+        assert (result.status, result.stderr.startswith(prefix)) == (status, True), label
+        with pytest.raises(kinds.UnclassifiedError):
+            kinds.classify(result.status, result.stderr)

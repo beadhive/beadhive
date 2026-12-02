@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import hashlib
+import inspect
 import json
 import os
 import shutil
@@ -61,12 +62,10 @@ _REPO = Path(__file__).resolve().parents[2]
 TEMPLATES_ROOT = _REPO / "tests" / "oracle" / "templates"
 CORPUS_ROOT = _REPO / "tests" / "oracle" / "corpus"
 
-#: Bump when the BUILDER changes what it makes from the same seeds (it is part of every digest).
-BUILDER_VERSION = "1"
 FIXED_DATE = "2026-01-01T00:00:00Z"
-FIXTURE_KEYS = ("template", "digest", "cwd", "effects")
+FIXTURE_KEYS = ("template", "digest", "cwd", "effects", "tools")
 CWDS = ("hive", "world")
-EFFECTS = ("none", "config", "hive")
+EFFECTS = ("none", "config", "config-bytes", "hive")
 _BEAD_BRANCH = "wt/bead/issue/{}"
 
 
@@ -77,13 +76,43 @@ class TemplateError(OracleError):
 # --- templates -----------------------------------------------------------------------------------
 
 
+def builder_digest() -> str:
+    """sha256 over the SOURCE of the functions that build a template, so changing what the builder
+    makes changes every template digest (and needs a re-record) with no hand-bumped version."""
+    parts = [
+        inspect.getsource(fn) for fn in (world_env, _commit_env, _run, build_template, _build_hive)
+    ]
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def tool_versions() -> str:
+    """The first line of ``bd --version`` and ``git --version``, as one string. Recorded per case:
+    a host bd or git upgrade can change bd/git output and must fail by name, not read as drift."""
+    found = []
+    for tool in ("bd", "git"):
+        done = subprocess.run(
+            [tool, "--version"],
+            env={"PATH": os.environ.get("PATH", ""), "HOME": "/nonexistent"},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        first = done.stdout.strip().splitlines()[:1]
+        if done.returncode != 0 or not first:
+            raise TemplateError(f"cannot read '{tool} --version'")
+        found.append(f"{tool}: {first[0]}")
+    return "; ".join(found)
+
+
 def template_digest(templates_root: Path, name: str) -> str:
     """sha256 over the builder version, the template name and every seed file (name, length,
     bytes). ``cases.json`` records it per case, so a changed seed fails the replay by name."""
     folder = templates_root / name
     if not folder.is_dir():
         raise TemplateError(f"fixture template {name!r} is not a folder under {templates_root}")
-    digest = hashlib.sha256(f"oracle-template/{BUILDER_VERSION}\n{name}\n".encode())
+    digest = hashlib.sha256(f"oracle-template/{builder_digest()}\n{name}\n".encode())
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
         data = path.read_bytes()
         digest.update(f"{path.relative_to(folder).as_posix()}:{len(data)}\n".encode())
@@ -283,6 +312,21 @@ def _scrub(world: Path) -> dict[str, str]:
     return {str(p): "<WORLD>" for p in {world, world.resolve()}}
 
 
+def config_bytes_dump(world: Path, scrub: Mapping[str, str]) -> fx.Dumper:
+    """The host ``config.yaml`` as its RAW BYTES (text), with the world path scrubbed: a port that
+    drops a comment, reorders keys or changes quoting differs (bh-ijbztw wants the file bytes). The
+    only loosening is the scrub label. A missing file dumps as ``<absent>``."""
+    path = world / "config.yaml"
+
+    def dump() -> str:
+        text = path.read_text(encoding="utf-8") if path.is_file() else "<absent>\n"
+        for literal, label in sorted(scrub.items(), key=lambda kv: -len(kv[0])):
+            text = text.replace(literal, label)
+        return f"== host config.yaml ==\n{text}"
+
+    return fx.Dumper(dump, fx._scrub_loosenings(scrub))
+
+
 def effects_dumper(kind: str, world: Path, main: Path | None) -> oc.EffectsDumper | None:
     """The dumper a case was recorded with. ``config``: the host and fleet layers as parsed data.
     ``hive``: the bd store, the git state and the config layers. ``none``: no effects."""
@@ -293,6 +337,8 @@ def effects_dumper(kind: str, world: Path, main: Path | None) -> oc.EffectsDumpe
     config = fx.config_layers_dump(layers, normalize=(), scrub=scrub)
     if kind == "config":
         return config
+    if kind == "config-bytes":
+        return config_bytes_dump(world, scrub)
     if kind == "hive" and main is not None:
         return fx.compose(
             beads=fx.beads_dump(
@@ -386,6 +432,13 @@ def corpus_fixture_factory(
                 f"{operation}/{name}: fixture template {template!r} changed since the recording "
                 f"(digest {actual[:12]}, recorded {recorded['digest'][:12]}); re-record the corpus"
             )
+        installed = tool_versions()
+        if installed != recorded.get("tools"):
+            raise TemplateError(
+                f"{operation}/{name}: tool versions changed since the recording "
+                f"(installed {installed!r}, recorded {recorded.get('tools')!r}); this is a host "
+                "upgrade, not Python drift: re-record the corpus"
+            )
         spec = load_spec(templates_root, template)
         built = build_case_fixture(
             case_dir,
@@ -427,7 +480,7 @@ _WT = ("worktree-path",)
 _REV = ("bd-revision",)
 _HOOK = {"expect_json": True}
 _CFG = {"template": "config-host", "cwd": "world", "effects": "config"}
-_SET = {**_CFG, "mutates": True}
+_SET = {**_CFG, "effects": "config-bytes", "mutates": True}
 _PASS = {"bd_passthrough": True}
 
 CASES: tuple[CaseSpec, ...] = (
@@ -584,6 +637,7 @@ def record(
                     "digest": template_digest(templates_root, spec.template),
                     "cwd": spec.cwd,
                     "effects": spec.effects,
+                    "tools": tool_versions(),
                 },
             )
             written.append(case)

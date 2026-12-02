@@ -13,4 +13,6 @@ managed_repos:
     review_gate: human
     integration_branch: main
     beads:
+      # the fixture has no Beads service, so route reads to the bd CLI (embedded store) instead of
+      # failing closed on the default `api` route
       route: api+cli-fallback

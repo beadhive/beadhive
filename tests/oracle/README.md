@@ -28,6 +28,6 @@ built template is made once per process and copied per case.
 A non-zero exit that prints no `✗ <Type>:` token and is not a declared bd passthrough has no
 error kind yet (`oracle_kinds`), so it cannot be recorded: the free-text refusals of
 `config get/set/unset`, `work brief` and `worktree path`, every click usage error (exit 2), and the
-`bh bd` "passthrough is disabled" refusal. `bh --version` has no catalog operation (the catalog
-excludes the root callback), so it cannot be recorded either. Both gaps are named in the bead that
-recorded this corpus (`bh-m53a0u`).
+`bh bd` "passthrough is disabled" refusal. They wait for a declared `refusal` kind and are
+recorded by `bh-3pt7x8.3`. `bh --version` has no catalog operation (the catalog excludes the root
+callback), so it is not in the corpus: `bh-ormz3p` checks it directly.
