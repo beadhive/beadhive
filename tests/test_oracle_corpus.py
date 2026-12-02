@@ -270,7 +270,9 @@ def leak_report(files: list[Path], base: Path) -> list[str]:
     pairs = _host_pairs()
     found: list[str] = []
     for path in files:
-        text = path.read_text(encoding="utf-8")
+        # bytes, decoded leniently: a read or decode error here would print THIS frame's ``pairs``
+        # under ``pytest -l``
+        text = path.read_bytes().decode("utf-8", "replace")
         name = str(path.relative_to(base))
         if _SECRET_SHAPES.search(text):
             found.append(f"{name}: credential-shaped text")
@@ -490,13 +492,26 @@ def test_a_tool_version_change_fails_the_case_by_name_not_as_drift(tmp_path, mon
 
 
 @pytest.mark.parametrize(
-    "target", ["FIXED_DATE", "_BEAD_BRANCH", "hive_main", "load_spec", "build_case_fixture"]
+    "target",
+    [
+        "FIXED_DATE",
+        "_BEAD_BRANCH",
+        "hive_main",
+        "load_spec",
+        "build_case_fixture",
+        "copy_template",
+        "TemplateCache.get",
+    ],
 )
 def test_the_builder_digest_follows_everything_the_world_is_built_from(monkeypatch, target):
     before = oco.builder_digest()
     assert before == oco.builder_digest()
     if target in ("FIXED_DATE", "_BEAD_BRANCH"):
         monkeypatch.setattr(oco, target, "changed")
+    elif target == "copy_template":
+        monkeypatch.setattr(oco.rn, "copy_template", lambda *a, **k: None)
+    elif target == "TemplateCache.get":
+        monkeypatch.setattr(oco.TemplateCache, "get", lambda self, name: None)
     else:
         monkeypatch.setattr(oco, target, lambda *a, **k: None)  # a different function body
     assert oco.builder_digest() != before, target
@@ -520,3 +535,36 @@ def test_unrecorded_error_paths_print_what_this_table_says(tmp_path):
         assert (result.status, result.stderr.startswith(prefix)) == (status, True), label
         with pytest.raises(kinds.UnclassifiedError):
             kinds.classify(result.status, result.stderr)
+
+
+def test_a_non_utf8_file_in_the_scan_neither_crashes_nor_prints_a_value(tmp_path):
+    """Under ``env -i`` with a minimal PATH/HOME: pytest -l on a scan that includes a non-UTF-8
+    file and a planted dummy must show no value (a read error would print the helper's locals)."""
+    import subprocess
+    import sys
+
+    case = tmp_path / "test_planted_bytes.py"
+    case.write_text(
+        "import os\n"
+        "import test_oracle_corpus as t\n\n"
+        "def test_leaks(tmp_path):\n"
+        "    (tmp_path / 'bad.bin').write_bytes(b'\\xff\\xfe\\x00 not utf-8 \\x80')\n"
+        "    (tmp_path / 'f.txt').write_text('a ' + os.environ['PLANTED_TOKEN'] + ' b')\n"
+        "    leaks = t.leak_report([tmp_path / 'bad.bin', tmp_path / 'f.txt'], tmp_path)\n"
+        "    assert not leaks, f'host values found (names only): {leaks}'\n"
+    )
+    env = {
+        "PATH": "/usr/bin:/bin:" + str(Path(sys.executable).parent),
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(Path(__file__).resolve().parent),
+        "PLANTED_TOKEN": _PLANTED,
+    }
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-l", "-p", "no:cacheprovider", "-p", "no:xdist",
+         "-o", "addopts=", "--rootdir", str(tmp_path), str(case)],
+        capture_output=True, text=True, env=env, cwd=tmp_path, check=False,
+    )  # fmt: skip
+    output = done.stdout + done.stderr
+    assert done.returncode == 1 and "f.txt: env PLANTED_TOKEN" in output
+    assert "bad.bin" not in output.split("host values found")[1]  # the odd file is just not a leak
+    assert _PLANTED not in output

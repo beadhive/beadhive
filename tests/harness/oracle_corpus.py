@@ -92,6 +92,8 @@ def builder_digest() -> str:
             build_template,
             _build_hive,
             build_case_fixture,
+            rn.copy_template,
+            TemplateCache.get,
         )
     ]
     parts += [f"FIXED_DATE={FIXED_DATE!r}", f"_BEAD_BRANCH={_BEAD_BRANCH!r}"]
