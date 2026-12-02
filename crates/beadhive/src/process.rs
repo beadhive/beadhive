@@ -9,16 +9,17 @@
 //!
 //! The spawn path keeps the three things `exec` gives for free:
 //!
-//! 1. **Exit status.** A normal exit returns the child's full code (a Windows exit code is
-//!    32 bits wide; it is never masked). A child killed by a signal is mirrored: the shim
-//!    re-raises that signal with its default action, so the shell sees the same
-//!    `128 + signal` status and job control sees the same kill.
-//! 2. **Signals.** INT, TERM, HUP and QUIT are forwarded to the child, but only when another
-//!    process sent them (`kill(2)` and relatives). A signal the kernel raised for a terminal
-//!    (Ctrl-C) already went to the child, which shares the foreground process group;
-//!    forwarding it again would deliver it twice. See [`SignalOrigin`] for how the two are
-//!    told apart on Linux and on macOS.
-//! 3. **Stdio.** The child inherits stdin, stdout and stderr (and so the terminal) as they are.
+//! 1. **Exit status.** A normal exit returns the child's full code (a Windows exit code
+//!    is 32 bits wide; it is never masked). A child killed by a signal is mirrored: the
+//!    shim re-raises that signal with its default action, so the shell sees the same
+//!    status (128 plus the signal) and job control sees the same kill.
+//! 2. **Signals.** INT, TERM, HUP and QUIT are forwarded to the child, but only when
+//!    another process sent them (`kill(2)` and relatives). A signal the kernel raised for
+//!    a terminal (Ctrl-C) already went to the child, which shares the foreground process
+//!    group; forwarding it again would deliver it twice. See [`SignalOrigin`] for how the
+//!    two are told apart on Linux and on macOS.
+//! 3. **Stdio.** The child inherits stdin, stdout and stderr (and so the terminal) as
+//!    they are.
 //!
 //! SIGPIPE: see [`SIGPIPE_POLICY`].
 
@@ -28,18 +29,19 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 /// Set to a non-empty value other than `0` to make the shim spawn and wait instead of
-/// `exec`ing, on Unix. It is how the spawn path is tested on the platforms that could `exec`
-/// anyway; on Windows spawning is the only mode.
+/// `exec`ing, on Unix. It is how the spawn path is tested on the platforms that could
+/// `exec` anyway; on Windows spawning is the only mode.
 pub const SPAWN_VAR: &str = "BH_SHIM_SPAWN";
 
 /// The SIGPIPE disposition the payload starts with.
 ///
-/// The Rust runtime sets SIGPIPE to ignored in its own process, and `std::process::Command`
-/// puts it back to the DEFAULT (terminate) in the child before `exec`, whatever the caller
-/// left. So the payload always starts with SIGPIPE at its default, in `exec` and in spawn
-/// mode alike, even when the caller had it ignored. Stable Rust has no way to read the
-/// caller's disposition back (that is `-Zon-broken-pipe=inherit`, nightly only), so the
-/// policy is pinned rather than preserved:
+/// The Rust runtime sets SIGPIPE to ignored in its own process, and
+/// `std::process::Command` puts it back to the DEFAULT (terminate) in the child before
+/// `exec`, whatever the caller left. So the payload always starts with SIGPIPE at its
+/// default, in `exec` and in spawn mode alike, even when the caller had it ignored.
+/// Stable Rust has no way to read the caller's disposition back (that is
+/// `-Zon-broken-pipe=inherit`, nightly only), so the policy is pinned rather than
+/// preserved:
 ///
 /// - the Python payload is unaffected: the interpreter sets SIGPIPE to ignored itself at
 ///   startup, so a closed pipe is an `EPIPE` error either way;
@@ -125,9 +127,9 @@ fn outcome(status: std::process::ExitStatus) -> Outcome {
     Outcome::Exited(status.code().unwrap_or(1))
 }
 
-/// Ends the shim the way the child ended. A signal death re-raises the signal; a normal exit
-/// returns the child's code (on Unix an `ExitCode`; elsewhere the process exits with the full
-/// 32-bit code, which `ExitCode` cannot carry).
+/// Ends the shim the way the child ended. A signal death re-raises the signal; a normal
+/// exit returns the child's code (on Unix an `ExitCode`; elsewhere the process exits with
+/// the full 32-bit code, which `ExitCode` cannot carry).
 #[must_use]
 pub fn finish(outcome: Outcome) -> ExitCode {
     match outcome {
@@ -143,8 +145,8 @@ pub fn finish(outcome: Outcome) -> ExitCode {
 
 #[cfg(unix)]
 fn exit_with(code: i32) -> ExitCode {
-    // A Unix exit status is eight bits (the kernel masks it); a code outside that range cannot
-    // come from `wait`, so this only clamps a synthetic `128 + signal`.
+    // A Unix exit status is eight bits (the kernel masks it); a code outside that range
+    // cannot come from `wait`, so this only clamps a synthetic `128 + signal`.
     ExitCode::from(u8::try_from(code & 0xff).unwrap_or(1))
 }
 
@@ -159,11 +161,11 @@ fn exit_with(code: i32) -> ExitCode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SignalOrigin {
     /// `si_code` says another process sent it (`kill`, `tkill`, `sigqueue`, `mq_notify`).
-    /// Linux fills this in; macOS leaves `si_code` zero for most deliveries, so it cannot be
-    /// the only test there.
+    /// Linux fills this in; macOS leaves `si_code` zero for most deliveries, so it cannot
+    /// be the only test there.
     pub sent_by_process: bool,
-    /// `si_pid`/`si_uid` name a sending process. A terminal-generated signal has neither on
-    /// Linux and macOS alike.
+    /// `si_pid`/`si_uid` name a sending process. A terminal-generated signal has neither
+    /// on Linux and macOS alike.
     pub has_sender: bool,
 }
 
@@ -207,9 +209,9 @@ mod signals {
         }
     }
 
-    /// Catches the forwarded signals from before the child starts (so none can kill the shim
-    /// while it is starting the child) and hands them to a thread once the child exists.
-    /// Signals that arrive in between wait in `signal-hook`'s pipe.
+    /// Catches the forwarded signals from before the child starts (so none can kill the
+    /// shim while it is starting the child) and hands them to a thread once the child
+    /// exists. Signals that arrive in between wait in `signal-hook`'s pipe.
     pub(super) struct Forwarder {
         signals: SignalsInfo<WithOrigin>,
     }
@@ -222,10 +224,7 @@ mod signals {
         }
 
         pub(super) fn start(self, child: &Child) {
-            let Some(pid) = i32::try_from(child.id())
-                .ok()
-                .and_then(Pid::from_raw)
-            else {
+            let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
                 return;
             };
             let Self { mut signals } = self;
@@ -247,8 +246,8 @@ mod signals {
         }
     }
 
-    /// Dies of `sig` with its default action, as the child did, so the parent shell sees the
-    /// same wait status. Returns only if that failed.
+    /// Dies of `sig` with its default action, as the child did, so the parent shell sees
+    /// the same wait status. Returns only if that failed.
     pub(super) fn reraise(sig: i32) {
         let _ = signal_hook::low_level::emulate_default_handler(sig);
     }
@@ -264,9 +263,9 @@ mod tests {
     fn only_a_signal_another_process_sent_is_forwarded() {
         let table = [
             // (sent by si_code, has a sender pid) -> forward?
-            ((true, true), true),   // Linux kill(2)
-            ((false, true), true),  // macOS kill(2): si_code left at 0, si_pid set
-            ((true, false), true),  // a sender in another pid namespace (si_pid 0)
+            ((true, true), true),    // Linux kill(2)
+            ((false, true), true),   // macOS kill(2): si_code left at 0, si_pid set
+            ((true, false), true),   // a sender in another pid namespace (si_pid 0)
             ((false, false), false), // a terminal signal, Linux (SI_KERNEL) and macOS (pid 0)
         ];
         for ((sent_by_process, has_sender), want) in table {

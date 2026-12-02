@@ -1,26 +1,26 @@
-//! The shim's loop guard: a shim installed (by copy or link) where the payload's entry point
-//! should be would otherwise run itself forever.
+//! The shim's loop guard: a shim installed (by copy or link) where the payload's entry
+//! point should be would otherwise run itself forever.
 //!
-//! - After `exec` the pid is unchanged, so the shim stores its pid in [`LOOP_GUARD_VAR`] and a
-//!   shim that finds its own pid there has been exec'd by itself, through copies no file
-//!   identity check can match.
-//! - A spawn changes the pid, so that guard never fires across a spawn (F3, bh-42b8ob, and the
-//!   whole of Windows). A spawning shim instead carries the file identities of every shim
-//!   already on the chain, `spawn:<id>,<id>…`, and refuses to run when its own identity is
-//!   already listed, or when the chain is longer than [`MAX_HOPS`]. The cap is the backstop
-//!   where an identity cannot be read (a hard link on Windows has a different path and no
-//!   stable id in `std`).
+//! - After `exec` the pid is unchanged, so the shim stores its pid in [`LOOP_GUARD_VAR`]
+//!   and a shim that finds its own pid there has been exec'd by itself, through copies no
+//!   file identity check can match.
+//! - A spawn changes the pid, so that guard never fires across a spawn (F3, bh-42b8ob,
+//!   and the whole of Windows). A spawning shim instead carries the file identities of
+//!   every shim already on the chain, `spawn:<id>,<id>…`, and refuses to run when its own
+//!   identity is already listed, or when the chain is longer than [`MAX_HOPS`]. The cap
+//!   is the backstop where an identity cannot be read (a hard link on Windows has a
+//!   different path and no stable id in `std`).
 //!
-//! The payload clears the variable at startup, so a payload that legitimately runs `bh` again
-//! starts a fresh chain.
+//! The payload clears the variable at startup, so a payload that legitimately runs `bh`
+//! again starts a fresh chain.
 
 use std::path::Path;
 
 /// The environment variable the guard travels in.
 pub const LOOP_GUARD_VAR: &str = "BH_SHIM_EXEC_PID";
 
-/// The longest chain of spawning shims allowed before the shim refuses. A real install has
-/// one hop (the shim, then the payload); eight leaves room for a wrapper or two.
+/// The longest chain of spawning shims allowed before the shim refuses. A real install
+/// has one hop (the shim, then the payload); eight leaves room for a wrapper or two.
 pub const MAX_HOPS: usize = 8;
 
 const SPAWN_PREFIX: &str = "spawn:";
@@ -36,9 +36,9 @@ pub(crate) enum Loop {
     TooDeep,
 }
 
-/// A file's identity, stable across hardlinks where the platform lets `std` see it: the device
-/// and inode on Unix, the canonical path elsewhere (lower-cased, since Windows paths are
-/// case-insensitive).
+/// A file's identity, stable across hardlinks where the platform lets `std` see it: the
+/// device and inode on Unix, the canonical path elsewhere (lower-cased, since Windows
+/// paths are case-insensitive).
 #[must_use]
 pub(crate) fn identity(path: &Path) -> Option<String> {
     #[cfg(unix)]
@@ -50,7 +50,12 @@ pub(crate) fn identity(path: &Path) -> Option<String> {
     #[cfg(not(unix))]
     {
         let canonical = path.canonicalize().ok()?;
-        Some(canonical.to_string_lossy().to_lowercase().replace(',', "%2c"))
+        Some(
+            canonical
+                .to_string_lossy()
+                .to_lowercase()
+                .replace(',', "%2c"),
+        )
     }
 }
 

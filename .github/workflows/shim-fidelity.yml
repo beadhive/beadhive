@@ -1,0 +1,60 @@
+name: shim-fidelity
+
+# The `bh` shim must be invisible (bh-k9tx85): exit codes, stdio, a terminal, signals by pid,
+# by process group and typed on a pty, bh-mcp's stdio and the SessionStart hooks, identical
+# whether the shim `exec`s (the Unix default) or spawns and waits (BH_SHIM_SPAWN=1, the
+# Windows path). `crates/beadhive/tests/fidelity.rs` runs every observation both ways and
+# against the payload entry point itself. macOS reports signal origin differently from Linux
+# (si_code is not reliable there), so the macOS leg is the one that proves the handler.
+#
+# Triggers are narrow on purpose: a change to the shim crate or this file, or a manual run
+# (`gh workflow run shim-fidelity.yml --ref <branch>`), which is how a branch is rehearsed.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/shim-fidelity.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/shim-fidelity.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shim-fidelity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fidelity:
+    name: fidelity (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # rustup reads rust-toolchain.toml (the one pin) and installs it on first use.
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Fidelity suite, exec and spawn modes
+        # Few threads: every test starts several processes, and a pty test per run.
+        run: cargo test -p beadhive --test fidelity --locked -- --test-threads 4
+      - name: Shim unit and forwarding tests
+        run: cargo test -p beadhive --lib --test forward --test payload --locked -- --test-threads 4

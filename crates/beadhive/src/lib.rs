@@ -271,11 +271,19 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
     let args: Vec<OsString> = args.collect();
-    forward(entry, &payload, &args, &pid, guard.as_deref(), own_id.as_deref())
+    forward(
+        entry,
+        &payload,
+        &args,
+        &pid,
+        guard.as_deref(),
+        own_id.as_deref(),
+    )
 }
 
 /// Hands over to the payload: `exec` on Unix by default (identical pid, signals and exit
-/// status), spawn and wait where there is no `exec` or when [`process::SPAWN_VAR`] asks for it.
+/// status), spawn and wait where there is no `exec` or when [`process::SPAWN_VAR`] asks
+/// for it.
 fn forward(
     entry: &str,
     payload: &Path,
