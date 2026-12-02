@@ -49,8 +49,15 @@ These are the rules in `docs/schemas/wire/README.md` under "bh-plugin/1".
   reaches the wire. A path leaves as a string, or as `{"bytes": ...}` only when it is not UTF-8.
 - **Refusals name the field.** An argument the port does not accept is -32602 with the failing
   member in the message (`job.owner: required`), and it is raised before the provider runs.
-- **stdout is protocol only.** `serve_stdio` points file descriptor 1 at stderr for the
-  provider's own output and keeps the real stdout for the protocol.
+- **stdout and stdin are the protocol's alone.** `serve_stdio` keeps private copies of both for
+  the protocol. File descriptor 1 (and `sys.stdout`) then point at stderr for the provider's own
+  output, and file descriptor 0 (and `sys.stdin`) at `os.devnull`, so a child process the
+  provider starts can neither corrupt the stream nor read the host's bytes.
+- **Which code means what.** -32602 is only for arguments refused before the provider runs; an
+  effect never precedes it. After the provider has run: an exception it raises (including a
+  `WireValueError` of its own, a failing subscriber or `header_options`) is -32001 with
+  `{"kind": <class name>}`; a result, a reader item or a typed error's fields with no wire form
+  is -32603.
 - **Reverse calls.** `PluginServer.reverse("host/judge", {...})` while a host request is being
   served, only for a method the host offered in `initialize`.
 

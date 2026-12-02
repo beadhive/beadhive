@@ -75,7 +75,9 @@ def _check_keywords(where: str, keywords: Mapping[str, Any]) -> None:
     unsupported = sorted(set(keywords) - _EVALUATED - _ANNOTATIONS)
     if unsupported:
         raise TypeError(f"{where}: the SDK does not enforce {unsupported}")
-    if "type" in keywords and keywords["type"] not in _TYPES:
+    if "type" in keywords and not (
+        isinstance(keywords["type"], str) and keywords["type"] in _TYPES
+    ):
         raise TypeError(f"{where}: type must be one of {sorted(_TYPES)}, not {keywords['type']!r}")
     required = keywords.get("required", [])
     if not isinstance(required, (list, tuple)) or not all(isinstance(m, str) for m in required):
@@ -97,7 +99,16 @@ def _matches(value: Any, keywords: Mapping[str, Any]) -> bool:
 
 
 def _same(value: Any, const: Any) -> bool:
-    return value == const and isinstance(value, bool) == isinstance(const, bool)
+    """Equality with booleans kept distinct from numbers, at every depth."""
+    if isinstance(value, bool) != isinstance(const, bool):
+        return False
+    if isinstance(value, list) and isinstance(const, list):
+        return len(value) == len(const) and all(
+            _same(a, b) for a, b in zip(value, const, strict=True)
+        )
+    if isinstance(value, Mapping) and isinstance(const, Mapping):
+        return set(value) == set(const) and all(_same(value[key], const[key]) for key in value)
+    return bool(value == const)
 
 
 def _problem(value: Any, keywords: Mapping[str, Any], where: str) -> str | None:

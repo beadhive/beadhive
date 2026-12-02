@@ -98,6 +98,15 @@ class ReplyEncodeError(Exception):
     """
 
 
+class ArgumentRefused(WireValueError):
+    """The port refused a call's arguments before the provider ran (-32602).
+
+    Only this subclass crosses as -32602. A plain :class:`WireValueError` raised by the provider
+    itself (a ``reverse()`` parameter with no wire form, say) happens after effects may have run,
+    so it is a typed port error, never an invalid-params refusal.
+    """
+
+
 class _Cancelled(BaseException):
     """The current host request was cancelled. A BaseException, so a provider's
     ``except Exception`` cannot swallow it."""
@@ -172,7 +181,12 @@ class ServedPort:
         return values
 
     def call(self, method: str, args: Mapping[str, Any]) -> Any:
-        values = self.decode(method, args)  # a refusal here is -32602, before any effect
+        try:
+            values = self.decode(method, args)  # a refusal here is -32602, before any effect
+        except ArgumentRefused:
+            raise
+        except WireValueError as exc:
+            raise ArgumentRefused(str(exc)) from exc
         result = getattr(self.provider, method)(*values)
         try:
             return to_wire(result)
@@ -186,8 +200,10 @@ class ServedPort:
                 members = signature_members(declared.__init__)
                 try:
                     fields = {name: to_wire(getattr(exc, name)) for name, _, _ in members}
-                except (WireValueError, AttributeError):
-                    return {"kind": declared.__name__}  # its fields have no wire form
+                except Exception as problem:  # noqa: BLE001 - whatever the fields do
+                    raise ReplyEncodeError(
+                        f"the {declared.__name__} error has fields with no wire form: {problem}"
+                    ) from problem
                 return {"kind": declared.__name__, "fields": fields}
         return None
 
@@ -465,12 +481,15 @@ class PluginServer:
             return fail(rid, UNKNOWN_TARGET, f"{ref} does not serve {method!r}")
         try:
             value = served.call(method, args)
-        except WireValueError:
+        except ArgumentRefused:
             raise
         except ReplyEncodeError as exc:
             return fail(rid, INTERNAL_ERROR, str(exc))
         except Exception as exc:  # noqa: BLE001 - every port failure crosses as a typed error
-            data = served.error(exc) or {"kind": type(exc).__name__}
+            try:
+                data = served.error(exc) or {"kind": type(exc).__name__}
+            except ReplyEncodeError as encode:
+                return fail(rid, INTERNAL_ERROR, str(encode))
             return fail(rid, PORT_ERROR, str(exc), data)
         return ok(rid, {"value": value})
 

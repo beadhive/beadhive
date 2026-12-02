@@ -776,7 +776,7 @@ def test_a_refinement_with_a_malformed_keyword_value_is_refused_up_front(
         errors=(),
         refinements={"Job": keywords},
     )
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="type must be one of|required|minLength|properties"):
         ServedPort(odd, OrdinaryProvider())
 
 
@@ -788,6 +788,11 @@ def test_const_keeps_booleans_distinct_from_numbers() -> None:
     for value, const in ((True, 1), (1, True), (0, False)):
         with pytest.raises(WireValueError):
             refine(value, {"const": const}, "x", "D")
+    refine([1, {"a": True}], {"const": [1, {"a": True}]}, "x", "D")
+    with pytest.raises(WireValueError):  # distinct at depth too
+        refine([True], {"const": [1]}, "x", "D")
+    with pytest.raises(WireValueError):
+        refine({"a": 1}, {"const": {"a": True}}, "x", "D")
 
 
 def test_integer_refuses_a_float_even_when_whole() -> None:
@@ -862,3 +867,51 @@ def test_a_child_of_the_provider_cannot_read_the_protocol_stream(tmp_path: Path)
         if process.poll() is None:
             process.kill()  # the one process this test started
         process.wait()
+
+
+def test_a_wire_error_raised_by_the_provider_is_a_typed_error_not_invalid_params() -> None:
+    class Reaches(OrdinaryProvider):
+        def run(self, job: Job, loud: bool = False) -> Done:
+            self.ran.append(job)  # the effect precedes the failure
+            raise WireValueError("a reverse request parameter has no wire form")
+
+    provider = Reaches()
+    sent = exchange(make_server(provider), call(2, "run", {"job": JOB}))
+    assert sent[1]["error"]["code"] == PORT_ERROR
+    assert sent[1]["error"]["data"] == {"kind": "WireValueError"}
+    assert len(provider.ran) == 1
+
+
+def test_a_typed_error_whose_fields_have_no_wire_form_is_internal_error() -> None:
+    class Unwired(OrdinaryProvider):
+        def fail(self, job: Job) -> Done:
+            raise JobFailed(Path(os.fsdecode(b"/x/\xe9")), 3, "m")  # non-UTF-8 is fine as a path
+
+    class Odd(OrdinaryProvider):
+        def fail(self, job: Job) -> Done:
+            error = JobFailed(Path("/x"), 3, "m")
+            error.code = {1, 2}  # type: ignore[assignment]
+            raise error
+
+    sent = exchange(make_server(Odd()), call(2, "fail", {"job": JOB}))
+    assert sent[1]["error"]["code"] == INTERNAL_ERROR
+    assert "data" not in sent[1]["error"]
+    # a path that is not valid UTF-8 still travels, in its escaped form
+    sent = exchange(make_server(Unwired()), call(2, "fail", {"job": JOB}))
+    assert sent[1]["error"]["code"] == PORT_ERROR
+    assert sent[1]["error"]["data"]["fields"]["path"] == {"bytes": "L3gv6Q=="}
+
+
+def test_an_error_whose_field_access_raises_anything_is_internal_error() -> None:
+    class Hostile(OrdinaryProvider):
+        def fail(self, job: Job) -> Done:
+            class Nasty(JobFailed):
+                def __getattribute__(self, name: str) -> Any:
+                    if name == "code":
+                        raise RuntimeError("no")
+                    return super().__getattribute__(name)
+
+            raise Nasty(Path("/x"), 3, "m")
+
+    sent = exchange(make_server(Hostile()), call(2, "fail", {"job": JOB}))
+    assert sent[1]["error"]["code"] == INTERNAL_ERROR
