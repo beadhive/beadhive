@@ -1,0 +1,57 @@
+# cargo-deny for the Rust workspace (`just rust-deny`, part of the `rust` attest key): advisories,
+# licences, bans and sources in one config. The Rust half of this repo's licence gate, next to
+# osv-scanner and scripts/osv-license-gate.sh for Python. Copied from beadhive-app's deny.toml
+# (ADR Decision 10, checked at dce76ec on 2026-12-02); see that file for the longer reasoning.
+
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+# Vulnerabilities and yanked crates fail the gate.
+yanked = "deny"
+# Unmaintained is a smell, not a vulnerability: flag it only for crates we depend on directly,
+# the ones we can actually swap.
+unmaintained = "workspace"
+# Kept empty on purpose. Every entry is a muted alarm: write the advisory id AND the reason.
+ignore = []
+
+[licenses]
+version = 2
+# An ALLOW-list, not a deny-list: `bh` is distributed, so a licence nobody thought to forbid
+# must not reach the binary silently.
+confidence-threshold = 0.9
+# Our own unpublished (`publish = false`) crates only; every dependency meets the list below.
+private = { ignore = true }
+# The allow-list is policy, written before the dependencies it admits: an entry no dependency
+# uses yet is expected, not a warning.
+unused-allowed-license = "allow"
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "0BSD",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "MPL-2.0", # file-level copyleft: fine to link; edits to the files themselves must be published
+  "CC0-1.0",
+  "CDLA-Permissive-2.0", # a data licence (webpki-root-certs); asks only that its text ship
+]
+
+[bans]
+multiple-versions = "warn"
+# No `*` versions from a registry. A path dependency on another member of this workspace is not
+# that risk (the bytes are in this repo), so it alone is exempt.
+wildcards = "deny"
+allow-wildcard-paths = true
+# Nothing banned yet. Write WHY beside any entry.
+deny = []
+
+[sources]
+# crates.io only: no other registry and no git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

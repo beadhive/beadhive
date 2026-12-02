@@ -1,0 +1,13 @@
+[package]
+name = "beadhive"
+description = "The native `bh` front end for Beadhive (placeholder until bh-42b8ob)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Not published until bh-ajspqt (the crates.io lane) says so.
+publish = false
+
+[lints]
+workspace = true

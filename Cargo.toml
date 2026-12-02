@@ -1,0 +1,47 @@
+# The Rust workspace (ADR Decision 10, docs/design/rust-front-end-python-payload-adr.md), checked
+# by the `rust` attest key (`just attest-rust`: nightly rustfmt check, clippy, tests, cargo-deny).
+# The conventions follow beadhive-app's workspace; the differences are recorded on bh-3aosny.
+
+[workspace]
+# `crates/beadhive` is the placeholder that M1b (bh-42b8ob) grows into the `beadhive` crate, the
+# `bh` binary. `beadhive` is the ONLY crates.io name this repo publishes (ADR amendment A3).
+members = ["crates/beadhive"]
+resolver = "2"
+
+[workspace.package]
+# A placeholder. One version for the wheel and the crate (commitizen version_files and a sync
+# check) is bh-vhh6cu; until then nothing here is published.
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.97"
+license = "MIT"
+repository = "https://github.com/beadhive/beadhive"
+
+# Inherited by every member with `[lints] workspace = true`, so rust-analyzer shows the policy
+# while typing, not only `just rust-lint` (`cargo clippy -- -D warnings`) later.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+# Pedantic at warn is the baseline; the gate denies warnings, so it binds too.
+pedantic = { level = "warn", priority = -1 }
+# The curated deny set. A panic in `bh` is a crash in front of an operator with nothing
+# actionable on screen, and almost everything it does is fallible on someone else's machine.
+# Relaxed ONLY inside `#[cfg(test)]` modules with an inner
+# `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`, never in non-test code.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+
+[profile.dev]
+# About 20% less target/ on disk than full debug info, with file:line backtraces kept
+# (bh-k0z8wb, disk and memory policy).
+debug = "line-tables-only"
