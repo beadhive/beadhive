@@ -1,7 +1,7 @@
 {
   "cases": {
     "hook-json-in-hive": {
-      "digest": "d7e5cbcb219588ac0a2b363303ab6525fc30dbb3a3d77e930c4117fe1901f863",
+      "digest": "00ffb5baedb6abc588df245106738941e6fe83a6d5795b02a5d7a1d5de7d7162",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -16,9 +16,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "digest": "1c5fe300c59f23106d8200e0777205ee2611b6f5358d30cc92652e36a5fd87e4",
         "effects": "hive",
-        "template": "hive-fx"
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -29,7 +30,7 @@
       "wire_release": "2.38.0"
     },
     "hook-json-outside-a-hive": {
-      "digest": "e3e54dcda4e047b763373cfc862590f244bf5b3ce232ed6b1a44ed776193c0da",
+      "digest": "fc5a5d9897924de8611a0c8674a878c9a655d643500cfc948a1f6cf3e026c062",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -37,9 +38,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
         "effects": "config",
-        "template": "config-host"
+        "template": "config-host",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -50,7 +52,7 @@
       "wire_release": "2.38.0"
     },
     "text-in-hive": {
-      "digest": "3313eaf89d9227043a90e127b0737f985e99ee0ea469f68d568ca5de40c083a8",
+      "digest": "28cbb5bb9a621eb644c6d8700695a7011ba82f9396e60b39833446ef50d0944a",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -65,9 +67,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "digest": "1c5fe300c59f23106d8200e0777205ee2611b6f5358d30cc92652e36a5fd87e4",
         "effects": "hive",
-        "template": "hive-fx"
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -78,7 +81,7 @@
       "wire_release": "2.38.0"
     },
     "text-outside-a-hive": {
-      "digest": "fc6b7ff4b83d398e9dd47a1cbd89644f16a840b7af205954e80e625c505189f1",
+      "digest": "4ae66ac5c513f4fb80f44f93f781efae1e00ee79eef42426a74337e4e771ec2f",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -86,9 +89,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
         "effects": "config",
-        "template": "config-host"
+        "template": "config-host",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],

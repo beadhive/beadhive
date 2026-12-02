@@ -1,15 +1,7 @@
-{
-  "fleet": {
-    "!absent": true
-  },
-  "host": {
-    "providers": [
-      "github"
-    ],
-    "schema_version": 1,
-    "work": {
-      "max_commits": 4,
-      "review_gate": "human"
-    }
-  }
-}
+== host config.yaml ==
+# Fixture host config for the M3 oracle corpus. Every value here is planted.
+schema_version: 1
+providers: [github]
+work:
+  max_commits: 4
+  review_gate: human   # planted

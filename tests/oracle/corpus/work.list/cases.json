@@ -1,7 +1,7 @@
 {
   "cases": {
     "bad-status": {
-      "digest": "0aafcf87fd694b613639504d644ec0d2463459f96be29cc732cf61c6afcee202",
+      "digest": "18bf46d61aa1dc459adbbd90346fafcc9d24c600c786ba10938f215549f54ca7",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -16,9 +16,10 @@
       "error_kind": "bd-passthrough",
       "fixture": {
         "cwd": "hive",
-        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "digest": "1c5fe300c59f23106d8200e0777205ee2611b6f5358d30cc92652e36a5fd87e4",
         "effects": "hive",
-        "template": "hive-fx"
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -29,7 +30,7 @@
       "wire_release": "2.38.0"
     },
     "list": {
-      "digest": "66d88f4f2ad27195222417291e864d1c18f38f378d2d429719b76faac4e25dff",
+      "digest": "6e64c589d74b23404c6871516543933755fcacbe3bdece6053bc11945d493040",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -44,9 +45,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "digest": "1c5fe300c59f23106d8200e0777205ee2611b6f5358d30cc92652e36a5fd87e4",
         "effects": "hive",
-        "template": "hive-fx"
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -57,7 +59,7 @@
       "wire_release": "2.38.0"
     },
     "list-json": {
-      "digest": "b9bfc7b6cde534d0c9f622ab0e8ca550e5f54db4ee1cb4c4cddd48d737fa0d54",
+      "digest": "cea9ae80bc33a71d135e165b029e3b7ebed3635342d2e0a4ce7730287e7ddc66",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -72,9 +74,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "digest": "1c5fe300c59f23106d8200e0777205ee2611b6f5358d30cc92652e36a5fd87e4",
         "effects": "hive",
-        "template": "hive-fx"
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -85,7 +88,7 @@
       "wire_release": "2.38.0"
     },
     "list-status-open": {
-      "digest": "c4faf0f8aaae353cdd994bd07a08aca57ecefbb576e5d456cc6cd0d3d7cff78d",
+      "digest": "8dd9ca762d1eef0baa3b3bd939a00265743e7f24f5333abdbdc4ee4132c0929f",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -100,9 +103,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "digest": "1c5fe300c59f23106d8200e0777205ee2611b6f5358d30cc92652e36a5fd87e4",
         "effects": "hive",
-        "template": "hive-fx"
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],

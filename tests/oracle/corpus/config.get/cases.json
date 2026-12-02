@@ -1,7 +1,7 @@
 {
   "cases": {
     "as-a-hive-sees-it": {
-      "digest": "18a72f14722768743f58934da42359bd08efd476d0cc8bca7e823694a5696d3c",
+      "digest": "5d679cd865e159ff3ee0592b6e900ec814b17314b6d310fe7332bc1b5b801d55",
       "effects_loosenings": {
         "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
         "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
@@ -16,9 +16,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "hive",
-        "digest": "a73766d70d64c19c8e934164c77786b498dc71aa9f2eea5207bf30750a71b0b0",
+        "digest": "1c5fe300c59f23106d8200e0777205ee2611b6f5358d30cc92652e36a5fd87e4",
         "effects": "hive",
-        "template": "hive-fx"
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -29,7 +30,7 @@
       "wire_release": "2.38.0"
     },
     "int": {
-      "digest": "e2684409a10d212574d1ab3d3de82962e9ad12e2145da4bf53cbe540aa0231e7",
+      "digest": "5c41a47134105107f2bd879681e13eb9760655571defddec546514df8515d042",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -37,9 +38,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
         "effects": "config",
-        "template": "config-host"
+        "template": "config-host",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -50,7 +52,7 @@
       "wire_release": "2.38.0"
     },
     "list": {
-      "digest": "37d0cd2ce11fda41379ac4681edd71d0314f954e31e21682b338c708295cbf1f",
+      "digest": "e27ac2d8e8a3576c35090d4a73eaf7e0efe4ec6cb2db8f479fd9eb012e9c56da",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -58,9 +60,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
         "effects": "config",
-        "template": "config-host"
+        "template": "config-host",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -71,7 +74,7 @@
       "wire_release": "2.38.0"
     },
     "map": {
-      "digest": "dcd1d98f77a483de834a6e5959396631761e495c92abe29c54b2863c9fbd6b2b",
+      "digest": "2cb3d025b26417073095bcebc20de3cf88c0e2506ddbb2e0b1726b0c0d05139e",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -79,9 +82,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
         "effects": "config",
-        "template": "config-host"
+        "template": "config-host",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -92,7 +96,7 @@
       "wire_release": "2.38.0"
     },
     "scope-host": {
-      "digest": "c6248ccc655821fbb1891cc074ca2d755e48e6e7c021867567df7db2d05edcef",
+      "digest": "93303835504c5f120936201e998a661b22a0702def11086ffc1681071aa9a3f3",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -100,9 +104,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
         "effects": "config",
-        "template": "config-host"
+        "template": "config-host",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
@@ -113,7 +118,7 @@
       "wire_release": "2.38.0"
     },
     "string": {
-      "digest": "01cbe3e29e9574225ce761c3dd73a0b4a8491d4e1443346d94a12f7d5d5883c5",
+      "digest": "12f1687cb4502affa827afcbf07015ad16e19fc97f211444ede36fc5afd9ed0c",
       "effects_loosenings": {
         "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
         "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
@@ -121,9 +126,10 @@
       "error_kind": "none",
       "fixture": {
         "cwd": "world",
-        "digest": "8db84f3f2556ab45e2dffda7ca122c34e8ebe2612b4986e6b32350617b1228d6",
+        "digest": "3ea490f965aa953a77a72b0b5ed373a09f05123931725deeb29d7ddd284a4cf7",
         "effects": "config",
-        "template": "config-host"
+        "template": "config-host",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
       },
       "normalizer_fingerprints": {},
       "normalizers": [],
