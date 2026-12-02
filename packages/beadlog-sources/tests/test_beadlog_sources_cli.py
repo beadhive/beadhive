@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -329,3 +330,17 @@ def test_commands_work_with_no_beadhive_importable(
         result = run(*step)
         assert result.returncode == 0, (step, result.stderr)
     assert run("--version").stdout.strip() == "beadlog 0.1.0"
+
+
+def test_main_drops_the_bh_shim_loop_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Rust `bh` shim also answers to `beadlog`; its loop guard must not reach our children.
+
+    The shim sets ``BH_SHIM_EXEC_PID`` to its pid just before it execs the payload, so a shim that
+    finds its own pid there refuses to run. Left set, a child started as the same pid (a same-pid
+    re-exec, a new pid namespace) would be refused (bh-dtlxfa; F2 from bh-42b8ob's review).
+    """
+    monkeypatch.setenv("BH_SHIM_EXEC_PID", "4242")
+    with pytest.raises(SystemExit) as exc:
+        main(["--version"])
+    assert exc.value.code == 0
+    assert "BH_SHIM_EXEC_PID" not in os.environ
