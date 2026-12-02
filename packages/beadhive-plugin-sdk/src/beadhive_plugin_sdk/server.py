@@ -70,6 +70,7 @@ __all__ = [
     "HostCallError",
     "PluginServer",
     "ReadRequest",
+    "ReplyEncodeError",
     "ServedMethods",
     "ServedPort",
     "serve_stdio",
@@ -87,6 +88,14 @@ class ReadRequest:
     root: Path
     options: Mapping[str, Any] = field(default_factory=dict)
     cursor: Any = None
+
+
+class ReplyEncodeError(Exception):
+    """A provider's result (or a reader item) has no wire form.
+
+    Distinct from :class:`WireValueError` on purpose: it arises after the provider has run, so
+    it crosses as -32603 (it may follow an effect), never as -32602 (a refusal before any).
+    """
 
 
 class _Cancelled(BaseException):
@@ -163,15 +172,22 @@ class ServedPort:
         return values
 
     def call(self, method: str, args: Mapping[str, Any]) -> Any:
-        values = self.decode(method, args)
-        return to_wire(getattr(self.provider, method)(*values))
+        values = self.decode(method, args)  # a refusal here is -32602, before any effect
+        result = getattr(self.provider, method)(*values)
+        try:
+            return to_wire(result)
+        except WireValueError as exc:  # the provider already ran: -32603, not -32602
+            raise ReplyEncodeError(f"{method}: the result has no wire form: {exc}") from exc
 
     def error(self, exc: BaseException) -> dict[str, Any] | None:
         """The ``data`` of a typed port error, ``None`` for an exception the port does not type."""
         for declared in self.port.errors:
             if isinstance(exc, declared):
                 members = signature_members(declared.__init__)
-                fields = {name: to_wire(getattr(exc, name)) for name, _, _ in members}
+                try:
+                    fields = {name: to_wire(getattr(exc, name)) for name, _, _ in members}
+                except (WireValueError, AttributeError):
+                    return {"kind": declared.__name__}  # its fields have no wire form
                 return {"kind": declared.__name__, "fields": fields}
         return None
 
@@ -451,6 +467,8 @@ class PluginServer:
             value = served.call(method, args)
         except WireValueError:
             raise
+        except ReplyEncodeError as exc:
+            return fail(rid, INTERNAL_ERROR, str(exc))
         except Exception as exc:  # noqa: BLE001 - every port failure crosses as a typed error
             data = served.error(exc) or {"kind": type(exc).__name__}
             return fail(rid, PORT_ERROR, str(exc), data)
@@ -481,6 +499,8 @@ class PluginServer:
                     batch = []
             if batch:
                 self._emit(rid, stream, batch)
+        except ReplyEncodeError as exc:  # an item with no wire form: -32603, not a typed error
+            return fail(rid, INTERNAL_ERROR, str(exc))
         except Exception as exc:  # noqa: BLE001 - a reader failure ends the stream, typed
             return fail(rid, PORT_ERROR, str(exc), {"kind": type(exc).__name__})
         finally:
@@ -496,7 +516,10 @@ class PluginServer:
             self._pump()
             self._check_cancelled()
         stream.credit -= 1
-        self._channel.send(note("reader/items", {"request": rid, "items": items}))
+        try:
+            self._channel.send(note("reader/items", {"request": rid, "items": items}))
+        except WireValueError as exc:
+            raise ReplyEncodeError(f"a reader item has no wire form: {exc}") from exc
 
     def _header_options(self, rid: int, params: dict[str, Any]) -> dict[str, Any]:
         name = _member(params, "reader", str)
@@ -505,14 +528,22 @@ class PluginServer:
             return fail(rid, UNKNOWN_TARGET, f"no reader {name!r}")
         options = _member(params, "options", dict)
         function = getattr(reader, "header_options", None)
-        return ok(rid, dict(function(options)) if function else dict(options))
+        try:
+            return ok(rid, dict(function(options)) if function else dict(options))
+        except Exception as exc:  # noqa: BLE001 - a failing reader must not end the plugin
+            return fail(rid, PORT_ERROR, str(exc), {"kind": type(exc).__name__})
 
     def _deliver(self, rid: int, params: dict[str, Any]) -> dict[str, Any]:
         subscription = _member(params, "subscription_id", str)
         handler = self.subscriptions.get(subscription)
         if handler is None:
             return fail(rid, UNKNOWN_TARGET, f"no subscription {subscription!r}")
-        handler(_member(params, "event", str), _member(params, "context", dict))
+        event = _member(params, "event", str)
+        context = _member(params, "context", dict)
+        try:
+            handler(event, context)
+        except Exception as exc:  # noqa: BLE001 - a failing subscriber must not end the plugin
+            return fail(rid, PORT_ERROR, str(exc), {"kind": type(exc).__name__})
         return ok(rid, {})
 
 
@@ -524,14 +555,22 @@ def serve_stdio(server: PluginServer) -> int:
 
     stdout carries only protocol messages: the protocol keeps a private copy of the original
     stdout, and file descriptor 1 (and ``sys.stdout``) then point at stderr, so a provider's
-    ``print`` or a child process it starts can never corrupt the stream. A malformed line from
-    the host ends the server with status 1 and a line on stderr (the host never sends one).
+    ``print`` or a child process it starts can never corrupt the stream. Symmetrically the
+    protocol keeps a private copy of stdin, and file descriptor 0 (and ``sys.stdin``) point at
+    ``os.devnull``, so a child process the provider starts cannot steal protocol bytes. A
+    malformed line from the host ends the server with status 1 and a line on stderr (the host
+    never sends one).
     """
+    wire_in = os.fdopen(os.dup(0), "rb")
     wire_out = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     sys.stdout = sys.stderr
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    sys.stdin = open(os.devnull, encoding="utf-8")  # noqa: SIM115 - lives for the process
     try:
-        return server.serve(StdioChannel(sys.stdin.buffer, wire_out))
+        return server.serve(StdioChannel(wire_in, wire_out))
     except (WireValueError, ProtocolError) as exc:
         print(f"bh-plugin: {server.plugin_id}: {exc}", file=sys.stderr)
         return 1

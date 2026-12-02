@@ -36,6 +36,7 @@ from beadhive_plugin_sdk.wire import (
     NOT_INITIALIZED,
     PORT_ERROR,
     UNKNOWN_TARGET,
+    WireValueError,
     decode_message,
     encode_message,
     path_to_wire,
@@ -686,4 +687,178 @@ def test_a_malformed_line_ends_a_real_plugin_with_status_one(tmp_path: Path) -> 
     finally:
         if process.poll() is None:
             process.kill()
+        process.wait()
+
+
+# -- review round 1: failure classes -------------------------------------------------------------
+
+
+def test_a_result_with_no_wire_form_is_internal_error_after_the_provider_ran() -> None:
+    class Sets(OrdinaryProvider):
+        def run(self, job: Job, loud: bool = False) -> Done:
+            self.ran.append(job)  # the effect precedes the encode failure
+            return {1, 2}  # type: ignore[return-value]
+
+    provider = Sets()
+    sent = exchange(make_server(provider), call(2, "run", {"job": JOB}))
+    assert sent[1]["error"]["code"] == INTERNAL_ERROR
+    assert provider.ran == [Job("build", Path("/srv/build"), "o")]
+
+
+def test_a_failing_subscriber_is_a_typed_error_and_the_plugin_keeps_serving() -> None:
+    def boom(event: str, context: dict[str, Any]) -> None:
+        raise RuntimeError("subscriber failed")
+
+    server = PluginServer(
+        plugin_id="s", plugin_version="1", manifest=b"{}", subscriptions={"sub": boom}
+    )
+    deliver = request(
+        2, "lifecycle/deliver", {"subscription_id": "sub", "event": "e", "context": {}}
+    )
+    channel = ScriptedChannel([initialize(), deliver, request(3, "ping", {"n": 1})])
+    assert server.serve(channel, read_ahead=False) == 0
+    assert channel.sent[1]["error"]["code"] == PORT_ERROR
+    assert channel.sent[1]["error"]["data"] == {"kind": "RuntimeError"}
+    assert channel.sent[2]["result"] == {"n": 1}
+
+
+def test_a_failing_header_options_is_a_typed_error_and_the_plugin_keeps_serving() -> None:
+    class Bad(Counter):
+        def header_options(self, options: Mapping[str, Any]) -> Mapping[str, Any]:
+            raise KeyError("namespaces")
+
+    server = PluginServer(
+        plugin_id="r", plugin_version="1", manifest=b"{}", readers={"count": Bad(1)}
+    )
+    header = request(2, "reader/header-options", {"reader": "count", "options": {}})
+    channel = ScriptedChannel([initialize(), header, request(3, "ping", {})])
+    assert server.serve(channel, read_ahead=False) == 0
+    assert channel.sent[1]["error"]["code"] == PORT_ERROR
+    assert channel.sent[1]["error"]["data"] == {"kind": "KeyError"}
+    assert channel.sent[2]["result"] == {}
+
+
+def test_a_reader_item_with_a_lone_surrogate_is_internal_error_not_a_typed_error() -> None:
+    class Latin(Counter):
+        def read(self, request: Any) -> Any:
+            return iter([{"name": os.fsdecode(b"caf\xe9")}])
+
+    server = PluginServer(
+        plugin_id="r", plugin_version="1", manifest=b"{}", readers={"count": Latin(1)}
+    )
+    channel = ScriptedChannel([initialize(), read_call(2)])
+    server.serve(channel, read_ahead=False)
+    assert channel.sent[-1]["error"]["code"] == INTERNAL_ERROR
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [
+        {"type": ["object", "null"]},
+        {"type": "thing"},
+        {"required": "owner"},
+        {"required": [1]},
+        {"minLength": True},
+        {"minLength": -1},
+        {"properties": []},
+        {"if": {"type": ["string"]}},
+    ],
+)
+def test_a_refinement_with_a_malformed_keyword_value_is_refused_up_front(
+    keywords: dict[str, Any],
+) -> None:
+    odd = PortSpec(
+        capability="test.jobs",
+        api_version=1,
+        protocol=JobPort,
+        bindings={SpecT: Job, ResultT: Done},
+        attributes=Traits,
+        errors=(),
+        refinements={"Job": keywords},
+    )
+    with pytest.raises(TypeError):
+        ServedPort(odd, OrdinaryProvider())
+
+
+def test_const_keeps_booleans_distinct_from_numbers() -> None:
+    from beadhive_plugin_sdk.ports import refine
+
+    refine(1, {"const": 1}, "x", "D")
+    refine(True, {"const": True}, "x", "D")
+    for value, const in ((True, 1), (1, True), (0, False)):
+        with pytest.raises(WireValueError):
+            refine(value, {"const": const}, "x", "D")
+
+
+def test_integer_refuses_a_float_even_when_whole() -> None:
+    from beadhive_plugin_sdk.ports import refine
+
+    refine(1, {"type": "integer"}, "x", "D")
+    with pytest.raises(WireValueError):
+        refine(1.0, {"type": "integer"}, "x", "D")
+
+
+CHILD = "import sys; sys.stdout.write(str(len(sys.stdin.buffer.read())))"
+
+FENCE_PLUGIN = textwrap.dedent(
+    """
+    import subprocess, sys
+    from beadhive_plugin_sdk import PluginServer, serve_stdio
+    CHILD = {CHILD!r}
+
+    class Reader:
+        name = "count"; version = "1"; categories = ("change",)
+        def read(self, request):
+            # a child that reads stdin must see nothing of the protocol stream
+            seen = subprocess.run(
+                [sys.executable, "-c", CHILD],
+                capture_output=True,
+            ).stdout.decode()
+            return iter([{"child_stdin_bytes": seen}])
+
+    server = PluginServer(plugin_id="p", plugin_version="1.0.0", manifest=b"{}",
+                          readers={"count": Reader()})
+    sys.exit(serve_stdio(server))
+    """
+)
+
+
+def test_a_child_of_the_provider_cannot_read_the_protocol_stream(tmp_path: Path) -> None:
+    from beadhive_plugin_sdk.wire import StdioChannel
+
+    script = tmp_path / "fence_plugin.py"
+    script.write_text(FENCE_PLUGIN.replace("{CHILD!r}", repr(CHILD)), encoding="utf-8")
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(src)}
+    process = subprocess.Popen(
+        [sys.executable, str(script)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    try:
+        channel = StdioChannel(process.stdout, process.stdin)
+        channel.send(initialize())
+        channel.send(read_call(2))
+        channel.send(request(3, "ping", {"after": 1}))  # sent while the child runs
+        replies: list[dict[str, Any]] = []
+        items: list[Any] = []
+        while len(replies) < 3:
+            message = channel.recv()
+            assert message is not None
+            if message.get("method") == "reader/items":
+                items.extend(message["params"]["items"])
+            else:
+                replies.append(message)
+        assert items == [{"child_stdin_bytes": "0"}]
+        assert replies[2]["result"] == {"after": 1}  # the ping was not eaten by the child
+        channel.send(request(4, "shutdown"))
+        assert channel.recv() == {"jsonrpc": "2.0", "id": 4, "result": None}
+        process.stdin.close()
+        assert process.wait(HANG_GUARD) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()  # the one process this test started
         process.wait()

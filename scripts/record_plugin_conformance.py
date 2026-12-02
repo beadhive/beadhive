@@ -153,10 +153,10 @@ def channel_pair() -> tuple[QueueChannel, QueueChannel]:
 class SchemaServedPort(ServedPort):
     """The SDK's :class:`ServedPort`, checked first against the published payload artifact.
 
-    The SDK decodes with the port's own types and refuses what it refuses with no JSON Schema
-    library (it is stdlib only). The recorder additionally validates every call against the
-    generated artifact, so a refusal the artifact would not make, or one it makes and the SDK
-    does not, shows up here rather than in a plugin author's hands.
+    The SDK decodes with the port's own types, with no JSON Schema library (it is stdlib only).
+    The recorder additionally refuses any call the generated artifact refuses, so a recorded
+    refusal is one the published schema also makes. It does not detect a call the SDK refuses
+    and the artifact accepts: the SDK's own tests and the replay of the fixtures hold that side.
     """
 
     _validator: Any = None

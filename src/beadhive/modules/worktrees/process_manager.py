@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from beadhive.kernel.plugins.process import PluginCallError, PluginProcessError, PortSpec
+from beadhive.kernel.plugins.process import PluginCallError, PluginProcessError
 from beadhive.kernel.plugins.process_policy import process_owner, select_process_plugin
+from beadhive_plugin_sdk.ports import PortSpec
 from beadhive_plugins.binding import bind_application_port
 from beadhive_plugins.contracts import ProviderBinding, ProviderKey
 from beadhive_plugins.worktree_slots import (

@@ -44,7 +44,10 @@ class PortSpec:
         return f"{self.capability}@{self.api_version}"
 
 
-# The keywords :func:`refine` evaluates. Annotations such as ``description`` are ignored.
+# The keywords :func:`refine` evaluates. Their semantics follow the wire codec, not the draft
+# 2020-12 defaults, where the two differ: ``integer`` refuses ``1.0`` (as ``from_wire`` does for
+# an ``int`` member), and ``const`` keeps booleans distinct from numbers (``true`` is not 1).
+# Annotations such as ``description`` are ignored.
 _ANNOTATIONS = frozenset({"description", "title", "$comment", "examples"})
 _EVALUATED = frozenset(
     {"if", "then", "else", "required", "properties", "type", "minLength", "const"}
@@ -67,9 +70,21 @@ def check_refinements(port: PortSpec) -> None:
 
 
 def _check_keywords(where: str, keywords: Mapping[str, Any]) -> None:
+    if not isinstance(keywords, Mapping):
+        raise TypeError(f"{where}: a schema must be an object")
     unsupported = sorted(set(keywords) - _EVALUATED - _ANNOTATIONS)
     if unsupported:
         raise TypeError(f"{where}: the SDK does not enforce {unsupported}")
+    if "type" in keywords and keywords["type"] not in _TYPES:
+        raise TypeError(f"{where}: type must be one of {sorted(_TYPES)}, not {keywords['type']!r}")
+    required = keywords.get("required", [])
+    if not isinstance(required, (list, tuple)) or not all(isinstance(m, str) for m in required):
+        raise TypeError(f"{where}: required must be a list of member names")
+    length = keywords.get("minLength", 0)
+    if isinstance(length, bool) or not isinstance(length, int) or length < 0:
+        raise TypeError(f"{where}: minLength must be a non-negative integer")
+    if not isinstance(keywords.get("properties", {}), Mapping):
+        raise TypeError(f"{where}: properties must be an object")
     for key in ("if", "then", "else"):
         if key in keywords:
             _check_keywords(f"{where}.{key}", keywords[key])
@@ -81,6 +96,10 @@ def _matches(value: Any, keywords: Mapping[str, Any]) -> bool:
     return _problem(value, keywords, "") is None
 
 
+def _same(value: Any, const: Any) -> bool:
+    return value == const and isinstance(value, bool) == isinstance(const, bool)
+
+
 def _problem(value: Any, keywords: Mapping[str, Any], where: str) -> str | None:
     """Why ``value`` fails ``keywords`` (naming the member), or ``None`` when it holds."""
     kind = keywords.get("type")
@@ -90,7 +109,7 @@ def _problem(value: Any, keywords: Mapping[str, Any], where: str) -> str | None:
             return f"{where or 'value'}: expected {kind}"
         if not isinstance(value, accepted):
             return f"{where or 'value'}: expected {kind}"
-    if "const" in keywords and value != keywords["const"]:
+    if "const" in keywords and not _same(value, keywords["const"]):
         return f"{where or 'value'}: must be {keywords['const']!r}"
     if "minLength" in keywords and isinstance(value, str) and len(value) < keywords["minLength"]:
         return f"{where or 'value'}: must have at least {keywords['minLength']} characters"
