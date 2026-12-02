@@ -36,8 +36,8 @@ from ..kernel.plugins import (
     BEADHIVE_COMPATIBILITY_VERSION,
     PLUGIN_KERNEL_VERSION,
     builtin_manifest_source,
+    discover_plugins,
 )
-from ..kernel.plugins.process_gate import discover_for_root
 from ..modules.config.contracts import AttestConfig
 from ..modules.work.application.impact import select_resolver
 from ..modules.work.contracts.impact import ImpactBackend, ImpactResolver, TreeDiffPort
@@ -54,6 +54,12 @@ _UNAVAILABLE = (OSError, KeyError, ValueError)
 # (bh-mxjoy) — a selected manifest can outlive the package it names when the extra was never
 # installed. Caught separately from ``_UNAVAILABLE`` so the diagnostic can name the fix.
 _MISSING_PACKAGE = (ModuleNotFoundError,)
+
+
+def _external_gate_open(kernel: object) -> bool:
+    if isinstance(kernel, Mapping):
+        return kernel.get("allow_external_entry_points") is True
+    return bool(getattr(kernel, "allow_external_entry_points", False))
 
 
 @dataclass(frozen=True)
@@ -131,7 +137,10 @@ def collect_impact_backends(
     plugin without a runtime binding, or whose backend cannot be built for this checkout, yields
     no backend; :func:`select_resolver` then reports the configured name as not available.
     """
-    discovery = discover_for_root(
+    discover = discover_plugins
+    if _external_gate_open(plugin_kernel):  # gate on: also read process manifests
+        from ..kernel.plugins.process_gate import discover_for_root as discover
+    discovery = discover(
         tuple(sources) if sources is not None else (builtin_manifest_source(),),
         config=plugin_kernel,
         beadhive_version=BEADHIVE_COMPATIBILITY_VERSION,

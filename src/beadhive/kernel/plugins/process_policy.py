@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import atexit
 import importlib.metadata
+import json
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -98,7 +99,9 @@ class _ExecutableRecorder(dict):  # type: ignore[type-arg]
 
     Discovery asks only about executables of manifests it has already parsed and validated, so
     the recorded names are schema-valid basenames. Nothing is looked up for a manifest that
-    discovery refused.
+    discovery refused. It relies on discovery calling ``.get`` on the mapping and on the mapping
+    being truthy (discovery replaces an empty one with ``{}``); the test
+    ``test_the_executable_recorder_sees_what_discovery_asks`` pins both.
     """
 
     def __init__(self) -> None:
@@ -111,6 +114,19 @@ class _ExecutableRecorder(dict):  # type: ignore[type-arg]
     def get(self, name: str, default: Any = None) -> Any:  # type: ignore[override]
         self.asked.add(name)
         return default
+
+
+def _manifest_executables(source: ProcessManifestSource) -> set[str]:
+    """The executable names the source's installed manifests declare (read, never run)."""
+    names: set[str] = set()
+    for installed in source.installed.values():
+        try:
+            names.update(
+                item["name"] for item in json.loads(installed.manifest)["security"]["executables"]
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    return names
 
 
 def discovery_beadhive_version() -> str:
@@ -182,9 +198,14 @@ def discover_with_process_plugins(
             host_executables=executables,
         )
 
+    # Probe only what a process plugin's manifest declares AND discovery validated and asked
+    # about. Built-in manifests keep today's behaviour: no probe, and their optional-executable
+    # diagnostics as before.
     recorder = _ExecutableRecorder()
     run(recorder)
-    return run({**probe_executable_versions(recorder.asked - set(known)), **known})
+    declared = _manifest_executables(extra[0])
+    probed = probe_executable_versions((recorder.asked & declared) - set(known))
+    return run({**probed, **known})
 
 
 def _env_seconds(name: str, default: float | None) -> float | None:

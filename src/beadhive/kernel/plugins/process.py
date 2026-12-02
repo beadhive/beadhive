@@ -52,6 +52,7 @@ from beadhive_plugins.wire import (
     ProtocolError,
     ReadAhead,
     StdioChannel,
+    WireValueError,
     fail,
     from_wire,
     note,
@@ -246,7 +247,7 @@ class Connection:
                     return reply
                 if kind == "reader/items":
                     body = reply.get("params") or {}
-                    if body.get("request") != rid:
+                    if method != "reader/read" or body.get("request") != rid:
                         self._broken = "reader/items for a request that is not reading"
                         raise ProtocolError(self._broken)
                     if on_items is not None:
@@ -312,20 +313,91 @@ class InstalledPlugin:
         return hashlib.sha256(self.manifest).hexdigest()
 
 
-def untrusted_reason(path: Path) -> str:
+def untrusted_reason(path: Path, *, ancestor: bool = False) -> str:
     """Why ``path`` may not be trusted to hold a plugin, StrictModes-style; ``""`` if it may.
 
-    On POSIX a plugin's directory, manifest and executable must be owned by the current user or
-    root and writable by neither group nor others: whoever can edit them can make bh run
-    anything. Not checked where there is no POSIX ownership model (Windows).
+    On POSIX it must be owned by the current user or root and writable by neither group nor
+    others: whoever can edit it can make bh run anything. An ``ancestor`` directory above the
+    plugin may also be group- or world-writable when it is sticky and not your own (``/tmp``;
+    root, or root as a sandbox shows it, owns it).
+    Not checked where there is no POSIX ownership model (Windows).
     """
     if os.name != "posix":
         return ""
     info = path.stat()
-    if info.st_uid not in {os.geteuid(), 0}:
+    trusted_owners = {os.geteuid(), 0}
+    if ancestor:
+        trusted_owners.add(_overflow_uid())  # root as seen from a user namespace (a sandbox)
+    if info.st_uid not in trusted_owners:
         return f"{path} is owned by another user"
     if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        if ancestor and info.st_mode & stat.S_ISVTX and info.st_uid != os.geteuid():
+            return ""
         return f"{path} is writable by group or others"
+    return ""
+
+
+def _overflow_uid() -> int:
+    """The uid the kernel shows for an owner it cannot map (``nobody``; root in a sandbox)."""
+    try:
+        with open("/proc/sys/kernel/overflowuid", encoding="ascii") as handle:
+            return int(handle.read())
+    except (OSError, ValueError):
+        return 65534
+
+
+def trust_problem(directory: Path, executable: Path) -> str:
+    """Why a plugin directory and its executable may not be executed; ``""`` if they may.
+
+    Everything is checked on resolved paths, so a symlinked plugin directory is judged by where
+    it points. The executable and the manifest must resolve inside the plugin directory. Every
+    directory from the executable's up to the plugin directory, and every ancestor of the
+    plugin directory up to the user's home (or the filesystem root), must be trusted.
+    """
+    if os.name != "posix":
+        return ""
+    real = directory.resolve()
+    manifest = (real / "manifest.json").resolve()
+    program = executable.resolve()
+    for name, path in (("runtime.executable", program), ("manifest.json", manifest)):
+        if not path.is_relative_to(real):
+            return f"{name} resolves outside the plugin directory"
+    checks: list[tuple[Path, bool]] = [(program, False), (manifest, False)]
+    for leaf in (program, manifest):
+        parent = leaf.parent
+        while True:
+            checks.append((parent, False))
+            if parent == real:
+                break
+            parent = parent.parent
+    try:
+        home: Path | None = Path.home().resolve()
+    except (RuntimeError, OSError):
+        home = None
+    for parent in real.parents:
+        checks.append((parent, True))
+        if parent == home:
+            break
+    for path, ancestor in checks:
+        reason = untrusted_reason(path, ancestor=ancestor)
+        if reason:
+            return reason
+    return ""
+
+
+def installed_problem(installed: InstalledPlugin) -> str:
+    """Re-check an installed plugin immediately before it is spawned (the swap defence)."""
+    executable = installed.executable
+    if executable.resolve() != executable:
+        return f"{executable} is now reached through a link"
+    problem = trust_problem(installed.directory, executable)
+    if problem:
+        return problem
+    try:
+        if (installed.directory / "manifest.json").read_bytes() != installed.manifest:
+            return "the manifest changed after discovery validated it"
+    except OSError as exc:
+        return f"the manifest cannot be read: {exc.strerror or exc}"
     return ""
 
 
@@ -346,12 +418,9 @@ def _executable_problem(directory: Path, runtime: Any) -> tuple[Path | None, str
     if not path.is_file() or not os.access(path, os.X_OK):
         return None, f"runtime.executable {name!r} is not an executable file in {directory}"
     resolved = path.resolve()
-    if not resolved.is_relative_to(directory.resolve()):
-        return None, f"runtime.executable {name!r} resolves outside the plugin directory"
-    for checked in (directory, directory / "manifest.json", resolved):
-        reason = untrusted_reason(checked)
-        if reason:
-            return None, reason
+    reason = trust_problem(directory, resolved)
+    if reason:
+        return None, reason
     return resolved, ""
 
 
@@ -526,6 +595,7 @@ class ProcessPlugin:
         self.handshake_timeout = handshake_timeout
         self.shutdown_timeout = shutdown_timeout
         self.serves: dict[str, Any] = {}
+        self._failure: PluginProcessError | None = None
         self._process: subprocess.Popen[bytes] | None = None
         self._connection: Connection | None = None
         self._lock = threading.Lock()
@@ -534,11 +604,32 @@ class ProcessPlugin:
     def started(self) -> bool:
         return self._connection is not None
 
+    def _fail_with(self, problem: str) -> PluginProcessError:
+        """Record the plugin as failed for the rest of this process's life; tear it down."""
+        failure = PluginProcessError(self.installed.plugin_id, problem)
+        self._failure = failure
+        self._shutdown(polite=False)
+        return failure
+
+    @property
+    def failure(self) -> PluginProcessError | None:
+        """The error that ended this plugin, re-raised by every later use (no respawn)."""
+        return self._failure
+
     def start(self) -> dict[str, Any]:
-        """Spawn and handshake once; later calls return the same ``initialize`` result."""
+        """Spawn and handshake once; later calls return the same ``initialize`` result.
+
+        A plugin that has failed stays failed: its error is raised again and it is never
+        respawned, so a replaced executable cannot be picked up by a retry.
+        """
         with self._lock:
+            if self._failure is not None:
+                raise self._failure
             if self._connection is not None:
                 return self.serves
+            problem = installed_problem(self.installed)
+            if problem:
+                raise self._fail_with(f"refusing to start: {problem}")
             try:
                 process = subprocess.Popen(  # noqa: S603 - the executable is a manifest basename
                     [str(self.installed.executable)],
@@ -548,7 +639,7 @@ class ProcessPlugin:
                     env=self.env,
                 )
             except OSError as exc:
-                raise PluginProcessError(self.installed.plugin_id, f"cannot start: {exc}") from exc
+                raise self._fail_with(f"cannot start: {exc}") from exc
             assert process.stdin is not None and process.stdout is not None
             connection = Connection(
                 StdioChannel(process.stdout, process.stdin),
@@ -558,12 +649,8 @@ class ProcessPlugin:
             self._process, self._connection = process, connection
             try:
                 self._handshake(connection)
-            except PluginProcessError:
-                self._shutdown(polite=False)
-                raise
             except ProtocolError as exc:
-                self._shutdown(polite=False)
-                raise PluginProcessError(self.installed.plugin_id, str(exc)) from exc
+                raise self._fail_with(str(exc)) from exc
             except BaseException:
                 self._shutdown(polite=False)
                 raise
@@ -586,6 +673,8 @@ class ProcessPlugin:
     def _handshake(self, connection: Connection) -> None:
         params = self.initialize_params()
         result = connection.call("initialize", params, timeout=self.handshake_timeout)
+        if not isinstance(result, dict) or not isinstance(result.get("serves"), dict):
+            raise ProtocolError("the initialize result is malformed (not an object with serves)")
         if result.get("protocol") != PROTOCOL:
             raise ProtocolError(f"the plugin answered protocol {result.get('protocol')!r}")
         if result.get("plugin_id") != self.installed.plugin_id:
@@ -615,8 +704,12 @@ class ProcessPlugin:
             raise
         except ProtocolError as exc:
             with self._lock:
-                self._shutdown(polite=False)
-            raise PluginProcessError(self.installed.plugin_id, str(exc)) from exc
+                raise self._fail_with(str(exc)) from exc
+
+    def fail(self, problem: str) -> PluginProcessError:
+        """Mark the plugin failed (it broke the protocol); returns the error to raise."""
+        with self._lock:
+            return self._fail_with(problem)
 
     def close(self) -> int | None:
         """Shut the plugin down; the exit status of the process, ``None`` if never started."""
@@ -727,14 +820,21 @@ def port_proxy(spec: PortSpec, plugin: ProcessPlugin) -> Any:
     comes back as the same exception class the in-process provider raises.
     """
     serves = plugin.start()
-    entry = next((c for c in serves.get("capabilities", []) if c["capability"] == spec.ref), None)
-    if entry is None:
-        raise ProtocolError(f"the plugin does not serve {spec.ref}")
-    wanted = protocol_methods(spec.protocol)
-    missing = sorted(set(wanted) - set(entry["methods"]))
-    if missing:
-        raise ProtocolError(f"the plugin does not serve {spec.ref} methods {missing}")
-    constants = from_wire(entry.get("attributes", {}), spec.attributes, spec.bindings, "attributes")
+    try:
+        entry = next(
+            (c for c in serves.get("capabilities", []) if c["capability"] == spec.ref), None
+        )
+        if entry is None:
+            raise plugin.fail(f"the plugin does not serve {spec.ref}")
+        wanted = protocol_methods(spec.protocol)
+        missing = sorted(set(wanted) - set(entry["methods"]))
+        if missing:
+            raise plugin.fail(f"the plugin does not serve {spec.ref} methods {missing}")
+        constants = from_wire(
+            entry.get("attributes", {}), spec.attributes, spec.bindings, "attributes"
+        )
+    except (KeyError, TypeError, AttributeError, WireValueError) as exc:
+        raise plugin.fail(f"the initialize result is malformed: {exc!r}") from exc
 
     namespace: dict[str, Any] = {}
     for name in protocol_attributes(spec.protocol):
@@ -760,7 +860,10 @@ def _method(spec: PortSpec, plugin: ProcessPlugin, name: str) -> Callable[..., A
             if exc.code == PORT_ERROR:
                 raise _decode_error(spec, exc) from None
             raise
-        return from_wire(reply["value"], result_type, spec.bindings, "result")
+        try:
+            return from_wire(reply["value"], result_type, spec.bindings, "result")
+        except (KeyError, TypeError, WireValueError) as exc:
+            raise plugin.fail(f"{name} returned an invalid result: {exc!r}") from exc
 
     call.__name__ = name
     call.__qualname__ = f"{spec.protocol.__name__}.{name}"

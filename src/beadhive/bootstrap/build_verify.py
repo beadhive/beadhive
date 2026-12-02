@@ -18,9 +18,15 @@ from ..kernel.plugins import (
     BEADHIVE_COMPATIBILITY_VERSION,
     PLUGIN_KERNEL_VERSION,
     builtin_manifest_source,
+    discover_plugins,
 )
-from ..kernel.plugins.process_gate import discover_for_root
 from ..modules.config.contracts import AttestConfig
+
+
+def _external_gate_open(kernel: object) -> bool:
+    if isinstance(kernel, Mapping):
+        return kernel.get("allow_external_entry_points") is True
+    return bool(getattr(kernel, "allow_external_entry_points", False))
 
 
 @dataclass(frozen=True)
@@ -46,7 +52,10 @@ def collect_build_verify_diagnostics(
     providers: Sequence[BuildVerifierProvider] = BUILTIN_BUILD_VERIFIER_PROVIDERS,
 ) -> tuple[PluginDiagnostic, ...]:
     """Discover the selected verifier and return its stable diagnostics."""
-    discovery = discover_for_root(
+    discover = discover_plugins
+    if _external_gate_open(plugin_kernel):  # gate on: also read process manifests
+        from ..kernel.plugins.process_gate import discover_for_root as discover
+    discovery = discover(
         tuple(sources) if sources is not None else (builtin_manifest_source(),),
         config=plugin_kernel,
         beadhive_version=BEADHIVE_COMPATIBILITY_VERSION,

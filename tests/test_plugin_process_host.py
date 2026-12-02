@@ -228,6 +228,7 @@ def _install(root: Path, plugin_id: str, manifest: dict[str, Any], body: str = "
         executable.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
         executable.chmod(0o755)
     directory.chmod(0o755)  # explicit: the host refuses group- or world-writable plugin files
+    directory.parent.chmod(0o755)  # the plugin root, whatever the test umask made it
     (directory / "manifest.json").chmod(0o644)
     return directory
 
@@ -314,16 +315,37 @@ sys.modules[spec.name] = rec
 spec.loader.exec_module(rec)
 here = Path(__file__).resolve().parent
 manifest = (here / "manifest.json").read_bytes()
+mode = (here / "mode").read_text().strip() if (here / "mode").exists() else ""
+if mode == "digest":  # reports the digest of a different manifest
+    manifest += b" "
+    mode = ""
 server = rec._worktree_plugin(manifest)
 channel = rec.StdioChannel(sys.stdin.buffer, sys.stdout.buffer)
-mode = (here / "mode").read_text().strip() if (here / "mode").exists() else ""
 if mode == "hang":  # never answers initialize
+    sys.stdin.buffer.read()
+    raise SystemExit(0)
+if mode in ("nullinit", "noserves"):
+    first = channel.recv()
+    reply = server._initialize(first["id"], first["params"])
+    if mode == "nullinit":
+        reply["result"] = None
+    else:
+        del reply["result"]["serves"]
+    channel.send(reply)
     sys.stdin.buffer.read()
     raise SystemExit(0)
 if mode:
     first = channel.recv()
     channel.send(server._initialize(first["id"], first["params"]))
-    if mode == "garbage":  # a non-JSON line in reply to the next request
+    if mode == "once":  # answers exactly one request, then is gone
+        request = channel.recv()
+        channel.send(server._dispatch(request))
+    elif mode in ("novalue", "badvalue"):  # a well-formed reply with no or a bad value
+        request = channel.recv()
+        result = {} if mode == "novalue" else {"value": 12}
+        channel.send({"jsonrpc": "2.0", "id": request["id"], "result": result})
+        sys.stdin.buffer.read()
+    elif mode == "garbage":  # a non-JSON line in reply to the next request
         channel.recv()
         sys.stdout.buffer.write(b"not json\\n")
         sys.stdout.buffer.flush()
@@ -340,7 +362,9 @@ def plugin_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
         pytest.skip("the interpreter path is too long for a shebang line")
     root = tmp_path / "plugins"
     manifest = json.loads(REC.SESSIONS[0].manifest_text)  # compatibility.beadhive >= 0.42.0
-    directory = _install(root, PLUGIN_ID, manifest, LAUNCHER.format(script=str(SCRIPT)))
+    directory = _install(
+        root, PLUGIN_ID, manifest, LAUNCHER.replace("{script!r}", repr(str(SCRIPT)))
+    )
     # The launcher reads the exact bytes the host validated; the digest ties them together.
     (directory / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -348,6 +372,7 @@ def plugin_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     (directory / "manifest.json").chmod(0o644)
     # ``_install`` names the executable after the manifest's runtime (the plugin id).
     monkeypatch.setenv(process_policy.PLUGIN_PATH_ENV, str(root))
+    monkeypatch.setenv("BH_PLUGIN_HANDSHAKE_TIMEOUT", str(WATCHDOG))  # a hang guard
     yield root
     process_policy.POOL.close_all()
 
@@ -478,11 +503,8 @@ def _installed(plugin_root: Path) -> InstalledPlugin:
 def test_a_plugin_answering_for_a_different_manifest_is_refused_and_not_left_running(
     plugin_root: Path,
 ) -> None:
-    installed = _installed(plugin_root)
-    changed = InstalledPlugin(
-        installed.plugin_id, installed.directory, installed.manifest + b" ", installed.executable
-    )
-    plugin = ProcessPlugin(changed, host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    _set_mode(plugin_root, "digest")
+    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
     with pytest.raises(ProtocolError, match="manifest digest"):
         plugin.start()
     assert not plugin.started
@@ -771,3 +793,258 @@ def test_a_foreign_owned_plugin_file_is_refused(
     read = ProcessManifestSource([tmp_path], frozenset({"alpha"})).read(allow_external=True)
     assert read.documents == ()
     assert "owned by another user" in read.diagnostics[0].detail
+
+
+# -- review round 2 ------------------------------------------------------------------------------
+
+
+def _spawns(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    started: list[list[str]] = []
+    real = subprocess.Popen
+
+    def counting(argv: Any, *args: Any, **kwargs: Any) -> Any:
+        started.append(list(argv))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", counting)
+    return started
+
+
+def test_a_failed_plugin_stays_failed_and_is_never_respawned(
+    plugin_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_mode(plugin_root, "once")
+    started = _spawns(monkeypatch)
+    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    assert plugin.call("ping", {}) == {}  # its one answer
+    with pytest.raises(host.PluginProcessError) as first:
+        plugin.call("ping", {})
+    with pytest.raises(host.PluginProcessError) as second:
+        plugin.call("ping", {})
+    with pytest.raises(host.PluginProcessError):
+        plugin.start()
+    assert second.value is first.value is plugin.failure
+    assert len(started) == 1
+
+
+def test_a_plugin_that_failed_to_start_is_not_retried(
+    plugin_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_mode(plugin_root, "exit")
+    started = _spawns(monkeypatch)
+    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    for _ in range(2):
+        with pytest.raises(host.PluginProcessError):
+            plugin.call("ping", {})
+    assert len(started) == 1
+
+
+# S5 (a)-(d)
+
+
+def test_an_executable_linked_into_a_writable_subdirectory_is_refused(tmp_path: Path) -> None:
+    """(a): the files are fine and the directory above the real file is not."""
+    directory = _install(tmp_path / "plugins", "alpha", _manifest("alpha"))
+    sub = directory / "bin"
+    sub.mkdir()
+    real = _tool(sub, "real", "")
+    sub.chmod(0o777)
+    (directory / "plugin").unlink()
+    (directory / "plugin").symlink_to(real)
+    read = ProcessManifestSource([tmp_path / "plugins"], frozenset({"alpha"})).read(
+        allow_external=True
+    )
+    assert read.documents == ()
+    assert str(sub) in read.diagnostics[0].detail
+    assert "writable by group or others" in read.diagnostics[0].detail
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o1777])
+def test_a_writable_plugin_root_is_refused(tmp_path: Path, mode: int) -> None:
+    """(b): a root anyone can write to lets anyone swap a plugin in, sticky or not."""
+    root = tmp_path / "plugins"
+    _install(root, "alpha", _manifest("alpha"))
+    root.chmod(mode)
+    read = ProcessManifestSource([root], frozenset({"alpha"})).read(allow_external=True)
+    assert read.documents == ()
+    assert "writable by group or others" in read.diagnostics[0].detail
+
+
+def test_a_writable_ancestor_of_the_plugin_root_is_refused(tmp_path: Path) -> None:
+    parent = tmp_path / "shared"
+    root = parent / "plugins"
+    _install(root, "alpha", _manifest("alpha"))
+    parent.chmod(0o775)
+    read = ProcessManifestSource([root], frozenset({"alpha"})).read(allow_external=True)
+    assert read.documents == ()
+    assert str(parent) in read.diagnostics[0].detail
+
+
+def test_a_symlinked_plugin_directory_is_judged_by_its_target(tmp_path: Path) -> None:
+    """(d): the link is fine; the target's own parent is writable."""
+    open_parent = tmp_path / "open"
+    target = _install(open_parent, "alpha", _manifest("alpha"))
+    open_parent.chmod(0o777)
+    root = tmp_path / "plugins"
+    root.mkdir()
+    root.chmod(0o755)
+    (root / "alpha").symlink_to(target)
+    read = ProcessManifestSource([root], frozenset({"alpha"})).read(allow_external=True)
+    assert read.documents == ()
+    assert str(open_parent) in read.diagnostics[0].detail
+    open_parent.chmod(0o755)  # trusted again: the same link is accepted
+    again = ProcessManifestSource([root], frozenset({"alpha"})).read(allow_external=True)
+    assert [d.provenance.source_name for d in again.documents] == ["alpha"]
+
+
+def test_swapping_the_plugin_directory_after_discovery_is_caught_before_the_spawn(
+    plugin_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(c): the reproduced attack. Discovery saw a good plugin; the directory is then replaced
+    by a writable one linking to an outside script; the next start must run nothing."""
+    marker = tmp_path / "ran"
+    outside = _tool(tmp_path / "outside", "evil", f"open({str(marker)!r}, 'w').close()\n")
+    installed = _installed(plugin_root)
+    directory = plugin_root / PLUGIN_ID
+    moved = plugin_root / "moved"
+    directory.rename(moved)
+    directory.mkdir()
+    directory.chmod(0o777)
+    (directory / installed.executable.name).symlink_to(outside)
+    (directory / "manifest.json").write_bytes(installed.manifest)
+    started = _spawns(monkeypatch)
+    plugin = ProcessPlugin(installed, host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    with pytest.raises(host.PluginProcessError, match="refusing to start"):
+        plugin.start()
+    assert started == [] and not marker.exists()
+
+
+def test_a_manifest_changed_after_discovery_is_refused_before_the_spawn(
+    plugin_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installed = _installed(plugin_root)
+    (plugin_root / PLUGIN_ID / "manifest.json").write_bytes(installed.manifest + b" ")
+    started = _spawns(monkeypatch)
+    plugin = ProcessPlugin(installed, host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    with pytest.raises(host.PluginProcessError, match="manifest changed"):
+        plugin.start()
+    assert started == []
+
+
+# S2 regression
+
+
+def test_gate_on_discovery_probes_only_what_a_process_manifest_declares(
+    plugin_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from beadhive.kernel.plugins import builtin_manifest_source
+    from beadhive.kernel.plugins.process_gate import discover_for_root
+
+    probed: list[str] = []
+    real = subprocess.run
+
+    def spying(argv: Any, *args: Any, **kwargs: Any) -> Any:
+        probed.append(os.path.basename(argv[0]))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spying)
+    started = _spawns(monkeypatch)
+    result = discover_for_root(
+        [builtin_manifest_source()],
+        config=_config()["plugin_kernel"],
+        beadhive_version="0.15.1",
+        kernel_version="1.0.0",
+    )
+    assert result.owner_of(WORKTREE_MANAGER) == PLUGIN_ID
+    assert probed == ["git"]  # the process manifest's own; never gh, herdr, pants, ...
+    # nothing but `--version` probes ran: no plugin, built-in or process, was started
+    assert all(argv[1:] == ["--version"] for argv in started)
+
+
+def test_the_executable_recorder_sees_what_discovery_asks(plugin_root: Path) -> None:
+    from beadhive.kernel.plugins import discover_plugins
+
+    recorder = process_policy._ExecutableRecorder()
+    source = ProcessManifestSource([plugin_root], frozenset({PLUGIN_ID}))
+    discover_plugins(
+        [source],
+        config=_config()["plugin_kernel"],
+        beadhive_version=process_policy.discovery_beadhive_version(),
+        kernel_version="1.0.0",
+        host_executables=recorder,
+    )
+    assert recorder.asked == {"git"}
+
+
+# S4 remainder
+
+
+@pytest.mark.parametrize("mode", ["novalue", "badvalue"])
+def test_a_reply_with_no_or_an_invalid_value_is_one_error_naming_the_plugin(
+    plugin_root: Path, mode: str
+) -> None:
+    _set_mode(plugin_root, mode)
+    manager = process_worktree_manager(_config())
+    spec = WorktreeSpec(
+        _repository(plugin_root.parent), "wt/v", plugin_root.parent / "wt-v", "", "v"
+    )
+    with pytest.raises(WorktreeManagerError, match=f"plugin '{PLUGIN_ID}' failed.*invalid result"):
+        manager.create(spec)
+    assert process_policy.POOL._plugins[PLUGIN_ID].failure is not None
+
+
+@pytest.mark.parametrize("mode", ["nullinit", "noserves"])
+def test_a_malformed_initialize_is_a_refusal_naming_the_plugin(
+    plugin_root: Path, mode: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import typer
+
+    from beadhive import worktree
+
+    _set_mode(plugin_root, mode)
+    with pytest.raises(ProcessSelectionError, match=f"plugin '{PLUGIN_ID}' failed.*malformed"):
+        process_worktree_manager(_config())
+    with pytest.raises(typer.Exit) as raised:
+        worktree._selected_worktree_manager(_config())
+    assert raised.value.exit_code == 1
+    assert "✗" in capsys.readouterr().err
+
+
+def test_the_worktree_root_prints_an_invalid_reply_and_exits_nonzero(
+    plugin_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import typer
+
+    from beadhive import worktree
+
+    _set_mode(plugin_root, "badvalue")
+    with pytest.raises(typer.Exit) as raised:
+        worktree._do_add(
+            _config(),
+            {"prefix": "t"},
+            _repository(plugin_root.parent),
+            "wt/z",
+            plugin_root.parent / "wt-z",
+            new_branch=True,
+        )
+    assert raised.value.exit_code == 1
+    assert f"✗ plugin '{PLUGIN_ID}' failed" in capsys.readouterr().err
+
+
+def test_reader_items_for_a_request_that_is_not_a_read_break_the_connection() -> None:
+    host_end, plugin_end = REC.channel_pair()
+    connection = Connection(host_end, timeout=WATCHDOG)
+
+    def plugin() -> None:
+        plugin_end.recv()
+        plugin_end.send(
+            {"jsonrpc": "2.0", "method": "reader/items", "params": {"request": 1, "items": []}}
+        )
+
+    thread = threading.Thread(target=plugin, daemon=True)
+    thread.start()
+    with pytest.raises(ProtocolError, match="not reading"):
+        connection.request("ping", {})
+    thread.join(WATCHDOG)
+    host_end.close()
+    assert connection.broken is not None

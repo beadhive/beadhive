@@ -471,11 +471,10 @@ temp-directory variables), so an ambient token such as `GH_TOKEN` is not inherit
 
 Safety rules the host enforces:
 
-- The plugin's directory, `manifest.json` and executable must be owned by the current user (or
-  root) and writable by neither group nor others, and the executable must resolve inside the
-  plugin's directory. Anything else is refused as a manifest source failure.
+- The executable and `manifest.json` must resolve inside the plugin's directory. Anything that
+  fails the trust rules below is refused as a manifest source failure.
 - The `initialize` digest covers the manifest only. It ties the running plugin to the manifest
-  discovery validated; it does not hash the executable, so the permission rules above are what
+  discovery validated; it does not hash the executable, so the trust rules below are what
   protect the executable.
 - Version probes of declared executables (for example `git`) run only after discovery validated
   the manifest, on a plain basename, with the same scrubbed environment.
@@ -485,8 +484,16 @@ Safety rules the host enforces:
   failed: ...`, exit 1) and torn down at once.
 - A request the plugin refuses as invalid (`-32602`, for example a bytes-form path with an empty
   identity) is reported as a worktree manager error carrying the plugin's message.
-- With the gates on, `bh doctor` and build-verify discover the process manifests too (read
-  only, nothing started), so a configured owner is not reported as missing.
+- With the gates on, `bh doctor` and build-verify also read the process manifests, so a
+  configured owner is not reported as missing. They start no plugin. The only thing they run is a
+  `--version` probe of the executables a process plugin's own manifest declares (scrubbed
+  environment, plain basenames); built-in plugins' executables are not probed.
+- A plugin that fails (exits, hangs, or sends an invalid reply) stays failed for the life of the
+  bh process: later calls raise the same error and the plugin is not respawned.
+- The plugin's directory, every directory between it and the executable, and every ancestor of
+  the plugin directory up to your home directory must be trusted: owned by you or root, and not
+  writable by group or others (a root-owned sticky directory such as `/tmp` is accepted as an
+  ancestor). These checks are repeated immediately before every spawn.
 
 #### Third-party plugin settings {#third-party-plugin-settings}
 
