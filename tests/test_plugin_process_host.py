@@ -338,7 +338,12 @@ if mode in ("rawinit", "rawcall"):  # one raw reply line, from raw.json, RID is 
     else:
         channel.send(server._initialize(first["id"], first["params"]))
         say(channel.recv())
-    sys.stdin.buffer.read()
+    while True:  # answer shutdown, then read to EOF, so close() does not wait out a deadline
+        message = channel.recv()
+        if message is None:
+            break
+        if message.get("method") == "shutdown":
+            channel.send({"jsonrpc": "2.0", "id": message["id"], "result": None})
     raise SystemExit(0)
 if mode in ("nullinit", "noserves"):
     first = channel.recv()
@@ -1197,6 +1202,7 @@ def test_the_uid_map_decides_whether_the_overflow_uid_is_trusted() -> None:
     assert not host._overflow_trusted_for("         0       1000      70000\n", 65534)
     assert host._overflow_trusted_for("         0       1000      60000\n", 65534)
     assert not host._overflow_trusted_for("garbage\n", 65534)
+    assert not host._overflow_trusted_for("", 65534)
 
 
 def test_a_sticky_directory_that_is_not_yours_is_an_ancestor_anchor(
@@ -1355,3 +1361,33 @@ def test_malformed_reader_items_params_break_the_connection_as_a_protocol_error(
     thread.join(WATCHDOG)
     host_end.close()
     assert connection.broken is not None
+
+
+def test_a_plugin_outside_home_is_checked_all_the_way_to_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HOME=x/a/home, plugins in x/b/plugins, x writable: x is not above the plugin's anchor."""
+    x = _dir(tmp_path / "x")
+    home = _dir(x / "a" / "home")
+    (x / "a").chmod(0o755)
+    directory = _install(_dir(x / "b" / "plugins"), "alpha", _manifest("alpha"))
+    (x / "b").chmod(0o755)
+    x.chmod(0o777)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home.resolve()))
+    reason = host.trust_problem(directory, directory / "plugin")
+    assert str(x) in reason and "writable by group or others" in reason
+    x.chmod(0o755)
+    assert host.trust_problem(directory, directory / "plugin") == ""
+
+
+def test_every_link_followed_counts_against_the_limit(tmp_path: Path) -> None:
+    """A chain of fifty links is more than the 40 the walk follows."""
+    root = _dir(tmp_path / "plugins")
+    target = _install(_dir(tmp_path / "store"), "alpha", _manifest("alpha"))
+    previous = target
+    for index in range(50):
+        link = tmp_path / f"l{index}"
+        link.symlink_to(previous)
+        previous = link
+    (root / "alpha").symlink_to(previous)
+    assert not _accepted(root)

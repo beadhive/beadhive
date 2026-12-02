@@ -375,7 +375,7 @@ def _overflow_trusted_for(uid_map: str, overflow: int) -> bool:
     range does, a file shown with that uid belongs to a real mapped account.
     """
     rows = [line.split() for line in uid_map.splitlines() if line.strip()]
-    if rows == [["0", "0", "4294967295"]]:
+    if not rows or rows == [["0", "0", "4294967295"]]:
         return False
     try:
         return not any(int(i) <= overflow < int(i) + int(n) for i, _outside, n in rows)
@@ -409,10 +409,10 @@ def _holders(path: Path) -> list[Path]:
     recorded too. A ``..`` is applied to the real directory reached so far.
     """
     holders: list[Path] = []
+    followed = 0
 
     def walk(parts: Sequence[str], current: Path, depth: int) -> Path:
-        if depth > 40:
-            raise OSError("too many levels of symbolic links")
+        nonlocal followed
         for part in parts:
             if part in {"", "."}:
                 continue
@@ -422,6 +422,9 @@ def _holders(path: Path) -> list[Path]:
                 continue
             entry = current / part
             if entry.is_symlink():
+                followed += 1  # every link followed counts, however it is nested
+                if followed > 40:
+                    raise OSError("too many levels of symbolic links")
                 target = Path(os.readlink(entry))
                 base, rest = (
                     (Path(target.anchor), target.parts[1:])
@@ -472,7 +475,9 @@ def trust_problem(directory: Path, executable: Path) -> str:
         holders = _holders(directory)
     except OSError as exc:
         return f"{directory} cannot be walked: {exc}"
-    above_home = set(home.parents) if home is not None else set()
+    # Ancestors of $HOME are out of scope only for a plugin that lives inside it.
+    inside_home = home is not None and real.is_relative_to(home)
+    above_home = set(home.parents) if home is not None and inside_home else set()
     for holder in holders:
         if holder not in above_home:
             checks.append((holder, True))
