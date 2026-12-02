@@ -495,9 +495,11 @@ Safety rules the host enforces:
   others. The ancestor walk ends at your home directory when the plugin root is inside it, and
   otherwise goes all the way to `/`. A sticky directory that is not yours (`/tmp`) is accepted as
   an ancestor. Inside a user namespace (a container or sandbox) an owner the kernel cannot map
-  (the overflow uid, `nobody`) counts as root there; on a normal host it does not. A plugin
-  directory that is a symlink is judged by its target, and the directory holding the link is
-  checked as well. The checks are repeated immediately before every spawn. If a refusal says
+  (the overflow uid, `nobody`, when no mapped range contains it) counts as root there; on a
+  normal host it does not. The plugin
+  path is walked component by component without resolving it first: the directory holding every
+  component, link or not, and every link target's chain, must be trusted. The plugin is spawned
+  with its resolved directory as its working directory. The checks are repeated immediately before every spawn. If a refusal says
   "writable by group or others" because your umask is `002`, run the `chmod g-w,o-w` it prints.
 
 #### Third-party plugin settings {#third-party-plugin-settings}

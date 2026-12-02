@@ -112,7 +112,7 @@ def _error_problem(error: Any) -> str:
         return "error is not an object"
     if type(error.get("code")) is not int:
         return "error.code is not an integer"
-    if not isinstance(error.get("message", ""), str):
+    if not isinstance(error.get("message"), str):
         return "error.message is not a string"
     if error.get("data") is not None and not isinstance(error["data"], dict):
         return "error.data is not an object"
@@ -265,9 +265,12 @@ class Connection:
                         raise ProtocolError(self._broken)
                     return reply
                 if kind == "reader/items":
-                    body = reply.get("params") or {}
-                    if method != "reader/read" or body.get("request") != rid:
+                    body = reply.get("params")
+                    if method != "reader/read" or not isinstance(body, dict):
                         self._broken = "reader/items for a request that is not reading"
+                        raise ProtocolError(self._broken)
+                    if body.get("request") != rid or not isinstance(body.get("items"), list):
+                        self._broken = "reader/items params are malformed (request, items)"
                         raise ProtocolError(self._broken)
                     if on_items is not None:
                         on_items(body["items"])
@@ -352,7 +355,7 @@ def untrusted_reason(path: Path, *, ancestor: bool = False) -> str:
         return ""
     info = path.stat()
     trusted_owners = {os.geteuid(), 0}
-    if ancestor and _in_user_namespace():
+    if ancestor and _overflow_trusted():
         # An owner the sandbox cannot map shows as the overflow uid: root outside it. On a real
         # host that uid is an ordinary account, so it is trusted only inside a user namespace.
         trusted_owners.add(_overflow_uid())
@@ -365,18 +368,25 @@ def untrusted_reason(path: Path, *, ancestor: bool = False) -> str:
     return ""
 
 
-def _non_initial_uid_map(text: str) -> bool:
-    """Whether a ``/proc/<pid>/uid_map`` is not the initial namespace's identity map."""
-    return [line.split() for line in text.splitlines() if line.strip()] != [
-        ["0", "0", "4294967295"]
-    ]
+def _overflow_trusted_for(uid_map: str, overflow: int) -> bool:
+    """Whether the overflow uid means "root outside this user namespace" for ``uid_map``.
+
+    Only in a non-initial user namespace, and only when no mapped range contains the uid: if a
+    range does, a file shown with that uid belongs to a real mapped account.
+    """
+    rows = [line.split() for line in uid_map.splitlines() if line.strip()]
+    if rows == [["0", "0", "4294967295"]]:
+        return False
+    try:
+        return not any(int(i) <= overflow < int(i) + int(n) for i, _outside, n in rows)
+    except ValueError:
+        return False
 
 
-def _in_user_namespace() -> bool:
-    """Whether this process runs in a non-initial user namespace (a sandbox or container)."""
+def _overflow_trusted() -> bool:
     try:
         with open("/proc/self/uid_map", encoding="ascii") as handle:
-            return _non_initial_uid_map(handle.read())
+            return _overflow_trusted_for(handle.read(), _overflow_uid())
     except OSError:
         return False
 
@@ -390,13 +400,53 @@ def _overflow_uid() -> int:
         return 65534
 
 
+def _holders(path: Path) -> list[Path]:
+    """Every real directory that holds a component of ``path``, secure-path style.
+
+    ``path`` is walked component by component from ``/`` without resolving it first. The
+    directory holding each component is recorded whether or not the component is a link, and
+    each link's target is followed the same way, so the holders along every link chain are
+    recorded too. A ``..`` is applied to the real directory reached so far.
+    """
+    holders: list[Path] = []
+
+    def walk(parts: Sequence[str], current: Path, depth: int) -> Path:
+        if depth > 40:
+            raise OSError("too many levels of symbolic links")
+        for part in parts:
+            if part in {"", "."}:
+                continue
+            holders.append(current)
+            if part == "..":
+                current = current.parent
+                continue
+            entry = current / part
+            if entry.is_symlink():
+                target = Path(os.readlink(entry))
+                base, rest = (
+                    (Path(target.anchor), target.parts[1:])
+                    if target.is_absolute()
+                    else (current, target.parts)
+                )
+                current = walk(rest, base, depth + 1)
+            else:
+                current = entry
+        return current
+
+    absolute = path if path.is_absolute() else Path.cwd() / path
+    walk(absolute.parts[1:], Path(absolute.anchor), 0)
+    return holders
+
+
 def trust_problem(directory: Path, executable: Path) -> str:
     """Why a plugin directory and its executable may not be executed; ``""`` if they may.
 
-    Everything is checked on resolved paths, so a symlinked plugin directory is judged by where
-    it points. The executable and the manifest must resolve inside the plugin directory. Every
-    directory from the executable's up to the plugin directory, and every ancestor of the
-    plugin directory up to the user's home (or the filesystem root), must be trusted.
+    The executable and the manifest must resolve inside the plugin directory, and every
+    directory from each of them up to the plugin directory must be trusted. The plugin
+    directory's own path is then walked unresolved (:func:`_holders`): the directory holding
+    every component and every link target must be trusted, down from your home directory (or
+    from ``/`` when the path is outside it). A directory is trusted when it is owned by you or
+    root and writable by neither group nor others.
     """
     if os.name != "posix":
         return ""
@@ -418,16 +468,14 @@ def trust_problem(directory: Path, executable: Path) -> str:
         home: Path | None = Path.home().resolve()
     except (RuntimeError, OSError):
         home = None
-
-    def walk(start: Path) -> None:
-        for parent in (start, *start.parents):
-            checks.append((parent, True))
-            if parent == home:
-                break
-
-    walk(real.parent)
-    if directory.is_symlink():  # the directory holding the link is as trusted as the target
-        walk(directory.parent.resolve())
+    try:
+        holders = _holders(directory)
+    except OSError as exc:
+        return f"{directory} cannot be walked: {exc}"
+    above_home = set(home.parents) if home is not None else set()
+    for holder in holders:
+        if holder not in above_home:
+            checks.append((holder, True))
     for path, ancestor in checks:
         reason = untrusted_reason(path, ancestor=ancestor)
         if reason:
@@ -695,7 +743,7 @@ class ProcessPlugin:
                     [str(self.installed.executable)],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
-                    cwd=self.installed.directory,
+                    cwd=self.installed.directory.resolve(),
                     env=self.env,
                 )
             except OSError as exc:

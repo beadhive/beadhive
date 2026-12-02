@@ -1082,6 +1082,7 @@ ERROR_SHAPES = [
     '{"code":-1.5,"message":"m"}',
     '{"code":-1,"message":5}',
     "{}",
+    '{"code":-1}',  # message is required
 ]
 
 
@@ -1122,7 +1123,12 @@ def test_a_well_formed_error_still_reports_its_code_and_kind(plugin_root: Path) 
         "rawcall",
         '{"jsonrpc":"2.0","id":RID,"error":{"code":-32001,"message":"m","data":{"kind":"K"}}}',
     )
-    plugin = ProcessPlugin(_installed(plugin_root), host=FIXTURE_IDENTITY, timeout=WATCHDOG)
+    plugin = ProcessPlugin(
+        _installed(plugin_root),
+        host=FIXTURE_IDENTITY,
+        timeout=WATCHDOG,
+        shutdown_timeout=WATCHDOG,  # a hang guard
+    )
     with pytest.raises(PluginCallError) as refused:
         plugin.call("ping", {})
     assert (refused.value.code, refused.value.kind) == (-32001, "K")
@@ -1176,17 +1182,21 @@ def test_the_overflow_uid_is_trusted_only_inside_a_user_namespace(
     mine = os.stat(tmp_path).st_uid
     monkeypatch.setattr(os, "geteuid", lambda: mine + 1)
     monkeypatch.setattr(host, "_overflow_uid", lambda: mine)
-    monkeypatch.setattr(host, "_in_user_namespace", lambda: False)
+    monkeypatch.setattr(host, "_overflow_trusted", lambda: False)
     assert "owned by another user" in host.untrusted_reason(tmp_path, ancestor=True)
-    monkeypatch.setattr(host, "_in_user_namespace", lambda: True)
+    monkeypatch.setattr(host, "_overflow_trusted", lambda: True)
     assert host.untrusted_reason(tmp_path, ancestor=True) == ""
     assert "owned by another user" in host.untrusted_reason(tmp_path)  # never for the plugin
 
 
-def test_the_uid_map_decides_whether_this_is_a_user_namespace() -> None:
-    assert not host._non_initial_uid_map("         0          0 4294967295\n")
-    assert host._non_initial_uid_map("         0       1000          1\n")
-    assert host._non_initial_uid_map("         0          0 1\n")
+def test_the_uid_map_decides_whether_the_overflow_uid_is_trusted() -> None:
+    initial = "         0          0 4294967295\n"
+    assert not host._overflow_trusted_for(initial, 65534)
+    assert host._overflow_trusted_for("         0       1000          1\n", 65534)
+    # a mapped range that contains the overflow uid makes it a real account, not "root outside"
+    assert not host._overflow_trusted_for("         0       1000      70000\n", 65534)
+    assert host._overflow_trusted_for("         0       1000      60000\n", 65534)
+    assert not host._overflow_trusted_for("garbage\n", 65534)
 
 
 def test_a_sticky_directory_that_is_not_yours_is_an_ancestor_anchor(
@@ -1200,7 +1210,7 @@ def test_a_sticky_directory_that_is_not_yours_is_an_ancestor_anchor(
     assert "writable by group or others" in host.untrusted_reason(shared, ancestor=True)
     # root's is (``/tmp``): model root as another uid the host trusts
     monkeypatch.setattr(os, "geteuid", lambda: mine + 1)
-    monkeypatch.setattr(host, "_in_user_namespace", lambda: True)
+    monkeypatch.setattr(host, "_overflow_trusted", lambda: True)
     monkeypatch.setattr(host, "_overflow_uid", lambda: mine)
     assert host.untrusted_reason(shared, ancestor=True) == ""
     shared.chmod(0o777)  # not sticky: refused whoever owns it
@@ -1223,3 +1233,125 @@ def test_the_ancestor_walk_stops_at_the_home_directory(
     home.chmod(0o777)  # at home and below it is checked
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     assert str(home) in host.trust_problem(directory, executable)
+
+
+# -- review round 4: the symlink class -------------------------------------------------------
+
+
+def _read(root: Path) -> Any:
+    return ProcessManifestSource([root], frozenset({"alpha"})).read(allow_external=True)
+
+
+def _accepted(root: Path) -> bool:
+    return [d.provenance.source_name for d in _read(root).documents] == ["alpha"]
+
+
+def _refused_naming(root: Path, holder: Path) -> bool:
+    read = _read(root)
+    return read.documents == () and str(holder) in read.diagnostics[0].detail
+
+
+def _dir(path: Path, mode: int = 0o755) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    path.chmod(mode)
+    return path
+
+
+def test_a_plugin_root_that_is_a_link_inside_a_writable_directory_is_refused(
+    tmp_path: Path,
+) -> None:
+    _install(_dir(tmp_path / "real"), "alpha", _manifest("alpha"))
+    open_dir = _dir(tmp_path / "open", 0o777)
+    (open_dir / "plugins").symlink_to(tmp_path / "real")
+    assert _refused_naming(open_dir / "plugins", open_dir)
+    open_dir.chmod(0o755)
+    assert _accepted(open_dir / "plugins")
+
+
+def test_a_link_in_the_middle_of_the_path_inside_a_writable_directory_is_refused(
+    tmp_path: Path,
+) -> None:
+    _install(_dir(tmp_path / "real" / "plugins"), "alpha", _manifest("alpha"))
+    (tmp_path / "real").chmod(0o755)
+    open_dir = _dir(tmp_path / "open", 0o777)
+    (open_dir / "mid").symlink_to(tmp_path / "real")
+    root = open_dir / "mid" / "plugins"
+    assert _refused_naming(root, open_dir)
+    open_dir.chmod(0o755)
+    assert _accepted(root)
+
+
+def test_every_holder_along_a_link_chain_must_be_trusted(tmp_path: Path) -> None:
+    """root/alpha -> b/l2 -> store/alpha: the middle link's holder is the writable one."""
+    _install(_dir(tmp_path / "store"), "alpha", _manifest("alpha"))
+    middle = _dir(tmp_path / "b", 0o777)
+    (middle / "l2").symlink_to(tmp_path / "store" / "alpha")
+    root = _dir(tmp_path / "plugins")
+    (root / "alpha").symlink_to(middle / "l2")
+    assert _refused_naming(root, middle)
+    middle.chmod(0o755)
+    assert _accepted(root)
+
+
+def test_a_relative_link_chain_is_walked_from_the_holder_of_each_link(tmp_path: Path) -> None:
+    _install(_dir(tmp_path / "store"), "alpha", _manifest("alpha"))
+    hop = _dir(tmp_path / "hop", 0o777)
+    (hop / "l").symlink_to("../store/alpha")
+    root = _dir(tmp_path / "plugins")
+    (root / "alpha").symlink_to("../hop/l")
+    assert _refused_naming(root, hop)
+    hop.chmod(0o755)
+    assert _accepted(root)
+
+
+def test_a_link_loop_is_refused_not_followed_forever(tmp_path: Path) -> None:
+    root = _dir(tmp_path / "plugins")
+    (root / "alpha").symlink_to(root / "alpha")
+    assert not _accepted(root)
+
+
+def test_the_plugin_is_spawned_with_its_resolved_directory_as_cwd(
+    plugin_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = _installed(plugin_root)
+    link = tmp_path / "link"
+    link.symlink_to(real.directory)
+    installed = InstalledPlugin(real.plugin_id, link, real.manifest, real.executable)
+    seen: list[Any] = []
+    original = subprocess.Popen
+
+    def capturing(argv: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("cwd"))
+        return original(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", capturing)
+    plugin = ProcessPlugin(
+        installed, host=FIXTURE_IDENTITY, timeout=WATCHDOG, shutdown_timeout=WATCHDOG
+    )
+    plugin.start()
+    assert plugin.close() == 0
+    assert seen == [real.directory.resolve()]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [None, "text", [], {"request": 1}, {"items": []}, {"request": 1, "items": "x"}],
+)
+def test_malformed_reader_items_params_break_the_connection_as_a_protocol_error(
+    params: Any,
+) -> None:
+    host_end, plugin_end = REC.channel_pair()
+    connection = Connection(host_end, timeout=WATCHDOG)
+
+    def plugin() -> None:
+        plugin_end.recv()
+        note = {"jsonrpc": "2.0", "method": "reader/items", "params": params}
+        plugin_end.send(note)
+
+    thread = threading.Thread(target=plugin, daemon=True)
+    thread.start()
+    with pytest.raises(ProtocolError):
+        connection.request("reader/read", {"reader": "r", "root": "/", "options": {}})
+    thread.join(WATCHDOG)
+    host_end.close()
+    assert connection.broken is not None
