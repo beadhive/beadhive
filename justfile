@@ -1092,7 +1092,15 @@ bump-preview *cz_flags:
 # file or a native operation with no recordings FAILS. Fenced; modest parallelism by default.
 # refuse a release when a native-owned operation's Python no longer matches its recorded corpus
 check-oracle-drift *flags:
-    PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_runner.py drift --corpus tests/oracle/corpus --owners tests/oracle/native-owned.json {{ flags }}
+    PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_runner.py drift --corpus tests/oracle/corpus --owners tests/oracle/native-owned.json --templates tests/oracle/templates {{ flags }}
+
+# (re)record the M3 oracle corpus from THIS tree's Python (bh-m53a0u): the one command that writes
+# tests/oracle/corpus. Each case runs twice in a fresh fixture built from its tests/oracle/templates
+# seeds; the template digest is recorded with the case. Re-record only for a Python change you
+# intend (a port that must follow it) or a changed template; `--only <operation>` limits the run.
+# Fenced; `uv run` is the pinned Python minor the recordings require.
+oracle-record *flags:
+    PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_corpus.py record {{ flags }}
 
 # bump version (pyproject.toml) + uv.lock + CHANGELOG.md, tag, and commit as one unit
 # (--changelog keeps them atomic — never a version bump without its changelog entry or vice

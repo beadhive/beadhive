@@ -1,0 +1,92 @@
+{
+  "cases": {
+    "brief": {
+      "digest": "8aa9059296fcff62d6e3efeab9bbaaf71d6c2e9ae7faccc10e5778f0154af81f",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a4f3265484d9000fbe9fe2f67a9fadeeb69b2c0d58f49559b40254144591e09f",
+        "effects": "hive",
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "work.brief",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "brief-for-a-hive": {
+      "digest": "c05ee79ddf8451b0731061c445c3a998a3f5a6c1f0d388c51368f74670f23df5",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a4f3265484d9000fbe9fe2f67a9fadeeb69b2c0d58f49559b40254144591e09f",
+        "effects": "hive",
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "work.brief",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    },
+    "brief-without-acceptance": {
+      "digest": "4f83fa849172124001b62f751531db6e60d2b71e99a45d497bcec78285426829",
+      "effects_loosenings": {
+        "effects:alias-oids": "cb1c5ad7aabeec6e2a0ffdccdbe914cd886f49b12eb74fdf2ee8caa56c7f5b64",
+        "effects:comment-ids": "1c0cf22198a10d610f2a1d0efdab004e1a7dc4928681cb2e9aa98e18e5d0a841",
+        "effects:dependency-edges": "31b333f1c915ec8ee94aca16bdae6dd667e45695608002437aad454067494bd5",
+        "effects:git-config-denylist": "cf1b1996270d2e59e5b3f4ec4befc939dd83435b21c8b80816ad0a87b325992f",
+        "effects:git-config-volatile:beadhive.claimincarnation": "15a29035ab5410877bb979aad9ae3bc6f852df3b941e81d5cbffb8a5db3753ad",
+        "effects:git-integration:refs/heads/main": "83e9257baf9e3267bb4e9b769edbb85ff4294cd50310f1f0f0242b499c816cdb",
+        "effects:scrub:<WORLD>": "f6302e2966621e8d06591a887aa8b506315346724d06f1f9c48d67c50b67ebfa",
+        "effects:volatile-keys:top-level": "cc52a1d240e0cd32ae1a4218af7991425be72df2abc0df2ba3f4ec0307b4cb2a",
+        "effects:yaml-parsed": "178b10ab6f968dc899f3048199475888611e378652240c567c6f38315ac1b2cf"
+      },
+      "error_kind": "none",
+      "fixture": {
+        "cwd": "hive",
+        "digest": "a4f3265484d9000fbe9fe2f67a9fadeeb69b2c0d58f49559b40254144591e09f",
+        "effects": "hive",
+        "template": "hive-fx",
+        "tools": "bd: bd version 1.3.4 (7ef2fd05e); git: git version 2.55.0"
+      },
+      "normalizer_fingerprints": {},
+      "normalizers": [],
+      "operation": "work.brief",
+      "payload_version": "0.42.6",
+      "python_minor": "3.12",
+      "stderr_compare": "exact",
+      "wire_release": "2.38.0"
+    }
+  },
+  "format_version": 1
+}

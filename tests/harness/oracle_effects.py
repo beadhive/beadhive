@@ -666,9 +666,15 @@ def beads_dump(
 # --- git ---------------------------------------------------------------------------------------
 
 
-def _git(repo: Path, *args: str, ok: Iterable[int] = (0,)) -> str:
+def _git(
+    repo: Path, *args: str, ok: Iterable[int] = (0,), env: Mapping[str, str] | None = None
+) -> str:
     done = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=None if env is None else dict(env),
     )
     if done.returncode not in tuple(ok):
         raise OracleError(
@@ -677,11 +683,11 @@ def _git(repo: Path, *args: str, ok: Iterable[int] = (0,)) -> str:
     return done.stdout
 
 
-def _worktree_blocks(repo: Path) -> list[dict[str, str]]:
+def _worktree_blocks(repo: Path, env: Mapping[str, str] | None = None) -> list[dict[str, str]]:
     """``git worktree list --porcelain`` as one dict per worktree (``locked``/``prunable`` carry
     their reason, possibly empty, and are absent when not set)."""
     blocks: list[dict[str, str]] = []
-    for line in _git(repo, "worktree", "list", "--porcelain").splitlines():
+    for line in _git(repo, "worktree", "list", "--porcelain", env=env).splitlines():
         if not line:
             continue
         key, _, value = line.partition(" ")
@@ -692,11 +698,13 @@ def _worktree_blocks(repo: Path) -> list[dict[str, str]]:
     return sorted(blocks, key=lambda b: b["path"])
 
 
-def _identity_config(worktree: Path, volatile: Sequence[str]) -> list[list[str]]:
+def _identity_config(
+    worktree: Path, volatile: Sequence[str], env: Mapping[str, str] | None = None
+) -> list[list[str]]:
     """Every key of the global, local and worktree git-config scopes except the deny-list; the
     value of a ``volatile`` key is masked to ``<VOLATILE>`` (the key still has to be there)."""
     entries: list[list[str]] = []
-    for line in _git(worktree, "config", "--list", "--show-scope").splitlines():
+    for line in _git(worktree, "config", "--list", "--show-scope", env=env).splitlines():
         scope, _, kv = line.partition("\t")
         key, _, value = kv.partition("=")
         if scope in {"global", "local", "worktree"} and key.lower() not in GIT_CONFIG_DENYLIST:
@@ -712,6 +720,7 @@ def git_dump(
     normalize: Sequence[str] = (),
     scrub: Mapping[str, str] | None = None,
     volatile_config: Sequence[str] = GIT_CONFIG_VOLATILE,
+    env: Mapping[str, str] | None = None,
 ) -> Dumper:
     """Dump the git state a bh command leaves OUTSIDE its cwd.
 
@@ -736,6 +745,10 @@ def git_dump(
     passes ``scrub`` (a World's tmp dir), so a worktree at the wrong place shows. A failing git
     read raises ``OracleError``. Loosenings: oid aliasing, the deny-list, the masked
     ``volatile_config`` values, ``scrub`` labels, ``normalize``.
+
+    ``env`` is the environment of every git call (default: the process's own). A case whose dump
+    must not depend on the process (a ``GIT_CONFIG_GLOBAL`` a test runner sets, a host's global
+    identity) passes the fixture's environment (bh-m53a0u).
     """
 
     volatile = tuple(k.lower() for k in volatile_config)
@@ -750,13 +763,15 @@ def git_dump(
                 aliases[oid] = f"{kind}-{counters[kind]}"
             return aliases[oid]
 
-        base = _git(repo, "rev-parse", "--verify", "-q", f"{integration}^{{commit}}", ok=(0, 1))
+        base = _git(
+            repo, "rev-parse", "--verify", "-q", f"{integration}^{{commit}}", ok=(0, 1), env=env
+        )
         if not base.strip():
             raise OracleError(f"git_dump: integration ref {integration!r} is not a commit")
 
         def ancestry(oid: str, own: str | None) -> dict[str, Any]:
-            found = _git(repo, "merge-base", base.strip(), oid, ok=(0, 1)).strip()
-            merged = _git(repo, "for-each-ref", f"--merged={oid}", "--format=%(refname)")
+            found = _git(repo, "merge-base", base.strip(), oid, ok=(0, 1), env=env).strip()
+            merged = _git(repo, "for-each-ref", f"--merged={oid}", "--format=%(refname)", env=env)
             return {
                 "merge_base": alias(found, "commit") if found else "none",
                 "contains": sorted(r for r in merged.splitlines() if r and r != own),
@@ -785,7 +800,7 @@ def git_dump(
                 entry.update({"merge_base": None, "contains": None})
             refs.append(entry)
         trees: list[dict[str, Any]] = []
-        for block in _worktree_blocks(repo):
+        for block in _worktree_blocks(repo, env):
             oid = block.get("HEAD")
             prunable = "prunable" in block
             tree: dict[str, Any] = {
@@ -796,7 +811,9 @@ def git_dump(
             tree.update(ancestry(oid, None) if oid else {"merge_base": None, "contains": None})
             tree["locked"] = block.get("locked")
             tree["prunable"] = block.get("prunable")
-            tree["identity"] = None if prunable else _identity_config(Path(block["path"]), volatile)
+            tree["identity"] = (
+                None if prunable else _identity_config(Path(block["path"]), volatile, env)
+            )
             trees.append(tree)
         report = {"integration": integration, "refs": refs, "worktrees": trees}
         return _finish(canonical(report), normalize, scrub)

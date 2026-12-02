@@ -162,6 +162,10 @@ class Case:
     error_kind: str = kinds.NONE
     #: ``{name: fingerprint}`` of what the effects dumper loosens (``oracle_effects.Dumper``).
     effects_loosenings: Mapping[str, str] = field(default_factory=dict)
+    #: The fixture the case was recorded in: ``{"template", "digest"}`` plus optional strings (the
+    #: corpus adds ``cwd`` and ``effects``). Part of the entry, so the digest covers it and a replay
+    #: builds the SAME fixture (bh-m53a0u, S5 of bh-0clmey). Empty: the runner's default fixture.
+    fixture: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -405,6 +409,7 @@ def record_case(
     reset: Callable[[], None] | None = None,
     effects_dumper: EffectsDumper | None = None,
     bd_passthrough: bool = False,
+    fixture: Mapping[str, str] | None = None,
 ) -> Case:
     """Run ``args`` ``runs`` times through ``runner`` and write the case, its files and its digest.
 
@@ -422,7 +427,8 @@ def record_case(
     called after EVERY run (before the next reset), its ``before_run`` hook before every run (see
     ``before_run``), and the dumps must agree; what it loosens
     (``dumper_loosenings``, ``effects:undeclared:effects_dumper`` for a plain callable) is recorded
-    in the entry and covered by the digest.
+    in the entry and covered by the digest. ``fixture`` (``{"template": name, "digest": sha256}``,
+    plus optional strings) is recorded the same way: the replayer rebuilds that fixture.
     """
     if runs < 2:
         raise OracleError("the two-runs rule needs at least 2 runs")
@@ -497,6 +503,7 @@ def record_case(
         provenance=Provenance(operation, release, payload_version(), minor),
         normalizers=tuple(n.name for n in chosen),
         error_kind=error_kind,
+        fixture=dict(fixture or {}),
     )
     write_case(root, case)
     return case
@@ -523,6 +530,8 @@ def write_case(root: Path, case: Case) -> None:
     }
     if case.effects_loosenings:
         entry["effects_loosenings"] = dict(sorted(case.effects_loosenings.items()))
+    if case.fixture:
+        entry["fixture"] = dict(sorted(case.fixture.items()))
     entry["digest"] = case_digest(case.name, files, entry)
     index["cases"][case.name] = entry
     _write_index(folder, index)
@@ -543,6 +552,7 @@ def load_case(folder: Path, name: str) -> Case:
         normalizers=tuple(entry.get("normalizers", ())),
         error_kind=entry["error_kind"],
         effects_loosenings=dict(entry.get("effects_loosenings", {})),
+        fixture=dict(entry.get("fixture", {})),
     )
 
 
@@ -640,6 +650,15 @@ def verify_folder(
             isinstance(k, str) and isinstance(v, str) for k, v in loosened.items()
         ):
             report.problems.append(f"{label}: 'effects_loosenings' must map names to fingerprints")
+            continue
+        fixture = entry.get("fixture", {})
+        if not isinstance(fixture, dict) or (
+            fixture and not {"template", "digest"} <= set(fixture)
+        ):
+            report.problems.append(f"{label}: 'fixture' needs 'template' and 'digest'")
+            continue
+        if not all(isinstance(k, str) and isinstance(v, str) and v for k, v in fixture.items()):
+            report.problems.append(f"{label}: 'fixture' must map names to non-empty strings")
             continue
         if note_normalizers:
             if entry["stderr_compare"] == "kind":

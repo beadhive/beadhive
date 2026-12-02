@@ -477,6 +477,10 @@ NORMALIZER_CASES = {
         ("dolt s7k0j8r4bi5ge3d6q1v2h9u0p4m8c1n3", "dolt <REVISION>"),
         ("dolt " + "s7k0j8r4" * 4, "dolt <REVISION>"),
     ],
+    "bd-revision": [
+        ('  "revision": "1628497194720499927"\n', '  "revision": "<REVISION>"\n'),
+        ('"revision": "-3041622100085138448",\n', '"revision": "<REVISION>",\n'),
+    ],
     "worktree-path": [
         (f"at {WT} now", "at <WORKTREE> now"),
         (f"{WT}/src/a.py:12: error", "<WORKTREE>/src/a.py:12: error"),
@@ -505,6 +509,7 @@ ORDINARY_TEXT = [
     f"session {UUID.hex} id {UUID}\n",
     "x-" + "a1" * 20 + " " + "abcdefabcdefabcdefabcdefabcdef12\n",
     "rev 20261201, revision 12345678 of schema, commit 1234567, sha 0000000, commit abcdefa\n",
+    '{"revision": "1234567890123", "rev": 12}\n  "revision": "v2.1"\n  "revision": null\n',
     "1e569d2f chore(merge): bead bh-ez4hp4\n",
     "Lease: expires expired (heartbeat 57 mins ago)\n",
     "token expires in 3 days; cert expires in 5 min\n",
@@ -545,7 +550,13 @@ def test_timestamp_needs_a_time_and_whole_digit_runs():
 
 
 def test_registry_is_closed_read_only_and_names_match():
-    assert set(on.REGISTRY) == {"timestamp", "lease", "revision-hash", "worktree-path"}
+    assert set(on.REGISTRY) == {
+        "timestamp",
+        "lease",
+        "revision-hash",
+        "bd-revision",
+        "worktree-path",
+    }
     with pytest.raises(TypeError):
         on.REGISTRY["extra"] = on.REGISTRY["lease"]  # type: ignore[index]
     with pytest.raises(on.UnknownNormalizer):
@@ -558,6 +569,7 @@ def test_registry_is_closed_read_only_and_names_match():
 
 # Golden pins: a changed pattern must bump its version AND this table, on purpose (bh-7fq9mp S1).
 GOLDEN_FINGERPRINTS = {
+    "bd-revision": ("0b9ef8827f450b3946002cbac5623cd56cfa6aaf4d75fadc5260ea2b1ea64327"),
     "lease": ("a81006861b49a2c9361eb2fa5d4155aa079ea9338c672b6299319d9cb4e9302d"),
     "revision-hash": ("b28250c86d22f6f873bd985c55ba87a3aaa0aa54c2d09a0caa17d0b58e891c01"),
     "timestamp": ("872d216ac27f96fa091b04cefdb43e41f0b2bb39a7eecc341fbea98fbf586e0d"),
