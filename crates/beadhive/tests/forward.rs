@@ -9,6 +9,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{PoisonError, RwLock};
 
 const NAMES: [&str; 5] = [
     "bh",
@@ -17,6 +18,23 @@ const NAMES: [&str; 5] = [
     "beadlog",
     "beadhive-frame-bridge",
 ];
+
+/// ETXTBSY guard. A child forked while another test thread holds a fixture open for
+/// writing inherits that descriptor until its own exec, and exec'ing a file with a writer
+/// fails with "Text file busy". Fixture writes take the write lock; every spawn takes the
+/// read lock, so a fork can never overlap a write (spawns still run concurrently with
+/// each other).
+static FIXTURE_LOCK: RwLock<()> = RwLock::new(());
+
+fn writing<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = FIXTURE_LOCK.write().unwrap_or_else(PoisonError::into_inner);
+    f()
+}
+
+fn spawning<T>(f: impl FnOnce() -> T) -> T {
+    let _guard = FIXTURE_LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    f()
+}
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -33,14 +51,11 @@ fn payload_dir(root: &Path) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     for name in NAMES {
         let script = dir.join(name);
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho \"payload {name} $#\"\nfor a in \"$@\"; do echo \"arg:$a\"; done\n\
-                 read -r line; echo \"stdin:$line\"\necho \"err {name}\" >&2\nexit \"${{STUB_EXIT:-0}}\"\n"
-            ),
-        )
-        .unwrap();
+        let body = format!(
+            "#!/bin/sh\necho \"payload {name} $#\"\nfor a in \"$@\"; do echo \"arg:$a\"; done\n\
+             read -r line; echo \"stdin:$line\"\necho \"err {name}\" >&2\nexit \"${{STUB_EXIT:-0}}\"\n"
+        );
+        writing(|| fs::write(&script, body)).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     }
     dir
@@ -58,15 +73,17 @@ fn shim_dir(root: &Path) -> PathBuf {
 
 fn run(shim: &Path, name: &str, args: &[&str], envs: &[(&str, &str)], stdin: &str) -> Output {
     use std::io::Write;
-    let mut child = Command::new(shim.join(name))
-        .args(args)
-        .env_remove("BH_PAYLOAD_BIN_DIR")
-        .envs(envs.iter().copied())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = spawning(|| {
+        Command::new(shim.join(name))
+            .args(args)
+            .env_remove("BH_PAYLOAD_BIN_DIR")
+            .envs(envs.iter().copied())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+    })
+    .unwrap();
     child
         .stdin
         .take()
@@ -81,12 +98,14 @@ fn every_name_forwards_argv_stdio_and_exit_code() {
     let root = scratch("names");
     let (payload, shim) = (payload_dir(&root), shim_dir(&root));
     for name in NAMES {
-        let direct = Command::new(payload.join(name))
-            .args(["--flag", "two words", "-"])
-            .env("STUB_EXIT", "3")
-            .stdin(fs::File::open("/dev/null").unwrap())
-            .output()
-            .unwrap();
+        let direct = spawning(|| {
+            Command::new(payload.join(name))
+                .args(["--flag", "two words", "-"])
+                .env("STUB_EXIT", "3")
+                .stdin(fs::File::open("/dev/null").unwrap())
+                .output()
+        })
+        .unwrap();
         let via = run(
             &shim,
             name,
@@ -154,7 +173,7 @@ fn version_output_passes_the_preflight_parse() {
     let payload = root.join("payload");
     fs::create_dir_all(&payload).unwrap();
     let script = payload.join("bh");
-    fs::write(&script, "#!/bin/sh\necho 'bh 0.43.0'\n").unwrap();
+    writing(|| fs::write(&script, "#!/bin/sh\necho 'bh 0.43.0'\n")).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let shim = shim_dir(&root);
     let out = run(
@@ -169,7 +188,7 @@ fn version_output_passes_the_preflight_parse() {
 
 fn copy_shim(to: &Path) {
     fs::create_dir_all(to.parent().unwrap()).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_bh"), to).unwrap();
+    writing(|| fs::copy(env!("CARGO_BIN_EXE_bh"), to)).unwrap();
 }
 
 #[test]
@@ -222,15 +241,17 @@ fn a_shim_that_finds_its_own_pid_in_the_guard_refuses() {
     let shim = shim_dir(&root);
     // Run the shim through a shell that exports the shell's pid, then execs the shim (same
     // pid).
-    let out = Command::new("sh")
-        .arg("-c")
-        .arg(format!(
-            "BH_SHIM_EXEC_PID=$$ exec {}",
-            shim.join("bh").display()
-        ))
-        .env_remove("BH_PAYLOAD_BIN_DIR")
-        .output()
-        .unwrap();
+    let out = spawning(|| {
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "BH_SHIM_EXEC_PID=$$ exec {}",
+                shim.join("bh").display()
+            ))
+            .env_remove("BH_PAYLOAD_BIN_DIR")
+            .output()
+    })
+    .unwrap();
     assert_eq!(out.status.code(), Some(69));
     assert!(String::from_utf8_lossy(&out.stderr).contains("exec'd itself"));
 }
@@ -241,7 +262,7 @@ fn a_non_executable_bh_earlier_on_path_is_skipped() {
     let (payload, shim) = (payload_dir(&root), shim_dir(&root));
     let dead = root.join("dead");
     fs::create_dir_all(&dead).unwrap();
-    fs::write(dead.join("bh"), "#!/bin/sh\necho wrong\n").unwrap();
+    writing(|| fs::write(dead.join("bh"), "#!/bin/sh\necho wrong\n")).unwrap();
     fs::set_permissions(dead.join("bh"), fs::Permissions::from_mode(0o644)).unwrap();
     let path = format!("{}:{}", dead.display(), payload.display());
     let out = run(&shim, "bh", &[], &[("PATH", path.as_str())], "");

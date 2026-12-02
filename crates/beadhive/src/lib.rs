@@ -169,7 +169,9 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     let entry = entry_point(&argv0);
     let pid = std::process::id().to_string();
     if env::var(LOOP_GUARD_VAR).is_ok_and(|v| v == pid) {
-        eprintln!("{entry}: refusing to run: this shim exec'd itself (check PATH and {PAYLOAD_BIN_DIR_VAR} for a second copy of the shim)");
+        let exe =
+            env::current_exe().map_or_else(|_| "the shim".into(), |p| p.display().to_string());
+        eprintln!("{entry}: refusing to run: this shim exec'd itself ({exe}); check PATH and {PAYLOAD_BIN_DIR_VAR} for a second copy of the shim");
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
     let own_exe = env::current_exe().ok();
