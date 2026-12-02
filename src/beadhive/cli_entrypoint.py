@@ -123,6 +123,12 @@ def main() -> None:
                 cli_fastpath.prepare(argv)  # bd write / work leaf: the full tree's startup reads
                 cli_root.run(fast)
                 return
+        from . import cli_plugin_mounts
+
+        if not _completing() and not cli_plugin_mounts.verb_needs_plugin_groups(
+            _invoked_verb(argv)
+        ):
+            cli_plugin_mounts.defer()  # no plugin module is imported for a non-plugin verb
         from . import cli
 
         cli.main()
