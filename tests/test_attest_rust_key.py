@@ -76,6 +76,10 @@ def test_attest_rust_runs_the_four_leaves_in_a_throwaway_workspace(tmp_path: Pat
     shutil.copy(RUST_ENV, workspace / "scripts" / "rust-env.sh")
     (workspace / "rustfmt-nightly.toml").write_text('date = "2026-08-01"\n')
     bin_dir, log = _fake_cargo_dir(tmp_path)
+    # rust-deny calls cargo-deny directly (not `cargo deny`), so the fake logs under the same
+    # "deny" prefix; a `mise` that knows nothing keeps the lookup on the fake, not a real pin.
+    _executable(bin_dir / "cargo-deny", f'echo "deny $*" >> "{log}"\n')
+    _executable(bin_dir / "mise", "exit 1\n")
     env = _clean_env(f"{bin_dir}:{os.environ['PATH']}")
 
     result = subprocess.run(

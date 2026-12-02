@@ -7,8 +7,9 @@
 #   oversubscribe the grant even when the caller's shell exports its own value.
 # - cargo comes from PATH, else rustup's proxy directory (${CARGO_HOME:-$HOME/.cargo}/bin), which
 #   a non-login agent shell, and so a bh verify checkout, often lacks. cargo-deny comes from
-#   `mise which cargo-deny` (.mise.toml pins it) ahead of PATH: its directory is prepended so
-#   `cargo deny` resolves the pinned subcommand; with no mise answer, PATH's cargo-deny is used.
+#   `mise which cargo-deny` (.mise.toml pins it) ahead of PATH: its directory is prepended, but
+#   `just rust-deny` calls the resolved cargo-deny directly, because `cargo deny` looks in
+#   $CARGO_HOME/bin before PATH and could pick up an older copy there.
 # - RUSTC_WRAPPER comes from PATH, then `mise which sccache` (.mise.toml pins it). With neither it
 #   is left UNSET: cargo treats that as "no wrapper", a true no-op.
 # - CARGO_INCREMENTAL=0 is set ONLY when a wrapper resolved (incremental output is not

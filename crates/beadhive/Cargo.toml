@@ -1,13 +1,24 @@
 [package]
 name = "beadhive"
-description = "The native `bh` front end for Beadhive (placeholder until bh-42b8ob)"
+description = "The native `bh` front end for Beadhive: a multicall binary that forwards every command to the Python payload"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Not published until bh-ajspqt (the crates.io lane) says so.
+# Not published until bh-ajspqt (the crates.io lane) says so. `beadhive` is the ONLY crate name
+# this repo publishes (ADR amendment A3).
 publish = false
+build = "build.rs"
+
+# One binary, invoked under five names (symlink or hardlink): `bh`, `bh-mcp`, `bh-host-daemon`,
+# `beadlog` and `beadhive-frame-bridge`. The name it was invoked as picks the payload entry point.
+[[bin]]
+name = "bh"
+path = "src/main.rs"
+
+[build-dependencies]
+serde_json = "1"
 
 [lints]
 workspace = true
