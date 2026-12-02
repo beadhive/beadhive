@@ -1,6 +1,6 @@
 [project]
 name = "beadhive"
-version = "0.42.5"
+version = "0.42.6"
 description = "Beadhive CLI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -55,6 +55,29 @@ dependencies = [
     # PEP 440 versions and specifiers for the signed release catalog (bh-vfrem.4) and, next, the
     # frame release policy. Already resolved transitively; declared because core code imports it.
     "packaging>=24",
+    # Imported directly by core code but until bh-g999e7 resolved only through fastmcp's graph
+    # (docs/spikes/bh-n0tooh-dependency-inventory.md, "Imported but not declared"); a re-pin there
+    # would have broken `import beadhive` with nothing here to catch it. scripts/
+    # check_declared_dependencies.py now fails the gate when this recurs.
+    # PyYAML: bd.py and host_answers.py read bd config / host answers with yaml.safe_load and
+    # catch yaml.YAMLError; both exist in every 6.x. (ruamel.yaml stays the round-trip editor.)
+    "PyYAML>=6",
+    # platformdirs: user_cache_dir / user_cache_path locate the validation-slot directory and the
+    # cache-locality roots. 3.x is the floor with the stable user_cache_path API. The Rust front
+    # end must compute the same slot path; tests/test_validation_admission.py pins the behaviour.
+    "platformdirs>=3",
+    # mcp (the MCP Python SDK): daemon_auth, host_daemon and mcp.py import mcp.types and
+    # mcp.server.auth.{middleware.bearer_auth,provider} (auth modules since 1.7.0) and use
+    # authorization_context and AccessToken(subject=, claims=), which first ship in 1.27.2
+    # (fastmcp-slim alone allows mcp>=1.24). Capped <2 like fastmcp.
+    "mcp>=1.27.2,<2",
+    # pydantic: 33 modules build models on it directly. 2.7 is pydantic-settings>=2.11's floor and
+    # the oldest line with the v2 validator/serializer API the models use.
+    "pydantic>=2.7,<3",
+    # pydantic_core: PydanticCustomError / PydanticUndefined (dolt_remote.py, config contracts).
+    # Version-locked to pydantic (2.7.x pins core 2.18.x), so it is the matching floor and the
+    # pin stays pydantic's to move.
+    "pydantic-core>=2.18",
 ]
 
 [project.urls]
@@ -177,6 +200,7 @@ packages = [
     "packages/beadhive-beads-client/src/beadhive_beads_client",
     "packages/beadhive-beads-client/src/beads_v1_3",
     "packages/beadhive-plugins/src/beadhive_plugins",
+    "packages/beadhive-plugin-sdk/src/beadhive_plugin_sdk",
     "packages/beadhive-worktrees/src/beadhive_worktrees",
     "packages/beadhive-validation-broker/src/beadhive_validation_broker",
     # The BeadLog backfill libraries (bh-xxmb1): `bh backfill` and `bh backfill-complexity` import
@@ -207,6 +231,7 @@ beadhive-hq-storage = { workspace = true }
 beadhive-hq-storage-dolt = { workspace = true }
 beadhive-beads-client = { workspace = true }
 beadhive-plugins = { workspace = true }
+beadhive-plugin-sdk = { workspace = true }
 beadhive-worktrees = { workspace = true }
 beadhive-validation-broker = { workspace = true }
 beadlog = { workspace = true }
@@ -241,8 +266,9 @@ core = ["beadhive-core", "beadhive-beads-client", "beadhive-bd-cli"]
 # The stdlib-only plugin-kernel slot/binding and lifecycle contracts (bh-xh8ku.2), editable from
 # the workspace for dev/CI. The published wheel vendors this import package too (see the wheel
 # packages above) since discovery, the lifecycle dispatcher, and bootstrap depend on it
-# unconditionally, not as an optional extra.
-plugins = ["beadhive-plugins"]
+# unconditionally, not as an optional extra. The stdlib-only plugin SDK (bh-yogyfo) travels with
+# it: the process-plugin host imports the SDK's wire codec and port description.
+plugins = ["beadhive-plugins", "beadhive-plugin-sdk"]
 # The backend-neutral HQ storage port and its Dolt adapter (bh-wnhkn, docs/design/hq-storage-port-adr.md),
 # editable from the workspace for dev/CI. The published wheel vendors both import packages (see the
 # wheel packages above), as it does for beadhive-core.

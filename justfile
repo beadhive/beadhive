@@ -233,6 +233,78 @@ attest-bd-cli:
 attest-hq-storage:
     just hq-storage-check
 
+# The Rust workspace key (bh-iu0zyc, bh-k0z8wb). With no root Cargo.toml (this tree until the
+# crates/ workspace lands) there is nothing to check and the key passes. The leaves are invoked as
+# `just <leaf>` lines so check-attest-catalog can prove the partition; the guard exits first.
+attest-rust:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -f Cargo.toml ]; then
+        # A check that cannot run fails (ADR Decision 9 rule 4): Rust sources without a root manifest.
+        if [ -e crates ] || [ -e Cargo.lock ]; then
+            echo "attest-rust: crates/ or Cargo.lock exists without a root Cargo.toml; cannot check" >&2
+            exit 1
+        fi
+        echo "attest-rust: no Cargo workspace (no Cargo.toml at the repo root); nothing to check"
+        exit 0
+    fi
+    just rust-fmt-check
+    just rust-lint
+    just rust-test
+    just rust-deny
+
+# Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
+# under the pinned nightly named by rustfmt-nightly.toml (`date = "..."`), never a bare `cargo fmt`
+# (stable rustfmt silently ignores the nightly-only import options).
+rust-fmt:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all
+
+rust-fmt-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all -- --check
+
+rust-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo clippy --workspace --all-targets -- -D warnings
+
+rust-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo test --workspace
+
+rust-deny:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo deny check
+
+rust-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo build --workspace
+
+rust-check: rust-fmt-check rust-lint rust-test rust-deny
+
+# sccache hit rate, or why the cache is off.
+rust-cache-stats:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    if [ -n "${RUSTC_WRAPPER:-}" ]; then "$RUSTC_WRAPPER" --show-stats; else echo "sccache not found; compiler cache disabled"; fi
+
 # The demos execute declared application and fixture inputs, and config owners carry the same
 # selector. They therefore run for graph-implicated code/config changes without taxing docs-only
 # or test-only changes.
@@ -252,6 +324,7 @@ check-attest-catalog:
 architecture-check:
     uv run python scripts/check_import_boundaries.py
     uv run python scripts/check_package_imports.py
+    uv run python scripts/check_declared_dependencies.py
     uv run python scripts/check_test_wall_clock.py
     uv run python scripts/check_pants_ownership.py
     uv run python scripts/pants_ci.py verify
@@ -271,6 +344,7 @@ architecture-structural-check:
         "uv run python scripts/check_native_impact_map.py" \
         "uv run python scripts/check_import_boundaries.py" \
         "uv run python scripts/check_package_imports.py" \
+        "uv run python scripts/check_declared_dependencies.py" \
         "uv run python scripts/check_test_wall_clock.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
         "uv run python scripts/render_transport_inventory.py --check" \
@@ -279,6 +353,8 @@ architecture-structural-check:
         "uv run python scripts/render_telemetry_schema.py --check" \
         "uv run python scripts/generate_contract_release.py --check" \
         "uv run python scripts/generate_contract_release_evidence.py --check" \
+        "uv run python scripts/generate_plugin_wire_schemas.py --check" \
+        "uv run python scripts/record_plugin_conformance.py --check" \
         "uv run python scripts/check_wire_schema_compat.py"
 
 # Fast (~20 s) early warning that checked-in generated evidence is current, naming the generator
@@ -311,6 +387,8 @@ wire-schema-compat:
     uv run python scripts/render_telemetry_schema.py --check
     uv run python scripts/generate_contract_release.py --check
     uv run python scripts/generate_contract_release_evidence.py --check
+    uv run python scripts/generate_plugin_wire_schemas.py --check
+    uv run python scripts/record_plugin_conformance.py --check
     uv run python scripts/check_wire_schema_compat.py
 
 # RELEASE ONLY — validates evidence captured by real Darwin, Linux, and container targets.
@@ -826,7 +904,7 @@ packages-check:
     uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
     ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
         --package beadhive-package-template --package beadhive-core \
-        --package beadhive-plugins --package beadhive-worktrees \
+        --package beadhive-plugins --package beadhive-plugin-sdk --package beadhive-worktrees \
         --package beadhive-validation-broker --package beadlog \
         --package beadlog-sources --package beadhive-backfill --package beadlog-xtdb
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
@@ -834,6 +912,7 @@ packages-check:
     ./scripts/hermetic.sh uv build --package beadhive-package-template --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-core --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-plugins --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-plugin-sdk --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-worktrees --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-validation-broker --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadlog --no-build-isolation

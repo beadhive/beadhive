@@ -25,6 +25,7 @@ members = [
     "beadhive-hq-storage-dolt",
     "beadhive-package-template",
     "beadhive-pants",
+    "beadhive-plugin-sdk",
     "beadhive-plugins",
     "beadhive-tracker-github",
     "beadhive-validation-broker",
@@ -153,7 +154,7 @@ wheels = [
 
 [[package]]
 name = "beadhive"
-version = "0.42.5"
+version = "0.42.6"
 source = { editable = "." }
 dependencies = [
     { name = "attrs" },
@@ -162,9 +163,14 @@ dependencies = [
     { name = "httpx" },
     { name = "joserfc" },
     { name = "jsonschema" },
+    { name = "mcp" },
     { name = "packaging" },
+    { name = "platformdirs" },
+    { name = "pydantic" },
+    { name = "pydantic-core" },
     { name = "pydantic-settings" },
     { name = "pymysql" },
+    { name = "pyyaml" },
     { name = "ruamel-yaml" },
     { name = "starlette" },
     { name = "structlog" },
@@ -234,6 +240,7 @@ pants = [
     { name = "beadhive-pants" },
 ]
 plugins = [
+    { name = "beadhive-plugin-sdk" },
     { name = "beadhive-plugins" },
 ]
 validation-broker = [
@@ -254,12 +261,17 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "joserfc", specifier = ">=1.7,<2" },
     { name = "jsonschema", specifier = ">=4" },
+    { name = "mcp", specifier = ">=1.27.2,<2" },
     { name = "opentelemetry-exporter-otlp", marker = "extra == 'otel'", specifier = ">=1.37,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.37,<2" },
     { name = "packaging", specifier = ">=24" },
+    { name = "platformdirs", specifier = ">=3" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'xtdb'", specifier = ">=3.2,<4" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+    { name = "pydantic-core", specifier = ">=2.18" },
     { name = "pydantic-settings", specifier = ">=2.11" },
     { name = "pymysql", specifier = "==1.1.2" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
     { name = "sigstore", marker = "extra == 'release-verify'", specifier = ">=4,<5" },
     { name = "starlette", specifier = ">=0.47,<2" },
@@ -305,7 +317,10 @@ hq-storage = [
     { name = "beadhive-hq-storage-dolt", editable = "packages/beadhive-hq-storage-dolt" },
 ]
 pants = [{ name = "beadhive-pants", editable = "packages/beadhive-pants" }]
-plugins = [{ name = "beadhive-plugins", editable = "packages/beadhive-plugins" }]
+plugins = [
+    { name = "beadhive-plugin-sdk", editable = "packages/beadhive-plugin-sdk" },
+    { name = "beadhive-plugins", editable = "packages/beadhive-plugins" },
+]
 validation-broker = [{ name = "beadhive-validation-broker", editable = "packages/beadhive-validation-broker" }]
 worktrees = [{ name = "beadhive-worktrees", editable = "packages/beadhive-worktrees" }]
 
@@ -418,10 +433,19 @@ version = "0.17.1"
 source = { editable = "packages/beadhive-pants" }
 dependencies = [
     { name = "beadhive" },
+    { name = "typer" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "beadhive", editable = "." }]
+requires-dist = [
+    { name = "beadhive", editable = "." },
+    { name = "typer", specifier = ">=0.12,<0.30" },
+]
+
+[[package]]
+name = "beadhive-plugin-sdk"
+version = "0.1.0"
+source = { editable = "packages/beadhive-plugin-sdk" }
 
 [[package]]
 name = "beadhive-plugins"

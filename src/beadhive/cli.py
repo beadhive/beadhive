@@ -20,16 +20,15 @@ import typer
 from typer.core import TyperGroup
 
 from . import (
-    alerts,
     backfill_cli,
     bd_passthrough_cli,
     checkpoint,
+    cli_plugin_mounts,
     cli_root,
     complexity_backfill,
     config,
     dep_cli,
     dolt,
-    gitworkspace_plugin,
     host_cli,
     hq_authority_cli,
     hq_placement_cli,
@@ -178,12 +177,17 @@ def _plugin_config_snapshot() -> dict:
 # `bh plugin orca sync`).  The outer adapter snapshots canonical policy once; static registry
 # inventory alone cannot make a disabled command executable.
 _PLUGIN_CONFIG = _plugin_config_snapshot()
-_PLUGIN_MOUNTS = plugins.cli_mounts(_PLUGIN_CONFIG, None)
-for _mount in _PLUGIN_MOUNTS:
-    plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
-for _mount in plugins.projected_cli_mounts(_PLUGIN_CONFIG, None):
-    plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
-_MANIFEST_COMMANDS = plugins.projected_cli_commands(_PLUGIN_CONFIG, None)
+if cli_plugin_mounts.deferred():
+    # A verb that never touches a plugin group (bh-fxmuta): no plugin module is imported.
+    _PLUGIN_MOUNTS: tuple[plugins.CliMount, ...] = ()
+    _MANIFEST_COMMANDS: tuple[str, ...] = ()
+else:
+    _PLUGIN_MOUNTS = plugins.cli_mounts(_PLUGIN_CONFIG, None)
+    for _mount in _PLUGIN_MOUNTS:
+        plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
+    for _mount in plugins.projected_cli_mounts(_PLUGIN_CONFIG, None):
+        plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
+    _MANIFEST_COMMANDS = plugins.projected_cli_commands(_PLUGIN_CONFIG, None)
 _CATALOG_PARENTS = {row.path for row in _parent_declarations()}
 app._bh_manifest_commands = frozenset(_MANIFEST_COMMANDS)
 app._bh_manifest_parents = frozenset(
@@ -211,7 +215,10 @@ def _canonically_disabled_optional_plugins(cfg: dict) -> frozenset[str]:
 # no `enabled` flag to loop over, so it is not in plugins.registry() (bh-hsus.4). It is however
 # the one dep with a real `bh plugin`-shaped surface, so `bh plugin git-workspace groups`
 # mounts here explicitly instead — same `bh plugin <name>` mount point, one dep-owned exception.
-plugin_app.add_typer(gitworkspace_plugin.cli, name="git-workspace")
+if not cli_plugin_mounts.deferred():
+    from . import gitworkspace_plugin
+
+    plugin_app.add_typer(gitworkspace_plugin.cli, name="git-workspace")
 
 # Module-level singleton for the repeatable `--plugin` option — an inline `list[str]` default
 # would trip ruff B008 (mutable-literal in a default call); shared by hive init + hive onboard.
@@ -4556,6 +4563,8 @@ def alerts_show(
     as_json: bool = typer.Option(False, "--json", help="emit the normalized alert list as JSON"),
 ):
     """Print active alerts, or an explicit clean result when there are none."""
+    from . import alerts
+
     rows = alerts.active()
     if as_json:
         jsonout.emit(rows)
@@ -4900,7 +4909,11 @@ def backup_reclaim_cmd(
 # provisional Typer registrations in place so historical app identities remain compatible.
 CLI_PROJECTION = _project_cli_tree(
     app,
-    unavailable_optional_plugins=_canonically_disabled_optional_plugins(_PLUGIN_CONFIG),
+    unavailable_optional_plugins=(
+        cli_plugin_mounts.PLUGIN_GROUP_IDS
+        if cli_plugin_mounts.deferred()
+        else _canonically_disabled_optional_plugins(_PLUGIN_CONFIG)
+    ),
 )
 
 

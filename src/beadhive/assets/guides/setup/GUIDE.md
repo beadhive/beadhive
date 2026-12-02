@@ -103,6 +103,9 @@ first and reports *already satisfied* rather than failing or redoing.
 
 ## Decision criteria during execution
 
+- **Intel macOS is unsupported: stop.** Supported platforms are Linux (x86_64, arm64) and macOS
+  on Apple Silicon. When preflight reports `platform.supported == false`, step 020 ends the walk
+  with the reason — there is no route, and PyPI is not a fallback for it.
 - **There is exactly ONE real fork: the install route.** Managed (nix) or PyPI. Everything
   after it is the same sequence.
 - **The method order is [INSTALL.md](https://github.com/beadhive/beadhive/blob/main/INSTALL.md)'s

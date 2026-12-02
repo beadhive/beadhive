@@ -93,6 +93,8 @@ def test_release_manifest_schemas_and_conformance_fixtures_are_valid() -> None:
 
     assert release.version == LATEST
     assert set(release.artifacts) == {
+        "urn:beadhive:wire-schema:bdlg-evidence:1",
+        "urn:beadhive:wire-schema:bh-judge:1",
         "urn:beadhive:wire-schema:bh.hive-onboard:1",
         "urn:beadhive:wire-schema:bh.hive-ready:1",
         "urn:beadhive:wire-schema:bh.hive-status:1",
@@ -109,8 +111,14 @@ def test_release_manifest_schemas_and_conformance_fixtures_are_valid() -> None:
         "urn:beadhive:wire-schema:plugin-config:orca:1",
         "urn:beadhive:wire-schema:plugin-config:repowise:1",
         "urn:beadhive:wire-schema:plugin-manifest:1",
+        "urn:beadhive:wire-schema:plugin-protocol:1",
+        "urn:beadhive:wire-schema:port.worktree-manager:1",
         "urn:beadhive:wire-catalog:operations:1",
+        "urn:beadhive:wire-fixtures:plugin-conformance:1",
     }
+    assert release.artifacts["urn:beadhive:wire-fixtures:plugin-conformance:1"].artifact_type == (
+        "plugin-conformance-data"
+    )
     assert release.artifacts["urn:beadhive:wire-schema:operation-catalog:1"].artifact_type == (
         "json-schema"
     )
@@ -138,7 +146,7 @@ def test_plugin_manifest_schema_has_deterministic_bytes_and_forbids_secret_value
     cases = {case["name"]: case for case in fixtures["cases"]}
 
     assert hashlib.sha256(raw.encode()).hexdigest() == (
-        "18d2401fc261b47619c96d0ee058f2c5edb228e92af9b959e462d4b844f4aefc"
+        "22248b7df614adfa6da2619b6f6d7b5ae4e68bcda5691315884bc7dc6627d407"
     )
     validator = Draft202012Validator(schema)
     validator.validate(cases["plugin-manifest-valid"]["input"])

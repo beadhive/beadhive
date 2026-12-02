@@ -832,3 +832,27 @@ def test_coalesced_cli_names_blocker_owner_and_typed_outcome(capsys, verdict, rc
     assert "coalesced with blocker run run-blocker" in output
     assert "host host-a, pid 42, start token-a" in output
     assert verdict in output
+
+
+def test_slot_root_is_the_platformdirs_user_cache_dir(monkeypatch):
+    """Pin the default slot path so a Rust front end can compute the same one (bh-g999e7)."""
+    import platformdirs
+
+    monkeypatch.delenv("BH_VALIDATION_SLOT_ROOT", raising=False)
+    monkeypatch.setenv("HOME", "/home/pin")
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+
+    expected = Path(platformdirs.user_cache_dir("beadhive")) / "validation-slots"
+    assert validation_admission.slot_root() == expected
+    if sys.platform.startswith("linux"):
+        assert validation_admission.slot_root() == Path(
+            "/home/pin/.cache/beadhive/validation-slots"
+        )
+    monkeypatch.setenv("XDG_CACHE_HOME", "/xdg")
+    if sys.platform.startswith("linux"):
+        assert validation_admission.slot_root() == Path("/xdg/beadhive/validation-slots")
+    if sys.platform == "darwin":
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+        assert validation_admission.slot_root() == Path(
+            "/home/pin/Library/Caches/beadhive/validation-slots"
+        )

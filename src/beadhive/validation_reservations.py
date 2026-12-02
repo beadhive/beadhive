@@ -83,6 +83,7 @@ DEFAULT_RESERVATIONS: Mapping[str, Reservation] = {
     "docs": _res(1, 2, 256),
     "unit": _res(1, 1, 256),
     "hq-storage": FALLBACK,
+    "rust": _res(2, 4, 2048),
 }
 
 #: Median wall seconds at ``cpu_max`` (bh-5mdar.2; integration and stateful re-measured alone at
@@ -97,6 +98,7 @@ DEFAULT_EXPECTED_SECONDS: Mapping[str, float] = {
     "architecture-contracts": 102.0,
     "docs": 8.0,
     "unit": 2.0,
+    "rust": 20.0,
 }
 
 

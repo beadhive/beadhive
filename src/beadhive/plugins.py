@@ -187,8 +187,11 @@ def _compose(
         capability_owners=policy.capability_owners,
         allow_external_entry_points=policy.allow_external_entry_points,
     )
+    discover = discover_plugins
+    if merged_policy.allow_external_entry_points:  # gate on: also read process manifests
+        from .kernel.plugins.process_gate import discover_for_root as discover
     return _CompatibilityComposition(
-        discover_plugins(
+        discover(
             [builtin_manifest_source()],
             config=merged_policy,
             beadhive_version=BEADHIVE_COMPATIBILITY_VERSION,
