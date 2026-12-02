@@ -281,6 +281,8 @@ architecture-structural-check:
         "uv run python scripts/render_telemetry_schema.py --check" \
         "uv run python scripts/generate_contract_release.py --check" \
         "uv run python scripts/generate_contract_release_evidence.py --check" \
+        "uv run python scripts/generate_plugin_wire_schemas.py --check" \
+        "uv run python scripts/record_plugin_conformance.py --check" \
         "uv run python scripts/check_wire_schema_compat.py"
 
 # Fast (~20 s) early warning that checked-in generated evidence is current, naming the generator
@@ -313,6 +315,8 @@ wire-schema-compat:
     uv run python scripts/render_telemetry_schema.py --check
     uv run python scripts/generate_contract_release.py --check
     uv run python scripts/generate_contract_release_evidence.py --check
+    uv run python scripts/generate_plugin_wire_schemas.py --check
+    uv run python scripts/record_plugin_conformance.py --check
     uv run python scripts/check_wire_schema_compat.py
 
 # RELEASE ONLY — validates evidence captured by real Darwin, Linux, and container targets.
@@ -828,7 +832,7 @@ packages-check:
     uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
     ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
         --package beadhive-package-template --package beadhive-core \
-        --package beadhive-plugins --package beadhive-worktrees \
+        --package beadhive-plugins --package beadhive-plugin-sdk --package beadhive-worktrees \
         --package beadhive-validation-broker --package beadlog \
         --package beadlog-sources --package beadhive-backfill --package beadlog-xtdb
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
@@ -836,6 +840,7 @@ packages-check:
     ./scripts/hermetic.sh uv build --package beadhive-package-template --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-core --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-plugins --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-plugin-sdk --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-worktrees --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-validation-broker --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadlog --no-build-isolation

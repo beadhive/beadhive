@@ -5,7 +5,9 @@ The candidate is the working tree. The baseline is the merge base with the CI ta
 (`BH_WIRE_SCHEMA_BASE_REF`, default `main`). Supported release directories present at the base
 are immutable; a new release is compared with the base's latest release when both share a major.
 JSON Schema artifacts use full schema compatibility; operation-catalog data uses append-only
-semantic compatibility after validation against its separately manifested schema.
+semantic compatibility after validation against its separately manifested schema. bh-plugin/1
+conformance fixtures (bh-352g4t) are validated message by message against the release's own
+protocol and port schemas, and a case may not be dropped within a major.
 
 Releases below ``SUPPORTED_FLOOR`` (1.5.0) are deprecated history: the candidate must mark them
 ``"deprecated": true`` in both ``index.json`` and their manifest, and they are otherwise neither
@@ -15,6 +17,8 @@ baseline, so the candidate's first supported release is validated as the new bas
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -35,6 +39,11 @@ OPERATION_CATALOG_ARTIFACT_ID = "urn:beadhive:wire-catalog:operations:1"
 OPERATION_CATALOG_SCHEMA_ID = "urn:beadhive:wire-schema:operation-catalog:1"
 JSON_SCHEMA_ARTIFACT = "json-schema"
 CATALOG_DATA_ARTIFACT = "operation-catalog-data"
+PLUGIN_CONFORMANCE_ARTIFACT_ID = "urn:beadhive:wire-fixtures:plugin-conformance:1"
+PLUGIN_CONFORMANCE_DATA_ARTIFACT = "plugin-conformance-data"
+PLUGIN_PROTOCOL_SCHEMA_ID = "urn:beadhive:wire-schema:plugin-protocol:1"
+BDLG_EVIDENCE_SCHEMA_ID = "urn:beadhive:wire-schema:bdlg-evidence:1"
+BH_JUDGE_SCHEMA_ID = "urn:beadhive:wire-schema:bh-judge:1"
 
 
 class Reader(Protocol):
@@ -207,6 +216,8 @@ def _artifact_type(artifact_id: str) -> str:
         return JSON_SCHEMA_ARTIFACT
     if artifact_id == OPERATION_CATALOG_ARTIFACT_ID:
         return CATALOG_DATA_ARTIFACT
+    if artifact_id == PLUGIN_CONFORMANCE_ARTIFACT_ID:
+        return PLUGIN_CONFORMANCE_DATA_ARTIFACT
     raise ValueError(f"unsupported artifact id/type: {artifact_id!r}")
 
 
@@ -309,6 +320,12 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
                     for part in error.absolute_path
                 )
                 raise ValueError(f"{artifact.path} {location}: {error.message}")
+
+        conformance = artifacts.get(PLUGIN_CONFORMANCE_ARTIFACT_ID)
+        if conformance is not None:
+            problems = plugin_conformance_errors(conformance.document, artifacts)
+            if problems:
+                raise ValueError(f"{conformance.path}: {problems[0]}")
 
         fixture_path = release_dir / str(manifest.get("conformance_fixtures", ""))
         fixtures = _load_json(reader, fixture_path)
@@ -1166,6 +1183,267 @@ def catalog_compatibility_errors(old: dict[str, Any], new: dict[str, Any]) -> li
     return errors
 
 
+PLUGIN_MANIFEST_ID = "urn:beadhive:wire-schema:plugin-manifest:1"
+
+# bh-id160a (ADR docs/design/rust-front-end-python-payload-adr.md Decisions 3 and 8 as amended by
+# A7, accepted by the operator 2026-12-01; bead acceptance under kickoff-approved epic bh-is01vy;
+# confirm at its human review gate): plugin-manifest:1 gains exactly one optional, closed
+# `runtime` member naming how an out-of-process bh-plugin/1 plugin is started. Every existing
+# manifest stays valid. A manifest that declares `runtime` is refused by an older host's closed
+# top level, which is the fail-closed outcome: an older host cannot spawn such a plugin anyway.
+# The generic rule above still forbids an optional addition to a closed object; only this exact
+# member is exempt, and only on the release that first adds it.
+_APPROVED_MANIFEST_RUNTIME: dict[str, Any] = {
+    "additionalProperties": False,
+    "description": (
+        "How an out-of-process plugin is started. Absent for a plugin loaded in process. The "
+        "host spawns the executable, resolved by basename inside the plugin's own install "
+        "directory (never an argv, shell command or path), and speaks the named protocol "
+        "major with it on stdio; discovery never starts it."
+    ),
+    "properties": {
+        "executable": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$", "type": "string"},
+        "protocol": {"pattern": "^bh-plugin/[1-9][0-9]*$", "type": "string"},
+    },
+    "required": ["protocol", "executable"],
+    "type": "object",
+}
+
+
+def _without_approved_manifest_runtime(
+    artifact_id: str, old: dict[str, Any], new: dict[str, Any]
+) -> dict[str, Any]:
+    """Drop bh-id160a's approved optional ``runtime`` member (only when it matches exactly)."""
+    if artifact_id != PLUGIN_MANIFEST_ID:
+        return new
+    old_properties = old.get("properties")
+    new_properties = new.get("properties")
+    if not isinstance(old_properties, dict) or not isinstance(new_properties, dict):
+        return new
+    if "runtime" in old_properties or "runtime" in new.get("required", []):
+        return new
+    if new_properties.get("runtime") != _APPROVED_MANIFEST_RUNTIME:
+        return new
+    candidate = deepcopy(new)
+    del candidate["properties"]["runtime"]
+    return candidate
+
+
+def _defs_validator(schema: dict[str, Any], name: str) -> Draft202012Validator:
+    """A validator for one ``$defs`` entry of ``schema``, resolving its local references."""
+    return Draft202012Validator({"$defs": schema.get("$defs", {}), "$ref": f"#/$defs/{name}"})
+
+
+def _port_artifact_id(capability: Any) -> str:
+    """``worktree.manager@1`` -> ``urn:beadhive:wire-schema:port.worktree-manager:1``."""
+    name, _, major = str(capability).rpartition("@")
+    return f"{SCHEMA_ARTIFACT_PREFIX}port.{name.replace('.', '-')}:{major}"
+
+
+def _first_error(validator: Draft202012Validator, value: Any) -> str | None:
+    errors = sorted(validator.iter_errors(value), key=lambda error: list(error.absolute_path))
+    if not errors:
+        return None
+    location = "".join(f"[{part!r}]" for part in errors[0].absolute_path)
+    return f"{location or '$'}: {errors[0].message}"
+
+
+#: Who may send each bh-plugin/1 method (requests and notifications).
+_SENDER = {
+    "initialize": "host",
+    "shutdown": "host",
+    "ping": "host",
+    "capability/call": "host",
+    "reader/read": "host",
+    "reader/header-options": "host",
+    "lifecycle/deliver": "host",
+    "reader/credit": "host",
+    "$/cancel": "host",
+    "host/judge": "plugin",
+    "reader/items": "plugin",
+    "$/log": "plugin",
+}
+
+
+def _codec_refusal(value: Any) -> bool:
+    """Whether the Path codec refuses something JSON Schema cannot see.
+
+    A bytes-form path whose bytes are valid UTF-8 (not canonical), or contain NUL, and a
+    string path containing NUL are schema-valid but refused with -32602 by the escape rule.
+    """
+    if isinstance(value, dict):
+        if set(value) == {"bytes"} and isinstance(value["bytes"], str):
+            try:
+                raw = base64.b64decode(value["bytes"], validate=True)
+            except (binascii.Error, ValueError):
+                return True
+            if b"\0" in raw:
+                return True
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return False
+            return True
+        return any(_codec_refusal(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_codec_refusal(item) for item in value)
+    return isinstance(value, str) and "\0" in value
+
+
+def plugin_conformance_errors(
+    document: dict[str, Any], artifacts: dict[str, Artifact]
+) -> list[str]:
+    """Problems of a bh-plugin/1 conformance fixture document against its own release.
+
+    Every recorded message must validate against plugin-protocol:1; a response is paired with
+    the request it answers (each side numbers its own requests) and its result checked against
+    the method's result shape, the port artifact's ``<method>.result`` or ``error.<kind>`` when
+    the capability has one, and bh-judge:1 for ``host/judge``. Reader items must be
+    bdlg-evidence:1 records. Path cases must carry a schema-valid wire value unless refused.
+    """
+    protocol = artifacts.get(PLUGIN_PROTOCOL_SCHEMA_ID)
+    if protocol is None or protocol.artifact_type != JSON_SCHEMA_ARTIFACT:
+        return [f"conformance fixtures require schema artifact {PLUGIN_PROTOCOL_SCHEMA_ID}"]
+    if document.get("format_version") != 1:
+        return ["format_version must be 1"]
+    sessions = document.get("sessions")
+    path_cases = document.get("path_cases")
+    if not isinstance(sessions, list) or not sessions:
+        return ["sessions must be a non-empty list"]
+    if not isinstance(path_cases, list) or not path_cases:
+        return ["path_cases must be a non-empty list"]
+    schema = protocol.schema
+    messages = Draft202012Validator(schema)
+    results = {
+        "initialize": _defs_validator(schema, "InitializeResult"),
+        "capability/call": _defs_validator(schema, "CallResult"),
+        "reader/read": _defs_validator(schema, "ReadResult"),
+        "reader/header-options": _defs_validator(schema, "HeaderOptionsResult"),
+        "lifecycle/deliver": _defs_validator(schema, "DeliverResult"),
+        "host/judge": _defs_validator(schema, "HostJudgeResult"),
+    }
+
+    def schema_of(artifact_id: str) -> dict[str, Any] | None:
+        artifact = artifacts.get(artifact_id)
+        if artifact is None or artifact.artifact_type != JSON_SCHEMA_ARTIFACT:
+            return None
+        return artifact.schema
+
+    evidence = schema_of(BDLG_EVIDENCE_SCHEMA_ID)
+    judge = schema_of(BH_JUDGE_SCHEMA_ID)
+    errors: list[str] = []
+    names: set[str] = set()
+    path_def = _defs_validator(schema, "Path")
+    for case in path_cases:
+        name = str(case.get("name", ""))
+        if not name or name in names:
+            errors.append(f"path case names must be unique and non-empty: {name!r}")
+        names.add(name)
+        try:
+            value = json.loads(str(case.get("wire_json")))
+        except json.JSONDecodeError as exc:
+            errors.append(f"path case {name}: wire_json is not JSON: {exc}")
+            continue
+        if "os_bytes_hex" in case:
+            if problem := _first_error(path_def, value):
+                errors.append(f"path case {name}: {problem}")
+        elif not case.get("refused"):
+            errors.append(f"path case {name}: needs os_bytes_hex or a refused reason")
+
+    for session in sessions:
+        name = str(session.get("name", ""))
+        if not name or name in names:
+            errors.append(f"session names must be unique and non-empty: {name!r}")
+        names.add(name)
+        exchange = session.get("exchange")
+        if not isinstance(exchange, list) or not exchange:
+            errors.append(f"session {name}: exchange must be a non-empty list")
+            continue
+        outstanding: dict[tuple[str, Any], dict[str, Any]] = {}
+        for index, entry in enumerate(exchange):
+            where = f"session {name} #{index}"
+            sender = entry.get("from") if isinstance(entry, dict) else None
+            message = entry.get("message") if isinstance(entry, dict) else None
+            if sender not in ("host", "plugin") or not isinstance(message, dict):
+                errors.append(f"{where}: an entry is {{from: host|plugin, message: object}}")
+                continue
+            if problem := _first_error(messages, message):
+                errors.append(f"{where}: {problem}")
+                continue
+            method = message.get("method")
+            params = message.get("params") or {}
+            if method is not None and _SENDER.get(method, sender) != sender:
+                errors.append(f"{where}: {method} is sent by the {_SENDER[method]}, not {sender}")
+                continue
+            if method is not None and "id" in message:
+                outstanding[(sender, message["id"])] = message
+                continue
+            if method == "reader/items" and evidence is not None:
+                for item in params.get("items", []):
+                    if problem := _first_error(Draft202012Validator(evidence), item):
+                        errors.append(f"{where}: item: {problem}")
+                continue
+            if method is not None:
+                continue
+            other = "plugin" if sender == "host" else "host"
+            request = outstanding.pop((other, message.get("id")), None)
+            if request is None:
+                errors.append(f"{where}: answers no outstanding {other} request")
+                continue
+            answered = request.get("method")
+            call = request.get("params") or {}
+            port_id = _port_artifact_id(call.get("capability"))
+            port = schema_of(port_id) if answered == "capability/call" else None
+            payload: tuple[dict[str, Any], Any] | None = None
+            if port is not None:
+                payload = (port, call)
+            elif answered == "host/judge" and judge is not None:
+                payload = (judge, call.get("query"))
+            if payload is not None:
+                # Params a peer answered must be valid payload; params it refused as invalid
+                # (-32602) must not be: the fixture and the payload artifact agree.
+                refused = message.get("error", {}).get("code") == -32602
+                problem = _first_error(Draft202012Validator(payload[0]), payload[1])
+                if refused and problem is None and not _codec_refusal(payload[1]):
+                    errors.append(f"{where}: -32602 for params the payload schema accepts")
+                elif not refused and problem is not None and "result" in message:
+                    errors.append(f"{where}: {answered} params: {problem}")
+            if "result" in message and answered in results:
+                if problem := _first_error(results[answered], message["result"]):
+                    errors.append(f"{where}: {answered} result: {problem}")
+                elif port is not None and (
+                    problem := _first_error(
+                        _defs_validator(port, f"{call.get('method')}.result"),
+                        message["result"]["value"],
+                    )
+                ):
+                    errors.append(f"{where}: {port_id} result: {problem}")
+                elif answered == "host/judge" and judge is not None:
+                    if problem := _first_error(Draft202012Validator(judge), message["result"]):
+                        errors.append(f"{where}: host/judge result: {problem}")
+            elif "error" in message and port is not None:
+                kind = (message["error"].get("data") or {}).get("kind")
+                if f"error.{kind}" in port.get("$defs", {}):
+                    data = message["error"]["data"]
+                    if problem := _first_error(_defs_validator(port, f"error.{kind}"), data):
+                        errors.append(f"{where}: {port_id} error: {problem}")
+        if outstanding:
+            errors.append(
+                f"session {name}: requests never answered: {sorted(map(str, outstanding))}"
+            )
+    return errors
+
+
+def plugin_conformance_compatibility_errors(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """Within a major a published conformance case is never dropped (fewer cases weaken it)."""
+
+    def names(document: dict[str, Any]) -> set[str]:
+        rows = [*document.get("sessions", []), *document.get("path_cases", [])]
+        return {str(row.get("name")) for row in rows}
+
+    return [f"conformance case {name!r} removed" for name in sorted(names(old) - names(new))]
+
+
 def compare_releases(old: Release, new: Release) -> list[str]:
     if old.major != new.major:
         return []
@@ -1183,14 +1461,15 @@ def compare_releases(old: Release, new: Release) -> list[str]:
                 f"to {new_artifact.artifact_type}"
             )
             continue
-        comparator = (
-            catalog_compatibility_errors
-            if old_artifact.artifact_type == CATALOG_DATA_ARTIFACT
-            else compatibility_errors
+        comparator = {
+            CATALOG_DATA_ARTIFACT: catalog_compatibility_errors,
+            PLUGIN_CONFORMANCE_DATA_ARTIFACT: plugin_conformance_compatibility_errors,
+        }.get(old_artifact.artifact_type, compatibility_errors)
+        new_document = _without_approved_manifest_runtime(
+            artifact_id, old_artifact.document, new_artifact.document
         )
         errors.extend(
-            f"{artifact_id} {error}"
-            for error in comparator(old_artifact.document, new_artifact.document)
+            f"{artifact_id} {error}" for error in comparator(old_artifact.document, new_document)
         )
     return errors
 

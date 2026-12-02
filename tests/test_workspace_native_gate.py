@@ -90,6 +90,7 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
     for package in (
         "beadhive-package-template",
         "beadhive-core",
+        "beadhive-plugin-sdk",
         "beadhive-plugins",
         "beadhive-worktrees",
         "beadhive-validation-broker",
@@ -165,6 +166,7 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
         "beadhive-hq-storage",
         "beadhive-hq-storage-dolt",
         "beadhive-pants",
+        "beadhive-plugin-sdk",
         "beadhive-plugins",
         "beadhive-tracker-github",
         "beadhive-validation-broker",
@@ -182,6 +184,7 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
     assert discovered == {
         "_template",
         "beadhive-core",
+        "beadhive-plugin-sdk",
         "beadhive-plugins",
         "beadhive-validation-broker",
         "beadhive-worktrees",
