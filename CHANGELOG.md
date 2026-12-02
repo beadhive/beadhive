@@ -13,6 +13,42 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.43.0 (2026-12-02)
+
+### BREAKING CHANGE
+
+- Intel macOS is no longer supported.
+
+### Feat
+
+- **plugins**: a stdlib-only beadhive-plugin-sdk package for bh-plugin/1 plugins
+- **plugins**: the Python host side of bh-plugin/1, off by default (bh-icjn2i)
+- **plugins**: record bh-plugin/1 conformance fixtures and settle its three open rules
+- **setup**: drop Intel macOS support — setup check and the setup guide refuse it
+- **plugins**: publish the bh-plugin/1 contract in wire release 2.39.0
+
+### Fix
+
+- **validation**: make attest-rust fail when it cannot run and honour the grant
+- **plugins**: a provider's own wire error is a typed error, never invalid params
+- **plugins**: classify SDK failures by whether the provider ran, and fence stdin
+- **plugins**: match the home-stop rule to its docs and stop a 120 s test (bh-icjn2i)
+- **plugins**: walk the whole plugin path for symlinks, secure-path style (bh-icjn2i)
+- **plugins**: malformed errors, overflow uid and link holders in the process host (bh-icjn2i)
+- **plugins**: close the remaining review gaps in the process host (bh-icjn2i)
+- **plugins**: harden the process host after review (bh-icjn2i)
+- **plugins**: make bh-plugin/1 full duplex, coalesce credit and refuse an unnamed bytes path
+- **setup**: ignore a stale unsupported-platform cache and point back to setup check
+- **setup**: tell Rosetta users the real remedy and surface the platform at the gate
+- **plugins**: refuse port signatures and defaults the payload generator cannot publish
+
+### Perf
+
+- **plugins**: compose the bh plugin groups only for bh plugin, not for every command
+- **cli**: cache the work leaf inventory per process
+- **cli**: run every bh work leaf on a work-only command tree
+- **config**: import the HQ document validator on first validation
+
 ## v0.42.6 (2026-12-01)
 
 ### Fix
