@@ -233,6 +233,78 @@ attest-bd-cli:
 attest-hq-storage:
     just hq-storage-check
 
+# The Rust workspace key (bh-iu0zyc, bh-k0z8wb). With no root Cargo.toml (this tree until the
+# crates/ workspace lands) there is nothing to check and the key passes. The leaves are invoked as
+# `just <leaf>` lines so check-attest-catalog can prove the partition; the guard exits first.
+attest-rust:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -f Cargo.toml ]; then
+        # A check that cannot run fails (ADR Decision 9 rule 4): Rust sources without a root manifest.
+        if [ -e crates ] || [ -e Cargo.lock ]; then
+            echo "attest-rust: crates/ or Cargo.lock exists without a root Cargo.toml; cannot check" >&2
+            exit 1
+        fi
+        echo "attest-rust: no Cargo workspace (no Cargo.toml at the repo root); nothing to check"
+        exit 0
+    fi
+    just rust-fmt-check
+    just rust-lint
+    just rust-test
+    just rust-deny
+
+# Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
+# under the pinned nightly named by rustfmt-nightly.toml (`date = "..."`), never a bare `cargo fmt`
+# (stable rustfmt silently ignores the nightly-only import options).
+rust-fmt:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all
+
+rust-fmt-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all -- --check
+
+rust-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo clippy --workspace --all-targets -- -D warnings
+
+rust-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo test --workspace
+
+rust-deny:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo deny check
+
+rust-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo build --workspace
+
+rust-check: rust-fmt-check rust-lint rust-test rust-deny
+
+# sccache hit rate, or why the cache is off.
+rust-cache-stats:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    if [ -n "${RUSTC_WRAPPER:-}" ]; then "$RUSTC_WRAPPER" --show-stats; else echo "sccache not found; compiler cache disabled"; fi
+
 # The demos execute declared application and fixture inputs, and config owners carry the same
 # selector. They therefore run for graph-implicated code/config changes without taxing docs-only
 # or test-only changes.
