@@ -6,10 +6,13 @@
 //! SIGPIPE, the loop guard.
 //!
 //! The payload is `fixtures/probe.py` under every entry-point name (so no real beadhive
-//! is needed), steered by `PROBE`. Nothing waits on a clock: the payload says `ready`
-//! once the handlers under test exist and the test signals it only then; the only timers
-//! are hang guards that kill a run that can never finish. Unix only; the same file runs
-//! on the Linux and macOS legs of `.github/workflows/shim-fidelity.yml`.
+//! is needed), steered by `PROBE`. The shim runs the payload by module (ADR A12): the
+//! fake interpreter `support` installs maps each `-P -m <module>` to that entry point's
+//! probe (`<env>/modules/<name>`) and execs it, so DIRECT is the probe itself. Nothing
+//! waits on a clock: the payload says `ready` once the handlers under test exist and the
+//! test signals it only then; the only timers are hang guards that kill a run that can
+//! never finish. Unix only; the same file runs on the Linux and macOS legs of
+//! `.github/workflows/shim-fidelity.yml`.
 #![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
@@ -82,23 +85,21 @@ impl Rig {
         )
         .unwrap();
         for entry in NAMES {
-            write_script(
-                &fx.env_dir().join("bin").join(entry),
-                &format!("#!{}\n{probe}", python.display()),
-            );
+            fx.set_module(entry, &format!("#!{}\n{probe}", python.display()));
         }
         Self { fx, python }
     }
 
-    fn bin(&self) -> PathBuf {
-        self.fx.env_dir().join("bin")
+    /// Where each entry point's payload script is, under its entry-point name.
+    fn modules(&self) -> PathBuf {
+        self.fx.module("bh").parent().unwrap().to_path_buf()
     }
 
     /// `name` in `mode`, in a cleared environment with `probe` variables added.
     fn command(&self, mode: Mode, name: &str, probe: &[(&str, &str)]) -> Command {
         let mut cmd = match mode {
             Mode::Direct => {
-                let mut cmd = Command::new(self.bin().join(name));
+                let mut cmd = Command::new(self.modules().join(name));
                 cmd.env_clear()
                     .env("PATH", "/usr/bin:/bin")
                     .env("HOME", &self.fx.root)
@@ -698,7 +699,7 @@ fn an_idle_bh_mcp_dies_of_sigterm_as_the_payload_does() {
 /// Runs a plugin hook script with `bh` resolved from the front of PATH.
 fn hook(rig: &Rig, mode: Mode, script: &str, stdin: &str, probe: &[(&str, &str)]) -> (Obs, String) {
     let bindir = match mode {
-        Mode::Direct => rig.bin(),
+        Mode::Direct => rig.modules(),
         Mode::Exec | Mode::Spawn => rig.fx.shim.clone(),
     };
     let tmp = rig.fx.root.join(format!("tmp-{mode:?}-{script}"));
@@ -802,7 +803,7 @@ fn session_start_preflight_reads_the_payload_version_through_the_shim() {
 /// Runs `yes` as the payload with stdout closed after one line, the caller either leaving
 /// SIGPIPE alone or ignoring it. Returns how the run ended.
 fn pipe_end(rig: &Rig, mode: Mode, caller_ignores_sigpipe: bool) -> ExitStatus {
-    write_script(&rig.bin().join("bh"), "#!/bin/sh\nexec yes\n");
+    write_script(&rig.modules().join("bh"), "#!/bin/sh\nexec yes\n");
     let inner = rig.command(mode, "bh", &[]);
     let program = inner.get_program().to_owned();
     // `sh` applies the trap, then execs the command with SIGPIPE ignored (an ignored signal
@@ -864,7 +865,7 @@ fn an_ignored_sigint_stays_ignored_for_the_payload_under_exec() {
     // with before it installs its own.
     let rig = Rig::new("ignint");
     write_script(
-        &rig.bin().join("bh"),
+        &rig.modules().join("bh"),
         &format!(
             "#!{}\nimport signal\nprint('ignored' if signal.getsignal(signal.SIGINT) == signal.SIG_IGN else 'default')\n",
             rig.python.display()
@@ -906,7 +907,7 @@ fn looping(rig: &Rig, mode: Mode) -> (Option<i32>, String) {
     })
     .unwrap();
     write_script(
-        &rig.bin().join("bh"),
+        &rig.modules().join("bh"),
         &format!("#!/bin/sh\nexec '{}' \"$@\"\n", copy.display()),
     );
     let mut cmd = rig.command(mode, "bh", &[]);
@@ -932,8 +933,8 @@ fn a_chain_of_shims_that_loops_stops_in_exec_and_in_spawn_mode() {
 #[test]
 fn a_payload_that_cannot_start_is_unavailable_in_both_modes() {
     let rig = Rig::new("nostart");
-    let entry = rig.bin().join("bh");
-    writing(|| fs::remove_file(&entry)).unwrap();
+    let python = rig.fx.env_dir().join("bin").join("python");
+    writing(|| fs::remove_file(&python)).unwrap();
     for mode in SHIM_MODES {
         let out = rig.observe(mode, "bh", &[], &[], b"");
         assert_eq!(out.code, Some(69), "{mode:?} missing");

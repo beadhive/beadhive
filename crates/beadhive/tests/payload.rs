@@ -67,8 +67,19 @@ fn a_warm_run_starts_no_python() {
         assert_eq!(out.status.code(), Some(0));
         assert!(stdout(&out).starts_with(&format!("payload {name} 1\n")));
     }
-    assert_eq!(fx.python_starts().len(), 1, "warm runs started Python");
+    assert_eq!(fx.python_starts().len(), 1, "warm runs probed Python");
     assert_eq!(fx.uv_calls().len(), 2, "warm runs called uv");
+    // Each run was the payload's own python running a module, never a console script.
+    assert_eq!(
+        fx.module_runs(),
+        [
+            "beadhive",
+            "beadhive",
+            "beadhive.bootstrap.mcp",
+            "beadlog_sources.cli"
+        ]
+    );
+    assert_eq!(fx.console_script_runs(), Vec::<String>::new());
 }
 
 /// Runs the shim on an installed fixture and checks the refusal: its code, both sides
@@ -76,6 +87,7 @@ fn a_warm_run_starts_no_python() {
 fn assert_refused(fx: &Fixture, refusal: Refusal, payload_side: &str) {
     // Neither BH_NATIVE=0 nor the old bin-dir variable gets past the check.
     let stub_dir = fx.env_dir().join("bin");
+    let ran = fx.module_runs().len();
     let out = fx.run(
         "bh",
         &["--version"],
@@ -92,6 +104,7 @@ fn assert_refused(fx: &Fixture, refusal: Refusal, payload_side: &str) {
         "{err}"
     );
     assert_eq!(stdout(&out), "", "the payload must not run");
+    assert_eq!(fx.module_runs().len(), ran, "the payload must not run");
     assert!(err.contains("refusing to run the Python payload"), "{err}");
     assert!(
         err.contains(&format!(

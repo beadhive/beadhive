@@ -2,28 +2,36 @@
 //!
 //! One binary, five names. It is invoked as `bh`, `bh-mcp`, `bh-host-daemon`, `beadlog`
 //! or `beadhive-frame-bridge` (a link to it, one per name); the invoked name picks the
-//! PAYLOAD entry point it forwards to. Forwarding is verbatim: the same argv, the same
+//! PAYLOAD module it runs ([`ENTRIES`]). Forwarding is verbatim: the same argv, the same
 //! stdio, the same exit code, because on Unix the shim replaces itself with the payload
 //! (`exec`).
+//!
+//! **The payload runs by module** (ADR amendment A12, point 2): `<python> -P -m
+//! <module>`, never a console script, in every channel. `-P` keeps the working directory
+//! off `sys.path`, as a console script does; [`ARGV0_VAR`] carries the path the shim was
+//! started as, which the payload puts back into `sys.argv[0]`.
 //!
 //! Nothing is native yet (M1), so every command is forwarded and `BH_NATIVE=0` has
 //! nothing to switch off. `bh --version` is the payload's, so its first semver is the
 //! payload version, the contract claude-plugin's `bh-preflight.sh` parses (ADR Decision
 //! 6).
 //!
-//! The payload is an exact-version Python environment the shim installs and checks itself
-//! (the [`payload`] module: per-version environments under `$BH_HOME/payload/`, the
-//! `.bh-stamp`, the four lockstep refusals with exit codes 70 to 73, and a first-run
-//! lock). There is no variable that skips that check, and no `PATH` search for the
-//! payload. uv comes from `BH_UV`, a `PATH` uv of exactly the pinned version, or a
-//! sha256-verified download of the pinned uv (the [`acquire`] module); process fidelity
-//! is a later bead (bh-k9tx85).
+//! Where `<python>` comes from is the CHANNEL:
+//!
+//! - **The wheel channel** (the `wheel` module): the shim was installed by a `beadhive`
+//!   platform wheel into a Python environment that holds its own payload. It runs that
+//!   environment's interpreter. No stamp, per-version directory, lock or uv.
+//! - **The standalone channel** (the [`payload`] module): anywhere else. An exact-version
+//!   Python environment the shim installs and checks itself (per-version environments
+//!   under `$BH_HOME/payload/`, the `.bh-stamp`, the four lockstep refusals with exit
+//!   codes 70 to 73, and a first-run lock). There is no variable that skips that check,
+//!   and no `PATH` search for the payload. uv is a prerequisite: `BH_UV`, or a `PATH` uv
+//!   at or above the floor.
 //!
 //! A debug build (never a release build) honours `BH_SHIM_DEV_CHECKOUT`: the path of an
-//! editable payload checkout whose `.venv` it runs instead of its own environment. It
-//! changes where the payload is found, never whether it is checked: the checkout's
-//! payload is asked for its versions on every run and refused exactly as an installed one
-//! would be.
+//! editable payload checkout whose `.venv` it runs instead of either channel. It changes
+//! where the payload is found, never whether it is checked: the checkout's payload is
+//! asked for its versions on every run and refused exactly as an installed one would be.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -43,6 +51,7 @@ mod stamp;
 #[cfg(test)]
 mod testing;
 mod uv;
+mod wheel;
 
 use guard::Loop;
 pub use guard::{LOOP_GUARD_VAR, MAX_HOPS};
@@ -93,14 +102,31 @@ fn seconds(
 /// The crate's name on crates.io, the only name this repo publishes (ADR amendment A3).
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
+/// Every name the shim answers to, and the payload module it runs for it
+/// (`python -P -m <module>`). Each module runs the callable `pyproject.toml`'s
+/// `[project.scripts]` names for the same command (`tests/test_shim_module_entry.py`
+/// holds the two tables together).
+pub const ENTRIES: [(&str, &str); 5] = [
+    ("bh", "beadhive"),
+    ("bh-mcp", "beadhive.bootstrap.mcp"),
+    ("bh-host-daemon", "beadhive.bootstrap.host"),
+    ("beadlog", "beadlog_sources.cli"),
+    ("beadhive-frame-bridge", "beadhive.bootstrap.frame_bridge"),
+];
+
 /// The payload entry points the shim answers to, by invoked name.
 pub const ENTRY_POINTS: [&str; 5] = [
-    "bh",
-    "bh-mcp",
-    "bh-host-daemon",
-    "beadlog",
-    "beadhive-frame-bridge",
+    ENTRIES[0].0,
+    ENTRIES[1].0,
+    ENTRIES[2].0,
+    ENTRIES[3].0,
+    ENTRIES[4].0,
 ];
+
+/// Set for the payload to the path the shim was started as, so the payload's
+/// `sys.argv[0]` is what a console script's would have been (the payload unsets it at
+/// startup: `beadhive.bootstrap.SHIM_ARGV0`).
+pub const ARGV0_VAR: &str = "BH_SHIM_ARGV0";
 
 /// Debug builds only: the editable payload checkout to run instead of the installed
 /// environment (its `.venv`). Release builds do not have the override at all.
@@ -123,6 +149,65 @@ pub fn entry_point(argv0: &OsStr) -> &'static str {
         .copied()
         .find(|name| *name == stem)
         .unwrap_or("bh")
+}
+
+/// The payload module for an entry point; `beadhive` (the `bh` command) for any other
+/// name.
+#[must_use]
+pub fn payload_module(entry: &str) -> &'static str {
+    ENTRIES
+        .iter()
+        .find(|(name, _)| *name == entry)
+        .map_or(ENTRIES[0].1, |(_, module)| module)
+}
+
+/// The interpreter arguments that run `entry`'s module with `args`: `-P -m <module>
+/// <args>...`.
+#[must_use]
+pub fn payload_args(entry: &str, args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut all = vec![
+        OsString::from("-P"),
+        OsString::from("-m"),
+        OsString::from(payload_module(entry)),
+    ];
+    all.extend(args);
+    all
+}
+
+/// The path the shim was started as, for the payload's `sys.argv[0]`: `argv0` itself
+/// when it names a path (it holds a separator); else the first executable `argv0` on
+/// `path`, as the shell that started the shim found it; else the shim's own file.
+#[must_use]
+pub fn invoked_path(argv0: &OsStr, path: Option<&OsStr>, own_exe: Option<&Path>) -> OsString {
+    let given = Path::new(argv0);
+    if given.components().count() > 1 || given.has_root() {
+        return argv0.to_os_string();
+    }
+    let found = (!argv0.is_empty())
+        .then(|| path.map(env::split_paths))
+        .flatten()
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(argv0))
+        .find(|candidate| is_executable(candidate));
+    found
+        .map(PathBuf::into_os_string)
+        .or_else(|| own_exe.map(|p| p.as_os_str().to_os_string()))
+        .unwrap_or_else(|| argv0.to_os_string())
+}
+
+/// A file this process could run.
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// The static fallback share (ADR Decision 9 rule 5): the fraction of catalog operations
@@ -166,8 +251,23 @@ fn dev_checkout() -> Option<PathBuf> {
     None
 }
 
-/// The payload environment for this run, verified: the installed one (installing it on
-/// first run), or a debug build's checkout.
+/// The payload interpreter for this run, verified: a debug build's checkout, the wheel
+/// channel's own environment, or the standalone channel's installed one (installing it on
+/// first run).
+fn payload_python(entry: &'static str, own_exe: Option<&Path>) -> Result<PathBuf, PayloadError> {
+    if dev_checkout().is_none() {
+        // The shim's own file, links resolved (`uv tool install` links `~/.local/bin/bh`).
+        if let Some(own) = own_exe.and_then(|p| std::fs::canonicalize(p).ok()) {
+            if let wheel::Channel::Wheel { python, .. } = wheel::detect(&own, PACKAGE_VERSION)? {
+                return Ok(python);
+            }
+        }
+    }
+    payload_env(entry).map(|env| home::python(&env))
+}
+
+/// The standalone payload environment for this run, verified: the installed one
+/// (installing it on first run), or a debug build's checkout.
 fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
     let home = home::bh_home(&|name| env::var_os(name)).ok_or_else(|| {
         PayloadError::Unavailable(
@@ -246,15 +346,15 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         let exe = own_exe
             .as_deref()
             .map_or_else(|| "the shim".into(), |p| p.display().to_string());
-        eprintln!("{entry}: refusing to run: {}; is a copy of the shim installed as the payload's `{entry}`?", match looped {
+        eprintln!("{entry}: refusing to run: {}; is a copy of the shim installed as the payload's Python?", match looped {
             Loop::ExecedItself => format!("this shim exec'd itself ({exe})"),
             Loop::Revisited => format!("this shim already forwarded on the way here ({exe})"),
             Loop::TooDeep => format!("{} shims have already forwarded on the way here", guard::MAX_HOPS),
         });
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
-    let payload = match payload_env(entry) {
-        Ok(env) => home::executable(&env, entry),
+    let payload = match payload_python(entry, own_exe.as_deref()) {
+        Ok(python) => python,
         Err(err) => {
             eprintln!("{entry}: {err}");
             return ExitCode::from(err.exit_code());
@@ -265,16 +365,18 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         .is_some_and(|own| is_same_file(&payload, own))
     {
         eprintln!(
-            "{entry}: refusing to run: {} is this shim, not the Python payload",
+            "{entry}: refusing to run: {} is this shim, not the payload's Python",
             payload.display()
         );
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
-    let args: Vec<OsString> = args.collect();
+    let invoked = invoked_path(&argv0, env::var_os("PATH").as_deref(), own_exe.as_deref());
+    let args = payload_args(entry, args);
     forward(
         entry,
         &payload,
         &args,
+        &invoked,
         &pid,
         guard.as_deref(),
         own_id.as_deref(),
@@ -288,24 +390,32 @@ fn forward(
     entry: &str,
     payload: &Path,
     args: &[OsString],
+    invoked: &OsStr,
     pid: &str,
     guard: Option<&str>,
     own_id: Option<&str>,
 ) -> ExitCode {
+    let argv0 = (OsString::from(ARGV0_VAR), invoked.to_os_string());
     #[cfg(unix)]
     if !process::spawn_requested(env::var_os(process::SPAWN_VAR).as_deref()) {
         // `exec` only returns on failure.
-        let env = [(OsString::from(LOOP_GUARD_VAR), OsString::from(pid))];
+        let env = [
+            (OsString::from(LOOP_GUARD_VAR), OsString::from(pid)),
+            argv0.clone(),
+        ];
         let err = process::exec(payload, args, &env);
         eprintln!("{entry}: cannot run {}: {err}", payload.display());
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
     // The pid changes across a spawn, so the guard carries file identities instead.
     let _ = pid;
-    let env = [(
-        OsString::from(LOOP_GUARD_VAR),
-        OsString::from(guard::spawn_value(guard, own_id)),
-    )];
+    let env = [
+        (
+            OsString::from(LOOP_GUARD_VAR),
+            OsString::from(guard::spawn_value(guard, own_id)),
+        ),
+        argv0,
+    ];
     match process::spawn_and_wait(payload, args, &env) {
         Ok(outcome) => process::finish(outcome),
         Err(err) => {
@@ -337,6 +447,61 @@ mod tests {
         assert_eq!(entry_point(OsStr::new("bh-mcp.exe")), "bh-mcp");
         assert_eq!(entry_point(OsStr::new("something-else")), "bh");
         assert_eq!(entry_point(OsStr::new("")), "bh");
+    }
+
+    #[test]
+    fn every_name_runs_its_payload_module_and_never_a_console_script() {
+        let want = [
+            ("bh", "beadhive"),
+            ("bh-mcp", "beadhive.bootstrap.mcp"),
+            ("bh-host-daemon", "beadhive.bootstrap.host"),
+            ("beadlog", "beadlog_sources.cli"),
+            ("beadhive-frame-bridge", "beadhive.bootstrap.frame_bridge"),
+        ];
+        assert_eq!(ENTRIES, want);
+        for (name, module) in want {
+            let entry = entry_point(OsStr::new(&format!("/opt/env/bin/{name}")));
+            let args = payload_args(entry, [OsString::from("--help"), OsString::from("")]);
+            assert_eq!(args, ["-P", "-m", module, "--help", ""], "{name}");
+            // Nothing in the argv names the console script.
+            assert!(!args.contains(&OsString::from(name)), "{name}");
+        }
+        assert_eq!(payload_module("python"), "beadhive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_invoked_path_is_what_a_console_script_would_have_seen() {
+        use std::os::unix::fs::PermissionsExt;
+        let own = Path::new("/opt/shim/bh");
+        // A path is kept as given, relative or absolute.
+        for given in ["/usr/local/bin/bh", "./bh", "bin/bh-mcp"] {
+            assert_eq!(invoked_path(OsStr::new(given), None, Some(own)), given);
+        }
+        // A bare name is looked up on PATH: the first executable match wins.
+        let root = std::env::temp_dir().join(format!("bh-invoked-{}", std::process::id()));
+        let (noexec, exec) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&noexec).unwrap();
+        std::fs::create_dir_all(&exec).unwrap();
+        std::fs::write(noexec.join("bh"), "").unwrap();
+        std::fs::write(exec.join("bh"), "").unwrap();
+        std::fs::set_permissions(exec.join("bh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = env::join_paths([&noexec, &exec]).unwrap();
+        assert_eq!(
+            invoked_path(OsStr::new("bh"), Some(&path), Some(own)),
+            exec.join("bh").into_os_string()
+        );
+        // Not on PATH: the shim's own file; with none either, the name itself.
+        assert_eq!(
+            invoked_path(OsStr::new("beadlog"), Some(&path), Some(own)),
+            own.as_os_str()
+        );
+        assert_eq!(invoked_path(OsStr::new("beadlog"), None, None), "beadlog");
+        assert_eq!(
+            invoked_path(OsStr::new(""), Some(&path), Some(own)),
+            own.as_os_str()
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

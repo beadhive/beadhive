@@ -1,6 +1,7 @@
-//! The shim forwards argv, stdio and the exit code to the payload entry point chosen by
-//! the invoked name. The payload here is the fake one `support` installs (shell stubs),
-//! so the checks are deterministic and need no Python. Unix only.
+//! The shim forwards argv, stdio and the exit code to the payload MODULE chosen by the
+//! invoked name (`python -P -m <module>`, ADR A12), never to a console script. The
+//! payload here is the fake one `support` installs (shell stubs), so the checks are
+//! deterministic and need no Python. Unix only.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -24,16 +25,13 @@ fn installed(name: &str) -> Fixture {
 #[test]
 fn every_name_forwards_argv_stdio_and_exit_code() {
     let fx = installed("names");
-    let bin = fx.env_dir().join("bin");
     for name in NAMES {
-        let direct = spawning(|| {
-            Command::new(bin.join(name))
-                .args(["--flag", "two words", "-"])
-                .env("STUB_EXIT", "3")
-                .stdin(Stdio::null())
-                .output()
-        })
-        .unwrap();
+        let mut direct = fx.direct(name);
+        direct
+            .args(["--flag", "two words", "-"])
+            .env("STUB_EXIT", "3")
+            .stdin(Stdio::null());
+        let direct = spawning(|| direct.output()).unwrap();
         let via = fx.run(
             name,
             &["--flag", "two words", "-"],
@@ -45,6 +43,51 @@ fn every_name_forwards_argv_stdio_and_exit_code() {
         assert_eq!(via.stderr, direct.stderr, "{name}: stderr");
         assert!(stdout(&via).contains(&format!("payload {name} 3")));
     }
+}
+
+#[test]
+fn every_name_runs_its_module_and_no_console_script() {
+    let fx = installed("bymodule");
+    let before = fx.module_runs().len();
+    for name in NAMES {
+        let out = fx.run(name, &["--help"], &[], "");
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+    }
+    let modules: Vec<String> = beadhive::ENTRIES
+        .iter()
+        .map(|(_, module)| (*module).to_string())
+        .collect();
+    assert_eq!(fx.module_runs().get(before..).unwrap(), modules);
+    assert_eq!(
+        fx.console_script_runs(),
+        Vec::<String>::new(),
+        "a console script ran"
+    );
+}
+
+#[test]
+fn the_payload_learns_the_path_the_shim_was_started_as() {
+    let fx = installed("argv0");
+    // By path: that path. By bare name from PATH: where the shell found it.
+    let by_path = fx.shim.join("bh-mcp");
+    fx.run("bh-mcp", &[], &[], "");
+    let mut cmd = Command::new("bh");
+    cmd.env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", fx.shim.display()))
+        .env("HOME", &fx.root)
+        .env("BH_HOME", &fx.home)
+        .env("FAKE_LOG_DIR", &fx.logs)
+        .stdin(Stdio::null());
+    let out = spawning(|| cmd.output()).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let argv0s = fx.argv0s();
+    assert_eq!(
+        argv0s.get(argv0s.len() - 2..).unwrap(),
+        [
+            by_path.display().to_string(),
+            fx.shim.join("bh").display().to_string()
+        ]
+    );
 }
 
 #[test]
@@ -70,39 +113,35 @@ fn version_output_passes_the_preflight_parse() {
     // bh-preflight.sh: `bh --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1` is the
     // payload version. The shim must not print anything of its own ahead of it.
     let fx = installed("version");
-    write_script(
-        &fx.env_dir().join("bin").join("bh"),
-        "#!/bin/sh\necho 'bh 0.43.0'\n",
-    );
+    fx.set_module("bh", "#!/bin/sh\necho 'bh 0.43.0'\n");
     let out = fx.run("bh", &["--version"], &[], "");
     assert_eq!(stdout(&out), "bh 0.43.0\n");
 }
 
 #[test]
-fn a_shim_installed_as_the_payload_entry_point_stops_instead_of_looping() {
+fn a_shim_installed_as_the_payload_python_stops_instead_of_looping() {
     let fx = installed("selfentry");
-    let entry = fx.env_dir().join("bin").join("bh");
+    let python = fx.env_dir().join("bin").join("python");
+    let saved = fx.root.join("python.saved");
+    writing(|| fs::rename(&python, &saved)).unwrap();
 
     // A HARDLINK to the shim (same inode): refused before the exec.
-    writing(|| {
-        fs::remove_file(&entry)?;
-        fs::hard_link(env!("CARGO_BIN_EXE_bh"), &entry)
-    })
-    .unwrap();
+    writing(|| fs::hard_link(env!("CARGO_BIN_EXE_bh"), &python)).unwrap();
     let out = fx.run("bh", &[], &[], "");
     assert_eq!(out.status.code(), Some(69));
     assert!(stderr(&out).contains("is this shim"), "{}", stderr(&out));
 
     // A COPY (another inode): the shim execs it, and the copy finds its own pid in the
-    // loop guard.
+    // loop guard. (The stamp's RECORD is untouched, so the warm path still runs.)
     writing(|| {
-        fs::remove_file(&entry)?;
-        fs::copy(env!("CARGO_BIN_EXE_bh"), &entry)
+        fs::remove_file(&python)?;
+        fs::copy(env!("CARGO_BIN_EXE_bh"), &python)
     })
     .unwrap();
     let out = fx.run("bh", &[], &[], "");
     assert_eq!(out.status.code(), Some(69));
     assert!(stderr(&out).contains("exec'd itself"), "{}", stderr(&out));
+    assert_eq!(fx.console_script_runs(), Vec::<String>::new());
 }
 
 #[test]
