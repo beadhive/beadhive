@@ -70,6 +70,8 @@ the carry-forward only when the bump moved nothing but the version in them.
 - `shim-global`: cargo-dist's `beadhive-installer.sh` and `sha256.sum`, refused unless they pin
   every archive. `shim-smoke` runs that installer on each runner from a loopback server, then the
   standalone `bh` with a `PATH` uv (>= 0.12.1), its payload taken from the just-built wheels.
+  The installer puts `bh` in `~/.beadhive/bin` (operator, 2026-12-03); `BEADHIVE_INSTALL_DIR`
+  overrides it.
 - `attest-artifacts` gives all ten files build provenance (`scripts/release-assets.py check`
   first), and `verify` runs `gh attestation verify` on each.
 - `publish` needs all of the above, so a tag ships every family or none; then

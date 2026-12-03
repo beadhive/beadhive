@@ -966,3 +966,5 @@ decisions they change carry an "amended, A*n*" note in place.
     shim forwards every command; the archives, installer and platform wheels carry build
     provenance from the same run, verified in it, and the catalog imports the pure wheel.
     Revisit when the first command is ported to Rust and the binary executes frame behaviour.
+  - the standalone installer's path is `~/.beadhive/bin`, not cargo-dist's `~/.cargo/bin`
+    (operator, 2026-12-03; `install-path`, overridable per install with `BEADHIVE_INSTALL_DIR`).

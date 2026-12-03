@@ -449,12 +449,13 @@ jobs:
             sleep 0.2
           done
 
-          # A constructed environment: no CARGO_HOME (the installer would honour the runner's).
+          # A constructed environment: no CARGO_HOME or BEADHIVE_INSTALL_DIR from the runner. The
+          # installer puts bh in ~/.beadhive/bin (install-path, operator 2026-12-03).
           home="$RUNNER_TEMP/standalone"
           mkdir -p "$home"
           env -i PATH=/usr/bin:/bin HOME="$home" BEADHIVE_DOWNLOAD_URL=http://127.0.0.1:8765 \
             BEADHIVE_NO_MODIFY_PATH=1 sh serve/beadhive-installer.sh 2>&1 | tee installer.log
-          bh="$home/.cargo/bin/bh"
+          bh="$home/.beadhive/bin/bh"
           test -x "$bh"
           file "$bh"
 

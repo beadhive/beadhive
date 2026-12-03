@@ -453,7 +453,10 @@ def test_the_standalone_smoke_uses_the_installer_a_path_uv_and_the_just_built_wh
     commands = _commands(job)
     assert "sh serve/beadhive-installer.sh" in commands
     assert "BEADHIVE_DOWNLOAD_URL=http://127.0.0.1:8765" in commands
-    assert "env -i PATH=/usr/bin:/bin" in commands  # no inherited CARGO_HOME
+    assert "env -i PATH=/usr/bin:/bin" in commands  # no inherited CARGO_HOME / BEADHIVE_*
+    # Operator decision 2026-12-03: the standalone bh lives in ~/.beadhive/bin.
+    assert 'bh="$home/.beadhive/bin/bh"' in commands
+    assert _dist_config()["install-path"] == "~/.beadhive/bin"
     assert "if have < (0, 12, 1):" in commands
     assert 'UV_FIND_LINKS="$PWD/wheels"' in commands
     assert 'run "$bh" --version' in commands
