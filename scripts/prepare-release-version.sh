@@ -18,5 +18,5 @@ uv run --no-sync python scripts/sync-mcp-version.py
 # the tag covers a lock that matches. A tree without a Cargo workspace has nothing to refresh.
 if [ -f Cargo.toml ]; then
     PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-    uv run --no-sync python scripts/sync-shim-version.py
+    uv run --no-sync python scripts/sync-shim-version.py --tag "v${version}"
 fi

@@ -87,7 +87,7 @@ def wire_problems(root: Path, embedded: str | None) -> list[str]:
     return problems
 
 
-def check(root: Path, tag: str | None, embedded: str | None) -> list[str]:
+def check(root: Path, tag: str | None, embedded: str | None, *, head: bool = True) -> list[str]:
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
     problems: list[str] = []
     crate = cargo_version(root)
@@ -96,7 +96,9 @@ def check(root: Path, tag: str | None, embedded: str | None) -> list[str]:
     locked = lock_version(root)
     if locked is not None and locked != version:
         problems.append(f"Cargo.lock beadhive version {locked} != pyproject version {version}")
-    tag = tag if tag is not None else head_tag(root)
+    # Sync mode runs in the pre-bump hook, when HEAD still carries the PREVIOUS release tag, so it
+    # never falls back to the HEAD tag (`head=False`); the hook passes `--tag v$new` instead.
+    tag = tag if tag is not None or not head else head_tag(root)
     if tag is not None and tag != f"v{version}":
         problems.append(f"tag {tag} != v{version} (pyproject version)")
     problems.extend(wire_problems(root, embedded))
@@ -117,13 +119,21 @@ def sync(root: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify without changing files")
-    parser.add_argument("--tag", help="release tag to require (default: a single v* tag on HEAD)")
+    parser.add_argument(
+        "--tag", help="release tag to require (--check default: a single v* tag on HEAD)"
+    )
     parser.add_argument("--embedded-wire", help="wire release read from a built crate")
     parser.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not (args.root / "Cargo.toml").is_file():
+        print(
+            f"sync-shim-version: no Cargo.toml under {args.root}; nothing to keep in sync",
+            file=sys.stderr,
+        )
+        return 1
     if not args.check:
         sync(args.root)
-    problems = check(args.root, args.tag, args.embedded_wire)
+    problems = check(args.root, args.tag, args.embedded_wire, head=args.check)
     for problem in problems:
         print(f"sync-shim-version: {problem}", file=sys.stderr)
     if problems:
