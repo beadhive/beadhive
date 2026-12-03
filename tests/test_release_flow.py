@@ -1395,6 +1395,20 @@ def test_receipt_refuses_a_server_json_change_beyond_its_version_fields(hive):
     assert _receipt(hive, bumped) is None
 
 
+def test_receipt_refuses_a_bump_that_leaves_server_json_on_the_old_version(hive):
+    """N-b (bh-lnjw6p): an untouched server.json passes the version-only judge, so the receipt
+    itself must require server.json to name the new pyproject version."""
+    stale = _tree_files("0.1.0")["server.json"]
+    assert _receipt(hive, _seed_then_bump(hive, **{"server.json": stale})) is None
+
+
+def test_receipt_refuses_a_server_json_package_on_another_version(hive):
+    server = json.loads(_tree_files("0.1.1")["server.json"])
+    server["packages"][0]["version"] = "0.1.0"
+    bumped = _seed_then_bump(hive, **{"server.json": json.dumps(server, indent=2) + "\n"})
+    assert _receipt(hive, bumped) is None
+
+
 def test_release_paths_ok_pairs_and_requirements():
     base = {"CHANGELOG.md", "pyproject.toml", "uv.lock"}
     assert release._release_paths_ok(base)
