@@ -42,3 +42,14 @@ own manifest. `scripts/sync-shim-version.py --check` runs in `just architecture-
 (attest key `architecture-contracts`) and fails if pyproject, Cargo.toml, Cargo.lock or a `v*`
 tag on HEAD disagree, or if the wire index `latest` is deprecated, has no catalog, or differs from
 the wire release a built crate embeds (`--embedded-wire`).
+
+## Cargo workspace and artifacts (bh-3f1xw5)
+
+`bh release preview` reads `[project] version` and the Cargo `[workspace.package]` version and
+reports both. A mismatch is the one thing the preview refuses (exit 1, after every line is
+printed); a tree with no Cargo workspace reports "pyproject only". It also lists the files a
+release of that version publishes (ADR A12): the pure wheel, one platform wheel per target
+(x86_64 and aarch64 Linux manylinux, aarch64 macOS), the sdist and the standalone shim archives.
+`release_artifacts.expected_artifacts(version)` is that list. `bh release recover` and the
+release-metadata carry-forward both treat `Cargo.toml` and `Cargo.lock` as release files, and
+the carry-forward only when the bump moved nothing but the version in them.

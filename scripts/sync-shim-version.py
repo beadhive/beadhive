@@ -13,7 +13,9 @@ and checks the wire release the crate embeds: build.rs embeds `docs/schemas/wire
 built value is supplied (`--embedded-wire`), it must equal `latest`.
 
 Without `--check` it rewrites Cargo.toml's workspace version and the Cargo.lock `beadhive` entry
-to the pyproject version (the release hook uses this).
+to the pyproject version (the release hook uses this). Sync mode skips the HEAD-tag comparison:
+the pre-bump hook runs while HEAD still carries the PREVIOUS release tag, so it is only compared
+when `--tag` is given explicitly.
 """
 
 from __future__ import annotations
@@ -127,7 +129,8 @@ def main() -> int:
     args = parser.parse_args()
     if not (args.root / "Cargo.toml").is_file():
         print(
-            f"sync-shim-version: no Cargo.toml under {args.root}; nothing to keep in sync",
+            f"sync-shim-version: no Cargo.toml under {args.root}; there is no crate version to "
+            f"check or sync",
             file=sys.stderr,
         )
         return 1
