@@ -49,7 +49,36 @@ the wire release a built crate embeds (`--embedded-wire`).
 reports both. A mismatch is the one thing the preview refuses (exit 1, after every line is
 printed); a tree with no Cargo workspace reports "pyproject only". It also lists the files a
 release of that version publishes (ADR A12): the pure wheel, one platform wheel per target
-(x86_64 and aarch64 Linux manylinux, aarch64 macOS), the sdist and the standalone shim archives.
+(x86_64 and aarch64 Linux manylinux, aarch64 macOS), the sdist, the standalone shim archives,
+their shell installer and the checksum list.
 `release_artifacts.expected_artifacts(version)` is that list. `bh release recover` and the
 release-metadata carry-forward both treat `Cargo.toml` and `Cargo.lock` as release files, and
 the carry-forward only when the bump moved nothing but the version in them.
+
+## What the tag builds, and how to rehearse it (bh-lnjw6p)
+
+`.github/workflows/release.yml` builds every family from the tag in one run (ADR A6, A12):
+
+- `build`: `sync-mcp-version.py --check` and `sync-shim-version.py --check`, then the pure
+  wheel and the sdist (hatchling, once), `twine check --strict` and the existing smokes.
+- `shim-build` on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: `dist build` of the Rust
+  `bh` (Linux inside `quay.io/pypa/manylinux_2_34_<arch>` pinned by digest, through
+  `scripts/manylinux-run.sh`, because a glibc 2.39 host build needs `GLIBC_2.39`), the pure wheel
+  repacked into that target's platform wheel (`scripts/platform-wheel.py`), `auditwheel show`
+  on Linux, `twine check --strict`, and `scripts/wheel-smoke.py` (`uv tool install` of the
+  platform and the pure wheel, parity of the read commands).
+- `shim-global`: cargo-dist's `beadhive-installer.sh` and `sha256.sum`, refused unless they pin
+  every archive. `shim-smoke` runs that installer on each runner from a loopback server, then the
+  standalone `bh` with a `PATH` uv (>= 0.12.1), its payload taken from the just-built wheels.
+- `attest-artifacts` gives all ten files build provenance (`scripts/release-assets.py check`
+  first), and `verify` runs `gh attestation verify` on each.
+- `publish` needs all of the above, so a tag ships every family or none; then
+  `github-release` (archives, installer, checksum list), the release-manifest `attest` (pure
+  wheel), `mcp-registry`, `homebrew-tap` and `latest`.
+
+**Rehearsal.** A push to a `release-rehearsal/**` branch, or `gh workflow run release.yml --ref
+<ref>` (its `rehearsal` input defaults to true), runs every build, attest, verify and smoke job
+and publishes nothing: `publish` runs only for a `v*` tag pushed, or dispatched with
+`rehearsal=false`, and every publishing job needs it. A rehearsal's attestations are real public
+Sigstore entries; the HQ release catalog ignores them (it requires `refs/tags/v<version>` and the
+release-manifest predicate).

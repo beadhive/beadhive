@@ -47,7 +47,7 @@ def test_build_checks_and_transfers_exactly_one_wheel_and_sdist() -> None:
     transfer = next(step for step in build_steps if _uses(step, "actions/upload-artifact"))
 
     assert "uv build" in build_commands
-    assert "twine check dist/*" in build_commands
+    assert "twine check --strict dist/*" in build_commands
     assert 'python -c "import beadhive"' in build_commands
     assert "bh --version" in build_commands
     assert "${#wheels[@]} != 1" in build_commands
@@ -65,8 +65,13 @@ def test_publish_receives_only_checked_files_and_does_not_rebuild() -> None:
     publish = _workflow()["jobs"]["publish"]
     receive, upload = publish["steps"]
 
-    assert publish["needs"] == "build"
-    assert receive["with"] == {"name": "python-distributions", "path": "dist"}
+    assert "build" in publish["needs"]
+    # The pure wheel and sdist from `build`, the three platform wheels from `shim-build`.
+    assert receive["with"] == {
+        "pattern": "{python-distributions,platform-wheel-*}",
+        "path": "dist",
+        "merge-multiple": True,
+    }
     assert _uses(receive, "actions/download-artifact")
     assert not any("run" in step for step in publish["steps"])
     assert upload["with"]["packages-dir"] == "dist"
@@ -175,7 +180,7 @@ def test_build_smokes_the_bare_and_extra_installs_before_publication() -> None:
     assert steps.index(step) < next(
         i for i, s in enumerate(steps) if _uses(s, "actions/upload-artifact")
     )
-    assert workflow["jobs"]["publish"]["needs"] == "build"
+    assert "build" in workflow["jobs"]["publish"]["needs"]
 
 
 def test_extras_smoke_runs_commands_that_import_the_full_cli() -> None:
@@ -205,11 +210,11 @@ def test_attest_job_signs_manifest_on_tags_only_with_least_privilege() -> None:
     assert "environment" not in job
     assert re.fullmatch(r"actions/attest@[0-9a-f]{40}", attest["uses"])
     assert attest["with"] == {
-        "subject-path": "dist/*.whl",
+        "subject-path": "dist/*-py3-none-any.whl",
         "predicate-type": "https://beadhive.ai/attestation/release-manifest/v1",
         "predicate-path": "release-manifest.json",
     }
-    assert "scripts/release-manifest.py" in commands
+    assert "scripts/release-manifest.py dist/*-py3-none-any.whl" in commands
     assert "gh release" not in commands
     assert "bundle-path" not in str(job)
     assert "secrets." not in commands
@@ -218,6 +223,289 @@ def test_attest_job_signs_manifest_on_tags_only_with_least_privilege() -> None:
 def test_attest_does_not_alter_pep740_publish() -> None:
     jobs = _workflow()["jobs"]
 
-    assert jobs["publish"]["needs"] == "build"
-    assert "attest" not in str(jobs["publish"]["needs"])
+    assert "attest" not in jobs["publish"]["needs"]  # the manifest job runs after publish
     assert jobs["publish"]["permissions"] == {"id-token": "write"}
+
+
+# ---- bh-lnjw6p: every artifact family, all or nothing, and a rehearsal mode ------------------
+
+CARGO_TOML = ROOT / "Cargo.toml"
+
+#: Every action release.yml uses, pinned to the commit its tag named when checked with
+#: `git ls-remote https://github.com/<action> refs/tags/<tag> 'refs/tags/<tag>^{}'` (bh-lnjw6p,
+#: 2026-12-03; annotated tags pinned to the peeled commit). Bump an action here and in the file.
+PINNED_ACTIONS = {
+    "actions/checkout": ("11bd71901bbe5b1630ceea73d27597364c9af683", "v4.2.2"),
+    "astral-sh/setup-uv": ("08807647e7069bb48b6ef5acd8ec9567f424441b", "v8.1.0"),
+    "actions/upload-artifact": ("ea165f8d65b6e75b540449e92b4886f43607fa02", "v4.6.2"),
+    "actions/download-artifact": ("d3f86a106a0bac45b974a628896c90dbdf5c8093", "v4.3.0"),
+    "pypa/gh-action-pypi-publish": ("dc37677b2e1c63e2034f94d8a5b11f265b73ba33", "v1.14.2"),
+    "actions/attest": ("1e69f48acb82d1966a394da916b4c1698aa569d6", "v4.2.2"),
+    "actions/create-github-app-token": ("fee1f7d63c2ff003460e3d139729b119787bc349", "v2.2.2"),
+    "cachix/install-nix-action": ("3dc140bfc76c49fbd4dd958429132e3746bcb086", "v31.11.5"),
+}
+
+#: The jobs that build, check and smoke: they run in a rehearsal and may only read.
+BUILD_FAMILY = ("build", "shim-build", "shim-global", "shim-smoke", "verify")
+#: The jobs that publish something; each must be downstream of the guarded `publish`.
+PUBLISHING = ("github-release", "attest", "mcp-registry", "homebrew-tap", "latest")
+
+
+def _needs(job: dict) -> list[str]:
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
+def _upstream(jobs: dict, name: str) -> set[str]:
+    seen: set[str] = set()
+    todo = _needs(jobs[name])
+    while todo:
+        job = todo.pop()
+        if job not in seen:
+            seen.add(job)
+            todo.extend(_needs(jobs[job]))
+    return seen
+
+
+def _commands(job: dict) -> str:
+    return "\n".join(str(step.get("run", "")) for step in job["steps"])
+
+
+def _step_index(job: dict, needle: str) -> int:
+    return next(i for i, s in enumerate(job["steps"]) if needle in str(s.get("run", "")))
+
+
+def _dist_config() -> dict:
+    """cargo-dist's configuration: the root Cargo.toml's `[workspace.metadata.dist]`."""
+    import tomllib
+
+    return tomllib.loads(CARGO_TOML.read_text())["workspace"]["metadata"]["dist"]
+
+
+def _targets() -> set[str]:
+    from beadhive.release_artifacts import TARGETS
+
+    return set(TARGETS)
+
+
+def test_every_action_is_pinned_to_the_verified_commit_of_its_tag() -> None:
+    uses = re.findall(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$", WORKFLOW_PATH.read_text(), re.MULTILINE)
+    assert uses
+    for ref, comment in uses:
+        action, _, sha = ref.partition("@")
+        assert action in PINNED_ACTIONS, f"{action} is not in the verified pin table"
+        pinned, tag = PINNED_ACTIONS[action]
+        assert sha == pinned, f"{action}@{sha} is not the verified {tag} commit {pinned}"
+        assert comment.strip() == f"# {tag}", f"{action} pin comment {comment!r} != # {tag}"
+
+
+def test_the_shim_matrix_is_the_three_release_targets_on_native_runners() -> None:
+    jobs = _workflow()["jobs"]
+    builds = jobs["shim-build"]["strategy"]["matrix"]["include"]
+    smokes = jobs["shim-smoke"]["strategy"]["matrix"]["include"]
+    runners = {
+        "x86_64-unknown-linux-gnu": "ubuntu-24.04",
+        "aarch64-unknown-linux-gnu": "ubuntu-24.04-arm",
+        "aarch64-apple-darwin": "macos-15",
+    }
+    assert set(runners) == _targets()
+    for matrix in (builds, smokes):
+        assert {row["target"]: row["runner"] for row in matrix} == runners
+    assert set(_dist_config()["targets"]) == _targets()
+    # ADR A2 / Decision 2: no Intel macOS, no Windows.
+    text = WORKFLOW_PATH.read_text()
+    assert "x86_64-apple-darwin" not in text
+    assert "macos-15-intel" not in text
+    assert "windows" not in text.lower()
+
+
+def test_linux_targets_build_in_a_digest_pinned_manylinux_2_34_image() -> None:
+    job = _workflow()["jobs"]["shim-build"]
+    rows = {row["target"]: row for row in job["strategy"]["matrix"]["include"]}
+    for target, arch in (
+        ("x86_64-unknown-linux-gnu", "x86_64"),
+        ("aarch64-unknown-linux-gnu", "aarch64"),
+    ):
+        row = rows[target]
+        assert re.fullmatch(
+            rf"quay\.io/pypa/manylinux_2_34_{arch}@sha256:[0-9a-f]{{64}}", row["image"]
+        ), row["image"]
+        assert row["platform_tag"] == f"manylinux_2_34_{arch}"
+        assert row["dist_asset"] == f"cargo-dist-{arch}-unknown-linux-musl"
+    mac = rows["aarch64-apple-darwin"]
+    assert mac["image"] == ""
+    assert mac["platform_tag"] == "macosx_11_0_arm64"
+    assert job["env"]["MACOSX_DEPLOYMENT_TARGET"] == "11.0"
+    build = job["steps"][_step_index(job, "dist build --artifacts=local")]["run"]
+    assert 'scripts/manylinux-run.sh "$IMAGE" \\\n' in build
+    assert '--target="$TARGET" --output-format=json' in build
+
+
+def test_dist_is_build_only_and_installed_from_a_hash_pinned_release_asset() -> None:
+    workflow = _workflow()
+    version = _dist_config()["cargo-dist-version"]
+    assert workflow["env"]["DIST_VERSION"] == f"v{version}"
+    for name in ("shim-build", "shim-global"):
+        job = workflow["jobs"][name]
+        install = _commands(job)
+        assert 'echo "${DIST_SHA256}  $RUNNER_TEMP/dist.tar.xz" | shasum -a 256 -c -' in install
+        assert "releases/download/${DIST_VERSION}/${DIST_ASSET}.tar.xz" in install
+    rows = workflow["jobs"]["shim-build"]["strategy"]["matrix"]["include"]
+    shas = [row["dist_sha256"] for row in rows] + [
+        workflow["jobs"]["shim-global"]["env"]["DIST_SHA256"]
+    ]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", sha) for sha in shas)
+    # ADR A6: never dist's generated workflow, never its host or publish steps.
+    every = "\n".join(_commands(job) for job in workflow["jobs"].values())
+    assert re.findall(r"\bdist (\w+)", every) == ["build"] * every.count("dist build")
+    assert "dist build" in every
+    assert "dist build --artifacts=global" in _commands(workflow["jobs"]["shim-global"])
+
+
+def test_publish_needs_every_family_and_runs_only_for_a_release_tag() -> None:
+    workflow = _workflow()
+    jobs = workflow["jobs"]
+    publish = jobs["publish"]
+
+    assert set(_needs(publish)) == {
+        "build",
+        "shim-build",
+        "shim-global",
+        "shim-smoke",
+        "attest-artifacts",
+        "verify",
+    }
+    assert publish["if"] == (
+        "startsWith(github.ref, 'refs/tags/v') && "
+        "(github.event_name == 'push' || !inputs.rehearsal)"
+    )
+    for name in PUBLISHING:
+        assert "publish" in _upstream(jobs, name), f"{name} could run without publish"
+        assert jobs[name]["if"] == "startsWith(github.ref, 'refs/tags/v')"
+
+
+def test_a_rehearsal_builds_everything_and_has_no_way_to_publish() -> None:
+    workflow = _workflow()
+    # ruamel's safe loader keeps YAML 1.2's `on` as a string key.
+    triggers = workflow["on"]
+    assert triggers["push"]["tags"] == ["v*"]
+    assert triggers["push"]["branches"] == ["release-rehearsal/**"]
+    rehearsal = triggers["workflow_dispatch"]["inputs"]["rehearsal"]
+    assert rehearsal["type"] == "boolean"
+    assert rehearsal["default"] is True
+    jobs = workflow["jobs"]
+    for name in (*BUILD_FAMILY, "attest-artifacts"):
+        job = jobs[name]
+        assert "if" not in job, f"{name} must run in a rehearsal too"
+        assert "publish" not in _upstream(jobs, name)
+        assert "environment" not in job
+        assert "write" != job["permissions"].get("contents")
+        commands = _commands(job)
+        assert "secrets." not in str(job)
+        assert "gh release" not in commands
+        assert not any(_uses(step, "pypa/gh-action-pypi-publish") for step in job["steps"])
+
+
+def test_every_job_states_least_privilege_permissions() -> None:
+    jobs = _workflow()["jobs"]
+    for name in BUILD_FAMILY:
+        assert jobs[name]["permissions"] == {"contents": "read"}, name
+    for name, job in jobs.items():
+        perms = job.get("permissions")
+        assert isinstance(perms, dict), f"{name} inherits instead of stating its permissions"
+        if perms.get("id-token") == "write":
+            assert name in {"attest-artifacts", "publish", "attest", "mcp-registry"}, name
+        if perms.get("attestations") == "write":
+            assert name in {"attest-artifacts", "attest"}, name
+        if perms.get("contents") == "write":
+            assert name in {"github-release", "latest"}, name
+
+
+def test_versions_are_checked_before_anything_is_built() -> None:
+    build = _workflow()["jobs"]["build"]
+    mcp = _step_index(build, "scripts/sync-mcp-version.py --check")
+    shim = _step_index(build, "scripts/sync-shim-version.py --check")
+    built = _step_index(build, "uv build")
+    assert mcp < built and shim < built
+    assert 'sync-shim-version.py --check --tag "$RELEASE_TAG"' in build["steps"][shim]["run"]
+
+
+def test_each_runner_repacks_checks_and_smokes_its_platform_wheel() -> None:
+    job = _workflow()["jobs"]["shim-build"]
+    commands = _commands(job)
+    assert '--target "$TARGET" --platform-tag "$PLATFORM_TAG" --out wheels' in commands
+    repack = _step_index(job, "scripts/platform-wheel.py")
+    audit = _step_index(job, "auditwheel show")
+    twine = _step_index(job, "twine check --strict")
+    smoke = _step_index(job, "scripts/wheel-smoke.py")
+    upload = next(i for i, s in enumerate(job["steps"]) if _uses(s, "actions/upload-artifact"))
+    assert repack < audit < twine < smoke < upload
+    assert job["steps"][audit]["if"] == "matrix.image != ''"
+    assert (
+        'scripts/release-assets.py auditwheel --tag "$PLATFORM_TAG"' in job["steps"][audit]["run"]
+    )
+    # The binary that goes into the wheel is the one the archive ships.
+    assert 'tar -xf "target/distrib/beadhive-${TARGET}.tar.xz"' in commands
+
+
+def test_the_standalone_smoke_uses_the_installer_a_path_uv_and_the_just_built_wheels() -> None:
+    job = _workflow()["jobs"]["shim-smoke"]
+    commands = _commands(job)
+    assert "sh serve/beadhive-installer.sh" in commands
+    assert "BEADHIVE_DOWNLOAD_URL=http://127.0.0.1:8765" in commands
+    assert "env -i PATH=/usr/bin:/bin" in commands  # no inherited CARGO_HOME
+    assert "if have < (0, 12, 1):" in commands
+    assert 'UV_FIND_LINKS="$PWD/wheels"' in commands
+    assert 'run "$bh" --version' in commands
+    assert 'run "$bh" config path' in commands
+    assert "installed_release()" in commands
+    assert '"$installed" != "$built"' in commands
+
+
+def test_every_artifact_is_attested_then_verified_in_the_workflow() -> None:
+    jobs = _workflow()["jobs"]
+    attest = jobs["attest-artifacts"]
+    signed = next(s for s in attest["steps"] if _uses(s, "actions/attest"))
+    assert _step_index(attest, "release-assets.py check") < attest["steps"].index(signed)
+    assert signed["with"] == {
+        "subject-path": (
+            "release/*.whl\nrelease/*.tar.gz\nrelease/*.tar.xz\n"
+            "release/beadhive-installer.sh\nrelease/sha256.sum\n"
+        )
+    }
+    verify = jobs["verify"]
+    commands = _commands(verify)
+    assert _needs(verify) == ["attest-artifacts"]
+    assert "gh attestation verify" in commands
+    assert '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"' in commands
+    assert 'release-assets.py check --version "$version" --paths release' in commands
+    assert 'exit "$fail"' in commands
+
+
+def test_the_installer_must_pin_every_archive_and_the_release_carries_them() -> None:
+    jobs = _workflow()["jobs"]
+    pinned = _commands(jobs["shim-global"])
+    loop = re.search(r"for target in ([^;]+); do", pinned)
+    assert loop is not None and set(loop.group(1).split()) == _targets()
+    assert "target/distrib/beadhive-installer.sh" in pinned
+    release = jobs["github-release"]
+    commands = _commands(release)
+    assert _needs(release) == ["publish"]
+    assert (
+        "files=(assets/beadhive-*.tar.xz assets/beadhive-installer.sh assets/sha256.sum)"
+        in commands
+    )
+    assert "--verify-tag" in commands
+
+
+def test_manylinux_run_refuses_an_image_not_pinned_by_digest() -> None:
+    import subprocess
+
+    out = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "manylinux-run.sh"), "quay.io/x:latest", "true"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 2
+    assert "pin the image by digest" in out.stderr
