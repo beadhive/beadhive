@@ -83,19 +83,24 @@ from . import bd_cli, config, private_paths, registry, validation_ledger, worktr
 from . import release_order as ro
 
 _PYTHON_RELEASE_PATHS = frozenset({"CHANGELOG.md", "pyproject.toml", "uv.lock"})
+#: Every real bump also rewrites server.json (scripts/sync-mcp-version.py in the pre-bump hook).
+_SERVER_JSON = "server.json"
 #: A tree with a Cargo workspace moves the crate's version and lock in the same bump (ADR Decision
 #: 6, bh-vhh6cu): both or neither, so a half-moved bump is never read as release metadata.
 _CARGO_RELEASE_PATHS = frozenset({"Cargo.toml", "Cargo.lock"})
-_RELEASE_METADATA_PATHS = _PYTHON_RELEASE_PATHS | _CARGO_RELEASE_PATHS
+_RELEASE_METADATA_PATHS = _PYTHON_RELEASE_PATHS | _CARGO_RELEASE_PATHS | {_SERVER_JSON}
 
 
-def _release_paths_ok(changed: set[str]) -> bool:
-    """The Python release files are required; the Cargo pair is allowed, but only together."""
+def _release_paths_ok(changed: set[str], parent_has_cargo: bool = False) -> bool:
+    """The Python release files are required; server.json is optional; the Cargo pair moves
+    together, and is REQUIRED when the parent tree already has a Cargo workspace (a Cargo-less
+    bump in a Cargo tree would leave the crate version behind: no receipt)."""
     cargo = changed & _CARGO_RELEASE_PATHS
-    return _PYTHON_RELEASE_PATHS <= changed <= _RELEASE_METADATA_PATHS and cargo in (
-        set(),
-        set(_CARGO_RELEASE_PATHS),
-    )
+    if cargo not in (set(), set(_CARGO_RELEASE_PATHS)):
+        return False
+    if parent_has_cargo and not cargo:
+        return False
+    return _PYTHON_RELEASE_PATHS <= changed <= _RELEASE_METADATA_PATHS
 
 
 def _git_blob(repo: Path, rev: str, path: str) -> bytes:
@@ -137,10 +142,13 @@ def _without_workspace_version(payload: dict) -> dict:
 def _cargo_bump_is_version_only(main: Path, parent: str, sha: str, version: str) -> bool:
     """Cargo.toml moved only `[workspace.package] version`, Cargo.lock only the `beadhive`
     entry's version, and both now say `version` (the pyproject version of the same commit)."""
-    before_toml = tomllib.loads(_git_blob(main, parent, "Cargo.toml").decode())
-    after_toml = tomllib.loads(_git_blob(main, sha, "Cargo.toml").decode())
-    before_lock = tomllib.loads(_git_blob(main, parent, "Cargo.lock").decode())
-    after_lock = tomllib.loads(_git_blob(main, sha, "Cargo.lock").decode())
+    try:
+        before_toml = tomllib.loads(_git_blob(main, parent, "Cargo.toml").decode())
+        after_toml = tomllib.loads(_git_blob(main, sha, "Cargo.toml").decode())
+        before_lock = tomllib.loads(_git_blob(main, parent, "Cargo.lock").decode())
+        after_lock = tomllib.loads(_git_blob(main, sha, "Cargo.lock").decode())
+    except (ValueError, UnicodeDecodeError):  # added/removed or unparsable ⇒ not a version bump
+        return False
     crate = after_toml.get("workspace", {}).get("package", {}).get("version")
     locked = [
         r.get("version") for r in after_lock.get("package", []) if r.get("name") == "beadhive"
@@ -162,6 +170,20 @@ def _cargo_bump_is_version_only(main: Path, parent: str, sha: str, version: str)
     ) and strip_lock(before_lock) == strip_lock(after_lock)
 
 
+def _server_json_is_version_only(main: Path, parent: str, sha: str) -> bool:
+    """server.json moved only its version fields and the launch pin (the shared content judge)."""
+    from .version_bump_judge import PYPROJECT, SERVER_JSON, YES, judge_version_bump
+
+    try:
+        changes = {
+            path: (_git_blob(main, parent, path).decode(), _git_blob(main, sha, path).decode())
+            for path in (PYPROJECT, SERVER_JSON)
+        }
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return judge_version_bump(changes)[0] == YES
+
+
 def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
     """Return a narrow receipt only for the exact semantic shape of a release bump."""
     from .modules.work.domain.impact import ImpactReceipt, KeyEvidence
@@ -172,7 +194,17 @@ def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
         text=True,
         check=True,
     ).stdout.splitlines()
-    if not _release_paths_ok(set(changed)):
+    parent_has_cargo = (
+        subprocess.run(
+            ["git", "-C", str(main), "cat-file", "-e", f"{parent}:Cargo.toml"],
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
+    if not _release_paths_ok(set(changed), parent_has_cargo):
+        return None
+    if _SERVER_JSON in changed and not _server_json_is_version_only(main, parent, sha):
         return None
     before_project = tomllib.loads(_git_blob(main, parent, "pyproject.toml").decode())
     after_project = tomllib.loads(_git_blob(main, sha, "pyproject.toml").decode())
@@ -1852,6 +1884,11 @@ def preview(
         raise typer.Exit(UNMEASURABLE) from exc
 
     name, pin = _project_pin(main)
+    crate = _cargo_pin(main)
+    # A Cargo-only tree (bh-g4ac8) has no [project] version: the workspace version stands in.
+    cargo_only = not pin and bool(crate)
+    if cargo_only:
+        pin = crate or ""
     version, note = pin, ""
     if next_:
         version = _next_version(main)
@@ -1895,7 +1932,12 @@ def preview(
         tag_already, tag_line = (
             False,
             "  tag      • no tag to check — "
-            + ("no next version to check" if next_ else "no [project] version readable"),
+            + (
+                "no next version to check"
+                if next_
+                else "no version readable — set pyproject [project].version or Cargo "
+                "[workspace.package].version, or pass --tag"
+            ),
         )
     else:
         rc, lines = _ls_remote(main, remote, f"refs/tags/{tag}")
@@ -1923,7 +1965,10 @@ def preview(
             )
 
     if not (name and version):
-        art_already, art_line = False, "  artifact • could not check — no name/version to ask about"
+        art_already, art_line = (
+            False,
+            ("  artifact • could not check — no [project] name/version to ask PyPI about"),
+        )
     else:
         published, why = _published_artifact(name, version)
         art_already, art_line = published is True, f"  artifact {why}"
@@ -1952,9 +1997,13 @@ def preview(
         typer.echo("           → not attested — run `just attest` (`just bump` would refuse)")
     typer.echo(tag_line)
     typer.echo(art_line)
-    versions_line, mismatch = _versions_line(pin, _cargo_pin(main))
+    versions_line, mismatch = (
+        (f"  versions • Cargo workspace only ({crate}) — no pyproject version", False)
+        if cargo_only
+        else _versions_line(pin, crate)
+    )
     typer.echo(versions_line)
-    if version:
+    if version and (name == "beadhive" or (main / "crates" / "beadhive").is_dir()):
         for line in _artifacts_lines(version):
             typer.echo(line)
     if mismatch:

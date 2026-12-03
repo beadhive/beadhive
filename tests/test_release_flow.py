@@ -1276,16 +1276,58 @@ def test_recover_apply_refuses_dirty_main_without_mutating_refs(hive):
     assert not _recovery_backups(hive)
 
 
-def _bump_with_cargo(hive, version: str = "0.1.1") -> str:
-    """A bump that also moves the crate's version and lock, as the Cargo-aware `cz bump` does."""
+def _tree_files(version: str, *, cargo: bool = True, **over: str) -> dict[str, str]:
+    """The real release file set at `version`: what a Cargo-aware `cz bump` leaves behind."""
+    files = {
+        "CHANGELOG.md": f"## {version}\n",
+        "pyproject.toml": f'[project]\nname = "beadhive"\nversion = "{version}"\n',
+        "uv.lock": f'[[package]]\nname = "beadhive"\nversion = "{version}"\n',
+        "server.json": json.dumps(
+            {
+                "version": version,
+                "packages": [{"identifier": "beadhive", "version": version}],
+                "launch": ["--from", f"beadhive=={version}"],
+            },
+            indent=2,
+        )
+        + "\n",
+    }
+    if cargo:
+        files["Cargo.toml"] = f'[workspace.package]\nversion = "{version}"\nedition = "2021"\n'
+        files["Cargo.lock"] = (
+            f'[[package]]\nname = "dep"\nversion = "1.0.0"\nchecksum = "aa"\n\n'
+            f'[[package]]\nname = "beadhive"\nversion = "{version}"\n'
+        )
+    files.update(over)
+    return files
+
+
+def _commit_files(hive, files: dict[str, str], message: str, *, tag: str = "") -> str:
     repo = hive["repo"]
-    (repo / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
-    (repo / "Cargo.lock").write_text(f'[[package]]\nname = "beadhive"\nversion = "{version}"\n')
-    return _bump(hive, version)
+    for name, text in files.items():
+        (repo / name).write_text(text)
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-qm", message, cwd=repo)
+    if tag:
+        _git("tag", tag, cwd=repo)
+    return _git("rev-parse", "HEAD", cwd=repo)
 
 
-def test_recover_recognises_a_bump_that_also_touches_cargo_toml_and_lock(hive):
-    bumped = _bump_with_cargo(hive)
+def _seed_then_bump(hive, *, seed_cargo=True, bump_cargo=True, **over: str) -> str:
+    """Commit the 0.1.0 tree, then a 0.1.1 bump that EDITS the existing files (not creates)."""
+    _commit_files(hive, _tree_files("0.1.0", cargo=seed_cargo), "chore: seed release files")
+    files = _tree_files("0.1.1", cargo=bump_cargo, **over)
+    return _commit_files(hive, files, "bump: version 0.1.1", tag="v0.1.1")
+
+
+def _receipt(hive, sha: str):
+    repo = hive["repo"]
+    parent = _git("rev-parse", f"{sha}^", cwd=repo)
+    return release._release_metadata_receipt(hive["entry"], repo, parent, sha, [])
+
+
+def test_recover_recognises_the_real_bump_file_set_with_cargo_and_server_json(hive):
+    bumped = _seed_then_bump(hive)
     pre_bump = _git("rev-parse", f"{bumped}^", cwd=hive["repo"])
 
     res = _recover(hive, bumped, "--apply")
@@ -1293,20 +1335,75 @@ def test_recover_recognises_a_bump_that_also_touches_cargo_toml_and_lock(hive):
     assert res.exit_code == 0, res.output
     assert "non-release file" not in res.output
     assert _git("rev-parse", "HEAD", cwd=hive["repo"]) == pre_bump
-    assert not (hive["repo"] / "Cargo.toml").exists()
-    assert not (hive["repo"] / "Cargo.lock").exists()
 
 
 def test_recovery_allowlist_still_refuses_a_member_manifest(hive):
     repo = hive["repo"]
     (repo / "crates").mkdir()
-    (repo / "crates" / "Cargo.toml").write_text("[package]\n")  # member manifest, not metadata
-    bumped = _bump_with_cargo(hive)
+    _commit_files(hive, {"crates/Cargo.toml": "[package]\n"}, "chore: member")
+    bumped = _seed_then_bump(hive, **{"crates/Cargo.toml": "[package]\nname = 'x'\n"})
 
     res = _recover(hive, bumped, "--apply")
 
     assert res.exit_code == 1
     assert "non-release file(s): crates/Cargo.toml" in res.output
+
+
+def test_receipt_carries_a_cargo_less_bump_in_a_cargo_less_tree(hive):
+    assert _receipt(hive, _seed_then_bump(hive, seed_cargo=False, bump_cargo=False)) is not None
+
+
+def test_receipt_carries_the_full_cargo_bump_with_server_json(hive):
+    receipt = _receipt(hive, _seed_then_bump(hive))
+    assert receipt is not None
+    assert {"Cargo.toml", "Cargo.lock", "server.json"} <= set(receipt.changed_paths)
+
+
+def test_receipt_refuses_a_cargo_less_bump_in_a_cargo_tree(hive):
+    bumped = _seed_then_bump(hive, bump_cargo=False)
+    assert _receipt(hive, bumped) is None
+
+
+def test_receipt_refuses_a_bump_that_adds_cargo_toml_without_raising(hive):
+    assert _receipt(hive, _seed_then_bump(hive, seed_cargo=False)) is None
+
+
+def test_receipt_refuses_a_cargo_lock_dependency_change(hive):
+    lock = _tree_files("0.1.1")["Cargo.lock"].replace('version = "1.0.0"', 'version = "1.0.1"')
+    assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.lock": lock})) is None
+
+
+def test_receipt_refuses_a_cargo_lock_checksum_change(hive):
+    lock = _tree_files("0.1.1")["Cargo.lock"].replace('"aa"', '"bb"')
+    assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.lock": lock})) is None
+
+
+def test_receipt_refuses_a_cargo_toml_edition_change(hive):
+    toml = _tree_files("0.1.1")["Cargo.toml"].replace("2021", "2024")
+    assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.toml": toml})) is None
+
+
+def test_receipt_refuses_a_crate_version_that_is_not_the_pyproject_version(hive):
+    toml = _tree_files("0.1.1")["Cargo.toml"].replace('"0.1.1"', '"0.1.2"')
+    assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.toml": toml})) is None
+
+
+def test_receipt_refuses_a_server_json_change_beyond_its_version_fields(hive):
+    server = json.loads(_tree_files("0.1.1")["server.json"])
+    server["title"] = "sneaky"
+    bumped = _seed_then_bump(hive, **{"server.json": json.dumps(server, indent=2) + "\n"})
+    assert _receipt(hive, bumped) is None
+
+
+def test_release_paths_ok_pairs_and_requirements():
+    base = {"CHANGELOG.md", "pyproject.toml", "uv.lock"}
+    assert release._release_paths_ok(base)
+    assert release._release_paths_ok(base | {"server.json"})
+    assert release._release_paths_ok(base | {"Cargo.toml", "Cargo.lock"}, True)
+    assert not release._release_paths_ok(base | {"Cargo.toml"})
+    assert not release._release_paths_ok(base, parent_has_cargo=True)
+    assert not release._release_paths_ok(base | {"payload.txt"})
+    assert not release._release_paths_ok({"pyproject.toml", "uv.lock"})
 
 
 def test_recover_apply_refuses_a_non_release_file_in_the_bump(hive):
@@ -1914,7 +2011,7 @@ def test_preview_reports_both_versions_when_they_agree(hive):
 
 
 def test_preview_refuses_a_pyproject_cargo_version_mismatch(hive):
-    _bump(hive, version="0.4.2")
+    _commit_files(hive, _tree_files("0.4.2", cargo=False), "bump: version 0.4.2", tag="v0.4.2")
     _write_cargo(hive, "0.4.1")
 
     res = _preview(hive)
@@ -1933,8 +2030,38 @@ def test_preview_without_a_cargo_workspace_stays_a_pure_python_report(hive):
     assert "pyproject only — no Cargo workspace" in res.output
 
 
+def _cargo_only(hive, version: str) -> None:
+    repo = hive["repo"]
+    (repo / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-qm", "chore: cargo only", cwd=repo)
+
+
+def test_preview_falls_back_to_the_cargo_version_on_a_cargo_only_tree(hive, monkeypatch):
+    _cargo_only(hive, "0.7.0")
+    monkeypatch.setattr(release, "_published_artifact", lambda *a: (False, "not published"))
+
+    res = _preview(hive)
+
+    assert res.exit_code == 0, res.output
+    assert "tag v0.7.0" in res.output
+    assert "Cargo workspace only (0.7.0)" in res.output
+    assert "v0.7.0 is not on origin" in res.output
+
+
+def test_preview_without_any_version_says_how_to_supply_one(hive):
+    res = _preview(hive)
+
+    assert "pyproject [project].version or Cargo [workspace.package].version" in res.output
+
+
+def test_preview_lists_artifacts_only_for_beadhive(hive):
+    _bump(hive, version="0.4.2")  # [project] has no name here: not beadhive
+    assert "artifacts" not in _preview(hive).output
+
+
 def test_preview_lists_the_wheels_sdist_and_shim_archives_for_the_version(hive):
-    _bump(hive, version="0.4.2")
+    _commit_files(hive, _tree_files("0.4.2", cargo=False), "bump: version 0.4.2", tag="v0.4.2")
 
     out = _preview(hive).output
 
