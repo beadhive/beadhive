@@ -22,7 +22,7 @@ GUARD = "BH_SHIM_EXEC_PID"
 
 
 def test_the_guard_name_is_the_shims() -> None:
-    lib = Path(__file__).resolve().parents[1] / "crates" / "beadhive" / "src" / "lib.rs"
+    lib = Path(__file__).resolve().parents[1] / "crates" / "beadhive" / "src" / "guard.rs"
     assert bootstrap.SHIM_LOOP_GUARD == GUARD
     assert f'pub const LOOP_GUARD_VAR: &str = "{GUARD}";' in lib.read_text(encoding="utf-8")
 
