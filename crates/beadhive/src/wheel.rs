@@ -276,6 +276,9 @@ mod tests {
             Self { root, exe }
         }
 
+        // Every caller is a Unix layout test (`bin/python3.X`); on Windows it would be dead
+        // code, which `clippy -D warnings` refuses (ADR G6 cross-checks x86_64-pc-windows-msvc).
+        #[cfg(unix)]
         fn python(&self, name: &str) -> PathBuf {
             self.root.join("bin").join(name)
         }
