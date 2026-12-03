@@ -54,9 +54,9 @@ def _unavailable(message, code, exc):
 
 
 def _frame_rebind_caveat(route):
-    """The qualification of the ``hive_policy_bound`` repair (bh-vjfwrc): on the api route the
-    frame rebind renames the frame's SQL principal; on the direct-SQL route the frame keeps its
-    provisioned one (bh-hdx4c7)."""
+    """The qualification of the ``hive_policy_bound`` repair (bh-vjfwrc, bh-fkuzyn): on the api
+    route hq-service v0.1.9 keeps the frame's principal (v0.1.8 renames it and needs a Gateway
+    re-point); on the direct-SQL route the frame keeps its provisioned one (bh-hdx4c7)."""
     from .hq_rebind_principal import caveat
 
     return caveat(route)
@@ -2204,10 +2204,11 @@ class SqlControlPlane:
         frame logs in as the account provisioned for it, its registry row is found by that
         authenticated account (``route_at``) and matched to the grant by incarnation (frame,
         holder, instance, epoch, key), and the director's failover reads the registry the same
-        way. hq-service, which fronts the same registry, keys a frame by the derived name, so
-        this route refuses a principal-changing frame rebind (:meth:`_refuse_principal_move`)
-        unless the operator asserts the fleet is SQL-only. bh-fkuzyn plans a principal no
-        rebind ever renames.
+        way. hq-service v0.1.9 (bh-hq-2n6v) reads the registry that way too, but v0.1.8 and
+        frames on bh older than 0.44.2 (bh-fkuzyn) key a frame by the derived name, and this host
+        cannot tell which serve the fleet, so this route refuses a principal-changing frame
+        rebind (:meth:`_refuse_principal_move`) unless the operator asserts the fleet is
+        SQL-only.
         """
         from .hq_hive_policy import project_hive_policies
 
@@ -2248,13 +2249,14 @@ class SqlControlPlane:
         asserted an SQL-only fleet (bh-hdx4c7).
 
         This route publishes the authority and leaves the principal registry alone. bh's SQL
-        readers find the frame by its provisioned account, so for them that is safe. But
-        ``hq.route`` is per host and hq-service fronts the same registry, keying a frame by
-        the name its grant derives: a frame served through hq-service would then be refused
-        ``unprovisioned_principal``, and an api rebind could not carry its route later. Nothing
-        in HQ state tells reliably which frames hq-service serves, so the operator says so
-        with ``BH_HQ_REBIND_SQL_ONLY_FLEET=1``. Refused, nothing published; a rebind that changes no
-        derived principal (the grant already on the target revision) passes."""
+        readers find the frame by its provisioned account, so for them that is safe, and so
+        is hq-service v0.1.9 with frames on bh 0.44.2 or later (both resolve the registered
+        principal by incarnation, bh-hq-2n6v / bh-fkuzyn). But ``hq.route`` is per host, and
+        hq-service v0.1.8 or a frame on an older bh keys a frame by the name its grant derives:
+        a frame served that way would be refused ``unprovisioned_principal``. Nothing in HQ
+        state tells reliably which service and frame clients serve the fleet, so the operator
+        says so with ``BH_HQ_REBIND_SQL_ONLY_FLEET=1``. Refused, nothing published; a rebind
+        that changes no derived principal (the grant already on the target revision) passes."""
         from . import hq_rebind_principal
 
         moves = hq_rebind_principal.state_moves(before, after, frame)

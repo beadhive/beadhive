@@ -8,10 +8,14 @@ two hq-service reads instead:
 * ``GET /eligibility/{frame}`` (hq-service v0.1.0, ``store/reads.go`` ``EligibilityRead``), bound
   by the adapter to a verified ``GET /authority`` read at the same head. The grant itself is taken
   from the **signed** authority record (``state.frames[frame].active``); the eligibility body must
-  carry that same grant, and its ``principal`` and ``epoch`` must be the ones the grant derives
-  (:func:`~beadhive.hq_sql_signatures.sql_principal`). Only the ``route`` (carrier and signer
-  fingerprint, the principal registry row) is the service's alone, and its signer must be the
-  granted key.
+  carry that same grant and its ``epoch``. The ``principal`` is the service's: the name the
+  incarnation was minted under at admission and is registered under in ``hq_principal_registry``
+  (hq-service v0.1.9, bh-hq-2n6v, resolves it by the full incarnation key; a frame rebind moves
+  the grant's ``config_revision`` but never that name, bh-fkuzyn). It is accepted only with a
+  ``route`` (the registry row: carrier, signer fingerprint and, from v0.1.9, instance) whose
+  signer is the granted key and whose instance is the grant's. bh never re-derives the
+  principal of an existing incarnation from the current grant
+  (:func:`~beadhive.hq_sql_signatures.sql_principal` only names a NEW one, at registration).
 * ``GET /release-catalog/{catalog}?release_id=&release_digest=`` for the catalog row a release
   policy judges the measured release by (G3), at the verified head.
 
@@ -24,6 +28,7 @@ falls back to SQL.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -36,6 +41,10 @@ API_FRAME_TIMEOUT_S = 30.0
 
 #: The carriers ``EligibilityRead.route.carrier`` names (``store/reads.go``).
 CARRIERS = ("inbox", "service")
+
+#: A frame principal as hq-service mints it (``store/principal.go`` ``sqlPrincipal``) and as the
+#: SQL runtime checks it: ``frame_`` + 20 lowercase hex digits.
+PRINCIPAL = re.compile(r"frame_[0-9a-f]{20}")
 
 
 @dataclass(frozen=True)
@@ -81,11 +90,16 @@ def frame_grant(eligibility: Any, frame: str) -> FrameGrant:
     """The :class:`FrameGrant` in the adapter's ``read_eligibility`` result for *frame*.
 
     No active grant is a refusal (``no_current_grant``), and so is a grant with no registry route
-    (``unprovisioned_principal``) or a route whose signer is not the granted key
-    (``identity_mismatch``). A body that is not the verified authority's is unavailable."""
-    from .hq_framelease_contracts import ObservationAuthority
-    from .hq_sql_signatures import sql_principal
+    (``unprovisioned_principal``) or a route that is not the granted incarnation's: its signer is
+    not the granted key, or its instance (hq-service v0.1.9) not the grant's instance
+    (``identity_mismatch``). A body that is not the verified authority's (another frame, grant or
+    epoch, or no well-formed principal) is unavailable.
 
+    The session principal is the one the service names (:func:`served_principal`), never one
+    recomputed from the grant: after a frame rebind the grant derives another name than the one
+    its incarnation is registered under (bh-fkuzyn). hq-service v0.1.7 / v0.1.8 route by the
+    derived name and their route carries no ``instance_ref``: without one the served name must
+    still be the derived one, exactly as before."""
     try:
         if not isinstance(eligibility, Mapping) or eligibility.get("frame_id") != frame:
             raise HqUnavailable("hq-service eligibility is not this frame's")
@@ -98,26 +112,14 @@ def frame_grant(eligibility: Any, frame: str) -> FrameGrant:
         if served != signed:
             raise HqUnavailable("the eligibility grant is not the verified authority's")
         authority = signed["authority"]
-        principal = sql_principal(
-            ObservationAuthority(
-                **{
-                    key: authority.get(key)
-                    for key in ObservationAuthority.__dataclass_fields__
-                    if key in authority
-                }
-            )
-        )
-        epoch = authority["epoch"]
-        if eligibility.get("principal") != principal or eligibility.get("epoch") != epoch:
-            raise HqUnavailable("the eligibility route is not the verified grant's incarnation")
         route = eligibility.get("route")
+        principal = served_principal(eligibility, authority, frame)
         if route is None:
             raise HqRefused("unprovisioned_principal", "the grant has no registry route")
-        carrier, signer = route["carrier"], route["signer_fingerprint"]
-        if carrier not in CARRIERS:
-            raise HqUnavailable("hq-service names an unknown route carrier")
-        if signer != authority["key_fingerprint"]:
-            raise HqRefused("identity_mismatch", "the route signer is not the granted key")
+        carrier = bound_route(route, authority)
+        if route.get("instance_ref") is None and principal != _derived(authority):
+            # hq-service v0.1.7 / v0.1.8: no registry-bound name, so it must be the derived one.
+            raise HqUnavailable("the eligibility route is not the verified grant's incarnation")
         return FrameGrant(
             head=str(eligibility["head"]),
             config_head=str(eligibility["config_head"]),
@@ -127,15 +129,65 @@ def frame_grant(eligibility: Any, frame: str) -> FrameGrant:
                 frame_id=frame,
                 holder_identity=str(authority["holder_identity"]),
                 instance_ref=str(authority["instance_ref"]),
-                epoch=int(epoch),
-                inbox_table=str(carrier),
-                signer_fingerprint=str(signer),
+                epoch=int(authority["epoch"]),
+                inbox_table=carrier,
+                signer_fingerprint=str(route["signer_fingerprint"]),
             ),
         )
     except (HqRefused, HqUnavailable):
         raise
     except (KeyError, TypeError, ValueError, AttributeError):
         raise HqUnavailable("hq-service eligibility is not a frame grant") from None
+
+
+def _derived(authority: Mapping[str, Any]) -> str:
+    """The principal *authority* derives (:func:`~beadhive.hq_sql_signatures.sql_principal`),
+    the name a pre-v0.1.9 hq-service routes the incarnation under."""
+    from .hq_framelease_contracts import ObservationAuthority
+    from .hq_sql_signatures import sql_principal
+
+    fields = ObservationAuthority.__dataclass_fields__
+    return sql_principal(
+        ObservationAuthority(**{key: authority.get(key) for key in fields if key in authority})
+    )
+
+
+def served_principal(
+    eligibility: Mapping[str, Any], authority: Mapping[str, Any], frame: str
+) -> str:
+    """The principal the eligibility body names for the granted incarnation (bh-fkuzyn).
+
+    Accepted only for this frame's grant (the signed grant's ``frame_id``) at its epoch (the
+    body's ``epoch``), and only when it is a principal name at all (``frame_`` + 20 hex, as
+    hq-service mints it and as the session routes' path takes it). The holder is bound by the
+    caller: the served grant must be the signed one, holder included, and hq-service resolves
+    the name from the registry by frame, holder, instance, epoch and signer (v0.1.9)."""
+    if authority.get("frame_id") != frame:
+        raise HqUnavailable("the verified grant is not this frame's")
+    if eligibility.get("epoch") != authority["epoch"]:
+        raise HqUnavailable("the eligibility route is not the verified grant's incarnation")
+    principal = eligibility.get("principal")
+    if not isinstance(principal, str) or not PRINCIPAL.fullmatch(principal):
+        raise HqUnavailable("hq-service names no frame principal for the grant")
+    return principal
+
+
+def bound_route(route: Any, authority: Mapping[str, Any]) -> str:
+    """The carrier of the registry ``route`` once it is bound to the granted incarnation: its
+    signer is the granted key and, when the route names one (hq-service v0.1.9, which binds
+    the principal by it), its instance is the grant's. v0.1.7 / v0.1.8 routes name no
+    instance; :func:`frame_grant` then holds their principal to the derived one."""
+    if not isinstance(route, Mapping):
+        raise HqUnavailable("hq-service names a malformed route")
+    carrier = route["carrier"]
+    if carrier not in CARRIERS:
+        raise HqUnavailable("hq-service names an unknown route carrier")
+    if route["signer_fingerprint"] != authority["key_fingerprint"]:
+        raise HqRefused("identity_mismatch", "the route signer is not the granted key")
+    instance = route.get("instance_ref")
+    if instance is not None and instance != authority["instance_ref"]:
+        raise HqRefused("identity_mismatch", "the route instance is not the granted instance")
+    return str(carrier)
 
 
 @dataclass(frozen=True)

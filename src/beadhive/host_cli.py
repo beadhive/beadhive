@@ -2610,8 +2610,9 @@ def eligible_cmd(
             err=True,
         )
         if binding.get("repair_caveat"):
-            # bh-vjfwrc / bh-hdx4c7: what the repair does to the frame's SQL principal
-            # depends on the route (carried by hq-service on api; on SQL refused unless
+            # bh-vjfwrc / bh-hdx4c7 / bh-fkuzyn: what the repair does to the frame's SQL
+            # principal depends on the route and the service (kept by hq-service v0.1.9,
+            # carried with a Gateway re-point by v0.1.8; on SQL refused unless
             # BH_HQ_REBIND_SQL_ONLY_FLEET=1, which keeps the provisioned principal).
             typer.echo(f"  caution: {binding['repair_caveat']}", err=True)
     if not payload["eligible"]:

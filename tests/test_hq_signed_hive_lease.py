@@ -922,7 +922,11 @@ def test_hive_policy_binding_reports_self_and_another_frame(tmp_path):
     # bh-hdx4c7: on the direct-SQL route the repair needs the SQL-only opt-in, or an api host.
     caveat = other["repair_caveat"]
     assert "BH_HQ_REBIND_SQL_ONLY_FLEET=1" in caveat and "bh-hdx4c7" in caveat
-    assert "cannot move to hq.route: api until bh-fkuzyn" in caveat
+    assert "move to hq.route: api later only against hq-service v0.1.9 or later" in caveat
     assert "hq.route: api operator host" in caveat and "hq-authn.json" in caveat
+    # bh-fkuzyn: v0.1.9 keeps the principal (no Gateway change); only v0.1.8 needs a re-point.
+    assert "v0.1.9 or later (bh-hq-2n6v) keeps the frame's principal" in caveat
+    assert "bh 0.44.2 or later (bh-fkuzyn)" in caveat
+    assert "v0.1.8 (bh-hq-c9s) renames it" in caveat
     with pytest.raises(ControlPlaneError, match="no unique current grant"):
         plane.hive_policy_binding("ah", holder_identity="host-z")
