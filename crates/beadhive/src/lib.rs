@@ -44,8 +44,8 @@ mod stamp;
 mod testing;
 mod uv;
 
-pub use guard::{LOOP_GUARD_VAR, MAX_HOPS};
 use guard::Loop;
+pub use guard::{LOOP_GUARD_VAR, MAX_HOPS};
 #[cfg(feature = "uv-download")]
 pub use payload::EXIT_UV_REJECTED;
 pub use payload::{PayloadError, Refusal, EXIT_PAYLOAD_UNAVAILABLE, PYTHON_MINOR};

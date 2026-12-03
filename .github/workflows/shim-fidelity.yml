@@ -59,4 +59,4 @@ jobs:
         # Few threads: every test starts several processes, and a pty test per run.
         run: cargo test -p beadhive --test fidelity --locked -- --test-threads 4
       - name: Shim unit and forwarding tests
-        run: cargo test -p beadhive --lib --test forward --test payload --locked -- --test-threads 4
+        run: cargo test -p beadhive --lib --test forward --test payload --test uv --locked -- --test-threads 4
