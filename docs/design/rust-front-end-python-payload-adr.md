@@ -1,6 +1,6 @@
 # Rust front end ADR — a native `bh` over an exact-version Python payload, the catalog as the contract
 
-**Status:** **ACCEPTED, with amendments A1–A11** (verdict: GO with conditions). The acceptance
+**Status:** **ACCEPTED, with amendments A1–A12** (verdict: GO with conditions). The acceptance
 is the operator's approval of the review gate of decision bead `bh-4ac0he`. **Approving that gate
 is the acceptance**; there is no separate sign-off, and this record takes effect on the date the
 gate is approved, as recorded on the bead. Until then this text is the recommendation, and if
@@ -123,10 +123,11 @@ marked as such.
 | 2026-11-29 · 5 | The M0 decision bead recommends GO/NO-GO; on NO-GO it drafts a gap-closing proposal; the operator approves the ADR and the verdict | Approval is not delegated | Header, [GO criteria](#go-criteria-g1g9), [Amendments](#amendments) |
 | 2026-12-01 · 6 | The end state is all-Rust; plugins cross a language-neutral boundary; Python is retired at the end | Python is transitional scaffolding, not a permanent tier | [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then) |
 | 2026-12-01 · 7 | Evaluate rust-anything in M0 and adopt its methods as plan rules whatever the verdict | None stated beyond the decision: the methods become plan rules regardless of the tool verdict | [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), `bh-y2pzwq` |
-| 2026-12-01 · 8 | The crates.io crate is named `beadhive`, and only `beadhive`; no other name is published or reserved | `bh` is taken; one name (comment on `bh-4ac0he`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A3](#a3--the-cratesio-crate-is-beadhive-and-only-beadhive) |
-| 2026-12-01 · 9 | Intel (x86_64) macOS support is dropped; G3 is scored on three targets | `cryptography` 49 and later ship no Intel-macOS wheels, so the payload cannot install there (comment on `bh-4ac0he`; `bh-wtk4pb`) | [Decision 2](#decision-2--windows-is-deferred-but-intentional), [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [G3](#go-criteria-g1g9), [A2](#a2--intel-x86_64-macos-dropped) |
+| 2026-12-01 · 8 | The crates.io crate is named `beadhive`, and only `beadhive`; no other name is published or reserved | `bh` is taken; one name (comment on `bh-4ac0he`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A3](#a3--the-cratesio-crate-is-beadhive-and-only-beadhive), [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim) |
+| 2026-12-01 · 9 | Intel (x86_64) macOS support is dropped; G3 is scored on three targets | `cryptography` 49 and later ship no Intel-macOS wheels, so the payload cannot install there (comment on `bh-4ac0he`; `bh-wtk4pb`) | [Decision 2](#decision-2--windows-is-deferred-but-intentional), [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [G3](#go-criteria-g1g9), [A2](#a2--intel-x86_64-macos-dropped), [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim) |
 | 2026-12-01 · 10 | Four answers to the dependency inventory: yaml-edit pinned, with yamlpatch as the fallback; `cosign` verification; help by content, not bytes; `config set`/`unset` early, host-level only | Comment on `bh-4ac0he` | [Decision 4](#decision-4--recognise-or-delegate-bh_native0), [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then), [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), [A8](#a8--the-operators-four-dependency-answers) |
-| 2026-12-01 · 11 | Keep the remote branch `spike/bh-jq2kyn-release-dry-run` until the migrations finish; delete it only in M5 or when the operator says so | It holds the dry run's workflow and files at their real paths (comment on `bh-2y1exo`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A10](#a10--the-release-dry-run-branch-is-kept-until-m5) |
+| 2026-12-01 · 11 | Keep the remote branch `spike/bh-jq2kyn-release-dry-run` until the migrations finish; delete it only in M5 or when the operator says so | It holds the dry run's workflow and files at their real paths (comment on `bh-2y1exo`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A10](#a10--the-release-dry-run-branch-is-kept-until-m5), [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim) |
+| 2026-12-02 · 12 | The wheel is the primary binary channel (platform wheels plus a pure wheel); the shim runs the payload by module; uv is a prerequisite for the standalone archives; the G4 offline bundle is deferred out of M1 | M1 re-plan (`bh-jvgomt`): the shim downloading its own uv was too costly (`bh-7yc7wi` review) | [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim), [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload) |
 
 ## Decision 1 — Rust, not Go
 
@@ -395,7 +396,9 @@ M3 decides whether the name moves to a binary wheel built with maturin `bindings
 makes it binary-only. The release dry run showed a `bindings = "bin"` wheel builds and installs
 ([`bh-jq2kyn` E9](../spikes/bh-jq2kyn-release-pipeline.md#e9-maturin-bindings--bin)). If the
 name moves, **the payload distribution must be renamed first**, or the shim's
-`uv pip install beadhive==<version>` installs the shim itself (amended, A6). Until then:
+`uv pip install beadhive==<version>` installs the shim itself (amended, A6; amended, A12: the
+shim never executes a `bh` console script, so that collision cannot occur, and the PyPI
+distribution becomes the primary binary channel from the first M1 release). Until then:
 
 - the shim is distributed as prebuilt, attested binaries (GitHub release assets, Homebrew
   bottles instead of today's from-source formula, and an installer), shipped in lockstep with the
@@ -812,6 +815,8 @@ decisions they change carry an "amended, A*n*" note in place.
   spawn-and-wait path. PyApp is rejected because it cannot express the lockstep refusals.
 - **M1 adds:** a first-run lock, a warm-path integrity policy, uv acquisition and a pinned Python
   minor version.
+- **Amended, A12:** uv acquisition is dropped for the wheel channel and replaced by a uv
+  prerequisite for the standalone archives; see [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim).
 
 ### A6 — release tooling: `dist build` in our own workflow
 
@@ -828,6 +833,9 @@ decisions they change carry an "amended, A*n*" note in place.
   - cargo-binstall is deferred;
   - `index.json` is vendored into the crate for `cargo publish`;
   - a maturin binary wheel is viable, but the payload distribution is renamed first.
+- **Amended, A12:** the rename-first rule is replaced, because the shim never executes a `bh`
+  console script; the wheel is now the primary binary channel. See
+  [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim).
 
 ### A7 — the plugin boundary is `bh-plugin/1`, option (a)
 
@@ -898,3 +906,55 @@ decisions they change carry an "amended, A*n*" note in place.
      and smoke-installed with no network in each release runner.
   4. **uv acquisition:** settled and recorded. The recommendation is a hash-pinned download on
      first run, with a `BH_UV` override and a `PATH` uv used only on a version match.
+
+  **Amended, A12:** condition 3 is deferred out of M1 and condition 4 is settled by A12 points 4
+  and 5 (a uv prerequisite, no self-download); G1 and G2 stand. See
+  [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim).
+
+### A12 — the wheel is the primary binary channel; uv is a prerequisite for the standalone shim
+
+- **Date and source:** 2026-12-02, operator decision in the M1 re-plan (`bh-jvgomt`), after
+  `bh-7yc7wi`'s review showed the cost of the shim downloading its own uv.
+- **What changes:**
+  - [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload) (the PyPI name and the
+    "rename the payload distribution first" rule);
+  - [A5](#a5--the-payload-bootstrapper-custom-on-uv-pyapp-rejected) ("M1 adds … uv acquisition");
+  - [A6](#a6--release-tooling-dist-build-in-our-own-workflow) (artifact families);
+  - [A11](#a11--m1-acceptance-conditions-from-the-partial-criteria) (conditions 3 and 4).
+  - `bh-e5v6fw` is resolved.
+- **The decision:**
+  1. **Primary channel.** From the first M1 release, the PyPI distribution `beadhive` publishes:
+     - platform wheels for the three supported targets, each carrying the Rust front door as
+       `bh` beside the Python payload;
+     - a pure `py3-none-any` wheel of the same version, with the Python `bh`, for every other
+       platform.
+
+     The other entry points stay Python until they are ported.
+  2. **The shim never executes a `bh` console script.** It runs the payload by module
+     (`python -m beadhive …`) in every channel. This replaces "rename the payload distribution
+     first": the collision E9 warned about cannot occur.
+  3. **In the wheel channel** the shim uses the interpreter of its own environment. Lockstep is
+     structural (one artifact): no per-version directory, stamp, first-run lock or uv.
+  4. **Standalone archives** (GitHub Release assets, Homebrew bottles) keep A5's bootstrapper
+     (per-version environments, stamp, refusals, lock). **uv is a prerequisite:** `BH_UV`, or a
+     `PATH` uv at or above a stated minimum, else exit 69 with an install hint. Homebrew declares
+     the dependency.
+  5. **The self-download of uv** (`bh-7yc7wi`, a hash-pinned first-run download) is kept in the
+     tree behind an off-by-default cargo feature. It is not built into releases or tested in the
+     gate. Reviving it is a future decision.
+  6. **A11 condition 3 (the G4 offline bundle) is deferred out of M1.** A11 condition 4 is
+     settled by points 4–5. G1 and G2 stand.
+- **Why:**
+  - Every command ported to Rust reaches every `uv tool install` user immediately, with almost
+    no distribution machinery.
+  - The shim carries no network, TLS or archive code.
+  - The rollback path Decision 7 wanted is kept: the pure wheel remains for every platform, and
+    the platform wheels can be yanked independently.
+- **Risk accepted:** on the three targets, `uv tool install beadhive` now installs the Rust front
+  door for every user at once. The shim delegates 100% of commands (static fallback share
+  296/296), and parity is pinned by the M2 oracle corpus and the wheel bead's smokes, so
+  behaviour is unchanged until commands are ported.
+- **Open points resolved:**
+  - the sdist stays pure Python;
+  - the uv minimum for the standalone channel is 0.12.1, a floor and not an exact match;
+  - the wheel build mechanism is decided and recorded in `bh-jvgomt.3`.
