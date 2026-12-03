@@ -127,7 +127,10 @@ def classify(resolved: Path, kind: str, in_tool_env: bool) -> str:
 
 def _fix_for(c: Candidate) -> str:
     if c.channel in EXPECTED_CHANNELS:
-        return "uv tool uninstall beadhive"
+        # `uv tool uninstall` acts on uv's default tool dir; a copy in another tool dir needs
+        # UV_TOOL_DIR pointed at its parent (the env root is `<tool dir>/beadhive`).
+        env_root = Path(c.identity).parent.parent
+        return f"UV_TOOL_DIR={env_root.parent} uv tool uninstall beadhive"
     if c.channel == HOMEBREW_SHIM:
         return "brew uninstall beadhive"
     if c.channel == STANDALONE_SHIM:
@@ -135,6 +138,11 @@ def _fix_for(c: Candidate) -> str:
     if "pipx" in _parts(Path(c.identity)):
         return "pipx uninstall beadhive"
     return f"remove {c.path} (or move its directory after the one you keep on PATH)"
+
+
+def _vkey(version: str) -> tuple:
+    """Sort key for dotted versions: numeric parts compare as numbers, others as text."""
+    return tuple((0, int(x), "") if x.isdigit() else (1, 0, x) for x in version.split("."))
 
 
 def _vtok(version: str | None) -> str | None:
@@ -256,8 +264,11 @@ def _version(resolved_or_path: Path, channel: str) -> str | None:
             return None
         if channel in EXPECTED_CHANNELS:
             env = resolved.parent.parent
-            for di in sorted(env.glob("lib/python*/site-packages/beadhive-*.dist-info")):
-                return di.name[len("beadhive-") : -len(".dist-info")]
+            found = [
+                di.name[len("beadhive-") : -len(".dist-info")]
+                for di in env.glob("lib/python*/site-packages/beadhive-*.dist-info")
+            ]
+            return max(found, key=_vkey) if found else None
     except OSError:
         return None
     return None

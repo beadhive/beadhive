@@ -211,3 +211,44 @@ def test_doctor_silent_when_wheel_wins_with_same_version(host, monkeypatch):
 def test_doctor_silent_without_duplicates(host, monkeypatch):
     _patched_path(monkeypatch, pd.detect([_wheel(host)], _probes()))
     assert doctor._duplicate_bh_warnings() == []
+
+
+def test_install_section_reports_a_non_warning_duplicate_in_json_and_text(
+    host, monkeypatch, capsys
+):
+    wheel, shim = _wheel(host), _shim(host)
+    _patched_path(monkeypatch, pd.detect([wheel, shim], _probes()))
+    data = doctor._data_install({})
+    dup = data["duplicate_bh"]
+    assert dup["duplicate"] and not dup["warn"]
+    assert dup["winner"] == str(wheel)
+    assert [c["path"] for c in dup["candidates"]] == [str(wheel), str(shim)]
+    assert dup["fixes"] == [f"{shim}: rm {shim}"]
+    doctor._render_install(data)
+    out = capsys.readouterr().out
+    assert "note: duplicate bh on PATH" in out and str(wheel) in out and f"fix: {shim}: rm" in out
+    assert "⚠ duplicate" not in out
+    assert doctor._duplicate_bh_warnings() == []
+
+
+def test_install_section_has_no_duplicate_key_value_for_one_bh(host, monkeypatch, capsys):
+    _patched_path(monkeypatch, pd.detect([_wheel(host)], _probes()))
+    data = doctor._data_install({})
+    assert data["duplicate_bh"] is None
+    doctor._render_install(data)
+    assert "duplicate bh" not in capsys.readouterr().out
+
+
+def test_highest_dist_info_version_wins_not_name_order(host):
+    env = host / "tools/beadhive"
+    for v in ("0.9.0", "0.43.0", "0.5.1"):
+        (env / f"lib/python3.12/site-packages/beadhive-{v}.dist-info").mkdir(parents=True)
+    wheel = _plant(host, "tools/beadhive/bin/bh", b"#!/bin/sh\n", "x", receipt=True)
+    assert pd._version(wheel, pd.WHEEL_PYTHON) == "0.43.0"
+
+
+def test_shadowed_wheel_in_another_tool_dir_gets_uv_tool_dir_prefix(host):
+    new = _wheel(host)
+    other = _plant(host, "alt-tools/beadhive/bin/bh", ELF, "bh 0.43.0", receipt=True)
+    rep = pd.detect([new, other], _probes())
+    assert rep.fixes == [f"{other}: UV_TOOL_DIR={host / 'alt-tools'} uv tool uninstall beadhive"]

@@ -1958,7 +1958,18 @@ def _data_install(cfg) -> dict:
         "pin": _source_pin(source),
         "legacy": _legacy_plane(),
         "repowise": repowise,
+        "duplicate_bh": _duplicate_bh_data(),
     }
+
+
+def _duplicate_bh_data() -> dict | None:
+    """The duplicate-`bh` report (bh-ej1845) for the Install section, or None when there is
+    only one `bh` on PATH. Never raises: a scan problem must not take doctor down."""
+    try:
+        report = path_duplicates.detect_on_path()
+    except Exception:
+        return None
+    return report.as_dict() if report.duplicate else None
 
 
 def _legacy_plane() -> dict | None:
@@ -2029,6 +2040,12 @@ def _render_install(d: dict) -> None:
     else:
         typer.echo("  ✓ installed snapshot matches source")
     _render_legacy_plane(d.get("legacy"))
+    dup = d.get("duplicate_bh")
+    if dup:
+        mark = "⚠" if dup["warn"] else "note:"
+        typer.echo(f"  {mark} duplicate bh on PATH — {dup['message']}")
+        for fix in dup["fixes"]:
+            typer.echo(f"    fix: {fix}")
     if d.get("repowise"):
         detail = d["repowise"]
         mark = "✓" if detail == "required command flags available" else "⚠"
