@@ -401,10 +401,19 @@ class HttpSource:
         raise CatalogError("no release-manifest attestation is recorded for this wheel")
 
     def wheel(self, version: str) -> bytes:
+        """The version's PURE wheel (`py3-none-any`). From the first M1 release PyPI also lists a
+        platform wheel per target (ADR A12); they carry the same `beadhive/` bytes, so the same
+        measured digest, but the release-manifest attestation's subject is the pure wheel
+        (bh-lnjw6p), and a sha256 mismatch on any other would refuse the import."""
         meta = json.loads(self._get(f"{self.pypi_url}/{version}/json", 4 * 1024 * 1024))
-        wheels = [item for item in meta.get("urls", []) if item.get("packagetype") == "bdist_wheel"]
+        wheels = [
+            item
+            for item in meta.get("urls", [])
+            if item.get("packagetype") == "bdist_wheel"
+            and str(item.get("filename", "")).endswith("-py3-none-any.whl")
+        ]
         if len(wheels) != 1:
-            raise CatalogError("PyPI does not list exactly one wheel for this version")
+            raise CatalogError("PyPI does not list exactly one pure wheel for this version")
         return self._get(str(wheels[0]["url"]), _MAX_WHEEL_BYTES)
 
 
