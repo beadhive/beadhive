@@ -61,12 +61,23 @@ missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/s
 --sync` and commit the result whenever a wire release lands (it changes `index.json` and
 `latest`) or `native-owned.json` changes**; the check tells you when you forgot.
 
-`just rust-package` (`cargo package -p beadhive --locked`, which also builds the tarball) is the
-crates.io dry run and is the release workflow's per-tag step. The manifest keeps `publish = false`,
-which `cargo publish` refuses even with `--dry-run`, so nothing can be published by accident. To
-publish (operator call only, `beadhive` is the only crate name): set `publish = ["crates-io"]` in
-`crates/beadhive/Cargo.toml` in the release commit, run `cargo publish --dry-run -p beadhive`, then
-publish with the operator's credentials (name, ownership and Trusted Publishing: bh-infra-pyb).
+Two forms of the crates.io dry run, neither of which can publish:
+
+- **Local / gate:** `just rust-package` runs the sync check and `cargo package -p beadhive
+  --locked`, which also builds the tarball. It works with the repo's `publish = false`.
+- **Release workflow:** the `crate-dry-run` job runs on every `v*` tag and every rehearsal, with
+  `contents: read`, no registry token and no environment. `cargo publish` refuses `publish = false`
+  even with `--dry-run`, so the job first patches its own ephemeral checkout to `publish =
+  ["crates-io"]` (a guarded `sed` that fails if the line is absent or the patch did not apply),
+  then runs the literal `cargo publish --dry-run -p beadhive --locked --allow-dirty`. It aborts
+  before upload. `publish` (PyPI) `needs` it, so a drifted crate blocks the release.
+
+The repo manifest keeps `publish = false`, and the workflow has no real crates.io publish.
+
+**Operator note, 2026-12-03: no crates.io publish until a significant share of the Rust port is
+validated.** When that call comes (operator only; `beadhive` is the only crate name), set
+`publish = ["crates-io"]` in `crates/beadhive/Cargo.toml` in the release commit and publish with
+the operator's credentials (name, ownership and Trusted Publishing: bh-infra-pyb).
 
 ## Cargo workspace and artifacts (bh-3f1xw5)
 

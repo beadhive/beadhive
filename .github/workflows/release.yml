@@ -587,10 +587,49 @@ jobs:
           done < <(python3 scripts/release-assets.py check --version "$version" --paths release)
           exit "$fail"
 
+  # The crates.io dry run (bh-ajspqt): the LITERAL `cargo publish --dry-run`, on every tag and
+  # rehearsal, so a crate that drifted (an unvendored build input, a packaging error) fails the
+  # release before PyPI. It publishes nothing: no registry token exists in this job, only
+  # `contents: read`, and `--dry-run` aborts before upload. The repo keeps `publish = false`, which
+  # cargo refuses even for a dry run, so the ephemeral checkout is patched first. There is NO real
+  # crates.io publish in this workflow; that stays an operator step (docs/RELEASE-BUMP.md).
+  crate-dry-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          command -v rustup >/dev/null || { echo "::error::rustup is not on this runner image; the release does not install it with curl | sh"; exit 1; }
+          rustup show active-toolchain || rustup toolchain install
+
+      - name: Vendored crate inputs equal their sources
+        run: python3 scripts/sync-crate-vendor.py --check
+
+      - name: Allow the dry run in this ephemeral checkout only
+        run: |
+          set -euo pipefail
+          grep -qx 'publish = false' crates/beadhive/Cargo.toml \
+            || { echo "::error::crates/beadhive/Cargo.toml has no 'publish = false' line to patch"; exit 1; }
+          sed -i 's/^publish = false$/publish = ["crates-io"]/' crates/beadhive/Cargo.toml
+          grep -qx 'publish = \["crates-io"\]' crates/beadhive/Cargo.toml \
+            || { echo "::error::the publish patch did not apply"; exit 1; }
+
+      - name: cargo publish --dry-run (nothing is uploaded)
+        run: cargo publish --dry-run -p beadhive --locked --allow-dirty
+
   # The point of no return, and the all-or-nothing gate: it needs EVERY family built, smoked,
   # attested and verified, and runs only in release mode (a `v*` tag, not a rehearsal).
   publish:
-    needs: [build, shim-build, shim-global, shim-smoke, attest-artifacts, verify]
+    needs: [build, shim-build, shim-global, shim-smoke, attest-artifacts, verify, crate-dry-run]
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.rehearsal)
     runs-on: ubuntu-latest
     environment: pypi-prod
