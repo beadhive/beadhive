@@ -52,7 +52,9 @@ jobs:
           persist-credentials: false
       # rustup reads rust-toolchain.toml (the one pin) and installs it on first use.
       - name: Toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          command -v rustup >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
+          rustup show active-toolchain || rustup toolchain install
       - name: Fidelity suite, exec and spawn modes
         # Few threads: every test starts several processes, and a pty test per run.
         run: cargo test -p beadhive --test fidelity --locked -- --test-threads 4

@@ -22,6 +22,17 @@
 //!    they are.
 //!
 //! SIGPIPE: see [`SIGPIPE_POLICY`].
+//!
+//! Known limits of the spawn path (each pinned by `tests/fidelity.rs` where it can be):
+//!
+//! - `std::process::Command` clears the signal mask in the child, so a caller that
+//!   blocked a signal does not pass the block on.
+//! - Re-raising a core-dumping signal (QUIT, SEGV, ABRT) after the child died of it makes
+//!   the shim dump core too, as the child did.
+//! - The shim catches INT and HUP to forward them, which replaces a caller's ignore of
+//!   them (`nohup bh`, or `bh &` from a script): the child starts with the default.
+//!   `exec` keeps the ignore.
+//! - `kill` and `killpg` look alike, so a group signal can reach the child twice.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -186,6 +197,7 @@ impl SignalOrigin {
 #[cfg(unix)]
 mod signals {
     use std::process::Child;
+    use std::sync::mpsc::{channel, Sender};
     use std::thread;
 
     use rustix::process::{kill_process, Pid, Signal};
@@ -210,39 +222,40 @@ mod signals {
     }
 
     /// Catches the forwarded signals from before the child starts (so none can kill the
-    /// shim while it is starting the child) and hands them to a thread once the child
-    /// exists. Signals that arrive in between wait in `signal-hook`'s pipe.
+    /// shim while it is starting the child). The forwarding thread is started first,
+    /// so a failure to start it is an error before any child exists; it waits for the
+    /// child's pid, and signals that arrive meanwhile wait in `signal-hook`'s pipe.
     pub(super) struct Forwarder {
-        signals: SignalsInfo<WithOrigin>,
+        pid: Sender<Pid>,
     }
 
     impl Forwarder {
         pub(super) fn install() -> std::io::Result<Self> {
-            Ok(Self {
-                signals: SignalsInfo::<WithOrigin>::new(FORWARDED)?,
-            })
-        }
-
-        pub(super) fn start(self, child: &Child) {
-            let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
-                return;
-            };
-            let Self { mut signals } = self;
+            let mut signals = SignalsInfo::<WithOrigin>::new(FORWARDED)?;
+            let (pid, child) = channel::<Pid>();
             // Detached on purpose: it ends with the process, right after `wait` returns.
-            let _ = thread::Builder::new()
+            thread::Builder::new()
                 .name("bh-signal-forward".into())
                 .spawn(move || {
+                    let Ok(pid) = child.recv() else { return };
                     for origin in signals.forever() {
                         let seen = SignalOrigin {
                             sent_by_process: matches!(origin.cause, Cause::Sent(_)),
-                            has_sender: origin.process.is_some(),
+                            has_sender: origin.process.is_some_and(|p| p.pid != 0),
                         };
                         if let (true, Some(sig)) = (seen.should_forward(), named(origin.signal)) {
                             // The child may already be gone (ESRCH); nothing to do then.
                             let _ = kill_process(pid, sig);
                         }
                     }
-                });
+                })?;
+            Ok(Self { pid })
+        }
+
+        pub(super) fn start(self, child: &Child) {
+            if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+                let _ = self.pid.send(pid);
+            }
         }
     }
 

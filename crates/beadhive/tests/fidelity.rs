@@ -2,7 +2,7 @@
 //! three ways, DIRECT (the payload entry point itself, the reference), through the shim's
 //! default EXEC, and through its SPAWN-and-wait path, and the shim runs must equal the
 //! direct run: exit codes, stdout and stderr bytes, stdin, a terminal, signals by pid, by
-//! process group and typed on a pty, bh-mcp's stdio, the SessionStart hook scripts,
+//! process group and typed on a pty, bh-mcp's stdio, the `SessionStart` hook scripts,
 //! SIGPIPE, the loop guard.
 //!
 //! The payload is `fixtures/probe.py` under every entry-point name (so no real beadhive
@@ -254,6 +254,15 @@ impl Running {
         self.stdin = None;
         self.child.wait().unwrap()
     }
+
+    /// Waits for the child while STILL holding its stdin, and only then drops it. For a
+    /// run ended by a signal: closing stdin first would let a payload blocked on it
+    /// see EOF and exit 0 before a forwarded signal lands.
+    fn finish_holding_stdin(mut self) -> ExitStatus {
+        let status = self.child.wait().unwrap();
+        self.stdin = None;
+        status
+    }
 }
 
 fn signal_of(num: i32) -> Signal {
@@ -305,7 +314,7 @@ fn signalled(
         Aim::Group => kill_process_group(run.pid(), signal_of(sig)).unwrap(),
     }
     if scenario != "wait" {
-        return (None, run.finish());
+        return (None, run.finish_holding_stdin());
     }
     run.expect(&format!("got {}", name_of(sig)));
     run.send("done\n");
@@ -447,7 +456,9 @@ fn a_closed_stdin_is_end_of_file_not_an_error() {
     let rig = Rig::new("nullin");
     for mode in ALL_MODES {
         let mut cmd = rig.command(mode, "bh", &[("PROBE", "stdin")]);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         let out = spawning(|| cmd.output()).unwrap();
         assert_eq!(stdout(&out).split(' ').next(), Some("len=0"), "{mode:?}");
         assert_eq!(out.status.code(), Some(0));
@@ -676,7 +687,7 @@ fn an_idle_bh_mcp_dies_of_sigterm_as_the_payload_does() {
         let run = Running::start(rig.command(mode, "bh-mcp", &[("PROBE", "mcp-idle")]));
         run.expect("ready");
         kill_process(run.pid(), Signal::TERM).unwrap();
-        assert_eq!(run.finish().signal(), Some(TERM), "{mode:?}");
+        assert_eq!(run.finish_holding_stdin().signal(), Some(TERM), "{mode:?}");
     }
 }
 

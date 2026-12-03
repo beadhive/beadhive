@@ -38,7 +38,7 @@ tar = { version = "0.4.46", default-features = false, optional = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
 
 # Unix-only, on purpose (ADR Decision 2 item 6): signal forwarding for the spawn-and-wait path.
-# The Windows alternative is recorded in docs/design/shim-process-fidelity.md (a console control
+# The Windows alternative is recorded in the TODO(bh-0mq18t) in src/process.rs and ADR Decision 2 (a console control
 # handler and a job object, behind the same `process` abstraction).
 [target.'cfg(unix)'.dependencies]
 # `extended-siginfo` gives each delivery's origin (`si_code`), so a signal the kernel sent for a
