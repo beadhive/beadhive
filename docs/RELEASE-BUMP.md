@@ -63,7 +63,7 @@ missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/s
 
 Two forms of the crates.io dry run, neither of which can publish:
 
-- **Local / gate:** `just rust-package` runs the sync check and `cargo package -p beadhive
+- **Local:** `just rust-package` runs the sync check and `cargo package -p beadhive
   --locked`, which also builds the tarball. It works with the repo's `publish = false`.
 - **Release workflow:** the `crate-dry-run` job runs on every `v*` tag and every rehearsal, with
   `contents: read`, no registry token and no environment. `cargo publish` refuses `publish = false`
@@ -86,7 +86,7 @@ reports both. A mismatch is the one thing the preview refuses (exit 1, after eve
 printed); a tree with no Cargo workspace reports "pyproject only". It also lists the files a
 release of that version publishes (ADR A12): the pure wheel, one platform wheel per target
 (x86_64 and aarch64 Linux manylinux, aarch64 macOS), the sdist, the standalone shim archives,
-their shell installer and the checksum list.
+their shell installer, the checksum list and one Homebrew bottle per target.
 `release_artifacts.expected_artifacts(version)` is that list. `bh release recover` and the
 release-metadata carry-forward both treat `Cargo.toml` and `Cargo.lock` as release files, and
 the carry-forward only when the bump moved nothing but the version in them.
@@ -112,13 +112,36 @@ the carry-forward only when the bump moved nothing but the version in them.
   the just-built wheels. The installer puts `bh` in `~/.beadhive/bin` (operator, 2026-12-03);
   `BEADHIVE_INSTALL_DIR=<dir>` overrides it and installs flat, as `<dir>/bh` (no `bin/` below
   it).
-- `attest-artifacts` gives all ten files build provenance (`scripts/release-assets.py check`
+- `shim-bottles` repacks each archive into its Homebrew bottle on one Linux runner
+  (`scripts/brew-bottle.py`; tags `x86_64_linux`, `arm64_linux`, `arm64_sonoma`, cellar
+  `:any_skip_relocation`), and writes the formula data: the version, the bottles' `root_url`
+  (this tag's GitHub Release) and hashes, the checksum list, and each archive. `manifest` refuses
+  unless `sha256.sum` lists each archive with the hash its bottle was made from.
+- `attest-artifacts` gives all thirteen files build provenance (`scripts/release-assets.py check`
   first), and `verify` runs `gh attestation verify --source-ref "$GITHUB_REF"` on each. Users
   verify a release asset with `--source-ref refs/tags/v<version>`, so a rehearsal's
   attestations never pass as a release's.
 - `publish` needs all of the above, so a tag ships every family or none; then
-  `github-release` (archives, installer, checksum list), the release-manifest `attest` (pure
-  wheel), `mcp-registry`, `homebrew-tap` and `latest`.
+  `github-release` (archives, installer, checksum list, bottles: 8 assets), the release-manifest
+  `attest` (pure wheel), `mcp-registry`, `homebrew-tap` and `latest`. `homebrew-tap` also needs
+  `github-release`, because the formula pours the bottles from it: it dispatches
+  `beadhive-release` to `beadhive/homebrew-tap` with the formula data as the payload (read from
+  the `shim-bottles` artifact through a file), and the tap's `bump.yml` renders the formula.
+
+**Homebrew notes (bh-3tjsnq).**
+
+- The formula (in `beadhive/homebrew-tap`) pours the STANDALONE shim and declares `depends_on
+  "uv"`; the first `bh` of each version installs the payload with brew's uv. Nothing is built or
+  bottled in the tap. macOS is arm64 only; `arm64_sonoma` pours on Sonoma and every later
+  release, and an older Apple Silicon Mac installs the same binary from the archive.
+- The Linux bottles need host glibc 2.34 or newer, the same floor as the archives (built in
+  `manylinux_2_34`).
+- Users upgrading from the old from-source virtualenv formula (0.16.3) are left with its build
+  and runtime dependencies (`python@3.13`, `rust`, `openssl@3`, `libyaml`) as orphans;
+  `brew autoremove` clears them.
+- Follow-up, not done for speed: a per-runner bottle-POUR smoke in `shim-smoke`. The repack and
+  pour were proved locally on bh-3tjsnq (Homebrew 7.0.18, Linux x86_64); how the tap tests and
+  lands a bump PR is the tap's process (an operator decision).
 
 **Rehearsal.** A push to a `release-rehearsal/**` branch, or `gh workflow run release.yml --ref
 <ref>` (its `rehearsal` input defaults to true), runs every build, attest, verify and smoke job

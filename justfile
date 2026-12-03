@@ -305,7 +305,8 @@ rust-build:
 # (cargo's own verify step), so an input that is not packaged fails here. This is deliberately
 # `cargo package`, not `cargo publish --dry-run`: the manifest keeps `publish = false`, which
 # `cargo publish` refuses even with --dry-run. Nothing here uploads or needs a token. A real
-# publish is an operator step (docs/RELEASE-BUMP.md, "Publishing the crate").
+# publish is an operator step (docs/RELEASE-BUMP.md, "Vendored crate inputs and publishing the
+# crate").
 rust-package:
     #!/usr/bin/env bash
     set -euo pipefail

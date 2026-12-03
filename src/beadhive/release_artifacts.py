@@ -15,6 +15,9 @@ ASSUMPTIONS, each of which a later bead may tighten:
 * The GitHub Release also carries cargo-dist's shell installer `<crate>-installer.sh` and its
   unified checksum list `sha256.sum` (bh-lnjw6p). The release workflow attests, verifies and
   publishes exactly this set (`scripts/release-assets.py check`).
+* It also carries one Homebrew bottle per target, `<crate>-<v>.<tag>.bottle.tar.gz`, repacked
+  from that target's archive (`scripts/brew-bottle.py`, bh-3tjsnq); the tap's formula pours them
+  from the release.
 """
 
 from __future__ import annotations
@@ -37,9 +40,21 @@ _WHEEL_PLATFORM = {
 }
 
 
+#: Target triple -> Homebrew bottle tag (scripts/brew-bottle.py `TARGETS` holds the same table;
+#: tests/test_brew_bottle.py keeps the two equal). One macOS tag: Homebrew pours it on that
+#: release and every later one.
+BOTTLE_TAGS = {
+    "x86_64-unknown-linux-gnu": "x86_64_linux",
+    "aarch64-unknown-linux-gnu": "arm64_linux",
+    "aarch64-apple-darwin": "arm64_sonoma",
+}
+
+
 @dataclass(frozen=True)
 class Artifact:
-    kind: str  # "wheel", "wheel-pure", "sdist", "shim-archive", "shim-installer", "shim-checksums"
+    # "wheel", "wheel-pure", "sdist", "shim-archive", "shim-installer", "shim-checksums",
+    # "shim-bottle"
+    kind: str
     target: str  # a TARGETS triple, or "" for the target-independent artifacts
     pattern: str  # fnmatch pattern for the file name
 
@@ -60,4 +75,10 @@ def expected_artifacts(version: str, project: str = "beadhive") -> tuple[Artifac
         *(Artifact("shim-archive", target, f"{project}-{target}.tar.xz") for target in TARGETS),
         Artifact("shim-installer", "", f"{project}-installer.sh"),
         Artifact("shim-checksums", "", "sha256.sum"),
+        *(
+            Artifact(
+                "shim-bottle", target, f"{project}-{version}.{BOTTLE_TAGS[target]}.bottle.tar.gz"
+            )
+            for target in TARGETS
+        ),
     )

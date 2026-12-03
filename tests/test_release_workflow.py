@@ -95,7 +95,8 @@ def test_publish_is_pinned_trusted_publishing_with_explicit_attestations() -> No
 def test_downstream_release_jobs_wait_for_attested_publish() -> None:
     jobs = _workflow()["jobs"]
 
-    assert jobs["homebrew-tap"]["needs"] == "publish"
+    # The tap formula pours the bottles from this tag's GitHub Release (bh-3tjsnq).
+    assert jobs["homebrew-tap"]["needs"] == ["publish", "github-release"]
     assert jobs["latest"]["needs"] == "publish"
 
 
@@ -248,7 +249,15 @@ PINNED_ACTIONS = {
 }
 
 #: The jobs that build, check and smoke: they run in a rehearsal and may only read.
-BUILD_FAMILY = ("build", "shim-build", "shim-global", "shim-smoke", "verify", "crate-dry-run")
+BUILD_FAMILY = (
+    "build",
+    "shim-build",
+    "shim-global",
+    "shim-smoke",
+    "shim-bottles",
+    "verify",
+    "crate-dry-run",
+)
 #: The jobs that publish something; each must be downstream of the guarded `publish`.
 PUBLISHING = ("github-release", "attest", "mcp-registry", "homebrew-tap", "latest")
 
@@ -374,6 +383,7 @@ def test_publish_needs_every_family_and_runs_only_for_a_release_tag() -> None:
         "shim-build",
         "shim-global",
         "shim-smoke",
+        "shim-bottles",
         "attest-artifacts",
         "verify",
         "crate-dry-run",
@@ -473,6 +483,13 @@ def test_every_artifact_is_attested_then_verified_in_the_workflow() -> None:
     attest = jobs["attest-artifacts"]
     signed = next(s for s in attest["steps"] if _uses(s, "actions/attest"))
     assert _step_index(attest, "release-assets.py check") < attest["steps"].index(signed)
+    # The bottles are release artifacts too: received, checked, attested (`*.tar.gz`), verified.
+    assert "shim-bottles" in _needs(attest)
+    for job in (attest, jobs["verify"]):
+        received = next(s for s in job["steps"] if _uses(s, "actions/download-artifact"))
+        assert received["with"]["pattern"] == (
+            "{python-distributions,platform-wheel-*,shim-archive-*,shim-global,shim-bottles}"
+        )
     assert signed["with"] == {
         "subject-path": (
             "release/*.whl\nrelease/*.tar.gz\nrelease/*.tar.xz\n"
@@ -500,9 +517,12 @@ def test_the_installer_must_pin_every_archive_and_the_release_carries_them() -> 
     commands = _commands(release)
     assert _needs(release) == ["publish"]
     assert (
-        "files=(assets/beadhive-*.tar.xz assets/beadhive-installer.sh assets/sha256.sum)"
-        in commands
+        "files=(assets/beadhive-*.tar.xz assets/beadhive-installer.sh assets/sha256.sum\n"
+        "  assets/beadhive-*.bottle.tar.gz)" in commands
     )
+    assert "if (( ${#files[@]} != 8 )); then" in commands
+    received = next(s for s in release["steps"] if _uses(s, "actions/download-artifact"))
+    assert received["with"]["pattern"] == "{shim-archive-*,shim-global,shim-bottles}"
     assert "--verify-tag" in commands
     assert "(cd assets && sha256sum -c sha256.sum)" in commands
     assert "--source-ref refs/tags/${{ github.ref_name }}" in release["env"]["NOTES"]
@@ -628,3 +648,144 @@ def test_the_crates_io_dry_run_is_literal_tokenless_and_never_publishes() -> Non
     assert _step_index(job, "sync-crate-vendor.py --check") < _step_index(job, "sed -i")
     # the repo manifest itself still refuses publication
     assert "publish = false" in (ROOT / "crates" / "beadhive" / "Cargo.toml").read_text()
+
+
+# --- Homebrew bottles and the tap dispatch (bh-3tjsnq) -----------------------------------------
+
+
+def test_the_bottles_are_repacked_from_the_archives_on_one_runner_and_transferred() -> None:
+    job = _workflow()["jobs"]["shim-bottles"]
+    assert _needs(job) == ["shim-build", "shim-global"]
+    assert job["runs-on"] == "ubuntu-24.04"
+    commands = _commands(job)
+    loop = re.search(r"for target in ([^;]+); do", commands)
+    assert loop is not None and set(loop.group(1).split()) == _targets()
+    assert 'scripts/brew-bottle.py bottle --archive "distrib/beadhive-${target}.tar.xz"' in commands
+    assert "--checksums distrib/sha256.sum bottles/*.bottle.json > bottles/formula-data.json" in (
+        commands
+    )
+    assert 'release="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${version}"' in (
+        commands
+    )
+    upload = next(s for s in job["steps"] if _uses(s, "actions/upload-artifact"))
+    assert upload["with"]["name"] == "shim-bottles"
+    assert upload["with"]["path"] == "bottles/*.bottle.tar.gz\nbottles/formula-data.json\n"
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_the_tap_dispatch_carries_the_formula_data_after_the_github_release() -> None:
+    job = _workflow()["jobs"]["homebrew-tap"]
+    assert job["permissions"] == {"contents": "read"}
+    received = next(s for s in job["steps"] if _uses(s, "actions/download-artifact"))
+    assert received["with"] == {"name": "shim-bottles", "path": "bottles"}
+    built = _step_index(job, '"event_type": "beadhive-release"')
+    sent = _step_index(job, "gh api repos/beadhive/homebrew-tap/dispatches")
+    minted = next(
+        i for i, s in enumerate(job["steps"]) if _uses(s, "actions/create-github-app-token")
+    )
+    assert built < minted < sent
+    dispatch = job["steps"][sent]
+    assert dispatch["run"] == (
+        'gh api repos/beadhive/homebrew-tap/dispatches --input "$RUNNER_TEMP/dispatch.json"'
+    )
+    assert dispatch["env"] == {"GH_TOKEN": "${{ steps.app-token.outputs.token }}"}
+    # The app-token pattern: secrets only in the mint step, narrowed to the tap's contents.
+    token = job["steps"][minted]["with"]
+    assert token["repositories"] == "homebrew-tap"
+    assert token["permission-contents"] == "write"
+    for i, step in enumerate(job["steps"]):
+        if i != minted:
+            assert "secrets." not in str(step)
+    # The payload never enters the script text: it is read from the artifact's file.
+    assert "client_payload[" not in _commands(job)
+    assert "${{" not in job["steps"][built]["run"]
+
+
+def _fake_archive(path: Path, target: str) -> None:
+    import io
+    import struct
+    import tarfile
+
+    binary = (
+        b"\xcf\xfa\xed\xfe" + struct.pack("<I", 0x0100000C)
+        if target.endswith("apple-darwin")
+        else b"\x7fELF\x02\x01\x01"
+        + b"\x00" * 11
+        + struct.pack("<H", 62 if target.startswith("x86_64") else 183)
+    ) + b"\x00" * 64
+    top = f"beadhive-{target}"
+    with tarfile.open(path, "w:xz") as tar:
+        for name, data, mode in ((f"{top}/bh", binary, 0o755), (f"{top}/LICENSE", b"MIT\n", 0o644)):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode, info.mtime = len(data), mode, 1_796_286_154
+            tar.addfile(info, io.BytesIO(data))
+
+
+def _run_bottles_then_dispatch(root: Path, tag: str):
+    """Run shim-bottles' repack step, then homebrew-tap's dispatch-building step, extracted from
+    the YAML, on synthetic archives: the formula data the tap receives is what the bottles were
+    made from."""
+    import hashlib
+    import os
+    import subprocess
+
+    jobs = _workflow()["jobs"]
+    repack = next(s for s in jobs["shim-bottles"]["steps"] if "brew-bottle.py" in str(s.get("run")))
+    build = jobs["homebrew-tap"]["steps"][_step_index(jobs["homebrew-tap"], "beadhive-release")]
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts" / "brew-bottle.py", root / "scripts" / "brew-bottle.py")
+    (root / "pyproject.toml").write_text('[project]\nversion = "0.43.0"\n')
+    distrib = root / "distrib"
+    distrib.mkdir()
+    sums = []
+    for target in sorted(_targets()):
+        archive = distrib / f"beadhive-{target}.tar.xz"
+        _fake_archive(archive, target)
+        sums.append(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}")
+    (distrib / "sha256.sum").write_text("\n".join(sums) + "\n\n")
+    env = {**os.environ, "GITHUB_REPOSITORY": "beadhive/beadhive", "RUNNER_TEMP": str(root)}
+    first = subprocess.run(
+        ["bash", "-e", "-c", repack["run"]], cwd=root, env=env, capture_output=True, text=True
+    )
+    assert first.returncode == 0, first.stderr
+    return subprocess.run(
+        ["bash", "-e", "-c", build["run"]],
+        cwd=root,
+        env={**env, "VERSION": tag},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_dispatch_is_the_bottles_formula_data_for_this_tag(tmp_path: Path) -> None:
+    import json
+
+    sent = _run_bottles_then_dispatch(tmp_path / "ok", "v0.43.0")
+    assert sent.returncode == 0, sent.stderr
+    dispatch = json.loads((tmp_path / "ok" / "dispatch.json").read_text())
+    assert dispatch["event_type"] == "beadhive-release"
+    data = dispatch["client_payload"]
+    release = "https://github.com/beadhive/beadhive/releases/download/v0.43.0"
+    assert data["version"] == "0.43.0"
+    assert data["root_url"] == release
+    assert data["checksums"]["url"] == f"{release}/sha256.sum"
+    bottles = tmp_path / "ok" / "bottles"
+    for tag, sha in data["bottles"].items():
+        made = bottles / f"beadhive-0.43.0.{tag}.bottle.tar.gz"
+        assert _sha256_of(made) == sha
+    assert set(data["archives"]) == _targets()
+    # repository_dispatch allows at most 10 top-level client_payload properties
+    assert len(data) <= 10
+
+    wrong = _run_bottles_then_dispatch(tmp_path / "wrong", "v0.43.1")
+    assert wrong.returncode == 1
+    assert "formula data is for 0.43.0, the tag is 0.43.1" in wrong.stderr
+    assert not (tmp_path / "wrong" / "dispatch.json").exists()
+
+
+def _sha256_of(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()

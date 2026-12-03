@@ -30,6 +30,9 @@ RELEASE = [
     "beadhive-aarch64-apple-darwin.tar.xz",
     "beadhive-installer.sh",
     "sha256.sum",
+    "beadhive-1.2.3.x86_64_linux.bottle.tar.gz",
+    "beadhive-1.2.3.arm64_linux.bottle.tar.gz",
+    "beadhive-1.2.3.arm64_sonoma.bottle.tar.gz",
 ]
 
 
@@ -51,6 +54,9 @@ def test_the_full_set_matches_one_file_per_artifact(tmp_path: Path) -> None:
             # cargo-dist's sidecars ride along and are not release assets.
             "x86_64-unknown-linux-gnu-dist-manifest.json",
             "beadhive-x86_64-unknown-linux-gnu.tar.xz.sha256",
+            # brew-bottle.py's per-bottle description and the tap's formula data.
+            "beadhive-1.2.3.x86_64_linux.bottle.json",
+            "formula-data.json",
         ],
     )
     files = sorted(p for p in root.rglob("*") if p.is_file())
@@ -70,6 +76,11 @@ def test_the_full_set_matches_one_file_per_artifact(tmp_path: Path) -> None:
         ),
         ([*RELEASE, "beadhive-1.2.2-py3-none-any.whl"], "unexpected beadhive-1.2.2-py3"),
         ([*RELEASE, "source.tar.gz"], "unexpected source.tar.gz"),
+        ([n for n in RELEASE if "arm64_linux" not in n], "missing beadhive-1.2.3.arm64_linux"),
+        (
+            [*RELEASE, "beadhive-1.2.3.arm64_sequoia.bottle.tar.gz"],
+            "unexpected beadhive-1.2.3.arm64_sequoia.bottle.tar.gz",
+        ),
     ],
 )
 def test_a_gap_a_double_or_a_stray_is_refused(

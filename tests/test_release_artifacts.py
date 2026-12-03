@@ -55,4 +55,18 @@ def test_the_github_release_carries_the_installer_and_the_checksum_list_once() -
     arts = expected_artifacts("1.2.3")
     assert [a.pattern for a in arts if a.kind == "shim-installer"] == ["beadhive-installer.sh"]
     assert [a.pattern for a in arts if a.kind == "shim-checksums"] == ["sha256.sum"]
-    assert len(arts) == 10
+    assert len(arts) == 13
+
+
+def test_the_github_release_carries_one_homebrew_bottle_per_target() -> None:
+    bottles = {a.target: a for a in _by_kind("1.2.3", "shim-bottle")}
+    assert set(bottles) == set(TARGETS)
+    assert (
+        bottles["x86_64-unknown-linux-gnu"].pattern == "beadhive-1.2.3.x86_64_linux.bottle.tar.gz"
+    )
+    assert (
+        bottles["aarch64-unknown-linux-gnu"].pattern == "beadhive-1.2.3.arm64_linux.bottle.tar.gz"
+    )
+    assert bottles["aarch64-apple-darwin"].pattern == "beadhive-1.2.3.arm64_sonoma.bottle.tar.gz"
+    sdist = _by_kind("1.2.3", "sdist")[0]
+    assert not any(sdist.matches(b.pattern) for b in bottles.values())
