@@ -108,7 +108,9 @@ HINTS = {
     "(an HQ administrator must resolve the duplicate), or hq-service's operator publication "
     "account lacking UPDATE on hq_principal_registry (new in hq-service v0.1.8: on the runtime "
     "database, GRANT UPDATE ON hq_principal_registry to that account, as hq-service's "
-    "deploy/README.md lists for both trusted and signed fleets), then rebind again",
+    "deploy/README.md lists for both trusted and signed fleets), then rebind again. Only "
+    "hq-service v0.1.8 refuses this way: v0.1.9 (bh-hq-2n6v) keeps the frame's principal and "
+    "moves no route, so upgrading to it (with every frame on bh 0.44.2 or later) also clears it",
 }
 
 
@@ -207,8 +209,9 @@ def rebind(plane, *, expected, operator_key, duration=None, ceiling=None, frame=
 def _route_guard(plane, frame, seen):
     """The vet a frame rebind's plan passes before anything is signed or applied (bh-vjfwrc):
     a rebind that renames (or may rename) the frame's SQL principal is refused unless
-    hq-service says it carries the frame's registry route (``routes_carried``, hq-service
-    v0.1.8, bh-hq-c9s), so an older service can never orphan the frame; and so is a plan whose
+    hq-service says it keeps the principal (``principals_kept``, hq-service v0.1.9,
+    bh-hq-2n6v) or carries the frame's registry route (``routes_carried``, v0.1.8,
+    bh-hq-c9s), so an older service can never orphan the frame; and so is a plan whose
     service would carry a route to another principal than bh derives. The judged change is
     left in ``seen`` for the caller to report after the apply."""
 
@@ -278,10 +281,11 @@ def rebind_plan(plane, *, expected="", duration=None, ceiling=None, frame=None):
     """``bh hq authority rebind --plan`` on the api plane: the service's rebind plan, nothing
     written, no key and no ``--confirm`` (bh-hb75g). ``summary`` carries ``config_head_before``
     / ``config_head_after`` / ``config_moved`` and, with ``--frame``, the grant's
-    ``config_revision_before`` / ``config_revision_after`` and (hq-service v0.1.8, bh-hq-c9s)
-    ``routes_carried``. With ``--frame`` the result also shows ``principal_before`` /
-    ``principal_after`` (computed here with ``sql_principal``), whether the principal changes,
-    the Gateway re-point that change needs and, against an hq-service that does not carry
+    ``config_revision_before`` / ``config_revision_after`` and either (hq-service v0.1.9,
+    bh-hq-2n6v) ``principals_kept`` or (v0.1.8, bh-hq-c9s) ``routes_carried``. With ``--frame``
+    the result also shows ``principal_before`` / ``principal_after`` (the kept principal, or
+    computed here with ``sql_principal``), whether the principal changes, the Gateway re-point
+    a v0.1.8 rename needs and, against an hq-service that neither keeps principals nor carries
     routes, the refusal the apply would meet (:mod:`beadhive.hq_rebind_principal`). With
     ``expected`` the plan must have been made at that authority head."""
     request = _request(duration, ceiling, frame=frame)

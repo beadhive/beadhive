@@ -455,7 +455,7 @@ def authority_cmd(
                     if kept:
                         # bh-witi14: SQL-only-fleet rebind; the grant now derives another name
                         # but the frame keeps its provisioned principal.
-                        from .hq_rebind_principal import MINT_ONCE
+                        from .hq_rebind_principal import KEEP_RELEASE
 
                         pairs = ", ".join(
                             f"{move['slot']} {move['principal_before']} -> "
@@ -465,12 +465,13 @@ def authority_cmd(
                         typer.echo(
                             f"⚠ frame {frame}: the rebind changed the principal its grant "
                             f"derives ({pairs}), but the frame keeps its provisioned principal "
-                            "(account, registry row and tables did not move). It cannot move to "
-                            f"hq.route: api until {MINT_ONCE}.",
+                            "(account, registry row and tables did not move). It can move to "
+                            f"hq.route: api only against hq-service {KEEP_RELEASE} or later.",
                             err=True,
                         )
                     # bh-vjfwrc: the frame's principal may have changed; say so and name the
-                    # Gateway re-point even to an operator who skipped --plan.
+                    # Gateway re-point even to an operator who skipped --plan. bh-fkuzyn: a
+                    # service that keeps it gets the frame-client reminder instead.
                     change = getattr(plane, "last_frame_rebind", None) if frame else None
                     if isinstance(change, dict) and change.get("principal_slots"):
                         from .hq_rebind_principal import applied_notes
@@ -482,6 +483,7 @@ def authority_cmd(
                                 "principal_after",
                                 "principal_changes",
                                 "routes_carried",
+                                "principals_kept",
                             )
                         }
                         for line in applied_notes(frame, change):

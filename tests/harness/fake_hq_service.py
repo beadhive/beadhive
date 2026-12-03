@@ -391,7 +391,9 @@ class FakeHqService:
         #: the same way), and the plan summary lists ``routes_carried``; a new principal that is
         #: already registered is ``rebind_would_orphan_route``. ``"orphan"`` is hq-service
         #: v0.1.7: the same rebind, no ``routes_carried``, and the route stays under the old
-        #: principal.
+        #: principal. ``"keep"`` is hq-service v0.1.9 (bh-hq-2n6v): the same rebind, no route
+        #: moves, and the plan summary lists ``principals_kept`` (each routed slot's registered
+        #: principal, found by holder, instance and epoch) instead of ``routes_carried``.
         self.frame_rebind: str | None = None
         self.frame_policy_revision = "cfg-2"
 
@@ -1140,7 +1142,7 @@ class FakeHqService:
             "config_revision_before": entry[slots[0]]["authority"]["config_revision"],
             "config_revision_after": target,
         }
-        rekeys, carried = [], []
+        rekeys, carried, kept = [], [], []
         for slot in slots:
             authority = entry[slot]["authority"]
             authority["config_revision"] = target
@@ -1159,6 +1161,8 @@ class FakeHqService:
                 None,
             )
             to = principal_of(authority)
+            if self.frame_rebind == "keep" and route is not None:
+                kept.append({"slot": slot, "epoch": authority["epoch"], "principal": route})
             if self.frame_rebind != "carry" or route is None or route == to:
                 continue
             if to in self.principals:
@@ -1178,6 +1182,8 @@ class FakeHqService:
             )
         if self.frame_rebind == "carry":
             summary["routes_carried"] = carried
+        elif self.frame_rebind == "keep":
+            summary["principals_kept"] = kept
         state["revision"] = int(state.get("revision") or 0) + 1
         record = {
             "revision": state["revision"],

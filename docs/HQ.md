@@ -477,79 +477,115 @@ next heartbeat carries the new revision; until it lands (one beat interval) its 
 longer verify. In trusted mode `--operator-key` may be omitted; signed mode still requires it.
 Git HQ refuses `--frame`: re-grant the frame with `bh hq authority grant`.
 
-**The frame's principal changes (`bh-vjfwrc`).** The frame's SQL principal
-(`frame_<hash>`) is a hash over its grant's authority fields, `config_revision` included, so a
-`--frame` rebind that moves the revision **renames the principal the grant derives**. On
-`hq.route: api` hq-service keys the frame by that derived name, so everything keyed by the old
-name is orphaned unless it moves too: hq-service's registry route (every renewal, evidence post
-and `bh hq publish-registration` is then refused `unprovisioned_principal`) and the frame's
-Gateway binding in `hq-authn.json`. bh's own direct-SQL readers do not key the frame by it after
-admission, but they share the registry with hq-service (see below).
+**The frame's principal (`bh-vjfwrc`, `bh-fkuzyn`).** A frame's SQL principal
+(`frame_<hash>`) is **minted once, when its incarnation is admitted and registered**, as a hash
+over the grant's authority fields at that moment (`sql_principal`, `config_revision` included),
+and is **persisted in `hq_principal_registry`**. It is not a function of the current grant: a
+`--frame` rebind moves the grant's `config_revision`, so the name the grant *derives* changes,
+but the incarnation keeps the principal it was registered under. Readers resolve it from the
+registry by the incarnation key (frame, holder, instance, epoch, signer). What the operator has
+to do depends on the hq-service release:
 
-- **`hq.route: api` (Option B).** hq-service v0.1.8 and later (`bh-hq-c9s`) carries the frame's
-  registry route and its liveness rows to the new principal in the same commit as the authority, and
-  lists them in the plan's `summary.routes_carried`. If it cannot (a legacy signed-inbox route, the
-  new principal already registered, or a service account without `UPDATE` on
-  `hq_principal_registry`), it refuses `rebind_would_orphan_route` and writes nothing; bh prints the
-  reason and what to do. Re-running the frame rebind on such a service also repairs a frame an older
-  hq-service already orphaned: it finds the route by holder, instance, epoch and key and carries it.
-  **Upgrade note:** v0.1.8's operator publication account needs `UPDATE` on `hq_principal_registry`
-  in the runtime database (hq-service `deploy/README.md`, trusted and signed fleets alike); without
-  that grant a frame rebind over a routed frame is refused `rebind_would_orphan_route` and nothing
-  is written. The Gateway binding is not hq-service's: after the apply, **re-point the frame's
-  Gateway binding (`hq-authn.json`) to `principal_after`**. The apply prints `principal_before` /
-  `principal_after` in its JSON and this instruction on stderr, so it is seen without `--plan` too.
-  Against an hq-service whose plan has no `routes_carried` (older than v0.1.8), bh refuses a frame
-  rebind that renames, or may rename, any granted slot's principal before anything is signed,
-  instead of orphaning the frame: upgrade hq-service first. Each slot is judged by its own revision
-  (a candidate behind an already-rebound active is read from the current authority; when that read
-  fails the slot counts as changing). bh cannot see the registry, so an older service is refused
-  even for a slot with no route to orphan, such as a candidate not yet admitted; that over-refusal
-  is deliberate and safe.
-- **Direct-SQL route (`bh-hdx4c7`).** bh's own SQL readers use the derived name only once, at
-  admission, to name the frame's account (`'<principal>'@'<frame address>'`), its
-  `hq_principal_registry` row and its `frame_<principal>_<epoch>_session` / `_evidence` tables.
-  After that the frame logs in as that account, its registry row is found by the authenticated
-  account and matched to the grant by holder, instance, epoch and key, and the director's
-  failover reads the registry the same way. hq-service fronts the same registry, though, and
-  keys a frame by the name its grant derives; `hq.route` is per host, and nothing in HQ state
-  says reliably which frames hq-service serves. So the SQL route still refuses a frame rebind
-  that changes a granted slot's derived principal (`rebind_would_orphan_route`, nothing
-  published), naming both principals. Where the fleet runs hq-service, rebind the frame from an
-  `hq.route: api` operator host instead (above) and re-point its Gateway binding.
+- **hq-service v0.1.9 and later (`bh-hq-2n6v`, "mint once").** `GET /eligibility/{frame}`
+  returns the registered principal, and its `route` names the registry row's carrier, signer
+  fingerprint and `instance_ref`. bh 0.44.2 and later (`bh-fkuzyn`) takes the frame's session
+  principal from that response, after checking it against the verified grant: the served grant
+  is the signed one (frame and holder), the epoch is the grant's, the route's signer is the
+  granted key and its instance is the grant's instance (a mismatch is `identity_mismatch`; a
+  null route is `unprovisioned_principal`, as before). A route without `instance_ref` (v0.1.7,
+  v0.1.8) is not registry-bound, so there the served principal must still be the derived one,
+  exactly as before. bh derives a principal with
+  `sql_principal` only to name a NEW incarnation (`register_incarnation`, `bh host join`). A
+  frame rebind's plan lists `summary.principals_kept` (`[{slot, epoch, principal}]`, each routed
+  slot's registered principal) and no `routes_carried`; it writes no registry or live row.
+  bh therefore neither refuses the rebind nor asks for a Gateway edit: **the frame's Gateway
+  binding (`hq-authn.json`) stays valid.** The plan and the apply print what was kept, and when
+  the rebound grant derives another name than the kept one they remind you that a frame still
+  on bh older than 0.44.2 re-derives its principal and is refused `unprovisioned_principal`
+  until it is upgraded. A route an older hq-service left under its first principal (a v0.1.7
+  rebind) is found there without a repair rebind.
+- **hq-service v0.1.8 (`bh-hq-c9s`, Option B).** The rebind carries the frame's registry route
+  and its liveness rows to the newly derived principal in the same commit as the authority, and
+  lists them in the plan's `summary.routes_carried`. If it cannot (a legacy signed-inbox route,
+  the new principal already registered, or a service account without `UPDATE` on
+  `hq_principal_registry`), it refuses `rebind_would_orphan_route` and writes nothing; bh prints
+  the reason and what to do. Re-running the frame rebind on such a service also repairs a frame
+  an older hq-service already orphaned. **Upgrade note:** v0.1.8's operator publication account
+  needs `UPDATE` on `hq_principal_registry` in the runtime database; v0.1.9 needs none. The
+  principal changes, so **re-point the frame's Gateway binding (`hq-authn.json`) to
+  `principal_after`** after the apply; the apply prints `principal_before` / `principal_after`
+  in its JSON and this instruction on stderr, so it is seen without `--plan` too. A frame on bh
+  0.44.2 or later follows the carried name through eligibility as well.
+- **Older hq-service (no `principals_kept`, no `routes_carried`).** bh refuses a frame rebind
+  that renames, or may rename, any granted slot's principal before anything is signed, instead
+  of orphaning the frame: upgrade hq-service (to v0.1.9) first. Each slot is judged by its own
+  revision (a candidate behind an already-rebound active is read from the current authority;
+  when that read fails the slot counts as changing). bh cannot see the registry, so such a
+  service is refused even for a slot with no route to orphan, such as a candidate not yet
+  admitted; that over-refusal is deliberate and safe.
+- **Direct-SQL route (`bh-hdx4c7`).** The direct-SQL frame never derived its principal after
+  admission and `bh-fkuzyn` leaves it as it is: the derived name is used once, at admission, to
+  name the frame's account (`'<principal>'@'<frame address>'`), its `hq_principal_registry` row
+  and its `frame_<principal>_<epoch>_session` / `_evidence` tables. After that the frame logs in
+  as that account, its registry row is found by the authenticated account (`route_at`) and
+  matched to the grant by holder, instance, epoch and key, and the director's failover reads the
+  registry the same way, which is the registry read hq-service v0.1.9 does too. The SQL route's
+  frame rebind publishes the authority and never touches the registry. But an SQL operator host
+  cannot tell which hq-service (if any) fronts the same registry, nor which bh its api frames
+  run, and hq-service v0.1.8 and frames on bh older than 0.44.2 key a frame by the derived name.
+  So the SQL route still refuses a frame rebind that changes a granted slot's derived principal
+  (`rebind_changes_derived_principal`, bh's own code; nothing published), naming both principals.
+  Where the fleet runs hq-service, rebind the frame from an `hq.route: api` operator host instead
+  (above): on v0.1.9 nothing else is needed, on v0.1.8 re-point its Gateway binding.
   **SQL-only fleets:** if no frame of this HQ is served through hq-service, assert that for the
   one invocation with `BH_HQ_REBIND_SQL_ONLY_FLEET=1 bh hq authority rebind --frame <frame>
   ...`. The rebind then publishes and only the grant's `config_revision` moves: the frame keeps
   its provisioned account, grants, registry row and session/evidence tables, needs no new
   credential, and keeps renewing its session row and stays eligible. The provisioned name then
-  differs from the derived one, so **a frame rebound this way cannot move to `hq.route: api`**
-  (hq-service would look it up by the derived name, and an api rebind could not carry its
-  route) until `bh-fkuzyn`. The opt-in is an environment variable, not a flag, so the published
-  wire catalog is unchanged in a patch release. Re-running the rebind is safe, including on a
-  grant an earlier rebind already moved: a rebind that changes no derived principal publishes
-  without the opt-in and leaves the frame's route alone. `bh hq authority release-upgrade
-  check` names the incarnation's registered principal (and its tables), not the derived one.
-  When more than one registry row matches the incarnation (only possible on a hand-edited
-  registry missing its UNIQUE `incarnation` key), `check` keeps the derived
-  principal and adds `ambiguous_registered_principals` listing the candidates. A rebind that
-  moves the derived principal prints a stderr reminder that the frame keeps its provisioned
-  principal.
+  differs from the derived one, so **a frame rebound this way can move to `hq.route: api` only
+  against hq-service v0.1.9 or later** (with bh 0.44.2 or later on the frame), which finds it by
+  incarnation; v0.1.8 would look it up by the derived name. The opt-in is an environment
+  variable, not a flag, so the published wire catalog is unchanged in a patch release.
+  Re-running the rebind is safe, including on a grant an earlier rebind already moved: a rebind
+  that changes no derived principal publishes without the opt-in and leaves the frame's route
+  alone. `bh hq authority release-upgrade check` names the incarnation's registered principal
+  (and its tables), not the derived one. When more than one registry row matches the incarnation
+  (only possible on a hand-edited registry missing its UNIQUE `incarnation` key), `check` keeps
+  the derived principal and adds `ambiguous_registered_principals` listing the candidates. A
+  rebind that moves the derived principal prints a stderr reminder that the frame keeps its
+  provisioned principal.
 
-`bh host eligible --hive`'s `hive_policy_bound` repair carries this as `repair_caveat`. Option C,
-planned as `bh-fkuzyn`, mints the principal once at admission and carries it, so a rebind never
-renames it and never needs a Gateway edit.
+`bh host eligible --hive`'s `hive_policy_bound` repair carries this as `repair_caveat`, and the
+fleet-config publish fence notice prints it as its `caution:` line.
+
+**Deploy order for "mint once" (`bh-fkuzyn`, hq-service `bh-hq-2n6v`).**
+
+1. Deploy **hq-service v0.1.9** (every replica that serves operator applies together; do not run
+   v0.1.8 and v0.1.9 apply replicas side by side, since v0.1.8 carries a rebound frame's route
+   to the re-derived name and v0.1.9 keeps it; reads are safe on either).
+2. Install **this bh (0.44.2 or later) on every frame and operator host**. A bh 0.44.1 or older
+   frame re-derives its principal from its current grant, so after a principal-changing rebind
+   it calls under a name nothing routes (`unprovisioned_principal`). A bh 0.44.1 or older
+   operator host refuses such a rebind against v0.1.9 (its plan has no `routes_carried`) and
+   tells you to upgrade hq-service to v0.1.8, which is wrong for v0.1.9: upgrade bh instead, and
+   do not work around that refusal while any frame runs 0.44.1 or older.
+3. Only then apply **principal-changing frame rebinds** (`bh hq authority rebind --frame`). No
+   Gateway binding edit follows.
 
 **Previewing a rebind (`--plan`, `hq.route: api`, `bh-hb75g`).** `bh hq authority rebind
 --plan [--frame <frame>] [--duration ...]` prints hq-service's rebind plan and writes nothing; it
 needs no `--confirm` and no `--operator-key`. The JSON shows the authority head the plan was made
 at (`revision`), the `next_revision`, `config_moved` and a `summary` with `config_head_before` /
 `config_head_after` and, with `--frame`, the grant's `config_revision_before` /
-`config_revision_after` and (hq-service v0.1.8, `bh-hq-c9s`) `routes_carried`. With `--frame`
-it also shows `principal_before` / `principal_after` (computed by bh), per-slot
-`principal_slots`, `principal_changes`, `carries_routes`, and either `gateway_binding` (the
-Gateway re-point the change needs) or `apply_refused` (the refusal the apply would meet: an
-hq-service that does not carry routes, or one that would carry a route to another principal
-than bh derives); the same sentence is printed to stderr. The SQL and Git routes publish a rebind
+`config_revision_after` and either `principals_kept` (hq-service v0.1.9, `bh-hq-2n6v`) or
+`routes_carried` (v0.1.8, `bh-hq-c9s`). With `--frame` it also shows `principal_before` /
+`principal_after` (the kept principal on v0.1.9, else computed by bh), per-slot
+`principal_slots`, `principal_changes`, `carries_routes`, `keeps_principals`, `principals_kept`,
+`derived_moves` (kept slots whose rebound grant derives another name) and either
+`gateway_binding` (the Gateway re-point a v0.1.8 rename needs) or `apply_refused` (the refusal
+the apply would meet: an hq-service that neither keeps principals nor carries routes, one that
+would carry a route to another principal than bh derives, or a kept principal of another
+epoch); the same sentences are printed to stderr. The SQL and Git routes publish a rebind
 in one step and refuse `--plan`.
 
 ### Publishing a host manifest on `hq.route: api` {#publish-manifest}

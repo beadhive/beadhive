@@ -373,7 +373,7 @@ def _altered(grant: Grant, **changes) -> dict:
     ("changes", "error", "match"),
     [
         ({"frame_id": "frame-b"}, HqUnavailable, "this frame's"),
-        ({"principal": "frame_" + "0" * 20}, HqUnavailable, "incarnation"),
+        ({"principal": "not-a-principal"}, HqUnavailable, "no frame principal"),
         ({"epoch": EPOCH + 1}, HqUnavailable, "incarnation"),
         ({"route": None}, HqRefused, "unprovisioned_principal"),
         (

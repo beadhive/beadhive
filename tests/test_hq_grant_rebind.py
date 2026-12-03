@@ -104,8 +104,10 @@ def test_rebind_frame_moves_only_that_grant_to_the_current_policy_revision(monke
 def test_sql_rebind_frame_that_moves_the_derived_principal_is_refused_without_the_opt_in(
     monkeypatch,
 ):
-    """bh-hdx4c7: hq-service fronts the same registry and keys a frame by its derived name,
-    so without the SQL-only opt-in the SQL route refuses and publishes nothing."""
+    """bh-hdx4c7: hq-service v0.1.8 and frames on bh older than 0.44.2 key a frame by its
+    derived name, and this host cannot tell which serve the fleet, so without the SQL-only
+    opt-in the SQL route refuses and publishes nothing (bh-fkuzyn: under bh's own code, not the
+    retired hq-service ``rebind_would_orphan_route``)."""
     from beadhive.hq_rebind_principal import principal_of
 
     original = _state()
@@ -115,10 +117,14 @@ def test_sql_rebind_frame_that_moves_the_derived_principal_is_refused_without_th
     before = original["frames"]["xeno-mac"]["active"]["authority"]
     after = {**before, "config_revision": "5newrev5"}
     message = str(refused.value)
-    assert message.startswith("rebind_would_orphan_route: rebind --frame xeno-mac")
+    assert message.startswith("rebind_changes_derived_principal: rebind --frame xeno-mac")
+    assert "rebind_would_orphan_route" not in message
     assert f"{principal_of(before)} -> {principal_of(after)}" in message
     assert "BH_HQ_REBIND_SQL_ONLY_FLEET=1" in message and "hq.route: api operator host" in message
     assert "bh-fkuzyn" in message and "Nothing was changed" in message
+    # v0.1.9 keeps the principal; v0.1.8 still needs the Gateway re-point.
+    assert "v0.1.9 or later (bh-hq-2n6v) keeps the principal" in message
+    assert "v0.1.8 (bh-hq-c9s) renames it" in message and "hq-authn.json" in message
     assert operator.published == []
     assert before["config_revision"] == "3fhtuca3"  # the loaded state is not mutated
 
@@ -250,7 +256,7 @@ def test_sql_only_fleet_opt_in_is_read_from_the_environment(monkeypatch, value, 
         assert plane.renew(expected="head-1", operator_key="k", frame="xeno-mac") == "head-2"
         assert len(operator.published) == 1
     else:
-        with pytest.raises(ControlPlaneError, match="rebind_would_orphan_route"):
+        with pytest.raises(ControlPlaneError, match="rebind_changes_derived_principal"):
             plane.renew(expected="head-1", operator_key="k", frame="xeno-mac")
         assert operator.published == []
 
@@ -263,7 +269,7 @@ def test_rebind_cli_with_the_opt_in_publishes_the_sql_frame_rebind(monkeypatch):
     args = ["hq", "authority", "rebind", "--confirm", "--operator-key", "k", "--frame", "xeno-mac"]
     args += ["--expected-revision", "head-1"]
     refused = CliRunner().invoke(app, args)
-    assert refused.exit_code == 1 and "rebind_would_orphan_route" in refused.output
+    assert refused.exit_code == 1 and "rebind_changes_derived_principal" in refused.output
     assert operator.published == []
     monkeypatch.setenv("BH_HQ_REBIND_SQL_ONLY_FLEET", "1")
     applied = CliRunner().invoke(app, args)

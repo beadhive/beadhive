@@ -38,7 +38,7 @@ def test_a_kept_principal_move_prints_the_stderr_reminder(monkeypatch):
     assert json.loads(result.stdout.splitlines()[-1]) == {"revision": "rev1"}
     assert "keeps its provisioned principal" in result.stderr
     assert "active a -> b" in result.stderr
-    assert "hq.route: api until bh-fkuzyn" in result.stderr
+    assert "hq.route: api only against hq-service v0.1.9 or later" in result.stderr
     assert "keeps its provisioned" not in result.stdout
 
 
