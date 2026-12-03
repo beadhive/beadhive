@@ -14,7 +14,6 @@ Nothing here reads the real PATH or the real home directory unless the caller as
 from __future__ import annotations
 
 import os
-import subprocess
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -58,8 +57,11 @@ class Probes:
     identity: Callable[[Path], str]
     #: ``binary`` (ELF/Mach-O), ``script`` (shebang) or ``unknown``.
     kind: Callable[[Path], str]
-    #: First line of ``--version``, or None when it cannot be read.
-    version: Callable[[Path], str | None]
+    #: Whether the resolved file lives in a uv tool env (its env root holds ``uv-receipt.toml``).
+    tool_env: Callable[[Path], bool]
+    #: The installed version for a candidate of the given channel, or None. It must never execute
+    #: a native ``bh``: a cold shim would run a first-run payload install (bh-ej1845 review D2).
+    version: Callable[[Path, str], str | None]
 
 
 @dataclass(frozen=True)
@@ -111,17 +113,13 @@ def _parts(path: Path) -> tuple[str, ...]:
     return PurePath(str(path)).parts
 
 
-def classify(resolved: Path, kind: str) -> str:
+def classify(resolved: Path, kind: str, in_tool_env: bool) -> str:
     """Channel of a candidate from where it really lives and what it is. Pure."""
-    parts = _parts(resolved)
-    in_uv_tool = any(
-        parts[i : i + 2] == ("tools", "beadhive") and "bin" in parts[i + 2 : i + 4]
-        for i in range(len(parts))
-    )
-    if in_uv_tool:
+    if in_tool_env:
         return WHEEL_RUST if kind == KIND_BINARY else WHEEL_PYTHON
     if kind == KIND_BINARY:
-        if "Cellar" in parts or "homebrew" in parts or "Homebrew" in parts or "linuxbrew" in parts:
+        parts = _parts(resolved)
+        if any(x in parts for x in ("Cellar", "homebrew", "Homebrew", "linuxbrew")):
             return HOMEBREW_SHIM
         return STANDALONE_SHIM
     return OTHER
@@ -151,24 +149,19 @@ def _vtok(version: str | None) -> str | None:
 
 def detect(paths: Iterable[Path], probes: Probes) -> Report:
     """Classify the ordered PATH candidates and decide whether to warn. Pure over *probes*."""
-    seen: dict[str, Candidate] = {}
+    seen: dict[str, tuple[Path, str, str]] = {}
     for p in paths:
         ident = probes.identity(p)
         if ident in seen:
             continue
         kind = probes.kind(p)
-        seen[ident] = Candidate(
-            path=p,
-            identity=ident,
-            kind=kind,
-            channel=classify(Path(ident), kind),
-            version=probes.version(p),
-        )
-    cands = list(seen.values())
+        resolved = Path(ident)
+        seen[ident] = (p, kind, classify(resolved, kind, probes.tool_env(resolved)))
+    if len(seen) < 2:
+        # Nothing to compare: do not probe versions at all.
+        return Report(candidates=[Candidate(p, i, k, ch, None) for i, (p, k, ch) in seen.items()])
+    cands = [Candidate(p, i, k, ch, probes.version(p, ch)) for i, (p, k, ch) in seen.items()]
     report = Report(candidates=cands)
-    if len(cands) < 2:
-        return report
-
     win, rest = cands[0], cands[1:]
     versions = {t for c in cands if (t := _vtok(c.version))}
     stale = len(versions) > 1
@@ -177,7 +170,7 @@ def detect(paths: Iterable[Path], probes: Probes) -> Report:
 
     lines = [
         f"{len(cands)} `bh` binaries are on PATH; {win.path} wins "
-        f"({_LABEL[win.channel]}{', ' + win.version if win.version else ''})."
+        f"({_LABEL[win.channel]}{', ' + win.version if win.version else ''})"
     ]
     for c in rest:
         lines.append(
@@ -192,10 +185,11 @@ def detect(paths: Iterable[Path], probes: Probes) -> Report:
         lines.append("the copies report different versions, so one of them is stale")
     report.message = "; ".join(lines)
 
-    # Say how to remove the ones you do NOT want: if the wheel is present and the winner is not
-    # it, drop the winner; otherwise drop every shadowed copy.
-    wheel = next((c for c in cands if c.channel in EXPECTED_CHANNELS), None)
-    drop = [win] if unexpected and wheel is not None else rest
+    # Say how to remove the copies you do NOT want: every non-wheel copy when a wheel is present,
+    # else every shadowed copy.
+    drop = [c for c in cands if c.channel not in EXPECTED_CHANNELS]
+    if not any(c.channel in EXPECTED_CHANNELS for c in cands) or not drop:
+        drop = rest
     report.fixes = [f"{c.path}: {_fix_for(c)}" for c in drop]
     return report
 
@@ -204,19 +198,29 @@ def detect(paths: Iterable[Path], probes: Probes) -> Report:
 
 
 def path_candidates(path_env: str, name: str = "bh") -> list[Path]:
-    """Executable files called *name* along *path_env*, in order. Pass the PATH explicitly."""
+    """Executable files called *name* along *path_env*, in order. Pass the PATH explicitly.
+
+    An unreadable directory or entry is skipped, never raised: this runs inside diagnostics.
+    """
     out: list[Path] = []
     for d in path_env.split(os.pathsep):
         if not d:
             continue
         p = Path(d) / name
-        if p.is_file() and os.access(p, os.X_OK):
+        try:
+            ok = p.is_file() and os.access(p, os.X_OK)
+        except OSError:
+            continue
+        if ok:
             out.append(p)
     return out
 
 
 def _identity(p: Path) -> str:
-    return str(p.resolve())
+    try:
+        return str(p.resolve())
+    except OSError:
+        return str(p)
 
 
 def _kind(p: Path) -> str:
@@ -232,19 +236,35 @@ def _kind(p: Path) -> str:
     return KIND_UNKNOWN
 
 
-def _version(p: Path) -> str | None:
+def _tool_env(resolved: Path) -> bool:
+    """A uv tool env root (two levels above ``bin/bh``) holds ``uv-receipt.toml``."""
     try:
-        res = subprocess.run(
-            [str(p), "--version"], check=False, capture_output=True, text=True, timeout=10
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        return (resolved.parent.parent / "uv-receipt.toml").is_file()
+    except OSError:
+        return False
+
+
+def _version(resolved_or_path: Path, channel: str) -> str | None:
+    """Read the version WITHOUT executing anything (a cold shim would install a payload)."""
+    try:
+        resolved = resolved_or_path.resolve()
+        if channel == HOMEBREW_SHIM:
+            parts = resolved.parts
+            if "Cellar" in parts:
+                i = parts.index("Cellar")
+                return parts[i + 2] if len(parts) > i + 2 else None
+            return None
+        if channel in EXPECTED_CHANNELS:
+            env = resolved.parent.parent
+            for di in sorted(env.glob("lib/python*/site-packages/beadhive-*.dist-info")):
+                return di.name[len("beadhive-") : -len(".dist-info")]
+    except OSError:
         return None
-    out = (res.stdout or res.stderr or "").strip()
-    return out.splitlines()[0] if out else None
+    return None
 
 
 def real_probes() -> Probes:
-    return Probes(identity=_identity, kind=_kind, version=_version)
+    return Probes(identity=_identity, kind=_kind, tool_env=_tool_env, version=_version)
 
 
 def detect_on_path(path_env: str | None = None, probes: Probes | None = None) -> Report:

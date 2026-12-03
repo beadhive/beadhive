@@ -3645,8 +3645,13 @@ def _timed(timings: dict, key: str, fn, *args, **kwargs):
 def _duplicate_bh_warnings() -> list[str]:
     """One warning when several `bh` are on PATH: which wins and how to remove the other
     (bh-ej1845). Empty for the common single-`bh` host."""
-    report = path_duplicates.detect_on_path()
-    if not report.duplicate:
+    try:
+        report = path_duplicates.detect_on_path()
+    except Exception:  # a warning source must never take doctor down
+        return []
+    # A shadowed copy behind the wheel's own matching `bh` is a setup-check note, not a doctor
+    # warning: doctor's list is for things to act on.
+    if not report.duplicate or not report.warn:
         return []
     parts = [f"duplicate bh on PATH: {report.message}", *(f"fix: {f}" for f in report.fixes)]
     return [" | ".join(parts)]
@@ -3756,7 +3761,9 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
             untracked,
         ),
     }
-    data["warnings"] = skipped + data["warnings"] + _duplicate_bh_warnings()
+    data["warnings"] = (
+        skipped + data["warnings"] + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
+    )
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
     return data

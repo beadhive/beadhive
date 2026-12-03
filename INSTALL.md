@@ -302,8 +302,8 @@ to run, on either route.
 
 ### The binary channel, and keeping only one `bh`
 
-Since ADR A12 the PyPI wheel is the primary binary channel. `uv tool install --force beadhive` puts the
-Rust `bh` in the uv tool env on the three platform-wheel targets (x86_64 and aarch64 Linux,
+Since ADR A12 the PyPI wheel is the primary binary channel. `uv tool install --force beadhive`
+puts the Rust `bh` in the uv tool env on the three platform-wheel targets (x86_64 and aarch64 Linux,
 aarch64 macOS), and a pure wheel puts the Python `bh` there everywhere else. Standalone archives
 (GitHub Release assets) and the Homebrew bottle install the same shim elsewhere; they need `uv`
 on PATH (or `BH_UV`) to run the Python payload.
