@@ -10,12 +10,15 @@ name: release
 #   shim-global      cargo-dist's shell installer and checksum list, from the three archives
 #   shim-smoke  x3   per native runner: the installer from a loopback server, then the
 #                    standalone `bh` with a PATH uv, its payload taken from the just-built wheels
-#   attest-artifacts build provenance for all ten artifacts (scripts/release-assets.py)
+#   shim-bottles     each archive repacked into its Homebrew bottle (scripts/brew-bottle.py),
+#                    plus the formula data the tap renders (bh-3tjsnq)
+#   attest-artifacts build provenance for all thirteen artifacts (scripts/release-assets.py)
 #   verify           `gh attestation verify` on every one of them
 #   publish          PyPI (all four wheels and the sdist), needing EVERY job above: a tag ships
 #                    both families or neither
-#   github-release   the standalone archives, installer and checksum list
-#   attest, mcp-registry, homebrew-tap, latest   after publish, as before
+#   github-release   the standalone archives, installer, checksum list and bottles
+#   homebrew-tap     after github-release (the bottles must be downloadable): the formula data
+#   attest, mcp-registry, latest   after publish, as before
 #
 # cargo-dist is used ONLY through `dist build` in these jobs, installed from its release asset
 # with a pinned SHA-256: never its generated workflow, never `dist host` (ADR A6). Every action
@@ -508,11 +511,61 @@ jobs:
             exit 1
           fi
 
+  # Homebrew bottles (bh-3tjsnq; ADR A6, A12): each standalone archive repacked into its bottle
+  # (x86_64_linux, arm64_linux, arm64_sonoma) by scripts/brew-bottle.py, a pure repack on one
+  # runner with no Homebrew, plus the formula data the tap's bump renders. The formula data
+  # names this tag's GitHub Release, where `github-release` uploads the bottles, and the checksum
+  # list must list each archive with the hash its bottle was made from.
+  shim-bottles:
+    needs: [shim-build, shim-global]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Receive the archives and the checksum list
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "{shim-archive-*,shim-global}"
+          path: distrib
+          merge-multiple: true
+
+      - name: Repack each archive into its bottle, then the formula data
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+          release="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${version}"
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
+            python3 scripts/brew-bottle.py bottle --archive "distrib/beadhive-${target}.tar.xz" \
+              --target "$target" --version "$version" --out bottles
+          done
+          python3 scripts/brew-bottle.py manifest --root-url "$release" --asset-url-base "$release" \
+            --checksums distrib/sha256.sum bottles/*.bottle.json > bottles/formula-data.json
+          ls -la bottles
+          cat bottles/formula-data.json
+
+      - name: Transfer the bottles and the formula data
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shim-bottles
+          path: |
+            bottles/*.bottle.tar.gz
+            bottles/formula-data.json
+          if-no-files-found: error
+          retention-days: 7
+
   # Build provenance (SLSA v1) for EVERY artifact, in a job of its own: the build jobs run
-  # third-party build scripts and never hold id-token. The ten files are exactly
+  # third-party build scripts and never hold id-token. The thirteen files are exactly
   # release_artifacts.expected_artifacts(version), checked before anything is signed.
   attest-artifacts:
-    needs: [build, shim-build, shim-global]
+    needs: [build, shim-build, shim-global, shim-bottles]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -527,7 +580,7 @@ jobs:
       - name: Receive every family
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: "{python-distributions,platform-wheel-*,shim-archive-*,shim-global}"
+          pattern: "{python-distributions,platform-wheel-*,shim-archive-*,shim-global,shim-bottles}"
           path: release
           merge-multiple: true
 
@@ -563,7 +616,7 @@ jobs:
       - name: Receive every family
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: "{python-distributions,platform-wheel-*,shim-archive-*,shim-global}"
+          pattern: "{python-distributions,platform-wheel-*,shim-archive-*,shim-global,shim-bottles}"
           path: release
           merge-multiple: true
 
@@ -629,7 +682,15 @@ jobs:
   # The point of no return, and the all-or-nothing gate: it needs EVERY family built, smoked,
   # attested and verified, and runs only in release mode (a `v*` tag, not a rehearsal).
   publish:
-    needs: [build, shim-build, shim-global, shim-smoke, attest-artifacts, verify, crate-dry-run]
+    needs:
+      - build
+      - shim-build
+      - shim-global
+      - shim-smoke
+      - shim-bottles
+      - attest-artifacts
+      - verify
+      - crate-dry-run
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.rehearsal)
     runs-on: ubuntu-latest
     environment: pypi-prod
@@ -664,17 +725,18 @@ jobs:
       TAG: ${{ github.ref_name }}
       NOTES: |
         Standalone `bh` for linux x86_64, linux aarch64 and macOS arm64, with its shell
-        installer and checksum list. Every asset carries build provenance from this workflow:
+        installer, checksum list and Homebrew bottles (`brew install beadhive/tap/beadhive`
+        pours them). Every asset carries build provenance from this workflow:
         `gh attestation verify <file> --repo beadhive/beadhive --source-ref refs/tags/${{ github.ref_name }}`
         (the source ref keeps a rehearsal's attestations from passing as this release's). The
         installer puts `bh` in ~/.beadhive/bin. The same release is on PyPI
         as `beadhive` (platform wheels with the native `bh`, and a pure wheel). Changes: see
         CHANGELOG.md.
     steps:
-      - name: Receive the archives, the installer and the checksum list
+      - name: Receive the archives, the installer, the checksum list and the bottles
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: "{shim-archive-*,shim-global}"
+          pattern: "{shim-archive-*,shim-global,shim-bottles}"
           path: assets
           merge-multiple: true
 
@@ -682,12 +744,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          files=(assets/beadhive-*.tar.xz assets/beadhive-installer.sh assets/sha256.sum)
+          files=(assets/beadhive-*.tar.xz assets/beadhive-installer.sh assets/sha256.sum
+            assets/beadhive-*.bottle.tar.gz)
           for f in "${files[@]}"; do
             [ -f "$f" ] || { echo "missing release asset $f" >&2; exit 1; }
           done
-          if (( ${#files[@]} != 5 )); then
-            echo "expected 5 release assets, found ${#files[@]}" >&2
+          if (( ${#files[@]} != 8 )); then
+            echo "expected 8 release assets, found ${#files[@]}" >&2
             exit 1
           fi
           (cd assets && sha256sum -c sha256.sum)
@@ -765,18 +828,39 @@ jobs:
       - name: Publish MCP registry metadata
         run: ./mcp-publisher publish server.json
 
-  # Kick the tap: repository_dispatch → homebrew-tap bump.yml opens a version
-  # PR, test-bot bottles it, auto-label + pr-pull land it. GITHUB_TOKEN can't
-  # cross repos, so mint a 1-hour beadhive-automation app token narrowed to
-  # contents-write on the tap (app creds provisioned via infra tofu; see
-  # infra docs/design/github-app-tiers.md).
+  # Kick the tap: repository_dispatch `beadhive-release` -> homebrew-tap bump.yml renders the
+  # formula from the formula data (shim-bottles: the version, the bottles' root_url and hashes,
+  # the checksum list and each archive) and opens a version PR. After `github-release`, because
+  # the formula pours the bottles from this tag's GitHub Release (bh-3tjsnq). The payload goes
+  # from the artifact through a file, never into the script text. GITHUB_TOKEN can't cross
+  # repos, so mint a 1-hour beadhive-automation app token narrowed to contents-write on the tap
+  # (app creds provisioned via infra tofu; see infra docs/design/github-app-tiers.md).
   homebrew-tap:
-    needs: publish
+    needs: [publish, github-release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: read  # the cross-repo dispatch uses the app token below, not GITHUB_TOKEN
     steps:
+      - name: Receive the formula data
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: shim-bottles
+          path: bottles
+
+      - name: Build the dispatch for this tag
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          python3 - "${VERSION#v}" bottles/formula-data.json "$RUNNER_TEMP/dispatch.json" <<'PY'
+          import json, sys
+          version, data_path, out = sys.argv[1:4]
+          data = json.load(open(data_path, encoding="utf-8"))
+          if data.get("version") != version:
+              sys.exit(f"formula data is for {data.get('version')}, the tag is {version}")
+          json.dump({"event_type": "beadhive-release", "client_payload": data}, open(out, "w"))
+          PY
+
       - name: Mint tap dispatch token
         id: app-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
@@ -790,11 +874,7 @@ jobs:
       - name: Dispatch tap bump
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          VERSION: ${{ github.ref_name }}
-        run: |
-          gh api repos/beadhive/homebrew-tap/dispatches \
-            -f event_type=pypi-release \
-            -f "client_payload[version]=${VERSION#v}"
+        run: gh api repos/beadhive/homebrew-tap/dispatches --input "$RUNNER_TEMP/dispatch.json"
 
   # Advance the `latest` CHANNEL BRANCH to the tag that just published, so install docs can
   # point at a ref that never goes stale (`github:beadhive/beadhive/latest#default`) instead

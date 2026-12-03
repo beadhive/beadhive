@@ -196,6 +196,16 @@ def test_the_targets_are_the_release_targets_and_macos_is_arm64_only() -> None:
     assert not any(t.tag.startswith(("sonoma", "sequoia", "tahoe")) for t in bb.TARGETS.values())
 
 
+def test_the_release_artifact_set_names_the_same_bottles() -> None:
+    """The release attests and uploads exactly the bottles this script writes."""
+    from beadhive.release_artifacts import BOTTLE_TAGS, TARGETS, expected_artifacts
+
+    assert set(TARGETS) == set(bb.TARGETS)
+    assert BOTTLE_TAGS == {t.triple: t.tag for t in bb.TARGETS.values()}
+    bottles = sorted(a.pattern for a in expected_artifacts("0.43.0") if a.kind == "shim-bottle")
+    assert bottles == sorted(bb.bottle_filename("0.43.0", t.tag) for t in bb.TARGETS.values())
+
+
 def test_the_links_are_the_shims_multicall_names_and_the_projects_scripts() -> None:
     """One binary, five names: the links, the shim's ENTRIES and pyproject's scripts agree."""
     lib = (ROOT / "crates" / "beadhive" / "src" / "lib.rs").read_text(encoding="utf-8")
