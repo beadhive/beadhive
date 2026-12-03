@@ -17,6 +17,12 @@ build = "build.rs"
 name = "bh"
 path = "src/main.rs"
 
+# cargo-dist skips a `publish = false` package unless told otherwise: the release workflow builds
+# this crate's archives with `dist build` (root Cargo.toml `[workspace.metadata.dist]`, ADR A6).
+# crates.io stays off.
+[package.metadata.dist]
+dist = true
+
 [build-dependencies]
 serde_json = "1"
 

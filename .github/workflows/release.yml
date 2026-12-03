@@ -1,18 +1,61 @@
 name: release
 
-# Publishes the built distribution to PyPI via Trusted Publishing (OIDC) — no
-# stored API token. Fires on a v* tag push; workflow_dispatch allows a manual
-# re-run. The Trusted Publisher on pypi.org must name this repo + this
-# workflow file (release.yml) + project `beadhive` (see
-# beadhive/infra manifests/trusted-publishers.yaml).
+# One tag, one run, every artifact family (ADR Decision 6, amendments A6 and A12; bh-lnjw6p):
+#
+#   build            the pure py3-none-any wheel and the sdist, built ONCE by hatchling
+#   shim-build  x3   per native runner: `dist build` of the Rust `bh` (Linux inside a pinned
+#                    manylinux_2_34 image), the pure wheel repacked into that target's platform
+#                    wheel (scripts/platform-wheel.py), auditwheel / twine checks, and a
+#                    `uv tool install` smoke of the platform and the pure wheel
+#   shim-global      cargo-dist's shell installer and checksum list, from the three archives
+#   shim-smoke  x3   per native runner: the installer from a loopback server, then the
+#                    standalone `bh` with a PATH uv, its payload taken from the just-built wheels
+#   attest-artifacts build provenance for all ten artifacts (scripts/release-assets.py)
+#   verify           `gh attestation verify` on every one of them
+#   publish          PyPI (all four wheels and the sdist), needing EVERY job above: a tag ships
+#                    both families or neither
+#   github-release   the standalone archives, installer and checksum list
+#   attest, mcp-registry, homebrew-tap, latest   after publish, as before
+#
+# cargo-dist is used ONLY through `dist build` in these jobs, installed from its release asset
+# with a pinned SHA-256: never its generated workflow, never `dist host` (ADR A6). Every action
+# is pinned to a full commit SHA.
+#
+# TWO MODES.
+# - RELEASE: a push of a `v*` tag, or a manual workflow_dispatch ON a `v*` tag with
+#   `rehearsal` unticked (a re-run). Publishes to PyPI via Trusted Publishing (OIDC; no stored
+#   API token). The Trusted Publisher on pypi.org must name this repo + this workflow file
+#   (release.yml) + project `beadhive` (see beadhive/infra manifests/trusted-publishers.yaml).
+# - REHEARSAL: a push to a `release-rehearsal/**` branch, or a workflow_dispatch with
+#   `rehearsal` ticked (the default). Builds, attests, verifies and smokes EVERYTHING the
+#   release would, and publishes NOTHING: `publish` is skipped, and every publishing job needs
+#   it. Its attestations are real public Sigstore entries (as the bh-jq2kyn dry run's were);
+#   the HQ release catalog never takes them, because it requires `refs/tags/v<version>` and the
+#   release-manifest predicate, which only the release path signs.
 on:
   push:
     tags:
       - "v*"
+    branches:
+      - "release-rehearsal/**"
   workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: "Rehearsal: build, attest, verify and smoke everything, publish nothing"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # cargo-dist, installed per runner from this release's asset with the SHA-256 the matrix names
+  # (keep equal to Cargo.toml `[workspace.metadata.dist] cargo-dist-version`).
+  DIST_VERSION: v0.34.0
 
 jobs:
   build:
@@ -20,7 +63,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
@@ -38,11 +83,22 @@ jobs:
             python3 scripts/sync-mcp-version.py --check
           fi
 
+      - name: Verify the wheel, the crate and the wire release agree
+        env:
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$RELEASE_REF" == refs/tags/v* ]]; then
+            python3 scripts/sync-shim-version.py --check --tag "$RELEASE_TAG"
+          else
+            python3 scripts/sync-shim-version.py --check
+          fi
+
       - name: Build sdist + wheel
         run: uv build
 
       - name: Verify distribution metadata
-        run: uvx twine check dist/*
+        run: uvx --from 'twine==7.0.0' twine check --strict dist/*
 
       - name: Smoke-test the built wheel
         run: |
@@ -93,10 +149,449 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
           if-no-files-found: error
-          retention-days: 1
+          # Not 1: a run waiting on the pypi-prod environment, or a re-run of a failed job after
+          # publish (github-release, attest), can come more than a day later.
+          retention-days: 7
 
-  publish:
+  # The Rust `bh` for one target, on that target's own runner (no cross toolchain), and the
+  # platform wheel that carries it. Linux builds run INSIDE a manylinux_2_34 image pinned by
+  # digest (AlmaLinux 9, glibc 2.34): a build on the runner's glibc 2.39 needs GLIBC_2.39 (Rust
+  # std's pidfd support), and platform-wheel.py refuses a manylinux_2_34 tag over it. The image
+  # brings only gcc, glibc and auditwheel; the runner's rustup toolchain and dist's static musl
+  # build are mounted in (scripts/manylinux-run.sh). Image choice and the local proof: bh-lnjw6p.
+  shim-build:
+    name: shim-build (${{ matrix.target }})
     needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            # pypa tag 2026.12.01-1 (also `latest` on 2026-12-03)
+            image: quay.io/pypa/manylinux_2_34_x86_64@sha256:c5d05c480c5f1ba66da5b5efce59724e6f772e7263de45c59ceff0aff3e1de19
+            platform_tag: manylinux_2_34_x86_64
+            dist_asset: cargo-dist-x86_64-unknown-linux-musl
+            dist_sha256: f274b9889e93333a52cdcab86b93ab04b875b8ef4eebc7f8589514e0aff827e6
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            # pypa tag 2026.12.01-1 (also `latest` on 2026-12-03)
+            image: quay.io/pypa/manylinux_2_34_aarch64@sha256:727834d2b8a5093cbd36a1c44e5aabcf96c1f5a9a058761bdd8abfdc09a6744e
+            platform_tag: manylinux_2_34_aarch64
+            dist_asset: cargo-dist-aarch64-unknown-linux-musl
+            dist_sha256: aac7d48901f5283b53e136dd0498782c88a3350dfa4a5e88f4c3e0ba7e486eea
+          # Rust's own minimum for this target is macOS 11.0; MACOSX_DEPLOYMENT_TARGET pins it
+          # and platform-wheel.py checks the binary's LC_BUILD_VERSION against the tag.
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            image: ""
+            platform_tag: macosx_11_0_arm64
+            dist_asset: cargo-dist-aarch64-apple-darwin
+            dist_sha256: d1eec30e63eed23e5a5bd48fe96eae314799811bffca254ec1d2264638ba1890
+    env:
+      TARGET: ${{ matrix.target }}
+      IMAGE: ${{ matrix.image }}
+      PLATFORM_TAG: ${{ matrix.platform_tag }}
+      DIST_ASSET: ${{ matrix.dist_asset }}
+      DIST_SHA256: ${{ matrix.dist_sha256 }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+
+      - name: Release version
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
+
+      # rustup reads rust-toolchain.toml (the one pin) and installs it on the runner, outside
+      # the container, which then mounts it read-only. The runner image must bring rustup: a
+      # release never pipes an unpinned installer into a shell.
+      - name: Toolchain
+        run: |
+          command -v rustup >/dev/null || { echo "::error::rustup is not on this runner image; the release does not install it with curl | sh"; exit 1; }
+          rustup show active-toolchain || rustup toolchain install
+
+      - name: Install dist (pinned release asset, sha256 checked)
+        run: |
+          set -euo pipefail
+          bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/dist.tar.xz" \
+            "https://github.com/axodotdev/cargo-dist/releases/download/${DIST_VERSION}/${DIST_ASSET}.tar.xz"
+          echo "${DIST_SHA256}  $RUNNER_TEMP/dist.tar.xz" | shasum -a 256 -c -
+          mkdir -p "$bin"
+          tar -xJf "$RUNNER_TEMP/dist.tar.xz" --strip-components=1 -C "$bin" "${DIST_ASSET}/dist"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/dist" --version
+
+      - name: Receive the pure wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: python-distributions
+          path: dist
+
+      - name: Build the archive (dist build, local artifacts only)
+        run: |
+          set -euo pipefail
+          if [ -n "$IMAGE" ]; then
+            scripts/manylinux-run.sh "$IMAGE" \
+              dist build --artifacts=local --target="$TARGET" --output-format=json > dist-manifest.json
+          else
+            dist build --artifacts=local --target="$TARGET" --output-format=json > dist-manifest.json
+          fi
+          cp dist-manifest.json "target/distrib/${TARGET}-dist-manifest.json"
+          ls -la target/distrib
+
+      - name: Take the bh the archive ships
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xf "target/distrib/beadhive-${TARGET}.tar.xz" -C "$RUNNER_TEMP/archive"
+          shims=()
+          while IFS= read -r found; do shims+=("$found"); done \
+            < <(find "$RUNNER_TEMP/archive" -type f -name bh)
+          if [ "${#shims[@]}" -ne 1 ]; then
+            echo "expected one bh in beadhive-${TARGET}.tar.xz, found ${#shims[@]}" >&2
+            exit 1
+          fi
+          file "${shims[0]}"
+          echo "SHIM=${shims[0]}" >> "$GITHUB_ENV"
+
+      - name: Repack the pure wheel into this target's platform wheel
+        run: |
+          set -euo pipefail
+          mkdir -p wheels
+          cp "dist/beadhive-${VERSION}-py3-none-any.whl" wheels/
+          uv run --no-project --python 3.12 python scripts/platform-wheel.py \
+            --wheel "dist/beadhive-${VERSION}-py3-none-any.whl" --shim "$SHIM" \
+            --target "$TARGET" --platform-tag "$PLATFORM_TAG" --out wheels
+
+      # N2: platform-wheel.py scans only GLIBC_ symbol versions; auditwheel (from the same pinned
+      # image) checks every library the binary links against the manylinux policy.
+      - name: auditwheel show (Linux)
+        if: matrix.image != ''
+        run: |
+          set -euo pipefail
+          scripts/manylinux-run.sh "$IMAGE" \
+            auditwheel show "wheels/beadhive-${VERSION}-py3-none-${PLATFORM_TAG}.whl" \
+            | tee "$RUNNER_TEMP/auditwheel.txt"
+          python3 scripts/release-assets.py auditwheel --tag "$PLATFORM_TAG" "$RUNNER_TEMP/auditwheel.txt"
+
+      - name: Verify the platform wheel's metadata
+        run: uvx --from 'twine==7.0.0' twine check --strict "wheels/beadhive-${VERSION}-py3-none-${PLATFORM_TAG}.whl"
+
+      # `uv tool install` of the JUST-BUILT platform wheel and of the pure wheel, in scratch tool
+      # dirs: the Rust bh runs the payload with no bootstrapper, every read command answers as
+      # the Python bh does, and uv and pip prefer the platform wheel (scripts/wheel-smoke.py).
+      - name: Smoke-install the platform and the pure wheel
+        run: |
+          uv run --no-project --python 3.12 python scripts/wheel-smoke.py \
+            --wheels wheels --scratch "$RUNNER_TEMP/wheel-smoke"
+
+      - name: Transfer the archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shim-archive-${{ matrix.target }}
+          path: |
+            target/distrib/beadhive-${{ matrix.target }}.tar.xz
+            target/distrib/beadhive-${{ matrix.target }}.tar.xz.sha256
+            target/distrib/${{ matrix.target }}-dist-manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Transfer the platform wheel
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: platform-wheel-${{ matrix.target }}
+          path: wheels/beadhive-*-py3-none-${{ matrix.platform_tag }}.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  # The shell installer and checksum list, built from the three local manifests so the installer
+  # embeds each archive's SHA-256 (built alone it embeds none: bh-jq2kyn E3).
+  shim-global:
+    needs: shim-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      DIST_ASSET: cargo-dist-x86_64-unknown-linux-musl
+      DIST_SHA256: f274b9889e93333a52cdcab86b93ab04b875b8ef4eebc7f8589514e0aff827e6
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          command -v rustup >/dev/null || { echo "::error::rustup is not on this runner image; the release does not install it with curl | sh"; exit 1; }
+          rustup show active-toolchain || rustup toolchain install
+
+      - name: Install dist (pinned release asset, sha256 checked)
+        run: |
+          set -euo pipefail
+          bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/dist.tar.xz" \
+            "https://github.com/axodotdev/cargo-dist/releases/download/${DIST_VERSION}/${DIST_ASSET}.tar.xz"
+          echo "${DIST_SHA256}  $RUNNER_TEMP/dist.tar.xz" | shasum -a 256 -c -
+          mkdir -p "$bin"
+          tar -xJf "$RUNNER_TEMP/dist.tar.xz" --strip-components=1 -C "$bin" "${DIST_ASSET}/dist"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/dist" --version
+
+      - name: Receive the archives and their manifests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: shim-archive-*
+          path: target/distrib
+          merge-multiple: true
+
+      - name: Build the global artifacts (installer, checksum list)
+        run: |
+          set -euo pipefail
+          dist build --artifacts=global --output-format=json > dist-manifest.json
+          ls -la target/distrib
+
+      - name: Require the installer and the checksum list to pin every archive
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
+            archive="beadhive-${target}.tar.xz"
+            sum="$(cut -d' ' -f1 "target/distrib/${archive}.sha256")"
+            grep -q "$sum" target/distrib/beadhive-installer.sh \
+              || { echo "beadhive-installer.sh does not pin ${archive} (${sum})" >&2; exit 1; }
+            grep -q "^${sum} .*${archive}\$" target/distrib/sha256.sum \
+              || { echo "sha256.sum does not list ${archive} (${sum})" >&2; exit 1; }
+          done
+          # sha256.sum must name exactly the three archives (source-tarball = false), so
+          # `sha256sum -c sha256.sum` works for a user who downloaded the release. cargo-dist
+          # leaves the installer out of it: the installer is covered by its attestation
+          # (`gh attestation verify --source-ref refs/tags/<tag>`). The file ends with an empty
+          # line, which is skipped (rehearsal 1, run 47065665682).
+          entries=0
+          while read -r _ name; do
+            [ -n "${name:-}" ] || continue
+            case "${name#\*}" in
+              beadhive-*.tar.xz) entries=$((entries + 1)) ;;
+              *) echo "sha256.sum lists ${name#\*}, which the release does not upload" >&2; exit 1 ;;
+            esac
+          done < target/distrib/sha256.sum
+          if [ "$entries" -ne 3 ]; then
+            echo "sha256.sum lists ${entries} archives, not the release's 3" >&2
+            exit 1
+          fi
+          (cd target/distrib && sha256sum -c sha256.sum)
+
+      - name: Transfer the installer and checksum list
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shim-global
+          path: |
+            target/distrib/beadhive-installer.sh
+            target/distrib/sha256.sum
+          if-no-files-found: error
+          retention-days: 7
+
+  # The standalone channel on each native runner, from the JUST-BUILT files only: the installer
+  # fetches its archive from a loopback server (checksum-verified), and the installed `bh` builds
+  # its payload with the PATH uv (>= 0.12.1, ADR A12) from the just-built wheels, never an
+  # index's copy (UV_FIND_LINKS; the payload's measured digest must be the wheel's).
+  shim-smoke:
+    name: shim-smoke (${{ matrix.target }})
+    needs: [build, shim-build, shim-global]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+
+      - name: Release version
+        run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
+
+      - name: Receive the archive and the installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "{shim-archive-${{ matrix.target }},shim-global}"
+          path: serve
+          merge-multiple: true
+
+      - name: Receive the wheels
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "{python-distributions,platform-wheel-${{ matrix.target }}}"
+          path: received
+          merge-multiple: true
+
+      - name: Installer, then the standalone bh with a PATH uv
+        run: |
+          set -euo pipefail
+          mkdir -p wheels
+          cp received/*.whl wheels/
+          ls wheels
+          uv_bin="$(command -v uv)"
+          "$uv_bin" --version
+          python3 - "$("$uv_bin" --version | cut -d' ' -f2)" <<'PY'
+          import re, sys
+          have = tuple(int(x) for x in re.findall(r"\d+", sys.argv[1])[:3])
+          if have < (0, 12, 1):
+              sys.exit(f"the standalone bh needs uv >= 0.12.1 on PATH; got {sys.argv[1]}")
+          PY
+
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory serve > "$RUNNER_TEMP/http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 100); do
+            curl -fs -o /dev/null http://127.0.0.1:8765/sha256.sum && break
+            sleep 0.2
+          done
+
+          # A constructed environment: no CARGO_HOME or BEADHIVE_INSTALL_DIR from the runner. The
+          # installer puts bh in ~/.beadhive/bin (install-path, operator 2026-12-03).
+          home="$RUNNER_TEMP/standalone"
+          mkdir -p "$home"
+          env -i PATH=/usr/bin:/bin HOME="$home" BEADHIVE_DOWNLOAD_URL=http://127.0.0.1:8765 \
+            BEADHIVE_NO_MODIFY_PATH=1 sh serve/beadhive-installer.sh 2>&1 | tee installer.log
+          bh="$home/.beadhive/bin/bh"
+          test -x "$bh"
+          file "$bh"
+
+          run() {
+            env -i PATH="$(dirname "$uv_bin"):/usr/bin:/bin" HOME="$home" BH_HOME="$home/.beadhive" \
+              UV_FIND_LINKS="$PWD/wheels" LANG=C.UTF-8 "$@"
+          }
+          got="$(run "$bh" --version)"
+          echo "bh --version: ${got}"
+          if [ "$got" != "$VERSION" ]; then
+            echo "the standalone bh reports ${got}, not ${VERSION}" >&2
+            exit 1
+          fi
+          run "$bh" config path
+
+          payload="$home/.beadhive/payload/${VERSION}/bin/python"
+          installed="$(run "$payload" -I -c \
+            'from beadhive.release_measurement import installed_release; print(installed_release()["digest"])')"
+          built="$(python3 scripts/release-manifest.py "wheels/beadhive-${VERSION}-py3-none-any.whl" \
+            --commit "$GITHUB_SHA" | python3 -c 'import json, sys; print(json.load(sys.stdin)["measured_digest"])')"
+          echo "payload: ${installed}"
+          echo "wheel:   ${built}"
+          if [ "$installed" != "$built" ]; then
+            echo "the standalone payload is not the just-built wheel's" >&2
+            exit 1
+          fi
+
+  # Build provenance (SLSA v1) for EVERY artifact, in a job of its own: the build jobs run
+  # third-party build scripts and never hold id-token. The ten files are exactly
+  # release_artifacts.expected_artifacts(version), checked before anything is signed.
+  attest-artifacts:
+    needs: [build, shim-build, shim-global]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write  # keyless Sigstore signing
+      attestations: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Receive every family
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "{python-distributions,platform-wheel-*,shim-archive-*,shim-global}"
+          path: release
+          merge-multiple: true
+
+      - name: Require exactly the release's artifact set
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+          python3 scripts/release-assets.py check --version "$version" release
+
+      - name: Attest every artifact (build provenance)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/*.whl
+            release/*.tar.gz
+            release/*.tar.xz
+            release/beadhive-installer.sh
+            release/sha256.sum
+
+  # Verify every attestation the public way, from a job that can sign nothing.
+  verify:
+    needs: attest-artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Receive every family
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "{python-distributions,platform-wheel-*,shim-archive-*,shim-global}"
+          path: release
+          merge-multiple: true
+
+      - name: gh attestation verify, every artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+          python3 scripts/release-assets.py check --version "$version" release
+          fail=0
+          printf '| artifact | attestation verified |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r artifact; do
+            if gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >verify.out 2>&1; then
+              printf '| %s | yes |\n' "$(basename "$artifact")" >> "$GITHUB_STEP_SUMMARY"
+            else
+              cat verify.out
+              fail=1
+              printf '| %s | NO |\n' "$(basename "$artifact")" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done < <(python3 scripts/release-assets.py check --version "$version" --paths release)
+          exit "$fail"
+
+  # The point of no return, and the all-or-nothing gate: it needs EVERY family built, smoked,
+  # attested and verified, and runs only in release mode (a `v*` tag, not a rehearsal).
+  publish:
+    needs: [build, shim-build, shim-global, shim-smoke, attest-artifacts, verify]
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.rehearsal)
     runs-on: ubuntu-latest
     environment: pypi-prod
     permissions:
@@ -105,8 +600,9 @@ jobs:
       - name: Receive checked distributions
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: python-distributions
+          pattern: "{python-distributions,platform-wheel-*}"
           path: dist
+          merge-multiple: true
 
       - name: Publish to PyPI with PEP 740 attestations
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
@@ -114,9 +610,61 @@ jobs:
           packages-dir: dist
           attestations: true
 
+  # The standalone channel's download source: the installer fetches
+  # releases/download/v<version>/beadhive-<target>.tar.xz. After PyPI, so a failed upload never
+  # leaves a GitHub Release for a version PyPI does not have.
+  github-release:
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write  # create the release and upload its assets
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      NOTES: |
+        Standalone `bh` for linux x86_64, linux aarch64 and macOS arm64, with its shell
+        installer and checksum list. Every asset carries build provenance from this workflow:
+        `gh attestation verify <file> --repo beadhive/beadhive --source-ref refs/tags/${{ github.ref_name }}`
+        (the source ref keeps a rehearsal's attestations from passing as this release's). The
+        installer puts `bh` in ~/.beadhive/bin. The same release is on PyPI
+        as `beadhive` (platform wheels with the native `bh`, and a pure wheel). Changes: see
+        CHANGELOG.md.
+    steps:
+      - name: Receive the archives, the installer and the checksum list
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "{shim-archive-*,shim-global}"
+          path: assets
+          merge-multiple: true
+
+      - name: Create the GitHub Release (or refresh its assets on a re-run)
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(assets/beadhive-*.tar.xz assets/beadhive-installer.sh assets/sha256.sum)
+          for f in "${files[@]}"; do
+            [ -f "$f" ] || { echo "missing release asset $f" >&2; exit 1; }
+          done
+          if (( ${#files[@]} != 5 )); then
+            echo "expected 5 release assets, found ${#files[@]}" >&2
+            exit 1
+          fi
+          (cd assets && sha256sum -c sha256.sum)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "$TAG" --notes "$NOTES"
+          fi
+
   # Sign a version -> measured-digest manifest for the HQ release catalog
   # (docs/design/frame-release-range-adr.md, section 3). Keyless through GitHub OIDC; the
   # PEP 740 attestation published above stays an independent cross-check on the same wheel.
+  # The subject is the PURE wheel only (the catalog takes that one from PyPI): the platform wheels
+  # carry the same `beadhive/` bytes, so the same measured digest, and the shim's own files are
+  # covered by attest-artifacts' build provenance. No v2 predicate (decision recorded in ADR A12).
   attest:
     needs: [build, publish]
     if: startsWith(github.ref, 'refs/tags/v')
@@ -126,7 +674,9 @@ jobs:
       id-token: write  # keyless Sigstore signing
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Receive checked distributions
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -135,13 +685,13 @@ jobs:
           path: dist
 
       - name: Compute the release manifest predicate
-        run: python3 scripts/release-manifest.py dist/*.whl --commit "$GITHUB_SHA" --output release-manifest.json
+        run: python3 scripts/release-manifest.py dist/*-py3-none-any.whl --commit "$GITHUB_SHA" --output release-manifest.json
 
       - name: Attest the release manifest
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*.whl
+          subject-path: dist/*-py3-none-any.whl
           predicate-type: https://beadhive.ai/attestation/release-manifest/v1
           predicate-path: release-manifest.json
 
@@ -153,7 +703,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Verify published package and registry versions agree
         env:
@@ -183,6 +735,8 @@ jobs:
     needs: publish
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read  # the cross-repo dispatch uses the app token below, not GITHUB_TOKEN
     steps:
       - name: Mint tap dispatch token
         id: app-token
@@ -227,14 +781,14 @@ jobs:
                        # block and the job inherits read-only and 403s on the push, silently
                        # leaving the channel behind while the release looks green.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           # Full history + all branches/tags: the ancestry test below needs the tag commit and
           # the current `latest` in the same object graph. A shallow clone answers `is-ancestor`
           # wrongly rather than erroring.
           fetch-depth: 0
 
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
       - name: Fast-forward `latest` to the published tag
         env:

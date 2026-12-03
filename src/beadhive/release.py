@@ -184,6 +184,29 @@ def _server_json_is_version_only(main: Path, parent: str, sha: str) -> bool:
     return judge_version_bump(changes)[0] == YES
 
 
+def _server_json_names_version(main: Path, sha: str, version: str) -> bool:
+    """server.json at `sha`, when the tree has one, names `version` in each field
+    `scripts/sync-mcp-version.py` sets: the top-level `version` and every package's.
+
+    The version-only judge above passes a server.json the bump left UNTOUCHED, so without this a
+    receipt could carry a bump whose registry metadata still names the previous release, caught
+    only after the tag push by release.yml's `sync-mcp-version.py --check` (bh-lnjw6p, N-b)."""
+    try:
+        blob = _git_blob(main, sha, _SERVER_JSON)
+    except ValueError:  # this tree has no server.json: nothing to keep in step
+        return True
+    try:
+        data = json.loads(blob.decode())
+    except ValueError:  # undecodable or unparsable: not a release bump we can vouch for
+        return False
+    packages = data.get("packages", []) if isinstance(data, dict) else None
+    return (
+        isinstance(packages, list)
+        and data.get("version") == version
+        and all(isinstance(p, dict) and p.get("version") == version for p in packages)
+    )
+
+
 def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
     """Return a narrow receipt only for the exact semantic shape of a release bump."""
     from .modules.work.domain.impact import ImpactReceipt, KeyEvidence
@@ -223,6 +246,7 @@ def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
         or lock_versions != [after_version]
         or _without_project_version(before_project) != _without_project_version(after_project)
         or _without_self_lock_version(before_lock) != _without_self_lock_version(after_lock)
+        or not _server_json_names_version(main, sha, after_version)
         or (
             set(changed) & _CARGO_RELEASE_PATHS
             and not _cargo_bump_is_version_only(main, parent, sha, after_version)
@@ -1746,7 +1770,7 @@ def _artifacts_lines(version: str) -> list[str]:
 
     lines = [f"  artifacts • a release of {version} publishes these files (ADR A12):"]
     lines += [
-        f"           {a.kind:<12} {a.target or 'any':<26} {a.pattern}"
+        f"           {a.kind:<14} {a.target or 'any':<26} {a.pattern}"
         for a in expected_artifacts(version)
     ]
     return lines

@@ -960,3 +960,11 @@ decisions they change carry an "amended, A*n*" note in place.
   - the wheel build mechanism is a repack of the hatchling pure wheel with the built `bh`
     added (`scripts/platform-wheel.py`, `just wheels`), not maturin or a hatch build hook
     (`bh-jvgomt.3`).
+  - the frame-release manifest stays the v1 predicate, signed over the pure wheel only; no v2
+    with shim digests (`bh-lnjw6p`, the bead operator answer 6 assigned it to). The frame's
+    measured identity is the `beadhive/` payload, byte-identical in all four wheels, and the
+    shim forwards every command; the archives, installer and platform wheels carry build
+    provenance from the same run, verified in it, and the catalog imports the pure wheel.
+    Revisit when the first command is ported to Rust and the binary executes frame behaviour.
+  - the standalone installer's path is `~/.beadhive/bin`, not cargo-dist's `~/.cargo/bin`
+    (operator, 2026-12-03; `install-path`, overridable per install with `BEADHIVE_INSTALL_DIR`).

@@ -12,6 +12,9 @@ ASSUMPTIONS, each of which a later bead may tighten:
 * The sdist is the pure-Python `beadhive-<v>.tar.gz` (A12: "the sdist stays pure Python").
 * Standalone shim archives follow cargo-dist's `<crate>-<target>.tar.xz` (no version in the
   name, per the bh-jq2kyn dry run).
+* The GitHub Release also carries cargo-dist's shell installer `<crate>-installer.sh` and its
+  unified checksum list `sha256.sum` (bh-lnjw6p). The release workflow attests, verifies and
+  publishes exactly this set (`scripts/release-assets.py check`).
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ _WHEEL_PLATFORM = {
 
 @dataclass(frozen=True)
 class Artifact:
-    kind: str  # "wheel", "wheel-pure", "sdist" or "shim-archive"
+    kind: str  # "wheel", "wheel-pure", "sdist", "shim-archive", "shim-installer", "shim-checksums"
     target: str  # a TARGETS triple, or "" for the target-independent artifacts
     pattern: str  # fnmatch pattern for the file name
 
@@ -55,4 +58,6 @@ def expected_artifacts(version: str, project: str = "beadhive") -> tuple[Artifac
         ),
         Artifact("sdist", "", f"{project}-{version}.tar.gz"),
         *(Artifact("shim-archive", target, f"{project}-{target}.tar.xz") for target in TARGETS),
+        Artifact("shim-installer", "", f"{project}-installer.sh"),
+        Artifact("shim-checksums", "", "sha256.sum"),
     )

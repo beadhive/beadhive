@@ -49,3 +49,10 @@ def test_shim_archives_follow_cargo_dist_naming_without_a_version() -> None:
     names = {a.pattern for a in _by_kind("1.2.3", "shim-archive")}
     assert "beadhive-x86_64-unknown-linux-gnu.tar.xz" in names
     assert not any("1.2.3" in n for n in names)
+
+
+def test_the_github_release_carries_the_installer_and_the_checksum_list_once() -> None:
+    arts = expected_artifacts("1.2.3")
+    assert [a.pattern for a in arts if a.kind == "shim-installer"] == ["beadhive-installer.sh"]
+    assert [a.pattern for a in arts if a.kind == "shim-checksums"] == ["sha256.sum"]
+    assert len(arts) == 10
