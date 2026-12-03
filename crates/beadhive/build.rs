@@ -16,13 +16,19 @@
 //! `[project] version` by `scripts/sync-shim-version.py`), the wire
 //! release (`latest`) and the wire releases the index marks deprecated.
 //!
+//! The wire index, the latest release's operation catalog and the ownership table are
+//! read from the crate's own `vendor/` directory (so `cargo package` / `cargo publish`
+//! build from the tarball alone, bh-ajspqt), falling back to the repo copies when
+//! `vendor/` lacks one. `scripts/sync-crate-vendor.py --check` (in the gate) proves the
+//! vendored copies equal the repo sources; `--sync` refreshes them.
+//!
 //! And the uv pin (`uv-pin.json`, bh-7yc7wi): the uv version and, per target, the archive
 //! name and sha256 the shim downloads on first run. A malformed pin fails the build, as
 //! does a sha256 that is not 64 lower-case hex digits.
 
 use std::error::Error;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use serde_json::Value;
@@ -34,6 +40,17 @@ fn read_json(path: &PathBuf) -> Res<Value> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(serde_json::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))?)
+}
+
+/// The in-crate copy `vendor/<rel>` when it exists, else the repo source
+/// `<root>/<fallback>`.
+fn input(manifest: &Path, root: &Path, rel: &str, fallback: &str) -> PathBuf {
+    let vendored = manifest.join("vendor").join(rel);
+    if vendored.is_file() {
+        vendored
+    } else {
+        root.join(fallback)
+    }
 }
 
 /// The wire releases the index marks `"deprecated": true` (the shim's refusal 3).
@@ -111,13 +128,12 @@ fn main() -> Res<()> {
     let uv = uv_pin(&manifest.join("uv-pin.json"))?;
     let root = manifest.join("..").join("..");
 
-    let index = read_json(
-        &root
-            .join("docs")
-            .join("schemas")
-            .join("wire")
-            .join("index.json"),
-    )?;
+    let index = read_json(&input(
+        &manifest,
+        &root,
+        "wire/index.json",
+        "docs/schemas/wire/index.json",
+    ))?;
     let latest = index
         .get("latest")
         .and_then(Value::as_str)
@@ -145,14 +161,12 @@ fn main() -> Res<()> {
     // Decision 6).
     let package = env::var("CARGO_PKG_VERSION")?;
 
-    let catalog = read_json(
-        &root
-            .join("docs")
-            .join("schemas")
-            .join("wire")
-            .join(format!("v{latest}"))
-            .join("operation-catalog-v1.json"),
-    )?;
+    let catalog = read_json(&input(
+        &manifest,
+        &root,
+        &format!("wire/v{latest}/operation-catalog-v1.json"),
+        &format!("docs/schemas/wire/v{latest}/operation-catalog-v1.json"),
+    ))?;
     let names: Vec<&str> = catalog
         .get("operations")
         .and_then(Value::as_array)
@@ -164,7 +178,12 @@ fn main() -> Res<()> {
         return Err("operation catalog lists no operations".into());
     }
 
-    let table = read_json(&root.join("tests").join("oracle").join("native-owned.json"))?;
+    let table = read_json(&input(
+        &manifest,
+        &root,
+        "native-owned.json",
+        "tests/oracle/native-owned.json",
+    ))?;
     let native: Vec<&str> = table
         .get("native")
         .and_then(Value::as_array)

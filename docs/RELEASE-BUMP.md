@@ -43,6 +43,31 @@ own manifest. `scripts/sync-shim-version.py --check` runs in `just architecture-
 tag on HEAD disagree, or if the wire index `latest` is deprecated, has no catalog, or differs from
 the wire release a built crate embeds (`--embedded-wire`).
 
+## Vendored crate inputs and publishing the crate (bh-ajspqt)
+
+`cargo package` / `cargo publish` build from a tarball of `crates/beadhive` alone, but `build.rs`
+reads three repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
+`build.rs` prefers those copies:
+
+| vendored copy | repo source |
+|---|---|
+| `vendor/wire/index.json` | `docs/schemas/wire/index.json` |
+| `vendor/wire/v<latest>/operation-catalog-v1.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.json` |
+| `vendor/native-owned.json` | `tests/oracle/native-owned.json` |
+
+(The payload version is `CARGO_PKG_VERSION`, and `uv-pin.json` already lives in the crate.)
+`scripts/sync-crate-vendor.py --check` runs in `just architecture-structural-check` and fails on a
+missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/sync-crate-vendor.py
+--sync` and commit the result whenever a wire release lands (it changes `index.json` and
+`latest`) or `native-owned.json` changes**; the check tells you when you forgot.
+
+`just rust-package` (`cargo package -p beadhive --locked`, which also builds the tarball) is the
+crates.io dry run and is the release workflow's per-tag step. The manifest keeps `publish = false`,
+which `cargo publish` refuses even with `--dry-run`, so nothing can be published by accident. To
+publish (operator call only, `beadhive` is the only crate name): set `publish = ["crates-io"]` in
+`crates/beadhive/Cargo.toml` in the release commit, run `cargo publish --dry-run -p beadhive`, then
+publish with the operator's credentials (name, ownership and Trusted Publishing: bh-infra-pyb).
+
 ## Cargo workspace and artifacts (bh-3f1xw5)
 
 `bh release preview` reads `[project] version` and the Cargo `[workspace.package]` version and
