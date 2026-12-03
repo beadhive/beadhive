@@ -27,12 +27,12 @@
 //! first-run lock is held until uv itself exits: a shim killed mid-install cannot let the
 //! next run wipe the directory under a uv that is still writing it.
 //!
-//! # The warm path starts no Python
+//! # The warm path starts no Python before the payload
 //!
 //! It reads the stamp, compares its package version and wire release with the values
 //! built into the shim, checks that no `<version>.installing` marker is present and
-//! `stat`s the
-//! payload's `RECORD`. Then the shim execs the entry point. Nothing else runs.
+//! `stat`s the payload's `RECORD`. Then the shim execs the environment's python on the
+//! entry point's module (`python -P -m <module>`, ADR A12). Nothing else runs.
 //!
 //! # Integrity policy (recorded on bh-dtlxfa)
 //!

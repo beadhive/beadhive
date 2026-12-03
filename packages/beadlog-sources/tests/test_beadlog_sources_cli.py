@@ -344,3 +344,40 @@ def test_main_drops_the_bh_shim_loop_guard(monkeypatch: pytest.MonkeyPatch) -> N
         main(["--version"])
     assert exc.value.code == 0
     assert "BH_SHIM_EXEC_PID" not in os.environ
+
+
+@pytest.mark.parametrize(
+    ("shim_argv0", "want"), [("/opt/bin/beadlog", "/opt/bin/beadlog"), (None, "beadlog")]
+)
+def test_a_module_run_looks_like_the_console_script(
+    shim_argv0: str | None, want: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``python -P -m beadlog_sources.cli``, as the Rust `bh` runs `beadlog` (ADR A12).
+
+    ``sys.argv[0]`` becomes the path the shim was started as (its variable unset so children do
+    not inherit it), and ``__main__`` loses the spec that makes argparse print ``python -m``.
+    """
+    import types
+
+    from beadlog_sources import cli
+
+    fake_main = types.ModuleType("__main__")
+    fake_main.__spec__ = cli.__spec__
+    fake_main.__package__ = "beadlog_sources"
+    monkeypatch.setitem(sys.modules, "__main__", fake_main)
+    monkeypatch.setattr(sys, "argv", ["/site-packages/beadlog_sources/cli.py", "--version"])
+    if shim_argv0 is None:
+        monkeypatch.delenv("BH_SHIM_ARGV0", raising=False)
+    else:
+        monkeypatch.setenv("BH_SHIM_ARGV0", shim_argv0)
+    seen: dict[str, object] = {}
+
+    def fake_main_function() -> int:
+        seen.update(argv0=sys.argv[0], spec=fake_main.__spec__, package=fake_main.__package__)
+        return 0
+
+    monkeypatch.setattr(cli, "main", fake_main_function)
+    assert cli.run_as_console_script() == 0
+    assert seen == {"argv0": want, "spec": None, "package": None}
+    assert sys.argv[1:] == ["--version"]
+    assert "BH_SHIM_ARGV0" not in os.environ

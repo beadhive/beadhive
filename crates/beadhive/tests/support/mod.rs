@@ -2,12 +2,14 @@
 //! scripts.
 //!
 //! A [`Fixture`] is a scratch `BH_HOME` plus a FAKE uv (`BH_UV`). The fake "installs" a
-//! payload of shell stubs: the five entry points (print who they are, their argv and
-//! stdin, write to stderr, exit `STUB_EXIT`), a dist-info `RECORD`, and a fake `python`
-//! that answers the shim's version probe. Every uv call is logged to `uv.log` and every
-//! python start to `python.log`, which is how the tests see whether Python ran:
-//! instrumentation, not timing. Nothing touches the network or the real `~/.beadhive`:
-//! children get a cleared environment.
+//! payload of shell stubs: a fake `python` that answers the shim's version probe and runs
+//! the five payload MODULES (`python -P -m <module>`: print who they are, their argv and
+//! stdin, write to stderr, exit `STUB_EXIT`), a dist-info `RECORD`, and the five console
+//! scripts, which the shim must never run (they log to `console.log` and exit 99). Every
+//! uv call is logged to `uv.log`, every probe start to `python.log` and every module run
+//! to `module.log` (with the `BH_SHIM_ARGV0` it got in `argv0.log`), which is how the
+//! tests see what ran: instrumentation, not timing. Nothing touches the network or the
+//! real `~/.beadhive`: children get a cleared environment.
 #![allow(dead_code)] // each test binary uses a subset
 
 use std::fs;
@@ -78,18 +80,39 @@ pip)
     printf 'beadhive-%s.dist-info/RECORD,,\n' "$version" > "$dist/RECORD"
     cat > "$env/bin/python" <<EOF
 #!/bin/sh
+if [ "\$1" = -P ] && [ "\$2" = -m ]; then
+    # The shim runs the payload BY MODULE (ADR A12): log the module and the argv[0] the
+    # shim handed over, then behave as that entry point.
+    module="\$3"; shift 3
+    echo "\$module" >> '$FAKE_LOG_DIR/module.log'
+    echo "\${BH_SHIM_ARGV0-unset}" >> '$FAKE_LOG_DIR/argv0.log'
+    case "\$module" in
+    beadhive) name=bh ;;
+    beadhive.bootstrap.mcp) name=bh-mcp ;;
+    beadhive.bootstrap.host) name=bh-host-daemon ;;
+    beadlog_sources.cli) name=beadlog ;;
+    beadhive.bootstrap.frame_bridge) name=beadhive-frame-bridge ;;
+    *) echo "fake python: No module named \$module" >&2; exit 1 ;;
+    esac
+    # A test replaces a module's behaviour with a script of its own (Fixture::set_module).
+    if [ -e '$env/modules/'"\$name" ]; then exec '$env/modules/'"\$name" "\$@"; fi
+    echo "payload \$name \$#"
+    for a in "\$@"; do echo "arg:\$a"; done
+    read -r line; echo "stdin:\$line"
+    echo "err \$name" >&2
+    exit "\${STUB_EXIT:-0}"
+fi
 echo "\$1 \$2" >> '$FAKE_LOG_DIR/python.log'
 printf 'package=%s\nwire=%s\npython=3.12\nrecord=%s\n' '${FAKE_REPORT_PACKAGE:-$version}' '${FAKE_REPORT_WIRE:-$FAKE_WIRE}' '$dist/RECORD'
 EOF
     chmod +x "$env/bin/python"
+    # The console scripts a real install also lays down. The shim must never run one.
     for name in bh bh-mcp bh-host-daemon beadlog beadhive-frame-bridge; do
         cat > "$env/bin/$name" <<EOF
 #!/bin/sh
-echo "payload $name \$#"
-for a in "\$@"; do echo "arg:\$a"; done
-read -r line; echo "stdin:\$line"
-echo "err $name" >&2
-exit "\${STUB_EXIT:-0}"
+echo "\$0" >> '$FAKE_LOG_DIR/console.log'
+echo "console script $name ran" >&2
+exit 99
 EOF
         chmod +x "$env/bin/$name"
     done
@@ -218,9 +241,51 @@ impl Fixture {
         self.log("uv.log")
     }
 
-    /// Every start of a payload's python so far (its first two arguments).
+    /// Every start of a payload's python to PROBE it so far (its first two arguments).
+    /// Runs of the payload itself (`-P -m`) are [`Self::module_runs`].
     pub(crate) fn python_starts(&self) -> Vec<String> {
         self.log("python.log")
+    }
+
+    /// Every payload module the fake python ran, in order.
+    pub(crate) fn module_runs(&self) -> Vec<String> {
+        self.log("module.log")
+    }
+
+    /// The `BH_SHIM_ARGV0` each module run got (`unset` when it had none).
+    pub(crate) fn argv0s(&self) -> Vec<String> {
+        self.log("argv0.log")
+    }
+
+    /// Every console script that ran (there must never be one).
+    pub(crate) fn console_script_runs(&self) -> Vec<String> {
+        self.log("console.log")
+    }
+
+    /// Where the fake python finds a test's own script for entry point `name`.
+    pub(crate) fn module(&self, name: &str) -> PathBuf {
+        self.env_dir().join("modules").join(name)
+    }
+
+    /// Makes entry point `name`'s module run `body` (a script, with its shebang).
+    pub(crate) fn set_module(&self, name: &str, body: &str) {
+        let path = self.module(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_script(&path, body);
+    }
+
+    /// The payload's python, run directly as the shim runs it: the reference a shim run
+    /// is compared with.
+    pub(crate) fn direct(&self, name: &str) -> Command {
+        let module = beadhive::payload_module(name);
+        let mut cmd = Command::new(self.env_dir().join("bin").join("python"));
+        cmd.args(["-P", "-m", module])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &self.root)
+            .env("BH_HOME", &self.home)
+            .env("FAKE_LOG_DIR", &self.logs);
+        cmd
     }
 
     /// Makes a FIFO at `path`.

@@ -1302,6 +1302,33 @@ build:
 build-release:
     uv build
 
+# ADR A12, bh-jvgomt.3. Release-shaped, like `build-release` (unstamped). The platform wheel is a
+# REPACK of the pure one (scripts/platform-wheel.py): the same files plus the binary as `bh`, so
+# hatchling stays the only build backend and the sdist stays pure Python. Cross-target wheels are
+# the release runners' (bh-lnjw6p), each repacking the one pure wheel with its own binary.
+# build the pure wheel and THIS host's platform wheel (the Rust `bh` inside) into `out`
+wheels out="dist/wheels":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    out="{{out}}"
+    version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    cargo build --release --locked -p beadhive
+    target_dir="$(cargo metadata --format-version 1 --no-deps | uv run python -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+    mkdir -p "$out"
+    rm -f "$out"/beadhive-"$version"-*.whl
+    uv build --wheel --out-dir "$out"
+    uv run python scripts/platform-wheel.py --wheel "$out/beadhive-$version-py3-none-any.whl" \
+        --shim "$target_dir/release/bh" --target "$host" --out "$out"
+
+# Proves the Rust `bh` runs the payload with no bootstrapper, parity with the pure wheel's Python
+# `bh`, and that uv and pip prefer the platform wheel. Slow and networked (uv resolves the
+# dependencies): an explicit recipe, not part of any gate. `scratch` must be on disk, not tmpfs.
+# install both `just wheels` wheels into scratch uv tool dirs under `scratch` and prove them
+wheels-smoke scratch out="dist/wheels":
+    uv run python scripts/wheel-smoke.py --wheels "{{out}}" --scratch "{{scratch}}"
+
 # install bh on PATH (~/.local/bin/bh) — includes the otel extra so the installed bh
 # can export OpenTelemetry out of the box (fastmcp ships as a core dependency).
 # install bh on PATH (~/.local/bin/bh) from THIS checkout — a stamped LOCAL build, with the otel extra
