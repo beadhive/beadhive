@@ -23,8 +23,23 @@ class _Authority:
         return self.result
 
 
-def _state(frames):
-    return {"frames": {f"f{i}": {"active": {"x": 1}, "candidate": None} for i in range(frames)}}
+def _grant(revision):
+    return {"authority": {"config_revision": revision}}
+
+
+def _state(frames, revisions=None):
+    revisions = revisions or {}
+    return {
+        "frames": {
+            f"f{i}": {
+                "active": _grant(revisions.get(f"f{i}", ("r0",))[0]),
+                "candidate": _grant(revisions[f"f{i}"][1])
+                if len(revisions.get(f"f{i}", ())) > 1
+                else None,
+            }
+            for i in range(frames)
+        }
+    }
 
 
 def _store(monkeypatch, result, *, runtime=True):
@@ -38,7 +53,7 @@ def _store(monkeypatch, result, *, runtime=True):
     return store
 
 
-def test_bound_authority_announces_count_and_renew_command(monkeypatch, capsys):
+def test_unbound_snapshot_prints_generic_command_and_eligible_pointer(monkeypatch, capsys):
     store = _store(monkeypatch, ("AUTHREV", _state(3), ("b", "g", "OLDHEAD"), {}))
     out = store.publish_snapshot((), expected_revision="OLDHEAD")
     assert out.commit_revision == "NEWHEAD"
@@ -46,8 +61,14 @@ def test_bound_authority_announces_count_and_renew_command(monkeypatch, capsys):
     assert "unbind HQ authority for 3 active frame(s)" in err
     assert "3 active frame(s) are fenced" in err
     assert "OLDHEAD" in err and "NEWHEAD" in err
-    assert "bh hq authority rebind --expected-revision AUTHREV" in err
-    assert "--operator-key" in err and "--confirm" in err and "OFF-FRAME" in err
+    assert "bh hq authority rebind --expected-revision AUTHREV --operator-key" in err
+    assert "--confirm" in err and "OFF-FRAME" in err
+    assert "hq.route: api will not see the new value" in err
+    # The frame list is not computable without the bound snapshot: say so, no --frame lines.
+    assert "cannot be computed here" in err and "bh host eligible --hive" in err
+    assert "rebind --frame AUTHREV" not in err and "rebind --frame f" not in err
+    assert "--expected-revision NEWHEAD" not in err
+    assert "may unbind" not in err
 
 
 def test_silent_without_runtime_authority(monkeypatch, capsys):
@@ -68,6 +89,8 @@ def test_authority_read_error_degrades_and_never_fails_publish(monkeypatch, caps
     assert out.commit_revision == "NEWHEAD"
     err = capsys.readouterr().err.strip().splitlines()
     assert len(err) == 1 and "could not be read" in err[0]
+    assert "cannot be determined" in err[0] and "fail hive_policy_bound" in err[0]
+    assert "--expected-revision <authority head>" in err[0]
 
 
 # bh-3h6al: the notice uses the same tolerance check as the frames.
@@ -75,9 +98,11 @@ NOW = 1_000_000.0
 EXPIRES = NOW + 86400
 
 
-def _binding_store(monkeypatch, latest_fleet=tolerance.FLEET, *, latest=tolerance.H0):
+def _binding_store(
+    monkeypatch, latest_fleet=tolerance.FLEET, *, latest=tolerance.H0, revisions=None
+):
     policies = tolerance.signed_policies(expires_at=EXPIRES, now=NOW)
-    state = {**_state(3), "expires_at": EXPIRES}
+    state = {**_state(3, revisions), "expires_at": EXPIRES}
     monkeypatch.setattr(
         hq_sql_runtime,
         "SqlRuntimeAuthority",
@@ -118,7 +143,7 @@ def test_frame_relevant_publish_still_announces(monkeypatch, capsys, published, 
     err = capsys.readouterr().err
     assert "unbind HQ authority for 3 active frame(s)" in err
     assert "3 active frame(s) are fenced" in err
-    assert "bh hq authority rebind --expected-revision AUTHREV" in err
+    assert "bh hq authority rebind --frame f0 --expected-revision AUTHREV" in err
 
 
 def test_binding_read_failure_keeps_exact_head_notices(monkeypatch, capsys):
@@ -166,3 +191,67 @@ def test_first_republish_notice_judges_the_documents_with_fleet_json(monkeypatch
     )
     assert direct is True
     assert capsys.readouterr().err == ""  # and the notice agrees: nothing announced
+
+
+BUMPED = tolerance.FLEET.replace("desired-7", "desired-8")
+
+
+def _published(monkeypatch, capsys, fleet, revisions):
+    store = _binding_store(monkeypatch, tolerance.BYPASS_FLEET, revisions=revisions)
+    store.publish_snapshot(tolerance.documents(fleet), expected_revision=tolerance.H0)
+    return capsys.readouterr().err
+
+
+def test_only_frames_whose_grant_names_an_old_revision_get_frame_lines(monkeypatch, capsys):
+    # f0 active old, f1 already current, f2 candidate old (active current): bh-pm26va review.
+    err = _published(
+        monkeypatch,
+        capsys,
+        BUMPED,
+        {"f0": ("desired-7",), "f1": ("desired-8",), "f2": ("desired-8", "desired-7")},
+    )
+    lines = [x.strip() for x in err.splitlines() if "bh hq authority rebind" in x]
+    assert [x.split()[4:6] for x in lines] == [["--frame", "f0"], ["--frame", "f2"]]
+    assert "rebind --frame f1" not in err
+    assert "fail hive_policy_bound" in err and "hq.route: api will not see" in err
+
+
+def test_later_commands_do_not_reuse_the_first_expected_revision(monkeypatch, capsys):
+    err = _published(monkeypatch, capsys, BUMPED, {})  # all three grant r0
+    lines = [x.strip() for x in err.splitlines() if x.strip().startswith("bh hq authority rebind")]
+    assert len(lines) == 3
+    assert "--expected-revision AUTHREV " in lines[0]
+    for later in lines[1:]:
+        assert "AUTHREV" not in later and "bh hq authority status" in later
+    # --frame does what the plain rebind does: no plain command precedes them.
+    assert all("--frame" in line for line in lines)
+
+
+def test_fence_without_policy_revision_change_prints_no_frame_lines(monkeypatch, capsys):
+    err = _published(
+        monkeypatch, capsys, tolerance.POLICY_FLEET, {k: ("desired-7",) for k in ("f0", "f1", "f2")}
+    )
+    assert "bh hq authority rebind --expected-revision AUTHREV --operator-key" in err
+    assert "rebind --frame" not in err
+    assert "no --frame rebind is needed" in err
+
+
+def test_frame_lines_carry_the_route_caveat(monkeypatch, capsys):
+    from beadhive.hq_rebind_principal import caveat
+
+    err = _published(monkeypatch, capsys, BUMPED, {})
+    assert "caution: " in err
+    assert caveat("sql").split(".")[0] in err
+
+
+def test_mixed_per_hive_revisions_print_no_frame_lines(monkeypatch, capsys):
+    mixed = BUMPED + (
+        "- provider: github\n  org: bee\n  repo: other\n  prefix: ot\n"
+        "  frame_policy:\n    config_revision: desired-9\n"
+        "    requires: {max_sessions: 2}\n    evict_after_s: 900\n"
+    )
+    err = _published(monkeypatch, capsys, mixed, {})
+    assert "bh hq authority rebind --expected-revision AUTHREV --operator-key" in err
+    assert "rebind --frame" not in err
+    assert "no --frame rebind is needed" not in err
+    assert "different frame_policy revisions (or none)" in err
