@@ -1746,7 +1746,7 @@ def _artifacts_lines(version: str) -> list[str]:
 
     lines = [f"  artifacts • a release of {version} publishes these files (ADR A12):"]
     lines += [
-        f"           {a.kind:<12} {a.target or 'any':<26} {a.pattern}"
+        f"           {a.kind:<14} {a.target or 'any':<26} {a.pattern}"
         for a in expected_artifacts(version)
     ]
     return lines
