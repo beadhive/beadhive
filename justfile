@@ -1329,6 +1329,20 @@ wheels out="dist/wheels":
 wheels-smoke scratch out="dist/wheels":
     uv run python scripts/wheel-smoke.py --wheels "{{out}}" --scratch "{{scratch}}"
 
+# G1 (ADR, bh-knk293): the warm shim's overhead over running the payload directly, in the wheel and
+# the standalone channel. A quiet-host perf case (BH_PERF_TESTS=1), never part of a gate: builds the
+# wheels into `scratch`/wheels, installs them into scratch dirs there (never the real uv
+# tool dir), and asserts overhead p50 <= 20 ms. `scratch` must be on disk, not tmpfs.
+# measure the G1 warm shim overhead in both channels, under `scratch`
+perf-g1 scratch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just wheels "{{scratch}}/wheels"
+    rm -rf "{{scratch}}/run"
+    BH_PERF_TESTS=1 BH_G1_WHEELS="{{scratch}}/wheels" BH_G1_SCRATCH="{{scratch}}/run" \
+        BH_G1_REPORT="{{scratch}}/g1-report.json" \
+        uv run python scripts/pytest_with_report.py tests/test_shim_overhead_perf.py -m perf -s -p no:cacheprovider
+
 # install bh on PATH (~/.local/bin/bh) — includes the otel extra so the installed bh
 # can export OpenTelemetry out of the box (fastmcp ships as a core dependency).
 # install bh on PATH (~/.local/bin/bh) from THIS checkout — a stamped LOCAL build, with the otel extra
