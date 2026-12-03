@@ -957,4 +957,6 @@ decisions they change carry an "amended, A*n*" note in place.
 - **Open points resolved:**
   - the sdist stays pure Python;
   - the uv minimum for the standalone channel is 0.12.1, a floor and not an exact match;
-  - the wheel build mechanism is decided and recorded in `bh-jvgomt.3`.
+  - the wheel build mechanism is a repack of the hatchling pure wheel with the built `bh`
+    added (`scripts/platform-wheel.py`, `just wheels`), not maturin or a hatch build hook
+    (`bh-jvgomt.3`).
