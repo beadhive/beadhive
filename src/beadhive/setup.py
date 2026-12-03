@@ -44,7 +44,7 @@ from typing import Any
 
 import typer
 
-from . import bd_version, config, deps, dolt_health, jsonout, store_locator
+from . import bd_version, config, deps, dolt_health, jsonout, path_duplicates, store_locator
 from .run import run
 
 # ---- probe table ---------------------------------------------------------------
@@ -649,6 +649,16 @@ def check_payload(
         server_advisory = dolt_server_advisory()
         if server_advisory:
             advisories.append({"id": "dolt-shared-server", "message": server_advisory})
+        # Advisory, not a gate (bh-ej1845): more than one `bh` on PATH is a fact about this host,
+        # not a missing tool. Which one wins, and how to remove the other, is in the message.
+        try:
+            dup = path_duplicates.detect_on_path()
+        except Exception:  # an advisory must never take the diagnostic down
+            dup = path_duplicates.Report()
+        if dup.duplicate:
+            advisories.append(
+                {"id": "duplicate-bh", "message": "\n".join(path_duplicates.render_lines(dup))}
+            )
         # Optional to direct CLI/stdio.  Keep structural and moving readiness facts distinct
         # without allowing either to become the core dependency gate.
         if daemon_advisories is not None:
