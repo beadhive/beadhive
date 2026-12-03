@@ -248,7 +248,7 @@ PINNED_ACTIONS = {
 }
 
 #: The jobs that build, check and smoke: they run in a rehearsal and may only read.
-BUILD_FAMILY = ("build", "shim-build", "shim-global", "shim-smoke", "verify")
+BUILD_FAMILY = ("build", "shim-build", "shim-global", "shim-smoke", "verify", "crate-dry-run")
 #: The jobs that publish something; each must be downstream of the guarded `publish`.
 PUBLISHING = ("github-release", "attest", "mcp-registry", "homebrew-tap", "latest")
 
@@ -376,6 +376,7 @@ def test_publish_needs_every_family_and_runs_only_for_a_release_tag() -> None:
         "shim-smoke",
         "attest-artifacts",
         "verify",
+        "crate-dry-run",
     }
     assert publish["if"] == (
         "startsWith(github.ref, 'refs/tags/v') && "
@@ -528,7 +529,7 @@ def test_rustup_is_never_piped_from_the_network_and_images_name_their_dated_tag(
     text = WORKFLOW_PATH.read_text()
     assert "sh.rustup.rs" not in text
     jobs = _workflow()["jobs"]
-    for name in ("shim-build", "shim-global"):
+    for name in ("shim-build", "shim-global", "crate-dry-run"):
         toolchain = next(s for s in jobs[name]["steps"] if s.get("name") == "Toolchain")["run"]
         assert "command -v rustup >/dev/null || {" in toolchain
         assert "exit 1; }" in toolchain
@@ -604,3 +605,26 @@ def test_the_checksum_step_accepts_dist_output_and_refuses_strays_and_gaps(
     )
     assert gap.returncode == 1
     assert "sha256.sum does not list beadhive-aarch64-apple-darwin.tar.xz" in gap.stderr
+
+
+def test_the_crates_io_dry_run_is_literal_tokenless_and_never_publishes() -> None:
+    job = _workflow()["jobs"]["crate-dry-run"]
+    assert job["permissions"] == {"contents": "read"}
+    assert "environment" not in job
+    assert "if" not in job
+    text = str(job)
+    assert "secrets." not in text
+    assert "CARGO_REGISTRY_TOKEN" not in text
+    assert "id-token" not in text
+    commands = _commands(job)
+    publishes = [line for line in commands.splitlines() if re.search(r"cargo\s+publish", line)]
+    assert publishes == ["cargo publish --dry-run -p beadhive --locked --allow-dirty"]
+    # the guarded patch: fail if the line is absent, patch, fail if it did not apply
+    patch = next(s for s in job["steps"] if "sed -i" in str(s.get("run", "")))["run"]
+    assert patch.index("grep -qx 'publish = false'") < patch.index("sed -i")
+    assert "exit 1" in patch.split("sed -i")[0]
+    assert "exit 1" in patch.split("sed -i")[1]
+    assert _step_index(job, "sed -i") < _step_index(job, "cargo publish")
+    assert _step_index(job, "sync-crate-vendor.py --check") < _step_index(job, "sed -i")
+    # the repo manifest itself still refuses publication
+    assert "publish = false" in (ROOT / "crates" / "beadhive" / "Cargo.toml").read_text()

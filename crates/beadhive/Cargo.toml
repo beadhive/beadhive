@@ -6,7 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Not published until bh-ajspqt (the crates.io lane) says so. `beadhive` is the ONLY crate name
+# Publishing stays impossible until the OPERATOR calls for it (bh-ajspqt): flip this to
+# `["crates-io"]` in the release commit that is to be published, per docs/RELEASE-BUMP.md. Every
+# tag runs the dry run as `cargo package -p beadhive` instead (`just rust-package`), because
+# `cargo publish --dry-run` also refuses `publish = false`. `beadhive` is the ONLY crate name
 # this repo publishes (ADR amendment A3).
 publish = false
 build = "build.rs"

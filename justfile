@@ -301,6 +301,18 @@ rust-build:
     . "{{justfile_directory()}}/scripts/rust-env.sh"
     cargo build --workspace
 
+# The crates.io dry run (bh-ajspqt): package the `beadhive` crate and build it FROM THE TARBALL
+# (cargo's own verify step), so an input that is not packaged fails here. This is deliberately
+# `cargo package`, not `cargo publish --dry-run`: the manifest keeps `publish = false`, which
+# `cargo publish` refuses even with --dry-run. Nothing here uploads or needs a token. A real
+# publish is an operator step (docs/RELEASE-BUMP.md, "Publishing the crate").
+rust-package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    python3 scripts/sync-crate-vendor.py --check
+    cargo package -p beadhive --locked
+
 rust-check: rust-fmt-check rust-lint rust-test rust-deny
 
 # sccache hit rate, or why the cache is off.
@@ -348,6 +360,7 @@ architecture-structural-check:
         "uv run python scripts/render_transport_composition_evidence.py --check" \
         "uv run python scripts/check_native_impact_map.py" \
         "uv run python scripts/sync-shim-version.py --check" \
+        "uv run python scripts/sync-crate-vendor.py --check" \
         "uv run python scripts/check_import_boundaries.py" \
         "uv run python scripts/check_package_imports.py" \
         "uv run python scripts/check_declared_dependencies.py" \

@@ -43,6 +43,42 @@ own manifest. `scripts/sync-shim-version.py --check` runs in `just architecture-
 tag on HEAD disagree, or if the wire index `latest` is deprecated, has no catalog, or differs from
 the wire release a built crate embeds (`--embedded-wire`).
 
+## Vendored crate inputs and publishing the crate (bh-ajspqt)
+
+`cargo package` / `cargo publish` build from a tarball of `crates/beadhive` alone, but `build.rs`
+reads three repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
+`build.rs` prefers those copies:
+
+| vendored copy | repo source |
+|---|---|
+| `vendor/wire/index.json` | `docs/schemas/wire/index.json` |
+| `vendor/wire/v<latest>/operation-catalog-v1.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.json` |
+| `vendor/native-owned.json` | `tests/oracle/native-owned.json` |
+
+(The payload version is `CARGO_PKG_VERSION`, and `uv-pin.json` already lives in the crate.)
+`scripts/sync-crate-vendor.py --check` runs in `just architecture-structural-check` and fails on a
+missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/sync-crate-vendor.py
+--sync` and commit the result whenever a wire release lands (it changes `index.json` and
+`latest`) or `native-owned.json` changes**; the check tells you when you forgot.
+
+Two forms of the crates.io dry run, neither of which can publish:
+
+- **Local / gate:** `just rust-package` runs the sync check and `cargo package -p beadhive
+  --locked`, which also builds the tarball. It works with the repo's `publish = false`.
+- **Release workflow:** the `crate-dry-run` job runs on every `v*` tag and every rehearsal, with
+  `contents: read`, no registry token and no environment. `cargo publish` refuses `publish = false`
+  even with `--dry-run`, so the job first patches its own ephemeral checkout to `publish =
+  ["crates-io"]` (a guarded `sed` that fails if the line is absent or the patch did not apply),
+  then runs the literal `cargo publish --dry-run -p beadhive --locked --allow-dirty`. It aborts
+  before upload. `publish` (PyPI) `needs` it, so a drifted crate blocks the release.
+
+The repo manifest keeps `publish = false`, and the workflow has no real crates.io publish.
+
+**Operator note, 2026-12-03: no crates.io publish until a significant share of the Rust port is
+validated.** When that call comes (operator only; `beadhive` is the only crate name), set
+`publish = ["crates-io"]` in `crates/beadhive/Cargo.toml` in the release commit and publish with
+the operator's credentials (name, ownership and Trusted Publishing: bh-infra-pyb).
+
 ## Cargo workspace and artifacts (bh-3f1xw5)
 
 `bh release preview` reads `[project] version` and the Cargo `[workspace.package]` version and
