@@ -300,6 +300,26 @@ Since 0.8.0 a new hive's Dolt database is created on **`bd`'s own shared
 `dolt sql-server`** — started by `bd` itself on `127.0.0.1:3308`, nothing for you
 to run, on either route.
 
+### The binary channel, and keeping only one `bh`
+
+Since ADR A12 the PyPI wheel is the primary binary channel. `uv tool install --force beadhive` puts the
+Rust `bh` in the uv tool env on the three platform-wheel targets (x86_64 and aarch64 Linux,
+aarch64 macOS), and a pure wheel puts the Python `bh` there everywhere else. Standalone archives
+(GitHub Release assets) and the Homebrew bottle install the same shim elsewhere; they need `uv`
+on PATH (or `BH_UV`) to run the Python payload.
+
+Keep **one** `bh` on PATH, preferably the wheel's. If you have several, PATH order decides which
+runs, and `bh setup check` and `bh doctor` both report it: they name every copy, say which one
+wins, warn when the winner is not the wheel's or the copies report different versions (a stale
+install), and print the removal command for the copy to drop:
+
+| Copy to remove | Command |
+|---|---|
+| the wheel's, in a uv tool env | `uv tool uninstall beadhive` |
+| Homebrew | `brew uninstall beadhive` |
+| a standalone archive | delete that file |
+| pipx | `pipx uninstall beadhive` |
+
 ### Docker (nothing installed but Docker)
 
 The container image bundles `bh` with the tools it drives — `bd`, `dolt`, `git`,

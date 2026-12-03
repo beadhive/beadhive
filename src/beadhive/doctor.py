@@ -48,6 +48,7 @@ from . import (
     jsonout,
     metadata,
     otel,
+    path_duplicates,
     private_paths,
     registry,
     safety,
@@ -3641,6 +3642,16 @@ def _timed(timings: dict, key: str, fn, *args, **kwargs):
     return result
 
 
+def _duplicate_bh_warnings() -> list[str]:
+    """One warning when several `bh` are on PATH: which wins and how to remove the other
+    (bh-ej1845). Empty for the common single-`bh` host."""
+    report = path_duplicates.detect_on_path()
+    if not report.duplicate:
+        return []
+    parts = [f"duplicate bh on PATH: {report.message}", *(f"fix: {f}" for f in report.fixes)]
+    return [" | ".join(parts)]
+
+
 def _collect(cfg, *, full_seats: bool = False) -> dict:
     """Gather the full diagnostics dict, section by section, from the shared inputs.
 
@@ -3745,7 +3756,7 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
             untracked,
         ),
     }
-    data["warnings"] = skipped + data["warnings"]
+    data["warnings"] = skipped + data["warnings"] + _duplicate_bh_warnings()
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
     return data

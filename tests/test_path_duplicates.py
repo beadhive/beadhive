@@ -1,0 +1,146 @@
+"""bh-ej1845: duplicate `bh` on PATH, tested over planted fake files (never the real PATH/home)."""
+
+from __future__ import annotations
+
+import os
+import stat
+
+import pytest
+
+from beadhive import doctor
+from beadhive import path_duplicates as pd
+from beadhive import setup as setup_mod
+
+ELF = b"\x7fELF" + b"\0" * 16
+SCRIPT = b"#!/usr/bin/env python\nprint('x')\n"
+
+
+def _plant(root, rel, body, version, link_from=None):
+    f = root / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(body)
+    f.chmod(f.stat().st_mode | stat.S_IXUSR)
+    (f.parent / "version").write_text(version)
+    if link_from is not None:
+        link_from.parent.mkdir(parents=True, exist_ok=True)
+        link_from.unlink(missing_ok=True)
+        link_from.symlink_to(f)
+        return link_from
+    return f
+
+
+def _probes():
+    def version(p):
+        v = p.resolve().parent / "version"
+        return v.read_text() if v.exists() else None
+
+    return pd.Probes(identity=pd._identity, kind=pd._kind, version=version)
+
+
+@pytest.fixture
+def host(tmp_path):
+    return tmp_path
+
+
+def _wheel(host, body=ELF, version="bh 0.43.0"):
+    return _plant(host, "share/uv/tools/beadhive/bin/bh", body, version, host / "local/bin/bh")
+
+
+def _shim(host, version="bh 0.43.0"):
+    return _plant(host, "dl/bh-archive/bh", ELF, version)
+
+
+def test_single_bh_is_silent(host):
+    rep = pd.detect([_wheel(host)], _probes())
+    assert not rep.duplicate and not rep.warn
+    assert pd.render_lines(rep) == []
+
+
+def test_same_file_via_two_path_entries_is_one(host):
+    w = _wheel(host)
+    other = host / "other"
+    other.mkdir()
+    (other / "bh").symlink_to(w)
+    rep = pd.detect([w, other / "bh"], _probes())
+    assert not rep.duplicate
+
+
+def test_channels(host):
+    assert pd.detect([_wheel(host)], _probes()).winner.channel == pd.WHEEL_RUST
+    py = pd.detect([_wheel(host, body=SCRIPT)], _probes()).winner
+    assert py.channel == pd.WHEEL_PYTHON
+    assert pd.detect([_shim(host)], _probes()).winner.channel == pd.STANDALONE_SHIM
+    brew = _plant(host, "opt/homebrew/Cellar/beadhive/0.43.0/bin/bh", ELF, "bh 0.43.0")
+    assert pd.detect([brew], _probes()).winner.channel == pd.HOMEBREW_SHIM
+    stray = _plant(host, "venv/bin/bh", SCRIPT, "bh 0.43.0")
+    assert pd.detect([stray], _probes()).winner.channel == pd.OTHER
+
+
+def test_shim_wins_over_wheel_warns_and_says_how_to_fix(host):
+    shim, wheel = _shim(host), _wheel(host)
+    rep = pd.detect([shim, wheel], _probes())
+    assert rep.duplicate and rep.warn
+    assert rep.winner.path == shim
+    assert str(shim) in rep.message and "wins" in rep.message
+    assert rep.fixes == [f"{shim}: rm {shim}"]
+    text = "\n".join(pd.render_lines(rep))
+    assert "⚠" in text and "fix:" in text
+
+
+def test_wheel_wins_same_version_is_a_note_not_a_warning(host):
+    wheel, shim = _wheel(host), _shim(host)
+    rep = pd.detect([wheel, shim], _probes())
+    assert rep.duplicate and not rep.warn
+    assert rep.fixes == [f"{shim}: rm {shim}"]
+    assert pd.render_lines(rep)[0].startswith("note:")
+
+
+def test_stale_uv_tool_install_behind_newer_shim(host):
+    old = _wheel(host, version="bh 0.40.0")
+    brew = _plant(host, "opt/homebrew/Cellar/beadhive/0.43.0/bin/bh", ELF, "bh 0.43.0")
+    rep = pd.detect([old, brew], _probes())
+    assert rep.warn and "stale" in rep.message
+    assert any("brew uninstall beadhive" in f for f in rep.fixes)
+
+
+def test_wheel_in_front_of_stale_wheel_is_reported_with_uv_fix(host):
+    new = _plant(host, "venv/bin/bh", SCRIPT, "bh 0.43.0")
+    old = _wheel(host, body=SCRIPT, version="bh 0.40.0")
+    rep = pd.detect([new, old], _probes())
+    assert rep.warn
+    assert len(rep.fixes) == 1 and rep.fixes[0].startswith(f"{new}: remove {new}")
+
+
+def test_path_candidates_uses_the_given_path_only(host):
+    w = _wheel(host)
+    (host / "empty").mkdir()
+    found = pd.path_candidates(os.pathsep.join([str(host / "empty"), str(w.parent)]))
+    assert found == [w]
+
+
+def _patched_path(monkeypatch, report):
+    monkeypatch.setattr(pd, "detect_on_path", lambda *a, **k: report)
+
+
+def test_setup_check_payload_carries_the_advisory(host, monkeypatch):
+    shim, wheel = _shim(host), _wheel(host)
+    _patched_path(monkeypatch, pd.detect([shim, wheel], _probes()))
+    monkeypatch.setattr(setup_mod, "probe_tools", lambda: {})
+    monkeypatch.setattr(setup_mod, "dolt_server_advisory", lambda: None)
+    payload = setup_mod.check_payload(None, probed=True)
+    body = payload.get("data", payload)
+    adv = [a for a in body["advisories"] if a["id"] == "duplicate-bh"]
+    assert len(adv) == 1
+    assert str(shim) in adv[0]["message"] and "fix:" in adv[0]["message"]
+
+
+def test_doctor_warning_reports_winner_and_fix(host, monkeypatch):
+    shim, wheel = _shim(host), _wheel(host)
+    _patched_path(monkeypatch, pd.detect([shim, wheel], _probes()))
+    (warning,) = doctor._duplicate_bh_warnings()
+    assert str(shim) in warning and "wins" in warning and "fix:" in warning
+
+
+def test_doctor_silent_without_duplicates(host, monkeypatch):
+    _patched_path(monkeypatch, pd.detect([_wheel(host)], _probes()))
+    assert doctor._duplicate_bh_warnings() == []
