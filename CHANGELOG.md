@@ -13,6 +13,57 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.44.0 (2026-12-03)
+
+### Feat
+
+- **release**: repack dist archives into Homebrew bottles
+- **release**: the standalone installer installs bh to ~/.beadhive/bin
+- **release**: build, attest, verify and publish every artifact family, with a rehearsal mode
+- **release**: release-assets.py checks the release's exact artifact set and auditwheel's tag
+- **release**: platform-wheel.py refuses a macOS tag older than the binary's minimum
+- **dist**: platform wheels repacked from the pure wheel with the Rust bh, and `just wheels`
+- **dist**: python -m entry points for every command the shim runs
+- **dist**: the shim runs the payload by module, and finds its own environment in the wheel channel
+- **release**: bh release learns the Cargo workspace and the artifact set
+- **setup**: detect a duplicate bh on PATH in setup check and doctor
+- **dist**: tested spawn-and-wait with kill-only signal forwarding and a loop guard that survives spawn
+- **dist**: acquire uv for the payload from a hash-pinned first-run download
+- **dist**: install and check the payload per version with a stamp, four refusals and a first-run lock
+- **dist**: the beadhive crate, a multicall bh binary that forwards to the Python payload
+- **dist**: add the Cargo workspace with Decision 10 conventions
+- **catalog**: ship the wire release in the wheel so the payload can report it
+
+### Fix
+
+- **release**: the checksum-list check skips dist's trailing empty line and wants exactly 3 archives
+- **release**: an exact checksum list, source-ref verification and no curl-piped rustup
+- **hq**: the release catalog imports the pure wheel when PyPI lists platform wheels
+- **release**: the bump receipt requires server.json to name the new version
+- **dist**: compile the wheel test helper Env::python on Unix only
+- **dist**: the wheel channel needs a RECORD that owns the shim, and runs the owner's Python minor
+- **release**: recognise the real bump file set and a Cargo-only preview
+- **doctor**: report a non-warning duplicate bh in the Install section
+- **setup**: make the duplicate-bh scan read-only and crash-proof
+- **release**: sync mode no longer compares the previous HEAD tag
+- **dist**: hold stdin while waiting for a signalled probe, start the forwarder before the child
+- **dist**: make the payload install crash-safe and hold its lock through uv
+- **dist**: drop the shim loop guard at payload startup and classify payload/
+- **dist**: make the shim tests ETXTBSY-proof and name the shim in the loop refusal
+- **dist**: stop the shim exec'ing itself, skip non-executables and tighten build checks
+- **build**: run cargo-deny directly in rust-deny and correct the mise pin comments
+- **validation**: prefer the mise-pinned cargo-deny and address review nits
+- **validation**: make the rust recipes find their toolchain and honour the grant first
+- **catalog**: leave editable builds unstamped and clean up the staging dir
+
+### Refactor
+
+- **dist**: make uv a prerequisite and put the self-download behind uv-download
+
+### Perf
+
+- **dist**: a G1 quiet-host case for warm shim overhead in both channels
+
 ## v0.43.0 (2026-12-02)
 
 ### BREAKING CHANGE
