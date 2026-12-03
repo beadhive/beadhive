@@ -31,3 +31,14 @@ Flags that skip or change the single signed release commit, the changelog, the t
 release-files check: `--dry-run`, `--files-only`, `--version-files-only`, `--no-verify`,
 `--changelog-to-stdout`, `--get-next`, `--tag-format`, `-h/--help` (also by unambiguous prefix),
 and any bare positional (a manual version) among the flags.
+
+## One version for the wheel and the crate
+
+The release commit moves four version carriers together: `pyproject.toml` (the wheel), the Cargo
+workspace version in `Cargo.toml` (commitizen `version_files`), `Cargo.lock` (refreshed offline
+by the `pre_bump_hooks` script, `cargo update -p beadhive --offline`) and `uv.lock`. The crate
+embeds `CARGO_PKG_VERSION` as the payload version it installs and accepts, so it builds from its
+own manifest. `scripts/sync-shim-version.py --check` runs in `just architecture-structural-check`
+(attest key `architecture-contracts`) and fails if pyproject, Cargo.toml, Cargo.lock or a `v*`
+tag on HEAD disagree, or if the wire index `latest` is deprecated, has no catalog, or differs from
+the wire release a built crate embeds (`--embedded-wire`).
