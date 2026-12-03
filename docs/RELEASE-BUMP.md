@@ -67,11 +67,15 @@ the carry-forward only when the bump moved nothing but the version in them.
   repacked into that target's platform wheel (`scripts/platform-wheel.py`), `auditwheel show`
   on Linux, `twine check --strict`, and `scripts/wheel-smoke.py` (`uv tool install` of the
   platform and the pure wheel, parity of the read commands).
-- `shim-global`: cargo-dist's `beadhive-installer.sh` and `sha256.sum`, refused unless they pin
-  every archive and `sha256.sum` names only uploaded files (`source-tarball = false`).
-  `shim-smoke` runs that installer on each runner from a loopback server, then the standalone
-  `bh` with a `PATH` uv (>= 0.12.1), its payload taken from the just-built wheels. The installer
-  puts `bh` in `~/.beadhive/bin` (operator, 2026-12-03); `BEADHIVE_INSTALL_DIR` overrides it.
+- `shim-global`: cargo-dist's `beadhive-installer.sh` and `sha256.sum`, refused unless the
+  installer pins every archive and `sha256.sum` names exactly the three archives
+  (`source-tarball = false`). `sha256.sum` never lists the installer: a user verifies the
+  installer itself with `gh attestation verify beadhive-installer.sh --repo beadhive/beadhive
+  --source-ref refs/tags/v<version>`. `shim-smoke` runs that installer on each runner from a
+  loopback server, then the standalone `bh` with a `PATH` uv (>= 0.12.1), its payload taken from
+  the just-built wheels. The installer puts `bh` in `~/.beadhive/bin` (operator, 2026-12-03);
+  `BEADHIVE_INSTALL_DIR=<dir>` overrides it and installs flat, as `<dir>/bh` (no `bin/` below
+  it).
 - `attest-artifacts` gives all ten files build provenance (`scripts/release-assets.py check`
   first), and `verify` runs `gh attestation verify --source-ref "$GITHUB_REF"` on each. Users
   verify a release asset with `--source-ref refs/tags/v<version>`, so a rehearsal's
