@@ -11,25 +11,30 @@
 //!
 //! Let `exe` be the shim's own file with every link resolved (`uv tool install` links
 //! `~/.local/bin/bh` to the environment's copy), `bin` its directory and `env` the parent
-//! of `bin`.
+//! of `bin`. Everything is read from the file system: no Python starts.
 //!
 //! 1. `bin` must be named `bin` (`Scripts` on Windows), the scripts directory of a Python
 //!    environment. Otherwise: the standalone channel.
-//! 2. The interpreter is `bin/python`, else `bin/python3` (`Scripts\python.exe` on
-//!    Windows). Neither: the standalone channel.
-//! 3. The `beadhive` distributions installed in `env` are its
-//!    `lib/python3.*/site-packages/beadhive-<version>.dist-info` directories
-//!    (`Lib\site-packages` on Windows). Read from the file system: no Python starts.
-//!    - None: `env` is not a beadhive environment (a standalone shim that merely sits
-//!      beside some Python, such as uv's `~/.local/bin/python3.12`). The standalone
-//!      channel.
-//!    - Exactly the shim's version: the wheel channel. A PEP 440 local segment
-//!      (`0.43.0+local.g1234567`, a stamped local build, bh-7hacm) is the same version:
-//!      the crate's version has no local segment.
-//!    - Anything else (another version, or more than one): refusal 70, package version
-//!      mismatch, naming what was found. A Python environment holding some other
-//!      `beadhive` beside this shim is ambiguous, and the shim never guesses which
-//!      payload the operator meant.
+//! 2. OWNERSHIP decides, never mere presence: the wheel channel needs the
+//!    `beadhive-<version>.dist-info` (under `env/lib/python3.*/site-packages`, or
+//!    `env\Lib\site-packages` on Windows) whose `RECORD` lists a path that resolves to
+//!    THIS file (pip and uv record `../../../bin/bh`). Only rows naming a file of the
+//!    shim's own name are resolved, so one `RECORD` read and a `stat` or two is the whole
+//!    cost.
+//!    - No owner: the shim was not installed by a beadhive wheel here (a standalone or
+//!      Homebrew shim that merely sits beside some Python, or beside an unrelated
+//!      beadhive). The standalone channel.
+//!    - The owner's version is not the shim's: refusal 70, package version mismatch. The
+//!      environment is corrupt (its `bh` and its payload disagree). A PEP 440 local
+//!      segment (`0.43.0+local.g1234567`, a stamped local build, bh-7hacm) is the same
+//!      version: the crate's version has no local segment.
+//!    - Otherwise the wheel channel, whatever other beadhive dist-infos are present.
+//! 3. The interpreter is the one whose site-packages holds the owner: `bin/python3.X` for
+//!    the owner's `lib/python3.X`, else `bin/python3`, else `bin/python`
+//!    (`Scripts\python.exe` on Windows). Outside a virtual environment (Homebrew with
+//!    several `python@3.x`, a `--user` install) a bare `python3` can be another minor
+//!    that cannot import the payload, which is why the exact minor comes first. No
+//!    interpreter beside the shim: the standalone channel.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -64,57 +69,115 @@ fn scripts_dir_name() -> &'static str {
     }
 }
 
-/// The interpreter in `bin`, if there is one.
-fn interpreter(bin: &Path) -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["python.exe"]
-    } else {
-        &["python", "python3"]
-    };
-    names.iter().map(|n| bin.join(n)).find(|p| p.is_file())
+/// A `site-packages` directory of the environment, with the interpreter name it belongs
+/// to (`python3.12` for `lib/python3.12/site-packages`; none on Windows).
+#[derive(Debug)]
+struct SitePackages {
+    dir: PathBuf,
+    minor: Option<String>,
 }
 
 /// The `site-packages` directories of `env`.
-fn site_packages(env: &Path) -> Vec<PathBuf> {
+fn site_packages(env: &Path) -> Vec<SitePackages> {
     if cfg!(windows) {
-        return vec![env.join("Lib").join("site-packages")];
+        return vec![SitePackages {
+            dir: env.join("Lib").join("site-packages"),
+            minor: None,
+        }];
     }
     let Ok(entries) = fs::read_dir(env.join("lib")) else {
         return Vec::new();
     };
-    let mut dirs: Vec<PathBuf> = entries
+    let mut dirs: Vec<SitePackages> = entries
         .filter_map(Result::ok)
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with("python3"))
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            name.starts_with("python3").then(|| SitePackages {
+                dir: e.path().join("site-packages"),
+                minor: Some(name),
+            })
         })
-        .map(|e| e.path().join("site-packages"))
         .collect();
-    dirs.sort();
+    dirs.sort_by(|a, b| a.dir.cmp(&b.dir));
     dirs
 }
 
-/// The versions of every `beadhive` dist-info in `env`, sorted and without repeats.
-fn installed_versions(env: &Path) -> Vec<String> {
+/// The first path field of a `RECORD` row (CSV: a quoted field may hold commas).
+fn record_path(row: &str) -> Option<String> {
+    if let Some(quoted) = row.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = quoted.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    out.push('"');
+                } else {
+                    return Some(out);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return None;
+    }
+    row.split(',').next().map(str::to_string)
+}
+
+/// Whether the `RECORD` in `dist_info` (whose paths are relative to `site`) lists `own`.
+fn record_owns(dist_info: &Path, site: &Path, own: &Path) -> bool {
+    let Some(own_name) = own.file_name() else {
+        return false;
+    };
+    let Ok(record) = fs::read_to_string(dist_info.join("RECORD")) else {
+        return false;
+    };
+    record
+        .lines()
+        .filter_map(record_path)
+        .map(PathBuf::from)
+        .filter(|listed| listed.file_name() == Some(own_name))
+        .any(|listed| crate::is_same_file(&site.join(listed), own))
+}
+
+/// The dist-info that installed `own`: its version and the site-packages it lives in.
+fn owner(env: &Path, own: &Path) -> Option<(String, SitePackages)> {
     let prefix = format!("{DISTRIBUTION}-");
-    let mut versions: Vec<String> = site_packages(env)
-        .iter()
-        .filter_map(|dir| fs::read_dir(dir).ok())
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| n.strip_prefix(&prefix))
-                .and_then(|n| n.strip_suffix(".dist-info"))
-                .map(str::to_string)
-        })
-        .collect();
-    versions.sort();
-    versions.dedup();
-    versions
+    for site in site_packages(env) {
+        let Ok(entries) = fs::read_dir(&site.dir) else {
+            continue;
+        };
+        let mut found: Vec<(String, PathBuf)> = entries
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                let version = e
+                    .file_name()
+                    .to_str()?
+                    .strip_prefix(&prefix)?
+                    .strip_suffix(".dist-info")?
+                    .to_string();
+                Some((version, e.path()))
+            })
+            .collect();
+        found.sort();
+        if let Some((version, _)) = found
+            .into_iter()
+            .find(|(_, dist_info)| record_owns(dist_info, &site.dir, own))
+        {
+            return Some((version, site));
+        }
+    }
+    None
+}
+
+/// The interpreter in `bin` for site-packages of interpreter `minor` (`python3.12`).
+fn interpreter(bin: &Path, minor: Option<&str>) -> Option<PathBuf> {
+    let names: Vec<&str> = if cfg!(windows) {
+        vec!["python.exe"]
+    } else {
+        minor.into_iter().chain(["python3", "python"]).collect()
+    };
+    names.iter().map(|n| bin.join(n)).find(|p| p.is_file())
 }
 
 /// Whether the installed `version` is the shim's `ours`: equal, or `ours` plus a PEP 440
@@ -131,8 +194,7 @@ pub(crate) fn same_version(version: &str, ours: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Refusal 70 when the environment beside the shim holds a `beadhive` that is not exactly
-/// the shim's version.
+/// Refusal 70 when the dist-info that installed this shim is another version.
 pub(crate) fn detect(own_exe: &Path, package: &str) -> Result<Channel, PayloadError> {
     let Some(bin) = own_exe.parent() else {
         return Ok(Channel::Standalone);
@@ -140,29 +202,34 @@ pub(crate) fn detect(own_exe: &Path, package: &str) -> Result<Channel, PayloadEr
     if bin.file_name() != Some(OsStr::new(scripts_dir_name())) {
         return Ok(Channel::Standalone);
     }
-    let (Some(env), Some(python)) = (bin.parent(), interpreter(bin)) else {
+    let Some(env) = bin.parent() else {
         return Ok(Channel::Standalone);
     };
-    let versions = installed_versions(env);
-    match versions.as_slice() {
-        [] => Ok(Channel::Standalone),
-        [only] if same_version(only, package) => Ok(Channel::Wheel {
-            env: env.to_path_buf(),
-            python,
-        }),
-        found => Err(PayloadError::Refused {
+    let Some((version, site)) = owner(env, own_exe) else {
+        return Ok(Channel::Standalone);
+    };
+    if !same_version(&version, package) {
+        return Err(PayloadError::Refused {
             refusal: Refusal::PackageMismatch,
             shim: format!("beadhive {package} (this `bh`, {})", own_exe.display()),
             payload: format!(
-                "beadhive {} installed in the Python environment beside it, from its dist-info",
-                found.join(" and ")
+                "beadhive {version}, whose RECORD in {} lists this `bh`",
+                site.dir.display()
             ),
             env: env.to_path_buf(),
             repair: format!(
-                "reinstall beadhive=={package} into that environment (`uv tool install --reinstall beadhive=={package}`), or remove the other beadhive from it"
+                "reinstall beadhive=={package} into that environment (`uv tool install --reinstall beadhive=={package}`)"
             ),
-        }),
+        });
     }
+    Ok(
+        interpreter(bin, site.minor.as_deref()).map_or(Channel::Standalone, |python| {
+            Channel::Wheel {
+                env: env.to_path_buf(),
+                python,
+            }
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -171,26 +238,53 @@ mod tests {
 
     use super::*;
 
-    /// A scratch environment under the test target directory: `bin/` with the shim's
-    /// path (not a real file: detection only looks at its directory) and `dist` dist-info
-    /// versions.
-    fn env(name: &str, python: Option<&str>, dists: &[&str]) -> (PathBuf, PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("bh-wheel-unit-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let bin = root.join(scripts_dir_name());
-        fs::create_dir_all(&bin).unwrap();
-        if let Some(py) = python {
-            fs::write(bin.join(py), "").unwrap();
+    /// A scratch environment: `bin/bh` (a real file: ownership is a same-file check),
+    /// the interpreters `pythons`, and per `(minor, version, owns)` a dist-info whose
+    /// RECORD lists `../../../bin/bh` when `owns`.
+    struct Env {
+        root: PathBuf,
+        exe: PathBuf,
+    }
+
+    impl Env {
+        fn new(name: &str, pythons: &[&str], dists: &[(&str, &str, bool)]) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("bh-wheel-unit-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let bin = root.join(scripts_dir_name());
+            fs::create_dir_all(&bin).unwrap();
+            let exe = bin.join("bh");
+            fs::write(&exe, "shim").unwrap();
+            for py in pythons {
+                fs::write(bin.join(py), "").unwrap();
+            }
+            for (minor, version, owns) in dists {
+                let site = root.join("lib").join(minor).join("site-packages");
+                let dist = site.join(format!("beadhive-{version}.dist-info"));
+                fs::create_dir_all(&dist).unwrap();
+                let mut record = format!(
+                    "beadhive/__init__.py,sha256=x,1\nbeadhive-{version}.dist-info/RECORD,,\n"
+                );
+                if *owns {
+                    record.push_str("../../../bin/bh,sha256=x,4\n");
+                } else {
+                    // A `bh` of the same name elsewhere is not this shim.
+                    record.push_str("../../../bin/elsewhere/bh,sha256=x,4\n");
+                }
+                fs::write(dist.join("RECORD"), record).unwrap();
+            }
+            Self { root, exe }
         }
-        let site = root.join("lib").join("python3.12").join("site-packages");
-        fs::create_dir_all(&site).unwrap();
-        for version in dists {
-            fs::create_dir_all(site.join(format!("beadhive-{version}.dist-info"))).unwrap();
+
+        fn python(&self, name: &str) -> PathBuf {
+            self.root.join("bin").join(name)
         }
-        // An unrelated distribution never counts.
-        fs::create_dir_all(site.join("beadhive_core-1.0.0.dist-info")).unwrap();
-        (root.clone(), bin.join("bh"))
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
     }
 
     #[test]
@@ -204,76 +298,144 @@ mod tests {
         assert!(!same_version("0.42.0", "0.43.0"));
     }
 
+    #[test]
+    fn record_paths_are_csv_fields() {
+        assert_eq!(
+            record_path("../../../bin/bh,sha256=x,4").as_deref(),
+            Some("../../../bin/bh")
+        );
+        assert_eq!(
+            record_path(r#""a,b/""q"".py",sha256=x,1"#).as_deref(),
+            Some(r#"a,b/"q".py"#)
+        );
+        assert_eq!(record_path(r#""unterminated"#), None);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_shim_beside_its_own_payload_is_the_wheel_channel() {
-        let (root, exe) = env("ours", Some("python"), &["0.43.0"]);
+    fn a_shim_its_own_record_lists_is_the_wheel_channel_with_that_minors_python() {
+        // A venv layout: python, python3 and python3.12 all present.
+        let env = Env::new(
+            "ours",
+            &["python", "python3", "python3.12"],
+            &[("python3.12", "0.43.0", true)],
+        );
         assert_eq!(
-            detect(&exe, "0.43.0").unwrap(),
+            detect(&env.exe, "0.43.0").unwrap(),
             Channel::Wheel {
-                env: root.clone(),
-                python: root.join("bin").join("python")
+                env: env.root.clone(),
+                python: env.python("python3.12")
             }
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn python3_is_the_interpreter_when_there_is_no_python() {
-        let (root, exe) = env("py3", Some("python3"), &["0.43.0+local.gabc"]);
-        let Channel::Wheel { python, .. } = detect(&exe, "0.43.0").unwrap() else {
+    fn outside_a_venv_the_owners_minor_wins_over_a_bare_python3_of_another_minor() {
+        // Homebrew or a --user install: `python3` is 3.13, the payload is in 3.12.
+        let env = Env::new(
+            "minor",
+            &["python3", "python3.12", "python3.13"],
+            &[("python3.12", "0.43.0", true)],
+        );
+        let Channel::Wheel { python, .. } = detect(&env.exe, "0.43.0").unwrap() else {
             panic!("wheel channel expected");
         };
-        assert_eq!(python, root.join("bin").join("python3"));
-        fs::remove_dir_all(root).unwrap();
+        assert_eq!(python, env.python("python3.12"));
+        // Without the exact minor, python3, then python.
+        let env = Env::new(
+            "nominor",
+            &["python", "python3"],
+            &[("python3.12", "0.43.0+local.gabc", true)],
+        );
+        let Channel::Wheel { python, .. } = detect(&env.exe, "0.43.0").unwrap() else {
+            panic!("wheel channel expected");
+        };
+        assert_eq!(python, env.python("python3"));
+        let env = Env::new("bare", &["python"], &[("python3.12", "0.43.0", true)]);
+        let Channel::Wheel { python, .. } = detect(&env.exe, "0.43.0").unwrap() else {
+            panic!("wheel channel expected");
+        };
+        assert_eq!(python, env.python("python"));
     }
 
     #[test]
-    fn no_interpreter_or_no_beadhive_is_the_standalone_channel() {
-        let (root, exe) = env("nopy", None, &["0.43.0"]);
-        assert_eq!(detect(&exe, "0.43.0").unwrap(), Channel::Standalone);
-        fs::remove_dir_all(root).unwrap();
-        let (root, exe) = env("nodist", Some("python"), &[]);
-        assert_eq!(detect(&exe, "0.43.0").unwrap(), Channel::Standalone);
-        fs::remove_dir_all(root).unwrap();
+    fn a_beadhive_whose_record_does_not_list_the_shim_is_the_standalone_channel() {
+        // Same version or not: presence alone is not ownership.
+        for version in ["0.43.0", "0.42.0"] {
+            let env = Env::new(
+                &format!("unowned-{version}"),
+                &["python3"],
+                &[("python3.12", version, false)],
+            );
+            assert_eq!(
+                detect(&env.exe, "0.43.0").unwrap(),
+                Channel::Standalone,
+                "{version}"
+            );
+        }
+        let env = Env::new("nodist", &["python3"], &[]);
+        assert_eq!(detect(&env.exe, "0.43.0").unwrap(), Channel::Standalone);
+    }
+
+    #[test]
+    fn an_owner_with_no_interpreter_beside_the_shim_is_the_standalone_channel() {
+        let env = Env::new("nopy", &[], &[("python3.12", "0.43.0", true)]);
+        assert_eq!(detect(&env.exe, "0.43.0").unwrap(), Channel::Standalone);
     }
 
     #[test]
     fn a_directory_that_is_not_a_scripts_directory_is_the_standalone_channel() {
-        let (root, _) = env("notbin", Some("python"), &["0.43.0"]);
-        let elsewhere = root.join("lib").join("bh");
+        let env = Env::new("notbin", &["python3"], &[("python3.12", "0.43.0", true)]);
+        let elsewhere = env.root.join("lib").join("bh");
+        fs::write(&elsewhere, "shim").unwrap();
         assert_eq!(detect(&elsewhere, "0.43.0").unwrap(), Channel::Standalone);
         assert_eq!(
             detect(Path::new("bh"), "0.43.0").unwrap(),
             Channel::Standalone
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn another_or_a_second_beadhive_beside_the_shim_is_refused_as_a_mismatch() {
-        for (name, dists, named) in [
-            ("other", &["0.42.0"][..], "beadhive 0.42.0 installed"),
-            (
-                "two",
-                &["0.42.0", "0.43.0"][..],
-                "beadhive 0.42.0 and 0.43.0",
-            ),
-        ] {
-            let (root, exe) = env(name, Some("python"), dists);
-            let err = detect(&exe, "0.43.0").unwrap_err();
-            assert_eq!(err.refusal(), Some(Refusal::PackageMismatch), "{name}");
-            assert_eq!(err.exit_code(), 70);
-            let text = err.to_string();
-            assert!(text.contains(named), "{name}: {text}");
-            assert!(text.contains("beadhive 0.43.0 (this `bh`"), "{text}");
-            assert!(
-                text.contains("uv tool install --reinstall beadhive==0.43.0"),
-                "{text}"
-            );
-            fs::remove_dir_all(root).unwrap();
-        }
+    fn an_owner_of_another_version_is_refused_as_a_package_mismatch() {
+        let env = Env::new("other", &["python3"], &[("python3.12", "0.42.0", true)]);
+        let err = detect(&env.exe, "0.43.0").unwrap_err();
+        assert_eq!(err.refusal(), Some(Refusal::PackageMismatch));
+        assert_eq!(err.exit_code(), 70);
+        let text = err.to_string();
+        assert!(text.contains("beadhive 0.42.0, whose RECORD"), "{text}");
+        assert!(text.contains("beadhive 0.43.0 (this `bh`"), "{text}");
+        assert!(
+            text.contains("uv tool install --reinstall beadhive==0.43.0"),
+            "{text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn of_two_dist_infos_the_one_that_owns_the_shim_decides() {
+        let env = Env::new(
+            "two",
+            &["python3", "python3.12"],
+            &[
+                ("python3.12", "0.42.0", false),
+                ("python3.12", "0.43.0", true),
+            ],
+        );
+        assert!(matches!(
+            detect(&env.exe, "0.43.0").unwrap(),
+            Channel::Wheel { .. }
+        ));
+        // And an owner of the wrong version is refused even beside a matching bystander.
+        let env = Env::new(
+            "two-bad",
+            &["python3"],
+            &[
+                ("python3.12", "0.43.0", false),
+                ("python3.12", "0.42.0", true),
+            ],
+        );
+        assert_eq!(detect(&env.exe, "0.43.0").unwrap_err().exit_code(), 70);
     }
 }

@@ -176,7 +176,10 @@ pub fn payload_args(entry: &str, args: impl IntoIterator<Item = OsString>) -> Ve
 
 /// The path the shim was started as, for the payload's `sys.argv[0]`: `argv0` itself
 /// when it names a path (it holds a separator); else the first executable `argv0` on
-/// `path`, as the shell that started the shim found it; else the shim's own file.
+/// `path`, as the shell that started the shim found it, but only when that is this very
+/// file (a link to it counts); else the shim's own file. A first match that is some
+/// other program means the shim was not started through `PATH`, so the own file is the
+/// honest answer.
 #[must_use]
 pub fn invoked_path(argv0: &OsStr, path: Option<&OsStr>, own_exe: Option<&Path>) -> OsString {
     let given = Path::new(argv0);
@@ -189,7 +192,8 @@ pub fn invoked_path(argv0: &OsStr, path: Option<&OsStr>, own_exe: Option<&Path>)
         .into_iter()
         .flatten()
         .map(|dir| dir.join(argv0))
-        .find(|candidate| is_executable(candidate));
+        .find(|candidate| is_executable(candidate))
+        .filter(|candidate| own_exe.is_none_or(|own| is_same_file(candidate, own)));
     found
         .map(PathBuf::into_os_string)
         .or_else(|| own_exe.map(|p| p.as_os_str().to_os_string()))
@@ -472,24 +476,48 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_invoked_path_is_what_a_console_script_would_have_seen() {
-        use std::os::unix::fs::PermissionsExt;
-        let own = Path::new("/opt/shim/bh");
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("bh-invoked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (noexec, other, linked, real) = (
+            root.join("a"),
+            root.join("b"),
+            root.join("c"),
+            root.join("real"),
+        );
+        for dir in [&noexec, &other, &linked, &real] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let own = real.join("bh");
+        let exec = std::fs::Permissions::from_mode(0o755);
+        std::fs::write(&own, "shim").unwrap();
+        std::fs::set_permissions(&own, exec.clone()).unwrap();
+        std::fs::write(noexec.join("bh"), "").unwrap();
+        std::fs::write(other.join("bh"), "another bh").unwrap();
+        std::fs::set_permissions(other.join("bh"), exec).unwrap();
+        symlink(&own, linked.join("bh")).unwrap();
+        let own = own.as_path();
+
         // A path is kept as given, relative or absolute.
         for given in ["/usr/local/bin/bh", "./bh", "bin/bh-mcp"] {
             assert_eq!(invoked_path(OsStr::new(given), None, Some(own)), given);
         }
-        // A bare name is looked up on PATH: the first executable match wins.
-        let root = std::env::temp_dir().join(format!("bh-invoked-{}", std::process::id()));
-        let (noexec, exec) = (root.join("a"), root.join("b"));
-        std::fs::create_dir_all(&noexec).unwrap();
-        std::fs::create_dir_all(&exec).unwrap();
-        std::fs::write(noexec.join("bh"), "").unwrap();
-        std::fs::write(exec.join("bh"), "").unwrap();
-        std::fs::set_permissions(exec.join("bh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = env::join_paths([&noexec, &exec]).unwrap();
+        // A bare name: the first executable on PATH, when it is this shim (a link counts).
+        let path = env::join_paths([&noexec, &linked, &other]).unwrap();
         assert_eq!(
             invoked_path(OsStr::new("bh"), Some(&path), Some(own)),
-            exec.join("bh").into_os_string()
+            linked.join("bh").into_os_string()
+        );
+        // The first executable is some other `bh`: the shim's own file, not that one.
+        let path = env::join_paths([&other, &linked]).unwrap();
+        assert_eq!(
+            invoked_path(OsStr::new("bh"), Some(&path), Some(own)),
+            own.as_os_str()
+        );
+        // With no own file to compare, the first executable stands.
+        assert_eq!(
+            invoked_path(OsStr::new("bh"), Some(&path), None),
+            other.join("bh").into_os_string()
         );
         // Not on PATH: the shim's own file; with none either, the name itself.
         assert_eq!(

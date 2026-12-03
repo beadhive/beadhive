@@ -11,6 +11,7 @@
 
 mod support;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,12 @@ fn run(cmd: &mut Command) -> Output {
     spawning(|| cmd.output()).unwrap()
 }
 
+/// An interpreter of another minor: running it is a failure of detection.
+const DECOY_PYTHON: &str = r#"#!/bin/sh
+echo "$*" >> "$FAKE_LOG_DIR/decoy.log"
+exit 97
+"#;
+
 /// A uv that must never be used: it logs and fails.
 const FAKE_UV: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKE_LOG_DIR/uv.log"
@@ -49,8 +56,10 @@ struct WheelEnv {
 }
 
 impl WheelEnv {
-    /// `dists` are the `beadhive` dist-info versions to lay down.
-    fn new(name: &str, dists: &[&str]) -> Self {
+    /// `dists` are the `beadhive` dist-infos to lay down: `(version, owns)`, where an
+    /// owner's RECORD lists every installed shim (`../../../bin/<name>`, as pip and uv
+    /// write it) and a bystander's lists only its own files.
+    fn new(name: &str, dists: &[(&str, bool)]) -> Self {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("wheel-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -64,9 +73,23 @@ impl WheelEnv {
         for (entry, _) in ENTRIES {
             writing(|| fs::hard_link(env!("CARGO_BIN_EXE_bh"), bin.join(entry))).unwrap();
         }
-        write_script(&bin.join("python"), FAKE_PYTHON);
-        for version in dists {
-            fs::create_dir_all(site.join(format!("beadhive-{version}.dist-info"))).unwrap();
+        // The interpreter of the payload's minor, and decoys of other minors that must
+        // never run (outside a venv, a bare `python3` can be another Python).
+        write_script(&bin.join("python3.12"), FAKE_PYTHON);
+        for decoy in ["python", "python3"] {
+            write_script(&bin.join(decoy), DECOY_PYTHON);
+        }
+        for (version, owns) in dists {
+            let dist = site.join(format!("beadhive-{version}.dist-info"));
+            fs::create_dir_all(&dist).unwrap();
+            let mut record =
+                format!("beadhive/__init__.py,sha256=x,1\nbeadhive-{version}.dist-info/RECORD,,\n");
+            if *owns {
+                for (entry, _) in ENTRIES {
+                    writeln!(record, "../../../bin/{entry},sha256=x,1").unwrap();
+                }
+            }
+            fs::write(dist.join("RECORD"), record).unwrap();
         }
         let uv = root.join("uv");
         write_script(&uv, FAKE_UV);
@@ -114,6 +137,11 @@ impl WheelEnv {
         );
         assert_eq!(self.log("uv.log"), Vec::<String>::new(), "uv was called");
         assert!(!self.env.join(".bh-stamp").exists());
+        assert_eq!(
+            self.log("decoy.log"),
+            Vec::<String>::new(),
+            "a decoy python ran"
+        );
     }
 }
 
@@ -127,7 +155,7 @@ impl Drop for WheelEnv {
 
 #[test]
 fn every_name_runs_the_environments_own_python_by_module_with_no_stamp_dir_lock_or_uv() {
-    let wh = WheelEnv::new("names", &[PACKAGE_VERSION]);
+    let wh = WheelEnv::new("names", &[(PACKAGE_VERSION, true)]);
     for spawn in ["0", "1"] {
         for (entry, _) in ENTRIES {
             let mut cmd = wh.command(&wh.bin().join(entry));
@@ -155,7 +183,7 @@ fn every_name_runs_the_environments_own_python_by_module_with_no_stamp_dir_lock_
 #[test]
 fn a_link_to_the_wheel_shim_on_path_is_still_the_wheel_channel() {
     // `uv tool install` links `~/.local/bin/bh` to the environment's `bin/bh`.
-    let wh = WheelEnv::new("link", &[PACKAGE_VERSION]);
+    let wh = WheelEnv::new("link", &[(PACKAGE_VERSION, true)]);
     let local_bin = wh.root.join("local-bin");
     fs::create_dir_all(&local_bin).unwrap();
     symlink(wh.bin().join("bh"), local_bin.join("bh")).unwrap();
@@ -177,7 +205,7 @@ fn a_link_to_the_wheel_shim_on_path_is_still_the_wheel_channel() {
 fn a_stamped_local_build_of_the_same_version_is_the_wheel_channel() {
     let wh = WheelEnv::new(
         "local",
-        &[&format!("{PACKAGE_VERSION}+local.g1234567.dirty")],
+        &[(&format!("{PACKAGE_VERSION}+local.g1234567.dirty"), true)],
     );
     let out = run(&mut wh.command(&wh.bin().join("bh")));
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -186,21 +214,43 @@ fn a_stamped_local_build_of_the_same_version_is_the_wheel_channel() {
 }
 
 #[test]
-fn a_python_without_beadhive_beside_the_shim_falls_back_to_the_standalone_channel() {
-    // A standalone shim that merely sits beside some Python (uv puts `python3.12` in
-    // `~/.local/bin`): the bootstrapper runs, and so asks uv (which fails here).
-    let wh = WheelEnv::new("nodist", &[]);
-    let out = run(&mut wh.command(&wh.bin().join("bh")));
-    assert_eq!(out.status.code(), Some(69), "{}", stderr(&out));
-    assert_eq!(wh.log("python.log"), Vec::<String>::new());
-    assert!(!wh.log("uv.log").is_empty(), "the standalone channel ran");
+fn a_shim_no_dist_info_owns_falls_back_to_the_standalone_channel() {
+    // A standalone or Homebrew shim that merely sits beside some Python (uv puts
+    // `python3.12` in `~/.local/bin`), with no beadhive or with an unrelated one of either
+    // version: the bootstrapper runs, and so asks uv (which fails here).
+    for (name, dists) in [
+        ("nodist", vec![]),
+        ("bystander", vec![(PACKAGE_VERSION, false)]),
+        ("old-bystander", vec![("0.0.1", false)]),
+    ] {
+        let wh = WheelEnv::new(name, &dists);
+        let out = run(&mut wh.command(&wh.bin().join("bh")));
+        assert_eq!(out.status.code(), Some(69), "{name}: {}", stderr(&out));
+        assert_eq!(wh.log("python.log"), Vec::<String>::new(), "{name}");
+        assert!(
+            !wh.log("uv.log").is_empty(),
+            "{name}: the standalone channel ran"
+        );
+    }
 }
 
 #[test]
-fn another_beadhive_beside_the_shim_is_refused_as_a_package_mismatch() {
+fn of_two_dist_infos_the_owner_decides() {
+    let wh = WheelEnv::new("two", &[("0.0.1", false), (PACKAGE_VERSION, true)]);
+    let out = run(&mut wh.command(&wh.bin().join("beadlog")));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(wh.log("python.log"), ["-P -m beadlog_sources.cli"]);
+    wh.assert_no_bootstrapper();
+}
+
+#[test]
+fn an_owner_of_another_version_is_refused_as_a_package_mismatch() {
     for (name, dists) in [
-        ("other", vec!["0.0.1"]),
-        ("two", vec!["0.0.1", PACKAGE_VERSION]),
+        ("other", vec![("0.0.1", true)]),
+        (
+            "other-beside-ours",
+            vec![(PACKAGE_VERSION, false), ("0.0.1", true)],
+        ),
     ] {
         let wh = WheelEnv::new(name, &dists);
         let out = run(&mut wh.command(&wh.bin().join("bh-mcp")));
@@ -210,7 +260,7 @@ fn another_beadhive_beside_the_shim_is_refused_as_a_package_mismatch() {
             err.contains("bh-mcp: refusing to run the Python payload"),
             "{err}"
         );
-        assert!(err.contains("beadhive 0.0.1"), "{err}");
+        assert!(err.contains("beadhive 0.0.1, whose RECORD"), "{err}");
         assert!(
             err.contains(&format!(
                 "uv tool install --reinstall beadhive=={PACKAGE_VERSION}"
