@@ -13,6 +13,12 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.44.1 (2026-12-03)
+
+### Fix
+
+- **hq**: fleet config publish names the consequence and exact rebind commands
+
 ## v0.44.0 (2026-12-03)
 
 ### Feat
