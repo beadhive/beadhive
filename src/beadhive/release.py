@@ -82,7 +82,20 @@ import typer
 from . import bd_cli, config, private_paths, registry, validation_ledger, worktree
 from . import release_order as ro
 
-_RELEASE_METADATA_PATHS = {"CHANGELOG.md", "pyproject.toml", "uv.lock"}
+_PYTHON_RELEASE_PATHS = frozenset({"CHANGELOG.md", "pyproject.toml", "uv.lock"})
+#: A tree with a Cargo workspace moves the crate's version and lock in the same bump (ADR Decision
+#: 6, bh-vhh6cu): both or neither, so a half-moved bump is never read as release metadata.
+_CARGO_RELEASE_PATHS = frozenset({"Cargo.toml", "Cargo.lock"})
+_RELEASE_METADATA_PATHS = _PYTHON_RELEASE_PATHS | _CARGO_RELEASE_PATHS
+
+
+def _release_paths_ok(changed: set[str]) -> bool:
+    """The Python release files are required; the Cargo pair is allowed, but only together."""
+    cargo = changed & _CARGO_RELEASE_PATHS
+    return _PYTHON_RELEASE_PATHS <= changed <= _RELEASE_METADATA_PATHS and cargo in (
+        set(),
+        set(_CARGO_RELEASE_PATHS),
+    )
 
 
 def _git_blob(repo: Path, rev: str, path: str) -> bytes:
@@ -113,6 +126,42 @@ def _without_self_lock_version(payload: dict) -> dict:
     return normalized
 
 
+def _without_workspace_version(payload: dict) -> dict:
+    import copy
+
+    normalized = copy.deepcopy(payload)
+    normalized.get("workspace", {}).get("package", {}).pop("version", None)
+    return normalized
+
+
+def _cargo_bump_is_version_only(main: Path, parent: str, sha: str, version: str) -> bool:
+    """Cargo.toml moved only `[workspace.package] version`, Cargo.lock only the `beadhive`
+    entry's version, and both now say `version` (the pyproject version of the same commit)."""
+    before_toml = tomllib.loads(_git_blob(main, parent, "Cargo.toml").decode())
+    after_toml = tomllib.loads(_git_blob(main, sha, "Cargo.toml").decode())
+    before_lock = tomllib.loads(_git_blob(main, parent, "Cargo.lock").decode())
+    after_lock = tomllib.loads(_git_blob(main, sha, "Cargo.lock").decode())
+    crate = after_toml.get("workspace", {}).get("package", {}).get("version")
+    locked = [
+        r.get("version") for r in after_lock.get("package", []) if r.get("name") == "beadhive"
+    ]
+    if crate != version or locked != [version]:
+        return False
+
+    def strip_lock(payload: dict) -> dict:
+        import copy
+
+        normalized = copy.deepcopy(payload)
+        for row in normalized.get("package", []):
+            if row.get("name") == "beadhive":
+                row.pop("version", None)
+        return normalized
+
+    return _without_workspace_version(before_toml) == _without_workspace_version(
+        after_toml
+    ) and strip_lock(before_lock) == strip_lock(after_lock)
+
+
 def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
     """Return a narrow receipt only for the exact semantic shape of a release bump."""
     from .modules.work.domain.impact import ImpactReceipt, KeyEvidence
@@ -123,7 +172,7 @@ def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
         text=True,
         check=True,
     ).stdout.splitlines()
-    if set(changed) != _RELEASE_METADATA_PATHS:
+    if not _release_paths_ok(set(changed)):
         return None
     before_project = tomllib.loads(_git_blob(main, parent, "pyproject.toml").decode())
     after_project = tomllib.loads(_git_blob(main, sha, "pyproject.toml").decode())
@@ -142,6 +191,10 @@ def _release_metadata_receipt(entry, main: Path, parent: str, sha: str, keys):
         or lock_versions != [after_version]
         or _without_project_version(before_project) != _without_project_version(after_project)
         or _without_self_lock_version(before_lock) != _without_self_lock_version(after_lock)
+        or (
+            set(changed) & _CARGO_RELEASE_PATHS
+            and not _cargo_bump_is_version_only(main, parent, sha, after_version)
+        )
     ):
         return None
     names = tuple(key.name for key in keys)
@@ -993,7 +1046,7 @@ def recovery_decision(main: Path, tag: str, bump_sha: str, remote: str = "origin
     )
 
 
-_RECOVERY_PATHS = frozenset({"CHANGELOG.md", "pyproject.toml", "uv.lock"})
+_RECOVERY_PATHS = _RELEASE_METADATA_PATHS
 
 
 def _git(main: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1623,6 +1676,50 @@ def _project_pin(main: Path) -> tuple[str, str]:
         return "", ""
 
 
+def _cargo_pin(main: Path) -> str | None:
+    """`[workspace.package] version` from the clone's Cargo.toml; `None` when the tree has no
+    Cargo workspace (a pure-Python hive), `""` when there is one but it declares no version."""
+    path = main / "Cargo.toml"
+    if not path.is_file():
+        return None
+    try:
+        package = tomllib.loads(path.read_text()).get("workspace", {}).get("package", {})
+        return str(package.get("version") or "")
+    except Exception:  # noqa: BLE001 — unreadable ⇒ "declares no version", reported as such
+        return ""
+
+
+def _versions_line(pin: str, crate: str | None) -> tuple[str, bool]:
+    """The preview's `versions` report and whether the two disagree (the only refusal)."""
+    if crate is None:
+        return "  versions • pyproject only — no Cargo workspace in this tree", False
+    if not (pin and crate):
+        return (
+            f"  versions • COULD NOT COMPARE — pyproject {pin or 'unreadable'}, "
+            f"Cargo workspace {crate or 'no [workspace.package] version'}",
+            False,
+        )
+    if pin != crate:
+        return (
+            f"  versions ✗ MISMATCH — pyproject {pin} but Cargo workspace {crate}\n"
+            f"           the wheel and the crate must ship one version (ADR Decision 6); "
+            f"run `python3 scripts/sync-shim-version.py` and re-check",
+            True,
+        )
+    return f"  versions ✓ pyproject and Cargo workspace agree ({pin})", False
+
+
+def _artifacts_lines(version: str) -> list[str]:
+    from .release_artifacts import expected_artifacts
+
+    lines = [f"  artifacts • a release of {version} publishes these files (ADR A12):"]
+    lines += [
+        f"           {a.kind:<12} {a.target or 'any':<26} {a.pattern}"
+        for a in expected_artifacts(version)
+    ]
+    return lines
+
+
 def _next_version(main: Path) -> str:
     """The version `cz bump` WOULD create, or `""` when it cannot be determined (bh-k5te9).
 
@@ -1709,7 +1806,7 @@ def preview(
         "and an undeterminable next version reports 'could not determine', never a guess",
     ),
 ):
-    """Is the release path clear? READ-ONLY — three checks REPORTED, and NOTHING is refused.
+    """Is the release path clear? READ-ONLY — checks are REPORTED; only a version mismatch refuses.
 
     The counterpart to `preflight`, and deliberately not a second copy of it. `preflight` EXITS 1
     on an unattested tree because it exists to GATE the bump; a preview that did the same would
@@ -1726,6 +1823,12 @@ def preview(
       turns on, and assuming it is the one thing that must never happen.
     * **no conflicting published artifact** — the only check that needs the network, and it
       degrades to "could not check" on anything but a definitive 404.
+    * **one version** (bh-3f1xw5) — pyproject and the Cargo `[workspace.package]` version must
+      agree; this is the ONE check that exits 1 (after every line is printed), because shipping
+      a wheel and a crate that disagree is not a state to proceed from. Reports "pyproject
+      only" for a tree with no Cargo workspace.
+    * **the artifact set** — the wheels, sdist and shim archives the version publishes (A12),
+      from `release_artifacts.expected_artifacts`. Listed, not measured.
 
     **WHICH VERSION IT ANSWERS ABOUT (bh-k5te9).** The pin comes from pyproject, which is the
     version ALREADY SHIPPED until `cz bump` runs — so before a bump the honest answer is two ✗
@@ -1736,8 +1839,9 @@ def preview(
     `--next` shares `just bump-preview`'s lookup (`scripts/next-version.sh`) rather than running
     its own, which is what makes it a superset of that recipe instead of a second opinion.
 
-    Establishes no verdict, pushes no ref, writes nothing — `--next` included. Exit 3 only when
-    there is no clone to read at all, because then not one of the three was measured."""
+    Establishes no verdict, pushes no ref, writes nothing — `--next` included. Exit 1 only on the
+    version mismatch; exit 3 only when there is no clone to read at all, because then nothing was
+    measured."""
     try:
         main = registry.hive_dir_for(config.load(), hive)
     except Exception as exc:  # noqa: BLE001 — no clone ⇒ nothing was measured at all
@@ -1775,7 +1879,8 @@ def preview(
     typer.echo(
         f"release preview{' --next' if next_ else ''} — {rev} → {remote}"
         f"{f', tag {tag}' if tag else ''}\n"
-        f"  READ-ONLY: nothing below establishes a verdict or pushes a ref, and nothing refuses."
+        f"  READ-ONLY: nothing below establishes a verdict or pushes a ref; only a version "
+        f"mismatch refuses."
     )
     if note:
         typer.echo(note)
@@ -1847,3 +1952,10 @@ def preview(
         typer.echo("           → not attested — run `just attest` (`just bump` would refuse)")
     typer.echo(tag_line)
     typer.echo(art_line)
+    versions_line, mismatch = _versions_line(pin, _cargo_pin(main))
+    typer.echo(versions_line)
+    if version:
+        for line in _artifacts_lines(version):
+            typer.echo(line)
+    if mismatch:
+        raise typer.Exit(REFUSED)

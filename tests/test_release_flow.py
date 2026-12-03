@@ -1276,6 +1276,39 @@ def test_recover_apply_refuses_dirty_main_without_mutating_refs(hive):
     assert not _recovery_backups(hive)
 
 
+def _bump_with_cargo(hive, version: str = "0.1.1") -> str:
+    """A bump that also moves the crate's version and lock, as the Cargo-aware `cz bump` does."""
+    repo = hive["repo"]
+    (repo / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+    (repo / "Cargo.lock").write_text(f'[[package]]\nname = "beadhive"\nversion = "{version}"\n')
+    return _bump(hive, version)
+
+
+def test_recover_recognises_a_bump_that_also_touches_cargo_toml_and_lock(hive):
+    bumped = _bump_with_cargo(hive)
+    pre_bump = _git("rev-parse", f"{bumped}^", cwd=hive["repo"])
+
+    res = _recover(hive, bumped, "--apply")
+
+    assert res.exit_code == 0, res.output
+    assert "non-release file" not in res.output
+    assert _git("rev-parse", "HEAD", cwd=hive["repo"]) == pre_bump
+    assert not (hive["repo"] / "Cargo.toml").exists()
+    assert not (hive["repo"] / "Cargo.lock").exists()
+
+
+def test_recovery_allowlist_still_refuses_a_member_manifest(hive):
+    repo = hive["repo"]
+    (repo / "crates").mkdir()
+    (repo / "crates" / "Cargo.toml").write_text("[package]\n")  # member manifest, not metadata
+    bumped = _bump_with_cargo(hive)
+
+    res = _recover(hive, bumped, "--apply")
+
+    assert res.exit_code == 1
+    assert "non-release file(s): crates/Cargo.toml" in res.output
+
+
 def test_recover_apply_refuses_a_non_release_file_in_the_bump(hive):
     repo = hive["repo"]
     (repo / "pyproject.toml").write_text('[project]\nversion = "0.1.1"\n')
@@ -1864,6 +1897,50 @@ def test_preview_derives_the_tag_from_pyproject_rather_than_asking_for_it(hive):
     _bump(hive, version="0.4.2")
 
     assert "v0.4.2" in _preview(hive).output
+
+
+def _write_cargo(hive, version: str) -> None:
+    (hive["repo"] / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+
+
+def test_preview_reports_both_versions_when_they_agree(hive):
+    _bump(hive, version="0.4.2")
+    _write_cargo(hive, "0.4.2")
+
+    res = _preview(hive)
+
+    assert res.exit_code == 0, res.output
+    assert "pyproject and Cargo workspace agree (0.4.2)" in res.output
+
+
+def test_preview_refuses_a_pyproject_cargo_version_mismatch(hive):
+    _bump(hive, version="0.4.2")
+    _write_cargo(hive, "0.4.1")
+
+    res = _preview(hive)
+
+    assert res.exit_code == 1
+    assert "MISMATCH — pyproject 0.4.2 but Cargo workspace 0.4.1" in res.output
+    assert "artifacts" in res.output  # every line was still printed before the refusal
+
+
+def test_preview_without_a_cargo_workspace_stays_a_pure_python_report(hive):
+    _bump(hive, version="0.4.2")
+
+    res = _preview(hive)
+
+    assert res.exit_code == 0, res.output
+    assert "pyproject only — no Cargo workspace" in res.output
+
+
+def test_preview_lists_the_wheels_sdist_and_shim_archives_for_the_version(hive):
+    _bump(hive, version="0.4.2")
+
+    out = _preview(hive).output
+
+    assert "beadhive-0.4.2-py3-none-any.whl" in out
+    assert "beadhive-0.4.2.tar.gz" in out
+    assert "beadhive-aarch64-apple-darwin.tar.xz" in out
 
 
 def test_preview_writes_nothing_and_pushes_nothing(hive):

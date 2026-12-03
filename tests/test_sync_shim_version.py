@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -112,8 +113,6 @@ def _fake_cargo(tmp_path: Path) -> dict[str, str]:
         f"exec {sys.executable} {helper}\n"
     )
     cargo.chmod(0o755)
-    import os
-
     return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
 
@@ -170,12 +169,22 @@ def test_sync_mode_ignores_the_previous_release_tag_on_head(tmp_path: Path) -> N
     assert "v0.43.0" in stale.stderr
 
 
+def test_sync_mode_without_tag_does_not_read_the_head_tag(tmp_path: Path) -> None:
+    """Pins `head=False`: with no `--tag` at all, HEAD's previous tag must still not be compared."""
+    root = _tree(tmp_path, pyproject="0.44.0", cargo="0.43.0", lock="0.43.0")
+    _git_tagged(root, "v0.43.0")
+    result = _sync(root, _fake_cargo(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "v0.43.0" not in result.stderr
+
+
 def test_missing_cargo_toml_is_a_clear_message_not_a_traceback(tmp_path: Path) -> None:
     root = _tree(tmp_path)
     (root / "Cargo.toml").unlink()
     result = _run(root)
     assert result.returncode == 1
     assert "no Cargo.toml" in result.stderr
+    assert "nothing to keep in sync" not in result.stderr
     assert "Traceback" not in result.stderr
 
 
