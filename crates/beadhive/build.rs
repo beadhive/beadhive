@@ -12,7 +12,8 @@
 //! build.
 //!
 //! It also embeds the facts the payload version check compares against (ADR Decision 6):
-//! the payload package version (`[project] version` in `pyproject.toml`), the wire
+//! the payload package version (`CARGO_PKG_VERSION`, kept equal to `pyproject.toml`'s
+//! `[project] version` by `scripts/sync-shim-version.py`), the wire
 //! release (`latest`) and the wire releases the index marks deprecated.
 //!
 //! And the uv pin (`uv-pin.json`, bh-7yc7wi): the uv version and, per target, the archive
@@ -33,49 +34,6 @@ fn read_json(path: &PathBuf) -> Res<Value> {
     let text =
         fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(serde_json::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))?)
-}
-
-/// `version` in the `[project]` table of `pyproject.toml`: the payload package version.
-///
-/// TODO(bh-vhh6cu): the crate version is a 0.0.0 placeholder until the wheel and the
-/// crate share one version; then this must equal `CARGO_PKG_VERSION` (its sync check
-/// enforces it).
-fn project_version(path: &PathBuf) -> Res<String> {
-    println!("cargo:rerun-if-changed={}", path.display());
-    let text =
-        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let mut in_project = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_project = line == "[project]";
-        } else if in_project {
-            if let Some(value) = line
-                .strip_prefix("version")
-                .map(str::trim_start)
-                .and_then(|rest| rest.strip_prefix('='))
-            {
-                // A basic string, `version = "1.2.3"`, with an optional trailing comment.
-                let version = value
-                    .trim()
-                    .strip_prefix('"')
-                    .and_then(|rest| rest.split_once('"'))
-                    .map(|(version, _)| version)
-                    .filter(|v| !v.is_empty() && !v.contains('\\'));
-                return version.map(str::to_string).ok_or_else(|| {
-                    format!(
-                        "{}: [project] version is not a plain string",
-                        path.display()
-                    )
-                    .into()
-                });
-            }
-        }
-    }
-    Err(format!(
-        "{}: no static `version = \"...\"` in [project]; the payload version check cannot run",
-        path.display()
-    )
-    .into())
 }
 
 /// The wire releases the index marks `"deprecated": true` (the shim's refusal 3).
@@ -181,7 +139,11 @@ fn main() -> Res<()> {
 
     let deprecated = deprecated_releases(&index)?;
 
-    let package = project_version(&root.join("pyproject.toml"))?;
+    // The crate builds from its own manifest. `scripts/sync-shim-version.py --check` (run in
+    // the gate) proves this equals the wheel's `[project] version` in `pyproject.toml`,
+    // so the payload the shim installs and accepts is always the wheel it shipped in (ADR
+    // Decision 6).
+    let package = env::var("CARGO_PKG_VERSION")?;
 
     let catalog = read_json(
         &root

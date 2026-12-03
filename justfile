@@ -347,6 +347,7 @@ architecture-structural-check:
     uv run python scripts/run_checks_concurrently.py --jobs 4 \
         "uv run python scripts/render_transport_composition_evidence.py --check" \
         "uv run python scripts/check_native_impact_map.py" \
+        "uv run python scripts/sync-shim-version.py --check" \
         "uv run python scripts/check_import_boundaries.py" \
         "uv run python scripts/check_package_imports.py" \
         "uv run python scripts/check_declared_dependencies.py" \
@@ -1168,7 +1169,9 @@ bump-preview *cz_flags:
 # bump version (pyproject.toml) + uv.lock + CHANGELOG.md, tag, and commit as one unit
 # (--changelog keeps them atomic — never a version bump without its changelog entry or vice
 # versa). uv.lock rides along via commitizen's pre_bump_hooks (see pyproject.toml), so the tag
-# covers a lockfile that already matches the new version.
+# covers a lockfile that already matches the new version. The Cargo workspace version moves the
+# same way (commitizen version_files for Cargo.toml; the same hook refreshes Cargo.lock offline), so
+# the release commit carries Cargo.toml and Cargo.lock too (bh-vhh6cu).
 #
 # GREEN IS PROVEN BEFORE THE BUMP, AND THE BUMP'S OWN TREE IS GATED AFTER IT (bh-ku9n9.7,
 # docs/design/attested-green-adr.md). Both lines are load-bearing and neither is a nicety.

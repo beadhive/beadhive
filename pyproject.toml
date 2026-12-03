@@ -357,6 +357,9 @@ major_version_zero = true
 annotated_tag = true
 # uv.lock pins beadhive's own version, and the modularization closeout hashes pyproject.toml.
 # Prepare both generated artifacts before cz commits so the tag points at one exact bump tree.
+# One version for the wheel and the crate (bh-vhh6cu): the Cargo workspace version moves with
+# pyproject.toml; the hook below refreshes Cargo.lock to match.
+version_files = ["Cargo.toml:^version"]
 pre_bump_hooks = ["scripts/prepare-release-version.sh $CZ_PRE_NEW_VERSION"]
 
 [tool.pytest.ini_options]
