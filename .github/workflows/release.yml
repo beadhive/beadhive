@@ -376,14 +376,23 @@ jobs:
             grep -q "^${sum} .*${archive}\$" target/distrib/sha256.sum \
               || { echo "sha256.sum does not list ${archive} (${sum})" >&2; exit 1; }
           done
-          # sha256.sum names only files the GitHub Release uploads (source-tarball = false), so
-          # `sha256sum -c sha256.sum` works for a user who downloaded the release.
+          # sha256.sum must name exactly the three archives (source-tarball = false), so
+          # `sha256sum -c sha256.sum` works for a user who downloaded the release. cargo-dist
+          # leaves the installer out of it: the installer is covered by its attestation
+          # (`gh attestation verify --source-ref refs/tags/<tag>`). The file ends with an empty
+          # line, which is skipped (rehearsal 1, run 47065665682).
+          entries=0
           while read -r _ name; do
+            [ -n "${name:-}" ] || continue
             case "${name#\*}" in
-              beadhive-*.tar.xz | beadhive-installer.sh) ;;
+              beadhive-*.tar.xz) entries=$((entries + 1)) ;;
               *) echo "sha256.sum lists ${name#\*}, which the release does not upload" >&2; exit 1 ;;
             esac
           done < target/distrib/sha256.sum
+          if [ "$entries" -ne 3 ]; then
+            echo "sha256.sum lists ${entries} archives, not the release's 3" >&2
+            exit 1
+          fi
           (cd target/distrib && sha256sum -c sha256.sum)
 
       - name: Transfer the installer and checksum list

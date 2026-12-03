@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import shutil
 from pathlib import Path
 from types import ModuleType
 
+import pytest
 from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -506,7 +508,7 @@ def test_the_installer_must_pin_every_archive_and_the_release_carries_them() -> 
     # sha256.sum names only what the release uploads: no source tarball.
     assert _dist_config()["source-tarball"] is False
     assert "(cd target/distrib && sha256sum -c sha256.sum)" in pinned
-    assert "beadhive-*.tar.xz | beadhive-installer.sh) ;;" in pinned
+    assert "beadhive-*.tar.xz) entries=$((entries + 1)) ;;" in pinned
 
 
 def test_manylinux_run_refuses_an_image_not_pinned_by_digest() -> None:
@@ -536,3 +538,69 @@ def test_rustup_is_never_piped_from_the_network_and_images_name_their_dated_tag(
         "quay.io/pypa/manylinux_2_34_aarch64",
     ]
     assert all(re.fullmatch(r"\d{4}\.\d{2}\.\d{2}-\d+", tag) for tag, _ in pins)
+
+
+def _archive_bytes(target: str) -> bytes:
+    return f"archive for {target}\n".encode()
+
+
+def _run_global_checksum_step(root: Path, sums: str):
+    """Run shim-global's checksum step, extracted from the YAML, in *root* with fixture files:
+    the three archives, their `.sha256` sidecars, an installer pinning each, and *sums* as
+    sha256.sum (bh-lnjw6p rehearsal 1: string greps alone missed dist's trailing empty line)."""
+    import hashlib
+    import subprocess
+
+    job = _workflow()["jobs"]["shim-global"]
+    step = next(s for s in job["steps"] if "Require the installer" in str(s.get("name", "")))
+    distrib = root / "target" / "distrib"
+    distrib.mkdir(parents=True)
+    pins = []
+    for target in sorted(_targets()):
+        name = f"beadhive-{target}.tar.xz"
+        data = _archive_bytes(target)
+        digest = hashlib.sha256(data).hexdigest()
+        (distrib / name).write_bytes(data)
+        (distrib / f"{name}.sha256").write_text(f"{digest}  {name}\n")
+        pins.append(digest)
+    (distrib / "beadhive-installer.sh").write_text("\n".join(pins) + "\n")
+    (distrib / "sha256.sum").write_text(sums)
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _dist_sums(root: Path, *, skip: str = "", extra: str = "") -> str:
+    """sha256.sum as dist 0.34 writes it: `<sha>  <name>` per archive, then an EMPTY line."""
+    import hashlib
+
+    lines = [
+        f"{hashlib.sha256(_archive_bytes(t)).hexdigest()}  beadhive-{t}.tar.xz"
+        for t in sorted(_targets())
+        if t != skip
+    ]
+    if extra:
+        lines.append(extra)
+    return "\n".join(lines) + "\n\n"
+
+
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="needs coreutils sha256sum")
+def test_the_checksum_step_accepts_dist_output_and_refuses_strays_and_gaps(
+    tmp_path: Path,
+) -> None:
+    ok = _run_global_checksum_step(tmp_path / "ok", _dist_sums(tmp_path))
+    assert ok.returncode == 0, ok.stderr
+    stray = _run_global_checksum_step(
+        tmp_path / "stray", _dist_sums(tmp_path, extra=f"{'0' * 64}  source.tar.gz")
+    )
+    assert stray.returncode == 1
+    assert "sha256.sum lists source.tar.gz, which the release does not upload" in stray.stderr
+    gap = _run_global_checksum_step(
+        tmp_path / "gap", _dist_sums(tmp_path, skip="aarch64-apple-darwin")
+    )
+    assert gap.returncode == 1
+    assert "sha256.sum does not list beadhive-aarch64-apple-darwin.tar.xz" in gap.stderr
