@@ -63,7 +63,7 @@ missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/s
 
 Two forms of the crates.io dry run, neither of which can publish:
 
-- **Local / gate:** `just rust-package` runs the sync check and `cargo package -p beadhive
+- **Local:** `just rust-package` runs the sync check and `cargo package -p beadhive
   --locked`, which also builds the tarball. It works with the repo's `publish = false`.
 - **Release workflow:** the `crate-dry-run` job runs on every `v*` tag and every rehearsal, with
   `contents: read`, no registry token and no environment. `cargo publish` refuses `publish = false`
