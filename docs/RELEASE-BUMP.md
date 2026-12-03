@@ -31,3 +31,131 @@ Flags that skip or change the single signed release commit, the changelog, the t
 release-files check: `--dry-run`, `--files-only`, `--version-files-only`, `--no-verify`,
 `--changelog-to-stdout`, `--get-next`, `--tag-format`, `-h/--help` (also by unambiguous prefix),
 and any bare positional (a manual version) among the flags.
+
+## One version for the wheel and the crate
+
+The release commit moves four version carriers together: `pyproject.toml` (the wheel), the Cargo
+workspace version in `Cargo.toml` (commitizen `version_files`), `Cargo.lock` (refreshed offline
+by the `pre_bump_hooks` script, `cargo update -p beadhive --offline`) and `uv.lock`. The crate
+embeds `CARGO_PKG_VERSION` as the payload version it installs and accepts, so it builds from its
+own manifest. `scripts/sync-shim-version.py --check` runs in `just architecture-structural-check`
+(attest key `architecture-contracts`) and fails if pyproject, Cargo.toml, Cargo.lock or a `v*`
+tag on HEAD disagree, or if the wire index `latest` is deprecated, has no catalog, or differs from
+the wire release a built crate embeds (`--embedded-wire`).
+
+## Vendored crate inputs and publishing the crate (bh-ajspqt)
+
+`cargo package` / `cargo publish` build from a tarball of `crates/beadhive` alone, but `build.rs`
+reads three repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
+`build.rs` prefers those copies:
+
+| vendored copy | repo source |
+|---|---|
+| `vendor/wire/index.json` | `docs/schemas/wire/index.json` |
+| `vendor/wire/v<latest>/operation-catalog-v1.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.json` |
+| `vendor/native-owned.json` | `tests/oracle/native-owned.json` |
+
+(The payload version is `CARGO_PKG_VERSION`, and `uv-pin.json` already lives in the crate.)
+`scripts/sync-crate-vendor.py --check` runs in `just architecture-structural-check` and fails on a
+missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/sync-crate-vendor.py
+--sync` and commit the result whenever a wire release lands (it changes `index.json` and
+`latest`) or `native-owned.json` changes**; the check tells you when you forgot.
+
+Two forms of the crates.io dry run, neither of which can publish:
+
+- **Local:** `just rust-package` runs the sync check and `cargo package -p beadhive
+  --locked`, which also builds the tarball. It works with the repo's `publish = false`.
+- **Release workflow:** the `crate-dry-run` job runs on every `v*` tag and every rehearsal, with
+  `contents: read`, no registry token and no environment. `cargo publish` refuses `publish = false`
+  even with `--dry-run`, so the job first patches its own ephemeral checkout to `publish =
+  ["crates-io"]` (a guarded `sed` that fails if the line is absent or the patch did not apply),
+  then runs the literal `cargo publish --dry-run -p beadhive --locked --allow-dirty`. It aborts
+  before upload. `publish` (PyPI) `needs` it, so a drifted crate blocks the release.
+
+The repo manifest keeps `publish = false`, and the workflow has no real crates.io publish.
+
+**Operator note, 2026-12-03: no crates.io publish until a significant share of the Rust port is
+validated.** When that call comes (operator only; `beadhive` is the only crate name), set
+`publish = ["crates-io"]` in `crates/beadhive/Cargo.toml` in the release commit and publish with
+the operator's credentials (name, ownership and Trusted Publishing: bh-infra-pyb).
+
+## Cargo workspace and artifacts (bh-3f1xw5)
+
+`bh release preview` reads `[project] version` and the Cargo `[workspace.package]` version and
+reports both. A mismatch is the one thing the preview refuses (exit 1, after every line is
+printed); a tree with no Cargo workspace reports "pyproject only". It also lists the files a
+release of that version publishes (ADR A12): the pure wheel, one platform wheel per target
+(x86_64 and aarch64 Linux manylinux, aarch64 macOS), the sdist, the standalone shim archives,
+their shell installer, the checksum list and one Homebrew bottle per target.
+`release_artifacts.expected_artifacts(version)` is that list. `bh release recover` and the
+release-metadata carry-forward both treat `Cargo.toml` and `Cargo.lock` as release files, and
+the carry-forward only when the bump moved nothing but the version in them.
+
+## What the tag builds, and how to rehearse it (bh-lnjw6p)
+
+`.github/workflows/release.yml` builds every family from the tag in one run (ADR A6, A12):
+
+- `build`: `sync-mcp-version.py --check` and `sync-shim-version.py --check`, then the pure
+  wheel and the sdist (hatchling, once), `twine check --strict` and the existing smokes.
+- `shim-build` on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: `dist build` of the Rust
+  `bh` (Linux inside `quay.io/pypa/manylinux_2_34_<arch>` pinned by digest, through
+  `scripts/manylinux-run.sh`, because a glibc 2.39 host build needs `GLIBC_2.39`), the pure wheel
+  repacked into that target's platform wheel (`scripts/platform-wheel.py`), `auditwheel show`
+  on Linux, `twine check --strict`, and `scripts/wheel-smoke.py` (`uv tool install` of the
+  platform and the pure wheel, parity of the read commands).
+- `shim-global`: cargo-dist's `beadhive-installer.sh` and `sha256.sum`, refused unless the
+  installer pins every archive and `sha256.sum` names exactly the three archives
+  (`source-tarball = false`). `sha256.sum` never lists the installer: a user verifies the
+  installer itself with `gh attestation verify beadhive-installer.sh --repo beadhive/beadhive
+  --source-ref refs/tags/v<version>`. `shim-smoke` runs that installer on each runner from a
+  loopback server, then the standalone `bh` with a `PATH` uv (>= 0.12.1), its payload taken from
+  the just-built wheels. The installer puts `bh` in `~/.beadhive/bin` (operator, 2026-12-03);
+  `BEADHIVE_INSTALL_DIR=<dir>` overrides it and installs flat, as `<dir>/bh` (no `bin/` below
+  it).
+- `shim-bottles` repacks each archive into its Homebrew bottle on one Linux runner
+  (`scripts/brew-bottle.py`; tags `x86_64_linux`, `arm64_linux`, `arm64_sonoma`, cellar
+  `:any_skip_relocation`), and writes the formula data: the version, the bottles' `root_url`
+  (this tag's GitHub Release) and hashes, the checksum list, and each archive. `manifest` refuses
+  unless `sha256.sum` lists each archive with the hash its bottle was made from.
+- `attest-artifacts` gives all thirteen files build provenance (`scripts/release-assets.py check`
+  first), and `verify` runs `gh attestation verify --source-ref "$GITHUB_REF"` on each. Users
+  verify a release asset with `--source-ref refs/tags/v<version>`, so a rehearsal's
+  attestations never pass as a release's.
+- `publish` needs all of the above, so a tag ships every family or none; then
+  `github-release` (archives, installer, checksum list, bottles: 8 assets), the release-manifest
+  `attest` (pure wheel), `mcp-registry`, `homebrew-tap` and `latest`. `homebrew-tap` also needs
+  `github-release`, because the formula pours the bottles from it: it dispatches
+  `beadhive-release` to `beadhive/homebrew-tap` with the formula data as the payload (read from
+  the `shim-bottles` artifact through a file), and the tap's `bump.yml` renders the formula.
+
+**Homebrew notes (bh-3tjsnq).**
+
+- The formula (in `beadhive/homebrew-tap`) pours the STANDALONE shim and declares `depends_on
+  "uv"`; the first `bh` of each version installs the payload with brew's uv. Nothing is built or
+  bottled in the tap. macOS is arm64 only; `arm64_sonoma` pours on Sonoma and every later
+  release, and an older Apple Silicon Mac installs the same binary from the archive.
+- The Linux bottles need host glibc 2.34 or newer, the same floor as the archives (built in
+  `manylinux_2_34`).
+- Users upgrading from the old from-source virtualenv formula (0.16.3) are left with its build
+  and runtime dependencies (`python@3.13`, `rust`, `openssl@3`, `libyaml`) as orphans;
+  `brew autoremove` clears them.
+- Follow-up, not done for speed: a per-runner bottle-POUR smoke in `shim-smoke`. The repack and
+  pour were proved locally on bh-3tjsnq (Homebrew 7.0.18, Linux x86_64); how the tap tests and
+  lands a bump PR is the tap's process (an operator decision).
+
+**Rehearsal.** A push to a `release-rehearsal/**` branch, or `gh workflow run release.yml --ref
+<ref>` (its `rehearsal` input defaults to true), runs every build, attest, verify and smoke job
+and publishes nothing: `publish` runs only for a `v*` tag pushed, or dispatched with
+`rehearsal=false`, and every publishing job needs it. A rehearsal's attestations are real public
+Sigstore entries; the HQ release catalog ignores them (it requires `refs/tags/v<version>` and the
+release-manifest predicate).
+
+**When a job after `publish` fails.** Once `publish` is green, PyPI has the files and the version
+cannot be uploaded again. If `github-release`, `attest`, `mcp-registry`, `homebrew-tap` or
+`latest` fails, fix the cause (a token, a transient API error) and use **Re-run failed jobs** on
+that same run (`gh run rerun <run-id> --repo beadhive/beadhive --failed`): the re-run reuses the
+run's checked artifacts (kept 7 days) and `publish` is not repeated. Do NOT re-dispatch the
+workflow with `rehearsal=false` for the tag: a fresh run rebuilds everything and then fails at
+`publish`, because the upload has no skip-existing and PyPI refuses the existing files, so the
+jobs after it never run. `github-release` refreshes the assets of an existing release with
+`--clobber`; `attest` signs the release manifest again over the same pure wheel.

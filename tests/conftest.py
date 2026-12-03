@@ -40,6 +40,19 @@ def _outer_broker_environment_removed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_host_path_duplicate_scan(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the duplicate-`bh` scan off the host PATH so no test depends on what is installed
+    (bh-ej1845). tests/test_path_duplicates.py opts out and plants its own files."""
+    if request.module.__name__.endswith("test_path_duplicates"):
+        return
+    from beadhive import path_duplicates
+
+    monkeypatch.setattr(path_duplicates, "detect_on_path", lambda *a, **k: path_duplicates.Report())
+
+
+@pytest.fixture(autouse=True)
 def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """The hives-ready remeasure (bh-7akxs) never retries or waits in a test by default; a test of
     the retry sets the env itself and injects a fake sleeper."""

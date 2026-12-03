@@ -423,10 +423,27 @@ def test_http_source_gets_the_bundle_from_the_attestation_api_by_wheel_sha():
             return httpx.Response(
                 200,
                 json={
-                    "urls": [{"packagetype": "bdist_wheel", "url": "https://files.example/w.whl"}]
+                    "urls": [
+                        # From M1 on, platform wheels and the sdist sit beside the pure wheel.
+                        {
+                            "packagetype": "bdist_wheel",
+                            "filename": "beadhive-0.28.5-py3-none-manylinux_2_34_x86_64.whl",
+                            "url": "https://files.example/platform.whl",
+                        },
+                        {
+                            "packagetype": "sdist",
+                            "filename": "beadhive-0.28.5.tar.gz",
+                            "url": "https://files.example/s.tar.gz",
+                        },
+                        {
+                            "packagetype": "bdist_wheel",
+                            "filename": "beadhive-0.28.5-py3-none-any.whl",
+                            "url": "https://files.example/w.whl",
+                        },
+                    ]
                 },
             )
-        if request.url.host == "files.example":
+        if request.url.host == "files.example" and request.url.path == "/w.whl":
             return httpx.Response(200, content=wheel)
         return httpx.Response(404)
 
@@ -449,11 +466,35 @@ def test_http_source_refuses_an_api_answer_without_the_release_manifest():
         source.bundle(VERSION, "a" * 64)
 
 
+def test_http_source_refuses_a_version_without_exactly_one_pure_wheel():
+    platform_only = {
+        "packagetype": "bdist_wheel",
+        "filename": "beadhive-0.28.5-py3-none-macosx_11_0_arm64.whl",
+        "url": "https://files.example/p.whl",
+    }
+    for urls in ([platform_only], []):
+
+        def handler(request, urls=urls):
+            return httpx.Response(200, json={"urls": urls})
+
+        source = HttpSource(httpx.Client(transport=httpx.MockTransport(handler)))
+        with pytest.raises(CatalogError, match="exactly one pure wheel"):
+            source.wheel(VERSION)
+
+
 def test_http_source_refuses_plain_http_wheel_urls():
     def handler(request):
         return httpx.Response(
             200,
-            json={"urls": [{"packagetype": "bdist_wheel", "url": "http://files.example/w.whl"}]},
+            json={
+                "urls": [
+                    {
+                        "packagetype": "bdist_wheel",
+                        "filename": "beadhive-0.28.5-py3-none-any.whl",
+                        "url": "http://files.example/w.whl",
+                    }
+                ]
+            },
         )
 
     source = HttpSource(httpx.Client(transport=httpx.MockTransport(handler)))

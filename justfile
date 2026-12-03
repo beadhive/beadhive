@@ -288,13 +288,31 @@ rust-deny:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
-    cargo deny check
+    # Invoke cargo-deny directly: `cargo deny` resolves the subcommand with $CARGO_HOME/bin AHEAD
+    # of PATH, so an older `cargo install`ed copy there would shadow the mise pin.
+    deny="$(mise which cargo-deny 2>/dev/null || command -v cargo-deny || true)"
+    [ -n "$deny" ] || { echo "rust-deny: cargo-deny not found (mise install)" >&2; exit 1; }
+    "$deny" --version
+    "$deny" check
 
 rust-build:
     #!/usr/bin/env bash
     set -euo pipefail
     . "{{justfile_directory()}}/scripts/rust-env.sh"
     cargo build --workspace
+
+# The crates.io dry run (bh-ajspqt): package the `beadhive` crate and build it FROM THE TARBALL
+# (cargo's own verify step), so an input that is not packaged fails here. This is deliberately
+# `cargo package`, not `cargo publish --dry-run`: the manifest keeps `publish = false`, which
+# `cargo publish` refuses even with --dry-run. Nothing here uploads or needs a token. A real
+# publish is an operator step (docs/RELEASE-BUMP.md, "Vendored crate inputs and publishing the
+# crate").
+rust-package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    python3 scripts/sync-crate-vendor.py --check
+    cargo package -p beadhive --locked
 
 rust-check: rust-fmt-check rust-lint rust-test rust-deny
 
@@ -342,6 +360,8 @@ architecture-structural-check:
     uv run python scripts/run_checks_concurrently.py --jobs 4 \
         "uv run python scripts/render_transport_composition_evidence.py --check" \
         "uv run python scripts/check_native_impact_map.py" \
+        "uv run python scripts/sync-shim-version.py --check" \
+        "uv run python scripts/sync-crate-vendor.py --check" \
         "uv run python scripts/check_import_boundaries.py" \
         "uv run python scripts/check_package_imports.py" \
         "uv run python scripts/check_declared_dependencies.py" \
@@ -747,9 +767,10 @@ cve-report: sbom
 image-cve-report: image-sbom
     @scripts/image-cve-gate.sh {{image_cve_mode}} dist/image-sbom.cdx.json
 
-# format
+# format: Python with ruff, and the Rust workspace (nightly rustfmt) when there is one
 fmt:
     uv run ruff format
+    @if [ -f Cargo.toml ]; then just rust-fmt; fi
 
 # Test selection (a pytest -m expression). FAST excludes the slow real-bd integration harness;
 # FULL ("") runs the complete suite. Valid `set`: "not integration" (FAST) | "integration" | "" (FULL).
@@ -1162,7 +1183,9 @@ bump-preview *cz_flags:
 # bump version (pyproject.toml) + uv.lock + CHANGELOG.md, tag, and commit as one unit
 # (--changelog keeps them atomic — never a version bump without its changelog entry or vice
 # versa). uv.lock rides along via commitizen's pre_bump_hooks (see pyproject.toml), so the tag
-# covers a lockfile that already matches the new version.
+# covers a lockfile that already matches the new version. The Cargo workspace version moves the
+# same way (commitizen version_files for Cargo.toml; the same hook refreshes Cargo.lock offline), so
+# the release commit carries Cargo.toml and Cargo.lock too (bh-vhh6cu).
 #
 # GREEN IS PROVEN BEFORE THE BUMP, AND THE BUMP'S OWN TREE IS GATED AFTER IT (bh-ku9n9.7,
 # docs/design/attested-green-adr.md). Both lines are load-bearing and neither is a nicety.
@@ -1292,6 +1315,47 @@ build:
 # build a PUBLISHABLE wheel/sdist — the deliberate opt-out from stamping, and what CI runs
 build-release:
     uv build
+
+# ADR A12, bh-jvgomt.3. Release-shaped, like `build-release` (unstamped). The platform wheel is a
+# REPACK of the pure one (scripts/platform-wheel.py): the same files plus the binary as `bh`, so
+# hatchling stays the only build backend and the sdist stays pure Python. Cross-target wheels are
+# the release runners' (bh-lnjw6p), each repacking the one pure wheel with its own binary.
+# build the pure wheel and THIS host's platform wheel (the Rust `bh` inside) into `out`
+wheels out="dist/wheels":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    out="{{out}}"
+    version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    cargo build --release --locked -p beadhive
+    target_dir="$(cargo metadata --format-version 1 --no-deps | uv run python -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+    mkdir -p "$out"
+    rm -f "$out"/beadhive-"$version"-*.whl
+    uv build --wheel --out-dir "$out"
+    uv run python scripts/platform-wheel.py --wheel "$out/beadhive-$version-py3-none-any.whl" \
+        --shim "$target_dir/release/bh" --target "$host" --out "$out"
+
+# Proves the Rust `bh` runs the payload with no bootstrapper, parity with the pure wheel's Python
+# `bh`, and that uv and pip prefer the platform wheel. Slow and networked (uv resolves the
+# dependencies): an explicit recipe, not part of any gate. `scratch` must be on disk, not tmpfs.
+# install both `just wheels` wheels into scratch uv tool dirs under `scratch` and prove them
+wheels-smoke scratch out="dist/wheels":
+    uv run python scripts/wheel-smoke.py --wheels "{{out}}" --scratch "{{scratch}}"
+
+# G1 (ADR, bh-knk293): the warm shim's overhead over running the payload directly, in the wheel and
+# the standalone channel. A quiet-host perf case (BH_PERF_TESTS=1), never part of a gate: builds the
+# wheels into `scratch`/wheels, installs them into scratch dirs there (never the real uv
+# tool dir), and asserts overhead p50 <= 20 ms. `scratch` must be on disk, not tmpfs.
+# measure the G1 warm shim overhead in both channels, under `scratch`
+perf-g1 scratch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just wheels "{{scratch}}/wheels"
+    rm -rf "{{scratch}}/run"
+    BH_PERF_TESTS=1 BH_G1_WHEELS="{{scratch}}/wheels" BH_G1_SCRATCH="{{scratch}}/run" \
+        BH_G1_REPORT="{{scratch}}/g1-report.json" \
+        uv run python scripts/pytest_with_report.py tests/test_shim_overhead_perf.py -m perf -s -p no:cacheprovider
 
 # install bh on PATH (~/.local/bin/bh) — includes the otel extra so the installed bh
 # can export OpenTelemetry out of the box (fastmcp ships as a core dependency).

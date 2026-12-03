@@ -64,6 +64,28 @@ The checker permits only its exact optional `push` tail on `host.provision` and 
 CLI projection in the existing v2.1.0 catalog. Other in-place edits and operation changes
 remain rejected; this does not change the general optional parameter compatibility policy.
 
+## The wire release an installed payload implements
+
+This directory is not shipped in the wheel. The wheel build instead stamps
+`beadhive/wire_release.json` from `latest` in `index.json` **at build time** (hatch hook
+`scripts/hatch_build.py`; nothing hard-codes a release), so an installed payload can report which wire
+release it implements independently of its package version (ADR Decision 6, "Gap M1 must
+close"). Two documented, machine-readable paths return the same object:
+
+- `python -m beadhive.wire_release` prints it as one JSON line. The module is stdlib-only and is
+  not imported by `bh --version`.
+- The file `beadhive/wire_release.json` in the installed package, readable with no Python
+  start-up.
+
+```json
+{"deprecated": false, "format_version": 1, "index_sha256": "<sha256 of index.json>", "wire_release": "2.38.0"}
+```
+
+`wire_release` is the release version (not the catalog's `catalog_version`), `deprecated` is that
+release's flag in the index, and `index_sha256` identifies the exact index the wheel was built
+from. In a source checkout (no stamped file) the same record is derived from this directory's
+`index.json`. `scripts/release-extras-smoke.py` checks the built wheel's value against `latest`.
+
 ## Artifacts by release
 
 The artifacts below were introduced in releases that are now deprecated. Release 1.5.0 carries

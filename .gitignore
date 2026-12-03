@@ -91,3 +91,7 @@ bom.json
 # read-path benchmark reports (just bench-read-path / bh-amq08) — host-specific, diffed
 # locally, not shipped
 /.bench/
+
+# Cargo build output (the Rust workspace, crates/). Kept per checkout and on disk; scripts/rust-env.sh
+# moves it off a memory-backed checkout root.
+/target/

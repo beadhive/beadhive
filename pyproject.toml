@@ -173,6 +173,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build]
 exclude = ["/.uv-tools"]
 
+# Stamps the wire release (`latest` in docs/schemas/wire/index.json at build time) into the wheel
+# as beadhive/wire_release.json, so an installed payload can report it (bh-5mopq5).
+[tool.hatch.build.hooks.custom]
+path = "scripts/hatch_build.py"
+
 # `bh host beads` supervises the per-hive Beads API service through the Beads client package
 # (bh-bwnys.4), the API-first core serves `bh work approve` / `bounce` (bh-bwnys.1), the
 # plugin kernel's slot/binding/lifecycle contracts (bh-xh8ku.2), and the managed-worktree
@@ -352,6 +357,9 @@ major_version_zero = true
 annotated_tag = true
 # uv.lock pins beadhive's own version, and the modularization closeout hashes pyproject.toml.
 # Prepare both generated artifacts before cz commits so the tag points at one exact bump tree.
+# One version for the wheel and the crate (bh-vhh6cu): the Cargo workspace version moves with
+# pyproject.toml; the hook below refreshes Cargo.lock to match.
+version_files = ["Cargo.toml:^version"]
 pre_bump_hooks = ["scripts/prepare-release-version.sh $CZ_PRE_NEW_VERSION"]
 
 [tool.pytest.ini_options]

@@ -84,8 +84,11 @@ def test_daemon_entrypoint_preserves_flagless_start_and_rejects_unknown_flags(
 
 def test_production_code_never_depends_back_on_bootstrap() -> None:
     offenders: list[str] = []
+    # `python -m beadhive` is itself a process root, the one the Rust `bh` runs (ADR A12): it may
+    # name bootstrap, and nothing else (below), so nothing can depend on it in turn.
+    main = SOURCE / "__main__.py"
     for path in SOURCE.rglob("*.py"):
-        if "bootstrap" in path.relative_to(SOURCE).parts:
+        if "bootstrap" in path.relative_to(SOURCE).parts or path == main:
             continue
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
@@ -98,6 +101,14 @@ def test_production_code_never_depends_back_on_bootstrap() -> None:
             if any(name.startswith("beadhive.bootstrap") for name in names):
                 offenders.append(path.relative_to(ROOT).as_posix())
     assert offenders == []
+
+    main_imports = {
+        node.module
+        for node in ast.walk(ast.parse(main.read_text(), filename=str(main)))
+        if isinstance(node, ast.ImportFrom) and node.module != "__future__"
+    }
+    assert main_imports == {"beadhive.bootstrap", "beadhive.bootstrap.cli"}
+    assert not any(isinstance(n, ast.Import) for n in ast.walk(ast.parse(main.read_text())))
 
 
 def test_kernel_operation_catalog_is_the_compatibility_identity() -> None:

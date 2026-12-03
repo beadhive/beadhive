@@ -48,6 +48,7 @@ from . import (
     jsonout,
     metadata,
     otel,
+    path_duplicates,
     private_paths,
     registry,
     safety,
@@ -1957,7 +1958,18 @@ def _data_install(cfg) -> dict:
         "pin": _source_pin(source),
         "legacy": _legacy_plane(),
         "repowise": repowise,
+        "duplicate_bh": _duplicate_bh_data(),
     }
+
+
+def _duplicate_bh_data() -> dict | None:
+    """The duplicate-`bh` report (bh-ej1845) for the Install section, or None when there is
+    only one `bh` on PATH. Never raises: a scan problem must not take doctor down."""
+    try:
+        report = path_duplicates.detect_on_path()
+    except Exception:
+        return None
+    return report.as_dict() if report.duplicate else None
 
 
 def _legacy_plane() -> dict | None:
@@ -2028,6 +2040,12 @@ def _render_install(d: dict) -> None:
     else:
         typer.echo("  ✓ installed snapshot matches source")
     _render_legacy_plane(d.get("legacy"))
+    dup = d.get("duplicate_bh")
+    if dup:
+        mark = "⚠" if dup["warn"] else "note:"
+        typer.echo(f"  {mark} duplicate bh on PATH — {dup['message']}")
+        for fix in dup["fixes"]:
+            typer.echo(f"    fix: {fix}")
     if d.get("repowise"):
         detail = d["repowise"]
         mark = "✓" if detail == "required command flags available" else "⚠"
@@ -2767,6 +2785,9 @@ _KNOWN_HOME_ENTRIES = frozenset(
         "setup-state.json",
         "backups",
         "retros",
+        # The Rust `bh` shim's per-version Python payload environments (bh-dtlxfa): regenerable,
+        # rebuilt by the shim on its next run if removed.
+        "payload",
         # migrate-storage's own bookkeeping — small, machine-local, written at the top level.
         # Classified here (and in the contract doc) by bh-5009a: relocating
         # `storage-migrate-backups/` under `backups/` left these two as the only unexplained
@@ -3638,6 +3659,21 @@ def _timed(timings: dict, key: str, fn, *args, **kwargs):
     return result
 
 
+def _duplicate_bh_warnings() -> list[str]:
+    """One warning when several `bh` are on PATH: which wins and how to remove the other
+    (bh-ej1845). Empty for the common single-`bh` host."""
+    try:
+        report = path_duplicates.detect_on_path()
+    except Exception:  # a warning source must never take doctor down
+        return []
+    # A shadowed copy behind the wheel's own matching `bh` is a setup-check note, not a doctor
+    # warning: doctor's list is for things to act on.
+    if not report.duplicate or not report.warn:
+        return []
+    parts = [f"duplicate bh on PATH: {report.message}", *(f"fix: {f}" for f in report.fixes)]
+    return [" | ".join(parts)]
+
+
 def _collect(cfg, *, full_seats: bool = False) -> dict:
     """Gather the full diagnostics dict, section by section, from the shared inputs.
 
@@ -3742,7 +3778,9 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
             untracked,
         ),
     }
-    data["warnings"] = skipped + data["warnings"]
+    data["warnings"] = (
+        skipped + data["warnings"] + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
+    )
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
     return data
