@@ -19,9 +19,11 @@ were; nothing depends on hatchling internals; and each release runner needs only
 `dist build` output plus the one pure wheel, never a Python build of its own.
 
 The binary is checked against the target before it is packed: an ELF or Mach-O of the target's
-architecture, and on Linux a glibc requirement no newer than the tag claims. Without
+architecture, on Linux a glibc requirement no newer than the tag claims, and on macOS a minimum
+macOS (the Mach-O's LC_BUILD_VERSION `minos`) no newer than the tag claims. Without
 `--platform-tag` the Linux tag is `manylinux_2_<N>` for the newer of the release baseline
-(2.34) and what the binary needs, so a local build on a newer glibc is tagged honestly.
+(2.34) and what the binary needs, so a local build on a newer glibc is tagged honestly; the
+macOS tag is `macosx_<N>_0` for the newer of 11.0 and the binary's minimum.
 
     platform-wheel.py --wheel dist/beadhive-0.43.0-py3-none-any.whl \\
         --shim target/release/bh --target x86_64-unknown-linux-gnu --out dist/
@@ -52,6 +54,9 @@ SCRIPT = "bh"
 
 _ELF_MACHINE = {"x86_64": 62, "aarch64": 183}
 _MACHO_CPU_ARM64 = 0x0100000C
+_MACHO_HEADER = 32  # mach_header_64
+_LC_VERSION_MIN_MACOSX = 0x24  # {cmd, cmdsize, version, sdk}
+_LC_BUILD_VERSION = 0x32  # {cmd, cmdsize, platform, minos, sdk, ntools}
 _GLIBC = re.compile(rb"GLIBC_(\d+)\.(\d+)(?:\.\d+)?\x00")
 _PURE_WHEEL = re.compile(r"^(?P<name>[^-]+)-(?P<version>[^-]+)-py3-none-any\.whl$")
 
@@ -89,6 +94,39 @@ def glibc_needed(binary: bytes) -> tuple[int, int] | None:
     return max(versions) if versions else None
 
 
+def macos_needed(binary: bytes) -> tuple[int, int] | None:
+    """The minimum macOS a 64-bit little-endian Mach-O declares, or None when it declares none.
+
+    Walks the load commands for LC_BUILD_VERSION's `minos` (what current linkers write) or the
+    older LC_VERSION_MIN_MACOSX's `version`; both encode X.Y.Z as nibbles `xxxx.yy.zz`.
+    """
+    if len(binary) < _MACHO_HEADER:
+        return None
+    ncmds, sizeofcmds = struct.unpack_from("<II", binary, 16)
+    offset, end = _MACHO_HEADER, min(_MACHO_HEADER + sizeofcmds, len(binary))
+    for _ in range(ncmds):
+        if offset + 8 > end:
+            break
+        cmd, size = struct.unpack_from("<II", binary, offset)
+        field = {_LC_BUILD_VERSION: 12, _LC_VERSION_MIN_MACOSX: 8}.get(cmd)
+        if field is not None and offset + field + 4 <= end:
+            (version,) = struct.unpack_from("<I", binary, offset + field)
+            return version >> 16, (version >> 8) & 0xFF
+        if size < 8:
+            break
+        offset += size
+    return None
+
+
+def _macos_tag_version(needed: tuple[int, int]) -> tuple[int, int]:
+    """The oldest wheel-tag macOS that covers *needed*: from macOS 11 on, installers only offer
+    `macosx_<major>_0` tags, so 11.3 needs `macosx_12_0`."""
+    major, minor = max(needed, MACOS_MINIMUM)
+    if major >= 11 and minor:
+        return major + 1, 0
+    return major, minor
+
+
 def check_binary(binary: bytes, target: Target) -> None:
     """Refuse a binary that is not an executable for *target*."""
     if target.os == "linux":
@@ -111,11 +149,19 @@ def check_binary(binary: bytes, target: Target) -> None:
 def platform_tag(binary: bytes, target: Target, explicit: str | None) -> str:
     """The wheel platform tag for *binary* on *target*: *explicit*, checked, or computed."""
     if target.os == "macos":
-        default = f"macosx_{MACOS_MINIMUM[0]}_{MACOS_MINIMUM[1]}_{target.arch}"
-        tag = explicit or default
-        if not tag.startswith("macosx_") or not tag.endswith(f"_{target.arch}"):
-            raise RepackError(f"{tag} is not a macOS {target.arch} platform tag")
-        return tag
+        needed_macos = macos_needed(binary) or MACOS_MINIMUM
+        if explicit is None:
+            major, minor = _macos_tag_version(needed_macos)
+            return f"macosx_{major}_{minor}_{target.arch}"
+        found = re.fullmatch(rf"macosx_(\d+)_(\d+)_{target.arch}", explicit)
+        if found is None:
+            raise RepackError(f"{explicit} is not a macOS {target.arch} platform tag")
+        if needed_macos > (int(found.group(1)), int(found.group(2))):
+            raise RepackError(
+                f"the shim needs macOS {needed_macos[0]}.{needed_macos[1]}, newer than "
+                f"{explicit} promises; set MACOSX_DEPLOYMENT_TARGET or tag it honestly"
+            )
+        return explicit
     needed = glibc_needed(binary) or GLIBC_BASELINE
     if explicit is None:
         major, minor = max(needed, GLIBC_BASELINE)

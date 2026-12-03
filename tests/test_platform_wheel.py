@@ -48,6 +48,17 @@ def _macho(cpu: int) -> bytes:
     return b"\xcf\xfa\xed\xfe" + struct.pack("<I", cpu) + b"\x00" * 64
 
 
+def _macho_min(major: int, minor: int, *, build_version: bool = True) -> bytes:
+    """An arm64 Mach-O whose one load command declares minimum macOS `major.minor`."""
+    version = (major << 16) | (minor << 8)
+    if build_version:  # LC_BUILD_VERSION {cmd, cmdsize, platform=macOS, minos, sdk, ntools}
+        command = struct.pack("<IIIIII", 0x32, 24, 1, version, version, 0)
+    else:  # LC_VERSION_MIN_MACOSX {cmd, cmdsize, version, sdk}
+        command = struct.pack("<IIII", 0x24, 16, version, version)
+    header = b"\xcf\xfa\xed\xfe" + struct.pack("<IIIIIII", 0x0100000C, 0, 2, 1, len(command), 0, 0)
+    return header + command + b"\x00" * 16
+
+
 def _pure_wheel(tmp_path: Path, version: str = "0.43.0", entry_points: str = ENTRY_POINTS) -> Path:
     dist = f"beadhive-{version}.dist-info"
     files = {
@@ -144,6 +155,29 @@ def test_the_linux_tag_is_never_older_than_the_glibc_the_binary_needs(tmp_path: 
 def test_macos_gets_the_arm64_tag(tmp_path: Path) -> None:
     built = _repack(tmp_path, _macho(0x0100000C), target="aarch64-apple-darwin")
     assert built.name == "beadhive-0.43.0-py3-none-macosx_11_0_arm64.whl"
+
+
+def test_the_macos_tag_is_never_older_than_the_minimum_macos_the_binary_declares(
+    tmp_path: Path,
+) -> None:
+    # Rust's default for aarch64-apple-darwin, as the release builds it.
+    eleven = _macho_min(11, 0)
+    assert pw.macos_needed(eleven) == (11, 0)
+    built = _repack(tmp_path, eleven, target="aarch64-apple-darwin", platform="macosx_11_0_arm64")
+    assert built.name.endswith("-macosx_11_0_arm64.whl")
+    # A newer deployment target is tagged honestly by default, and refused under an older tag.
+    thirteen = _macho_min(13, 0)
+    built = _repack(tmp_path, thirteen, target="aarch64-apple-darwin")
+    assert built.name.endswith("-macosx_13_0_arm64.whl")
+    with pytest.raises(pw.RepackError, match="needs macOS 13.0, newer than macosx_11_0_arm64"):
+        _repack(tmp_path, thirteen, target="aarch64-apple-darwin", platform="macosx_11_0_arm64")
+    # From 11 on installers only offer X_0 tags, so 11.3 needs macosx_12_0.
+    built = _repack(tmp_path, _macho_min(11, 3), target="aarch64-apple-darwin")
+    assert built.name.endswith("-macosx_12_0_arm64.whl")
+    # The older load command is read too.
+    assert pw.macos_needed(_macho_min(12, 0, build_version=False)) == (12, 0)
+    # No load command: the Rust minimum.
+    assert pw.macos_needed(_macho(0x0100000C)) is None
 
 
 @pytest.mark.parametrize(
