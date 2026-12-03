@@ -15,7 +15,9 @@
 //! (the [`payload`] module: per-version environments under `$BH_HOME/payload/`, the
 //! `.bh-stamp`, the four lockstep refusals with exit codes 70 to 73, and a first-run
 //! lock). There is no variable that skips that check, and no `PATH` search for the
-//! payload. uv acquisition and process fidelity are later beads (bh-7yc7wi, bh-k9tx85).
+//! payload. uv comes from `BH_UV`, a `PATH` uv of exactly the pinned version, or a
+//! sha256-verified download of the pinned uv (the [`acquire`] module); process fidelity
+//! is a later bead (bh-k9tx85).
 //!
 //! A debug build (never a release build) honours `BH_SHIM_DEV_CHECKOUT`: the path of an
 //! editable payload checkout whose `.venv` it runs instead of its own environment. It
@@ -27,16 +29,62 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/static_share.rs"));
 
+#[cfg(feature = "uv-download")]
+mod acquire;
 mod home;
 pub mod payload;
 mod stamp;
+#[cfg(test)]
+mod testing;
 mod uv;
 
+#[cfg(feature = "uv-download")]
+pub use payload::EXIT_UV_REJECTED;
 pub use payload::{PayloadError, Refusal, EXIT_PAYLOAD_UNAVAILABLE, PYTHON_MINOR};
 pub use uv::UV_VAR;
+
+/// Overrides where the pinned uv archive is downloaded from
+/// (`<base>/<version>/<archive>`), for a mirror. The archive is verified against the
+/// built-in sha256 wherever it comes from.
+pub const UV_BASE_URL_VAR: &str = "BH_UV_BASE_URL";
+
+/// Seconds the uv download may take, connect to last byte (default 300). `uv-download`
+/// only.
+#[cfg(feature = "uv-download")]
+pub const UV_DOWNLOAD_TIMEOUT_VAR: &str = "BH_UV_DOWNLOAD_TIMEOUT_SECS";
+
+/// Seconds a first run waits for another's install lock before exiting 69 (default 600;
+/// 0 waits without limit).
+pub const LOCK_WAIT_VAR: &str = "BH_INSTALL_LOCK_WAIT_SECS";
+
+#[cfg(feature = "uv-download")]
+const DEFAULT_DOWNLOAD_SECS: u64 = 300;
+const DEFAULT_LOCK_WAIT_SECS: u64 = 600;
+
+/// A whole number of seconds from `name` (unset or empty is `default`); anything else is
+/// an error naming the variable, never a silent fallback.
+fn seconds(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    name: &str,
+    default: u64,
+) -> Result<u64, PayloadError> {
+    match var(name).filter(|v| !v.is_empty()) {
+        None => Ok(default),
+        Some(v) => v
+            .to_str()
+            .and_then(|t| t.trim().parse().ok())
+            .ok_or_else(|| {
+                PayloadError::Unavailable(format!(
+                    "{name} must be a whole number of seconds, not {}",
+                    v.to_string_lossy()
+                ))
+            }),
+    }
+}
 
 /// The crate's name on crates.io, the only name this repo publishes (ADR amendment A3).
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
@@ -122,10 +170,34 @@ fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
             "cannot find a home directory for the payload (set BH_HOME)".to_string(),
         )
     })?;
+    let var = |name: &str| env::var_os(name);
+    #[cfg(feature = "uv-download")]
+    let fetch = acquire::HttpFetch {
+        timeout: Duration::from_secs(seconds(
+            &var,
+            UV_DOWNLOAD_TIMEOUT_VAR,
+            DEFAULT_DOWNLOAD_SECS,
+        )?),
+    };
+    let lock_wait = Some(seconds(&var, LOCK_WAIT_VAR, DEFAULT_LOCK_WAIT_SECS)?)
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs);
     let installer = uv::UvInstaller {
         entry,
         uv_var: env::var_os(UV_VAR),
         path: env::var_os("PATH"),
+        floor: UV_VERSION,
+        #[cfg(feature = "uv-download")]
+        download: uv::Download {
+            tools: home::uv_dir(&home),
+            pin: acquire::pin_for(TARGET),
+            target: TARGET,
+            base_url: env::var(UV_BASE_URL_VAR)
+                .ok()
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| UV_BASE_URL.to_string()),
+            fetch: &fetch,
+        },
     };
     let on_wait = |lock: &Path| {
         eprintln!(
@@ -143,6 +215,8 @@ fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
         installer: &installer,
         probe: &uv::PythonProbe,
         on_wait: &on_wait,
+        lock_wait,
+        clock: &payload::SystemClock(Instant::now()),
     };
     match dev_checkout() {
         Some(checkout) => {
@@ -256,6 +330,59 @@ mod tests {
     fn nothing_is_native_yet_so_the_static_fallback_share_is_total() {
         assert!((static_fallback_share() - 1.0).abs() < f64::EPSILON);
         assert!(!WIRE_RELEASE.is_empty());
+    }
+
+    #[cfg(feature = "uv-download")]
+    #[test]
+    fn the_uv_pin_is_embedded_and_covers_the_release_targets_and_windows() {
+        assert!(!UV_VERSION.is_empty());
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            // Recorded, not built (ADR Decision 2).
+            "x86_64-pc-windows-msvc",
+        ] {
+            let pin = acquire::pin_for(target).unwrap();
+            assert_eq!(pin.version, UV_VERSION);
+            assert!(
+                pin.archive.starts_with(&format!("uv-{target}.")),
+                "{target}"
+            );
+            assert_eq!(pin.sha256.len(), 64);
+        }
+        assert_eq!(
+            acquire::pin_for("x86_64-apple-darwin"),
+            None,
+            "Intel macOS is unsupported"
+        );
+    }
+
+    #[test]
+    fn the_uv_floor_is_embedded_and_every_pinned_target_is_recorded() {
+        assert!(uv::at_least(UV_VERSION, "0.12.1"), "{UV_VERSION}");
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            // Recorded, not built (ADR Decision 2).
+            "x86_64-pc-windows-msvc",
+        ] {
+            let row = UV_PINS.iter().find(|(t, _, _)| *t == target).unwrap();
+            assert!(row.1.starts_with(&format!("uv-{target}.")), "{target}");
+            assert_eq!(row.2.len(), 64);
+        }
+        assert!(UV_PINS.iter().all(|(t, _, _)| *t != "x86_64-apple-darwin"));
+    }
+
+    #[test]
+    fn seconds_settings_are_numbers_or_a_named_error() {
+        let var = |name: &str| (name == "N").then(|| OsString::from(" 12 "));
+        assert_eq!(seconds(&var, "N", 5).unwrap(), 12);
+        assert_eq!(seconds(&var, "UNSET", 5).unwrap(), 5);
+        let bad = |_: &str| Some(OsString::from("soon"));
+        let err = seconds(&bad, "N", 5).unwrap_err().to_string();
+        assert!(err.contains('N') && err.contains("soon"), "{err}");
     }
 
     #[test]

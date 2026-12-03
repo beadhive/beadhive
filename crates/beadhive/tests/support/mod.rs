@@ -58,7 +58,7 @@ set -eu
 echo "$*" >> "$FAKE_LOG_DIR/uv.log"
 for last in "$@"; do :; done
 case "$1" in
---version) echo "uv 0.0.0 (fake)" ;;
+--version) echo "uv ${FAKE_UV_VERSION:-0.0.0} (fake)" ;;
 venv)
     mkdir -p "$last/bin"
     echo "home = /nonexistent" > "$last/pyvenv.cfg"
@@ -271,4 +271,48 @@ pub(crate) fn stdout(out: &Output) -> String {
 /// Stderr as text.
 pub(crate) fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// A local address nothing listens on: connections to it are refused at once.
+#[cfg(feature = "uv-download")]
+#[allow(dead_code)]
+pub(crate) fn dead_url() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", listener.local_addr().unwrap())
+}
+
+/// Answers every request on 127.0.0.1 with `body` and 200 until `connections` have been
+/// served; returns the base URL and the requests' first lines.
+#[cfg(feature = "uv-download")]
+#[allow(dead_code)]
+pub(crate) fn serve(
+    body: Vec<u8>,
+    connections: usize,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let mut requested = Vec::new();
+        for _ in 0..connections {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            requested.push(first.trim().to_string());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            conn.write_all(&body).unwrap();
+        }
+        requested
+    });
+    (base, handle)
 }

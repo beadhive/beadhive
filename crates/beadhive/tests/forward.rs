@@ -127,44 +127,87 @@ fn a_shim_that_finds_its_own_pid_in_the_guard_refuses() {
 
 #[test]
 fn uv_on_path_must_have_an_exec_bit_and_run() {
-    // Without BH_UV, uv comes from PATH. A uv with no execute bit, and one that has the bit
-    // but cannot start (as a mode-0700 file owned by someone else cannot), are skipped.
+    // Without BH_UV, uv comes from PATH, and only one at least the floor version. A uv with
+    // no execute bit, one that has the bit but cannot start (as a mode-0700 file owned by
+    // someone else cannot), and one older than the floor, are skipped.
     let fx = Fixture::new("uvpath");
     let (noexec, broken, good) = (
         fx.root.join("noexec"),
         fx.root.join("broken"),
         fx.uv.parent().unwrap().to_path_buf(),
     );
+    let (wrong_version, wrong_version_log) = (fx.root.join("wrong"), fx.root.join("wrong.log"));
     for dir in [&noexec, &broken] {
         fs::create_dir_all(dir).unwrap();
     }
     writing(|| fs::write(noexec.join("uv"), "#!/bin/sh\nexit 0\n")).unwrap();
     fs::set_permissions(noexec.join("uv"), fs::Permissions::from_mode(0o644)).unwrap();
     write_script(&broken.join("uv"), "#!/nonexistent/interpreter\n");
+    fs::create_dir_all(&wrong_version).unwrap();
+    // A uv of another version that logs any use beyond `--version`: it must never be used.
+    write_script(
+        &wrong_version.join("uv"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'uv 0.0.1 (old)'; exit 0; }}\necho \"$*\" >> {}\nexit 1\n",
+            wrong_version_log.display()
+        ),
+    );
     let path = format!(
-        "{}:{}:{}:/usr/bin:/bin",
+        "{}:{}:{}:{}:/usr/bin:/bin",
         noexec.display(),
         broken.display(),
+        wrong_version.display(),
         good.display()
     );
     let mut cmd = fx.command("bh");
     cmd.env_remove("BH_UV")
         .env("PATH", &path)
+        .env("FAKE_UV_VERSION", beadhive::UV_VERSION)
         .stdin(Stdio::null());
     let out = spawning(|| cmd.output()).unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(fx.uv_calls().iter().any(|c| c.starts_with("pip install")));
+    assert!(!wrong_version_log.exists(), "the older uv was used");
 }
 
+#[cfg(not(feature = "uv-download"))]
 #[test]
-fn no_uv_is_a_clear_unavailable() {
+fn no_uv_is_69_with_an_install_hint_and_downloads_nothing() {
+    // No BH_UV and nothing on PATH: the shim says what to install, and goes nowhere near
+    // the network (this build has no HTTP client).
     let fx = Fixture::new("nouv");
     let mut cmd = fx.command("beadlog");
     cmd.env_remove("BH_UV").stdin(Stdio::null());
     let out = spawning(|| cmd.output()).unwrap();
     assert_eq!(out.status.code(), Some(69));
+    let text = stderr(&out);
     assert!(
-        stderr(&out).contains("beadlog: cannot install the Python payload: no runnable uv"),
+        text.contains("beadlog: cannot install the Python payload: no uv >= "),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "install uv >= {}, or set BH_UV",
+            beadhive::UV_VERSION
+        )),
+        "{text}"
+    );
+    assert!(!fx.home.join("tools").exists());
+}
+
+#[cfg(feature = "uv-download")]
+#[test]
+fn no_uv_and_no_network_is_a_clear_unavailable() {
+    // No BH_UV, nothing on PATH, and the download address refuses connections.
+    let fx = Fixture::new("nouv");
+    let mut cmd = fx.command("beadlog");
+    cmd.env_remove("BH_UV")
+        .env("BH_UV_BASE_URL", support::dead_url())
+        .stdin(Stdio::null());
+    let out = spawning(|| cmd.output()).unwrap();
+    assert_eq!(out.status.code(), Some(69));
+    assert!(
+        stderr(&out).contains("beadlog: cannot install the Python payload: cannot download uv"),
         "{}",
         stderr(&out)
     );

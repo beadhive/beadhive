@@ -23,6 +23,16 @@ serde_json = "1"
 [lints]
 workspace = true
 
+[features]
+# Off by default (ADR A12, "D+B"): uv is a prerequisite of the standalone shim. The first-run
+# download of a hash-pinned uv (`src/acquire.rs`) stays in the tree for a later decision, but
+# its HTTP client, TLS stack and archive readers are not even compiled unless this is set.
+# READ THE B1 NOTE AT THE TOP OF `src/acquire.rs` BEFORE ENABLING IT.
+uv-download = ["dep:ureq", "dep:flate2", "dep:tar"]
+
 [dependencies]
 dirs = "6.0.0"
+flate2 = { version = "1.1.11", optional = true }
 sha2 = "0.10.9"
+tar = { version = "0.4.46", default-features = false, optional = true }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }

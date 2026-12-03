@@ -55,12 +55,23 @@
 //! | 72 | the payload's wire release is deprecated in the shim's embedded index |
 //! | 73 | no readable stamp, and the payload cannot report its versions |
 //!
-//! When the payload cannot be installed or started at all (no uv, a failed install, no
-//! home directory), the shim exits 69 (`EX_UNAVAILABLE`), as before.
+//! When the payload cannot be installed or started at all (no uv, a failed download or
+//! install, no home directory, a first-run lock wait that outlasted its limit), the shim
+//! exits 69 (`EX_UNAVAILABLE`), as before. With the off-by-default `uv-download` feature,
+//! a downloaded uv whose sha256 is not the pinned one is refused with 74 (`EX_IOERR`)
+//! (`crate::acquire`); nothing from it is run.
+//!
+//! # The lock wait is bounded
+//!
+//! A first run that finds the lock held says so and waits, but not forever: a hung uv (a
+//! stalled network, an orphan holding the lock through its stdin) would otherwise block
+//! every hook and MCP launch. The limit is `BH_INSTALL_LOCK_WAIT_SECS` (default 600; 0
+//! waits without limit); past it the shim exits 69 and names the lock.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::stamp::{record_hash, RecordState, Stamp};
 
@@ -72,6 +83,37 @@ pub const PYTHON_MINOR: &str = "3.12";
 
 /// Exit code when the payload cannot be installed, found or started (`EX_UNAVAILABLE`).
 pub const EXIT_PAYLOAD_UNAVAILABLE: u8 = 69;
+
+/// Exit code when a downloaded uv fails its sha256 check (`EX_IOERR`); `uv-download`
+/// only.
+#[cfg(feature = "uv-download")]
+pub const EXIT_UV_REJECTED: u8 = 74;
+
+/// How often a bounded lock wait looks at the lock again.
+const LOCK_POLL: Duration = Duration::from_millis(200);
+
+/// Time, behind a trait so a bounded wait is tested with a clock that moves only when
+/// told to, never with real sleeps.
+pub(crate) trait Clock {
+    /// Time since an arbitrary fixed origin; never goes backwards.
+    fn now(&self) -> Duration;
+    /// Lets `d` pass.
+    fn sleep(&self, d: Duration);
+}
+
+/// The real clock.
+#[derive(Debug)]
+pub(crate) struct SystemClock(pub(crate) std::time::Instant);
+
+impl Clock for SystemClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
 
 /// One of the four lockstep refusals (ADR Decision 6, "What the shim refuses").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,19 +175,25 @@ pub(crate) trait Installer {
     /// `beadhive==<package>` into it. `env` exists, empty, behind the install marker.
     /// `lock` is the held first-run lock: an implementation that starts processes hands
     /// them a clone of it, so the lock outlives a shim killed mid-install.
+    ///
+    /// # Errors
+    /// [`PayloadError::Unavailable`] when it cannot, [`PayloadError::UvRejected`] when
+    /// the uv it was to use failed verification.
     fn install(
         &self,
         env: &Path,
         package: &str,
         python_minor: &str,
         lock: &File,
-    ) -> Result<(), String>;
+    ) -> Result<(), PayloadError>;
 }
 
 /// Asks a payload environment's own Python which versions it holds. Only the cold path
 /// and a doubtful stamp use it.
 pub(crate) trait Probe {
-    fn ask(&self, env: &Path) -> Result<Report, String>;
+    /// `lock` is the held first-run lock when there is one: the probe's process inherits
+    /// a clone of it, so a probe orphaned by a killed shim still holds the lock (L1).
+    fn ask(&self, env: &Path, lock: Option<&File>) -> Result<Report, String>;
 }
 
 /// Where the payload came from, for messages and the repair hint.
@@ -175,6 +223,9 @@ pub enum PayloadError {
     },
     /// The payload could not be installed or reached.
     Unavailable(String),
+    /// The downloaded uv's sha256 is not the pinned one; nothing from it was run.
+    #[cfg(feature = "uv-download")]
+    UvRejected(String),
 }
 
 impl PayloadError {
@@ -184,6 +235,8 @@ impl PayloadError {
         match self {
             Self::Refused { refusal, .. } => refusal.exit_code(),
             Self::Unavailable(_) => EXIT_PAYLOAD_UNAVAILABLE,
+            #[cfg(feature = "uv-download")]
+            Self::UvRejected(_) => EXIT_UV_REJECTED,
         }
     }
 
@@ -193,6 +246,8 @@ impl PayloadError {
         match self {
             Self::Refused { refusal, .. } => Some(*refusal),
             Self::Unavailable(_) => None,
+            #[cfg(feature = "uv-download")]
+            Self::UvRejected(_) => None,
         }
     }
 }
@@ -214,6 +269,8 @@ impl fmt::Display for PayloadError {
                 env.display()
             ),
             Self::Unavailable(why) => f.write_str(why),
+            #[cfg(feature = "uv-download")]
+            Self::UvRejected(why) => f.write_str(why),
         }
     }
 }
@@ -251,6 +308,9 @@ pub(crate) struct Bootstrap<'a> {
     /// Called with the lock path when another process holds the first-run lock, just
     /// before this one blocks on it.
     pub(crate) on_wait: &'a dyn Fn(&Path),
+    /// The longest a first run waits for another's lock; `None` waits without limit.
+    pub(crate) lock_wait: Option<Duration>,
+    pub(crate) clock: &'a dyn Clock,
 }
 
 impl fmt::Debug for Bootstrap<'_> {
@@ -298,7 +358,7 @@ impl Bootstrap<'_> {
     pub(crate) fn verify_checkout(&self, env: &Path) -> Result<(), PayloadError> {
         let report = self
             .probe
-            .ask(env)
+            .ask(env, None)
             .map_err(|why| self.unverifiable(Source::Checkout, env, &why))?;
         self.check(
             Source::Checkout,
@@ -350,11 +410,39 @@ impl Bootstrap<'_> {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 (self.on_wait)(&path);
-                file.lock().map_err(unavailable)?;
+                self.wait_for(&file, &path, &unavailable)?;
             }
             Err(TryLockError::Error(e)) => return Err(unavailable(e)),
         }
         Ok(InstallLock(file))
+    }
+
+    /// Blocks until `file`'s lock is ours, or, with a limit, until the limit has passed.
+    fn wait_for(
+        &self,
+        file: &File,
+        path: &Path,
+        unavailable: &dyn Fn(std::io::Error) -> PayloadError,
+    ) -> Result<(), PayloadError> {
+        let Some(limit) = self.lock_wait else {
+            return file.lock().map_err(unavailable);
+        };
+        let started = self.clock.now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::Error(e)) => return Err(unavailable(e)),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if self.clock.now().saturating_sub(started) >= limit {
+                return Err(PayloadError::Unavailable(format!(
+                    "gave up after {}s waiting for another bh to finish installing the payload (lock {}); a stuck install may be holding it. Wait longer with BH_INSTALL_LOCK_WAIT_SECS (0 waits without limit), or stop the process that holds the lock",
+                    limit.as_secs(),
+                    path.display()
+                )));
+            }
+            self.clock.sleep(LOCK_POLL);
+        }
     }
 
     /// Under the lock: build the environment, or re-verify a complete one.
@@ -381,7 +469,7 @@ impl Bootstrap<'_> {
                 }
             }
         }
-        self.vouch(env)
+        self.vouch(env, &lock.0)
     }
 
     /// Builds `env` in place behind the install marker, then lets the payload vouch.
@@ -408,17 +496,16 @@ impl Bootstrap<'_> {
         .map_err(|e| failed("removing a previous or partial install", &e))?;
         fs::create_dir_all(env).map_err(|e| failed("creating the directory", &e))?;
         self.installer
-            .install(env, self.expected.package, PYTHON_MINOR, &lock.0)
-            .map_err(PayloadError::Unavailable)?;
-        self.vouch(env)?;
+            .install(env, self.expected.package, PYTHON_MINOR, &lock.0)?;
+        self.vouch(env, &lock.0)?;
         fs::remove_file(&marker).map_err(|e| failed("removing the install marker", &e))
     }
 
     /// Asks the payload for its versions, refuses on doubt, and stamps what it said.
-    fn vouch(&self, env: &Path) -> Result<(), PayloadError> {
+    fn vouch(&self, env: &Path, lock: &File) -> Result<(), PayloadError> {
         let report = self
             .probe
-            .ask(env)
+            .ask(env, Some(lock))
             .map_err(|why| self.unverifiable(Source::Installed, env, &why))?;
         self.check(
             Source::Installed,
@@ -555,7 +642,7 @@ mod tests {
             package: &str,
             python_minor: &str,
             lock: &File,
-        ) -> Result<(), String> {
+        ) -> Result<(), PayloadError> {
             self.calls.set(self.calls.get() + 1);
             let root = env.parent().unwrap();
             assert!(
@@ -572,7 +659,7 @@ mod tests {
             assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
             assert!(lock.try_clone().is_ok());
             if self.fail {
-                return Err("fake install failed".into());
+                return Err(PayloadError::Unavailable("fake install failed".into()));
             }
             let record = env.join(format!("beadhive-{package}.dist-info"));
             fs::create_dir_all(&record).unwrap();
@@ -590,14 +677,28 @@ mod tests {
     #[derive(Default)]
     struct FakeProbe {
         calls: Cell<usize>,
+        /// How many of the questions were handed the held first-run lock (L1).
+        with_lock: Cell<usize>,
         package: RefCell<Option<String>>,
         wire: RefCell<Option<String>>,
         broken: Cell<bool>,
     }
 
     impl Probe for FakeProbe {
-        fn ask(&self, env: &Path) -> Result<Report, String> {
+        fn ask(&self, env: &Path, lock: Option<&File>) -> Result<Report, String> {
             self.calls.set(self.calls.get() + 1);
+            if let Some(lock) = lock {
+                self.with_lock.set(self.with_lock.get() + 1);
+                let other = File::options()
+                    .write(true)
+                    .open(env.parent().unwrap().join(format!(
+                        "{}.lock",
+                        env.file_name().unwrap().to_str().unwrap()
+                    )))
+                    .unwrap();
+                assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+                assert!(lock.try_clone().is_ok());
+            }
             if self.broken.get() {
                 return Err("ModuleNotFoundError: beadhive".into());
             }
@@ -615,8 +716,11 @@ mod tests {
         }
     }
 
-    /// A scratch payload root, removed when the test ends.
-    struct Scratch(PathBuf);
+    /// A scratch payload root, removed when the test ends. Holds the unit tests' read
+    /// guard (`crate::testing`) while the test's locks exist, so no spawning test
+    /// forks under them.
+    #[allow(dead_code)] // the guard is held, never read
+    struct Scratch(PathBuf, std::sync::RwLockReadGuard<'static, ()>);
 
     impl std::ops::Deref for Scratch {
         type Target = Path;
@@ -636,7 +740,32 @@ mod tests {
             std::env::temp_dir().join(format!("beadhive-payload-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
+        Scratch(dir, crate::testing::holding_locks())
+    }
+
+    /// A clock that moves only when slept on; `on_sleep` runs after each sleep with the
+    /// number of sleeps so far.
+    type OnSleep = Box<dyn FnMut(usize)>;
+
+    #[derive(Default)]
+    struct FakeClock {
+        now: Cell<Duration>,
+        sleeps: Cell<usize>,
+        on_sleep: RefCell<Option<OnSleep>>,
+    }
+
+    impl Clock for FakeClock {
+        fn now(&self) -> Duration {
+            self.now.get()
+        }
+
+        fn sleep(&self, d: Duration) {
+            self.now.set(self.now.get() + d);
+            self.sleeps.set(self.sleeps.get() + 1);
+            if let Some(hook) = self.on_sleep.borrow_mut().as_mut() {
+                hook(self.sleeps.get());
+            }
+        }
     }
 
     fn boot<'a>(
@@ -645,6 +774,8 @@ mod tests {
         installer: &'a FakeInstaller,
         probe: &'a FakeProbe,
     ) -> Bootstrap<'a> {
+        // Never sleeps unless the lock is held, which the plain tests never arrange.
+        let clock: &'static FakeClock = Box::leak(Box::default());
         Bootstrap {
             root: root.to_path_buf(),
             expected: Expected {
@@ -655,6 +786,8 @@ mod tests {
             installer,
             probe,
             on_wait: &|_| panic!("nothing else holds the lock in a unit test"),
+            lock_wait: None,
+            clock,
         }
     }
 
@@ -933,6 +1066,78 @@ mod tests {
         );
         assert!(!err.contains("version stamp"), "{err}");
         assert_eq!(installer.calls.get(), 0);
+    }
+
+    #[test]
+    fn the_cold_probe_is_handed_the_lock_and_a_checkout_probe_has_none() {
+        let root = scratch("probe-lock");
+        let (installer, probe) = (FakeInstaller::default(), FakeProbe::default());
+        let b = boot(&root, "1.0.0", &installer, &probe);
+        let env = b.prepare().unwrap();
+        // The probe itself asserts the lock it got is the held one.
+        assert_eq!((probe.calls.get(), probe.with_lock.get()), (1, 1));
+        b.verify_checkout(&env).unwrap();
+        assert_eq!((probe.calls.get(), probe.with_lock.get()), (2, 1));
+    }
+
+    /// Another process's hold on the first-run lock for `package`.
+    fn held_elsewhere(root: &Path, package: &str) -> File {
+        fs::create_dir_all(root).unwrap();
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join(format!("{package}.lock")))
+            .unwrap();
+        file.lock().unwrap();
+        file
+    }
+
+    #[test]
+    fn a_lock_wait_past_its_limit_ends_in_69_with_the_lock_named() {
+        let root = scratch("lock-limit");
+        let _holder = held_elsewhere(&root, "1.0.0");
+        let (installer, probe) = (FakeInstaller::default(), FakeProbe::default());
+        let clock = FakeClock::default();
+        let waits = Cell::new(0);
+        let on_wait = |_: &Path| waits.set(waits.get() + 1);
+        let mut b = boot(&root, "1.0.0", &installer, &probe);
+        b.lock_wait = Some(Duration::from_secs(3));
+        b.clock = &clock;
+        b.on_wait = &on_wait;
+        let err = b.prepare().unwrap_err();
+        assert_eq!(err.exit_code(), EXIT_PAYLOAD_UNAVAILABLE);
+        let text = err.to_string();
+        assert!(text.contains("gave up after 3s"), "{text}");
+        assert!(text.contains("1.0.0.lock"), "{text}");
+        assert!(text.contains("BH_INSTALL_LOCK_WAIT_SECS"), "{text}");
+        assert_eq!(waits.get(), 1, "said so once");
+        assert_eq!(clock.sleeps.get(), 15, "3s in 200ms polls, in fake time");
+        assert_eq!(
+            installer.calls.get(),
+            0,
+            "nothing installed without the lock"
+        );
+    }
+
+    #[test]
+    fn a_lock_released_inside_the_limit_is_taken_and_the_install_proceeds() {
+        let root = scratch("lock-released");
+        let holder = RefCell::new(Some(held_elsewhere(&root, "1.0.0")));
+        let (installer, probe) = (FakeInstaller::default(), FakeProbe::default());
+        let clock = FakeClock::default();
+        *clock.on_sleep.borrow_mut() = Some(Box::new(move |n| {
+            if n == 4 {
+                holder.borrow_mut().take();
+            }
+        }));
+        let mut b = boot(&root, "1.0.0", &installer, &probe);
+        b.lock_wait = Some(Duration::from_mins(1));
+        b.clock = &clock;
+        b.on_wait = &|_| {};
+        b.prepare().unwrap();
+        assert_eq!(clock.sleeps.get(), 4);
+        assert_eq!(installer.calls.get(), 1);
     }
 
     #[test]
