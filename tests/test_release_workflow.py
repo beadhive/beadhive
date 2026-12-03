@@ -57,7 +57,7 @@ def test_build_checks_and_transfers_exactly_one_wheel_and_sdist() -> None:
         "name": "python-distributions",
         "path": "dist/*.whl\ndist/*.tar.gz\n",
         "if-no-files-found": "error",
-        "retention-days": 1,
+        "retention-days": 7,
     }
 
 
@@ -481,6 +481,8 @@ def test_every_artifact_is_attested_then_verified_in_the_workflow() -> None:
     assert _needs(verify) == ["attest-artifacts"]
     assert "gh attestation verify" in commands
     assert '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"' in commands
+    # A rehearsal's attestations never verify as a release's, nor the reverse.
+    assert '--source-ref "$GITHUB_REF"' in commands
     assert 'release-assets.py check --version "$version" --paths release' in commands
     assert 'exit "$fail"' in commands
 
@@ -499,6 +501,12 @@ def test_the_installer_must_pin_every_archive_and_the_release_carries_them() -> 
         in commands
     )
     assert "--verify-tag" in commands
+    assert "(cd assets && sha256sum -c sha256.sum)" in commands
+    assert "--source-ref refs/tags/${{ github.ref_name }}" in release["env"]["NOTES"]
+    # sha256.sum names only what the release uploads: no source tarball.
+    assert _dist_config()["source-tarball"] is False
+    assert "(cd target/distrib && sha256sum -c sha256.sum)" in pinned
+    assert "beadhive-*.tar.xz | beadhive-installer.sh) ;;" in pinned
 
 
 def test_manylinux_run_refuses_an_image_not_pinned_by_digest() -> None:
@@ -512,3 +520,19 @@ def test_manylinux_run_refuses_an_image_not_pinned_by_digest() -> None:
     )
     assert out.returncode == 2
     assert "pin the image by digest" in out.stderr
+
+
+def test_rustup_is_never_piped_from_the_network_and_images_name_their_dated_tag() -> None:
+    text = WORKFLOW_PATH.read_text()
+    assert "sh.rustup.rs" not in text
+    jobs = _workflow()["jobs"]
+    for name in ("shim-build", "shim-global"):
+        toolchain = next(s for s in jobs[name]["steps"] if s.get("name") == "Toolchain")["run"]
+        assert "command -v rustup >/dev/null || {" in toolchain
+        assert "exit 1; }" in toolchain
+    pins = re.findall(r"# pypa tag (\S+) .*\n\s+image: (\S+)", text)
+    assert [image.split("@")[0] for _, image in pins] == [
+        "quay.io/pypa/manylinux_2_34_x86_64",
+        "quay.io/pypa/manylinux_2_34_aarch64",
+    ]
+    assert all(re.fullmatch(r"\d{4}\.\d{2}\.\d{2}-\d+", tag) for tag, _ in pins)

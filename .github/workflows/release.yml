@@ -149,7 +149,9 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
           if-no-files-found: error
-          retention-days: 1
+          # Not 1: a run waiting on the pypi-prod environment, or a re-run of a failed job after
+          # publish (github-release, attest), can come more than a day later.
+          retention-days: 7
 
   # The Rust `bh` for one target, on that target's own runner (no cross toolchain), and the
   # platform wheel that carries it. Linux builds run INSIDE a manylinux_2_34 image pinned by
@@ -170,12 +172,14 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
+            # pypa tag 2026.12.01-1 (also `latest` on 2026-12-03)
             image: quay.io/pypa/manylinux_2_34_x86_64@sha256:c5d05c480c5f1ba66da5b5efce59724e6f772e7263de45c59ceff0aff3e1de19
             platform_tag: manylinux_2_34_x86_64
             dist_asset: cargo-dist-x86_64-unknown-linux-musl
             dist_sha256: f274b9889e93333a52cdcab86b93ab04b875b8ef4eebc7f8589514e0aff827e6
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
+            # pypa tag 2026.12.01-1 (also `latest` on 2026-12-03)
             image: quay.io/pypa/manylinux_2_34_aarch64@sha256:727834d2b8a5093cbd36a1c44e5aabcf96c1f5a9a058761bdd8abfdc09a6744e
             platform_tag: manylinux_2_34_aarch64
             dist_asset: cargo-dist-aarch64-unknown-linux-musl
@@ -210,10 +214,11 @@ jobs:
         run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)" >> "$GITHUB_ENV"
 
       # rustup reads rust-toolchain.toml (the one pin) and installs it on the runner, outside
-      # the container, which then mounts it read-only.
+      # the container, which then mounts it read-only. The runner image must bring rustup: a
+      # release never pipes an unpinned installer into a shell.
       - name: Toolchain
         run: |
-          command -v rustup >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
+          command -v rustup >/dev/null || { echo "::error::rustup is not on this runner image; the release does not install it with curl | sh"; exit 1; }
           rustup show active-toolchain || rustup toolchain install
 
       - name: Install dist (pinned release asset, sha256 checked)
@@ -331,7 +336,9 @@ jobs:
           persist-credentials: false
 
       - name: Toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          command -v rustup >/dev/null || { echo "::error::rustup is not on this runner image; the release does not install it with curl | sh"; exit 1; }
+          rustup show active-toolchain || rustup toolchain install
 
       - name: Install dist (pinned release asset, sha256 checked)
         run: |
@@ -369,6 +376,15 @@ jobs:
             grep -q "^${sum} .*${archive}\$" target/distrib/sha256.sum \
               || { echo "sha256.sum does not list ${archive} (${sum})" >&2; exit 1; }
           done
+          # sha256.sum names only files the GitHub Release uploads (source-tarball = false), so
+          # `sha256sum -c sha256.sum` works for a user who downloaded the release.
+          while read -r _ name; do
+            case "${name#\*}" in
+              beadhive-*.tar.xz | beadhive-installer.sh) ;;
+              *) echo "sha256.sum lists ${name#\*}, which the release does not upload" >&2; exit 1 ;;
+            esac
+          done < target/distrib/sha256.sum
+          (cd target/distrib && sha256sum -c sha256.sum)
 
       - name: Transfer the installer and checksum list
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -551,7 +567,7 @@ jobs:
           fail=0
           printf '| artifact | attestation verified |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
           while IFS= read -r artifact; do
-            if gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" \
+            if gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" \
                 --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >verify.out 2>&1; then
               printf '| %s | yes |\n' "$(basename "$artifact")" >> "$GITHUB_STEP_SUMMARY"
             else
@@ -601,7 +617,9 @@ jobs:
       NOTES: |
         Standalone `bh` for linux x86_64, linux aarch64 and macOS arm64, with its shell
         installer and checksum list. Every asset carries build provenance from this workflow:
-        `gh attestation verify <file> --repo beadhive/beadhive`. The same release is on PyPI
+        `gh attestation verify <file> --repo beadhive/beadhive --source-ref refs/tags/${{ github.ref_name }}`
+        (the source ref keeps a rehearsal's attestations from passing as this release's). The
+        installer puts `bh` in ~/.beadhive/bin. The same release is on PyPI
         as `beadhive` (platform wheels with the native `bh`, and a pure wheel). Changes: see
         CHANGELOG.md.
     steps:
@@ -624,6 +642,7 @@ jobs:
             echo "expected 5 release assets, found ${#files[@]}" >&2
             exit 1
           fi
+          (cd assets && sha256sum -c sha256.sum)
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else

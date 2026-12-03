@@ -71,6 +71,9 @@ installers = ["shell"]
 # default ~/.cargo/bin; BEADHIVE_INSTALL_DIR still overrides it per install.
 install-path = "~/.beadhive/bin"
 install-updater = false
+# The GitHub Release uploads only the archives, the installer and sha256.sum, so the checksum
+# list must not name a source tarball nobody can download.
+source-tarball = false
 
 # The release profile of the standalone archives and the platform wheels' `bh`: cargo-dist's
 # `dist build` compiles with `--profile dist` (ADR A6; .github/workflows/release.yml, bh-lnjw6p).

@@ -68,12 +68,14 @@ the carry-forward only when the bump moved nothing but the version in them.
   on Linux, `twine check --strict`, and `scripts/wheel-smoke.py` (`uv tool install` of the
   platform and the pure wheel, parity of the read commands).
 - `shim-global`: cargo-dist's `beadhive-installer.sh` and `sha256.sum`, refused unless they pin
-  every archive. `shim-smoke` runs that installer on each runner from a loopback server, then the
-  standalone `bh` with a `PATH` uv (>= 0.12.1), its payload taken from the just-built wheels.
-  The installer puts `bh` in `~/.beadhive/bin` (operator, 2026-12-03); `BEADHIVE_INSTALL_DIR`
-  overrides it.
+  every archive and `sha256.sum` names only uploaded files (`source-tarball = false`).
+  `shim-smoke` runs that installer on each runner from a loopback server, then the standalone
+  `bh` with a `PATH` uv (>= 0.12.1), its payload taken from the just-built wheels. The installer
+  puts `bh` in `~/.beadhive/bin` (operator, 2026-12-03); `BEADHIVE_INSTALL_DIR` overrides it.
 - `attest-artifacts` gives all ten files build provenance (`scripts/release-assets.py check`
-  first), and `verify` runs `gh attestation verify` on each.
+  first), and `verify` runs `gh attestation verify --source-ref "$GITHUB_REF"` on each. Users
+  verify a release asset with `--source-ref refs/tags/v<version>`, so a rehearsal's
+  attestations never pass as a release's.
 - `publish` needs all of the above, so a tag ships every family or none; then
   `github-release` (archives, installer, checksum list), the release-manifest `attest` (pure
   wheel), `mcp-registry`, `homebrew-tap` and `latest`.
@@ -84,3 +86,13 @@ and publishes nothing: `publish` runs only for a `v*` tag pushed, or dispatched 
 `rehearsal=false`, and every publishing job needs it. A rehearsal's attestations are real public
 Sigstore entries; the HQ release catalog ignores them (it requires `refs/tags/v<version>` and the
 release-manifest predicate).
+
+**When a job after `publish` fails.** Once `publish` is green, PyPI has the files and the version
+cannot be uploaded again. If `github-release`, `attest`, `mcp-registry`, `homebrew-tap` or
+`latest` fails, fix the cause (a token, a transient API error) and use **Re-run failed jobs** on
+that same run (`gh run rerun <run-id> --repo beadhive/beadhive --failed`): the re-run reuses the
+run's checked artifacts (kept 7 days) and `publish` is not repeated. Do NOT re-dispatch the
+workflow with `rehearsal=false` for the tag: a fresh run rebuilds everything and then fails at
+`publish`, because the upload has no skip-existing and PyPI refuses the existing files, so the
+jobs after it never run. `github-release` refreshes the assets of an existing release with
+`--clobber`; `attest` signs the release manifest again over the same pure wheel.
