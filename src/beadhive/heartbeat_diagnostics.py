@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import TypeVar
 
+from .hq_authority_enforce import API_UNSIGNED_REFUSAL
+
 WITHHELD = "(message withheld)"
 DETAIL_WITHHELD = "(detail withheld)"
 #: Links of one exception chain that are described; the rest are dropped.
@@ -94,6 +96,7 @@ SAFE_MESSAGES = frozenset(
         "authority moved between the authority and eligibility reads",
         "authority response carries no signature",
         "hq-service authority signature invalid",
+        API_UNSIGNED_REFUSAL,
         "hq-service catalog carries no row list",
         "hq-service catalog is not the requested catalog's",
         "hq-service catalog listing carries no rows",

@@ -454,6 +454,29 @@ def unsigned_refusal(carrier: str) -> str:
     return unsigned_rejection(carrier)
 
 
+#: Where the api-route trusted-fleet interaction is documented (bh-tat5i, bh-obx3g).
+API_TRUSTED_DOCS = "docs/HQ.md#trusted-fleet-api-hosts"
+
+#: The fail-closed refusal of an UNSIGNED ``hq-service`` authority on a signed-mode host
+#: (bh-tat5i). Fixed text, so the secret-free diagnostics print it whole.
+API_UNSIGNED_REFUSAL = (
+    "hq-service authority is an UNSIGNED record (published key-less in a trusted fleet) and "
+    "this host's authority mode is signed, so it refuses the record and learns nothing from "
+    "it. To follow the trusted fleet, set hq.authority_mode: trusted in this host's config (or "
+    f"{MODE_ENV}=trusted); to keep this host signed, have the operator republish the "
+    "authority with --operator-key (bh hq authority rebind --operator-key <key> --confirm). "
+    f"See {API_TRUSTED_DOCS}"
+)
+
+
+def api_unsigned_refusal() -> str:
+    """:func:`unsigned_refusal` for the ``hq.route: api`` authority read: a pin conflict first,
+    else :data:`API_UNSIGNED_REFUSAL`."""
+    if fleet_trusted() and pinned() == "signed":
+        return conflict_message()
+    return API_UNSIGNED_REFUSAL
+
+
 def discoverable() -> bool:
     """Whether an unsigned record may trigger fleet-default discovery: this process resolves
     signed only because it inherits (no explicit pin) or pins signed (to name the conflict)."""

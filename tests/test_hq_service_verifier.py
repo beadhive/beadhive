@@ -14,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from beadhive import hq_authority_enforce
+from beadhive import heartbeat_diagnostics, hq_authority_enforce
 from beadhive.hq_port import HqRefused, HqUnavailable
 from beadhive.hq_service_adapter import PREFIX, select_hq_port
 from beadhive.hq_sql_signatures import sign_authority
@@ -149,6 +149,39 @@ def test_unsigned_marker_is_refused_in_signed_mode(tmp_path, keys, monkeypatch):
     with pytest.raises(HqRefused) as err:
         port.read_authority(deadline=_later())
     assert err.value.code == "authority_signature"
+
+
+def test_an_unsigned_authority_names_the_trusted_pin_and_learns_nothing(
+    tmp_path, keys, monkeypatch
+):
+    """bh-tat5i: the refusal names ``hq.authority_mode: trusted`` and the docs section, prints
+    whole through the secret-free diagnostics, and nothing is learned or floored from it."""
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv(hq_authority_enforce.MODE_ENV, raising=False)
+    hq_authority_enforce.reset_cache()
+    env = {**_envelope(keys, H1), "signature": hq_authority_enforce.UNSIGNED_SIGNATURE}
+    port, _ = _port(tmp_path, keys, {"/config": {"authority": env}}, monkeypatch)
+    with pytest.raises(HqRefused) as err:
+        port.read_config(deadline=_later())
+    assert err.value.code == "authority_signature"
+    message = err.value.reason
+    assert message == hq_authority_enforce.API_UNSIGNED_REFUSAL
+    assert "UNSIGNED" in message and "hq.authority_mode: trusted" in message
+    assert hq_authority_enforce.API_TRUSTED_DOCS in message and "--operator-key" in message
+    assert heartbeat_diagnostics.safe_message(message) == message
+    assert not (tmp_path / "floor" / "api.json").exists()
+    assert not (tmp_path / "home" / "state" / hq_authority_enforce.FLEET_STATE).exists()
+
+
+def test_an_unsigned_authority_on_a_host_pinned_signed_names_the_fleet_conflict(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "home"))
+    hq_authority_enforce.reset_cache()
+    assert hq_authority_enforce.record_fleet_default("trusted", via="test")
+    monkeypatch.setenv(hq_authority_enforce.MODE_ENV, "signed")
+    assert hq_authority_enforce.api_unsigned_refusal() == hq_authority_enforce.conflict_message()
+    hq_authority_enforce.reset_cache()
 
 
 def test_rolled_back_sequence_is_refused(tmp_path, keys, monkeypatch):
