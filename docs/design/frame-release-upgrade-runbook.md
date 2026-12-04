@@ -116,11 +116,14 @@ workflow's GitHub attestation, so a frame cannot claim a version it did not buil
    unknown one (`--allow-unknown-readers` accepts that risk). Where the attested release comes
    from depends on the route, and the same read feeds the downgrade guard:
    - **SQL route:** the carrier your HQ uses, not the authority record: the frame's session
-     evidence row (`hq-server-session-row`) or the newest verified signed beat in its inbox
-     (signed liveness), each only for the grant's current epoch and AS OF the verified runtime
-     head; the legacy receipt in the authority record is the fallback for the Git/receiver
-     carrier. A frame is `unknown` only when none of these names a release (for the first two:
-     never reported, unmeasured, a previous epoch, or a beat that does not verify).
+     evidence row (`hq-server-session-row`) while it is fresh by the committed `evidence_ttl_s`,
+     the newest verified signed beat in its inbox (signed liveness), or, for a frame that renews
+     through hq-service with no inbox, its newest accepted beat (the receipt on its floor,
+     verified against the grant's key), each only for the grant's exact current incarnation
+     and AS OF the verified runtime head. The legacy receipt in the authority record is the
+     fallback for the Git/receiver carrier. A frame is `unknown` only when none of these names a
+     release (never reported, unmeasured, stale evidence, a previous epoch or incarnation, or a
+     beat that does not verify). A stale evidence row never wins over a newer beat.
    - **api route:** hq-service reads the newest verified signed beat of an inbox-routed
      incarnation, then that legacy receipt. It does **not** yet attest session-only frames:
      see [the current limitation](#release-policy-api-unknown-readers).
