@@ -318,7 +318,10 @@ def test_reinstall_keeps_systemd_environment_and_refuses_to_drop_other_directive
 # ---- session refusal diagnostics (bh-y65wd) -----------------------------------------------
 
 SECRET = "SECRET-tok3n"
-LOCAL_CAUSE = "installed release differs from reviewed grant; operator upgrade required"
+LOCAL_CAUSE = (
+    "installed release differs from reviewed grant; operator upgrade required "
+    "(see docs/design/frame-release-upgrade-runbook.md, Active frame release rotation)"
+)
 SESSION_VERBS = {"conformance": "session evidence", "renew": "session renewal"}
 ANCHOR = FrameAnchor(
     principal="frame_principal_a", frame="frame-a", epoch=3, holder="host-a", instance="inst-a"

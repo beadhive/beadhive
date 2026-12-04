@@ -324,7 +324,8 @@ def require_release_admitted(measured, desired, read_row):
     if policy is None:
         raise AdmissionRefused(
             "pin_mismatch",
-            "installed release differs from reviewed grant; operator upgrade required",
+            "installed release differs from reviewed grant; operator upgrade required "
+            "(see docs/design/frame-release-upgrade-runbook.md, Active frame release rotation)",
         )
     # Under a release range the grant admits a catalogued version set, not one digest:
     # refuse only when the measured release is outside it (catalog AS OF the verified head).

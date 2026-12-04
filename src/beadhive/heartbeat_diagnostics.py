@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import TypeVar
 
+from .hq_authority_enforce import API_UNSIGNED_REFUSAL
+
 WITHHELD = "(message withheld)"
 DETAIL_WITHHELD = "(detail withheld)"
 #: Links of one exception chain that are described; the rest are dropped.
@@ -46,7 +48,8 @@ SAFE_MESSAGES = frozenset(
         "free sessions must be between zero and 1024",
         "free sessions exceed committed frame capacity",
         "installed package files unavailable; editable installs cannot attest",
-        "installed release differs from reviewed grant; operator upgrade required",
+        "installed release differs from reviewed grant; operator upgrade required "
+        "(see docs/design/frame-release-upgrade-runbook.md, Active frame release rotation)",
         "local host identity differs from current grant",
         "measured heartbeat requires SQL frame authority",
         "measured heartbeat unavailable; verify local configuration and SQL authority",
@@ -93,6 +96,7 @@ SAFE_MESSAGES = frozenset(
         "authority moved between the authority and eligibility reads",
         "authority response carries no signature",
         "hq-service authority signature invalid",
+        API_UNSIGNED_REFUSAL,
         "hq-service catalog carries no row list",
         "hq-service catalog is not the requested catalog's",
         "hq-service catalog listing carries no rows",

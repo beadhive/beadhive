@@ -840,9 +840,12 @@ def test_a_config_head_other_than_the_grants_is_refused(api_frame, service, trip
     assert tripwires == []
 
 
-def test_a_signed_fleet_frame_without_a_grant_fails(api_frame, service, tripwires):
+def test_a_signed_fleet_frame_without_a_grant_fails(api_frame, service, tripwires, monkeypatch):
     """Only a TRUSTED join may leave the frame unadmitted and skip: in a signed fleet
     ``no_current_grant`` is a failure (non-zero exit), not a warning."""
+    # A signed fleet commits no trusted default (a host pinned trusted adopts one, bh-obx3g).
+    signed_fleet = FLEET_YAML.replace("  default_authority_mode: trusted\n", "")
+    monkeypatch.setitem(globals(), "FLEET_YAML", signed_fleet)
     service.reads["/config"] = lambda: _config(service, yard=True)
     service.reads[f"/eligibility/{FRAME}"] = lambda: {
         "head": service.head,
