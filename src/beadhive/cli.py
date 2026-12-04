@@ -4063,15 +4063,31 @@ def config_schema_cmd(as_json: bool = typer.Option(False, "--json", help="machin
         typer.echo(f"{row}  {f.description}" if f.description else row)
 
 
+#: `config validate` exit-code contract (ADR host-runtime-release-pointer Decision 13): 0 passes,
+#: 1 is a schema refusal ONLY, 75 (EX_TEMPFAIL) is a load/transport failure or a missing config
+#: (nothing was validated), 70 (EX_SOFTWARE) is an uncaught internal error. Scoped to validate.
+VALIDATE_EXIT_INCONCLUSIVE = 75
+VALIDATE_EXIT_INTERNAL = 70
+
+
+def _load_failure_types() -> tuple[type[BaseException], ...]:
+    from .hq_control_plane import ControlPlaneError
+    from .hq_port import HqError
+    from .hq_sql_config import SqlConfigError
+
+    return (HqError, ControlPlaneError, SqlConfigError, OSError)
+
+
 def _load_config_or_exit():
     """Return (usable or diagnostic-only source, rejection) for config validate."""
     try:
         return config.load(), None
     except FileNotFoundError:
+        # No config to refuse: inconclusive (75), not a schema refusal (1).
         typer.echo(
             f"no config found — scaffold it with `{config.BINARY_ALIAS} config init`.", err=True
         )
-        raise typer.Exit(1) from None
+        raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
     except config.ConfigError as exc:
         # Validation is an explicit repair-only diagnostic. A rejected source
         # cannot become a usable settings view, but its raw keys must remain
@@ -4129,9 +4145,65 @@ def config_validate(
 ):
     """Run the schema validator over the resolved config: print problems plus the legacy-name
     migration table, exit 1 on any error (a wrong-type value or an unknown/renamed key), else 0.
+    Exit 75 = config could not be loaded (HQ/SQL outage, I/O error, no config file): inconclusive.
+    Exit 70 = unexpected internal error: inconclusive. Exit 1 is a schema refusal only.
     When the config is stale (missing/old schema_version or a renamed key), append a paste-ready
     agentic-update offer. `--fix` prints just that prompt. A missing config file prints
     `bh config init` guidance rather than a traceback."""
+    try:
+        _run_config_validate(fix)
+    except typer.Exit:
+        raise
+    except _schema_refusal_type() as exc:
+        # A SQL-route document refusal is a schema refusal, same as ConfigError (exit 1).
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
+    except _load_failure_types() as exc:
+        typer.echo(
+            f"config could not be loaded ({_failure_detail(exc)}); validation is inconclusive.",
+            err=True,
+        )
+        raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
+    except Exception as exc:  # noqa: BLE001 - contract: never a bare traceback/exit 1
+        typer.echo(
+            f"config validation failed unexpectedly ({type(exc).__name__}); inconclusive.",
+            err=True,
+        )
+        raise typer.Exit(VALIDATE_EXIT_INTERNAL) from None
+
+
+def _schema_refusal_type() -> type[BaseException]:
+    from .hq_sql_config import SqlConfigDocumentInvalid
+
+    return SqlConfigDocumentInvalid
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """Value-free detail for an inconclusive load: layer, class, plus an errno name or a refusal
+    code (never message text)."""
+    import errno
+    import re
+
+    from .hq_control_plane import ControlPlaneError
+    from .hq_port import HqError, HqRefused
+    from .hq_sql_config import SqlConfigError
+
+    if isinstance(exc, SqlConfigError):
+        layer = "SQL config"
+    elif isinstance(exc, (HqError, ControlPlaneError)):
+        layer = "HQ plane"
+    else:
+        layer = "config file I/O"
+    detail = f"{layer}: {type(exc).__name__}"
+    if isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        detail += f", {errno.errorcode[exc.errno]}"
+    code = getattr(exc, "code", None) if isinstance(exc, HqRefused) else None
+    if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+        detail += f": {code}"
+    return detail
+
+
+def _run_config_validate(fix: bool) -> None:
     from . import config_validate as cv
 
     cfg, rejection = _load_config_or_exit()
