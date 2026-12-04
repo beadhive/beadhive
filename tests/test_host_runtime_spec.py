@@ -171,6 +171,7 @@ def test_every_pattern_string_has_a_whitespace_guard() -> None:
     for name, path in (
         ("switch", ("properties", "nonce")),
         ("switch", ("$defs", "version")),
+        ("switch", ("properties", "reason", "oneOf", 1)),
         ("switch", ("$defs", "timestamp")),
         ("release-seal", ("$defs", "digest")),
         ("release-seal", ("$defs", "version")),
@@ -180,3 +181,10 @@ def test_every_pattern_string_has_a_whitespace_guard() -> None:
         for key in path:
             node = node[key]
         assert node["not"] == {"pattern": "\\s"}, (name, path)
+
+
+def test_spec_states_the_launcher_exception_and_bootstrap() -> None:
+    assert "exception is `launcher/`" in _SPEC
+    assert "### First pointer" in _SPEC
+    assert "### Manual confirm" in _SPEC
+    assert "launcher/promoted.new" in _SPEC

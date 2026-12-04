@@ -86,7 +86,10 @@
         },
         {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+          "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+          "not": {
+            "pattern": "\\s"
+          }
         }
       ],
       "description": "Why the state was entered. Named reasons are listed in docs/HOST-RUNTIME.md; the set is open for gate failure causes the gate beads name. In state held the reason is exactly gate-timeout or rollback-refused."

@@ -41,13 +41,15 @@ $BH_HOME/
   launcher/
     bh-host-launch           the daemon unit's program
     bh-host-launch.previous  the launcher it replaced
+    promoted                 nonce of the switch whose launcher is installed (no newline)
 <bin>/<name> -> $BH_HOME/current/bin/<name>
 ```
 
 `<bin>` is `$BH_HOME/bin`, or `BEADHIVE_INSTALL_DIR` when the standalone installer used one, and
 `<name>` is each of the five multicall `ENTRIES` names. Outside `releases/`, nothing names a
 versioned path. Temporary names, all in `$BH_HOME` so a rename never crosses a filesystem:
-`current.new`, `previous.new`, `switch.json.new`, `launcher/bh-host-launch.new`. A leftover
+`current.new`, `previous.new`, `switch.json.new`, `launcher/bh-host-launch.new`,
+`launcher/promoted.new`. A leftover
 temporary is overwritten by the next writer and ignored by readers.
 
 ### Releases
@@ -87,13 +89,40 @@ Decision 6 lists the other conditions).
 An empty file. Every writer of `switch.json`, `current`, `previous` or the launcher copy holds an
 **exclusive** `flock` on it for the whole read-compare-write. The writers are the launcher and the
 `bh-host-launch` subcommands `switch`, `rollback`, `confirm`, `hold`, `reconcile` and `prune`.
-**Python never writes `switch.json`, `current`, `previous` or `launcher/`:** the Python verbs and
-the daemon are readers, and every change goes through one of those subcommands (Rust ADR A13).
-The Python wrappers and every recovery verb run `$BH_HOME/launcher/bh-host-launch` (the one
-`adopt` and `confirm` install), never a release's own copy, so one binary writes the record. The
-lock is held only for that
-critical section, never while waiting for a daemon or a network call. Lock order, to avoid
-deadlock: `switch.lock` first, then a release's `.inuse` (prune only), never the reverse.
+**Python never writes `switch.json`, `current` or `previous`:** the Python verbs and the daemon are
+readers, and every change to them goes through one of those subcommands (Rust ADR A13). **The one
+exception is `launcher/`:** `adopt` and `launcher-restore` are the only Python writers of it, they
+write nothing else, and they hold `switch.lock` while they do.
+
+The lock is held only for that critical section, never while waiting for a daemon or a network
+call. Lock order, to avoid deadlock: `switch.lock` first, then a release's `.inuse` (prune only),
+never the reverse.
+
+### Which binary writes, and the no-launcher bootstrap
+
+One binary writes the record: `$BH_HOME/launcher/bh-host-launch`. So that this holds before any
+launcher exists:
+
+1. A Python wrapper runs `$BH_HOME/launcher/bh-host-launch`. If that file is absent it runs, once,
+   the `bin/bh` of the release `current` names (or of the switch target when there is no
+   `current`), invoked under the name `bh-host-launch`.
+2. Every `bh-host-launch` write subcommand first checks, under `switch.lock`, whether
+   `launcher/bh-host-launch` is absent. If so it installs the launcher from its own executable
+   before it touches the record: no `.previous`, no `promoted` marker, the seal's launcher rule
+   (see Promotion) applies, and only on a non-frame host.
+3. `adopt` later finds the launcher there and only rewrites the unit.
+
+### First pointer
+
+On a host with no `current` and no `switch.json`, `switch` creates `current` as a symlink to
+`releases/<to>` (steps 2 and 3 of the write order), writes **no record**, and the result is not
+rollback-able: there is no `from`. The next `switch` has a `from` and records as usual.
+
+### Manual confirm
+
+In sub-epic A, `bh host runtime confirm`, a thin wrapper over `bh-host-launch confirm`, confirms a
+pending manual switch by hand. The automatic gate that confirms or rolls back on its own belongs to
+sub-epic B.
 
 ## The seal: `releases/<v>/.bh-release`
 
@@ -199,7 +228,9 @@ the current `bh-host-launch` to `bh-host-launch.previous`, rename the new file i
 `launcher/promoted.new` and a rename. A crash after (1) is repaired by the `confirmed` row of the
 reconcile table; a crash during (3) leaves the old launcher in place (or a leftover `.new`, which
 the next writer overwrites); a crash after (3) and before (4) leaves `promoted` stale, so the
-`confirmed` row promotes again, which is idempotent.
+`confirmed` row promotes again, which is idempotent. When `launcher/bh-host-launch` already equals
+`current/bin/bh` byte for byte, the re-promotion skips the copy and the renames and only writes the
+marker.
 
 **Promotion is recorded per nonce.** `launcher/promoted` holds the nonce of the switch whose
 launcher is installed. The `confirmed` row promotes only when `launcher/promoted` is absent or
@@ -208,7 +239,8 @@ holds a different nonce than the record, `current` is sealed, and the seal passe
 non-frame host). It is skipped in the "neither `from` nor `to`" row. `launcher-restore` puts
 `bh-host-launch.previous` back and writes the record's current nonce into `launcher/promoted`, so
 neither the next start nor a `reconcile` call undoes the restore; the next `confirm` promotes
-again.
+again. With no record, or an unreadable one, there is no nonce to write, so `launcher-restore`
+writes no marker.
 
 `rename(2)` replaces a symlink atomically on Linux and macOS.
 

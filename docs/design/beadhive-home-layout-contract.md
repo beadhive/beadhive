@@ -80,7 +80,7 @@ before code writes them.
 | `current`, `previous` | machine-local | (none yet) | Relative symlinks to `releases/<v>`. `current` is what every managed unit and `<bin>` link resolves through; `previous` moves only at confirm. Losing them loses which release the host runs, not shared truth. |
 | `switch.json`, `switch.lock` | machine-local | (none yet) | The record of the in-flight or last switch, and the lock every writer of it and of the pointers holds. This host's own bookkeeping, never synced. Rewritten whole in a record-first order; repaired by reconcile. |
 | `runtime.json` | machine-local | (none yet) | The eight host runtime knobs (`keep`, `gate_s`, `ready_timeout_s`, `max_failures`, `held_max`, `frame_evidence.in_process`, `rollout.pull`, `rollout.max_unavailable`), outside the strict config. Absent means all defaults. |
-| `launcher/` | regenerable | (none yet) | `bh-host-launch` and `bh-host-launch.previous`, the daemon unit's program, copied out of a release only at confirm. |
+| `launcher/` | regenerable | (none yet) | `bh-host-launch` and `bh-host-launch.previous`, the daemon unit's program, copied out of a release only at confirm (or installed once from the writing binary when absent), plus `promoted` (the nonce of the switch whose launcher is installed) and its temporary `promoted.new`. |
 
 **What a fresh host must obtain** (durable, not locally re-derivable): `hq/` (via `bh hq
 clone`), plus whatever `retros/`-equivalent notes the operator personally keeps — nothing
