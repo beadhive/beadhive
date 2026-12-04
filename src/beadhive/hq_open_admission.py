@@ -69,6 +69,25 @@ def _api(plane) -> bool:
     return getattr(plane, "config_backend", None) == "api"
 
 
+def learn_fleet_default(plane) -> None:
+    """On ``hq.route: api``, read the bound config once before the open-admission guard when
+    this host has not learned a trusted fleet yet (bh-obx3g): the read observes the committed
+    fleet default (:meth:`~beadhive.hq_control_plane.ApiControlPlane._bound_snapshot`), so a
+    host pinned ``trusted`` in a fleet whose authority is unsigned learns it with no hand-seeded
+    state. A signed-mode host's verifier refuses an unsigned authority first and learns
+    nothing; that refusal (``authority_signature``) is raised as is, since it names the fix
+    (bh-tat5i). Any other failure is left to the guard, which refuses as before."""
+    if not _api(plane) or hq_authority_enforce.fleet_trusted():
+        return
+    try:
+        plane.config_store().load_snapshot()
+    except HqPlaneRefused as exc:
+        if exc.code == "authority_signature":
+            raise
+    except (ValueError, OSError):
+        return
+
+
 def operator_state(plane) -> tuple[str, dict]:
     """``(authority head, state)`` read with operator custody, on either plane (the verified
     ``GET /authority`` on an api plane)."""
@@ -132,6 +151,7 @@ def request(plane, host_id: str, public_key: str) -> tuple:
     """
     from .host_heartbeat_core import ObservationAuthority
 
+    learn_fleet_default(plane)
     open_admission_guard({})
     manifest = committed_manifest(plane, host_id)
     if (
@@ -212,6 +232,7 @@ def join(
     ``hive_targets`` (``registry.all_hive_targets``'s ``(prefix, dir)`` pairs) turns on the
     writer-placement report (:func:`with_prior_placements`, bh-7e01c); ``None`` reports
     nothing."""
+    learn_fleet_default(plane)
     open_admission_guard({})
     if admitted(plane, host_id):
         return with_prior_placements(

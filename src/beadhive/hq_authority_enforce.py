@@ -326,15 +326,24 @@ def fleet_state() -> dict:
 
 def fleet_default() -> str:
     """The fleet default this host has learned: ``"trusted"`` or ``"signed"`` (nothing learned,
-    unreadable or invalid state is ``signed``). Memoized on the state file's mtime."""
+    unreadable or invalid state is ``signed``). Memoized on the state file's mtime.
+
+    A ``trusted`` default adopted on the host's own trusted pin (:data:`PIN_VIA`, bh-obx3g)
+    counts only while that pin holds: unpinned (``inherit``) or pinned ``signed``, the same
+    record reads ``signed``, so it can never raise a host that does not trust unsigned records
+    on its own."""
     global _fleet_cache
     path = _fleet_state_path()
     key = (path, _mtime(path))
     if _fleet_cache is not None and _fleet_cache[0] == key:
-        return _fleet_cache[1]
-    value = fleet_state().get("mode") if key[1] is not None else None
-    value = value if value in FLEET_MODES else "signed"
-    _fleet_cache = (key, value)
+        value, via = _fleet_cache[1]
+    else:
+        record = fleet_state() if key[1] is not None else {}
+        value, via = record.get("mode"), record.get("via")
+        value = value if value in FLEET_MODES else "signed"
+        _fleet_cache = (key, (value, via))
+    if value == "trusted" and via == PIN_VIA and pinned() != "trusted":
+        return "signed"
     return value
 
 
@@ -401,6 +410,33 @@ def record_fleet_default(value: str, *, head: str = "", via: str = "") -> bool:
         return False
     _fleet_cache = None
     return True
+
+
+#: ``via`` of a trusted fleet default a host adopted on its own explicit ``trusted`` pin from an
+#: unverified (possibly unsigned) config read on ``hq.route: api`` (bh-obx3g). Honoured only
+#: while the pin holds (:func:`fleet_default`).
+PIN_VIA = "api-trusted-pin"
+
+
+def pinned_trusted() -> bool:
+    """This process is EXPLICITLY pinned ``trusted`` (``BH_HQ_AUTHORITY_MODE`` or host /
+    operator-settings ``hq.authority_mode``, or the deprecated enforce switch) and resolves
+    ``trusted``. ``inherit`` never counts, even when it follows a learned trusted fleet."""
+    return pinned() == "trusted" and not enforced()
+
+
+def observe_pinned_fleet_default(snapshot) -> str:
+    """Learn the fleet default from a config snapshot read WITHOUT verification (bh-obx3g).
+
+    A host pinned ``trusted`` already honours the unsigned authority this snapshot is bound to
+    (its content: admission, cordon, releases), and in a trusted fleet HQ write access is admin
+    on it, so adopting the committed ``trusted`` default from it adds no trust it lacks; it
+    lets open admission run without a hand-seeded state file. Every other process takes only
+    a lowering (or an already-learned trusted), as before: a signed or ``inherit`` host never
+    learns ``trusted`` from an unsigned record. Never raises."""
+    if pinned_trusted():
+        return observe_fleet_default(snapshot, authorised=True, via=PIN_VIA)
+    return observe_fleet_default(snapshot, authorised=False, via="api")
 
 
 def observe_fleet_default(snapshot, *, authorised: bool, via: str = "") -> str:

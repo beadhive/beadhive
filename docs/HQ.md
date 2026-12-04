@@ -751,7 +751,8 @@ learn on every verified authority or config read (eligibility, receiver). A host
 unsigned record before it has learned anything (a frame joining after the fleet went trusted)
 walks back to the newest operator-signed authority (SQL, up to 64 commits) or config commit (Git)
 and learns that one's default. Git frames otherwise learn on their next config-carrier read: run
-`bh hq authority mode` on the frame.
+`bh hq authority mode` on the frame. On `hq.route: api` a host pinned `trusted` also learns it
+from an unsigned authority ([below](#trusted-fleet-api-hosts)).
 
 **Open admission.** In a trusted fleet
 `bh hq authority join [--frame <host_id> --public-key <key.pub>] --confirm` admits a frame
@@ -802,6 +803,38 @@ authority needs); that is infrastructure the operator or director provisions, no
 **Pinned signed frames.** A frame pinned `hq.authority_mode: signed` in a trusted fleet refuses
 to work, fail closed, with a message naming both fixes (unpin to `inherit`, or the operator runs
 `mode-signed`); `bh doctor` shows the same line.
+
+### Trusted fleets and `hq.route: api` hosts {#trusted-fleet-api-hosts}
+
+A key-less `publish-manifest`, `rebind` or `release-policy` in a trusted fleet leaves the
+authority hq-service serves **unsigned**. Which hosts can read it depends only on the host's own
+authority mode (`bh-tat5i`, `bh-obx3g`):
+
+- **A host in signed mode** (the default, or `inherit` before it has learned a trusted fleet)
+  refuses every api read of that authority, fail closed, with `authority_signature` and a
+  message that names `hq.authority_mode: trusted` and this section. It learns nothing from the
+  unsigned record: no fleet default is recorded and `bh hq authority join` refuses with the same
+  message. A signed host never accepts an unsigned authority; there is no setting that changes
+  that.
+- **A host pinned `hq.authority_mode: trusted`** (or `BH_HQ_AUTHORITY_MODE=trusted`) accepts it
+  and, from the config that authority binds, adopts the committed fleet default
+  `hq.default_authority_mode: trusted`. Its first `bh hq authority join` (or
+  `bh hq publish-registration`, `bh host provision --push`) reads the config first, so open
+  admission works with no hand-written `hq-fleet-authority-mode.json`. The record is stored with
+  `via: api-trusted-pin` and counts only while the pin holds: unpin the host to `inherit` or
+  `signed` and it reads as `signed` again, so a host that does not trust unsigned records itself
+  never follows a trusted fleet it learned this way.
+
+To bring a host into a key-less trusted fleet, pin it trusted before its first api read:
+
+```sh
+bh config set hq.authority_mode trusted --scope host
+```
+
+To keep signed-mode hosts working instead, keep the authority operator-signed: pass
+`--operator-key` to every `publish-manifest`, `rebind` and `release-policy` (see
+[Keeping a trusted fleet signed](#publish-manifest)), or re-sign it with
+`bh hq authority rebind --operator-key <key> --confirm`.
 
 ### Admission public keys {#admission-public-keys}
 
