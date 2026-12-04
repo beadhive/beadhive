@@ -814,8 +814,9 @@ authority mode (`bh-tat5i`, `bh-obx3g`):
   refuses every api read of that authority, fail closed, with `authority_signature` and a
   message that names `hq.authority_mode: trusted` and this section. It learns nothing from the
   unsigned record: no fleet default is recorded and `bh hq authority join` refuses with the same
-  message. A signed host never accepts an unsigned authority; there is no setting that changes
-  that.
+  message. This is the refusal even when the host sets no `hq.api.operator_public_key`
+  (`bh-2lov5r`); a **signed** authority read without that key is still refused as unverified.
+  A signed host never accepts an unsigned authority; there is no setting that changes that.
 - **A host pinned `hq.authority_mode: trusted`** (or `BH_HQ_AUTHORITY_MODE=trusted`) accepts it
   and, from the config that authority binds, adopts the committed fleet default
   `hq.default_authority_mode: trusted`. Its first `bh hq authority join` (or

@@ -126,6 +126,12 @@ workflow's GitHub attestation, so a frame cannot claim a version it did not buil
      fallback for the Git/receiver carrier. A frame is `unknown` only when none of these names a
      release (never reported, unmeasured, stale evidence, a previous epoch or incarnation, or a
      beat that does not verify). A stale evidence row never wins over a newer beat.
+     Evidence freshness is the row's age by the HQ server's clock, read in the same statement
+     (`TIMESTAMPDIFF` against `UTC_TIMESTAMP(6)`), so the operator's own clock skew cannot make
+     a stale row fresh. When the evidence row is stale, the next carrier is consulted, so an
+     older accepted signed beat of the same incarnation can attest the release. That beat is
+     verified against the grant's key and bound to the current incarnation; it is not a
+     fail-open, but the release it names can be older than the frame's latest evidence.
    - **api route:** hq-service reads the newest verified signed beat of an inbox-routed
      incarnation, then that legacy receipt. It does **not** yet attest session-only frames:
      see [the current limitation](#release-policy-api-unknown-readers).
