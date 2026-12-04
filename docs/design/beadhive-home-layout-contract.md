@@ -68,6 +68,11 @@ is the `config.py` (or module-local) function that resolves its path — `doctor
 | `setup-state.json` | regenerable | `setup.setup_state_path()` | `bh setup check`'s dependency-probe cache. Deleting it just forces one re-probe. |
 | `payload/` | regenerable | the Rust `bh` shim (`crates/beadhive`, `payload` module) | One Python environment per payload version, `payload/<version>/`, each with its `.bh-stamp`, plus a `<version>.lock` first-run lock and, while an install is in progress or was interrupted, a `<version>.installing` marker beside it. Written only by the native shim, never by the Python payload (bh-dtlxfa; [ADR Decision 6](rust-front-end-python-payload-adr.md#decision-6--lockstep-versions-package-and-wire)). Deleting a version's directory makes the next `bh` reinstall it; older versions are kept so a rollback is instant, and nothing prunes them yet. |
 
+**Proposed, not yet written by `bh`:** a managed `releases/` store with `current` and `previous`
+pointers, a `switch.json` record and a `launcher/` directory, specified in
+[host-runtime-release-pointer-adr.md](host-runtime-release-pointer-adr.md) (`bh-yc4ooz`). Rows
+join the table above only when code writes them.
+
 **What a fresh host must obtain** (durable, not locally re-derivable): `hq/` (via `bh hq
 clone`), plus whatever `retros/`-equivalent notes the operator personally keeps — nothing
 else in the table. **Everything else** a fresh host either mints locally

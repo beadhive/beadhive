@@ -322,6 +322,11 @@ host manifest is not rewritten for an in-range patch; it stays at the reference.
 run mixed in-range patches; check every reader's release before any change to a fleet-document
 field (`bh-71wk9`).
 
+A proposed replacement for the install-and-restart step above, with an atomic release pointer,
+a health-gated switch, automatic rollback and a fleet rollout through cordon and drain, is in
+[host-runtime-release-pointer-adr.md](host-runtime-release-pointer-adr.md) (`bh-yc4ooz`,
+Proposed).
+
 ### Revoke a release
 
 ```sh

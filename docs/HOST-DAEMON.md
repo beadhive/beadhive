@@ -208,6 +208,14 @@ be proved; clients create a new MCP session and follow the snapshot/reset rule a
 The listener is not a complete remote-HQ transport: under `bh-pc2a.30`, HQ bootstrap and sync are
 still SSH-only, so an HTTPS-token-only container cannot sync HQ. Run those operations from a host.
 
+## Release switching (proposed)
+
+How the daemon is upgraded in place, with one `current` release pointer, the daemon as the only
+managed unit (beat, session renew and conformance inside it), a health-gated switch with
+automatic rollback and a one-frame-at-a-time fleet rollout, is proposed in
+[host-runtime-release-pointer-adr.md](design/host-runtime-release-pointer-adr.md) (`bh-yc4ooz`,
+status Proposed). Nothing in it is implemented yet.
+
 ## Rollback
 
 Stop the authenticated daemon, restore the prior host configuration and credential verifier, and
