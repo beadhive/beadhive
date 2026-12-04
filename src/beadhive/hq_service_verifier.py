@@ -138,7 +138,7 @@ class ServiceResponseVerifier:
         if not isinstance(signature, str) or hq_authority_enforce.unsigned_signature(signature):
             raise _refuse(
                 "authority_signature",
-                hq_authority_enforce.unsigned_refusal("hq-service authority"),
+                hq_authority_enforce.api_unsigned_refusal(),
             )
         try:
             verify_authority(record, signature, granted_public_key=self._key)

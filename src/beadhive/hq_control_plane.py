@@ -3745,8 +3745,13 @@ class ApiControlPlane:
             raise self._api_read_error("read_config", exc) from None
         snapshot = self._snapshot(result)
         # The bound head names the operator's config: its fleet default is authorised when
-        # verified (signed), as the SQL binding learns it.
-        authority_mode.observe_fleet_default(snapshot, authorised=authority_enforced(), via="api")
+        # verified (signed), as the SQL binding learns it. Unverified (trusted), only a host
+        # pinned trusted adopts a trusted default, from the unsigned authority it already
+        # honours (bh-obx3g); a signed host never reaches here with an unsigned record.
+        if authority_enforced():
+            authority_mode.observe_fleet_default(snapshot, authorised=True, via="api")
+        else:
+            authority_mode.observe_pinned_fleet_default(snapshot)
         self._remember(snapshot, head)
         return snapshot
 

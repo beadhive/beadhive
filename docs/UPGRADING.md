@@ -1805,7 +1805,10 @@ bh hq authority publish-manifest --manifest ~/HOST_ID.yaml --confirm
   a trusted fleet it keeps the authority operator-signed (see above). Only a key-less trusted
   fleet, whose authority is unsigned and whose hosts are pinned `hq.authority_mode: trusted`, may
   leave it out. A refusal `operator_signature_required` says why and names the key: the
-  authority is operator-signed, or the fleet is signed.
+  authority is operator-signed, or the fleet is signed. After a key-less publication every host
+  in signed mode refuses the unsigned authority, naming `hq.authority_mode: trusted`; a host
+  pinned trusted learns the trusted fleet from it and joins without a hand-seeded state file
+  (HQ.md, "Trusted fleets and `hq.route: api` hosts").
 - If it reports `did not complete`, run the same command again: bh has already re-sent the
   apply, and a new plan sees the committed manifest and only rebinds. `stale_revision`,
   `plan_expired` or `plan_mismatch`: run it again.
