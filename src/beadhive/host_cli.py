@@ -2584,6 +2584,13 @@ def eligible_cmd(
             payload["reason"] += ", current_hive_lease_holder"
         if decision is not None:
             _hive_policy_predicate(payload, hq_dir, str(entry["prefix"]), identity)
+    if identity == _this_host_id():
+        # A unit or process on an older release than this CLI is what fails conformance and
+        # rejects newer fleet config while `bh --version` looks current (bh-3n5p1h). Named,
+        # not a predicate: eligibility itself is the HQ's verdict.
+        from . import process_versions
+
+        payload["stale_processes"] = process_versions.stale_warnings()
     # BH_HQ_AUTHORITY_ENFORCE=false (UNSUPPORTED, bh-6pqul) marks each waived predicate.
     waived = set(payload.get("waived", ()))
     if as_json:
@@ -2601,6 +2608,9 @@ def eligible_cmd(
                 (("predicate", "PREDICATE"), ("result", "RESULT")),
             )
         )
+    if not as_json:
+        for line in payload.get("stale_processes") or ():
+            typer.echo(f"⚠ {line}", err=True)
     binding = payload.get("hive_policy_binding") or {}
     if not as_json and binding.get("bound") is False and binding.get("repair"):
         typer.echo(

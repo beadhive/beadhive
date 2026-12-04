@@ -551,6 +551,9 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # The heartbeat sender's XDG systemd user-unit dir (~/.config/systemd/user; launchd uses
     # ~/Library/LaunchAgents): operator unit install location, not repository-private state.
     | _owned("heartbeat_sender.py", "unit_dir", ".config")
+    # The same user-unit dir, read (never written) for the release each installed bh unit runs
+    # (bh-3n5p1h, stale-process report).
+    | _owned("process_versions.py", "_systemd_dir", ".config")
     | _owned("doctor.py", "_missing_required_dep_warnings", ".nix-profile")
     | _owned("doctor.py", "_devshell_only_warnings", ".nix-profile")
     | _owned("doctor.py", "_data_layout", ".git")

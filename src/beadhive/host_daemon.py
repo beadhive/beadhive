@@ -1509,6 +1509,10 @@ def serve(
     singleton = DaemonSingleton.acquire(
         key, listener_host=listener_host, listener_port=listener_port
     )
+    from . import process_versions
+
+    # The release this daemon actually runs, for `bh doctor` / `bh host eligible` (bh-3n5p1h).
+    process_versions.record("host-daemon", home=Path(key.bh_home))
     try:
         # Lazy so importing/running ordinary CLI and stdio paths remains daemon-independent.
         import uvicorn
@@ -1557,3 +1561,4 @@ def serve(
         # Outer lifespan normally completes first.  This idempotent fallback also covers bind,
         # import, startup, and signal failures before/around lifespan entry.
         singleton.release()
+        process_versions.forget("host-daemon", home=Path(key.bh_home))

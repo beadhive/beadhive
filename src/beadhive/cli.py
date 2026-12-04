@@ -4232,6 +4232,37 @@ def config_get(
     _echo_value(res["value"])
 
 
+def _fleet_key_exists(key: str) -> bool:
+    """Whether the fleet document already carries ``key`` (unreadable counts as present:
+    ``set_value`` reports an unusable fleet document itself)."""
+    try:
+        return bool(config.get_value(key, scope=config.SCOPE_FLEET)["ok"])
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _fleet_reader_preflight(key: str, raw: str, as_json: bool, scope: str | None) -> None:
+    """Refuse (or warn about) any key the write makes NEW to the fleet document while a live
+    reader runs a release that would reject it (bh-3n5p1h, :mod:`beadhive.fleet_reader_guard`)."""
+    parts = config._split_key(key)
+    hive_override = scope is None and len(parts) > 2 and parts[0] == "hives"
+    if scope != config.SCOPE_FLEET and not hive_override:
+        return
+    from . import fleet_reader_guard
+
+    try:
+        value = config.coerce_value(raw, as_json)
+    except ValueError:
+        return  # set_value reports the unparseable value itself
+    # Leaf by leaf: a parent that already exists must not carry a new key past the guard.
+    refusal, warnings = fleet_reader_guard.preflight(key, value, exists=_fleet_key_exists)
+    for warning in warnings:
+        typer.echo(f"⚠ {warning}", err=True)
+    if refusal is not None:
+        typer.echo(f"✗ {refusal}", err=True)
+        raise typer.Exit(1)
+
+
 @config_app.command("set", help="set a dotted config key (bool/int coercion; --json for maps).")
 def config_set(
     key: str = typer.Argument(..., help="dotted.key path into the config"),
@@ -4239,7 +4270,9 @@ def config_set(
     as_json: bool = typer.Option(False, "--json", help="parse value as JSON (lists/maps/literals)"),
     scope: str = typer.Option("", "--scope", help=_SCOPE_HELP + " (default: host)"),
 ):
-    res = config.set_value(key, value, as_json=as_json, scope=_resolve_scope(scope))
+    resolved = _resolve_scope(scope)
+    _fleet_reader_preflight(key, value, as_json, resolved)
+    res = config.set_value(key, value, as_json=as_json, scope=resolved)
     _echo_problems(res["problems"])
     if not res["ok"]:
         raise typer.Exit(1)
