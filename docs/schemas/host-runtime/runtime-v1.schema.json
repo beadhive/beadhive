@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/beadhive/beadhive/main/docs/schemas/host-runtime/runtime-v1.schema.json",
+  "$id": "https://beadhive.dev/schemas/host-runtime/runtime-v1.schema.json",
   "title": "Host runtime settings ($BH_HOME/runtime.json)",
   "description": "The eight runtime knobs, outside the strict config so no rollback target can refuse them. Every key is optional and has the default shown; unknown keys are ignored; an absent file means all defaults. Normative spec: docs/HOST-RUNTIME.md.",
   "type": "object",

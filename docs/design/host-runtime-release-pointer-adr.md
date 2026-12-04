@@ -226,8 +226,13 @@ the record before anything else:
 
 Every reader applies the same rule: `bh host runtime status`, the daemon, the config freeze
 (Decision 13) and the fleet guard (Decision 12). A reader that is not the launcher and finds a
-record to repair takes `switch.lock` and repairs it itself, so a switch verb that died after
-step 1 cannot freeze config or block the fleet until the next daemon restart.
+record to repair calls `bh-host-launch reconcile`, which takes `switch.lock` and repairs it, so a
+switch verb that died after step 1 cannot freeze config or block the fleet until the next daemon
+restart. **Amended, A13:** the pointer primitive is the one writer of `switch.json`, `current`,
+`previous` and `launcher/`; Python and the daemon read, and repair by calling it.
+[HOST-RUNTIME.md](../HOST-RUNTIME.md) also fixes the cases this record leaves open: `current`
+that is neither `from` nor `to` is reported and not repaired, and an unreadable `switch.json`
+fails closed.
 
 `rename(2)` replaces a symlink atomically on Linux and macOS. A process that already resolved its
 path keeps its release until it exits; an agent session is not pinned, because each `bh` it runs
@@ -309,8 +314,8 @@ failures, state, reason}`, with exactly four states:
 Every transition is **compare-and-set**: a writer (launcher, daemon, verb) takes an exclusive
 `flock` on `switch.lock`, re-reads `switch.json`, writes only if `state` and `nonce` are what it
 read, and follows Decision 2's write order. The launcher's rollback and the daemon's confirm
-therefore cannot both win. After `held_max` the daemon raises an alert in its control record and
-evidence; it changes nothing, and the operator chooses `confirm` or `rollback`.
+therefore cannot both win. After `held_max` (from `held_since`) the daemon raises an alert in its
+control record and evidence; it changes nothing, and the operator chooses `confirm` or `rollback`.
 
 ### The gate
 
@@ -351,7 +356,9 @@ it uses outside a switch before each start, so there is no hot loop under launch
 `confirm`, or fixing the config and running `rollback`, which re-runs the check. Fixing the
 config is possible because the freeze has one exception for exactly this reason (Decision 13).
 
-On *pass* the daemon sets `confirmed`, moves `previous` to `from`, and promotes the launcher. On
+On *pass* the daemon sets `confirmed`, moves `previous` to `from`, and promotes the launcher
+(amended, A13: by running `bh-host-launch confirm`, which does all three; the daemon writes no
+state itself). On
 *fail* it runs the rollback-target check (Decision 13), sets `rolled-back` with the reason, flips
 `current` back and exits; the supervisor starts `from`.
 
@@ -396,10 +403,12 @@ step cannot fire or suppress them. `gate_s` is measured as elapsed time since `s
 restarts that needs the wall clock, and a step can only move `pending` to `held` early or late,
 which blames nothing. Nothing compares this host's clock with another host's.
 
-**Unwritable state.** If `switch.json` cannot be written (disk full, read-only), the launcher flips
-`current` to `from` when `from` is sealed and runs it, recording the reason in its own log;
-otherwise it runs `current`. The record then still says `pending` or `held` with `current` =
-`from`, which the reconcile rule above reads as `unrecorded-rollback`.
+**Unwritable state.** For an unconfirmed switch only: if `switch.json` cannot be written (disk
+full, read-only), the launcher flips `current` to `from` when `from` is sealed and runs it,
+recording the reason in its own log; otherwise it runs `current`. It never flips while the switch
+is `held` with reason `rollback-refused`. The record then still says `pending` or `held` with
+`current` = `from`, which the reconcile rule above reads as `aborted` when `attempt.n` = 0 and as
+`unrecorded-rollback` otherwise.
 
 **A bad launcher.** If the launcher itself cannot start, the daemon is down, so recovery must work
 without it: `bh host runtime unadopt` re-renders the unit to run `<bin>/bh-host-daemon` directly,
@@ -480,9 +489,12 @@ foreground command, like `kubectl drain` plus an upgrade script.
 | `bh host runtime` `stage`, `confirm`, `adopt`, `unadopt`, `launcher-restore`, `rollout run` | **Python** | They read the catalog and grant, drive uv and render units, and are `privileged`, which always delegates (Rust ADR Decision 5). |
 | Daemon components (gate, evidence loops, `rollout.pull`) | **Python**, in the daemon | The daemon is M4 tier 1. |
 
-- **One spec, two writers, one test.** `switch.json`, `.bh-release` and `runtime.json` are
-  versioned in one document; a cross-language contract test runs both writers over the same
-  fixture trees. A launcher that sees an unknown `format` runs `current` and does not roll back.
+- **One spec, one writer, one test.** `switch.json`, `.bh-release` and `runtime.json` are
+  versioned in one document ([HOST-RUNTIME.md](../HOST-RUNTIME.md)). **Amended, A13:** the Rust
+  pointer primitive is the only writer of `switch.json` (through `switch`, `rollback`, `confirm`,
+  `hold` and `reconcile`); the Python verbs and daemon are readers, so the cross-language contract
+  test has Rust write fixture trees that Python must read. A launcher that sees an unreadable or
+  unknown-`format` record runs `current` and does not roll back; readers fail closed.
 - **Rust ADR Decision 9 parity does not apply to the launcher.** That rule ports existing Python
   behaviour against a replay oracle; the launcher has no Python counterpart to replay, so the
   contract test above is its oracle.
@@ -705,7 +717,8 @@ main, one serial developer lane each.
   `.inuse`; home layout contract rows.
 - **D2.** Rust pointer primitive: write order with `fsync` / `F_FULLFSYNC`, CAS, seal read,
   `.inuse` before `exec`.
-- **D3.** Python writer, `runtime.json` reader, cross-language contract test.
+- **D3.** Python `switch.json` and `runtime.json` reader, cross-language contract test (amended,
+  A13: Rust is the only writer; Python repairs by calling `bh-host-launch reconcile`).
 - **D4.** `bh host runtime` `status`, `stage` (free-space check, catalog checks, measurement by the
   current release, `bh config validate` check), `switch`, `rollback`, `prune`, usable by hand on a
   non-frame host.

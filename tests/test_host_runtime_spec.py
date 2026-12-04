@@ -105,6 +105,8 @@ def test_spec_names_every_state_reason_and_path() -> None:
     for state in states:
         assert f"`{state}`" in _SPEC, state
     for reason in (
+        "gate-timeout",
+        "operator-rollback",
         "aborted",
         "unrecorded-rollback",
         "rollback-refused",
@@ -145,3 +147,15 @@ def test_home_layout_contract_lists_the_new_paths() -> None:
     for entry in ("`releases/`", "`current`", "`previous`", "`switch.json`", "`runtime.json`"):
         assert entry in _LAYOUT, entry
     assert "HOST-RUNTIME.md" in _LAYOUT
+
+
+def test_schema_ids_live_under_the_beadhive_schema_namespace() -> None:
+    for name in _SCHEMAS:
+        assert _schema(name)["$id"].startswith("https://beadhive.dev/schemas/host-runtime/"), name
+
+
+def test_spec_states_the_single_writer_and_fail_closed_rules() -> None:
+    assert "Python never writes `switch.json`" in _SPEC
+    assert "fail closed" in _SPEC
+    assert "`held_since`" in _SPEC
+    assert "Report, do not repair" in _SPEC
