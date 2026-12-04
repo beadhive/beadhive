@@ -4154,10 +4154,13 @@ def config_validate(
         _run_config_validate(fix)
     except typer.Exit:
         raise
+    except _schema_refusal_type() as exc:
+        # A SQL-route document refusal is a schema refusal, same as ConfigError (exit 1).
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
     except _load_failure_types() as exc:
-        # Value-free: the exception class only, never its message (may carry endpoints/values).
         typer.echo(
-            f"config could not be loaded ({type(exc).__name__}); validation is inconclusive.",
+            f"config could not be loaded ({_failure_detail(exc)}); validation is inconclusive.",
             err=True,
         )
         raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
@@ -4167,6 +4170,37 @@ def config_validate(
             err=True,
         )
         raise typer.Exit(VALIDATE_EXIT_INTERNAL) from None
+
+
+def _schema_refusal_type() -> type[BaseException]:
+    from .hq_sql_config import SqlConfigDocumentInvalid
+
+    return SqlConfigDocumentInvalid
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """Value-free detail for an inconclusive load: layer, class, plus an errno name or a refusal
+    code (never message text)."""
+    import errno
+    import re
+
+    from .hq_control_plane import ControlPlaneError
+    from .hq_port import HqError, HqRefused
+    from .hq_sql_config import SqlConfigError
+
+    if isinstance(exc, SqlConfigError):
+        layer = "SQL config"
+    elif isinstance(exc, (HqError, ControlPlaneError)):
+        layer = "HQ plane"
+    else:
+        layer = "config file I/O"
+    detail = f"{layer}: {type(exc).__name__}"
+    if isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        detail += f", {errno.errorcode[exc.errno]}"
+    code = getattr(exc, "code", None) if isinstance(exc, HqRefused) else None
+    if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+        detail += f": {code}"
+    return detail
 
 
 def _run_config_validate(fix: bool) -> None:

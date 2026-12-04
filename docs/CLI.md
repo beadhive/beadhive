@@ -233,10 +233,18 @@ from an unreachable one by exit code:
 | Exit | Meaning |
 |---|---|
 | 0 | the config loaded and passes the schema (warnings alone still exit 0) |
-| 1 | schema refusal only: the config loaded and has an error-level problem |
+| 1 | schema refusal only: the config was read and its content is refused (any error-level problem), on every route (file, Git, SQL, api) |
 | 75 | inconclusive, nothing validated: the config could not be loaded (HQ or SQL config outage or verification refusal, I/O error) or no config file exists |
 | 70 | inconclusive: an unexpected internal error |
 
 A missing config file is 75, not 1: there is no config to refuse, and the caller must not read it
 as a verdict on a config it never saw. Messages on 70/75 name the exception class only, never
 values. Other commands keep their existing exit codes.
+
+A fleet-layer schema refusal is exit 1 on every route. On the SQL route this includes content
+verdicts on the committed documents: schema, syntax, host-only values, and secrets or credential
+URIs in committed config. Storage and integrity refusals of the SQL reader (rollback, fork, digest
+or witness mismatch, identity or version disagreement, size bound, malformed carrier shape) say
+nothing about the config's content and are 75, as are trust refusals of the api route. The 70/75
+message names the failing layer and the exception class, plus an errno name for an I/O error or the
+allow-listed refusal code for a refused call, for example `(HQ plane: HqPlaneRefused: authority_unbound)`.

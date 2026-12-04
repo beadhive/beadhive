@@ -165,3 +165,52 @@ def test_post_load_check_failure_is_not_a_schema_refusal(cfg_at, monkeypatch):
     monkeypatch.setattr(cv, "validate_config", _raising_load(KeyError("boom")))
     result = runner.invoke(app, ["config", "validate"])
     assert result.exit_code == 70
+
+
+def test_sql_fleet_schema_refusal_exits_1_via_real_validator(monkeypatch):
+    """Real DocumentValidationError through the SQL validator, not a patched validator."""
+    from beadhive import hq_sql_config as hsc
+    from beadhive.hq_sql_config import FleetConfigDocument
+
+    with pytest.raises(hsc.SqlConfigDocumentInvalid):
+        hsc._validate((FleetConfigDocument("fleet.yaml", "bh_planted_unknown_key: 1\n"),))
+    monkeypatch.setattr(
+        config,
+        "load",
+        _raising_load(hsc.SqlConfigDocumentInvalid("fleet configuration invalid")),
+    )
+    result = runner.invoke(app, ["config", "validate"])
+    assert result.exit_code == 1
+
+
+def test_sql_integrity_refusal_stays_inconclusive(monkeypatch):
+    from beadhive.hq_sql_config import SqlConfigError
+
+    monkeypatch.setattr(config, "load", _raising_load(SqlConfigError("digest mismatch")))
+    result = runner.invoke(app, ["config", "validate"])
+    assert result.exit_code == 75
+    assert "SQL config" in result.output
+
+
+def test_trust_refusal_prints_code_and_stays_75(monkeypatch):
+    from beadhive.hq_control_plane import HqPlaneRefused
+
+    monkeypatch.setattr(
+        config, "load", _raising_load(HqPlaneRefused("authority_unbound", "BH_PLANTED_DUMMY"))
+    )
+    result = runner.invoke(app, ["config", "validate"])
+    assert result.exit_code == 75
+    assert "HqPlaneRefused: authority_unbound" in result.output
+    assert "BH_PLANTED_DUMMY" not in result.output
+
+
+def test_oserror_reports_errno_name_only(monkeypatch):
+    import errno
+
+    monkeypatch.setattr(
+        config, "load", _raising_load(OSError(errno.EACCES, "BH_PLANTED_DUMMY path"))
+    )
+    result = runner.invoke(app, ["config", "validate"])
+    assert result.exit_code == 75
+    assert "EACCES" in result.output
+    assert "BH_PLANTED_DUMMY" not in result.output
