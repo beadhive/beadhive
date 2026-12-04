@@ -16,7 +16,7 @@
     "successor_contracts": "beadhive.modules.config.contracts"
   },
   "current": {
-    "config_patch_point_count": 354,
+    "config_patch_point_count": 357,
     "config_patch_points": [
       {
         "facade_target": "beadhive.config.save_fleet",
@@ -444,6 +444,27 @@
         "line": 59,
         "path": "tests/test_config_validate_cli.py",
         "target": "beadhive.config.migrate_hive_keys_if_needed"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 138,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 148,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 155,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",

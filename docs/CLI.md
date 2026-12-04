@@ -224,3 +224,19 @@ Canonical verb vocabulary is reused everywhere (`add` / `rm` / `list` / `show` /
 Single-target runs propagate the child command's exit code. Multiplexed (`-a`) runs continue
 past failures, print an `N ok / M failed / K skipped` summary, and exit non-zero if any
 target failed. `bh label validate` exits non-zero on violations unless `--advisory`.
+
+### `bh config validate`
+
+Scripted callers (the host launcher checking a config before a rollback) distinguish a bad config
+from an unreachable one by exit code:
+
+| Exit | Meaning |
+|---|---|
+| 0 | the config loaded and passes the schema (warnings alone still exit 0) |
+| 1 | schema refusal only: the config loaded and has an error-level problem |
+| 75 | inconclusive, nothing validated: the config could not be loaded (HQ or SQL config outage or verification refusal, I/O error) or no config file exists |
+| 70 | inconclusive: an unexpected internal error |
+
+A missing config file is 75, not 1: there is no config to refuse, and the caller must not read it
+as a verdict on a config it never saw. Messages on 70/75 name the exception class only, never
+values. Other commands keep their existing exit codes.

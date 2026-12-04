@@ -4063,15 +4063,31 @@ def config_schema_cmd(as_json: bool = typer.Option(False, "--json", help="machin
         typer.echo(f"{row}  {f.description}" if f.description else row)
 
 
+#: `config validate` exit-code contract (ADR host-runtime-release-pointer Decision 13): 0 passes,
+#: 1 is a schema refusal ONLY, 75 (EX_TEMPFAIL) is a load/transport failure or a missing config
+#: (nothing was validated), 70 (EX_SOFTWARE) is an uncaught internal error. Scoped to validate.
+VALIDATE_EXIT_INCONCLUSIVE = 75
+VALIDATE_EXIT_INTERNAL = 70
+
+
+def _load_failure_types() -> tuple[type[BaseException], ...]:
+    from .hq_control_plane import ControlPlaneError
+    from .hq_port import HqError
+    from .hq_sql_config import SqlConfigError
+
+    return (HqError, ControlPlaneError, SqlConfigError, OSError)
+
+
 def _load_config_or_exit():
     """Return (usable or diagnostic-only source, rejection) for config validate."""
     try:
         return config.load(), None
     except FileNotFoundError:
+        # No config to refuse: inconclusive (75), not a schema refusal (1).
         typer.echo(
             f"no config found — scaffold it with `{config.BINARY_ALIAS} config init`.", err=True
         )
-        raise typer.Exit(1) from None
+        raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
     except config.ConfigError as exc:
         # Validation is an explicit repair-only diagnostic. A rejected source
         # cannot become a usable settings view, but its raw keys must remain
@@ -4129,9 +4145,31 @@ def config_validate(
 ):
     """Run the schema validator over the resolved config: print problems plus the legacy-name
     migration table, exit 1 on any error (a wrong-type value or an unknown/renamed key), else 0.
+    Exit 75 = config could not be loaded (HQ/SQL outage, I/O error, no config file): inconclusive.
+    Exit 70 = unexpected internal error: inconclusive. Exit 1 is a schema refusal only.
     When the config is stale (missing/old schema_version or a renamed key), append a paste-ready
     agentic-update offer. `--fix` prints just that prompt. A missing config file prints
     `bh config init` guidance rather than a traceback."""
+    try:
+        _run_config_validate(fix)
+    except typer.Exit:
+        raise
+    except _load_failure_types() as exc:
+        # Value-free: the exception class only, never its message (may carry endpoints/values).
+        typer.echo(
+            f"config could not be loaded ({type(exc).__name__}); validation is inconclusive.",
+            err=True,
+        )
+        raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
+    except Exception as exc:  # noqa: BLE001 - contract: never a bare traceback/exit 1
+        typer.echo(
+            f"config validation failed unexpectedly ({type(exc).__name__}); inconclusive.",
+            err=True,
+        )
+        raise typer.Exit(VALIDATE_EXIT_INTERNAL) from None
+
+
+def _run_config_validate(fix: bool) -> None:
     from . import config_validate as cv
 
     cfg, rejection = _load_config_or_exit()

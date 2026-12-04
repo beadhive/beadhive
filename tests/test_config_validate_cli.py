@@ -101,7 +101,7 @@ def test_malformed_fleet_yaml_has_value_free_diagnostic(cfg_at):
 def test_missing_config_gives_guidance_not_traceback(tmp_path, monkeypatch):
     monkeypatch.setenv("BH_CONFIG", str(tmp_path / "does-not-exist.yaml"))
     result = runner.invoke(app, ["config", "validate"])
-    assert result.exit_code == 1
+    assert result.exit_code == 75  # inconclusive: no config to refuse
     assert "config init" in result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert "Traceback" not in result.output
@@ -123,3 +123,45 @@ def test_disabled_attest_key_prints_warning_and_exits_zero(cfg_at):
     assert result.exit_code == 0, result.output
     assert "stateful" in result.output
     assert "DISABLED" in result.output
+
+
+def _raising_load(exc):
+    def _load(*_a, **_k):
+        raise exc
+
+    return _load
+
+
+def test_hq_unavailable_on_api_route_exits_75(monkeypatch):
+    from beadhive.hq_control_plane import HqPlaneUnavailable
+
+    monkeypatch.setattr(config, "load", _raising_load(HqPlaneUnavailable("BH_PLANTED_DUMMY-leak")))
+    result = runner.invoke(app, ["config", "validate"])
+    assert result.exit_code == 75
+    assert "BH_PLANTED_DUMMY-leak" not in result.output
+    assert "HqPlaneUnavailable" in result.output
+
+
+def test_sql_config_unavailable_exits_75(monkeypatch):
+    from beadhive.hq_sql_config import SqlConfigUnavailable
+
+    monkeypatch.setattr(config, "load", _raising_load(SqlConfigUnavailable("BH_PLANTED_DUMMY")))
+    result = runner.invoke(app, ["config", "validate"])
+    assert result.exit_code == 75
+    assert "BH_PLANTED_DUMMY" not in result.output
+
+
+def test_uncaught_exception_exits_70(monkeypatch):
+    monkeypatch.setattr(config, "load", _raising_load(RuntimeError("BH_PLANTED_DUMMY")))
+    result = runner.invoke(app, ["config", "validate"])
+    assert result.exit_code == 70
+    assert "BH_PLANTED_DUMMY" not in result.output
+
+
+def test_post_load_check_failure_is_not_a_schema_refusal(cfg_at, monkeypatch):
+    from beadhive import config_validate as cv
+
+    shutil.copy(config.template("config.example.yaml"), cfg_at(""))
+    monkeypatch.setattr(cv, "validate_config", _raising_load(KeyError("boom")))
+    result = runner.invoke(app, ["config", "validate"])
+    assert result.exit_code == 70
