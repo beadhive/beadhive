@@ -1090,6 +1090,14 @@ the predicates `authenticated_fresh_heartbeat`, `conformance_pass`, `release_mat
 `current_hive_lease_holder`. A claim records the admitted `renewed_at`, `measured_at` and
 evidence digest. On a switched frame `BH_FRAME_HEARTBEAT` is logged as ignored.
 
+`bh host list` on a SQL-route host judges every **other** frame that renews through hq-service
+by hq-service's own liveness row (`hq_live_incarnations`, read for the frame's one registry
+route AS OF the verified authority head) against `hq_live_liveness_policy`: fresh while
+`renewed_at` is younger than `session_ttl_s`, with `LAST_SEEN` set from it and the age basis
+`hq-service-liveness-row`. The read uses the `SELECT ON <runtime>.*` every runtime account
+already holds ([privileges](#runtime-sql-privileges)) and is display only: it never admits a
+write. A frame with no such row stays `authority-unavailable`, with that reason.
+
 Provision with `beadhive.hq_sql_session_provision` as the server-local operator:
 `provision_liveness_schema` once, then `provision_incarnation` per incarnation. It refuses
 unless the ignore rule is committed first, creates `'<principal>'@'<frame address>'` with
