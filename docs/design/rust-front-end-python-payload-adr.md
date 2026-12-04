@@ -1,6 +1,6 @@
 # Rust front end ADR — a native `bh` over an exact-version Python payload, the catalog as the contract
 
-**Status:** **ACCEPTED, with amendments A1–A12** (verdict: GO with conditions). The acceptance
+**Status:** **ACCEPTED, with amendments A1–A13** (verdict: GO with conditions). The acceptance
 is the operator's approval of the review gate of decision bead `bh-4ac0he`. **Approving that gate
 is the acceptance**; there is no separate sign-off, and this record takes effect on the date the
 gate is approved, as recorded on the bead. Until then this text is the recommendation, and if
@@ -128,6 +128,7 @@ marked as such.
 | 2026-12-01 · 10 | Four answers to the dependency inventory: yaml-edit pinned, with yamlpatch as the fallback; `cosign` verification; help by content, not bytes; `config set`/`unset` early, host-level only | Comment on `bh-4ac0he` | [Decision 4](#decision-4--recognise-or-delegate-bh_native0), [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then), [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), [A8](#a8--the-operators-four-dependency-answers) |
 | 2026-12-01 · 11 | Keep the remote branch `spike/bh-jq2kyn-release-dry-run` until the migrations finish; delete it only in M5 or when the operator says so | It holds the dry run's workflow and files at their real paths (comment on `bh-2y1exo`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A10](#a10--the-release-dry-run-branch-is-kept-until-m5), [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim) |
 | 2026-12-02 · 12 | The wheel is the primary binary channel (platform wheels plus a pure wheel); the shim runs the payload by module; uv is a prerequisite for the standalone archives; the G4 offline bundle is deferred out of M1 | M1 re-plan (`bh-jvgomt`): the shim downloading its own uv was too costly (`bh-7yc7wi` review) | [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim), [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload) |
+| 2026-12-04 · 13 | Four local release-pointer operations (`status`, `switch`, `rollback`, `prune`) are exempt from the privileged clause and live in Rust as `bh-host-launch` subcommands; Python verbs are thin wrappers until the M2 native-ownership table | Operator request in the `bh-6qky65` replan: the launcher must run the switch logic natively anyway, and the operations touch no authority, HQ state, secrets or system units | [A13](#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause), [Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog) |
 
 ## Decision 1 — Rust, not Go
 
@@ -273,6 +274,9 @@ fails if someone tries.
 The privileged clause was answered by the operator on 2026-12-01. It stays in force until the
 HQ authority verification port (tier 1 of the [M4 order](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then))
 lands. Lifting it then is an amendment to this record, like any other relaxation below.
+
+**Amended, A13:** four local release-pointer operations are exempt from the privileged clause; see
+[A13](#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause).
 
 At wire 2.38.0 that rule covers 21 of 296 operations:
 
@@ -968,3 +972,64 @@ decisions they change carry an "amended, A*n*" note in place.
     Revisit when the first command is ported to Rust and the binary executes frame behaviour.
   - the standalone installer's path is `~/.beadhive/bin`, not cargo-dist's `~/.cargo/bin`
     (operator, 2026-12-03; `install-path`, overridable per install with `BEADHIVE_INSTALL_DIR`).
+
+### A13 — local release-pointer operations are exempt from the privileged clause
+
+- **Date and source:** 2026-12-04 (accepted by the operator), operator request in the
+  `bh-6qky65` replan, after the
+  [host runtime release-pointer ADR](host-runtime-release-pointer-adr.md) (decision bead
+  `bh-yc4ooz`) placed every `bh host runtime` verb in Python because privileged operations always
+  delegate. The operation ids `host.runtime-*` are placeholders until the catalog entries exist.
+- **What changes:**
+  - [Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog), the privileged
+    clause: four named operations are exempt before the HQ authority port lands.
+  - Host runtime ADR Decision 9 (placement): the switch logic for these operations lives in Rust
+    from the first slice.
+- **The decision:**
+  1. **Exempt operations.** `host.runtime-status`, `host.runtime-switch`,
+     `host.runtime-rollback` and `host.runtime-prune` may enter the native-ownership table while
+     the privileged clause is otherwise in force. Every other `bh host runtime` operation
+     (`stage`, `confirm`, `adopt`, `unadopt`, `launcher-restore`, `rollout run`) and
+     `host.release-upgrade` keep delegating.
+  2. **Conditions, enforced by the catalog and checked at build time.** An exempt operation:
+     - carries none of `hq_write`, `interactive` or `secret_material`;
+     - reads and writes only the invoking account's `$BH_HOME` (`releases/`, `current`,
+       `previous`, `switch.json`, `switch.lock`, `runtime.json`), never a system unit, never as
+       root, never through `sudo`;
+     - performs no HQ, network or catalog I/O. `switch` trusts the seal that `stage` (Python,
+       catalog-verified) wrote, and refuses an unsealed release;
+     - runs one subprocess at most: the `from` release's `bh config validate` before a rollback,
+       with the exit-code contract of the host runtime ADR Decision 13 and a bounded timeout;
+     - **delegates on a frame.** On a host with a frame grant the switch belongs to the parked
+       rollout flow, which reads HQ state, so the native path refuses to own it and hands it to
+       Python.
+  3. **One implementation now.** Until the native-ownership table exists (M2, `bh-sywt02` and
+     `bh-fplzbl`), the logic is built once in the Rust pointer crate and exposed as subcommands of
+     `bh-host-launch`, which is not a catalogued operation. The Python verbs are thin wrappers
+     that call them. When the table lands, the four operations move into it and the wrappers are
+     deleted: no Python switch logic is written to be ported later.
+  4. **Lifting the rest** of the privileged clause still waits for the HQ authority port, as
+     Decision 5 says.
+- **Why:**
+  - The four operations touch nothing the privileged clause protects: no authority, HQ state,
+    secrets or system units. Their risk is local file consistency, which the record-first write
+    order and start-time reconcile already cover, in Rust, in the launcher.
+  - The launcher must run this exact logic natively anyway (it reconciles and rolls back when the
+    payload is broken), so a Python copy would be a second implementation of the same state
+    machine, plus a cross-language contract test to keep them equal.
+- **Risk accepted:**
+  - A bug in native switch logic can leave `current` on the wrong release on a non-frame host.
+    Mitigation: the reconcile table, the CAS on `switch.json`, and rollback on both paths
+    rehearsed on `beadhive-scratch` before any frame adopts.
+  - Two code paths decide whether an operation may run natively (catalog flags plus this named
+    exemption). The exemption is a closed list in the generated tree, so a fifth operation cannot
+    join it without amending this record.
+- **Effect on the `bh-6qky65` sub-epics:**
+  - A (`bh-wuu7dn`): `bh-fnxq4y` (Rust pointer primitive) grows to include `status`, `switch`,
+    `rollback` and `prune` as `bh-host-launch` subcommands; `bh-3tjjct` (Python writer and
+    contract test) shrinks to a Python *reader* used by B's gate and freeze, which repairs a stale
+    record by calling `bh-host-launch reconcile` instead of writing it itself; `bh-vukgy5` keeps
+    `stage` in Python and makes the other four thin wrappers.
+  - B (`bh-7r6859`): unchanged.
+  - M2: one follow-up issue, filed when `bh-fplzbl` is planned, to move the four operations into
+    the native-ownership table and delete the wrappers.

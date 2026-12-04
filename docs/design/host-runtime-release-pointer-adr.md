@@ -1,12 +1,14 @@
 # Host runtime release pointer ADR — one `current`, one supervised daemon, gated switch, rollout
 
-**Status:** **PROPOSED.** The operator accepts this record by approving the review gate of decision
-bead `bh-yc4ooz`; until then it is a recommendation, and nothing here is implemented ·
+**Status:** **ACCEPTED**, approved by the operator on 2026-12-04 (review gate `bh-79kkis` of
+decision bead `bh-yc4ooz`; merged at `efafff9d`). Amended by Rust ADR
+[A13](rust-front-end-python-payload-adr.md#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause)
+(Decision 9). The normative on-disk contract is [HOST-RUNTIME.md](../HOST-RUNTIME.md) ·
 **Date:** 2026-12-04 · **Decision bead:** `bh-yc4ooz` · **Replans:** `bh-6qky65` (the switch
 verbs; proposed decomposition [at the end](#proposed-decomposition-for-the-bh-6qky65-replan)) ·
 **Builds on:** `bh-3n5p1h` (Part A: stable unit paths and per-process versions, merged at
 `a20fd436`) · **Origin:** intake `bh-ptpqtk` (homelab, 2026-12-04) ·
-**Amends, if accepted:** [unified-host-daemon-adr.md](unified-host-daemon-adr.md) (the daemon
+**Amends:** [unified-host-daemon-adr.md](unified-host-daemon-adr.md) (the daemon
 gains the frame evidence loops);
 [rust-front-end-python-payload-adr.md](rust-front-end-python-payload-adr.md) (the first native
 behaviour, the launcher, where `lib.rs:14` says "Nothing is native yet"; and A12's open point that
@@ -145,7 +147,7 @@ reserved for "a future `~/.beadhive/current/bin`" (`:10-11`), and agent `PATH` u
 | 6 | Prune | Keep `current`, `previous`, any unconfirmed `to`/`from`, the grant's reference release and the newest `keep`; delete only when no process holds the release's `.inuse` lock; skip unsealed directories. |
 | 7 | Rollout | The target is a rollout record in HQ (api route primary). Frames pull it (`rollout.pull`, off by default) and stage ahead. The operator runs `bh host runtime rollout run`, a foreground loop in their own session: cordon, drain, park, wait for the frame's report, resume, `max_unavailable` at a time. |
 | 8 | Channels | Only the release-pointer channel self-switches; Homebrew, uv/pip and containers report; Nix uses its generations. |
-| 9 | Placement | Launcher and pointer primitive native (Rust) from the start; verbs and daemon components Python until M4. |
+| 9 | Placement | Launcher, pointer primitive and the `status`, `switch`, `rollback`, `prune` logic native (Rust) from the start (Rust ADR A13); the other verbs and daemon components Python until M4. |
 | 10 | Verification | Staging checks the catalog; per-artifact catalog rows gate **frame** adoption. |
 | 11 | Updater libraries | None adopted. |
 | 12 | Preflight | `fleet_reader_guard` also refuses a new fleet key while any frame's switch is pending or held. |
@@ -474,7 +476,8 @@ foreground command, like `kubectl drain` plus an upgrade script.
 | Piece | Lives in | Why |
 | --- | --- | --- |
 | `bh-host-launch`, the pointer primitive (write order, CAS, seal, `.inuse`) | **Rust**, `crates/beadhive`, first slice | Must work when the payload is broken. It reads and writes only local files itself; the one external step, `from`'s `bh config validate` before a rollback, is a subprocess: exit 75, or any non-zero exit from a `from` older than the exit-code contract, never blocks the rollback (Decision 13). Not a catalogued operation, so outside the native-ownership table and the M2 corpus; it is the first native behaviour (`lib.rs:14`). |
-| `bh host runtime` `status`, `stage`, `switch`, `confirm`, `rollback`, `prune`, `adopt`, `unadopt`, `launcher-restore`, `rollout run` | **Python** | They read the catalog and grant, drive uv and render units, and are `privileged`, which always delegates (Rust ADR Decision 5). |
+| `bh host runtime` `status`, `switch`, `rollback`, `prune` | **Rust** (`bh-host-launch` subcommands, one implementation in the pointer crate); Python verbs are thin wrappers until the M2 native-ownership table, then the wrappers are deleted | Exempt from the privileged clause by Rust ADR [A13](rust-front-end-python-payload-adr.md#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause): local `$BH_HOME` files only, no HQ, network or catalog I/O, at most one subprocess (`from`'s `bh config validate`), and they delegate to Python on a frame. The launcher runs this logic natively anyway. |
+| `bh host runtime` `stage`, `confirm`, `adopt`, `unadopt`, `launcher-restore`, `rollout run` | **Python** | They read the catalog and grant, drive uv and render units, and are `privileged`, which always delegates (Rust ADR Decision 5). |
 | Daemon components (gate, evidence loops, `rollout.pull`) | **Python**, in the daemon | The daemon is M4 tier 1. |
 
 - **One spec, two writers, one test.** `switch.json`, `.bh-release` and `runtime.json` are

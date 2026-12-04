@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/beadhive/beadhive/main/docs/schemas/host-runtime/runtime-v1.schema.json",
+  "title": "Host runtime settings ($BH_HOME/runtime.json)",
+  "description": "The eight runtime knobs, outside the strict config so no rollback target can refuse them. Every key is optional and has the default shown; unknown keys are ignored; an absent file means all defaults. Normative spec: docs/HOST-RUNTIME.md.",
+  "type": "object",
+  "properties": {
+    "format": { "const": 1, "description": "Optional; absent means 1." },
+    "keep": { "type": "integer", "minimum": 0, "default": 3, "description": "Newest releases prune keeps, besides the protected ones." },
+    "gate_s": { "type": "integer", "minimum": 1, "default": 600, "description": "Seconds a pending switch may stay inconclusive before it is held." },
+    "ready_timeout_s": { "type": "integer", "minimum": 1, "default": 120, "description": "Seconds an attempt has to report ready, and the liveness window after." },
+    "max_failures": { "type": "integer", "minimum": 1, "default": 3, "description": "Unplanned exits of an unconfirmed release before the launcher rolls back." },
+    "held_max": { "type": "integer", "minimum": 1, "default": 3600, "description": "Seconds a switch may stay held before the daemon raises an alert; alert only, nothing changes." },
+    "frame_evidence": {
+      "type": "object",
+      "properties": {
+        "in_process": { "type": "boolean", "default": false, "description": "Run beat, renew and conformance inside the daemon." }
+      }
+    },
+    "rollout": {
+      "type": "object",
+      "properties": {
+        "pull": { "type": "boolean", "default": false, "description": "Pull and stage a rollout target from HQ." },
+        "max_unavailable": { "type": "integer", "minimum": 1, "default": 1, "description": "Frames the rollout loop takes out of service at a time." }
+      }
+    }
+  }
+}
