@@ -302,7 +302,7 @@ it back: the new daemon, if it runs and the gate fails, and a native launcher, i
 ### States
 
 `switch.json` holds `{format: 1, nonce, from, to, started_at, gate_s, attempt: {n, ready},
-failures, state, reason}`, with exactly four states:
+failures, state, reason, held_since}` (`held_since` only in `held`), with exactly four states:
 
 | State | Meaning | Left by |
 | --- | --- | --- |
@@ -311,11 +311,12 @@ failures, state, reason}`, with exactly four states:
 | `confirmed` | done; `previous` = `from` | next switch |
 | `rolled-back` | `current` = `from` again; `reason` says why | next switch |
 
-Every transition is **compare-and-set**: a writer (launcher, daemon, verb) takes an exclusive
-`flock` on `switch.lock`, re-reads `switch.json`, writes only if `state` and `nonce` are what it
-read, and follows Decision 2's write order. The launcher's rollback and the daemon's confirm
-therefore cannot both win. After `held_max` (from `held_since`) the daemon raises an alert in its
-control record and evidence; it changes nothing, and the operator chooses `confirm` or `rollback`.
+Every transition is **compare-and-set**: a writer (the launcher or a `bh-host-launch`
+subcommand) takes an exclusive `flock` on `switch.lock`, re-reads `switch.json`, writes only if
+`state` and `nonce` are what it read, and follows Decision 2's write order. The launcher's
+rollback and a `confirm` therefore cannot both win. After `held_max` (from `held_since`) the daemon
+raises an alert in its control record and evidence; it changes nothing, and the operator chooses
+`confirm` or `rollback`.
 
 ### The gate
 
@@ -357,10 +358,11 @@ it uses outside a switch before each start, so there is no hot loop under launch
 config is possible because the freeze has one exception for exactly this reason (Decision 13).
 
 On *pass* the daemon sets `confirmed`, moves `previous` to `from`, and promotes the launcher
-(amended, A13: by running `bh-host-launch confirm`, which does all three; the daemon writes no
-state itself). On
-*fail* it runs the rollback-target check (Decision 13), sets `rolled-back` with the reason, flips
-`current` back and exits; the supervisor starts `from`.
+(amended, A13: by running `bh-host-launch confirm`, which does all three and records the promotion
+per nonce; the daemon writes no state itself). On *fail* it runs the rollback-target check
+(Decision 13) and sets `rolled-back` with the reason, flips `current` back and exits, or, if the
+check refuses, leaves the switch `held` with reason `rollback-refused` (amended, A13: through
+`bh-host-launch rollback` and `bh-host-launch hold`); the supervisor starts `from`.
 
 ### The launcher, `bh-host-launch`
 
@@ -486,7 +488,8 @@ foreground command, like `kubectl drain` plus an upgrade script.
 | --- | --- | --- |
 | `bh-host-launch`, the pointer primitive (write order, CAS, seal, `.inuse`) | **Rust**, `crates/beadhive`, first slice | Must work when the payload is broken. It reads and writes only local files itself; the one external step, `from`'s `bh config validate` before a rollback, is a subprocess: exit 75, or any non-zero exit from a `from` older than the exit-code contract, never blocks the rollback (Decision 13). Not a catalogued operation, so outside the native-ownership table and the M2 corpus; it is the first native behaviour (`lib.rs:14`). |
 | `bh host runtime` `status`, `switch`, `rollback`, `prune` | **Rust** (`bh-host-launch` subcommands, one implementation in the pointer crate); Python verbs are thin wrappers until the M2 native-ownership table, then the wrappers are deleted | Exempt from the privileged clause by Rust ADR [A13](rust-front-end-python-payload-adr.md#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause): local `$BH_HOME` files only, no HQ, network or catalog I/O, at most one subprocess (`from`'s `bh config validate`), and they delegate to Python on a frame. The launcher runs this logic natively anyway. |
-| `bh host runtime` `stage`, `confirm`, `adopt`, `unadopt`, `launcher-restore`, `rollout run` | **Python** | They read the catalog and grant, drive uv and render units, and are `privileged`, which always delegates (Rust ADR Decision 5). |
+| `bh host runtime` `confirm` | **Python**, a thin wrapper over `bh-host-launch confirm` (Rust ADR A13: the launcher writes the record, so the wrapper delegates and writes nothing) | The write is the pointer primitive's; the verb only starts it and reads the result. |
+| `bh host runtime` `stage`, `adopt`, `unadopt`, `launcher-restore`, `rollout run` | **Python** | They read the catalog and grant, drive uv and render units, and are `privileged`, which always delegates (Rust ADR Decision 5). |
 | Daemon components (gate, evidence loops, `rollout.pull`) | **Python**, in the daemon | The daemon is M4 tier 1. |
 
 - **One spec, one writer, one test.** `switch.json`, `.bh-release` and `runtime.json` are

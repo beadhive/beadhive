@@ -88,7 +88,9 @@ An empty file. Every writer of `switch.json`, `current`, `previous` or the launc
 **exclusive** `flock` on it for the whole read-compare-write. The writers are the launcher and the
 `bh-host-launch` subcommands `switch`, `rollback`, `confirm`, `hold`, `reconcile` and `prune`.
 **Python never writes `switch.json`, `current`, `previous` or `launcher/`:** the Python verbs and
-the daemon are readers, and every change goes through one of those subcommands (Rust ADR A13). The
+the daemon are readers, and every change goes through one of those subcommands (Rust ADR A13).
+The Python wrappers and every recovery verb run `$BH_HOME/launcher/bh-host-launch` (the one
+`adopt` and `confirm` install), never a release's own copy, so one binary writes the record. The
 lock is held only for that
 critical section, never while waiting for a daemon or a network call. Lock order, to avoid
 deadlock: `switch.lock` first, then a release's `.inuse` (prune only), never the reverse.
@@ -190,15 +192,25 @@ written before `current` moves back to `from`; `confirmed` is written before `pr
 `from`. `previous` moves through `previous.new` and a rename, with the same directory `fsync`. A
 crash can therefore leave the record ahead of the pointers, never behind.
 
-`confirm` is three steps, each fsynced: (1) record `confirmed`; (2) move `previous` to `from`;
+`confirm` is four steps, each fsynced: (1) record `confirmed`; (2) move `previous` to `from`;
 (3) **promote the launcher**: copy the release's `bin/bh` to `launcher/bh-host-launch.new`, rename
-the current `bh-host-launch` to `bh-host-launch.previous`, rename the new file into place.
-Promotion comes last and is not recorded. A crash after (1) is repaired by the `confirmed` row of
-the reconcile table; a crash during (3) leaves the old launcher in place (or a leftover `.new`,
-which the next writer overwrites). The `confirmed` row therefore also promotes when
-`launcher/bh-host-launch` differs byte for byte from `current/bin/bh` and `current` is sealed.
-`rename(2)` replaces a
-symlink atomically on Linux and macOS.
+the current `bh-host-launch` to `bh-host-launch.previous`, rename the new file into place;
+(4) write `launcher/promoted` (the record's `nonce`, 32 hex digits, no newline) through
+`launcher/promoted.new` and a rename. A crash after (1) is repaired by the `confirmed` row of the
+reconcile table; a crash during (3) leaves the old launcher in place (or a leftover `.new`, which
+the next writer overwrites); a crash after (3) and before (4) leaves `promoted` stale, so the
+`confirmed` row promotes again, which is idempotent.
+
+**Promotion is recorded per nonce.** `launcher/promoted` holds the nonce of the switch whose
+launcher is installed. The `confirmed` row promotes only when `launcher/promoted` is absent or
+holds a different nonce than the record, `current` is sealed, and the seal passes the rule
+`confirm` itself applies (`artifact_verified` is true, or `allow_unverified_launcher` is true on a
+non-frame host). It is skipped in the "neither `from` nor `to`" row. `launcher-restore` puts
+`bh-host-launch.previous` back and writes the record's current nonce into `launcher/promoted`, so
+neither the next start nor a `reconcile` call undoes the restore; the next `confirm` promotes
+again.
+
+`rename(2)` replaces a symlink atomically on Linux and macOS.
 
 ## Reconcile
 
@@ -234,7 +246,8 @@ is **unreadable**, and an unreadable record is treated as an unconfirmed switch:
 - a new `switch` refuses;
 - `status` says the record is unreadable and prints the recovery: check which release `current`
   names, then move `switch.json` aside (for example to `switch.json.bad`) to mean "no switch", or
-  run `bh-host-launch reconcile` once a release that understands the format is `current`;
+  run `$BH_HOME/launcher/bh-host-launch reconcile` once `launcher-restore` or a `confirm` has put
+  a launcher there that understands the format;
 - the launcher runs `current` and does not roll back, with the same capped exponential backoff it
   uses outside a switch.
 
@@ -270,7 +283,10 @@ reported, never blocking). Top-level `format` is `1` when present and `1` when a
 `tests/test_host_runtime_spec.py` validates every example against its schema (valid pass, invalid
 fail), checks the documented defaults against the schema's, and checks this page names every
 state, reason, file and knob. The Rust pointer primitive (the only writer) and the Python reader
-load the same schemas and
-examples, and the cross-language contract test has the Rust writer produce fixture trees that the
-Python reader must read, and the Python reader's repair requests must leave unchanged (ADR
-Decision 9).
+load the same schemas and examples. The cross-language contract test has the Rust writer produce
+fixture trees that the Python reader must read, and the Python reader's repair requests must leave
+unchanged (ADR Decision 9).
+
+The patterns anchor with `^` and `$`, and Python's `re.search` lets `$` match before a trailing
+newline, so every pattern-checked string (version, timestamp, digest, nonce) also carries a
+`not: {pattern: "\\s"}` guard; Rust and Python therefore agree on `"0.45.0\n"`.

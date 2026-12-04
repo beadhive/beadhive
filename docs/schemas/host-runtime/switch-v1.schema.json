@@ -23,7 +23,10 @@
     "nonce": {
       "type": "string",
       "pattern": "^[0-9a-f]{32}$",
-      "description": "128 random bits as 32 lowercase hex digits, fresh for each switch. Half of the compare-and-set key."
+      "description": "128 random bits as 32 lowercase hex digits, fresh for each switch. Half of the compare-and-set key.",
+      "not": {
+        "pattern": "\\s"
+      }
     },
     "from": {
       "$ref": "#/$defs/version",
@@ -86,7 +89,7 @@
           "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
         }
       ],
-      "description": "Why the state was entered. Named reasons are listed in docs/HOST-RUNTIME.md; the set is open for gate failure causes the gate beads name."
+      "description": "Why the state was entered. Named reasons are listed in docs/HOST-RUNTIME.md; the set is open for gate failure causes the gate beads name. In state held the reason is exactly gate-timeout or rollback-refused."
     },
     "held_since": {
       "$ref": "#/$defs/timestamp",
@@ -130,7 +133,10 @@
         ],
         "properties": {
           "reason": {
-            "type": "string"
+            "enum": [
+              "gate-timeout",
+              "rollback-refused"
+            ]
           }
         }
       },
@@ -262,12 +268,18 @@
     "version": {
       "type": "string",
       "pattern": "^[0-9]+(\\.[0-9]+)*((a|b|rc)[0-9]+)?(\\.post[0-9]+)?(\\.dev[0-9]+)?(\\+[a-z0-9]+(\\.[a-z0-9]+)*)?$",
-      "description": "Canonical PEP 440 release version, the <v> of releases/<v>. Rejects empty, '.', '..', whitespace and separators."
+      "description": "Canonical PEP 440 release version, the <v> of releases/<v>. Rejects empty, '.', '..', whitespace and separators.",
+      "not": {
+        "pattern": "\\s"
+      }
     },
     "timestamp": {
       "type": "string",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
-      "description": "RFC 3339 UTC, whole seconds, trailing Z."
+      "description": "RFC 3339 UTC, whole seconds, trailing Z.",
+      "not": {
+        "pattern": "\\s"
+      }
     }
   }
 }

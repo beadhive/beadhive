@@ -159,3 +159,24 @@ def test_spec_states_the_single_writer_and_fail_closed_rules() -> None:
     assert "fail closed" in _SPEC
     assert "`held_since`" in _SPEC
     assert "Report, do not repair" in _SPEC
+
+
+def test_spec_records_launcher_promotion_per_nonce() -> None:
+    assert "launcher/promoted" in _SPEC
+    assert "`launcher-restore`" in _SPEC
+    assert "$BH_HOME/launcher/bh-host-launch" in _SPEC
+
+
+def test_every_pattern_string_has_a_whitespace_guard() -> None:
+    for name, path in (
+        ("switch", ("properties", "nonce")),
+        ("switch", ("$defs", "version")),
+        ("switch", ("$defs", "timestamp")),
+        ("release-seal", ("$defs", "digest")),
+        ("release-seal", ("$defs", "version")),
+        ("release-seal", ("$defs", "timestamp")),
+    ):
+        node = _schema(name)
+        for key in path:
+            node = node[key]
+        assert node["not"] == {"pattern": "\\s"}, (name, path)
