@@ -548,8 +548,9 @@ class HqRuntimeStatements:
         return self._count(EVIDENCE_SQL.format(evidence=evidence), tuple(values))
 
     def evidence_release(self, evidence: str) -> Any:
-        """``(epoch, release_id, release_digest, status, measured_at)`` of the one evidence
-        row, or ``None``: the release the frame last attested, for the operator's reader check."""
+        """``(epoch, release_id, release_digest, status, measured_at, evidence_age_us)`` of the
+        one evidence row, or ``None``: the release the frame last attested, for the operator's
+        reader check. ``evidence_age_us`` is the server-clock age of ``measured_at``."""
         return self._one(READ_EVIDENCE_SQL.format(evidence=evidence))
 
     def eligibility(
