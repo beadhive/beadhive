@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from datetime import UTC, datetime
 
 from . import hq_authority_enforce
 from . import hq_authority_guard as guard
@@ -359,9 +358,10 @@ class SqlRuntimeOperator:
         Three carriers, each bound to the exact committed incarnation (bh-gq3um, bh-61i4p):
 
         * session evidence, only when its row is for the grant's epoch, measured, AND fresh by
-          the committed ``hq_liveness_policy`` ``evidence_ttl_s`` (:func:`_evidence_fresh`). A
-          stale row (for example one left behind after a frame moved to hq-service) never wins;
-          the next carrier is consulted instead;
+          the committed ``hq_liveness_policy`` ``evidence_ttl_s``, aged by the server's clock
+          (:func:`_evidence_fresh`). A stale row (for example one left behind after a frame
+          moved to hq-service) never wins; the next carrier is consulted instead, so an older
+          accepted signed beat of the same incarnation can then attest the release;
         * the newest signed heartbeat in the incarnation's own inbox;
         * on a service route (no signed inbox: it renews through hq-service), the newest
           ACCEPTED beat: the ``hq_live_receipts`` row on the ``hq_live_floors`` floor, verified
@@ -382,7 +382,8 @@ class SqlRuntimeOperator:
                 and row[0] == epoch
                 and row[1]
                 and row[4] is not None  # measured: the seeded row is unmeasured (NULL stamp)
-                and _evidence_fresh(sql, row[4], head=head, now=now)
+                and len(row) > 5
+                and _evidence_fresh(sql, row[5], head=head)
             ):
                 return str(row[1])
         if routed_to_inbox(route.inbox_table, route.principal, route.epoch):
@@ -959,32 +960,23 @@ class SqlRuntimeOperator:
 _MAX_TTL_SECONDS = 7 * 24 * 3600
 
 
-def _stamp_seconds(value) -> float | None:
-    """A server ``DATETIME(6)`` stamp (naive UTC, as ``UTC_TIMESTAMP(6)`` writes it) as POSIX
-    seconds, or ``None`` when it is not a stamp."""
-    if isinstance(value, str):
-        try:
-            value = datetime.fromisoformat(value)
-        except ValueError:
-            return None
-    if not isinstance(value, datetime):
-        return None
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.timestamp()
+def _evidence_fresh(sql, age_us, *, head) -> bool:
+    """Whether an evidence row is within the committed ``evidence_ttl_s``.
 
-
-def _evidence_fresh(sql, measured_at, *, head, now) -> bool:
-    """Whether an evidence row's ``measured_at`` is within the committed ``evidence_ttl_s``.
-
-    The TTL is the operator's committed ``hq_liveness_policy`` row (``AS OF head`` when given);
-    an absent, ambiguous or out-of-range policy, an unreadable stamp, or a stamp more than
-    :data:`~beadhive.hq_sql_runtime.SIGNED_LIVENESS_SKEW_SECONDS` in the reader's future is
-    not fresh. ``now`` is the operator's clock, so a test pins it."""
+    ``age_us`` is the row's age by the HQ server's own clock, taken in the same read as the row
+    (``TIMESTAMPDIFF(MICROSECOND, measured_at, UTC_TIMESTAMP(6))``, as the eligibility
+    statement takes it), so an operator clock running behind cannot make a stale row fresh
+    again (bh-uelcyl). The TTL is the operator's committed ``hq_liveness_policy`` row (``AS OF
+    head`` when given); an absent, ambiguous or out-of-range policy, an unreadable age, or a
+    stamp more than :data:`~beadhive.hq_sql_runtime.SIGNED_LIVENESS_SKEW_SECONDS` in the
+    server's future is not fresh. The fake SQL adapter pins the server age in tests."""
     from .hq_sql_runtime import SIGNED_LIVENESS_SKEW_SECONDS
 
-    stamp = _stamp_seconds(measured_at)
-    if stamp is None:
+    if isinstance(age_us, bool):
+        return False
+    try:
+        age = int(age_us)
+    except (TypeError, ValueError):
         return False
     rows = list(sql.liveness_policy(at=head) or ())
     if len(rows) != 1:
@@ -992,8 +984,7 @@ def _evidence_fresh(sql, measured_at, *, head, now) -> bool:
     ttl = rows[0][1]
     if type(ttl) is not int or not 1 <= ttl <= _MAX_TTL_SECONDS:
         return False
-    age = now - stamp
-    return -SIGNED_LIVENESS_SKEW_SECONDS <= age < ttl
+    return -SIGNED_LIVENESS_SKEW_SECONDS * 1_000_000 <= age < ttl * 1_000_000
 
 
 def _accepted_beat_release(sql, route, record) -> str | None:

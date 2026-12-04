@@ -3,7 +3,8 @@
 Real Ed25519 signed beats and the real verifier; the SQL connection is a fake. Session evidence
 (only while fresh, bh-61i4p), the newest verified signed beat, and a service route's newest
 accepted beat (bh-gq3um) count, only for the grant's current incarnation. The operator clock is
-pinned to ``NOW``; nothing sleeps. No network.
+pinned to ``NOW``, and so is the fake server clock that ages evidence rows (bh-uelcyl) unless a
+test skews one against the other; nothing sleeps. No network.
 """
 
 from __future__ import annotations
@@ -60,6 +61,9 @@ class Fleet:
         self.floors = {}
         self.receipts = {}
         self.policy = [POLICY]
+        #: The HQ server's ``UTC_TIMESTAMP(6)``: evidence ages are taken against it, never
+        #: against the operator's clock.
+        self.server_now = NOW
 
     def add(
         self,
@@ -183,8 +187,19 @@ class FakeSql:
         return {n for n in names if any(n in s for s in self.fleet.present.values())}
 
     def evidence_release(self, table):
+        """The row plus ``TIMESTAMPDIFF(MICROSECOND, measured_at, UTC_TIMESTAMP(6))`` by the
+        fake server clock (``NULL`` while unmeasured), as the Dolt statement reads it."""
         self.reads.append(("evidence", table))
-        return self.fleet.evidence.get(table)
+        row = self.fleet.evidence.get(table)
+        if row is None:
+            return None
+        measured = row[4]
+        age_us = (
+            None
+            if measured is None
+            else round((self.fleet.server_now - measured.replace(tzinfo=UTC).timestamp()) * 1e6)
+        )
+        return (*row, age_us)
 
     def inbox_heartbeats(self, table):
         self.reads.append(("inbox", table))
@@ -342,6 +357,35 @@ def test_stale_evidence_row_yields_to_the_accepted_beat(monkeypatch, tmp_path):
         _measured(3600),
     )
     assert read(monkeypatch, fleet) == {("moved", "active"): "0.30.1"}
+
+
+def test_evidence_freshness_is_judged_by_the_server_clock_not_the_operator(monkeypatch, tmp_path):
+    # bh-uelcyl: an operator clock running behind must not make a stale row fresh again, and
+    # one running ahead must not make a fresh row stale. Only the server-side age counts.
+    fleet = Fleet(tmp_path)
+    fleet.add("stale", carrier="session", release="0.29.1", evidence_age=POLICY[1] + 100)
+    fleet.add("fresh", carrier="session", release="0.29.1", evidence_age=60)
+    for skew in (-(POLICY[1] + 3600), -500, 0, 500, POLICY[1] + 3600):
+        operator, _sql = operator_for(monkeypatch, fleet)
+        operator.clock = lambda skew=skew: NOW + skew
+        found = operator.attested_releases(fleet.state, expected_revision="head")
+        assert found == {("fresh", "active"): "0.29.1"}, skew
+
+
+def test_server_clock_alone_moves_evidence_across_the_ttl(monkeypatch, tmp_path):
+    fleet = Fleet(tmp_path)
+    fleet.add("factory", carrier="session", release="0.29.1", evidence_age=60)
+    assert read(monkeypatch, fleet) == {("factory", "active"): "0.29.1"}
+    fleet.server_now = NOW + POLICY[1]  # the row is now 960 s old on the server
+    assert read(monkeypatch, fleet) == {}
+
+
+def test_evidence_without_a_server_age_is_unknown(monkeypatch, tmp_path):
+    fleet = Fleet(tmp_path)
+    fleet.add("factory", carrier="session", release="0.29.1")
+    operator, sql = operator_for(monkeypatch, fleet)
+    monkeypatch.setattr(sql, "evidence_release", lambda table: (*fleet.evidence[table], None))
+    assert operator.attested_releases(fleet.state, expected_revision="head") == {}
 
 
 def test_evidence_without_a_valid_policy_is_unknown(monkeypatch, tmp_path):
