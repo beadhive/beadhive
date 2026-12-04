@@ -1791,7 +1791,54 @@ class SqlControlPlane:
     def observe(self, manifest, *, now=None, observer_dir=None):
         if observer_dir is not None:
             raise ControlPlaneError("SQL observer storage is protected server-local custody")
+        peer = self._peer_observation(manifest, now=now)
+        if peer is not None:
+            return peer
         return self.read_eligibility(manifest, now=now)[2]
+
+    def _peer_observation(self, manifest, *, now=None):
+        """Another frame's display liveness from hq-service's rows (bh-gq3um), or ``None``
+        when `manifest` is this host's own incarnation (its registry route is this binding's
+        principal), which keeps the full eligibility composite.
+
+        The composite reads only this host's own principal, so every other frame used to fail
+        its identity check and show stale with no LAST_SEEN. A frame that renews through
+        hq-service is judged on its ``hq_live_incarnations`` row
+        (:func:`beadhive.hq_sql_peer_liveness.judge`); a frame without one stays unavailable,
+        with that reason. Read-only and never used to admit a write."""
+        import math
+
+        from .hq_sql_peer_liveness import judge
+
+        at = self.clock() if now is None else now
+        if type(at) not in (int, float) or not math.isfinite(at):
+            raise ControlPlaneError("eligibility clock invalid")
+        try:
+            read = self._runtime_authority().read_peer_liveness(
+                manifest.frame_id,
+                manifest.host_id,
+                manifest.instance_ref,
+                enforce=authority_enforced(),
+            )
+            if read is None:
+                return None
+            route, slot, record, live, policy = read
+            if getattr(manifest, "beadyard_id", None) != record["authority"].get("beadyard_id"):
+                raise ControlPlaneError("frame belongs to a different beadyard")
+            if live is None:
+                raise ControlPlaneError("frame has no hq-service liveness row")
+            return judge(
+                live,
+                policy,
+                now=at,
+                principal=route.principal,
+                epoch=route.epoch,
+                candidate=slot == "candidate",
+            )
+        except ValueError as exc:
+            if isinstance(exc, ControlPlaneError):
+                raise
+            raise ControlPlaneError(f"qualified SQL peer liveness unavailable: {exc}") from None
 
     def watch_state(self, frame):
         try:

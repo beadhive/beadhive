@@ -385,6 +385,22 @@ class HqRuntimeStatements:
             tuple(values),
         )
 
+    def live_incarnation(self, principal: str, epoch: int) -> Any:
+        """``(renewed_at, measured_at, evidence_status)`` of hq-service's liveness row for one
+        incarnation (``hq_live_incarnations``, server-clock POSIX seconds), or ``None``."""
+        return self._one(
+            "SELECT renewed_at,measured_at,evidence_status FROM hq_live_incarnations "
+            "WHERE principal=%s AND epoch=%s",
+            (principal, epoch),
+        )
+
+    def live_liveness_policy(self) -> Any:
+        """hq-service's ``(session_ttl_s, evidence_ttl_s)`` row (``hq_live_liveness_policy``),
+        or ``None``."""
+        return self._one(
+            "SELECT session_ttl_s,evidence_ttl_s FROM hq_live_liveness_policy WHERE singleton_id=1"
+        )
+
     def floor(self, frame: str, holder: str, epoch: int) -> Any:
         """``(sequence, digest, first_seen)`` of the accepted floor, or ``None``."""
         return self._one(_FLOOR_ROW, (frame, holder, epoch))
