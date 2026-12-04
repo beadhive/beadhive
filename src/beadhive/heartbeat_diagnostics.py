@@ -46,7 +46,8 @@ SAFE_MESSAGES = frozenset(
         "free sessions must be between zero and 1024",
         "free sessions exceed committed frame capacity",
         "installed package files unavailable; editable installs cannot attest",
-        "installed release differs from reviewed grant; operator upgrade required",
+        "installed release differs from reviewed grant; operator upgrade required "
+        "(see docs/design/frame-release-upgrade-runbook.md, Active frame release rotation)",
         "local host identity differs from current grant",
         "measured heartbeat requires SQL frame authority",
         "measured heartbeat unavailable; verify local configuration and SQL authority",

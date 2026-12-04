@@ -122,6 +122,19 @@ def test_install_drift_refuses_generation_and_send(plane, monkeypatch):
         report.send(plane)
 
 
+def test_non_admitted_release_refusal_points_at_the_rotation_runbook(plane, monkeypatch):
+    """bh-6ogc3: generation from a release the grant does not admit refuses, and says where
+    the rotation procedure lives instead of leaving the operator to retry."""
+    monkeypatch.setattr(
+        report, "installed_release", lambda: {"id": "0.21.2", "digest": "sha256:" + "b" * 64}
+    )
+    with pytest.raises(HeartbeatError) as refused:
+        report.generate(plane, free_sessions=0)
+    assert "docs/design/frame-release-upgrade-runbook.md" in str(refused.value)
+    assert "Active frame release rotation" in str(refused.value)
+    assert report.refusal_category(refused.value) == "release"
+
+
 def test_no_hives_is_not_conformant(plane, monkeypatch):
     monkeypatch.setattr(report.config, "load", lambda: {"host": {"frame_id": "factory"}})
     assert report.generate(plane).conformance.status == "non-conformant"
