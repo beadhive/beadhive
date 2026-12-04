@@ -13,6 +13,16 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.44.3 (2026-12-04)
+
+### Fix
+
+- **hq**: let a host pinned trusted learn a key-less trusted fleet on the api route
+- **hq**: name the trusted pin when a signed api host refuses an unsigned authority
+- **hq**: show other frames fresh in host list from hq-service liveness
+- **hq**: attest a service-route frame's release and require fresh session evidence
+- **heartbeat**: point a non-admitted release refusal at the rotation runbook
+
 ## v0.44.2 (2026-12-04)
 
 ### Fix
