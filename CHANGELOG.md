@@ -13,6 +13,12 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.44.2 (2026-12-04)
+
+### Fix
+
+- **hq**: take a frame's principal from hq-service and honour principals_kept on rebind
+
 ## v0.44.1 (2026-12-03)
 
 ### Fix

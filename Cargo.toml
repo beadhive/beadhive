@@ -12,7 +12,7 @@ resolver = "2"
 # One version for the wheel and the crate (ADR Decision 6): commitizen bumps this line with
 # pyproject.toml (`version_files`), the release hook refreshes Cargo.lock, and
 # `scripts/sync-shim-version.py --check` fails on any drift. Do not hand-edit it.
-version = "0.44.1"
+version = "0.44.2"
 edition = "2021"
 rust-version = "1.97"
 license = "MIT"
