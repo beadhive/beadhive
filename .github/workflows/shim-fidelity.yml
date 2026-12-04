@@ -5,7 +5,9 @@ name: shim-fidelity
 # whether the shim `exec`s (the Unix default) or spawns and waits (BH_SHIM_SPAWN=1, the
 # Windows path). `crates/beadhive/tests/fidelity.rs` runs every observation both ways and
 # against the payload entry point itself. macOS reports signal origin differently from Linux
-# (si_code is not reliable there), so the macOS leg is the one that proves the handler.
+# (si_code is not reliable there), so the macOS leg is the one that proves the handler. The
+# same legs run the host runtime release pointer (`bh-host-launch`), whose fsync is
+# F_FULLFSYNC on macOS.
 #
 # Triggers are narrow on purpose: a change to the shim crate or this file, or a manual run
 # (`gh workflow run shim-fidelity.yml --ref <branch>`), which is how a branch is rehearsed.
@@ -60,3 +62,8 @@ jobs:
         run: cargo test -p beadhive --test fidelity --locked -- --test-threads 4
       - name: Shim unit and forwarding tests
         run: cargo test -p beadhive --lib --test forward --test payload --test uv --locked -- --test-threads 4
+      # The host runtime release pointer (bh-fnxq4y, docs/HOST-RUNTIME.md): real rename(2),
+      # flock and F_FULLFSYNC on macOS, `bh-host-launch` subcommands on a scratch BH_HOME, and
+      # the shim's `.inuse` hold across exec. The unit half runs in the step above (--lib).
+      - name: Release pointer and .inuse
+        run: cargo test -p beadhive --test runtime --test wheel --locked -- --test-threads 4

@@ -1,0 +1,300 @@
+//! `bh-host-launch <subcommand>` end to end: the built binary, invoked under the
+//! launcher's name, on a scratch `BH_HOME` (never the real one) with a cleared
+//! environment. Release directories are fakes whose `bin/bh` is a shell script standing
+//! in for `bh config validate`. Unix only.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
+use support::{spawning, stderr, stdout, write_script};
+
+/// `value` at a JSON pointer, `Null` when absent (indexing is denied, even in tests).
+fn at<'a>(value: &'a Value, pointer: &str) -> &'a Value {
+    value.pointer(pointer).unwrap_or(&Value::Null)
+}
+
+struct Host {
+    root: PathBuf,
+    home: PathBuf,
+    launcher: PathBuf,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+const SEAL: &str = r#"{"format": 1, "version": "VERSION", "wire_release": "2.39.0", "measured_digest": "1111111111111111111111111111111111111111111111111111111111111111", "artifact_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "target": "x86_64-unknown-linux-gnu", "artifact_verified": false, "extras": [], "catalog_row": null, "sealed_at": "2026-12-04T19:30:00Z"}"#;
+
+impl Host {
+    fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("runtime-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let launcher = root.join(beadhive::LAUNCHER_NAME);
+        symlink(env!("CARGO_BIN_EXE_bh"), &launcher).unwrap();
+        Self {
+            root,
+            home,
+            launcher,
+        }
+    }
+
+    /// A sealed release whose `bh config validate` exits `validate`.
+    fn release(&self, v: &str, validate: i32) {
+        let dir = self.home.join("releases").join(v);
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        write_script(
+            &dir.join("bin").join("bh"),
+            &format!(
+                "#!/bin/sh\necho \"validate {v}: $*\"\n[ \"$1 $2\" = 'config validate' ] || exit 9\nexit {validate}\n"
+            ),
+        );
+        fs::write(dir.join(".inuse"), "").unwrap();
+        fs::write(dir.join(".bh-release"), SEAL.replace("VERSION", v)).unwrap();
+    }
+
+    fn run_as(&self, program: &Path, args: &[&str]) -> Output {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &self.root)
+            .env("BH_HOME", &self.home)
+            .stdin(Stdio::null());
+        spawning(|| cmd.output()).unwrap()
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.run_as(&self.launcher, args)
+    }
+
+    /// Runs with `--json` and parses stdout.
+    fn json(&self, args: &[&str], code: i32) -> Value {
+        let mut all = args.to_vec();
+        all.push("--json");
+        let out = self.run(&all);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {}", stderr(&out));
+        serde_json::from_str(&stdout(&out))
+            .unwrap_or_else(|e| panic!("{args:?}: stdout is not JSON ({e}): {}", stdout(&out)))
+    }
+
+    fn link(&self, name: &str) -> Option<String> {
+        fs::read_link(self.home.join(name))
+            .ok()
+            .map(|p| p.display().to_string())
+    }
+}
+
+#[test]
+fn usage_and_the_launcher_name() {
+    let host = Host::new("usage");
+    let out = host.run(&[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("no subcommand"), "{}", stderr(&out));
+    for bad in [
+        &["bogus"][..],
+        &["switch"],
+        &["status", "--nonce", "x"],
+        &["prune", "--frob"],
+    ] {
+        assert_eq!(host.run(bad).status.code(), Some(2), "{bad:?}");
+    }
+    let out = host.run(&["help"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(stdout(&out).contains("reconcile"));
+    // `bh-host-launch.previous` is the launcher too (launcher-restore puts it back).
+    let previous = host
+        .root
+        .join(format!("{}.previous", beadhive::LAUNCHER_NAME));
+    symlink(env!("CARGO_BIN_EXE_bh"), &previous).unwrap();
+    let out = host.run_as(&previous, &["status", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(beadhive::is_launcher(previous.as_os_str()));
+    assert!(!beadhive::is_launcher("bh".as_ref()));
+}
+
+#[test]
+fn a_manual_switch_end_to_end() {
+    let host = Host::new("flow");
+    host.release("1.0.0", 0);
+    host.release("2.0.0", 0);
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/record_status"), "absent");
+    assert_eq!(at(&status, "/frame"), false);
+
+    // First pointer: current only, no record, the target's binary as the launcher.
+    let out = host.json(&["switch", "1.0.0"], 0);
+    assert_eq!(at(&out, "/action"), "first-pointer");
+    assert_eq!(host.link("current").as_deref(), Some("releases/1.0.0"));
+    assert!(!host.home.join("switch.json").exists());
+    let launcher = host.home.join("launcher").join(beadhive::LAUNCHER_NAME);
+    assert_eq!(
+        fs::read(&launcher).unwrap(),
+        fs::read(host.home.join("releases/1.0.0/bin/bh")).unwrap()
+    );
+
+    // A switch: pending, current on 2.0.0.
+    let out = host.json(&["switch", "2.0.0"], 0);
+    assert_eq!(at(&out, "/action"), "switched");
+    let nonce = at(&out, "/record/nonce").as_str().unwrap().to_string();
+    assert_eq!(nonce.len(), 32);
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/record/state"), "pending");
+    assert_eq!(at(&status, "/reconcile/row"), "in-progress");
+    assert_eq!(at(&status, "/unconfirmed"), true);
+
+    // A stale compare-and-set key writes nothing.
+    let out = host.json(&["confirm", "--nonce", &"f".repeat(32)], 3);
+    assert_eq!(at(&out, "/error"), "conflict");
+    let out = host.json(&["hold", "--state", "held"], 3);
+    assert_eq!(at(&out, "/ok"), false);
+
+    // Rollback: from's check passes (its output goes to stderr, not the JSON on stdout).
+    let out = host.run(&[
+        "rollback", "--json", "--nonce", &nonce, "--state", "pending",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("validate 1.0.0: config validate"),
+        "{}",
+        stderr(&out)
+    );
+    let parsed: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(at(&parsed, "/action"), "rolled-back");
+    assert_eq!(host.link("current").as_deref(), Some("releases/1.0.0"));
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/record/reason"), "operator-rollback");
+    // Nothing to roll back now.
+    host.json(&["rollback"], 1);
+
+    // Switch again, hold, then confirm by hand.
+    host.json(&["switch", "2.0.0"], 0);
+    let out = host.json(&["hold"], 0);
+    assert_eq!(at(&out, "/action"), "held");
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/record/reason"), "gate-timeout");
+    let out = host.json(&["confirm"], 0);
+    assert_eq!(at(&out, "/action"), "confirmed");
+    assert_eq!(host.link("previous").as_deref(), Some("releases/1.0.0"));
+    // A sub-epic A seal is unverified: no promotion, the bootstrap launcher stays.
+    assert_eq!(at(&out, "/promoted"), false);
+    assert!(!host.home.join("launcher/promoted").exists());
+
+    // Reconcile has nothing to do; prune keeps current and previous.
+    let out = host.json(&["reconcile"], 0);
+    assert_eq!(at(&out, "/row"), "settled");
+    host.release("0.9.0", 0);
+    fs::write(host.home.join("runtime.json"), r#"{"keep": 0}"#).unwrap();
+    let out = host.json(&["prune", "--dry-run"], 0);
+    assert_eq!(at(&out, "/releases/0.9.0"), "would delete");
+    assert_eq!(at(&out, "/releases/1.0.0"), "kept: protected");
+    assert_eq!(at(&out, "/releases/2.0.0"), "kept: protected");
+    let out = host.json(&["prune"], 0);
+    assert_eq!(*at(&out, "/deleted"), serde_json::json!(["0.9.0"]));
+    assert!(!host.home.join("releases/0.9.0").exists());
+
+    // The human status names the state.
+    let out = host.run(&["status"]);
+    assert!(
+        stdout(&out).contains("confirmed 1.0.0 -> 2.0.0"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn a_pre_contract_from_that_exits_1_does_not_block_the_rollback() {
+    let host = Host::new("precontract");
+    host.release("1.0.0", 1);
+    host.release("2.0.0", 0);
+    host.json(&["switch", "1.0.0"], 0);
+    host.json(&["switch", "2.0.0"], 0);
+    let out = host.json(
+        &[
+            "rollback",
+            "--reason",
+            "crash-loop",
+            "--check-timeout",
+            "30",
+        ],
+        0,
+    );
+    let notes = at(&out, "/notes").to_string();
+    assert!(notes.contains("warning"), "{notes}");
+    assert_eq!(host.link("current").as_deref(), Some("releases/1.0.0"));
+}
+
+#[test]
+fn a_frame_host_refuses_switch_and_rollback() {
+    let host = Host::new("frame");
+    host.release("1.0.0", 0);
+    host.release("2.0.0", 0);
+    fs::write(
+        host.home.join("config.yaml"),
+        "host:\n  frame_id: frame-test\n",
+    )
+    .unwrap();
+    let out = host.json(&["switch", "2.0.0"], 5);
+    assert_eq!(at(&out, "/error"), "frame");
+    assert!(at(&out, "/message").as_str().unwrap().contains("rollout"));
+    host.json(&["rollback"], 5);
+    host.json(&["prune"], 5);
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/frame"), true);
+    assert!(!host.home.join("current").exists());
+    assert!(
+        !host.home.join("launcher").exists(),
+        "no bootstrap on a frame"
+    );
+    // BH_CONFIG names another HOST config: no frame_id there, so not a frame.
+    fs::write(host.root.join("other.yaml"), "otel: {}\n").unwrap();
+    let mut cmd = Command::new(&host.launcher);
+    cmd.args(["status", "--json"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &host.root)
+        .env("BH_HOME", &host.home)
+        .env("BH_CONFIG", host.root.join("other.yaml"));
+    let out = spawning(|| cmd.output()).unwrap();
+    let status: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(at(&status, "/frame"), false);
+}
+
+#[test]
+fn an_unreadable_record_fails_closed_with_its_recovery() {
+    let host = Host::new("unreadable");
+    host.release("1.0.0", 0);
+    host.release("2.0.0", 0);
+    host.json(&["switch", "1.0.0"], 0);
+    fs::write(host.home.join("switch.json"), "{\"format\": 9}").unwrap();
+    for args in [
+        &["switch", "2.0.0"][..],
+        &["confirm"],
+        &["reconcile"],
+        &["prune"],
+    ] {
+        let out = host.run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(stderr(&out).contains("switch.json.bad"), "{}", stderr(&out));
+    }
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/record_status"), "unreadable");
+    assert_eq!(at(&status, "/unconfirmed"), true);
+    assert_eq!(
+        fs::read_to_string(host.home.join("switch.json")).unwrap(),
+        "{\"format\": 9}"
+    );
+}

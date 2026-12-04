@@ -106,6 +106,25 @@ impl WheelEnv {
         self.env.join("bin")
     }
 
+    /// Moves the environment to `$BH_HOME/releases/<version>/` with an `.inuse` and a
+    /// seal: a release-pointer release (docs/HOST-RUNTIME.md).
+    fn move_into_release(&mut self, version: &str) {
+        let release = self.home.join("releases").join(version);
+        fs::create_dir_all(release.parent().unwrap()).unwrap();
+        writing(|| fs::rename(&self.env, &release)).unwrap();
+        self.env = release;
+        fs::write(self.env.join(".inuse"), "").unwrap();
+        let digest = "1".repeat(64);
+        fs::write(
+            self.env.join(".bh-release"),
+            format!(
+                r#"{{"format": 1, "version": "{version}", "wire_release": "{}", "measured_digest": "{digest}", "artifact_sha256": "{digest}", "target": "t", "artifact_verified": false, "extras": [], "catalog_row": null, "sealed_at": "2026-12-04T19:30:00Z"}}"#,
+                beadhive::WIRE_RELEASE
+            ),
+        )
+        .unwrap();
+    }
+
     /// `program` in a cleared environment pointing at this fixture.
     fn command(&self, program: &Path) -> Command {
         let mut cmd = Command::new(program);
@@ -271,4 +290,41 @@ fn an_owner_of_another_version_is_refused_as_a_package_mismatch() {
         assert_eq!(wh.log("python.log"), Vec::<String>::new());
         wh.assert_no_bootstrapper();
     }
+}
+
+#[test]
+fn a_shim_in_a_release_holds_its_inuse_across_exec_so_prune_skips_it() {
+    // The payload (a fake python) runs prune on its own release while it runs: prune's
+    // non-blocking exclusive attempt on `.inuse` must fail, in exec and in spawn mode.
+    let mut wh = WheelEnv::new("inuse", &[(PACKAGE_VERSION, true)]);
+    wh.move_into_release(PACKAGE_VERSION);
+    fs::write(wh.home.join("runtime.json"), r#"{"keep": 0}"#).unwrap();
+    let launcher = wh.root.join(beadhive::LAUNCHER_NAME);
+    symlink(env!("CARGO_BIN_EXE_bh"), &launcher).unwrap();
+    write_script(
+        &wh.bin().join("python3.12"),
+        "#!/bin/sh\nexec \"$FAKE_LAUNCHER\" prune\n",
+    );
+    for spawn in ["0", "1"] {
+        let mut cmd = wh.command(&wh.bin().join("bh"));
+        cmd.env("FAKE_LAUNCHER", &launcher)
+            .env(beadhive::process::SPAWN_VAR, spawn);
+        let out = run(&mut cmd);
+        assert_eq!(out.status.code(), Some(0), "{spawn}: {}", stderr(&out));
+        assert!(
+            stdout(&out).contains(&format!("{PACKAGE_VERSION}: skipped: in use")),
+            "{spawn}: {}",
+            stdout(&out)
+        );
+        assert!(wh.env.join(".bh-release").exists());
+    }
+    // With nothing running from it, the same prune deletes it.
+    let out = run(wh.command(&launcher).arg("prune"));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains(&format!("{PACKAGE_VERSION}: deleted")),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!wh.env.exists());
 }
