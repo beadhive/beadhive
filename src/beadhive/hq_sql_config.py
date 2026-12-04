@@ -288,11 +288,15 @@ def _check_carrier(documents, *, version=None):
     for document in documents:
         if (
             not isinstance(document, FleetConfigDocument)
-            or not PATH.fullmatch(document.path)
-            or document.path in seen
+            or not isinstance(document.path, str)
             or not isinstance(document.content, str)
+            or document.path in seen
         ):
             raise SqlConfigError("invalid or duplicate configuration document")
+        if not PATH.fullmatch(document.path):
+            # The PATH allow-list is release-dependent: a document kind this release does not
+            # know (fleet.json was one, bh-vrqne) is a verdict on the config, not a storage fault.
+            raise SqlConfigDocumentInvalid("configuration document path not recognized")
         seen.add(document.path)
         size += len(document.path.encode()) + len(document.content.encode())
         if size > MAX_BYTES:

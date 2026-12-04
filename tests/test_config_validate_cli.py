@@ -167,20 +167,77 @@ def test_post_load_check_failure_is_not_a_schema_refusal(cfg_at, monkeypatch):
     assert result.exit_code == 70
 
 
-def test_sql_fleet_schema_refusal_exits_1_via_real_validator(monkeypatch):
-    """Real DocumentValidationError through the SQL validator, not a patched validator."""
-    from beadhive import hq_sql_config as hsc
+def _caught(fn):
+    """Run *fn* and return the exception it really raised."""
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001
+        return exc
+    raise AssertionError("expected a refusal")
+
+
+def _fleet_doc(path="fleet.yaml", content="bh_planted_unknown_key: 1\n"):
     from beadhive.hq_sql_config import FleetConfigDocument
 
-    with pytest.raises(hsc.SqlConfigDocumentInvalid):
-        hsc._validate((FleetConfigDocument("fleet.yaml", "bh_planted_unknown_key: 1\n"),))
-    monkeypatch.setattr(
-        config,
-        "load",
-        _raising_load(hsc.SqlConfigDocumentInvalid("fleet configuration invalid")),
+    return FleetConfigDocument(path, content)
+
+
+def _exit_code_for(monkeypatch, exc):
+    monkeypatch.setattr(config, "load", _raising_load(exc))
+    return runner.invoke(app, ["config", "validate"]).exit_code
+
+
+def test_sql_fleet_schema_refusal_exits_1_via_real_validator(monkeypatch):
+    from beadhive import hq_sql_config as hsc
+
+    exc = _caught(lambda: hsc._validate((_fleet_doc(),)))
+    assert isinstance(exc, hsc.SqlConfigDocumentInvalid)
+    assert _exit_code_for(monkeypatch, exc) == 1
+
+
+def test_sql_read_path_schema_refusal_exits_1(monkeypatch):
+    """The reader's `_committed` re-raise site, driven with a real stored fleet document."""
+    import hashlib
+
+    from beadhive import hq_sql_config as hsc
+
+    content = "bh_planted_unknown_key: 1\n"
+    row = (
+        "fleet.yaml",
+        0,
+        hsc._kind("fleet.yaml"),
+        content,
+        hashlib.sha256(content.encode()).hexdigest(),
     )
-    result = runner.invoke(app, ["config", "validate"])
-    assert result.exit_code == 1
+
+    class _Sql:
+        def config_meta_at(self, head):
+            return [(1, 1, "backend", "gen", 1, "pub", "digest", 1)]
+
+        def config_documents_at(self, head):
+            return [row]
+
+    monkeypatch.setattr(hsc, "runtime_statements", lambda cursor: _Sql())
+    exc = _caught(lambda: hsc.SqlFleetConfigRevisionStore._committed(object(), "head"))
+    assert isinstance(exc, hsc.SqlConfigDocumentInvalid)
+    assert _exit_code_for(monkeypatch, exc) == 1
+
+
+def test_sql_unknown_document_kind_is_a_schema_refusal(monkeypatch):
+    from beadhive import hq_sql_config as hsc
+
+    exc = _caught(lambda: hsc._validate((_fleet_doc(), _fleet_doc("future-kind.json", "{}"))))
+    assert isinstance(exc, hsc.SqlConfigDocumentInvalid)
+    assert _exit_code_for(monkeypatch, exc) == 1
+
+
+def test_sql_duplicate_and_empty_carriers_stay_inconclusive(monkeypatch):
+    from beadhive import hq_sql_config as hsc
+
+    for docs in ((_fleet_doc("fleet.yaml", "a: 1\n"), _fleet_doc("fleet.yaml", "a: 1\n")), ()):
+        exc = _caught(lambda docs=docs: hsc._validate(docs))
+        assert type(exc) is hsc.SqlConfigError
+        assert _exit_code_for(monkeypatch, exc) == 75
 
 
 def test_sql_integrity_refusal_stays_inconclusive(monkeypatch):

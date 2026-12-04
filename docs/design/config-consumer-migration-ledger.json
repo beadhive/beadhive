@@ -469,28 +469,28 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 177,
+        "line": 186,
         "path": "tests/test_config_validate_cli.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 189,
+        "line": 246,
         "path": "tests/test_config_validate_cli.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 198,
+        "line": 255,
         "path": "tests/test_config_validate_cli.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 210,
+        "line": 267,
         "path": "tests/test_config_validate_cli.py",
         "target": "beadhive.config.load"
       },
