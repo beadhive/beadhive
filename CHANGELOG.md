@@ -13,6 +13,13 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.44.4 (2026-12-04)
+
+### Fix
+
+- **hq**: refuse an unsigned api authority with the trusted-pin text even without an operator key
+- **hq**: judge session-evidence freshness by server time in the SQL reader guard
+
 ## v0.44.3 (2026-12-04)
 
 ### Fix
