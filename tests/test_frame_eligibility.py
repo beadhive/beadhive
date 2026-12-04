@@ -317,6 +317,9 @@ def test_invalid_eviction_threshold_denies(tmp_path, threshold):
 
 
 def test_cli_uses_same_explanations(candidate, tmp_path, monkeypatch):
+    import json
+
+    from beadhive import host_cli, process_versions
     from beadhive.cli import app
 
     frame, facts = candidate
@@ -327,9 +330,18 @@ def test_cli_uses_same_explanations(candidate, tmp_path, monkeypatch):
     monkeypatch.setattr(
         policy, "load_facts", lambda *a, **kw: replace(facts, dispatch_enabled=False)
     )
+    # bh-3n5p1h: for this host it also names a unit on an older release than the CLI.
+    monkeypatch.setattr(host_cli, "_this_host_id", lambda: "host")
+    stale = process_versions.Finding("unit", "dev.beadhive.heartbeat.plist", "0.42.5", "via x")
+    monkeypatch.setattr(process_versions, "stale", lambda **_kwargs: [stale])
+    monkeypatch.setattr(process_versions, "installed_version", lambda: "0.44.3")
+    named = "dev.beadhive.heartbeat.plist runs 0.42.5, older than the installed CLI 0.44.3"
     for suffix in [[], ["--json"]]:
         result = CliRunner().invoke(app, ["host", "eligible", "host", *suffix])
         assert result.exit_code == 1 and "dispatch_enabled" in result.output
+        assert named in result.output
+    (line,) = json.loads(result.stdout)["stale_processes"]
+    assert named in line
 
 
 @pytest.mark.parametrize(

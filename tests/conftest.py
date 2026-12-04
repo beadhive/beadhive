@@ -53,6 +53,27 @@ def _no_host_path_duplicate_scan(
 
 
 @pytest.fixture(autouse=True)
+def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> None:
+    """Keep the stale-process scan (bh-3n5p1h) off this host's real units, process records and
+    HQ: ``bh doctor`` / ``bh host eligible`` and a fleet ``config set`` read none of them in a
+    test. Records follow ``BH_HOME`` when a test sets it; tests of the scan pass their own dirs."""
+    from pathlib import Path
+
+    from beadhive import fleet_reader_guard, process_versions
+
+    scratch = tmp_path_factory.mktemp("process-versions")
+    monkeypatch.setattr(process_versions, "_systemd_dir", lambda: scratch / "systemd")
+    monkeypatch.setattr(process_versions, "_launchd_dir", lambda: scratch / "LaunchAgents")
+    monkeypatch.setattr(process_versions, "_system_dir", lambda: scratch / "system")
+    monkeypatch.setattr(
+        process_versions,
+        "_default_home",
+        lambda: Path(os.environ["BH_HOME"]) if os.environ.get("BH_HOME") else scratch / "home",
+    )
+    monkeypatch.setattr(fleet_reader_guard, "fleet_readers", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """The hives-ready remeasure (bh-7akxs) never retries or waits in a test by default; a test of
     the retry sets the env itself and injects a fake sleeper."""

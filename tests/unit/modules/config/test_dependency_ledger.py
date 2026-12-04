@@ -100,7 +100,7 @@ def test_dependency_ledger_records_indirect_adapter_patch_points_exactly(built):
         and point["target"] == "beadhive.config.load_host"
         and point["kind"] == "direct-facade"
     }
-    assert eligibility_host_patches == {96, 181, 183, 185, 200, 217, 228, 325, 420}
+    assert eligibility_host_patches == {96, 181, 183, 185, 200, 217, 228, 328, 432}
     expected = {
         (
             "tests/test_structural_facade_contracts.py",

@@ -214,12 +214,15 @@ def test_docstring_documents_start_stop_and_verify():
 
 @pytest.fixture
 def installing(monkeypatch, tmp_path):
-    """An installing environment: HOME, BH_HOME, PATH from the operator's shell."""
+    """An installing environment: HOME, BH_HOME, PATH from the operator's shell, and the
+    stable entry-point directory units run through."""
     from beadhive import heartbeat_report
 
     home = tmp_path / "operator-home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", "/opt/bh/bin:/usr/bin")
+    monkeypatch.setenv("BH_UNIT_BIN_DIR", "/opt/stable/bin")
+    monkeypatch.delenv("BH_UNIT_PATH_EXTRA", raising=False)
     monkeypatch.delenv("GIT_WORKSPACE", raising=False)
     monkeypatch.setattr(heartbeat_report, "bh_home", lambda: home / ".beadhive")
     return home
@@ -231,7 +234,8 @@ def test_launchd_units_carry_home_bh_home_and_working_directory(installing):
         assert payload["EnvironmentVariables"] == {
             "HOME": str(installing),
             "BH_HOME": str(installing / ".beadhive"),
-            "PATH": "/opt/bh/bin:/usr/bin",
+            # Generated, never the installing shell's PATH (bh-nopyf).
+            "PATH": sender.service_launcher.unit_path("/opt/stable/bin"),
         }
         assert payload["WorkingDirectory"] == str(installing)
     custom = sender.launchd_units(PY, working_directory="/srv/frame")

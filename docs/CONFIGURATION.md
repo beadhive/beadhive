@@ -1234,6 +1234,15 @@ Sets a single dotted-path key and persists the config via the round-trip `ruamel
 Pass `--json` to parse the value as a JSON literal — required for lists and maps, and for
 forcing a string `"true"` / `"true"` without coercion.
 
+**Live-reader preflight (`--scope fleet`, bh-3n5p1h):** a key new to the fleet document is checked
+against the release every live reader actually runs, not only `bh --version`: this host's bh
+processes and installed units, and every fleet frame's attested release (the evidence its beat,
+session renewal or conformance job published). A key with a recorded minimum reader release
+(`fleet_reader_guard.KEY_MIN_READER`) is refused while any reader runs an older release; a key
+without one warns about readers older than the publishing CLI. A reader whose version is unknown
+never refuses. `BH_FLEET_READER_GUARD` (env, per host; deliberately not a config key) selects
+`refuse` (default), `warn` (publish with a warning) or `off`.
+
 **Validation:** `otel.protocol` is validated against `grpc | http/protobuf` (error + no
 write on mismatch). Any `*.enabled` key must receive a boolean (error otherwise), and a JSON
 write to `work.routing.tiers` validates every model, bound, and endpoint before persisting.

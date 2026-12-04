@@ -80,6 +80,12 @@ def main() -> None:
     if _requests_root_version(sys.argv[1:]):
         print(importlib.metadata.version("beadhive"))
         return
+    if sys.argv[1:2] == ["_service"]:
+        # A generated service unit runs its in-tree module through the stable `bh` entry
+        # point (bh-3n5p1h, service_launcher): no command tree, no config memo.
+        from .service_launcher import run_service
+
+        raise SystemExit(run_service(sys.argv[2:]))
     local_reclaim = _local_reclaim_argv(sys.argv[1:])
     if local_reclaim is not None:
         from .worktree_local_reclaim import main as local_reclaim_main

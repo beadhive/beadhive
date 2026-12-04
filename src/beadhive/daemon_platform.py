@@ -18,9 +18,7 @@ import math
 import os
 import re
 import shlex
-import shutil
 import subprocess
-import sys
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -260,11 +258,15 @@ def _run_command(argv: list[str], *, timeout: float = 5.0) -> subprocess.Complet
     )
 
 
-def _default_daemon_binary() -> str:
-    discovered = shutil.which("bh-host-daemon")
-    if discovered:
-        return str(Path(discovered).resolve())
-    return str(Path(sys.executable).resolve().with_name("bh-host-daemon"))
+def _default_daemon_argv() -> list[str]:
+    """What the daemon unit runs (bh-3n5p1h): the stable ``bh-host-daemon``, else the stable
+    ``bh`` as ``bh _service host-daemon``.
+
+    Never resolved through its symlinks and never derived from a resolved interpreter: either
+    would pin the unit to the versioned install that wrote it (``service_launcher``)."""
+    from . import service_launcher
+
+    return service_launcher.daemon_argv()
 
 
 def _default_shutdown_budget() -> float:
@@ -327,7 +329,7 @@ class SystemdUserSupervisorBackend:
         run: CommandRunner = _run_command,
     ) -> None:
         self.unit_dir = unit_dir or _systemd_user_dir()
-        self.daemon_binary = daemon_binary or _default_daemon_binary()
+        self.daemon_argv = [daemon_binary] if daemon_binary else _default_daemon_argv()
         self.uid = uid if uid is not None else os.getuid()
         self.shutdown_budget = (
             _default_shutdown_budget() if shutdown_budget is None else float(shutdown_budget)
@@ -375,7 +377,7 @@ class SystemdUserSupervisorBackend:
     def _unit_text(
         self, key: DaemonKey, env: dict[str, str] | None = None, directory: str | None = None
     ) -> str:
-        binary = shlex.quote(self.daemon_binary)
+        binary = " ".join(shlex.quote(part) for part in self.daemon_argv)
         env = _environment(key) if env is None else env
         if directory is None:
             directory = service_units.working_directory(env)
@@ -553,7 +555,7 @@ class LaunchAgentSupervisorBackend:
         run: CommandRunner = _run_command,
     ) -> None:
         self.agent_dir = agent_dir or Path.home() / "Library" / "LaunchAgents"
-        self.daemon_binary = daemon_binary or _default_daemon_binary()
+        self.daemon_argv = [daemon_binary] if daemon_binary else _default_daemon_argv()
         self.uid = uid if uid is not None else os.getuid()
         self.shutdown_budget = (
             _default_shutdown_budget() if shutdown_budget is None else float(shutdown_budget)
@@ -587,7 +589,7 @@ class LaunchAgentSupervisorBackend:
             directory = service_units.working_directory(environment)
         payload = {
             "Label": self._label(key),
-            "ProgramArguments": [self.daemon_binary],
+            "ProgramArguments": list(self.daemon_argv),
             "EnvironmentVariables": environment,
             "RunAtLoad": True,
             "KeepAlive": {"SuccessfulExit": False},

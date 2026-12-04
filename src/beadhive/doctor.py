@@ -3674,6 +3674,14 @@ def _duplicate_bh_warnings() -> list[str]:
     return [" | ".join(parts)]
 
 
+def _stale_process_warnings() -> list[str]:
+    """One warning per live bh process or installed unit running an older release than this
+    CLI (bh-3n5p1h): ``bh --version`` names the CLI only. Unknown versions say nothing."""
+    from . import process_versions
+
+    return process_versions.stale_warnings()
+
+
 def _collect(cfg, *, full_seats: bool = False) -> dict:
     """Gather the full diagnostics dict, section by section, from the shared inputs.
 
@@ -3779,7 +3787,10 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         ),
     }
     data["warnings"] = (
-        skipped + data["warnings"] + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
+        skipped
+        + data["warnings"]
+        + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
+        + _timed(timings, "stale_processes", _stale_process_warnings)
     )
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
