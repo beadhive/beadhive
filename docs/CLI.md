@@ -247,5 +247,6 @@ URIs in committed config, and a document path this release does not recognize (t
 release-dependent). Storage and integrity refusals of the SQL reader (rollback, fork, digest or
 witness mismatch, identity or version disagreement, size bound, duplicate or wrong-typed documents,
 empty sets) say nothing about the config's content and are 75, as are trust refusals of the api
-route. The 70/75 message names the failing layer and the exception class, plus an errno name for an I/O error or the
-allow-listed refusal code for a refused call, for example `(HQ plane: HqPlaneRefused: authority_unbound)`.
+route. The 70/75 message names the failing layer and the exception class, plus an errno name for
+an I/O error or the allow-listed refusal code for a refused call, for example
+`(HQ plane: HqPlaneRefused: authority_unbound)`.
