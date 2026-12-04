@@ -68,10 +68,19 @@ is the `config.py` (or module-local) function that resolves its path — `doctor
 | `setup-state.json` | regenerable | `setup.setup_state_path()` | `bh setup check`'s dependency-probe cache. Deleting it just forces one re-probe. |
 | `payload/` | regenerable | the Rust `bh` shim (`crates/beadhive`, `payload` module) | One Python environment per payload version, `payload/<version>/`, each with its `.bh-stamp`, plus a `<version>.lock` first-run lock and, while an install is in progress or was interrupted, a `<version>.installing` marker beside it. Written only by the native shim, never by the Python payload (bh-dtlxfa; [ADR Decision 6](rust-front-end-python-payload-adr.md#decision-6--lockstep-versions-package-and-wire)). Deleting a version's directory makes the next `bh` reinstall it; older versions are kept so a rollback is instant, and nothing prunes them yet. |
 
-**Proposed, not yet written by `bh`:** a managed `releases/` store with `current` and `previous`
-pointers, a `switch.json` record and a `launcher/` directory, specified in
-[host-runtime-release-pointer-adr.md](host-runtime-release-pointer-adr.md) (`bh-yc4ooz`). Rows
-join the table above only when code writes them.
+**Specified, not yet written by `bh`:** the release-pointer host runtime adds the rows below. The
+accepted [host-runtime-release-pointer-adr.md](host-runtime-release-pointer-adr.md) (`bh-yc4ooz`)
+decides them and [HOST-RUNTIME.md](../HOST-RUNTIME.md) is the normative on-disk contract (fields,
+states, write order, JSON Schemas). They are listed here so the layout contract names the paths
+before code writes them.
+
+| entry | class | accessor | notes |
+|---|---|---|---|
+| `releases/` | regenerable | (none yet; the Rust pointer primitive) | One sealed wheel-channel environment per release, `releases/<v>/`, with `.bh-release` (the seal) and `.inuse` (a shared lock held by every process running it), plus a `<v>.lock` install lock and a `<v>.installing` marker beside it. Written only by staging and the pointer primitive. Prune removes unprotected releases; a release that is `current`, `previous` or an unconfirmed `to`/`from` is never removed. |
+| `current`, `previous` | machine-local | (none yet) | Relative symlinks to `releases/<v>`. `current` is what every managed unit and `<bin>` link resolves through; `previous` moves only at confirm. Losing them loses which release the host runs, not shared truth. |
+| `switch.json`, `switch.lock` | machine-local | (none yet) | The record of the in-flight or last switch, and the lock every writer of it and of the pointers holds. This host's own bookkeeping, never synced. Rewritten whole in a record-first order; repaired by reconcile. |
+| `runtime.json` | machine-local | (none yet) | The eight host runtime knobs (`keep`, `gate_s`, `ready_timeout_s`, `max_failures`, `held_max`, `frame_evidence.in_process`, `rollout.pull`, `rollout.max_unavailable`), outside the strict config. Absent means all defaults. |
+| `launcher/` | regenerable | (none yet) | `bh-host-launch` and `bh-host-launch.previous`, the daemon unit's program, copied out of a release only at confirm (or installed once from the writing binary when absent), plus `promoted` (the nonce of the switch whose launcher is installed) and its temporary `promoted.new`. |
 
 **What a fresh host must obtain** (durable, not locally re-derivable): `hq/` (via `bh hq
 clone`), plus whatever `retros/`-equivalent notes the operator personally keeps — nothing

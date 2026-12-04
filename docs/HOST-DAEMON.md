@@ -214,7 +214,8 @@ How the daemon is upgraded in place, with one `current` release pointer, the dae
 managed unit (beat, session renew and conformance inside it), a health-gated switch with
 automatic rollback and a one-frame-at-a-time fleet rollout, is proposed in
 [host-runtime-release-pointer-adr.md](design/host-runtime-release-pointer-adr.md) (`bh-yc4ooz`,
-status Proposed). Nothing in it is implemented yet.
+accepted 2026-12-04). The on-disk contract (files, `switch.json` states, write order,
+`runtime.json`) is [HOST-RUNTIME.md](HOST-RUNTIME.md). Nothing in it is implemented yet.
 
 ## Rollback
 
