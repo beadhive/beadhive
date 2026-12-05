@@ -221,6 +221,7 @@
       }
     },
     {
+      "$comment": "aborted: reconcile writes it for a pending or held record with attempt.n = 0 whose current is from (held included by operator decision 2026-12-05); the switch never ran.",
       "if": {
         "properties": {
           "reason": {

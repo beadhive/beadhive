@@ -11,10 +11,17 @@
 //! off `sys.path`, as a console script does; [`ARGV0_VAR`] carries the path the shim was
 //! started as, which the payload puts back into `sys.argv[0]`.
 //!
-//! Nothing is native yet (M1), so every command is forwarded and `BH_NATIVE=0` has
-//! nothing to switch off. `bh --version` is the payload's, so its first semver is the
-//! payload version, the contract claude-plugin's `bh-preflight.sh` parses (ADR Decision
-//! 6).
+//! No catalogued operation is native yet (M1), so every command is forwarded and
+//! `BH_NATIVE=0` has nothing to switch off. `bh --version` is the payload's, so its first
+//! semver is the payload version, the contract claude-plugin's `bh-preflight.sh` parses
+//! (ADR Decision 6).
+//!
+//! **One native name**, outside `ENTRIES` and the operation catalog: invoked as
+//! [`LAUNCHER_NAME`] (`bh-host-launch`, a renamed copy of a release's `bin/bh`), the
+//! binary runs the host runtime's release pointer itself (the [`runtime`] module; Rust
+//! ADR A13) and forwards nothing. A shim running from a release-pointer release
+//! (`$BH_HOME/releases/<v>/`) takes that release's `.inuse` shared before it hands over,
+//! so prune never deletes it.
 //!
 //! Where `<python>` comes from is the CHANNEL:
 //!
@@ -47,6 +54,8 @@ mod guard;
 mod home;
 pub mod payload;
 pub mod process;
+#[cfg(unix)]
+pub mod runtime;
 mod stamp;
 #[cfg(test)]
 mod testing;
@@ -113,6 +122,21 @@ pub const ENTRIES: [(&str, &str); 5] = [
     ("beadlog", "beadlog_sources.cli"),
     ("beadhive-frame-bridge", "beadhive.bootstrap.frame_bridge"),
 ];
+
+/// The native name: the host runtime launcher and its `status`, `switch`, `rollback`,
+/// `confirm`, `hold`, `prune` and `reconcile` subcommands. Recognised by `argv[0]`'s stem
+/// before [`ENTRIES`], so `bh-host-launch.previous` answers too; it runs no payload
+/// module.
+pub const LAUNCHER_NAME: &str = "bh-host-launch";
+
+/// True when the binary was invoked as [`LAUNCHER_NAME`].
+#[must_use]
+pub fn is_launcher(argv0: &OsStr) -> bool {
+    Path::new(argv0)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .is_some_and(|stem| stem == LAUNCHER_NAME)
+}
 
 /// The payload entry points the shim answers to, by invoked name.
 pub const ENTRY_POINTS: [&str; 5] = [
@@ -255,19 +279,51 @@ fn dev_checkout() -> Option<PathBuf> {
     None
 }
 
+/// A release's `.inuse`, held shared and kept open across `exec` (Unix); `None` when the
+/// shim does not run from a release-pointer release.
+#[cfg(unix)]
+type InUse = Option<std::fs::File>;
+#[cfg(not(unix))]
+type InUse = ();
+
 /// The payload interpreter for this run, verified: a debug build's checkout, the wheel
 /// channel's own environment, or the standalone channel's installed one (installing it on
-/// first run).
-fn payload_python(entry: &'static str, own_exe: Option<&Path>) -> Result<PathBuf, PayloadError> {
+/// first run). A wheel-channel shim under `$BH_HOME/releases/<v>/` also holds that
+/// release's `.inuse` (docs/HOST-RUNTIME.md), returned so it stays open until `exec`.
+fn payload_python(
+    entry: &'static str,
+    own_exe: Option<&Path>,
+) -> Result<(PathBuf, InUse), PayloadError> {
     if dev_checkout().is_none() {
         // The shim's own file, links resolved (`uv tool install` links `~/.local/bin/bh`).
         if let Some(own) = own_exe.and_then(|p| std::fs::canonicalize(p).ok()) {
             if let wheel::Channel::Wheel { python, .. } = wheel::detect(&own, PACKAGE_VERSION)? {
-                return Ok(python);
+                return Ok((python, release_inuse(&own)?));
             }
         }
     }
-    payload_env(entry).map(|env| home::python(&env))
+    #[cfg(unix)]
+    let none = None;
+    #[cfg(not(unix))]
+    let none = ();
+    payload_env(entry).map(|env| (home::python(&env), none))
+}
+
+/// Holds `.inuse` when `own` (links resolved) is `$BH_HOME/releases/<v>/bin/bh`.
+#[cfg(unix)]
+fn release_inuse(own: &Path) -> Result<InUse, PayloadError> {
+    let Some(home) = home::bh_home(&|name| env::var_os(name)) else {
+        return Ok(None);
+    };
+    match runtime::inuse::release_of(own, &home.join("releases")) {
+        None => Ok(None),
+        Some(release) => runtime::inuse::hold_for_exec(&release).map_err(PayloadError::Unavailable),
+    }
+}
+
+#[cfg(not(unix))]
+fn release_inuse(_own: &Path) -> Result<InUse, PayloadError> {
+    Ok(())
 }
 
 /// The standalone payload environment for this run, verified: the installed one
@@ -341,6 +397,9 @@ fn payload_env(entry: &'static str) -> Result<PathBuf, PayloadError> {
 pub fn run(args: Vec<OsString>) -> ExitCode {
     let mut args = args.into_iter();
     let argv0 = args.next().unwrap_or_default();
+    if is_launcher(&argv0) {
+        return launcher(args.collect());
+    }
     let entry = entry_point(&argv0);
     let pid = std::process::id().to_string();
     let own_exe = env::current_exe().ok();
@@ -357,8 +416,10 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         });
         return ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE);
     }
-    let payload = match payload_python(entry, own_exe.as_deref()) {
-        Ok(python) => python,
+    // `_inuse` stays open (and locked) through the hand-off: across `exec`, or for the
+    // life of the spawned child.
+    let (payload, _inuse) = match payload_python(entry, own_exe.as_deref()) {
+        Ok(found) => found,
         Err(err) => {
             eprintln!("{entry}: {err}");
             return ExitCode::from(err.exit_code());
@@ -385,6 +446,22 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         guard.as_deref(),
         own_id.as_deref(),
     )
+}
+
+/// `bh-host-launch`: the native release pointer (Unix only).
+#[cfg(unix)]
+fn launcher(args: Vec<OsString>) -> ExitCode {
+    runtime::cli::main(args)
+}
+
+#[cfg(not(unix))]
+fn launcher(_args: Vec<OsString>) -> ExitCode {
+    // TODO(bh-0mq18t): Windows needs a pointer-file encoding of `current` (host runtime ADR
+    // Decision 2); until then the release pointer is not built there.
+    eprintln!(
+        "{LAUNCHER_NAME}: the host runtime release pointer is not supported on this platform"
+    );
+    ExitCode::from(EXIT_PAYLOAD_UNAVAILABLE)
 }
 
 /// Hands over to the payload: `exec` on Unix by default (identical pid, signals and exit

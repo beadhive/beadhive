@@ -68,11 +68,12 @@ is the `config.py` (or module-local) function that resolves its path — `doctor
 | `setup-state.json` | regenerable | `setup.setup_state_path()` | `bh setup check`'s dependency-probe cache. Deleting it just forces one re-probe. |
 | `payload/` | regenerable | the Rust `bh` shim (`crates/beadhive`, `payload` module) | One Python environment per payload version, `payload/<version>/`, each with its `.bh-stamp`, plus a `<version>.lock` first-run lock and, while an install is in progress or was interrupted, a `<version>.installing` marker beside it. Written only by the native shim, never by the Python payload (bh-dtlxfa; [ADR Decision 6](rust-front-end-python-payload-adr.md#decision-6--lockstep-versions-package-and-wire)). Deleting a version's directory makes the next `bh` reinstall it; older versions are kept so a rollback is instant, and nothing prunes them yet. |
 
-**Specified, not yet written by `bh`:** the release-pointer host runtime adds the rows below. The
-accepted [host-runtime-release-pointer-adr.md](host-runtime-release-pointer-adr.md) (`bh-yc4ooz`)
-decides them and [HOST-RUNTIME.md](../HOST-RUNTIME.md) is the normative on-disk contract (fields,
-states, write order, JSON Schemas). They are listed here so the layout contract names the paths
-before code writes them.
+**The release-pointer host runtime** adds the rows below. The accepted
+[host-runtime-release-pointer-adr.md](host-runtime-release-pointer-adr.md) (`bh-yc4ooz`) decides
+them and [HOST-RUNTIME.md](../HOST-RUNTIME.md) is the normative on-disk contract (fields, states,
+write order, JSON Schemas). The native pointer primitive (`bh-host-launch`,
+`crates/beadhive/src/runtime/`) is the only writer of `switch.json`, `current`, `previous` and
+`launcher/`; staging writes `releases/<v>/`.
 
 | entry | class | accessor | notes |
 |---|---|---|---|
