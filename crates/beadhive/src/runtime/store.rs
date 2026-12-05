@@ -23,7 +23,8 @@ use serde_json::{json, Map, Value};
 use super::check::{classify, has_contract, ConfigCheck, Verdict};
 use super::fsio::{self, Exclusive};
 use super::record::{
-    is_reason, read_record, reason, Attempt, RecordRead, RuntimeSettings, Seal, State, SwitchRecord,
+    is_reason, read_record, reason, Attempt, RecordRead, RuntimeSettings, Seal, State,
+    SwitchRecord, LOAD_INCONCLUSIVE, READY,
 };
 use super::version::Version;
 
@@ -1201,6 +1202,86 @@ impl Context<'_> {
         self.bootstrap_launcher(None, &mut out)?;
         rec.state = State::Held;
         rec.reason = Some(why.to_string());
+        self.write_record(&rec)?;
+        Ok(out)
+    }
+
+    /// `ready`: record what attempt `attempt` of the switch `nonce` reported
+    /// (`attempt.ready`: `ready` or `load-inconclusive`), the writer the daemon calls
+    /// (docs/HOST-RUNTIME.md, "The ready report"). Compare-and-set on the nonce **and**
+    /// the attempt: a report from another switch, an attempt that is no longer the open
+    /// one, or a switch that is no longer `pending` or `held` is stale and writes
+    /// nothing ([`Error::Conflict`]). The same value again is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn ready(&self, nonce: &str, attempt: u64, value: &str) -> Result<Outcome, Error> {
+        if !matches!(value, READY | LOAD_INCONCLUSIVE) {
+            return Err(Error::Refused(format!(
+                "{value:?} is not a ready report (ready or load-inconclusive)"
+            )));
+        }
+        if attempt == 0 {
+            return Err(Error::Refused(
+                "attempt 0 is not an attempt: no launcher opened one, so there is nothing to report on"
+                    .to_string(),
+            ));
+        }
+        let _lock = self.lock()?;
+        let snap = self.snapshot()?;
+        let mut rec = match &snap.record {
+            RecordRead::Absent => {
+                return Err(Error::Conflict(
+                    "no switch is recorded any more; the report is stale".to_string(),
+                ))
+            }
+            RecordRead::Unreadable(why) => return Err(Self::unreadable(why)),
+            RecordRead::Record(rec) => rec.clone(),
+        };
+        if rec.nonce != nonce {
+            return Err(Error::Conflict(format!(
+                "the switch record's nonce is {}, not {nonce}; the report is stale",
+                rec.nonce
+            )));
+        }
+        if !rec.state.unconfirmed() {
+            return Err(Error::Conflict(format!(
+                "the switch is `{}`; the report is stale",
+                rec.state
+            )));
+        }
+        if rec.attempt.n != attempt {
+            return Err(Error::Conflict(format!(
+                "the open attempt is {}, not {attempt}; the report is stale",
+                rec.attempt.n
+            )));
+        }
+        match plan(&snap.record, &snap.current, &snap.previous) {
+            Row::InProgress => {}
+            Row::Inconsistent(why) => return Err(Error::Refused(why)),
+            row => {
+                return Err(Error::Refused(format!(
+                    "`current` is not `to` under this `{}` record (row `{}`); run `bh-host-launch reconcile`",
+                    rec.state,
+                    row.name()
+                )))
+            }
+        }
+        let mut out = Outcome::new(
+            "ready",
+            format!(
+                "attempt {attempt} of {} -> {} reported {value}",
+                rec.from, rec.to
+            ),
+        );
+        if rec.attempt.ready.as_deref() == Some(value) {
+            out.action = "none".into();
+            out.message = format!("attempt {attempt} already reported {value}");
+            return Ok(out);
+        }
+        self.bootstrap_launcher(None, &mut out)?;
+        rec.attempt.ready = Some(value.to_string());
         self.write_record(&rec)?;
         Ok(out)
     }

@@ -339,8 +339,14 @@ fn the_start_mode_counts_crashes_rolls_back_and_runs_from() {
     let host = Host::new("start");
     host.release("1.0.0", 0);
     host.release("2.0.0", 0);
-    host.daemon("1.0.0", "echo \"daemon 1.0.0 $*\"\nexit 0");
-    host.daemon("2.0.0", "echo 'daemon 2.0.0 crashing'\nexit 3");
+    host.daemon(
+        "1.0.0",
+        "echo \"daemon 1.0.0 $* attempt=${BH_HOST_LAUNCH_ATTEMPT-none}\"\nexit 0",
+    );
+    host.daemon(
+        "2.0.0",
+        "echo \"daemon 2.0.0 crashing attempt=$BH_HOST_LAUNCH_ATTEMPT nonce=$BH_HOST_LAUNCH_NONCE\"\nexit 3",
+    );
     host.json(&["switch", "1.0.0"], 0);
     host.json(&["switch", "2.0.0"], 0);
     fs::write(host.home.join("runtime.json"), r#"{"max_failures": 2}"#).unwrap();
@@ -349,8 +355,13 @@ fn the_start_mode_counts_crashes_rolls_back_and_runs_from() {
     // and it is counted.
     let out = host.run(&["--", "--flag"]);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
-    assert!(stdout(&out).contains("daemon 2.0.0 crashing"));
     let rec = host.record();
+    // The child is told its attempt and switch, for its ready report.
+    let told = format!(
+        "daemon 2.0.0 crashing attempt=1 nonce={}",
+        at(&rec, "/nonce").as_str().unwrap()
+    );
+    assert!(stdout(&out).contains(&told), "{}", stdout(&out));
     assert_eq!(at(&rec, "/attempt/n"), 1);
     assert_eq!(at(&rec, "/failures"), 1);
     assert_eq!(at(&rec, "/state"), "pending");
@@ -365,7 +376,7 @@ fn the_start_mode_counts_crashes_rolls_back_and_runs_from() {
         stderr(&out)
     );
     assert!(
-        stdout(&out).contains("daemon 1.0.0 --flag"),
+        stdout(&out).contains("daemon 1.0.0 --flag attempt=none"),
         "{}",
         stdout(&out)
     );
@@ -379,4 +390,61 @@ fn the_start_mode_counts_crashes_rolls_back_and_runs_from() {
     let out = host.run(&[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stdout(&out).contains("daemon 1.0.0"), "{}", stdout(&out));
+}
+
+#[test]
+fn the_ready_report_end_to_end() {
+    let host = Host::new("ready");
+    host.release("1.0.0", 0);
+    host.release("2.0.0", 0);
+    host.json(&["switch", "1.0.0"], 0);
+    let out = host.json(&["switch", "2.0.0"], 0);
+    let nonce = at(&out, "/record/nonce").as_str().unwrap().to_string();
+    // A manual switch opens no attempt: there is nothing to report on.
+    host.json(&["ready", "ready", "--nonce", &nonce, "--attempt", "0"], 1);
+    // The launcher opens attempt 1 (stood in for here by editing the record).
+    let path = host.home.join("switch.json");
+    let mut rec: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    *rec.pointer_mut("/attempt/n").unwrap() = Value::from(1);
+    fs::write(&path, rec.to_string()).unwrap();
+    for bad in [
+        &["ready", "ready", "--nonce", nonce.as_str()][..],
+        &["ready", "--nonce", nonce.as_str(), "--attempt", "1"],
+        &[
+            "ready",
+            "ready",
+            "--nonce",
+            nonce.as_str(),
+            "--attempt",
+            "x",
+        ],
+        &["ready", "ready", "--attempt", "1", "--state", "pending"],
+    ] {
+        assert_eq!(host.run(bad).status.code(), Some(2), "{bad:?}");
+    }
+    let stale = "f".repeat(32);
+    let out = host.json(&["ready", "ready", "--nonce", &stale, "--attempt", "1"], 3);
+    assert_eq!(at(&out, "/error"), "conflict");
+    host.json(&["ready", "ready", "--nonce", &nonce, "--attempt", "2"], 3);
+    host.json(&["ready", "up", "--nonce", &nonce, "--attempt", "1"], 1);
+    let out = host.json(
+        &[
+            "ready",
+            "load-inconclusive",
+            "--nonce",
+            &nonce,
+            "--attempt",
+            "1",
+        ],
+        0,
+    );
+    assert_eq!(at(&out, "/action"), "ready");
+    let out = host.json(&["ready", "ready", "--nonce", &nonce, "--attempt", "1"], 0);
+    assert_eq!(at(&out, "/action"), "ready");
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/record/attempt/ready"), "ready");
+    assert_eq!(at(&status, "/record/state"), "pending");
+    // Once confirmed, a late report is stale.
+    host.json(&["confirm"], 0);
+    host.json(&["ready", "ready", "--nonce", &nonce, "--attempt", "1"], 3);
 }

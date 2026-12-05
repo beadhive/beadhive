@@ -66,6 +66,15 @@ use crate::process::Outcome;
 /// The daemon the launcher runs from a release.
 pub(crate) const DAEMON: &str = "bh-host-daemon";
 
+/// The environment variable naming the switch (its nonce) whose attempt the child runs.
+pub(crate) const ATTEMPT_NONCE_ENV: &str = "BH_HOST_LAUNCH_NONCE";
+/// The environment variable naming the attempt (`attempt.n`) the child runs. The daemon
+/// reports `attempt.ready` only for this attempt of this switch, so a daemon the launcher
+/// did not start for it (an orphan of a launcher killed with SIGKILL) never reports for
+/// another attempt. Absent everywhere else: the launcher removes both from every child it
+/// does not run as an attempt.
+pub(crate) const ATTEMPT_ENV: &str = "BH_HOST_LAUNCH_ATTEMPT";
+
 /// Decisions per start before the launcher stops re-deciding and runs `current` (a guard
 /// against a record that keeps changing under it). Only decisions after a change count:
 /// the `rollback-refused` hold's backoff cycles never do, so the hold lasts as long as
@@ -125,12 +134,19 @@ pub(crate) trait Child {
 
 /// Starts the daemon.
 pub(crate) trait Spawner {
-    /// Starts `program` with `args`, its stdio inherited.
+    /// Starts `program` with `args`, its stdio inherited, and `attempt` (the switch's
+    /// nonce and the attempt number) in [`ATTEMPT_NONCE_ENV`] and [`ATTEMPT_ENV`];
+    /// with `None` both are removed from its environment.
     ///
     /// # Errors
     ///
     /// It could not be started.
-    fn spawn(&self, program: &Path, args: &[OsString]) -> io::Result<Box<dyn Child>>;
+    fn spawn(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        attempt: Option<(&str, u64)>,
+    ) -> io::Result<Box<dyn Child>>;
 }
 
 /// The daemon's liveness: a token that changes every time the daemon refreshes its
@@ -445,7 +461,8 @@ impl Launcher<'_> {
         let ready_timeout = Duration::from_secs(settings.ready_timeout_s);
         let timings = Timings::of(&settings);
         let program = self.daemon(&rec.to);
-        let (outcome, hang) = match self.spawner.spawn(&program, &self.daemon_args) {
+        let attempt = Some((rec.nonce.as_str(), rec.attempt.n));
+        let (outcome, hang) = match self.spawner.spawn(&program, &self.daemon_args, attempt) {
             Ok(mut child) => self.supervise(&mut *child, rec, ready_timeout, timings),
             Err(e) => {
                 (self.log)(&format!("cannot start {}: {e}", program.display()));
@@ -620,7 +637,8 @@ impl Launcher<'_> {
     fn refused(&self, rec: &SwitchRecord, exits: &mut u32) -> Flow {
         let timings = Timings::of(&self.ctx.settings());
         let program = self.daemon(&rec.to);
-        let outcome = match self.spawner.spawn(&program, &self.daemon_args) {
+        // No attempt is open in the hold: the daemon gets none to report for.
+        let outcome = match self.spawner.spawn(&program, &self.daemon_args, None) {
             Ok(mut child) => {
                 self.stop.watch(child.pid());
                 let outcome = loop {
@@ -750,9 +768,22 @@ struct ProcessSpawner {
 }
 
 impl Spawner for ProcessSpawner {
-    fn spawn(&self, program: &Path, args: &[OsString]) -> io::Result<Box<dyn Child>> {
+    fn spawn(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        attempt: Option<(&str, u64)>,
+    ) -> io::Result<Box<dyn Child>> {
         let inuse = hold_inuse(program, &self.releases);
-        let child = std::process::Command::new(program).args(args).spawn()?;
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        match attempt {
+            Some((nonce, n)) => cmd
+                .env(ATTEMPT_NONCE_ENV, nonce)
+                .env(ATTEMPT_ENV, n.to_string()),
+            None => cmd.env_remove(ATTEMPT_NONCE_ENV).env_remove(ATTEMPT_ENV),
+        };
+        let child = cmd.spawn()?;
         Ok(Box::new(ProcessChild {
             child,
             _inuse: inuse,
@@ -912,7 +943,15 @@ pub(crate) fn start(ctx: &Context<'_>, daemon_args: Vec<OsString>) -> std::proce
     match launcher.run() {
         End::Exec { program, .. } => {
             let _inuse = hold_inuse(&program, &ctx.home.releases());
-            let err = crate::process::exec(&program, &launcher.daemon_args, &[]);
+            // Outside an attempt the daemon reports for none: never pass one on.
+            let err = {
+                use std::os::unix::process::CommandExt;
+                std::process::Command::new(&program)
+                    .args(&launcher.daemon_args)
+                    .env_remove(ATTEMPT_NONCE_ENV)
+                    .env_remove(ATTEMPT_ENV)
+                    .exec()
+            };
             eprintln!("{name}: cannot run {}: {err}", program.display());
             ExitCode::from(69)
         }

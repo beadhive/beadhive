@@ -1,10 +1,11 @@
 //! `bh-host-launch <subcommand>`: the operator and wrapper surface of the pointer
-//! primitive (Rust ADR A13): `status`, `switch`, `rollback`, `confirm`, `hold`, `prune`
-//! and `reconcile`. With no subcommand (or `--` and the daemon's arguments) it is the
-//! daemon unit's program: the launcher's start mode ([`super::launch`]), whose exit
+//! primitive (Rust ADR A13): `status`, `switch`, `rollback`, `confirm`, `hold`, `ready`,
+//! `prune` and `reconcile`. With no subcommand (or `--` and the daemon's arguments) it is
+//! the daemon unit's program: the launcher's start mode ([`super::launch`]), whose exit
 //! status is the daemon's. The Python verbs `bh host runtime
-//! status|switch|rollback|confirm|prune` and the daemon's gate (`confirm`, `hold`,
-//! `rollback`) are thin wrappers over these; none of them writes `switch.json` itself.
+//! status|switch|rollback|confirm|prune` and the daemon's gate (`ready`, `confirm`,
+//! `hold`, `rollback`) are thin wrappers over these; none of them writes `switch.json`
+//! itself.
 //!
 //! Exit codes (stable; wrappers branch on them):
 //!
@@ -61,6 +62,9 @@ unplanned exits and rolling back after runtime.json max_failures).
   confirm                     confirm a pending or held switch (moves previous to from)
   hold [--reason gate-timeout|rollback-refused]
                               hold a pending switch
+  ready ready|load-inconclusive --nonce N --attempt A
+                              record what the open attempt's daemon reported (the
+                              daemon calls it; a stale nonce or attempt is exit 3)
   prune [--dry-run] [--reference-release V]...
                               delete unprotected, unused releases beyond runtime.json `keep`
   reconcile                   make current and previous agree with switch.json
@@ -83,6 +87,7 @@ struct Args {
     state: Option<String>,
     reason: Option<String>,
     check_timeout: Option<String>,
+    attempt: Option<String>,
     references: Vec<String>,
 }
 
@@ -105,6 +110,7 @@ fn parse(args: Vec<OsString>) -> Result<Args, String> {
             "--state" => out.state = Some(value("--state")?),
             "--reason" => out.reason = Some(value("--reason")?),
             "--check-timeout" => out.check_timeout = Some(value("--check-timeout")?),
+            "--attempt" => out.attempt = Some(value("--attempt")?),
             "--reference-release" => out.references.push(value("--reference-release")?),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             _ => out.positional.push(arg),
@@ -190,6 +196,7 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
         "switch" | "confirm" => &["nonce", "state"],
         "rollback" => &["nonce", "state", "reason", "check_timeout"],
         "hold" => &["nonce", "state", "reason"],
+        "ready" => &["nonce", "attempt"],
         "prune" => &["dry_run", "references"],
         other => return usage_error(&format!("unknown subcommand {other:?}")),
     };
@@ -198,6 +205,7 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
         ("state", args.state.is_some()),
         ("reason", args.reason.is_some()),
         ("check_timeout", args.check_timeout.is_some()),
+        ("attempt", args.attempt.is_some()),
         ("dry_run", args.dry_run),
         ("references", !args.references.is_empty()),
     ];
@@ -208,15 +216,15 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
             bad.replace('_', "-")
         ));
     }
-    let wants = usize::from(args.sub == "switch");
+    let wants = usize::from(matches!(args.sub.as_str(), "switch" | "ready"));
     if args.positional.len() != wants {
         return usage_error(&format!(
             "{} takes {}",
             args.sub,
-            if wants == 1 {
-                "one release version"
-            } else {
-                "no arguments"
+            match args.sub.as_str() {
+                "switch" => "one release version",
+                "ready" => "one report (ready or load-inconclusive)",
+                _ => "no arguments",
             }
         ));
     }
@@ -241,6 +249,20 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
             args.reason.as_deref().unwrap_or(reason::GATE_TIMEOUT),
             &expect,
         ),
+        "ready" => {
+            let (Some(nonce), Some(attempt)) = (args.nonce.as_deref(), args.attempt.as_deref())
+            else {
+                return usage_error("ready needs --nonce and --attempt");
+            };
+            let Ok(attempt) = attempt.parse::<u64>() else {
+                return usage_error("--attempt must be a whole number");
+            };
+            ctx.ready(
+                nonce,
+                attempt,
+                args.positional.first().map_or("", String::as_str),
+            )
+        }
         "prune" => ctx.prune(&args.references, args.dry_run),
         _ => ctx.reconcile(),
     };
