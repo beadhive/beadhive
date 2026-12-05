@@ -1,0 +1,1 @@
+{"format": 1, "keep": 3, "gate_s": 600, "ready_timeout_s": 120, "max_failures": 3, "held_max": 3600, "frame_evidence": {"in_process": false}, "rollout": {"pull": false, "max_unavailable": 1}}

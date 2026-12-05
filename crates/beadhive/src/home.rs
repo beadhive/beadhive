@@ -24,7 +24,7 @@ pub(crate) fn bh_home(var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf>
 
 /// `~` and `~/rest` expand to the home directory, as Python's `expanduser` does; anything
 /// else (`~user` included) is kept as given.
-fn expand_tilde(path: PathBuf) -> PathBuf {
+pub(crate) fn expand_tilde(path: PathBuf) -> PathBuf {
     let mut parts = path.components();
     match parts.next() {
         Some(Component::Normal(first)) if first == "~" => match dirs::home_dir() {

@@ -43,6 +43,9 @@ uv-download = ["dep:ureq", "dep:flate2", "dep:tar"]
 [dependencies]
 dirs = "6.0.0"
 flate2 = { version = "1.1.11", optional = true }
+# The host runtime's JSON documents (switch.json, the release seal, runtime.json); already
+# in the lockfile as a build dependency.
+serde_json = "1"
 sha2 = "0.10.9"
 tar = { version = "0.4.46", default-features = false, optional = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
@@ -54,5 +57,7 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"], opt
 # `extended-siginfo` gives each delivery's origin (`si_code`), so a signal the kernel sent for a
 # terminal (already delivered to the child's process group) is told apart from a kill(2).
 signal-hook = { version = "0.3", features = ["extended-siginfo"] }
-# Safe `kill(2)` (this crate forbids `unsafe`).
-rustix = { version = "1", default-features = false, features = ["std", "process"] }
+# Safe `kill(2)`, `fsync`/`F_FULLFSYNC` and `fcntl` descriptor flags (this crate forbids
+# `unsafe`).
+# `fs`: fsync and macOS `F_FULLFSYNC` for the release pointer's write order (src/runtime).
+rustix = { version = "1", default-features = false, features = ["std", "process", "fs"] }

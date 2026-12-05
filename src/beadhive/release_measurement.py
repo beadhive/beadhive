@@ -36,18 +36,28 @@ def fold_digest(entries: Iterable[tuple[str, bytes]]) -> tuple[str, int]:
     return "sha256:" + digest.hexdigest(), count
 
 
-def installed_release() -> dict[str, str]:
-    """Hash installed package files using the original enrollment measurement."""
-    from .hq_framelease_contracts import HeartbeatError  # deferred: keeps this module stdlib-only
+def measure_distribution(distribution: importlib.metadata.Distribution) -> tuple[str, int]:
+    """``("sha256:<hex>", file_count)`` of an installed distribution's measured files.
 
-    distribution = importlib.metadata.distribution("beadhive")
+    Reads the files the distribution's ``RECORD`` lists, from disk; nothing of the
+    distribution is imported or run, so the current release's code can measure a staged one
+    (``bh host runtime stage``, host runtime ADR Decision 10).
+    """
     entries = []
     for item in distribution.files or []:
         name = str(item)
         path = distribution.locate_file(item)
         if measured_member(name) and path.is_file():
             entries.append((name, path.read_bytes()))
-    digest, count = fold_digest(entries)
+    return fold_digest(entries)
+
+
+def installed_release() -> dict[str, str]:
+    """Hash installed package files using the original enrollment measurement."""
+    from .hq_framelease_contracts import HeartbeatError  # deferred: keeps this module stdlib-only
+
+    distribution = importlib.metadata.distribution("beadhive")
+    digest, count = measure_distribution(distribution)
     if not count:
         raise HeartbeatError("installed package files unavailable; editable installs cannot attest")
     return {"id": distribution.version, "digest": digest}

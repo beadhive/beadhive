@@ -1,12 +1,14 @@
 # Host runtime release pointer ADR — one `current`, one supervised daemon, gated switch, rollout
 
-**Status:** **PROPOSED.** The operator accepts this record by approving the review gate of decision
-bead `bh-yc4ooz`; until then it is a recommendation, and nothing here is implemented ·
+**Status:** **ACCEPTED**, approved by the operator on 2026-12-04 (review gate `bh-79kkis` of
+decision bead `bh-yc4ooz`; merged at `efafff9d`). Amended by Rust ADR
+[A13](rust-front-end-python-payload-adr.md#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause)
+(Decision 9). The normative on-disk contract is [HOST-RUNTIME.md](../HOST-RUNTIME.md) ·
 **Date:** 2026-12-04 · **Decision bead:** `bh-yc4ooz` · **Replans:** `bh-6qky65` (the switch
 verbs; proposed decomposition [at the end](#proposed-decomposition-for-the-bh-6qky65-replan)) ·
 **Builds on:** `bh-3n5p1h` (Part A: stable unit paths and per-process versions, merged at
 `a20fd436`) · **Origin:** intake `bh-ptpqtk` (homelab, 2026-12-04) ·
-**Amends, if accepted:** [unified-host-daemon-adr.md](unified-host-daemon-adr.md) (the daemon
+**Amends:** [unified-host-daemon-adr.md](unified-host-daemon-adr.md) (the daemon
 gains the frame evidence loops);
 [rust-front-end-python-payload-adr.md](rust-front-end-python-payload-adr.md) (the first native
 behaviour, the launcher, where `lib.rs:14` says "Nothing is native yet"; and A12's open point that
@@ -145,7 +147,7 @@ reserved for "a future `~/.beadhive/current/bin`" (`:10-11`), and agent `PATH` u
 | 6 | Prune | Keep `current`, `previous`, any unconfirmed `to`/`from`, the grant's reference release and the newest `keep`; delete only when no process holds the release's `.inuse` lock; skip unsealed directories. |
 | 7 | Rollout | The target is a rollout record in HQ (api route primary). Frames pull it (`rollout.pull`, off by default) and stage ahead. The operator runs `bh host runtime rollout run`, a foreground loop in their own session: cordon, drain, park, wait for the frame's report, resume, `max_unavailable` at a time. |
 | 8 | Channels | Only the release-pointer channel self-switches; Homebrew, uv/pip and containers report; Nix uses its generations. |
-| 9 | Placement | Launcher and pointer primitive native (Rust) from the start; verbs and daemon components Python until M4. |
+| 9 | Placement | Launcher, pointer primitive and the `status`, `switch`, `rollback`, `prune` logic native (Rust) from the start (Rust ADR A13); the other verbs and daemon components Python until M4. |
 | 10 | Verification | Staging checks the catalog; per-artifact catalog rows gate **frame** adoption. |
 | 11 | Updater libraries | None adopted. |
 | 12 | Preflight | `fleet_reader_guard` also refuses a new fleet key while any frame's switch is pending or held. |
@@ -224,8 +226,13 @@ the record before anything else:
 
 Every reader applies the same rule: `bh host runtime status`, the daemon, the config freeze
 (Decision 13) and the fleet guard (Decision 12). A reader that is not the launcher and finds a
-record to repair takes `switch.lock` and repairs it itself, so a switch verb that died after
-step 1 cannot freeze config or block the fleet until the next daemon restart.
+record to repair calls `bh-host-launch reconcile`, which takes `switch.lock` and repairs it, so a
+switch verb that died after step 1 cannot freeze config or block the fleet until the next daemon
+restart. **Amended, A13:** the pointer primitive is the one writer of `switch.json`, `current`,
+`previous` and `launcher/`; Python and the daemon read, and repair by calling it.
+[HOST-RUNTIME.md](../HOST-RUNTIME.md) also fixes the cases this record leaves open: `current`
+that is neither `from` nor `to` is reported and not repaired, and an unreadable `switch.json`
+fails closed.
 
 `rename(2)` replaces a symlink atomically on Linux and macOS. A process that already resolved its
 path keeps its release until it exits; an agent session is not pinned, because each `bh` it runs
@@ -295,7 +302,7 @@ it back: the new daemon, if it runs and the gate fails, and a native launcher, i
 ### States
 
 `switch.json` holds `{format: 1, nonce, from, to, started_at, gate_s, attempt: {n, ready},
-failures, state, reason}`, with exactly four states:
+failures, state, reason, held_since}` (`held_since` only in `held`), with exactly four states:
 
 | State | Meaning | Left by |
 | --- | --- | --- |
@@ -304,11 +311,12 @@ failures, state, reason}`, with exactly four states:
 | `confirmed` | done; `previous` = `from` | next switch |
 | `rolled-back` | `current` = `from` again; `reason` says why | next switch |
 
-Every transition is **compare-and-set**: a writer (launcher, daemon, verb) takes an exclusive
-`flock` on `switch.lock`, re-reads `switch.json`, writes only if `state` and `nonce` are what it
-read, and follows Decision 2's write order. The launcher's rollback and the daemon's confirm
-therefore cannot both win. After `held_max` the daemon raises an alert in its control record and
-evidence; it changes nothing, and the operator chooses `confirm` or `rollback`.
+Every transition is **compare-and-set**: a writer (the launcher or a `bh-host-launch`
+subcommand) takes an exclusive `flock` on `switch.lock`, re-reads `switch.json`, writes only if
+`state` and `nonce` are what it read, and follows Decision 2's write order. The launcher's
+rollback and a `confirm` therefore cannot both win. After `held_max` (from `held_since`) the daemon
+raises an alert in its control record and evidence; it changes nothing, and the operator chooses
+`confirm` or `rollback`.
 
 ### The gate
 
@@ -349,9 +357,12 @@ it uses outside a switch before each start, so there is no hot loop under launch
 `confirm`, or fixing the config and running `rollback`, which re-runs the check. Fixing the
 config is possible because the freeze has one exception for exactly this reason (Decision 13).
 
-On *pass* the daemon sets `confirmed`, moves `previous` to `from`, and promotes the launcher. On
-*fail* it runs the rollback-target check (Decision 13), sets `rolled-back` with the reason, flips
-`current` back and exits; the supervisor starts `from`.
+On *pass* the daemon sets `confirmed`, moves `previous` to `from`, and promotes the launcher
+(amended, A13: by running `bh-host-launch confirm`, which does all three and records the promotion
+per nonce; the daemon writes no state itself). On *fail* it runs the rollback-target check
+(Decision 13) and sets `rolled-back` with the reason, flips `current` back and exits, or, if the
+check refuses, leaves the switch `held` with reason `rollback-refused` (amended, A13: through
+`bh-host-launch rollback` and `bh-host-launch hold`); the supervisor starts `from`.
 
 ### The launcher, `bh-host-launch`
 
@@ -394,10 +405,12 @@ step cannot fire or suppress them. `gate_s` is measured as elapsed time since `s
 restarts that needs the wall clock, and a step can only move `pending` to `held` early or late,
 which blames nothing. Nothing compares this host's clock with another host's.
 
-**Unwritable state.** If `switch.json` cannot be written (disk full, read-only), the launcher flips
-`current` to `from` when `from` is sealed and runs it, recording the reason in its own log;
-otherwise it runs `current`. The record then still says `pending` or `held` with `current` =
-`from`, which the reconcile rule above reads as `unrecorded-rollback`.
+**Unwritable state.** For an unconfirmed switch only: if `switch.json` cannot be written (disk
+full, read-only), the launcher flips `current` to `from` when `from` is sealed and runs it,
+recording the reason in its own log; otherwise it runs `current`. It never flips while the switch
+is `held` with reason `rollback-refused`. The record then still says `pending` or `held` with
+`current` = `from`, which the reconcile rule above reads as `aborted` when `attempt.n` = 0 and as
+`unrecorded-rollback` otherwise.
 
 **A bad launcher.** If the launcher itself cannot start, the daemon is down, so recovery must work
 without it: `bh host runtime unadopt` re-renders the unit to run `<bin>/bh-host-daemon` directly,
@@ -474,12 +487,17 @@ foreground command, like `kubectl drain` plus an upgrade script.
 | Piece | Lives in | Why |
 | --- | --- | --- |
 | `bh-host-launch`, the pointer primitive (write order, CAS, seal, `.inuse`) | **Rust**, `crates/beadhive`, first slice | Must work when the payload is broken. It reads and writes only local files itself; the one external step, `from`'s `bh config validate` before a rollback, is a subprocess: exit 75, or any non-zero exit from a `from` older than the exit-code contract, never blocks the rollback (Decision 13). Not a catalogued operation, so outside the native-ownership table and the M2 corpus; it is the first native behaviour (`lib.rs:14`). |
-| `bh host runtime` `status`, `stage`, `switch`, `confirm`, `rollback`, `prune`, `adopt`, `unadopt`, `launcher-restore`, `rollout run` | **Python** | They read the catalog and grant, drive uv and render units, and are `privileged`, which always delegates (Rust ADR Decision 5). |
+| `bh host runtime` `status`, `switch`, `rollback`, `prune` | **Rust** (`bh-host-launch` subcommands, one implementation in the pointer crate); Python verbs are thin wrappers until the M2 native-ownership table, then the wrappers are deleted | Exempt from the privileged clause by Rust ADR [A13](rust-front-end-python-payload-adr.md#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause): local `$BH_HOME` files only, no HQ, network or catalog I/O, at most one subprocess (`from`'s `bh config validate`), and they delegate to Python on a frame. The launcher runs this logic natively anyway. |
+| `bh host runtime` `confirm` | **Python**, a thin wrapper over `bh-host-launch confirm` (Rust ADR A13: the launcher writes the record, so the wrapper delegates and writes nothing) | The write is the pointer primitive's; the verb only starts it and reads the result. |
+| `bh host runtime` `stage`, `adopt`, `unadopt`, `launcher-restore`, `rollout run` | **Python** | They read the catalog and grant, drive uv and render units, and are `privileged`, which always delegates (Rust ADR Decision 5). |
 | Daemon components (gate, evidence loops, `rollout.pull`) | **Python**, in the daemon | The daemon is M4 tier 1. |
 
-- **One spec, two writers, one test.** `switch.json`, `.bh-release` and `runtime.json` are
-  versioned in one document; a cross-language contract test runs both writers over the same
-  fixture trees. A launcher that sees an unknown `format` runs `current` and does not roll back.
+- **One spec, one writer, one test.** `switch.json`, `.bh-release` and `runtime.json` are
+  versioned in one document ([HOST-RUNTIME.md](../HOST-RUNTIME.md)). **Amended, A13:** the Rust
+  pointer primitive is the only writer of `switch.json` (through `switch`, `rollback`, `confirm`,
+  `hold` and `reconcile`); the Python verbs and daemon are readers, so the cross-language contract
+  test has Rust write fixture trees that Python must read. A launcher that sees an unreadable or
+  unknown-`format` record runs `current` and does not roll back; readers fail closed.
 - **Rust ADR Decision 9 parity does not apply to the launcher.** That rule ports existing Python
   behaviour against a replay oracle; the launcher has no Python counterpart to replay, so the
   contract test above is its oracle.
@@ -702,7 +720,8 @@ main, one serial developer lane each.
   `.inuse`; home layout contract rows.
 - **D2.** Rust pointer primitive: write order with `fsync` / `F_FULLFSYNC`, CAS, seal read,
   `.inuse` before `exec`.
-- **D3.** Python writer, `runtime.json` reader, cross-language contract test.
+- **D3.** Python `switch.json` and `runtime.json` reader, cross-language contract test (amended,
+  A13: Rust is the only writer; Python repairs by calling `bh-host-launch reconcile`).
 - **D4.** `bh host runtime` `status`, `stage` (free-space check, catalog checks, measurement by the
   current release, `bh config validate` check), `switch`, `rollback`, `prune`, usable by hand on a
   non-frame host.
