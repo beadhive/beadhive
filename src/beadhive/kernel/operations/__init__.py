@@ -188,6 +188,7 @@ host release-upgrade|action:string:r,frame_id:string:r,expected:string:o,expecte
 host release-check|release:string:r,digest:string:o,as_json:boolean:o
 host rm|host_id:string:r,dry_run:boolean:o,confirm:boolean:o,force:boolean:o
 host runtime confirm|nonce:string:o,state:string:o,as_json:boolean:o
+host runtime launcher-restore|as_json:boolean:o
 host runtime prune|dry_run:boolean:o,reference_release:array:o,as_json:boolean:o
 host runtime rollback|reason:string:o,check_timeout:integer:o,nonce:string:o,state:string:o,as_json:boolean:o
 host runtime stage|version:string:r,extra:array:o,wheel:string:o,as_json:boolean:o

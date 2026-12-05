@@ -40,6 +40,23 @@ def _console_scripts() -> dict[str, str]:
     ]
 
 
+#: The one native name the shim answers to outside ``ENTRIES`` (host runtime ADR Decision 5,
+#: "The launcher"): ``bh-host-launch`` runs the release pointer and the launcher itself, never a
+#: payload module, so it has no ``[project.scripts]`` entry and no module to hold it to.
+_NATIVE_EXCEPTIONS = {"bh-host-launch"}
+
+
+def test_the_launcher_is_the_one_named_exception_outside_entries() -> None:
+    lib = (ROOT / "crates" / "beadhive" / "src" / "lib.rs").read_text(encoding="utf-8")
+    native = set(re.findall(r'pub const LAUNCHER_NAME: &str = "([^"]+)";', lib))
+    assert native == _NATIVE_EXCEPTIONS
+    assert not native & set(_shim_entries()), "the launcher is not a payload entry point"
+    assert not native & set(_console_scripts()), "and not a console script either"
+    # It is dispatched by argv[0] BEFORE the ENTRIES lookup, so no entry can shadow it.
+    run = lib[lib.index("pub fn run(") :]
+    assert run.index("is_launcher(&argv0)") < run.index("entry_point(&argv0)")
+
+
 def test_the_argv0_variable_is_the_shims() -> None:
     lib = (ROOT / "crates" / "beadhive" / "src" / "lib.rs").read_text(encoding="utf-8")
     assert f'pub const ARGV0_VAR: &str = "{bootstrap.SHIM_ARGV0}";' in lib

@@ -1,6 +1,8 @@
 //! `bh-host-launch <subcommand>`: the operator and wrapper surface of the pointer
 //! primitive (Rust ADR A13): `status`, `switch`, `rollback`, `confirm`, `hold`, `prune`
-//! and `reconcile`. The Python verbs `bh host runtime
+//! and `reconcile`. With no subcommand (or `--` and the daemon's arguments) it is the
+//! daemon unit's program: the launcher's start mode ([`super::launch`]), whose exit
+//! status is the daemon's. The Python verbs `bh host runtime
 //! status|switch|rollback|confirm|prune` and the daemon's gate (`confirm`, `hold`,
 //! `rollback`) are thin wrappers over these; none of them writes `switch.json` itself.
 //!
@@ -45,8 +47,12 @@ pub const EXIT_FRAME: u8 = 5;
 pub const EXIT_IO: u8 = 74;
 
 const USAGE: &str = "usage: bh-host-launch <subcommand> [options]
+       bh-host-launch [-- <daemon arguments>...]
 
 The host runtime's release pointer (docs/HOST-RUNTIME.md). Acts on $BH_HOME only.
+With no subcommand it is the daemon unit's program: it reconciles, then runs
+current/bin/bh-host-daemon (as its parent while a switch is unconfirmed, counting
+unplanned exits and rolling back after runtime.json max_failures).
 
   status                      show current, previous, the switch record and the releases
   switch <version>            record a pending switch and point current at releases/<version>
@@ -111,14 +117,13 @@ fn parse(args: Vec<OsString>) -> Result<Args, String> {
 #[must_use]
 pub fn main(args: Vec<OsString>) -> ExitCode {
     let name = crate::LAUNCHER_NAME;
+    let start_mode = args.first().is_none_or(|a| a == "--");
+    if start_mode {
+        let daemon_args = args.into_iter().skip(1).collect();
+        return with_context(|ctx, _, _| super::launch::start(ctx, daemon_args));
+    }
     let args = match parse(args) {
         Ok(args) => args,
-        Err(why) if why == "no subcommand" => {
-            eprintln!(
-                "{name}: no subcommand; the launcher's own start mode lands with bh-luz16s\n\n{USAGE}"
-            );
-            return ExitCode::from(EXIT_USAGE);
-        }
         Err(why) => {
             eprintln!("{name}: {why}\n\n{USAGE}");
             return ExitCode::from(EXIT_USAGE);
@@ -128,6 +133,14 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         println!("{USAGE}");
         return ExitCode::from(EXIT_OK);
     }
+    with_context(|ctx, frame, clock| run(ctx, &args, frame, clock))
+}
+
+/// Refuses root, finds `$BH_HOME` and the frame marker, and runs `f` on the context.
+fn with_context(
+    f: impl FnOnce(&Context<'_>, &frame::FrameCheck, &SystemClock) -> ExitCode,
+) -> ExitCode {
+    let name = crate::LAUNCHER_NAME;
     if let Some(why) = refuse_root(rustix::process::geteuid().as_raw()) {
         eprintln!("{name}: {why}");
         return ExitCode::from(EXIT_REFUSED);
@@ -146,7 +159,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         faults: &NoFaults,
     };
     let clock = SystemClock(Instant::now());
-    run(&ctx, &args, &frame, &clock)
+    f(&ctx, &frame, &clock)
 }
 
 /// The release pointer belongs to the account that runs the host daemon, never to root

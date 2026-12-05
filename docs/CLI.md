@@ -142,6 +142,11 @@ bh host runtime status|switch <version>|confirm|rollback|prune
                               release pointer's own --json and exit codes pass through
                               (0 done, 1 refused, 3 conflict, 4 rollback refused, 5 frame
                               host, 74 file error)
+bh host runtime launcher-restore [--json]
+                              put launcher/bh-host-launch.previous back as the launcher and
+                              record the switch's nonce in launcher/promoted (Python, for a
+                              launcher that cannot start); exit 0 restored, 1 refused
+                              (HOST-RUNTIME.md#the-launcher)
 bh sync                       build/refresh the hub, the cross-hive aggregate (HUB.md)
 bh role [name]                launch claude in a seat role
 bh report <hive> <title>      file intake into a hive we own (REPORT-CHANNEL.md)

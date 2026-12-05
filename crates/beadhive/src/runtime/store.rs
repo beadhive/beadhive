@@ -189,12 +189,12 @@ pub fn read_pointer(path: &Path) -> io::Result<Pointer> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Pointer::Absent),
-        Err(e) => return Err(e),
+        Err(e) => return Err(fsio::at(path, &e)),
     };
     if !meta.file_type().is_symlink() {
         return Ok(Pointer::Other("not a symlink".to_string()));
     }
-    let text = fs::read_link(path)?;
+    let text = fs::read_link(path).map_err(fsio::on(path))?;
     let release = text
         .to_str()
         .and_then(|t| t.strip_prefix("releases/"))
@@ -330,6 +330,17 @@ pub trait Faults {
     ///
     /// The simulated crash.
     fn after(&self, step: Step) -> io::Result<()>;
+
+    /// Called before promotion hard-links the installed launcher to `.previous`: an error
+    /// here stands in for a filesystem without hard links, which promotion survives by
+    /// copying instead.
+    ///
+    /// # Errors
+    ///
+    /// The simulated `link(2)` failure.
+    fn before_hard_link(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// No faults: production.
@@ -510,6 +521,15 @@ impl Outcome {
 
 /// The recovery for an unreadable record (docs/HOST-RUNTIME.md, "Unreadable record").
 pub const UNREADABLE_RECOVERY: &str = "check which release `current` names, then move switch.json aside (for example to switch.json.bad) to mean \"no switch\", or run `$BH_HOME/launcher/bh-host-launch reconcile` once `launcher-restore` has put a launcher there that understands the format";
+
+/// A rollback's result and, when `from`'s check ran, its verdict.
+#[derive(Debug)]
+pub struct RollbackRun {
+    /// The check's verdict; `None` when the rollback stopped before the check ran.
+    pub verdict: Option<Verdict>,
+    /// What the rollback did.
+    pub result: Result<Outcome, Error>,
+}
 
 /// What one read of the state found (no lock: a reader's view).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -718,7 +738,7 @@ impl Context<'_> {
             .launcher_dir()
             .join(format!("{}.new", crate::LAUNCHER_NAME));
         fsio::copy_executable(source, &tmp)?;
-        fs::rename(&tmp, &launcher)?;
+        fsio::rename(&tmp, &launcher)?;
         fsio::sync_dir(&self.home.launcher_dir())?;
         self.faults.after(Step::LauncherInstalled)?;
         out.notes.push(format!(
@@ -790,12 +810,27 @@ impl Context<'_> {
                     .launcher_dir()
                     .join(format!("{}.previous.new", crate::LAUNCHER_NAME));
                 fsio::remove_if_present(&previous_tmp)?;
-                fs::hard_link(&launcher, &previous_tmp)?;
-                fs::rename(&previous_tmp, self.home.launcher_previous())?;
+                if let Err(link_err) = self
+                    .faults
+                    .before_hard_link()
+                    .and_then(|()| fs::hard_link(&launcher, &previous_tmp))
+                {
+                    // A filesystem without hard links: copy instead, as crash-safe (a
+                    // fresh temporary, flushed, then renamed). The installed launcher
+                    // stays in place throughout either way.
+                    fsio::remove_if_present(&previous_tmp)?;
+                    fsio::copy_executable(&launcher, &previous_tmp)?;
+                    out.notes.push(format!(
+                        "{} could not be hard-linked ({}); copied instead",
+                        launcher.display(),
+                        fsio::at(&previous_tmp, &link_err)
+                    ));
+                }
+                fsio::rename(&previous_tmp, &self.home.launcher_previous())?;
                 fsio::sync_dir(&self.home.launcher_dir())?;
                 self.faults.after(Step::PreviousLinked)?;
             }
-            fs::rename(&tmp, &launcher)?;
+            fsio::rename(&tmp, &launcher)?;
             fsio::sync_dir(&self.home.launcher_dir())?;
             self.faults.after(Step::LauncherPromoted)?;
         }
@@ -820,9 +855,37 @@ impl Context<'_> {
                 "{} is not a real directory; refusing to write the launcher through it",
                 dir.display()
             ))),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(fs::create_dir(&dir)?),
-            Err(e) => Err(e.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(fs::create_dir(&dir).map_err(fsio::on(&dir))?)
+            }
+            Err(e) => Err(fsio::at(&dir, &e).into()),
         }
+    }
+
+    /// Replaces `switch.json` with `rec` (record first, then pointer) for a caller that
+    /// holds `switch.lock` and has compared the record it read under it (the launcher's
+    /// attempt and failure counts).
+    ///
+    /// # Errors
+    ///
+    /// The write failed ([`Error::Io`]): the unwritable-state path.
+    pub(crate) fn write_record_locked(
+        &self,
+        _lock: &Exclusive,
+        rec: &SwitchRecord,
+    ) -> Result<(), Error> {
+        self.write_record(rec)
+    }
+
+    /// The unwritable-state flip (docs/HOST-RUNTIME.md, "Unwritable state"): `current` :=
+    /// `from` with no record written, because the record cannot be written. Only for a
+    /// caller holding `switch.lock`; refuses an unsealed `from`.
+    ///
+    /// # Errors
+    ///
+    /// `from` is not sealed, or the pointer cannot be replaced either.
+    pub(crate) fn flip_unrecorded(&self, _lock: &Exclusive, from: &str) -> Result<(), Error> {
+        self.point("current", from)
     }
 
     fn unreadable(why: &str) -> Error {
@@ -967,6 +1030,28 @@ impl Context<'_> {
         expect: &Expect,
         check: &dyn ConfigCheck,
     ) -> Result<Outcome, Error> {
+        self.rollback_run(why, expect, check).result
+    }
+
+    /// [`Context::rollback`], also returning the check's verdict when the check ran, so
+    /// the launcher can tell a write that failed after a refusal (never flip `current`)
+    /// from one that failed after a pass (the unwritable-state flip).
+    pub fn rollback_run(&self, why: &str, expect: &Expect, check: &dyn ConfigCheck) -> RollbackRun {
+        let verdict = std::cell::RefCell::new(None);
+        let result = self.rollback_inner(why, expect, check, &verdict);
+        RollbackRun {
+            verdict: verdict.into_inner(),
+            result,
+        }
+    }
+
+    fn rollback_inner(
+        &self,
+        why: &str,
+        expect: &Expect,
+        check: &dyn ConfigCheck,
+        verdict_out: &std::cell::RefCell<Option<Verdict>>,
+    ) -> Result<Outcome, Error> {
         if !is_reason(why)
             || matches!(
                 why,
@@ -997,6 +1082,7 @@ impl Context<'_> {
         // Check, with the lock released.
         let run = check.run(&self.home.release_bh(&decided.from));
         let verdict = classify(&run, has_contract(&decided.from, check.contract_since()));
+        verdict_out.replace(Some(verdict.clone()));
         out.details
             .insert("check".into(), Value::from(format!("{run:?}")));
         // Write, under the lock, only if nothing moved.
@@ -1127,7 +1213,17 @@ impl Context<'_> {
     /// [`Error::Refused`] for an unreadable record or the inconsistent row, which are
     /// reported and never repaired.
     pub fn reconcile(&self) -> Result<Outcome, Error> {
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
+        self.reconcile_locked(&lock)
+    }
+
+    /// [`Context::reconcile`] for a caller that already holds `switch.lock` (the
+    /// launcher, which reconciles and decides in one critical section).
+    ///
+    /// # Errors
+    ///
+    /// As [`Context::reconcile`].
+    pub fn reconcile_locked(&self, _lock: &Exclusive) -> Result<Outcome, Error> {
         let snap = self.snapshot()?;
         let row = plan(&snap.record, &snap.current, &snap.previous);
         let mut out = Outcome::new(row.name(), String::new());
@@ -1290,10 +1386,12 @@ impl Context<'_> {
         else {
             return Ok(false);
         };
-        fs::remove_file(self.home.seal_path(v))?;
+        let seal = self.home.seal_path(v);
+        fs::remove_file(&seal).map_err(fsio::on(&seal))?;
         fsio::sync_dir(&self.home.release(v))?;
         self.faults.after(Step::SealRemoved)?;
-        fs::remove_dir_all(self.home.release(v))?;
+        let dir = self.home.release(v);
+        fs::remove_dir_all(&dir).map_err(fsio::on(&dir))?;
         fsio::sync_dir(&self.home.releases())?;
         Ok(true)
     }
@@ -1304,15 +1402,16 @@ impl Context<'_> {
     ///
     /// `releases/` exists but cannot be listed.
     pub fn list_releases(&self) -> Result<Vec<(Version, Sealing)>, Error> {
-        let entries = match fs::read_dir(self.home.releases()) {
+        let releases = self.home.releases();
+        let entries = match fs::read_dir(&releases) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(fsio::at(&releases, &e).into()),
         };
         let mut out = Vec::new();
         for entry in entries {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
+            let entry = entry.map_err(fsio::on(&releases))?;
+            if !entry.file_type().map_err(fsio::on(&entry.path()))?.is_dir() {
                 continue;
             }
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -1423,6 +1522,12 @@ impl Context<'_> {
                 "rollout": {
                     "pull": settings.rollout_pull,
                     "max_unavailable": settings.rollout_max_unavailable,
+                },
+                "launcher": {
+                    "poll_s": settings.launcher_poll_s,
+                    "stop_grace_s": settings.launcher_stop_grace_s,
+                    "backoff_s": settings.launcher_backoff_s,
+                    "backoff_max_s": settings.launcher_backoff_max_s,
                 },
                 "warnings": settings.warnings,
             },
