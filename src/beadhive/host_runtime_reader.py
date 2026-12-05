@@ -317,6 +317,32 @@ def read_record(home: Path) -> RecordRead:
         return RecordRead("unreadable", why=str(exc))
 
 
+# ---------------------------------------------------------------- the seal
+
+SEAL_NAME = ".bh-release"
+
+
+def read_seal(home: Path, version: str) -> dict[str, Any] | None:
+    """The seal of ``releases/<version>`` when it is sealed, else ``None``.
+
+    Sealed (docs/HOST-RUNTIME.md, "Releases"): ``releases/<version>`` is a real directory, not
+    a symlink, and its ``.bh-release`` parses as a format-1 seal whose ``version`` is
+    *version*. A directory without one is never run, switched to or pruned.
+    """
+    if not is_version(version):
+        return None
+    directory = home / "releases" / version
+    try:
+        if directory.is_symlink() or not directory.is_dir():
+            return None
+        seal = json.loads((directory / SEAL_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(seal, dict) or _whole(seal.get("format")) != FORMAT:
+        return None
+    return seal if seal.get("version") == version else None
+
+
 # ---------------------------------------------------------------- the pointers
 
 
@@ -504,25 +530,30 @@ class RepairResult:
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
-def launcher_command(home: Path, snap: Snapshot | None = None) -> tuple[str, str] | None:
+def launcher_command(
+    home: Path, snap: Snapshot | None = None, *, target: str | None = None
+) -> tuple[str, str] | None:
     """``(program, argv0)`` that runs ``bh-host-launch``, or ``None`` when nothing can.
 
     ``$BH_HOME/launcher/bh-host-launch`` when present; else, once, the ``bin/bh`` of the
-    release ``current`` names (the switch target when there is no ``current``) under the name
-    ``bh-host-launch``.
+    release ``current`` names (the switch target when there is no ``current``: *target* for a
+    ``switch`` the caller is about to run, else the record's ``to``) under the name
+    ``bh-host-launch``, and only when that release is sealed (:func:`read_seal`).
     """
     launcher = home / "launcher" / LAUNCHER_NAME
     if os.path.lexists(launcher):
         return str(launcher), LAUNCHER_NAME
     snap = snap or snapshot(home)
     version = snap.current.release
+    if version is None and target is not None and is_version(target):
+        version = target
     if version is None and snap.record.record is not None:
         version = snap.record.record.to_version
     if version is None:
         return None
     fallback = home / "releases" / version / "bin" / "bh"
     try:
-        found = fallback.is_file()
+        found = fallback.is_file() and read_seal(home, version) is not None
     except OSError:  # e.g. PermissionError when releases/ cannot be searched
         return None
     return (str(fallback), LAUNCHER_NAME) if found else None

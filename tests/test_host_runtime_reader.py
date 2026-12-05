@@ -209,11 +209,18 @@ def test_a_stale_record_is_repaired_by_the_launcher_and_reread(tmp_path: Path) -
     assert (got.classification.row, got.classification.frozen) == (reader.SETTLED, False)
 
 
-def test_without_a_launcher_the_currents_bin_runs_as_bh_host_launch(tmp_path: Path) -> None:
-    _stale(tmp_path)
-    bh = tmp_path / "releases" / "1.0.0" / "bin" / "bh"
+def _sealed_bh(home: Path, version: str) -> Path:
+    bh = home / "releases" / version / "bin" / "bh"
     bh.parent.mkdir(parents=True)
     bh.write_text("")
+    seal = json.loads((_DIR / "examples" / "valid" / "release-seal.json").read_text())
+    (bh.parent.parent / ".bh-release").write_text(json.dumps({**seal, "version": version}))
+    return bh
+
+
+def test_without_a_launcher_the_currents_bin_runs_as_bh_host_launch(tmp_path: Path) -> None:
+    _stale(tmp_path)
+    bh = _sealed_bh(tmp_path, "1.0.0")
     runner = _Runner()
 
     reader.read(tmp_path, runner=runner)
@@ -227,10 +234,18 @@ def test_with_no_current_the_switch_targets_bin_is_the_fallback(tmp_path: Path) 
     (tmp_path / "switch.json").write_text(
         json.dumps(next(c for c in _CASES if c["name"] == "pending, current=to")["switch"])
     )
-    bh = tmp_path / "releases" / "2.0.0" / "bin" / "bh"
-    bh.parent.mkdir(parents=True)
-    bh.write_text("")
+    bh = _sealed_bh(tmp_path, "2.0.0")
     assert reader.launcher_command(tmp_path) == (str(bh), "bh-host-launch")
+
+
+def test_an_unsealed_release_is_never_the_fallback(tmp_path: Path) -> None:
+    os.symlink("releases/1.0.0", tmp_path / "current")
+    bh = _sealed_bh(tmp_path, "1.0.0")
+    (bh.parent.parent / ".bh-release").unlink()
+    assert reader.launcher_command(tmp_path) is None
+    (bh.parent.parent / ".bh-release").write_text('{"format": 1, "version": "9.9.9"}')
+    assert reader.launcher_command(tmp_path) is None
+    assert reader.launcher_command(tmp_path, target="1.0.0") is None
 
 
 def test_no_launcher_and_no_release_repairs_nothing_and_never_raises(tmp_path: Path) -> None:

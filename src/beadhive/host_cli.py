@@ -148,6 +148,17 @@ beads_app = typer.Typer(
 )
 app.add_typer(beads_app, name="beads")
 
+# `bh host runtime <verb>` (bh-vukgy5; host runtime ADR, docs/HOST-RUNTIME.md) — the release
+# store under $BH_HOME: `stage` builds and seals releases/<v> (Python); status, switch, confirm,
+# rollback and prune are thin wrappers over `$BH_HOME/launcher/bh-host-launch` (Rust ADR A13),
+# deleted when the native-ownership table routes them natively. `bh host release` is taken by
+# the hidden lease alias, hence `runtime`.
+runtime_app = typer.Typer(
+    no_args_is_help=True,
+    help="this host's release store: stage a release, switch current, confirm, roll back, prune.",
+)
+app.add_typer(runtime_app, name="runtime")
+
 
 _cli_telemetry_initializer: Callable[[], None] | None = None
 _cli_command_instrumenter: Callable[..., None] | None = None
@@ -2627,3 +2638,164 @@ def eligible_cmd(
             typer.echo(f"  caution: {binding['repair_caveat']}", err=True)
     if not payload["eligible"]:
         raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------- bh host runtime (bh-vukgy5)
+
+_RT_NONCE = typer.Option(
+    None, "--nonce", help="compare-and-set: act only if switch.json still has this nonce"
+)
+_RT_STATE = typer.Option(
+    None, "--state", help="compare-and-set: act only if switch.json is still in this state"
+)
+
+_RT_REFERENCE = typer.Option(
+    [],
+    "--reference-release",
+    help="a release to keep (repeatable); a frame refuses without its grant's reference",
+)
+_RT_EXTRA = typer.Option(
+    [], "--extra", help="a pip extra to add to those carried from current (repeatable)"
+)
+_RT_WHEEL = typer.Option(
+    None, "--wheel", help="install this local platform wheel instead of fetching it from PyPI"
+)
+
+
+def _runtime_home() -> Path:
+    from . import host_runtime_reader
+
+    return host_runtime_reader.default_home()
+
+
+def _runtime_delegate(subcommand: str, args: list[str], *, target: str | None = None) -> None:
+    from . import host_runtime_verbs
+
+    raise typer.Exit(host_runtime_verbs.delegate(_runtime_home(), subcommand, args, target=target))
+
+
+@runtime_app.command("status")
+def runtime_status_cmd(as_json: bool = _AS_JSON):
+    """current, previous, the switch record and every release (runs bh-host-launch status).
+
+    A record that is ahead of the pointers is first repaired by `bh-host-launch reconcile`.
+    Exit codes are bh-host-launch's (docs/HOST-RUNTIME.md).
+    """
+    from . import host_runtime_verbs
+
+    raise typer.Exit(host_runtime_verbs.status(_runtime_home(), as_json=as_json))
+
+
+@runtime_app.command("switch")
+def runtime_switch_cmd(
+    version: str = typer.Argument(..., metavar="<version>", help="a staged (sealed) release"),
+    nonce: str | None = _RT_NONCE,
+    state: str | None = _RT_STATE,
+    as_json: bool = _AS_JSON,
+):
+    """Point current at releases/<version> (runs bh-host-launch switch; refused on a frame).
+
+    The first switch on a host creates current and is not rollback-able. Exit codes: 0 done,
+    1 refused, 2 usage, 3 compare-and-set conflict, 5 frame host, 74 file error.
+    """
+    from . import host_runtime_verbs
+
+    args = host_runtime_verbs.switch_args(version, nonce=nonce, state=state, as_json=as_json)
+    _runtime_delegate("switch", args, target=version)
+
+
+@runtime_app.command("confirm")
+def runtime_confirm_cmd(
+    nonce: str | None = _RT_NONCE,
+    state: str | None = _RT_STATE,
+    as_json: bool = _AS_JSON,
+):
+    """Confirm a pending or held switch by hand (runs bh-host-launch confirm).
+
+    Records confirmed and moves previous to from. Exit codes are bh-host-launch's.
+    """
+    from . import host_runtime_verbs
+
+    _runtime_delegate(
+        "confirm", host_runtime_verbs.confirm_args(nonce=nonce, state=state, as_json=as_json)
+    )
+
+
+@runtime_app.command("rollback")
+def runtime_rollback_cmd(
+    reason: str | None = typer.Option(
+        None, "--reason", help="kebab-case reason recorded (default operator-rollback)"
+    ),
+    check_timeout: int | None = typer.Option(
+        None, "--check-timeout", help="seconds for from's bh config validate (default 120)"
+    ),
+    nonce: str | None = _RT_NONCE,
+    state: str | None = _RT_STATE,
+    as_json: bool = _AS_JSON,
+):
+    """Roll an unconfirmed switch back to from (runs bh-host-launch rollback).
+
+    Exit codes: 0 done, 1 refused, 3 conflict, 4 refused by from's config check (now held,
+    rollback-refused), 5 frame host, 74 file error.
+    """
+    from . import host_runtime_verbs
+
+    _runtime_delegate(
+        "rollback",
+        host_runtime_verbs.rollback_args(
+            reason=reason, check_timeout=check_timeout, nonce=nonce, state=state, as_json=as_json
+        ),
+    )
+
+
+@runtime_app.command("prune")
+def runtime_prune_cmd(
+    dry_run: bool = typer.Option(False, "--dry-run", help="report what would be deleted"),
+    reference_release: list[str] = _RT_REFERENCE,
+    as_json: bool = _AS_JSON,
+):
+    """Delete unprotected, unused releases beyond runtime.json keep (runs bh-host-launch prune)."""
+    from . import host_runtime_verbs
+
+    _runtime_delegate(
+        "prune",
+        host_runtime_verbs.prune_args(
+            dry_run=dry_run, references=reference_release, as_json=as_json
+        ),
+    )
+
+
+@runtime_app.command("stage")
+def runtime_stage_cmd(
+    version: str = typer.Argument(..., metavar="<version>", help="the release to stage"),
+    extra: list[str] = _RT_EXTRA,
+    wheel: Path | None = _RT_WHEEL,
+    as_json: bool = _AS_JSON,
+):
+    """Build releases/<version> in place with uv, verify it against the catalog, and seal it.
+
+    Refuses on low disk (less than twice the previous release), a catalog or measured-digest
+    mismatch, and a schema refusal from the release's own bh config validate. A release that
+    is already sealed is a no-op. Exit 0 staged (or already staged), 1 refused.
+    """
+    from . import host_runtime_stage
+
+    try:
+        result = host_runtime_stage.stage(
+            _runtime_home(),
+            version,
+            host_runtime_stage.default_seams(wheel=wheel),
+            extras=extra,
+        )
+    except (host_runtime_stage.StageRefused, OSError) as exc:
+        if as_json:
+            jsonout.emit({"version": version, "outcome": "refused", "reason": str(exc)})
+        else:
+            typer.echo(f"stage refused: {exc}", err=True)
+        raise typer.Exit(host_runtime_stage.EXIT_REFUSED) from None
+    if as_json:
+        jsonout.emit(result.as_dict())
+    elif result.outcome == "already-staged":
+        typer.echo(f"release {version} is already staged at {result.path}")
+    else:
+        typer.echo(f"staged release {version} at {result.path}")
