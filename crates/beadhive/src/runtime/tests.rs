@@ -1164,6 +1164,66 @@ fn status_reports_without_writing() {
         .contains("switch.json.bad"));
 }
 
+// ---- the cross-language reconcile cases (bh-3tjjct)
+// ------------------------------------------------------
+
+/// `docs/schemas/host-runtime/reconcile-cases.json` is read by this test and by the
+/// Python reader's (`tests/test_host_runtime_reader.py`): both build each case's tree and
+/// must classify it to the case's row, so the two languages agree through one checked-in
+/// table.
+#[test]
+fn every_shared_reconcile_case_classifies_as_the_file_says() {
+    let _guard = guard();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/schemas/host-runtime/reconcile-cases.json");
+    let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let cases = at(&doc, "/cases").as_array().unwrap();
+    assert!(cases.len() > 40, "{} cases", cases.len());
+    let mut rows = std::collections::BTreeSet::new();
+    for (i, case) in cases.iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let f = fx(&format!("case{i}"));
+        if let Some(text) = case["switch_text"].as_str() {
+            fs::write(f.h().switch_json(), text).unwrap();
+        } else if case.get("switch").is_some() {
+            fs::write(f.h().switch_json(), case["switch"].to_string()).unwrap();
+        }
+        for which in ["current", "previous"] {
+            let path = f.home.join(which);
+            match &case[which] {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(v) => {
+                    symlink(Path::new("releases").join(v), path).unwrap();
+                }
+                other => {
+                    let target = other["other"].as_str().unwrap();
+                    if target == "not a symlink" {
+                        fs::write(path, "").unwrap();
+                    } else {
+                        symlink(target, path).unwrap();
+                    }
+                }
+            }
+        }
+        let entropy = Counter::default();
+        let v = ctx(&f, &NoFaults, &entropy).status().unwrap();
+        let want = case["row"].as_str().unwrap();
+        assert_eq!(at(&v, "/reconcile/row"), want, "{name}");
+        assert_eq!(at(&v, "/unconfirmed"), &case["unconfirmed"], "{name}");
+        assert_eq!(
+            at(&v, "/reconcile/needs_repair"),
+            matches!(
+                want,
+                "set-current" | "set-previous" | "aborted" | "unrecorded-rollback"
+            ),
+            "{name}"
+        );
+        rows.insert(want.to_string());
+    }
+    // Every row of the table is covered.
+    assert_eq!(rows.len(), 9, "{rows:?}");
+}
+
 // ---- hostile layouts (review bh-fnxq4y, 2026-12-05)
 // ----------------------------------------
 
