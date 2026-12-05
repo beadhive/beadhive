@@ -76,9 +76,10 @@ ARTIFACT_VERIFIED = False
 CONFIG_CHECK_TIMEOUT_S = 120
 #: The first release whose ``bh config validate`` has the exit-code contract (0 valid, 1 schema
 #: refusal, 75 load or transport failure; ADR Decision 13). Mirrors the Rust
-#: ``runtime::check::CONTRACT_SINCE`` (a test holds the two equal). Unset until sub-epic B ships
-#: the contract, so until then exit 1 is inconclusive, as it is before a rollback.
-CONTRACT_SINCE: str | None = None
+#: ``runtime::check::CONTRACT_SINCE`` (a test holds the two equal). 0.45.0 is the release that
+#: ships sub-epic B with ``bh config validate``'s exit codes (bh-z2526a); exit 1 from an older
+#: target stays inconclusive, as it is before a rollback.
+CONTRACT_SINCE: str | None = "0.45.0"
 
 EXIT_OK, EXIT_REFUSED = 0, 1
 

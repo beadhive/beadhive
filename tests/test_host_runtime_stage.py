@@ -299,10 +299,37 @@ def test_exit_1_from_a_target_older_than_the_contract_is_inconclusive(fx: Fx) ->
 
 
 def test_while_the_contract_is_unset_exit_1_is_inconclusive(fx: Fx) -> None:
-    assert stage_mod.CONTRACT_SINCE is None
+    fx.contract_since = None
     fx.wheel = make_wheel(fx.wheels, "1.0.0")
     fx.check_code = 1
     assert fx.stage("1.0.0").outcome == "staged"
+
+
+def test_the_shipped_contract_starts_at_0_45_0() -> None:
+    assert stage_mod.CONTRACT_SINCE == "0.45.0"
+    assert stage_mod.Seams.__dataclass_fields__["contract_since"].default == "0.45.0"
+
+
+def test_exit_1_from_a_contract_era_target_refuses_under_the_shipped_constant(fx: Fx) -> None:
+    """A target at or after the real ``CONTRACT_SINCE`` that exits 1 is a schema refusal."""
+    fx.contract_since = stage_mod.CONTRACT_SINCE
+    fx.wheel = make_wheel(fx.wheels, "0.45.0")
+    fx.check_code = 1
+
+    with pytest.raises(StageRefused, match="refuses this host's config"):
+        fx.stage("0.45.0")
+    assert not (fx.home / "releases" / "0.45.0").exists(), "the built tree is removed"
+
+
+def test_exit_1_from_a_pre_contract_target_stays_inconclusive_under_the_shipped_constant(
+    fx: Fx,
+) -> None:
+    fx.contract_since = stage_mod.CONTRACT_SINCE
+    fx.wheel = make_wheel(fx.wheels, "0.44.4")
+    fx.check_code = 1
+
+    assert fx.stage("0.44.4").outcome == "staged"
+    assert any("older than the exit-code contract" in w for w in fx.warnings)
 
 
 def test_the_contract_since_value_mirrors_the_rust_constant() -> None:

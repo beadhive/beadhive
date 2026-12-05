@@ -9,6 +9,9 @@
 //! - [`cli`] is `bh-host-launch <subcommand>`: `status`, `switch`, `rollback`, `confirm`,
 //!   `hold`, `prune`, `reconcile`. The binary answers to that name by `argv[0]`, before
 //!   the payload `ENTRIES`, and runs no payload for it.
+//! - `launch` is `bh-host-launch` with no subcommand, the daemon unit's program: the
+//!   start-time reconcile, the start rules, attempts, unplanned-exit counting and the
+//!   rollback of an unconfirmed switch that cannot run (host runtime ADR Decision 5).
 //!
 //! No HQ, network or catalog I/O; only the invoking account's `$BH_HOME`; never root. The
 //! one subprocess is `rollback`'s config check ([`check`]).
@@ -22,9 +25,12 @@ pub mod cli;
 pub mod frame;
 pub mod fsio;
 pub mod inuse;
+mod launch;
 pub mod record;
 pub mod store;
 pub mod version;
 
+#[cfg(test)]
+mod launch_tests;
 #[cfg(test)]
 mod tests;

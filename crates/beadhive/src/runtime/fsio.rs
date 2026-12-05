@@ -8,11 +8,25 @@
 //!   torn file.
 //! - **Locks** are `flock(2)` through `std::fs::File`, whose descriptors are opened
 //!   close-on-exec: a lock this module takes is never inherited by a child.
+//! - **Errors name the file**: every error this module returns says which path it was
+//!   about (`$BH_HOME/switch.json: Is a directory (os error 21)`), with the original
+//!   [`io::ErrorKind`] kept, so a caller can still branch on the kind.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+
+/// Wraps `e` with the path it was about, keeping its kind.
+#[must_use]
+pub fn at(path: &Path, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
+/// `|e| at(path, e)`, for `map_err`.
+pub fn on(path: &Path) -> impl FnOnce(io::Error) -> io::Error + '_ {
+    move |e| at(path, &e)
+}
 
 /// Flushes `file` to stable storage (`F_FULLFSYNC` on macOS). A filesystem that does not
 /// support `F_FULLFSYNC` (some network mounts) gets a plain `fsync` instead.
@@ -44,7 +58,9 @@ pub fn sync(file: &File) -> io::Result<()> {
 ///
 /// The directory cannot be opened or flushed.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    sync(&File::open(dir)?)
+    File::open(dir)
+        .and_then(|f| sync(&f))
+        .map_err(on(dir))
 }
 
 /// Writes `bytes` to `tmp`, flushes it, renames it over `target` and flushes the parent
@@ -55,12 +71,13 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 /// Any step failed; `target` is then unchanged or wholly replaced.
 pub fn replace_file(tmp: &Path, target: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let mut file = create_fresh(tmp, mode)?;
-    file.write_all(bytes)?;
-    // `mode` applies only at creation; a leftover temporary keeps its own bits otherwise.
-    file.set_permissions(fs::Permissions::from_mode(mode))?;
-    sync(&file)?;
+    file.write_all(bytes)
+        // `mode` applies only at creation; a leftover temporary keeps its own bits otherwise.
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(mode)))
+        .and_then(|()| sync(&file))
+        .map_err(on(tmp))?;
     drop(file);
-    fs::rename(tmp, target)?;
+    rename(tmp, target)?;
     sync_dir(parent(target))
 }
 
@@ -72,9 +89,23 @@ pub fn replace_file(tmp: &Path, target: &Path, bytes: &[u8], mode: u32) -> io::R
 /// Any step failed; `target` is then unchanged or wholly replaced.
 pub fn replace_link(tmp: &Path, target: &Path, text: &Path) -> io::Result<()> {
     remove_if_present(tmp)?;
-    symlink(text, tmp)?;
-    fs::rename(tmp, target)?;
+    symlink(text, tmp).map_err(on(tmp))?;
+    rename(tmp, target)?;
     sync_dir(parent(target))
+}
+
+/// `rename(2)` of `from` over `to`; an error names both.
+///
+/// # Errors
+///
+/// The rename failed.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("rename {} -> {}: {e}", from.display(), to.display()),
+        )
+    })
 }
 
 /// Removes `path` (a file or a symlink, never what a symlink names); absent is fine.
@@ -84,7 +115,7 @@ pub fn replace_link(tmp: &Path, target: &Path, text: &Path) -> io::Result<()> {
 /// It exists and cannot be removed.
 pub fn remove_if_present(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(path, &e)),
         _ => Ok(()),
     }
 }
@@ -100,6 +131,7 @@ fn create_fresh(tmp: &Path, mode: u32) -> io::Result<File> {
         .custom_flags(i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(io::Error::other)?)
         .mode(mode)
         .open(tmp)
+        .map_err(on(tmp))
 }
 
 fn parent(path: &Path) -> &Path {
@@ -117,7 +149,7 @@ pub fn read_optional(path: &Path) -> io::Result<Option<String>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+        Err(e) => Err(at(path, &e)),
     }
 }
 
@@ -127,11 +159,14 @@ pub fn read_optional(path: &Path) -> io::Result<Option<String>> {
 ///
 /// Either cannot be read.
 pub fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
-    let (ma, mb) = (fs::metadata(a)?, fs::metadata(b)?);
+    let (ma, mb) = (
+        fs::metadata(a).map_err(on(a))?,
+        fs::metadata(b).map_err(on(b))?,
+    );
     if ma.len() != mb.len() {
         return Ok(false);
     }
-    Ok(fs::read(a)? == fs::read(b)?)
+    Ok(fs::read(a).map_err(on(a))? == fs::read(b).map_err(on(b))?)
 }
 
 /// Copies `source` to `tmp` (mode 0755) and flushes it. `tmp` is truncated first.
@@ -140,11 +175,12 @@ pub fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
 ///
 /// Any step failed.
 pub fn copy_executable(source: &Path, tmp: &Path) -> io::Result<()> {
-    let bytes = fs::read(source)?;
+    let bytes = fs::read(source).map_err(on(source))?;
     let mut file = create_fresh(tmp, 0o755)?;
-    file.write_all(&bytes)?;
-    file.set_permissions(fs::Permissions::from_mode(0o755))?;
-    sync(&file)
+    file.write_all(&bytes)
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o755)))
+        .and_then(|()| sync(&file))
+        .map_err(on(tmp))
 }
 
 /// An exclusive `flock` on a lock file, released when dropped. The descriptor is
@@ -164,8 +200,9 @@ impl Exclusive {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path)?;
-        file.lock()?;
+            .open(path)
+            .map_err(on(path))?;
+        file.lock().map_err(on(path))?;
         Ok(Self(file))
     }
 
@@ -183,11 +220,11 @@ impl Exclusive {
 ///
 /// The file is missing or cannot be locked for another reason.
 pub fn try_exclusive_existing(path: &Path) -> io::Result<Option<File>> {
-    let file = OpenOptions::new().read(true).open(path)?;
+    let file = OpenOptions::new().read(true).open(path).map_err(on(path))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(e),
+        Err(fs::TryLockError::Error(e)) => Err(at(path, &e)),
     }
 }
 

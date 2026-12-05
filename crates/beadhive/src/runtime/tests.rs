@@ -17,9 +17,9 @@ use super::store::{
     NoFaults, Outcome, Pointer, Row, Sealing, Step, WallClock,
 };
 
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
-struct FixedClock(u64);
+pub(super) struct FixedClock(pub(super) u64);
 
 impl WallClock for FixedClock {
     fn now_unix(&self) -> u64 {
@@ -29,7 +29,7 @@ impl WallClock for FixedClock {
 
 /// Nonces 000...01, 000...02, ...
 #[derive(Default)]
-struct Counter(Cell<u8>);
+pub(super) struct Counter(Cell<u8>);
 
 impl Entropy for Counter {
     fn bytes16(&self) -> std::io::Result<[u8; 16]> {
@@ -43,7 +43,7 @@ impl Entropy for Counter {
 }
 
 /// Dies once, right after `step`.
-struct CrashAfter(Cell<Option<Step>>);
+pub(super) struct CrashAfter(pub(super) Cell<Option<Step>>);
 
 impl Faults for CrashAfter {
     fn after(&self, step: Step) -> std::io::Result<()> {
@@ -57,10 +57,10 @@ impl Faults for CrashAfter {
     }
 }
 
-struct Fx {
-    root: PathBuf,
-    home: PathBuf,
-    own: PathBuf,
+pub(super) struct Fx {
+    pub(super) root: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) own: PathBuf,
 }
 
 impl Drop for Fx {
@@ -70,15 +70,15 @@ impl Drop for Fx {
 }
 
 /// 2026-12-04T19:30:00Z.
-const CLOCK: FixedClock = FixedClock(1_796_412_600);
+pub(super) const CLOCK: FixedClock = FixedClock(1_796_412_600);
 
 /// Taken once at the top of every test that locks files (a test makes several fixtures,
 /// and a second read of the shared guard behind a waiting writer would deadlock).
-fn guard() -> RwLockReadGuard<'static, ()> {
+pub(super) fn guard() -> RwLockReadGuard<'static, ()> {
     crate::testing::holding_locks()
 }
 
-fn fx(name: &str) -> Fx {
+pub(super) fn fx(name: &str) -> Fx {
     let root = std::env::temp_dir().join(format!("bh-rt-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let home = root.join("home");
@@ -96,12 +96,12 @@ fn seal_json(v: &str, verified: bool, allow: bool) -> String {
 }
 
 impl Fx {
-    fn h(&self) -> Home {
+    pub(super) fn h(&self) -> Home {
         Home::new(&self.home)
     }
 
     /// A release directory with `bin/bh` and `.inuse`, sealed unless `seal` is `None`.
-    fn release(&self, v: &str, seal: Option<(bool, bool)>) {
+    pub(super) fn release(&self, v: &str, seal: Option<(bool, bool)>) {
         let dir = self.h().release(v);
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::write(dir.join("bin").join("bh"), format!("bh {v}")).unwrap();
@@ -111,18 +111,18 @@ impl Fx {
         }
     }
 
-    fn sealed(&self, v: &str) {
+    pub(super) fn sealed(&self, v: &str) {
         self.release(v, Some((false, false)));
     }
 
-    fn link(&self, name: &str, v: &str) {
+    pub(super) fn link(&self, name: &str, v: &str) {
         let path = self.home.join(name);
         let _ = fs::remove_file(&path);
         symlink(Path::new("releases").join(v), path).unwrap();
     }
 
     /// A 1.0.0 -> 2.0.0 record.
-    fn record(&self, state: &str, reason: Option<&str>, n: u64) {
+    pub(super) fn record(&self, state: &str, reason: Option<&str>, n: u64) {
         let held = if state == "held" {
             r#", "held_since": "2026-12-04T19:50:00Z""#
         } else {
@@ -138,38 +138,38 @@ impl Fx {
         .unwrap();
     }
 
-    fn read(&self) -> RecordRead {
+    pub(super) fn read(&self) -> RecordRead {
         read_record(fs::read_to_string(self.h().switch_json()).ok().as_deref())
     }
 
-    fn rec(&self) -> SwitchRecord {
+    pub(super) fn rec(&self) -> SwitchRecord {
         match self.read() {
             RecordRead::Record(r) => r,
             other => panic!("no record: {other:?}"),
         }
     }
 
-    fn raw(&self) -> Option<Vec<u8>> {
+    pub(super) fn raw(&self) -> Option<Vec<u8>> {
         fs::read(self.h().switch_json()).ok()
     }
 
-    fn current(&self) -> Pointer {
+    pub(super) fn current(&self) -> Pointer {
         read_pointer(&self.h().current()).unwrap()
     }
 
-    fn previous(&self) -> Pointer {
+    pub(super) fn previous(&self) -> Pointer {
         read_pointer(&self.h().previous()).unwrap()
     }
 
     /// The usual starting point: 1.0.0 and 2.0.0 sealed, `current` on 1.0.0.
-    fn two(&self) {
+    pub(super) fn two(&self) {
         self.sealed("1.0.0");
         self.sealed("2.0.0");
         self.link("current", "1.0.0");
     }
 }
 
-fn ctx<'a>(fx: &Fx, faults: &'a dyn Faults, entropy: &'a Counter) -> Context<'a> {
+pub(super) fn ctx<'a>(fx: &Fx, faults: &'a dyn Faults, entropy: &'a Counter) -> Context<'a> {
     Context {
         home: fx.h(),
         frame: false,
@@ -180,7 +180,7 @@ fn ctx<'a>(fx: &Fx, faults: &'a dyn Faults, entropy: &'a Counter) -> Context<'a>
     }
 }
 
-fn rel(v: &str) -> Pointer {
+pub(super) fn rel(v: &str) -> Pointer {
     Pointer::Release(v.to_string())
 }
 
