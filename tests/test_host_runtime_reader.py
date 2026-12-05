@@ -338,6 +338,9 @@ def test_defaults_match_the_schema() -> None:
         _DEFAULTS.rollout_max_unavailable
         == props["rollout"]["properties"]["max_unavailable"]["default"]
     )
+    launcher = props["launcher"]["properties"]
+    for key in ("poll_s", "stop_grace_s", "backoff_s", "backoff_max_s"):
+        assert getattr(_DEFAULTS, f"launcher_{key}") == launcher[key]["default"], key
 
 
 @pytest.mark.parametrize("text", [None, "", "  \n", "{}", '{"format": 1}'])
@@ -356,9 +359,12 @@ def test_known_keys_are_read_and_unknown_keys_ignored() -> None:
             "future_knob": {"x": 1},
             "frame_evidence": {"in_process": True},
             "rollout": {"pull": True, "max_unavailable": 2},
+            "launcher": {"poll_s": 2, "backoff_max_s": 60, "future": 1},
         }
     )
     got = reader.parse_runtime(text)
+    assert (got.launcher_poll_s, got.launcher_backoff_max_s) == (2, 60)
+    assert (got.launcher_stop_grace_s, got.launcher_backoff_s) == (10, 2)
     assert (got.keep, got.gate_s, got.held_max) == (5, 30, 7)
     assert (got.ready_timeout_s, got.max_failures) == (120, 3)
     assert got.frame_evidence_in_process is True
@@ -379,6 +385,9 @@ def test_known_keys_are_read_and_unknown_keys_ignored() -> None:
         ({"frame_evidence": []}, "frame_evidence"),
         ({"rollout": {"max_unavailable": 0}}, "rollout.max_unavailable"),
         ({"rollout": {"pull": 1}}, "rollout.pull"),
+        ({"launcher": {"stop_grace_s": 0}}, "launcher.stop_grace_s"),
+        ({"launcher": {"backoff_s": "2"}}, "launcher.backoff_s"),
+        ({"launcher": 5}, "launcher"),
     ],
 )
 def test_a_bad_value_falls_back_to_its_default_and_is_named(body: dict[str, Any], key: str) -> None:

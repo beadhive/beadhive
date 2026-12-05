@@ -58,9 +58,7 @@ pub fn sync(file: &File) -> io::Result<()> {
 ///
 /// The directory cannot be opened or flushed.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)
-        .and_then(|f| sync(&f))
-        .map_err(on(dir))
+    File::open(dir).and_then(|f| sync(&f)).map_err(on(dir))
 }
 
 /// Writes `bytes` to `tmp`, flushes it, renames it over `target` and flushes the parent

@@ -91,12 +91,27 @@ def test_runtime_defaults_match_the_adr() -> None:
     assert props["frame_evidence"]["properties"]["in_process"]["default"] is False
     assert props["rollout"]["properties"]["pull"]["default"] is False
     assert props["rollout"]["properties"]["max_unavailable"]["default"] == 1
+    launcher = props["launcher"]["properties"]
+    assert {k: v["default"] for k, v in launcher.items()} == {
+        "poll_s": 1,
+        "stop_grace_s": 10,
+        "backoff_s": 2,
+        "backoff_max_s": 300,
+    }
 
 
 def test_spec_documents_every_knob_with_its_default() -> None:
     for key, default in _DEFAULTS.items():
         assert re.search(rf"\| `{key}` \|[^\n]*\| `{default}` \|", _SPEC), key
-    for key in ("frame_evidence.in_process", "rollout.pull", "rollout.max_unavailable"):
+    for key in (
+        "frame_evidence.in_process",
+        "rollout.pull",
+        "rollout.max_unavailable",
+        "launcher.poll_s",
+        "launcher.stop_grace_s",
+        "launcher.backoff_s",
+        "launcher.backoff_max_s",
+    ):
         assert f"`{key}`" in _SPEC, key
 
 

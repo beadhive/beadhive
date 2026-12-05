@@ -17,19 +17,25 @@
 //! While it is the parent it counts **unplanned** exits into `failures`. An exit is
 //! planned only if the launcher itself received a stop signal, or the child exited 0 and
 //! the record's `state` or `nonce` changed since the attempt opened. A ready timeout
-//! (no `attempt.ready` within `ready_timeout_s` of this attempt's start, unless it says
-//! `load-inconclusive`) and a liveness hang (a ready daemon whose control record stops
-//! changing for `ready_timeout_s`) are failures too: the launcher stops the child (TERM,
-//! then KILL after [`STOP_GRACE`]) and counts it. The failure that reaches
-//! `max_failures` rolls back right away, with reason `crash-loop` or `startup-hang` by its
-//! own kind, through the pointer primitive's rollback, so `from`'s `bh config validate`
-//! runs first, bounded by [`super::check::DEFAULT_TIMEOUT_S`], with the lock released.
+//! (no `attempt.ready` within `ready_timeout_s` of this attempt's start; a
+//! `load-inconclusive` report is exempt) and a liveness hang (a daemon that reported
+//! `ready` or `load-inconclusive` and whose control record stops changing for
+//! `ready_timeout_s`) are failures too: the launcher stops the child (TERM, then KILL
+//! after `launcher.stop_grace_s`) and counts it. The failure that reaches
+//! `max_failures` rolls back right away, with reason `crash-loop` or `startup-hang` by
+//! its own kind, through the pointer primitive's rollback, so `from`'s `bh config
+//! validate` runs first, bounded by [`super::check::DEFAULT_TIMEOUT_S`], with the lock
+//! released.
 //!
 //! **`rollback-refused` is terminal** until the operator acts: no attempt is opened, no
 //! failure counted and no rollback tried; the launcher runs `to` as its child and, after
-//! each unplanned exit, waits a capped exponential backoff ([`BACKOFF_BASE`] doubling to
-//! [`BACKOFF_CAP`]) before it decides again, inside this one process, so a supervisor
-//! that restarts on every exit (launchd `KeepAlive`) never sees a hot loop.
+//! each unplanned exit, waits a capped exponential backoff (`launcher.backoff_s` doubling
+//! to `launcher.backoff_max_s`) before it decides again, inside this one process and for
+//! as long as the hold lasts, so a supervisor that restarts on every exit (launchd
+//! `KeepAlive`) never sees a hot loop.
+//!
+//! The timings (`launcher.poll_s`, `launcher.stop_grace_s`, `launcher.backoff_s`,
+//! `launcher.backoff_max_s`) are `runtime.json` keys ([`Timings`]).
 //!
 //! **Unwritable state**: when the record cannot be written while unconfirmed, the
 //! launcher flips `current` to a sealed `from` without a record and runs it, after
@@ -60,22 +66,46 @@ use crate::process::Outcome;
 /// The daemon the launcher runs from a release.
 pub(crate) const DAEMON: &str = "bh-host-daemon";
 
-/// How often the parent looks at its child, the record and the control record.
-pub(crate) const POLL: Duration = Duration::from_secs(1);
-
-/// The first backoff after an unplanned exit in the `rollback-refused` hold (systemd's
-/// `RestartSec=2` in the units this launcher fronts).
-pub(crate) const BACKOFF_BASE: Duration = Duration::from_secs(2);
-
-/// The longest backoff.
-pub(crate) const BACKOFF_CAP: Duration = Duration::from_mins(5);
-
-/// How long a child stopped for a hang has between TERM and KILL.
-pub(crate) const STOP_GRACE: Duration = Duration::from_secs(10);
-
 /// Decisions per start before the launcher stops re-deciding and runs `current` (a guard
-/// against a record that keeps changing under it).
+/// against a record that keeps changing under it). Only decisions after a change count:
+/// the `rollback-refused` hold's backoff cycles never do, so the hold lasts as long as
+/// the record says it does.
 const MAX_DECISIONS: u32 = 16;
+
+/// The launcher's timings, from `runtime.json`'s `launcher` section (defaults 1 s, 10 s,
+/// 2 s and 300 s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Timings {
+    /// `launcher.poll_s`: how often the parent looks at its child, the record and the
+    /// control record.
+    pub(crate) poll: Duration,
+    /// `launcher.stop_grace_s`: how long a child stopped for a hang has between TERM and
+    /// KILL.
+    pub(crate) stop_grace: Duration,
+    /// `launcher.backoff_s`: the first backoff of the `rollback-refused` hold.
+    pub(crate) backoff: Duration,
+    /// `launcher.backoff_max_s`: the longest one.
+    pub(crate) backoff_max: Duration,
+}
+
+impl Timings {
+    pub(crate) fn of(settings: &super::record::RuntimeSettings) -> Self {
+        Self {
+            poll: Duration::from_secs(settings.launcher_poll_s),
+            stop_grace: Duration::from_secs(settings.launcher_stop_grace_s),
+            backoff: Duration::from_secs(settings.launcher_backoff_s),
+            backoff_max: Duration::from_secs(settings.launcher_backoff_max_s),
+        }
+    }
+
+    /// `min(backoff * 2^k, backoff_max)`.
+    #[must_use]
+    pub(crate) fn backoff(self, k: u32) -> Duration {
+        self.backoff
+            .checked_mul(2_u32.saturating_pow(k))
+            .map_or(self.backoff_max, |d| d.min(self.backoff_max))
+    }
+}
 
 /// A child the launcher supervises.
 pub(crate) trait Child {
@@ -172,7 +202,11 @@ enum Plan {
 /// What the loop does next.
 enum Flow {
     End(End),
+    /// Decide again: something changed (counts against [`MAX_DECISIONS`]).
     Again,
+    /// Decide again after a `rollback-refused` backoff in which nothing changed (does not
+    /// count).
+    Hold,
 }
 
 /// The start mode, with every side effect injected.
@@ -202,14 +236,6 @@ impl std::fmt::Debug for Launcher<'_> {
             .field("daemon_args", &self.daemon_args)
             .finish_non_exhaustive()
     }
-}
-
-/// `min(BACKOFF_BASE * 2^k, BACKOFF_CAP)`.
-#[must_use]
-pub(crate) fn backoff(k: u32) -> Duration {
-    BACKOFF_BASE
-        .checked_mul(2_u32.saturating_pow(k))
-        .map_or(BACKOFF_CAP, |d| d.min(BACKOFF_CAP))
 }
 
 impl Launcher<'_> {
@@ -242,7 +268,8 @@ impl Launcher<'_> {
     /// Runs the start mode to its end.
     pub(crate) fn run(&self) -> End {
         let mut refused_exits = 0_u32;
-        for _ in 0..MAX_DECISIONS {
+        let mut decisions = 0_u32;
+        while decisions < MAX_DECISIONS {
             if self.stop.received() {
                 (self.log)("stopped before the daemon started");
                 return End::Exit(Outcome::Exited(0));
@@ -265,7 +292,8 @@ impl Launcher<'_> {
                     return End::Exit(Outcome::Exited(0));
                 }
                 Flow::End(end) => return end,
-                Flow::Again => {}
+                Flow::Again => decisions += 1,
+                Flow::Hold => {}
             }
         }
         (self.log)("the switch record kept changing under the launcher; running current");
@@ -402,7 +430,10 @@ impl Launcher<'_> {
                 self.run_current(&Pointer::Release(rec.from.clone()))
             }
             Err(err) => {
-                (self.log)(&format!("cannot flip current to {}: {err}; running current", rec.from));
+                (self.log)(&format!(
+                    "cannot flip current to {}: {err}; running current",
+                    rec.from
+                ));
                 self.run_current(&current(self.ctx))
             }
         }
@@ -412,9 +443,10 @@ impl Launcher<'_> {
     fn attempt(&self, rec: &SwitchRecord) -> Flow {
         let settings = self.ctx.settings();
         let ready_timeout = Duration::from_secs(settings.ready_timeout_s);
+        let timings = Timings::of(&settings);
         let program = self.daemon(&rec.to);
         let (outcome, hang) = match self.spawner.spawn(&program, &self.daemon_args) {
-            Ok(mut child) => self.supervise(&mut *child, rec, ready_timeout),
+            Ok(mut child) => self.supervise(&mut *child, rec, ready_timeout, timings),
             Err(e) => {
                 (self.log)(&format!("cannot start {}: {e}", program.display()));
                 (Outcome::Exited(69), false)
@@ -442,6 +474,7 @@ impl Launcher<'_> {
         child: &mut dyn Child,
         rec: &SwitchRecord,
         ready_timeout: Duration,
+        timings: Timings,
     ) -> (Outcome, bool) {
         let pid = child.pid();
         self.stop.watch(pid);
@@ -467,7 +500,7 @@ impl Launcher<'_> {
             let now = self.clock.now();
             match stopping {
                 Some(at) => {
-                    if !killed && now.saturating_sub(at) >= STOP_GRACE {
+                    if !killed && now.saturating_sub(at) >= timings.stop_grace {
                         (self.log)(&format!("the daemon (pid {pid}) outlived TERM; killing it"));
                         child.kill();
                         killed = true;
@@ -485,7 +518,7 @@ impl Launcher<'_> {
                 }
                 None => {}
             }
-            self.clock.sleep(POLL);
+            self.clock.sleep(timings.poll);
         };
         self.stop.watch(0);
         (outcome, stopping.is_some())
@@ -507,33 +540,32 @@ impl Launcher<'_> {
         if !judged {
             return None;
         }
-        match now_rec.attempt.ready.as_deref() {
-            None => (now.saturating_sub(w.started) >= ready_timeout).then(|| {
+        let Some(reported) = now_rec.attempt.ready.as_deref() else {
+            return (now.saturating_sub(w.started) >= ready_timeout).then(|| {
                 format!(
                     "not ready within ready_timeout_s ({}s)",
                     ready_timeout.as_secs()
                 )
-            }),
-            // A config load failure during the switch: never counted (Decision 13).
-            Some("load-inconclusive") => None,
-            Some(_) => {
-                let seen = self.liveness.stamp(pid);
-                if w.ready_at.is_none() || seen != w.stamp {
-                    w.ready_at.get_or_insert(now);
-                    w.stamp = seen;
-                    w.changed_at = now;
-                    return None;
-                }
-                // A daemon whose control record the launcher cannot find is not judged by
-                // liveness: no evidence is not evidence of a hang.
-                (w.stamp.is_some() && now.saturating_sub(w.changed_at) >= ready_timeout).then(|| {
-                    format!(
-                        "ready, but its control record has not changed for ready_timeout_s ({}s)",
-                        ready_timeout.as_secs()
-                    )
-                })
-            }
+            });
+        };
+        // `ready`, or `load-inconclusive` (a config load failure during the switch, whose
+        // ready timeout is never counted, Decision 13): the daemon is up and keeps
+        // refreshing its control record, so liveness applies to both.
+        let seen = self.liveness.stamp(pid);
+        if w.ready_at.is_none() || seen != w.stamp {
+            w.ready_at.get_or_insert(now);
+            w.stamp = seen;
+            w.changed_at = now;
+            return None;
         }
+        // A daemon whose control record the launcher cannot find is not judged by
+        // liveness: no evidence is not evidence of a hang.
+        (w.stamp.is_some() && now.saturating_sub(w.changed_at) >= ready_timeout).then(|| {
+            format!(
+                "up ({reported}), but its control record has not changed for ready_timeout_s ({}s)",
+                ready_timeout.as_secs()
+            )
+        })
     }
 
     /// Counts one unplanned exit (compare-and-set on the attempt's nonce), and rolls back
@@ -552,7 +584,9 @@ impl Launcher<'_> {
                 return Ok(None);
             }
             now.failures += 1;
-            self.ctx.write_record_locked(&lock, &now).map(|()| Some(now))
+            self.ctx
+                .write_record_locked(&lock, &now)
+                .map(|()| Some(now))
         });
         match counted {
             Ok(Some(now)) => {
@@ -584,6 +618,7 @@ impl Launcher<'_> {
     /// `held`, `rollback-refused`: run `to` as a child; after an unplanned exit wait the
     /// next backoff, then decide again. No attempt, no count, no rollback.
     fn refused(&self, rec: &SwitchRecord, exits: &mut u32) -> Flow {
+        let timings = Timings::of(&self.ctx.settings());
         let program = self.daemon(&rec.to);
         let outcome = match self.spawner.spawn(&program, &self.daemon_args) {
             Ok(mut child) => {
@@ -591,7 +626,7 @@ impl Launcher<'_> {
                 let outcome = loop {
                     match child.try_wait() {
                         Ok(Some(outcome)) => break outcome,
-                        Ok(None) => self.clock.sleep(POLL),
+                        Ok(None) => self.clock.sleep(timings.poll),
                         Err(e) => {
                             (self.log)(&format!("cannot wait for the daemon: {e}"));
                             child.kill();
@@ -608,17 +643,19 @@ impl Launcher<'_> {
             }
         };
         if self.stop.received() {
-            return Flow::End(End::Exit(outcome));
+            return Flow::End(End::Exit(stopped(outcome)));
         }
         let transitioned = match self.ctx.snapshot().map(|s| s.record) {
-            Ok(RecordRead::Record(r)) => r.nonce != rec.nonce || r.state != rec.state || r.reason != rec.reason,
+            Ok(RecordRead::Record(r)) => {
+                r.nonce != rec.nonce || r.state != rec.state || r.reason != rec.reason
+            }
             _ => true,
         };
         if transitioned {
             *exits = 0;
             return Flow::Again;
         }
-        let wait = backoff(*exits);
+        let wait = timings.backoff(*exits);
         *exits = exits.saturating_add(1);
         (self.log)(&format!(
             "held (rollback-refused): {} exited ({outcome:?}); waiting {}s before running it again (confirm, or fix the config and roll back)",
@@ -628,11 +665,22 @@ impl Launcher<'_> {
         let until = self.clock.now() + wait;
         while self.clock.now() < until {
             if self.stop.received() {
-                return Flow::End(End::Exit(outcome));
+                // No daemon is running: a clean stop.
+                return Flow::End(End::Exit(Outcome::Exited(0)));
             }
-            self.clock.sleep(POLL.min(until.saturating_sub(self.clock.now())));
+            self.clock
+                .sleep(timings.poll.min(until.saturating_sub(self.clock.now())));
         }
-        Flow::Again
+        Flow::Hold
+    }
+}
+
+/// How the launcher ends after a stop in the `rollback-refused` hold: as the daemon did
+/// when the stop killed it (128 + the signal), else 0, never with an earlier crash code.
+fn stopped(outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::Signaled(sig) => Outcome::Signaled(sig),
+        Outcome::Exited(_) => Outcome::Exited(0),
     }
 }
 
@@ -669,13 +717,14 @@ impl Child for ProcessChild {
 
     fn try_wait(&mut self) -> io::Result<Option<Outcome>> {
         use std::os::unix::process::ExitStatusExt;
-        Ok(self.child.try_wait()?.map(|status| {
-            match (status.code(), status.signal()) {
+        Ok(self
+            .child
+            .try_wait()?
+            .map(|status| match (status.code(), status.signal()) {
                 (Some(code), _) => Outcome::Exited(code),
                 (None, Some(sig)) => Outcome::Signaled(sig),
                 (None, None) => Outcome::Exited(1),
-            }
-        }))
+            }))
     }
 
     fn terminate(&mut self) {
@@ -688,7 +737,9 @@ impl Child for ProcessChild {
     }
 
     fn kill(&mut self) {
+        // SIGKILL, then reap it, so no zombie is left even on the paths that stop waiting.
         let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

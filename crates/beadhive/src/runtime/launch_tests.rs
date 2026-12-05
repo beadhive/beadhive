@@ -8,19 +8,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs;
-use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use std::{fs, io};
 
 use super::check::{CheckRun, ConfigCheck, CONTRACT_SINCE};
-use super::launch::{
-    backoff, Child, End, Launcher, Liveness, Spawner, Stop, BACKOFF_BASE, BACKOFF_CAP, POLL,
-    STOP_GRACE,
-};
-use super::record::{read_record, RecordRead, State, SwitchRecord};
+use super::launch::{Child, End, Launcher, Liveness, Spawner, Stop, Timings};
+use super::record::{read_record, RecordRead, RuntimeSettings, State, SwitchRecord};
 use super::store::{Faults, NoFaults, Step};
 use super::tests::{ctx, fx, guard, rel, Counter, Fx};
 use crate::payload::Clock;
@@ -215,7 +211,10 @@ struct FakeCheck {
 impl ConfigCheck for FakeCheck {
     fn run(&self, bh: &Path) -> CheckRun {
         assert!(bh.ends_with("releases/1.0.0/bin/bh"), "{}", bh.display());
-        assert!(lock_is_free(&self.home), "switch.lock is held during the check");
+        assert!(
+            lock_is_free(&self.home),
+            "switch.lock is held during the check"
+        );
         self.runs.set(self.runs.get() + 1);
         CheckRun::Exited(self.codes.borrow_mut().pop_front().unwrap_or(0))
     }
@@ -272,7 +271,10 @@ impl H {
     }
 
     fn script(&self, specs: &[Spec]) {
-        self.spawner.specs.borrow_mut().extend(specs.iter().copied());
+        self.spawner
+            .specs
+            .borrow_mut()
+            .extend(specs.iter().copied());
     }
 
     fn settings(&self, json: &str) {
@@ -327,8 +329,7 @@ impl H {
 /// Rewrites `switch.json` under `home` (standing in for the daemon's own writes).
 fn edit(home: &Path, f: impl FnOnce(&mut SwitchRecord)) {
     let path = home.join("switch.json");
-    let RecordRead::Record(mut rec) = read_record(fs::read_to_string(&path).ok().as_deref())
-    else {
+    let RecordRead::Record(mut rec) = read_record(fs::read_to_string(&path).ok().as_deref()) else {
         panic!("no record to edit");
     };
     f(&mut rec);
@@ -495,7 +496,12 @@ fn the_failure_that_reaches_max_failures_rolls_back_as_a_crash_loop_and_runs_fro
     assert_eq!(h.check.runs.get(), 1);
     let rec = h.f.rec();
     assert_eq!(
-        (rec.state, rec.reason.as_deref(), rec.failures, rec.attempt.n),
+        (
+            rec.state,
+            rec.reason.as_deref(),
+            rec.failures,
+            rec.attempt.n
+        ),
         (State::RolledBack, Some("crash-loop"), 3, 3)
     );
     assert_eq!(h.f.current(), rel("1.0.0"));
@@ -530,7 +536,7 @@ fn a_ready_timeout_stops_the_daemon_and_counts_a_startup_hang() {
     // rolled back as a startup hang.
     assert_eq!(h.launch(), h.exec("1.0.0"));
     assert_eq!(h.spawner.signals.borrow().as_slice(), &["TERM"]);
-    assert!(h.clock.now() >= secs(30) && h.clock.now() < secs(30) + POLL * 2);
+    assert!(h.clock.now() >= secs(30) && h.clock.now() < secs(32));
     let rec = h.f.rec();
     assert_eq!(
         (rec.state, rec.reason.as_deref(), rec.failures),
@@ -550,7 +556,7 @@ fn a_daemon_that_ignores_term_is_killed_after_the_grace() {
     }]);
     assert_eq!(h.launch(), End::Exit(Outcome::Signaled(9)));
     assert_eq!(h.spawner.signals.borrow().as_slice(), &["TERM", "KILL"]);
-    assert!(h.clock.now() >= secs(30) + STOP_GRACE);
+    assert!(h.clock.now() >= secs(40));
     assert_eq!(h.f.rec().failures, 1);
 }
 
@@ -561,15 +567,22 @@ fn a_ready_daemon_whose_control_record_stops_changing_is_a_liveness_hang() {
     h.settings(r#"{"ready_timeout_s": 30}"#);
     h.script(&[runs_forever()]);
     let home = h.f.home.clone();
-    h.clock.at(5, move || edit(&home, |r| r.attempt.ready = Some("ready".into())));
+    h.clock.at(5, move || {
+        edit(&home, |r| r.attempt.ready = Some("ready".into()));
+    });
     *h.liveness.0.borrow_mut() = Some("t0".into());
     for t in [10, 20, 40] {
         let live = Rc::clone(&h.liveness.0);
-        h.clock.at(t, move || *live.borrow_mut() = Some(format!("t{t}")));
+        h.clock
+            .at(t, move || *live.borrow_mut() = Some(format!("t{t}")));
     }
     assert_eq!(h.launch(), End::Exit(Outcome::Signaled(15)));
     // The last refresh was at 40 s, so the hang fires at 70 s, not at 30 s.
-    assert!(h.clock.now() >= secs(70) && h.clock.now() < secs(72), "{:?}", h.clock.now());
+    assert!(
+        h.clock.now() >= secs(70) && h.clock.now() < secs(72),
+        "{:?}",
+        h.clock.now()
+    );
     assert_eq!(h.f.rec().failures, 1);
     assert!(h.logged("control record has not changed"));
 }
@@ -581,7 +594,9 @@ fn a_daemon_with_no_control_record_is_not_judged_by_liveness() {
     h.settings(r#"{"ready_timeout_s": 30}"#);
     h.script(&[exits(500, 1)]);
     let home = h.f.home.clone();
-    h.clock.at(5, move || edit(&home, |r| r.attempt.ready = Some("ready".into())));
+    h.clock.at(5, move || {
+        edit(&home, |r| r.attempt.ready = Some("ready".into()));
+    });
     assert_eq!(h.launch(), End::Exit(Outcome::Exited(1)));
     assert!(h.spawner.signals.borrow().is_empty());
     assert!(h.clock.now() >= secs(500));
@@ -594,7 +609,9 @@ fn load_inconclusive_is_never_counted_as_a_ready_timeout() {
     h.settings(r#"{"ready_timeout_s": 30, "max_failures": 1}"#);
     let home = h.f.home.clone();
     h.clock.at(10, move || {
-        edit(&home, |r| r.attempt.ready = Some("load-inconclusive".into()));
+        edit(&home, |r| {
+            r.attempt.ready = Some("load-inconclusive".into());
+        });
     });
     // The operator stops the unit at 900 s, long past ready_timeout_s; the forwarded
     // signal ends the daemon a second later. No TERM from the launcher, no failure, no
@@ -607,10 +624,55 @@ fn load_inconclusive_is_never_counted_as_a_ready_timeout() {
         obeys_term: true,
     }]);
     assert_eq!(h.launch(), End::Exit(Outcome::Signaled(15)));
-    assert!(h.spawner.signals.borrow().is_empty(), "the launcher never stopped it");
+    assert!(
+        h.spawner.signals.borrow().is_empty(),
+        "the launcher never stopped it"
+    );
     let rec = h.f.rec();
     assert_eq!((rec.state, rec.failures), (State::Pending, 0));
     assert_eq!(h.check.runs.get(), 0);
+}
+
+#[test]
+fn liveness_still_applies_while_the_daemon_reports_load_inconclusive() {
+    let _guard = guard();
+    let h = H::switched("load-inc-live", "pending", None, 0);
+    h.settings(r#"{"ready_timeout_s": 30}"#);
+    h.script(&[runs_forever()]);
+    let home = h.f.home.clone();
+    h.clock.at(5, move || {
+        edit(&home, |r| {
+            r.attempt.ready = Some("load-inconclusive".into());
+        });
+    });
+    *h.liveness.0.borrow_mut() = Some("t0".into());
+    let live = Rc::clone(&h.liveness.0);
+    h.clock
+        .at(20, move || *live.borrow_mut() = Some("t20".into()));
+    // Refreshed at 20 s, then silent: a liveness hang at 50 s, though never `ready`.
+    assert_eq!(h.launch(), End::Exit(Outcome::Signaled(15)));
+    assert!(
+        h.clock.now() >= secs(50) && h.clock.now() < secs(52),
+        "{:?}",
+        h.clock.now()
+    );
+    assert_eq!(h.f.rec().failures, 1);
+    assert!(h.logged("up (load-inconclusive)"));
+}
+
+#[test]
+fn the_poll_and_the_grace_come_from_runtime_json() {
+    let _guard = guard();
+    let h = H::switched("timings", "pending", None, 0);
+    h.settings(r#"{"ready_timeout_s": 30, "launcher": {"poll_s": 7, "stop_grace_s": 21}}"#);
+    h.script(&[Spec {
+        exit_at: None,
+        code: Outcome::Exited(0),
+        obeys_term: false,
+    }]);
+    assert_eq!(h.launch(), End::Exit(Outcome::Signaled(9)));
+    // Polls at 0, 7, ..., 35 (TERM), then KILL at the first poll 21 s later (56).
+    assert_eq!(h.clock.now(), secs(63));
 }
 
 #[test]
@@ -646,7 +708,7 @@ fn a_contract_era_froms_exit_1_leaves_the_switch_held_rollback_refused() {
     h.script(&[exits(1, 1), exits(2, 1)]);
     let stop = Rc::clone(&h.stop.received);
     h.clock.at(3, move || stop.set(true));
-    assert_eq!(h.launch(), End::Exit(Outcome::Exited(1)));
+    assert_eq!(h.launch(), End::Exit(Outcome::Exited(0)));
     let rec = h.f.rec();
     assert_eq!(
         (rec.state, rec.reason.as_deref()),
@@ -656,7 +718,11 @@ fn a_contract_era_froms_exit_1_leaves_the_switch_held_rollback_refused() {
     assert_eq!(h.spawns(), 2);
     assert_eq!(rec.attempt.n, 1);
     assert_eq!(h.f.current(), rel("2.0.0"), "current stays on to");
-    assert_eq!(h.check.runs.get(), 1, "one check, no second rollback attempt");
+    assert_eq!(
+        h.check.runs.get(),
+        1,
+        "one check, no second rollback attempt"
+    );
     assert!(h.logged("refuses the config"));
 }
 
@@ -697,16 +763,85 @@ fn rollback_refused_runs_to_with_capped_backoff_and_no_further_rollback() {
     let spawned = h.spawner.spawned.borrow();
     let times: Vec<u64> = spawned.iter().map(|s| s.at.as_secs()).collect();
     assert_eq!(times, vec![0, 2, 6, 14]);
-    assert!(spawned.iter().all(|s| s.program == h.daemon("2.0.0") && s.lock_free));
+    assert!(spawned
+        .iter()
+        .all(|s| s.program == h.daemon("2.0.0") && s.lock_free));
 }
 
 #[test]
-fn the_backoff_doubles_and_is_capped() {
-    assert_eq!(backoff(0), BACKOFF_BASE);
-    assert_eq!(backoff(1), BACKOFF_BASE * 2);
-    assert_eq!(backoff(3), BACKOFF_BASE * 8);
-    assert_eq!(backoff(20), BACKOFF_CAP);
-    assert_eq!(backoff(u32::MAX), BACKOFF_CAP);
+fn the_timings_are_runtime_json_keys_and_the_backoff_doubles_to_its_cap() {
+    let t = Timings::of(&RuntimeSettings::default());
+    assert_eq!(
+        (t.poll, t.stop_grace, t.backoff, t.backoff_max),
+        (secs(1), secs(10), secs(2), secs(300))
+    );
+    assert_eq!(t.backoff(0), secs(2));
+    assert_eq!(t.backoff(1), secs(4));
+    assert_eq!(t.backoff(3), secs(16));
+    assert_eq!(t.backoff(20), secs(300));
+    assert_eq!(t.backoff(u32::MAX), secs(300));
+    let t = Timings::of(&RuntimeSettings::parse(Some(
+        r#"{"launcher": {"poll_s": 5, "stop_grace_s": 3, "backoff_s": 7, "backoff_max_s": 20}}"#,
+    )));
+    assert_eq!(
+        (t.poll, t.stop_grace, t.backoff, t.backoff_max),
+        (secs(5), secs(3), secs(7), secs(20))
+    );
+    assert_eq!(
+        (t.backoff(0), t.backoff(1), t.backoff(2)),
+        (secs(7), secs(14), secs(20))
+    );
+    // A bad value is named and its default applies.
+    let s = RuntimeSettings::parse(Some(r#"{"launcher": {"backoff_s": 0}}"#));
+    assert_eq!(s.launcher_backoff_s, 2);
+    assert!(s.warnings.iter().any(|w| w.contains("launcher.backoff_s")));
+}
+
+#[test]
+fn the_hold_outlasts_the_decision_guard_and_the_cap_holds() {
+    let _guard = guard();
+    let h = H::switched("refused-long", "held", Some("rollback-refused"), 2);
+    let before = h.f.raw();
+    // 25 immediate crashes of `to`, far past the 16-decision guard, then the operator
+    // stops the unit while the 26th runs.
+    let crashes = 25_u32;
+    let t = Timings::of(&RuntimeSettings::default());
+    let mut want = vec![0_u64];
+    for k in 0..crashes {
+        want.push(want.last().unwrap() + t.backoff(k).as_secs());
+    }
+    let last = *want.last().unwrap();
+    let mut specs: Vec<Spec> = (0..crashes).map(|_| exits(0, 1)).collect();
+    specs.push(Spec {
+        exit_at: Some(last + 6),
+        code: Outcome::Signaled(15),
+        obeys_term: true,
+    });
+    h.script(&specs);
+    let stop = Rc::clone(&h.stop.received);
+    h.clock.at(last + 5, move || stop.set(true));
+    // The stop killed the running daemon: the launcher ends as it did.
+    assert_eq!(h.launch(), End::Exit(Outcome::Signaled(15)));
+    let times: Vec<u64> = h
+        .spawner
+        .spawned
+        .borrow()
+        .iter()
+        .map(|s| s.at.as_secs())
+        .collect();
+    assert_eq!(times, want, "supervised the whole time, never exec'd");
+    // The gaps double to 300 s and stay there.
+    let gaps: Vec<u64> = times
+        .iter()
+        .zip(times.iter().skip(1))
+        .map(|(a, b)| b - a)
+        .collect();
+    assert_eq!(gaps.len(), 25, "26 spawns: far past the 16-decision guard");
+    let head: Vec<u64> = gaps.iter().copied().take(9).collect();
+    assert_eq!(head, vec![2, 4, 8, 16, 32, 64, 128, 256, 300]);
+    assert!(gaps.iter().skip(8).all(|g| *g == 300), "{gaps:?}");
+    assert_eq!(h.f.raw(), before);
+    assert_eq!(h.check.runs.get(), 0);
 }
 
 #[test]
@@ -736,7 +871,8 @@ fn a_stop_during_the_backoff_ends_the_launcher() {
     h.script(&[exits(0, 1)]);
     let stop = Rc::clone(&h.stop.received);
     h.clock.at(1, move || stop.set(true));
-    assert_eq!(h.launch(), End::Exit(Outcome::Exited(1)));
+    // No daemon is running during the backoff: a clean exit, not the crash's code.
+    assert_eq!(h.launch(), End::Exit(Outcome::Exited(0)));
     assert_eq!(h.spawns(), 1);
 }
 
@@ -829,11 +965,16 @@ fn a_failure_that_cannot_be_counted_takes_the_unwritable_path() {
     h.script(&[exits(3, 1)]);
     let home = h.f.home.clone();
     // The disk fills while the attempt runs.
-    h.clock.at(1, move || fs::create_dir_all(home.join("switch.json.new")).unwrap());
+    h.clock.at(1, move || {
+        fs::create_dir_all(home.join("switch.json.new")).unwrap();
+    });
     assert_eq!(h.launch(), h.exec("1.0.0"));
     assert_eq!(h.f.current(), rel("1.0.0"));
     let rec = h.f.rec();
-    assert_eq!((rec.state, rec.attempt.n, rec.failures), (State::Pending, 1, 0));
+    assert_eq!(
+        (rec.state, rec.attempt.n, rec.failures),
+        (State::Pending, 1, 0)
+    );
 }
 
 #[test]
@@ -880,13 +1021,17 @@ fn promotion_copies_the_old_launcher_to_previous_when_hard_links_are_unsupported
         "{:?}",
         out.notes
     );
-    assert_eq!(fs::read(f.h().launcher_previous()).unwrap(), b"old launcher");
-    assert_eq!(fs::read(f.h().launcher()).unwrap(), b"bh 2.0.0");
-    assert!(!f.h().launcher_dir().join("bh-host-launch.previous.new").exists());
     assert_eq!(
-        fs::read_to_string(f.h().promoted()).unwrap(),
-        f.rec().nonce
+        fs::read(f.h().launcher_previous()).unwrap(),
+        b"old launcher"
     );
+    assert_eq!(fs::read(f.h().launcher()).unwrap(), b"bh 2.0.0");
+    assert!(!f
+        .h()
+        .launcher_dir()
+        .join("bh-host-launch.previous.new")
+        .exists());
+    assert_eq!(fs::read_to_string(f.h().promoted()).unwrap(), f.rec().nonce);
     // The copy is a separate file (not a second link to the new launcher).
     assert_ne!(
         fs::metadata(f.h().launcher()).unwrap().ino(),

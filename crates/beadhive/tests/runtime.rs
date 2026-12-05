@@ -101,9 +101,10 @@ impl Host {
 #[test]
 fn usage_and_the_launcher_name() {
     let host = Host::new("usage");
+    // No subcommand is the start mode; with no `current` there is nothing to run.
     let out = host.run(&[]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(stderr(&out).contains("no subcommand"), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(69), "{}", stderr(&out));
+    assert!(stderr(&out).contains("nothing to run"), "{}", stderr(&out));
     for bad in [
         &["bogus"][..],
         &["switch"],
@@ -217,11 +218,12 @@ fn a_manual_switch_end_to_end() {
 
 #[test]
 fn a_pre_contract_from_that_exits_1_does_not_block_the_rollback() {
+    // 0.44.4 predates the exit-code contract (CONTRACT_SINCE 0.45.0).
     let host = Host::new("precontract");
-    host.release("1.0.0", 1);
-    host.release("2.0.0", 0);
-    host.json(&["switch", "1.0.0"], 0);
-    host.json(&["switch", "2.0.0"], 0);
+    host.release("0.44.4", 1);
+    host.release("0.45.0", 0);
+    host.json(&["switch", "0.44.4"], 0);
+    host.json(&["switch", "0.45.0"], 0);
     let out = host.json(
         &[
             "rollback",
@@ -234,7 +236,22 @@ fn a_pre_contract_from_that_exits_1_does_not_block_the_rollback() {
     );
     let notes = at(&out, "/notes").to_string();
     assert!(notes.contains("warning"), "{notes}");
-    assert_eq!(host.link("current").as_deref(), Some("releases/1.0.0"));
+    assert_eq!(host.link("current").as_deref(), Some("releases/0.44.4"));
+}
+
+#[test]
+fn a_contract_era_from_that_exits_1_leaves_the_switch_held_rollback_refused() {
+    let host = Host::new("contract");
+    host.release("0.45.0", 1);
+    host.release("0.45.1", 0);
+    host.json(&["switch", "0.45.0"], 0);
+    host.json(&["switch", "0.45.1"], 0);
+    let out = host.json(&["rollback", "--check-timeout", "30"], 4);
+    assert_eq!(at(&out, "/error"), "rollback-refused");
+    assert_eq!(host.link("current").as_deref(), Some("releases/0.45.1"));
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/record/state"), "held");
+    assert_eq!(at(&status, "/record/reason"), "rollback-refused");
 }
 
 #[test]
@@ -297,4 +314,69 @@ fn an_unreadable_record_fails_closed_with_its_recovery() {
         fs::read_to_string(host.home.join("switch.json")).unwrap(),
         "{\"format\": 9}"
     );
+}
+
+impl Host {
+    /// Gives release `v` a `bin/bh-host-daemon` script with this body (scratch only:
+    /// the launcher never runs anything outside this `BH_HOME`).
+    fn daemon(&self, v: &str, body: &str) {
+        let path = self
+            .home
+            .join("releases")
+            .join(v)
+            .join("bin")
+            .join("bh-host-daemon");
+        write_script(&path, &format!("#!/bin/sh\n{body}\n"));
+    }
+
+    fn record(&self) -> Value {
+        serde_json::from_str(&fs::read_to_string(self.home.join("switch.json")).unwrap()).unwrap()
+    }
+}
+
+#[test]
+fn the_start_mode_counts_crashes_rolls_back_and_runs_from() {
+    let host = Host::new("start");
+    host.release("1.0.0", 0);
+    host.release("2.0.0", 0);
+    host.daemon("1.0.0", "echo \"daemon 1.0.0 $*\"\nexit 0");
+    host.daemon("2.0.0", "echo 'daemon 2.0.0 crashing'\nexit 3");
+    host.json(&["switch", "1.0.0"], 0);
+    host.json(&["switch", "2.0.0"], 0);
+    fs::write(host.home.join("runtime.json"), r#"{"max_failures": 2}"#).unwrap();
+
+    // Attempt 1: to's daemon runs as the launcher's child; its exit is the launcher's,
+    // and it is counted.
+    let out = host.run(&["--", "--flag"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stdout(&out).contains("daemon 2.0.0 crashing"));
+    let rec = host.record();
+    assert_eq!(at(&rec, "/attempt/n"), 1);
+    assert_eq!(at(&rec, "/failures"), 1);
+    assert_eq!(at(&rec, "/state"), "pending");
+
+    // Attempt 2 reaches max_failures: from's `bh config validate` runs, the switch is
+    // rolled back as a crash loop, and the launcher execs from's daemon with the args.
+    let out = host.run(&["--", "--flag"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("validate 1.0.0: config validate"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stdout(&out).contains("daemon 1.0.0 --flag"),
+        "{}",
+        stdout(&out)
+    );
+    let rec = host.record();
+    assert_eq!(at(&rec, "/state"), "rolled-back");
+    assert_eq!(at(&rec, "/reason"), "crash-loop");
+    assert_eq!(at(&rec, "/failures"), 2);
+    assert_eq!(host.link("current").as_deref(), Some("releases/1.0.0"));
+
+    // From now on (not unconfirmed), every start execs current.
+    let out = host.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("daemon 1.0.0"), "{}", stdout(&out));
 }

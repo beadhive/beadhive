@@ -87,7 +87,8 @@ Every process started from the release holds a **shared**
 the payload's bootstrap takes it when it was started without the shim. Prune takes a
 non-blocking **exclusive** `flock` and deletes the release only if that succeeds (the ADR's
 Decision 6 lists the other conditions). The native `bh-host-launch` subcommands take no `.inuse`
-themselves (they run no payload), and prune's exclusive attempt never waits.
+themselves (they run no payload), and prune's exclusive attempt never waits. The launcher's start
+mode takes the `.inuse` of the release whose daemon it runs, kept across the `exec` or the spawn.
 
 ### `switch.lock`
 
@@ -254,17 +255,22 @@ reconcile table; a crash during (3) leaves the old launcher in place (`.previous
 second link to it, and a leftover `.new` is replaced by the next writer); a crash after (3) and
 before (4) leaves `promoted` stale, so the `confirmed` row promotes again, which is idempotent. When
 `launcher/bh-host-launch` already equals `current/bin/bh` byte for byte, the re-promotion skips the
-copy and the renames and only writes the marker.
+copy and the renames and only writes the marker. On a filesystem without hard links (the link
+fails), `.previous.new` is a **copy** of the installed launcher instead, written the same
+crash-safe way (a fresh temporary, flushed, then renamed), and the result notes it; the installed
+launcher stays in place throughout either way.
 
 **Promotion is recorded per nonce.** `launcher/promoted` holds the nonce of the switch whose
 launcher is installed. The `confirmed` row promotes only when `launcher/promoted` is absent or
 holds a different nonce than the record, `current` is sealed, and the seal passes the rule
 `confirm` itself applies (`artifact_verified` is true, or `allow_unverified_launcher` is true on a
 non-frame host). It is skipped in the "neither `from` nor `to`" row. `launcher-restore` puts
-`bh-host-launch.previous` back and writes the record's current nonce into `launcher/promoted`, so
-neither the next start nor a `reconcile` call undoes the restore; the next `confirm` promotes
-again. With no record, or an unreadable one, there is no nonce to write, so `launcher-restore`
-writes no marker.
+`bh-host-launch.previous` back and, when the record is `confirmed`, writes its nonce into
+`launcher/promoted`, so neither the next start nor a `reconcile` call undoes the restore; the
+next switch's `confirm` promotes again. For a `pending`, `held` or `rolled-back` record it leaves
+the marker as it is, because writing that nonce would make the pending switch's own `confirm`
+skip its promotion. With no record, or an unreadable one, there is no nonce to write, so
+`launcher-restore` writes no marker.
 
 `rename(2)` replaces a symlink atomically on Linux and macOS.
 
@@ -334,6 +340,7 @@ Windows refuses until it has a pointer-file encoding.
 | `hold [--reason R]` | `pending` → `held` with `R` (`gate-timeout`, the default, or `rollback-refused`) and `held_since` = now. `held`, `gate-timeout` → `held`, `rollback-refused` keeps `held_since` (the switch never left `held`). The same reason again is a no-op; `rollback-refused` → `gate-timeout` is refused (terminal until the operator acts). |
 | `prune [--dry-run] [--reference-release V]...` | Refuses an unreadable or unconfirmed record, and a `current` or `previous` that exists but is not a `releases/<v>` link (it could name any release). Keeps `current`, `previous`, an unconfirmed `from`/`to`, every `--reference-release` and the newest `keep` of the rest, **newest by PEP 440 version order**; skips unsealed directories (and sealed ones with a `<v>.installing` marker) and any whose `.inuse` exclusive lock is taken. It deletes the seal first, then the directory, so a crash leaves an unsealed directory that the next install starts over. |
 | `reconcile` | Applies the reconcile table under `switch.lock`, then the `confirmed` row's promotion. An unreadable record and the "neither" row are refused (exit 1) and nothing is written. |
+| (none), or `-- <args>...` | The launcher's start mode, the daemon unit's program: [The launcher](#the-launcher). Its exit status is the daemon's. |
 
 **Compare-and-set from a caller.** `switch`, `rollback`, `confirm` and `hold` take `--nonce N` and
 `--state S`: the record must still have that nonce and state, or nothing is written and the exit
@@ -342,7 +349,9 @@ code is 3. Without them the subcommand decides on what it reads under the lock.
 **Exit codes**, which wrappers branch on: 0 done or nothing to do; 1 refused, nothing written
 (including an unreadable record and the "neither" row); 2 usage; 3 compare-and-set conflict; 4
 rollback refused by the config check (the switch is now `held`, `rollback-refused`); 5 a frame
-host (the operation belongs to the rollout flow); 74 a file operation failed. Every subcommand
+host (the operation belongs to the rollout flow); 74 a file operation failed. A file error names
+the file it was about (`…/switch.json.new: Is a directory (os error 21)`). The start mode has none
+of these: it exits as the daemon did, or 69 when there is nothing to run. Every subcommand
 takes `--json` for a machine-readable result on stdout; a `rollback`'s child output goes to
 stderr.
 
@@ -350,9 +359,11 @@ stderr.
 bounded by `--check-timeout` (default 120 s; past it the child is killed). Its exit code reads as
 the ADR's Decision 13 contract: 0 passes; 1 refuses **only from a release that has the
 contract**; 75, any other non-zero, a signal, a timeout or a failure to start is inconclusive and
-the rollback proceeds with a warning. The first release with the contract is a constant in the
-crate (`CONTRACT_SINCE`), unset until the release that ships sub-epic B's exit codes is known;
-until then every `from` is older than the contract, so exit 1 is inconclusive too.
+the rollback proceeds with a warning. The first release with the contract is **0.45.0**, the
+release that ships sub-epic B with `bh config validate`'s exit codes (`bh-z2526a`): a constant in
+the crate (`CONTRACT_SINCE`, `check.rs`) mirrored in Python (`host_runtime_stage.py`) and held
+equal by a test. A `from` older than 0.45.0 (by PEP 440 order, so `0.45.0rc1` too) cannot tell a
+load failure from a schema refusal, so its exit 1 stays inconclusive.
 
 **Frame hosts.** `switch` and `rollback` refuse (exit 5) on a host with a frame grant. With no HQ
 I/O, the grant is recognised by its local enrolment marker: a non-empty `host.frame_id` in the
@@ -362,6 +373,104 @@ frame (fail closed). `prune` must keep the grant's reference release, which only
 a frame it refuses unless the caller (the `bh host runtime prune` wrapper, which reads the grant)
 passes it with `--reference-release`. `status`, `confirm`, `hold` and `reconcile` run on a frame;
 the launcher bootstrap never does.
+
+## The launcher
+
+`$BH_HOME/launcher/bh-host-launch` with no subcommand (or `--` followed by arguments for the
+daemon) is the daemon unit's program (`adopt`, `bh-2x5kma`, writes the unit). It runs the
+daemon of a release, `releases/<v>/bin/bh-host-daemon`, never a payload of its own, and takes
+that release's `.inuse` shared, kept across the `exec` or the spawn.
+
+**On every start**, in one critical section under `switch.lock`, it applies the reconcile table
+(as `reconcile` does) and then the start rules:
+
+1. **Not unconfirmed** (no record, `confirmed`, `rolled-back`, or a row whose repair could not be
+   written): `exec` the daemon of the release `current` names. An unreadable record and the
+   "neither `from` nor `to`" row also run `current`, and never roll back. With no `current` there
+   is nothing to run: exit 69.
+2. **Unconfirmed and `failures >= max_failures`**: roll back with reason `crash-loop` (at start
+   the kind of the counted failures is not on record) and run `from`, unless the switch is `held`
+   with `rollback-refused` (below).
+3. **Otherwise** open attempt `n + 1` (`attempt.ready` cleared to `null`), release the lock, and
+   run `to`'s daemon as a **child**: stop signals (TERM, INT, HUP, QUIT) sent to the launcher are
+   forwarded to it, and the launcher stays its parent until it exits, then exits with its status.
+
+`switch.lock` is held only to decide and write: it is released before any `exec`, spawn, config
+check or wait, and its descriptor is close-on-exec, so no child inherits it.
+
+**Counting.** An exit is **planned**, and not counted, only if the launcher itself received a stop
+signal, or the child exited 0 **and** the record's `state` or `nonce` changed since the attempt
+opened. Everything else adds one to `failures`, under the lock and only while the record still has
+the attempt's nonce, is still unconfirmed and not `rollback-refused`, and `current` is `to`: a
+non-zero exit, a signal the launcher did not receive, an exit 0 with no transition, a daemon that
+could not start, and a hang. Nothing is counted once the switch leaves `pending` or `held`.
+
+**Hangs**, timed on the launcher's monotonic clock from the attempt's own start (an NTP step can
+neither fire nor suppress them); the launcher looks every `launcher.poll_s` (1 s):
+
+- **Ready timeout**: `attempt.ready` is still `null` `ready_timeout_s` after the child started.
+  `load-inconclusive` is exempt from this timeout: a config load failure during a switch holds
+  the gate instead (ADR Decision 13), and the attempt continues to `ready` once the load succeeds.
+- **Liveness**: once the daemon has reported `ready` **or `load-inconclusive`** (a daemon that
+  cannot load its config stays up and keeps refreshing its control record, ADR Decision 5), its
+  control record (`$BH_HOME/run/host-daemon/daemon-*.json` whose `pid` is the child's) does not
+  change, in modification time or size, for `ready_timeout_s`. A child whose control record the
+  launcher cannot find is not judged by liveness.
+
+A hung child is sent TERM, then KILL `launcher.stop_grace_s` (10 s) later if it is still running,
+and the attempt counts as a hang.
+
+**Not yet wired (bh-gb9kb7).** The launcher reads both signals, but today nothing produces them:
+no subcommand writes `attempt.ready` (Python never writes `switch.json`, so the daemon needs a
+native writer), and the host daemon writes its control record once, at startup, never again. Until
+bh-gb9kb7 adds the `attempt.ready` writer and a periodic refresh shorter than `ready_timeout_s`,
+every switched daemon would be stopped as a startup hang after `ready_timeout_s`; no unit runs the
+launcher before `adopt`, which waits on that bead.
+
+The failure that reaches `max_failures` rolls back at once, through the same code as `rollback`
+(decide, `from`'s `bh config validate` bounded by 120 s with the lock released, then
+compare-and-set write), with reason `startup-hang` for a hang and `crash-loop` otherwise; the next
+decision then runs `from`.
+
+**`rollback-refused` is terminal** until the operator acts. While the switch is `held` with that
+reason the launcher opens no attempt, counts nothing, runs no check and tries no rollback, so the
+record is not written at all. It runs `to`'s daemon as its child; after each unplanned exit it
+waits a capped exponential backoff (`launcher.backoff_s`, 2 s, doubling, at most
+`launcher.backoff_max_s`, 300 s) **inside the one launcher process** for as long as the hold
+lasts (the cycles do not count against the launcher's guard on a record that keeps changing), and
+then decides again, so a supervisor that restarts on every exit (launchd `KeepAlive: true`) never
+sees a hot loop. A stop signal ends it: with exit 0 during a wait, or as the daemon ended when the
+stop reached a running one (128 + the signal), never with an earlier crash's code. An operator's
+`confirm` or `rollback` (a transition) is picked up at once, with no backoff.
+
+**Unwritable state.** When the record cannot be written while the switch is unconfirmed (opening
+an attempt, counting a failure, or recording a rollback), the launcher runs `from`'s check if it
+has not run yet, and, unless it refuses, flips `current` to a sealed `from` with no record and runs
+it; the next start's reconcile records `aborted` or `unrecorded-rollback`. A refusal, an unsealed
+`from`, a `rollback-refused` hold, or a flip that fails too runs `current` as it is.
+
+On a frame the launcher counts as on any host, but `rollback` refuses there (the switch belongs to
+the rollout flow), so it runs `current` instead; frames adopt the launcher only after per-artifact
+catalog rows exist.
+
+**Outside a switch** (rule 1, an unreadable record, the "neither" row) the launcher `exec`s and is
+not the daemon's parent, so it cannot see a crash loop there. The capped backoff before each
+`exec` on launchd (ADR Decision 5, "Outside a switch") needs a start history that is not part of
+this layout yet; it is `bh-7r6859.3`, and `adopt` waits on it. Known limits: a stop signal that
+arrives between the last check and the `exec` reaches the daemon instead of the launcher (the
+supervisor's stop then reaches the daemon too), and a launcher killed with SIGKILL leaves its
+child running (no parent-death signal: the crate forbids `unsafe`, which setting it needs).
+
+### `launcher-restore`
+
+`bh host runtime launcher-restore` (Python, so it works when the launcher cannot start) holds
+`switch.lock`, copies `launcher/bh-host-launch.previous` over `launcher/bh-host-launch` (a fresh
+`bh-host-launch.new`, flushed, renamed), keeps `.previous`, and, only when the record is
+`confirmed`, writes its nonce into `launcher/promoted` the same way (see Promotion above for why a
+`pending` or `held` switch's nonce is never written). With no record or an unreadable one it
+writes no marker. It refuses, writing nothing, when there is no `.previous` regular file,
+`launcher/` is not a real directory, or `switch.lock` stays held for 30 s. It writes nothing
+outside `launcher/`, except creating the empty `switch.lock` if no writer has yet.
 
 ## Operator verbs
 
@@ -373,6 +482,7 @@ invoking account's `$BH_HOME` and needs no `sudo`.
 | `stage <v> [--extra E]... [--wheel W]` | Python. Builds and seals `releases/<v>` (below). |
 | `status [--json]` | Reads the state through the Python reader; a record that needs a repair is repaired by `bh-host-launch reconcile` first. Then runs `bh-host-launch status`. |
 | `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). |
+| `launcher-restore [--json]` | Python. Puts `launcher/bh-host-launch.previous` back ([above](#launcher-restore)); exit 0 restored, 1 refused. |
 
 The five wrappers decide nothing and write nothing: they find the program by the bootstrap rule
 above (the launcher, else once the `bin/bh` of `current`'s release or of the switch target),
@@ -415,10 +525,9 @@ native front door (Rust ADR A13); until then the catalog marks every `bh host ru
    staged has run yet.
 8. `releases/<v>/bin/bh config validate`, read by the same rule as the rollback-target check: 0
    passes; 1 is a schema refusal, and refuses, only from a release that has the exit-code
-   contract (`<v>` at or after `CONTRACT_SINCE`, one value in Rust `check.rs` and Python
-   `host_runtime_stage.py`, held equal by a test). Until sub-epic B sets it, exit 1 is
-   inconclusive too. Inconclusive (that exit 1, 75, a shim refusal such as 70, a signal, a
-   timeout of 120 s) continues with a warning.
+   contract (`<v>` at or after `CONTRACT_SINCE`, 0.45.0, one value in Rust `check.rs` and Python
+   `host_runtime_stage.py`, held equal by a test). Inconclusive (exit 1 from an older `<v>`, 75,
+   a shim refusal such as 70, a signal, a timeout of 120 s) continues with a warning.
 9. The seal (mode 0644), atomically, with `artifact_verified: false`; then the marker is removed.
 
 A refusal after step 3 removes the tree that stage built, and its marker. `stage` writes only
@@ -441,6 +550,10 @@ ignored. Values are read when used, and the switch copies `gate_s` into `switch.
 | `frame_evidence.in_process` | boolean | `false` | Run beat, renew and conformance inside the daemon. |
 | `rollout.pull` | boolean | `false` | Pull and stage a rollout target from HQ. |
 | `rollout.max_unavailable` | integer, at least 1 | `1` | Frames the rollout loop takes out of service at a time. |
+| `launcher.poll_s` | integer, at least 1 | `1` | Seconds between the launcher's looks at its child, the switch record and the control record. |
+| `launcher.stop_grace_s` | integer, at least 1 | `10` | Seconds a hung child has between TERM and KILL. |
+| `launcher.backoff_s` | integer, at least 1 | `2` | First wait after an unplanned exit in the `rollback-refused` hold; doubles each time. |
+| `launcher.backoff_max_s` | integer, at least 1 | `300` | Longest wait in the `rollback-refused` hold. |
 
 A value of the wrong type or out of range is treated as absent for that key (the default applies).
 The reader **logs each such value, naming the key, every time it reads the file**, and `status`

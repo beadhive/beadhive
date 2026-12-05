@@ -629,6 +629,10 @@ class RuntimeSettings:
     frame_evidence_in_process: bool = False
     rollout_pull: bool = False
     rollout_max_unavailable: int = 1
+    launcher_poll_s: int = 1
+    launcher_stop_grace_s: int = 10
+    launcher_backoff_s: int = 2
+    launcher_backoff_max_s: int = 300
     warnings: tuple[str, ...] = field(default=(), compare=False)
 
 
@@ -692,11 +696,14 @@ def parse_runtime(text: str | None) -> RuntimeSettings:
         return {}
 
     evidence, rollout = section("frame_evidence"), section("rollout")
+    launcher = section("launcher")
     for key, attr, minimum in _INT_KNOBS:
         integer(obj, key, key, attr, minimum)
     boolean(evidence, "in_process", "frame_evidence.in_process", "frame_evidence_in_process")
     boolean(rollout, "pull", "rollout.pull", "rollout_pull")
     integer(rollout, "max_unavailable", "rollout.max_unavailable", "rollout_max_unavailable", 1)
+    for key in ("poll_s", "stop_grace_s", "backoff_s", "backoff_max_s"):
+        integer(launcher, key, f"launcher.{key}", f"launcher_{key}", 1)
     return replace(defaults, **values, warnings=tuple(warnings))
 
 

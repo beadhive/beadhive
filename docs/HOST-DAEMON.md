@@ -224,6 +224,14 @@ and `status` run the release pointer (`$BH_HOME/launcher/bh-host-launch`); see
 through `current` yet: `adopt` and the automatic health gate are the next sub-epic. Until then a
 switch changes what `<bin>` links and the launcher run, not the installed daemon unit.
 
+The launcher itself is in place (`bh-luz16s`): `$BH_HOME/launcher/bh-host-launch` with no
+subcommand is the program `adopt` will put in the daemon unit. On every start it reconciles the
+switch record, then execs `current`'s `bin/bh-host-daemon`, or, while a switch is unconfirmed,
+runs the new release's daemon as its child, counts its unplanned exits and hangs, and rolls the
+switch back after `max_failures`; see [HOST-RUNTIME.md, The launcher](HOST-RUNTIME.md#the-launcher).
+Its exit status is the daemon's. When the launcher itself cannot start, `bh host runtime
+launcher-restore` (Python) puts `launcher/bh-host-launch.previous` back.
+
 ## Rollback
 
 Stop the authenticated daemon, restore the prior host configuration and credential verifier, and

@@ -500,6 +500,15 @@ pub struct RuntimeSettings {
     pub rollout_pull: bool,
     /// Frames the rollout loop takes out of service at a time.
     pub rollout_max_unavailable: u64,
+    /// `launcher.poll_s`: seconds between the launcher's looks at its child, the record
+    /// and the control record.
+    pub launcher_poll_s: u64,
+    /// `launcher.stop_grace_s`: seconds a hung child has between TERM and KILL.
+    pub launcher_stop_grace_s: u64,
+    /// `launcher.backoff_s`: the first backoff of the `rollback-refused` hold.
+    pub launcher_backoff_s: u64,
+    /// `launcher.backoff_max_s`: the longest backoff of the `rollback-refused` hold.
+    pub launcher_backoff_max_s: u64,
     /// One line per ignored value or file, naming it.
     pub warnings: Vec<String>,
 }
@@ -515,6 +524,10 @@ impl Default for RuntimeSettings {
             frame_evidence_in_process: false,
             rollout_pull: false,
             rollout_max_unavailable: 1,
+            launcher_poll_s: 1,
+            launcher_stop_grace_s: 10,
+            launcher_backoff_s: 2,
+            launcher_backoff_max_s: 300,
             warnings: Vec::new(),
         }
     }
@@ -550,6 +563,7 @@ impl RuntimeSettings {
         };
         let evidence = section("frame_evidence", &mut warnings);
         let rollout = section("rollout", &mut warnings);
+        settings.launcher_knobs(section("launcher", &mut warnings), &mut warnings);
         integer_knob(&obj, "keep", "keep", 0, &mut settings.keep, &mut warnings);
         integer_knob(
             &obj,
@@ -612,6 +626,18 @@ impl RuntimeSettings {
         );
         settings.warnings = warnings;
         settings
+    }
+
+    /// The `launcher` section's timings, each at least 1.
+    fn launcher_knobs(&mut self, launcher: &Map<String, Value>, warnings: &mut Vec<String>) {
+        for (key, slot) in [
+            ("poll_s", &mut self.launcher_poll_s),
+            ("stop_grace_s", &mut self.launcher_stop_grace_s),
+            ("backoff_s", &mut self.launcher_backoff_s),
+            ("backoff_max_s", &mut self.launcher_backoff_max_s),
+        ] {
+            integer_knob(launcher, key, &format!("launcher.{key}"), 1, slot, warnings);
+        }
     }
 
     fn whole_file_ignored(mut self, why: &str) -> Self {

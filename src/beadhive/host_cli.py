@@ -151,11 +151,15 @@ app.add_typer(beads_app, name="beads")
 # `bh host runtime <verb>` (bh-vukgy5; host runtime ADR, docs/HOST-RUNTIME.md) — the release
 # store under $BH_HOME: `stage` builds and seals releases/<v> (Python); status, switch, confirm,
 # rollback and prune are thin wrappers over `$BH_HOME/launcher/bh-host-launch` (Rust ADR A13),
-# deleted when the native-ownership table routes them natively. `bh host release` is taken by
-# the hidden lease alias, hence `runtime`.
+# deleted when the native-ownership table routes them natively; `launcher-restore` (bh-luz16s) is
+# Python so it works when the launcher cannot start. `bh host release` is taken by the hidden
+# lease alias, hence `runtime`.
 runtime_app = typer.Typer(
     no_args_is_help=True,
-    help="this host's release store: stage a release, switch current, confirm, roll back, prune.",
+    help=(
+        "this host's release store: stage a release, switch current, confirm, roll back, "
+        "prune, restore the previous launcher."
+    ),
 )
 app.add_typer(runtime_app, name="runtime")
 
@@ -2799,3 +2803,32 @@ def runtime_stage_cmd(
         typer.echo(f"release {version} is already staged at {result.path}")
     else:
         typer.echo(f"staged release {version} at {result.path}")
+
+
+@runtime_app.command("launcher-restore")
+def runtime_launcher_restore_cmd(as_json: bool = _AS_JSON):
+    """Put launcher/bh-host-launch.previous back as the launcher (when the launcher is broken).
+
+    Python on purpose, so it works when the native launcher cannot start: copies .previous
+    over launcher/bh-host-launch under switch.lock and records the switch's nonce in
+    launcher/promoted, so the bad launcher is not promoted again until the next confirm.
+    Writes nothing but launcher/. Exit 0 restored, 1 refused (nothing written).
+    """
+    from . import host_runtime_launcher
+
+    try:
+        result = host_runtime_launcher.restore(_runtime_home())
+    except (host_runtime_launcher.RestoreRefused, OSError) as exc:
+        if as_json:
+            jsonout.emit({"ok": False, "action": "refused", "reason": str(exc)})
+        else:
+            typer.echo(f"launcher-restore refused: {exc}", err=True)
+        raise typer.Exit(host_runtime_launcher.EXIT_REFUSED) from None
+    if as_json:
+        jsonout.emit(result.as_dict())
+        return
+    typer.echo(f"restored {result.launcher} from {result.restored_from}")
+    if result.promoted:
+        typer.echo(f"  launcher/promoted = {result.promoted} (the next confirm promotes again)")
+    for note in result.notes:
+        typer.echo(f"  {note}")

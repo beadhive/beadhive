@@ -1523,6 +1523,12 @@ impl Context<'_> {
                     "pull": settings.rollout_pull,
                     "max_unavailable": settings.rollout_max_unavailable,
                 },
+                "launcher": {
+                    "poll_s": settings.launcher_poll_s,
+                    "stop_grace_s": settings.launcher_stop_grace_s,
+                    "backoff_s": settings.launcher_backoff_s,
+                    "backoff_max_s": settings.launcher_backoff_max_s,
+                },
                 "warnings": settings.warnings,
             },
         }))

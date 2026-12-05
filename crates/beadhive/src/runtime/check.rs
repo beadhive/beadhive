@@ -21,9 +21,9 @@ use std::time::Duration;
 use crate::payload::Clock;
 
 /// The first release whose `bh config validate` follows the exit-code contract (exit 75
-/// on a load failure, 1 only on a schema refusal): 0.45.0, the release that ships sub-epic
-/// B (`bh-7r6859`) with the contract (`bh-z2526a`). A `from` older than it is read as
-/// pre-contract, so its exit 1 stays inconclusive. The Python mirror is
+/// on a load failure, 1 only on a schema refusal): 0.45.0, the release that ships
+/// sub-epic B (`bh-7r6859`) with the contract (`bh-z2526a`). A `from` older than it is
+/// read as pre-contract, so its exit 1 stays inconclusive. The Python mirror is
 /// `beadhive.host_runtime_stage.CONTRACT_SINCE`; a test holds the two equal.
 pub const CONTRACT_SINCE: Option<&str> = Some("0.45.0");
 
