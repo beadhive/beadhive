@@ -1164,8 +1164,66 @@ fn status_reports_without_writing() {
         .contains("switch.json.bad"));
 }
 
+/// A `switch.json` that exists but cannot be opened is unreadable (fail closed), never an
+/// I/O error: `status` reports it and every writer refuses (exit 1), writing nothing
+/// (bh-vukgy5, matching the Python reader).
+#[test]
+fn a_switch_record_that_cannot_be_opened_is_unreadable_not_an_io_error() {
+    let _guard = guard();
+    let f = fx("record-dir");
+    f.two();
+    f.link("current", "2.0.0");
+    fs::create_dir(f.h().switch_json()).unwrap();
+    let entropy = Counter::default();
+    let c = ctx(&f, &NoFaults, &entropy);
+    let v = c.status().unwrap();
+    assert_eq!(at(&v, "/reconcile/row"), "unreadable");
+    assert_eq!(at(&v, "/record_status"), "unreadable");
+    assert_eq!(at(&v, "/unconfirmed"), true);
+    assert!(matches!(c.reconcile(), Err(Error::Refused(_))));
+    assert!(matches!(
+        c.switch("1.0.0", &Expect::default()),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        c.confirm(&Expect::default()),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(c.prune(&[], false), Err(Error::Refused(_))));
+    assert!(f.h().switch_json().is_dir(), "nothing written over it");
+    assert_eq!(f.current(), rel("2.0.0"));
+    assert!(!f.h().launcher().exists(), "no launcher bootstrap");
+}
+
 // ---- the cross-language reconcile cases (bh-3tjjct)
 // ------------------------------------------------------
+
+/// A pointer that exists but cannot be read (here: the home cannot be searched) makes the
+/// record unreadable and both pointers absent, never an I/O error (bh-vukgy5).
+#[test]
+fn a_pointer_that_cannot_be_read_makes_the_record_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = guard();
+    if rustix::process::geteuid().is_root() {
+        return; // permissions are not enforced for root
+    }
+    let f = fx("pointer-unreadable");
+    f.two();
+    let entropy = Counter::default();
+    let c = ctx(&f, &NoFaults, &entropy);
+    fs::set_permissions(&f.home, fs::Permissions::from_mode(0o600)).unwrap();
+    let snap = c.snapshot();
+    fs::set_permissions(&f.home, fs::Permissions::from_mode(0o755)).unwrap();
+    let snap = snap.unwrap();
+    assert!(
+        matches!(&snap.record, RecordRead::Unreadable(why) if why.contains("a pointer cannot be read")),
+        "{snap:?}"
+    );
+    assert_eq!(
+        (snap.current, snap.previous),
+        (Pointer::Absent, Pointer::Absent)
+    );
+}
 
 /// `docs/schemas/host-runtime/reconcile-cases.json` is read by this test and by the
 /// Python reader's (`tests/test_host_runtime_reader.py`): both build each case's tree and
@@ -1185,6 +1243,8 @@ fn every_shared_reconcile_case_classifies_as_the_file_says() {
         let f = fx(&format!("case{i}"));
         if let Some(text) = case["switch_text"].as_str() {
             fs::write(f.h().switch_json(), text).unwrap();
+        } else if case["switch_dir"].as_bool() == Some(true) {
+            fs::create_dir(f.h().switch_json()).unwrap();
         } else if case.get("switch").is_some() {
             fs::write(f.h().switch_json(), case["switch"].to_string()).unwrap();
         }

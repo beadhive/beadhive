@@ -401,7 +401,11 @@ trees (a `switch.json` or raw text, the `current` and `previous` links) with the
 and checks `status`'s row against it; the Python test builds the same trees and checks the reader
 against it, and, when `BH_HOST_LAUNCH_BIN` names a freshly built `bh`, also runs the real
 `bh-host-launch status --json` on each and a live `read()` repair through `reconcile`. Each side is
-held to the file, so the two agree. A Python reader reads under a shared `switch.lock`, retried
+held to the file, so the two agree. One residual is accepted and not fixed: integers and decimals
+within about one ulp of the `f64` maximum may classify differently between Python and Rust,
+because `serde_json` is built without `float_roundtrip`. A `switch.json` or pointer that exists
+but cannot be opened (a directory, no permission) is unreadable on both sides, never an I/O
+error. A Python reader reads under a shared `switch.lock`, retried
 without blocking for a bounded time; past that it reads unlocked (`Classification.locked` says
 which), which is allowed because the frozen answer depends on the record alone, and the pointers
 are read before the record. The reader's repair requests go only through `reconcile` (ADR Decision

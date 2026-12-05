@@ -1,6 +1,6 @@
 {
  "format": 1,
- "description": "Reconcile cases shared by the Rust reader (crates/beadhive/src/runtime/tests.rs) and the Python reader (tests/test_host_runtime_reader.py). Each case is a tree: switch (an object written as switch.json) or switch_text (raw text) or neither (no switch.json), and the current/previous pointers (a version names releases/<v>, {\"other\": text} is any other link target, null is absent). row is `bh-host-launch status --json` reconcile.row; unconfirmed is its top-level flag.",
+ "description": "Reconcile cases shared by the Rust reader (crates/beadhive/src/runtime/tests.rs) and the Python reader (tests/test_host_runtime_reader.py). Each case is a tree: switch (an object written as switch.json) or switch_text (raw text) or switch_dir (true: switch.json is an empty directory, so it exists but cannot be opened as a file) or none of them (no switch.json), and the current/previous pointers (a version names releases/<v>, {\"other\": text} is any other link target, null is absent). row is `bh-host-launch status --json` reconcile.row; unconfirmed is its top-level flag.",
  "cases": [
   {"name": "no record, no pointers", "current": null, "previous": null, "row": "no-record", "unconfirmed": false},
   {"name": "no record, current set", "current": "1.0.0", "previous": null, "row": "no-record", "unconfirmed": false},
@@ -30,6 +30,7 @@
   {"name": "unreadable: not JSON", "switch_text": "this is not json", "current": "2.0.0", "previous": null, "row": "unreadable", "unconfirmed": true},
   {"name": "unreadable: empty file", "switch_text": "", "current": "2.0.0", "previous": null, "row": "unreadable", "unconfirmed": true},
   {"name": "unreadable: JSON array", "switch_text": "[1, 2]", "current": "2.0.0", "previous": null, "row": "unreadable", "unconfirmed": true},
+  {"name": "unreadable: switch.json is a directory", "switch_dir": true, "current": "2.0.0", "previous": null, "row": "unreadable", "unconfirmed": true},
   {"name": "unreadable: JSON null", "switch_text": "null", "current": "2.0.0", "previous": null, "row": "unreadable", "unconfirmed": true},
   {"name": "unreadable: truncated", "switch_text": "{\"format\": 1, \"nonce\": \"0123456789abcdef", "current": "2.0.0", "previous": null, "row": "unreadable", "unconfirmed": true},
   {"name": "unreadable: NaN constant", "switch_text": "{\"format\": 1, \"nonce\": \"0123456789abcdef0123456789abcdef\", \"from\": \"1.0.0\", \"to\": \"2.0.0\", \"started_at\": \"2026-12-04T19:40:00Z\", \"gate_s\": NaN, \"attempt\": {\"n\": 0, \"ready\": null}, \"failures\": 0, \"state\": \"pending\", \"reason\": null}", "current": "2.0.0", "previous": null, "row": "unreadable", "unconfirmed": true},

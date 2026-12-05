@@ -30,6 +30,8 @@ def _build(home: Path, case: dict[str, Any]) -> None:
     home.mkdir(parents=True, exist_ok=True)
     if "switch_text" in case:
         (home / "switch.json").write_text(case["switch_text"], encoding="utf-8")
+    elif case.get("switch_dir"):
+        (home / "switch.json").mkdir()
     elif "switch" in case:
         (home / "switch.json").write_text(json.dumps(case["switch"]), encoding="utf-8")
     for which in ("current", "previous"):
