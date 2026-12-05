@@ -188,7 +188,7 @@ def layers() -> tuple[Layer, ...]:
 
 
 def _failed(layer: Layer, exc: Exception) -> Verdict:
-    from . import config
+    from .config_consumer_ports import trust_settings as config
 
     return Verdict(
         layer.name,
@@ -219,7 +219,7 @@ def walk(ctx: WhyContext) -> WhyReport:
 
 
 def _allow(ctx: WhyContext) -> Verdict:
-    from . import config
+    from .config_consumer_ports import trust_settings as config
 
     return Verdict(
         "",

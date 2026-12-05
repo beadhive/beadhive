@@ -15,7 +15,7 @@ from .hq_why import OK, SKIPPED, Layer, Verdict, WhyContext
 
 
 def _bh() -> str:
-    from . import config
+    from .config_consumer_ports import trust_settings as config
 
     return config.BINARY_ALIAS
 

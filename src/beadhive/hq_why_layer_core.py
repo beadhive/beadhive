@@ -31,7 +31,7 @@ from .hq_why import DECIDED, OK, REFUSED, SKIPPED, Layer, Verdict, WhyContext
 
 
 def _bh() -> str:
-    from . import config
+    from .config_consumer_ports import trust_settings as config
 
     return config.BINARY_ALIAS
 
@@ -132,7 +132,8 @@ def _fenced_by_data(ctx: WhyContext, layer: str) -> Verdict | None:
 
 
 def check_config(ctx: WhyContext) -> Verdict:
-    from . import config, registry
+    from . import registry
+    from .config_consumer_ports import trust_settings as config
 
     _host_id(ctx)  # the report names this host even when the walk stops here
     if ctx.cfg is None:
@@ -260,7 +261,8 @@ def _self_placement(ctx: WhyContext):
     unreadable or the host runs 0.24.0's adopt (no learned profile, no placement override)."""
 
     def compute():
-        from . import config, self_placement
+        from . import self_placement
+        from .config_consumer_ports import trust_settings as config
 
         try:
             decision = self_placement.evaluate(
