@@ -16,6 +16,6 @@ PLUGIN_KERNEL_VERSION = "1.0.0"
 
 #: The wire release a host speaks bh-plugin/1 against (``initialize`` ``host.wire_release``). It
 #: is the latest published release's version, held equal by ``tests/test_plugin_process_host.py``.
-PLUGIN_WIRE_RELEASE = "2.39.0"
+PLUGIN_WIRE_RELEASE = "2.40.0"
 
 __all__ = ["BEADHIVE_COMPATIBILITY_VERSION", "PLUGIN_KERNEL_VERSION", "PLUGIN_WIRE_RELEASE"]

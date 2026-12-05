@@ -29,11 +29,13 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
+from beadhive.kernel.plugins.versions import PLUGIN_WIRE_RELEASE
 from beadlog_sources.contracts import ChoiceQuery
 from beadlog_sources.judges import DeterministicJudge, choice_request, judgment_response
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE = ROOT / "docs" / "schemas" / "wire" / "v2.39.0"
+# The latest published release: the one whose fixtures `problems()` compares against.
+RELEASE = ROOT / "docs" / "schemas" / "wire" / f"v{PLUGIN_WIRE_RELEASE}"
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs the git binary")
 

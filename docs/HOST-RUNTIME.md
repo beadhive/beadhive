@@ -363,6 +363,67 @@ a frame it refuses unless the caller (the `bh host runtime prune` wrapper, which
 passes it with `--reference-release`. `status`, `confirm`, `hold` and `reconcile` run on a frame;
 the launcher bootstrap never does.
 
+## Operator verbs
+
+`bh host runtime` (sub-epic A, `bh-vukgy5`) is the operator surface. All of it acts on the
+invoking account's `$BH_HOME` and needs no `sudo`.
+
+| Verb | Does |
+| --- | --- |
+| `stage <v> [--extra E]... [--wheel W]` | Python. Builds and seals `releases/<v>` (below). |
+| `status [--json]` | Reads the state through the Python reader; a record that needs a repair is repaired by `bh-host-launch reconcile` first. Then runs `bh-host-launch status`. |
+| `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). |
+
+The five wrappers decide nothing and write nothing: they find the program by the bootstrap rule
+above (the launcher, else once the `bin/bh` of `current`'s release or of the switch target),
+run it with stdio inherited, and exit with its code. The fallback runs only a **sealed**
+release. With nothing to run, `switch`, `confirm`, `rollback` and `prune` refuse (exit 1);
+`status` prints what the reader sees and exits 0.
+On a frame, `prune` needs the grant's reference release; no local copy of the grant exists, so
+the operator passes it with `--reference-release` and the native side refuses without it. The
+wrappers are deleted when the native-ownership table (`bh-fplzbl`) routes these operations to the
+native front door (Rust ADR A13); until then the catalog marks every `bh host runtime` operation
+`privileged`, so the native front door delegates them.
+
+`stage <v>`, in order, refusing with nothing sealed:
+
+1. `<v>` must be a canonical release version. A sealed `releases/<v>` is a no-op (exit 0) and is
+   never removed or rebuilt: a `<v>.installing` marker beside a seal (a stage that died after
+   sealing, since the seal is written last) is only removed.
+2. Free space under `releases/` must be at least twice the size of the previous release (the one
+   `current` names, else the newest sealed one).
+3. It takes `<v>.lock` (exclusive, not waited on: a concurrent stage of `<v>` is refused), creates
+   `<v>.installing`, and removes an unsealed `releases/<v>` left by an interrupted build. It
+   refuses instead, removing nothing, when that version is `current`, `previous` or the switch
+   record's `from` or `to`, when `current` or `previous` is not a `releases/<v>` link (it could
+   name this directory), when the record is unreadable, when a `.bh-release` exists but does not
+   read as a known seal, or when a process holds its `.inuse` (a non-blocking exclusive `flock`
+   fails). The leftover is removed here, before the catalog and fetch steps run.
+4. The catalog. On a frame, `bh host release-check <v>` must admit it. On an `hq.route: api` host,
+   the release catalog must hold exactly one active digest for `<v>`; a catalog that cannot be
+   read refuses. Any other host has no catalog: the seal records `catalog_row: null` and staging
+   warns that nothing was verified against one.
+5. The artifact is this host's **platform wheel** of `<v>` (from PyPI, or `--wheel`); a pure
+   wheel is refused, because its `bin/bh` cannot run `bh-host-launch`. Its sha256 must equal any
+   digest the catalog holds for that file. Today the catalog holds only the pure wheel's, so the
+   platform wheel is unverified and staging warns.
+6. `uv venv --python 3.12 releases/<v>`, then `.inuse`, then `uv pip install` of
+   `beadhive[<extras>] @ <the wheel>` with `UV_COMPILE_BYTECODE=1`. The extras are the current
+   seal's plus any `--extra`.
+7. The measured digest of the staged `beadhive/` files, computed by the running (current)
+   release's code from the staged dist-info's `RECORD`, must equal the catalog row's. Nothing
+   staged has run yet.
+8. `releases/<v>/bin/bh config validate`, read by the same rule as the rollback-target check: 0
+   passes; 1 is a schema refusal, and refuses, only from a release that has the exit-code
+   contract (`<v>` at or after `CONTRACT_SINCE`, one value in Rust `check.rs` and Python
+   `host_runtime_stage.py`, held equal by a test). Until sub-epic B sets it, exit 1 is
+   inconclusive too. Inconclusive (that exit 1, 75, a shim refusal such as 70, a signal, a
+   timeout of 120 s) continues with a warning.
+9. The seal (mode 0644), atomically, with `artifact_verified: false`; then the marker is removed.
+
+A refusal after step 3 removes the tree that stage built, and its marker. `stage` writes only
+under `releases/`: never `switch.json`, `current`, `previous` or `launcher/`.
+
 ## `runtime.json`
 
 Runtime settings, outside the strict config so no rollback target can refuse them. Every key is
@@ -401,7 +462,11 @@ trees (a `switch.json` or raw text, the `current` and `previous` links) with the
 and checks `status`'s row against it; the Python test builds the same trees and checks the reader
 against it, and, when `BH_HOST_LAUNCH_BIN` names a freshly built `bh`, also runs the real
 `bh-host-launch status --json` on each and a live `read()` repair through `reconcile`. Each side is
-held to the file, so the two agree. A Python reader reads under a shared `switch.lock`, retried
+held to the file, so the two agree. One residual is accepted and not fixed: integers and decimals
+within about one ulp of the `f64` maximum may classify differently between Python and Rust,
+because `serde_json` is built without `float_roundtrip`. A `switch.json` or pointer that exists
+but cannot be opened (a directory, no permission) is unreadable on both sides, never an I/O
+error. A Python reader reads under a shared `switch.lock`, retried
 without blocking for a bounded time; past that it reads unlocked (`Classification.locked` says
 which), which is allowed because the frozen answer depends on the record alone, and the pointers
 are read before the record. The reader's repair requests go only through `reconcile` (ADR Decision

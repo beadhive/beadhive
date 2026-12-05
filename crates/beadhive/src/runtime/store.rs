@@ -567,17 +567,38 @@ impl Context<'_> {
         Ok(Exclusive::acquire(&self.home.switch_lock())?)
     }
 
-    /// Reads the record and the pointers.
+    /// Reads the pointers, then the record.
+    ///
+    /// Fail closed, the same answer the Python reader gives: a `switch.json` that exists
+    /// but cannot be opened (a directory, no permission) is
+    /// [`RecordRead::Unreadable`], and so is the record when a pointer exists but
+    /// cannot be read (both pointers then read as absent). Every writer refuses an
+    /// unreadable record, so nothing is written over it.
     ///
     /// # Errors
     ///
-    /// A file exists but cannot be read.
+    /// None today; the `Result` is kept for the callers' `?`.
     pub fn snapshot(&self) -> Result<Snapshot, Error> {
-        let text = fsio::read_optional(&self.home.switch_json())?;
+        let pointers = read_pointer(&self.home.current())
+            .and_then(|current| Ok((current, read_pointer(&self.home.previous())?)));
+        let (current, previous) = match pointers {
+            Ok(pointers) => pointers,
+            Err(e) => {
+                return Ok(Snapshot {
+                    record: RecordRead::Unreadable(format!("a pointer cannot be read: {e}")),
+                    current: Pointer::Absent,
+                    previous: Pointer::Absent,
+                })
+            }
+        };
+        let record = match fsio::read_optional(&self.home.switch_json()) {
+            Ok(text) => read_record(text.as_deref()),
+            Err(e) => RecordRead::Unreadable(format!("cannot be read: {e}")),
+        };
         Ok(Snapshot {
-            record: read_record(text.as_deref()),
-            current: read_pointer(&self.home.current())?,
-            previous: read_pointer(&self.home.previous())?,
+            record,
+            current,
+            previous,
         })
     }
 

@@ -379,6 +379,12 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # this lock is confined to that private, custody-checked journal.
     | _owned("hq_beadyard.py", "_sql_adoption_lock", ".lock")
     | _owned("hq_authority_guard.py", "main", "bh-authority-policy.json")
+    # The host runtime release store (docs/HOST-RUNTIME.md, bh-vukgy5): the seal and the
+    # `.inuse` lock file live inside $BH_HOME/releases/<v>, a release directory, not a repo.
+    | _owned("host_runtime_reader.py", "read_seal", ".bh-release")
+    | _owned("host_runtime_stage.py", "write_seal", ".bh-release")
+    | _owned("host_runtime_stage.py", "_build", ".inuse")
+    | _owned("host_runtime_stage.py", "unused", ".inuse")
     | _owned("hq_git_broker.py", "serve", "bh-authority-policy.json")
     # Beads/Dolt own their repository and embedded-store roots.
     # Dolt owns its soft-delete area and database directories; the scratch config home lives
