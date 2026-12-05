@@ -94,7 +94,8 @@ mode takes the `.inuse` of the release whose daemon it runs, kept across the `ex
 
 An empty file. Every writer of `switch.json`, `current`, `previous` or the launcher copy holds an
 **exclusive** `flock` on it for the whole read-compare-write. The writers are the launcher and the
-`bh-host-launch` subcommands `switch`, `rollback`, `confirm`, `hold`, `reconcile` and `prune`.
+`bh-host-launch` subcommands `switch`, `rollback`, `confirm`, `hold`, `ready`, `reconcile` and
+`prune`.
 **Python never writes `switch.json`, `current` or `previous`:** the Python verbs and the daemon are
 readers, and every change to them goes through one of those subcommands (Rust ADR A13). **The one
 exception is `launcher/`:** `adopt` and `launcher-restore` are the only Python writers of it, they
@@ -136,9 +137,10 @@ repaired).
 
 ### Manual confirm
 
-In sub-epic A, `bh host runtime confirm`, a thin wrapper over `bh-host-launch confirm`, confirms a
-pending manual switch by hand. The automatic gate that confirms or rolls back on its own belongs to
-sub-epic B. Manual confirm applies the same launcher rule as every promotion, so in sub-epic A
+`bh host runtime confirm`, a thin wrapper over `bh-host-launch confirm`, confirms a pending or
+held switch by hand. The automatic gate that confirms, holds or rolls back on its own runs in the
+host daemon ([The health gate](#the-health-gate)) and writes through the same subcommands. Manual
+confirm applies the same launcher rule as every promotion, so in sub-epic A
 (every seal unverified, no `allow_unverified_launcher`) it records `confirmed` and moves
 `previous` but **skips the promotion** and writes no `promoted` marker; the bootstrap launcher
 stays.
@@ -207,11 +209,12 @@ Readers ignore unknown keys inside a known `format`.
 | `rollback-refused` | `held` | The rollback-target check refused. Terminal until the operator acts; the gate does not re-run. |
 | `crash-loop` | `rolled-back` | `failures` reached `max_failures` by crashes or non-zero exits. |
 | `startup-hang` | `rolled-back` | `failures` reached `max_failures` by ready timeouts or liveness hangs. |
+| `hq-refused` | `rolled-back` | The health gate: HQ explicitly refused the new release's beat. |
+| `conformance-regression` | `rolled-back` | The health gate: a conformance check that passed on `from` fails on `to`. |
 
-Other gate failure causes (an explicit HQ refusal of the new release's beat, a local ready
-regression, a conformance regression) also write `rolled-back` with a kebab-case reason. Their
-spellings are fixed by the gate beads (`bh-7r6859`); the schema
-accepts any kebab-case string there, and a reader must not fail on a reason it does not know.
+The schema accepts any kebab-case string as a `rolled-back` reason, and a reader must not fail on a
+reason it does not know. A daemon that does not reach ready for a local reason exits, and the
+launcher counts it (`crash-loop`, `startup-hang`); the gate has no reason of its own for that.
 `pending` and `confirmed` always carry `reason: null`.
 
 ### Compare-and-set
@@ -291,6 +294,12 @@ writes nothing.
 | `pending` or `held` | `current` = `to` | A switch in progress; nothing to fix. |
 | any state | `current` is neither `from` nor `to` | Someone moved `current` by hand. **Report, do not repair:** `status` prints `inconsistent`, no pointer or record is written, and readers treat a `pending` or `held` record as unconfirmed. |
 
+**Launcher promotion is outside the reconcile table.** The table decides only the record and the
+pointers. Promotion (step 3 of `confirm`, and the `confirmed` row's retry) is a separate step after
+`confirmed` is written: it never changes the record or a pointer, and a promotion that is skipped
+or fails leaves the old launcher in place, running, until a later `confirm` (or `reconcile` of
+the `confirmed` row, per nonce) promotes again. No row of the table waits on it.
+
 A `rolled-back` or `confirmed` record whose `current` is neither `from` nor `to` is in the
 "neither" row too: that row wins over the `rolled-back` and `confirmed` rows, so nothing points
 `current` back over a hand-made change.
@@ -337,6 +346,7 @@ Windows refuses until it has a pointer-file encoding.
 | `switch <v>` | Refuses an unreadable record or an unconfirmed one (`pending`, `held`), an unsealed `<v>`, a record without `current`, the "neither" row, and a row that needs a repair (run `reconcile` first). `<v>` already `current` is a no-op. Otherwise the write order above, with `gate_s` from `runtime.json`; with no `current` and no record, the first pointer. |
 | `rollback [--reason R]` | `pending` or `held` with `current` = `to` only, `from` sealed. Takes `switch.lock` to decide, **releases it**, runs `from`'s `bh config validate` (below), takes it again and writes only if `state`, `nonce` and `current` are unchanged: `rolled-back` with reason `R` (default `operator-rollback`; never `gate-timeout`, `rollback-refused`, `aborted` or `unrecorded-rollback`), then `current` := `from`. A `confirmed` switch is not rolled back: switch to `previous` instead. |
 | `confirm` | `pending` or `held` (any reason) with `current` = `to`: the four steps of the write order. |
+| `ready <ready\|load-inconclusive> --nonce N --attempt A` | The daemon's report for its attempt ([The ready report](#the-ready-report)): sets `attempt.ready`, compare-and-set on the nonce **and** the attempt. A record with another nonce, another open attempt, a state other than `pending` or `held`, or no record is stale: exit 3, nothing written. Attempt 0 (no launcher opened one), a value other than the two, an unreadable record and a row other than `in-progress` are refused (exit 1). The same value again is a no-op. |
 | `hold [--reason R]` | `pending` → `held` with `R` (`gate-timeout`, the default, or `rollback-refused`) and `held_since` = now. `held`, `gate-timeout` → `held`, `rollback-refused` keeps `held_since` (the switch never left `held`). The same reason again is a no-op; `rollback-refused` → `gate-timeout` is refused (terminal until the operator acts). |
 | `prune [--dry-run] [--reference-release V]...` | Refuses an unreadable or unconfirmed record, and a `current` or `previous` that exists but is not a `releases/<v>` link (it could name any release). Keeps `current`, `previous`, an unconfirmed `from`/`to`, every `--reference-release` and the newest `keep` of the rest, **newest by PEP 440 version order**; skips unsealed directories (and sealed ones with a `<v>.installing` marker) and any whose `.inuse` exclusive lock is taken. It deletes the seal first, then the directory, so a crash leaves an unsealed directory that the next install starts over. |
 | `reconcile` | Applies the reconcile table under `switch.lock`, then the `confirmed` row's promotion. An unreadable record and the "neither" row are refused (exit 1) and nothing is written. |
@@ -420,12 +430,10 @@ neither fire nor suppress them); the launcher looks every `launcher.poll_s` (1 s
 A hung child is sent TERM, then KILL `launcher.stop_grace_s` (10 s) later if it is still running,
 and the attempt counts as a hang.
 
-**Not yet wired (bh-gb9kb7).** The launcher reads both signals, but today nothing produces them:
-no subcommand writes `attempt.ready` (Python never writes `switch.json`, so the daemon needs a
-native writer), and the host daemon writes its control record once, at startup, never again. Until
-bh-gb9kb7 adds the `attempt.ready` writer and a periodic refresh shorter than `ready_timeout_s`,
-every switched daemon would be stopped as a startup hang after `ready_timeout_s`; no unit runs the
-launcher before `adopt`, which waits on that bead.
+Both signals come from the daemon ([The health gate](#the-health-gate)): it reports `ready` or
+`load-inconclusive` through `bh-host-launch ready` (Python never writes `switch.json`), and it
+rewrites its control record every quarter of `ready_timeout_s` (at most 30 s), in every mode,
+`load-inconclusive` included.
 
 The failure that reaches `max_failures` rolls back at once, through the same code as `rollback`
 (decide, `from`'s `bh config validate` bounded by 120 s with the lock released, then
@@ -460,6 +468,120 @@ this layout yet; it is `bh-7r6859.3`, and `adopt` waits on it. Known limits: a s
 arrives between the last check and the `exec` reaches the daemon instead of the launcher (the
 supervisor's stop then reaches the daemon too), and a launcher killed with SIGKILL leaves its
 child running (no parent-death signal: the crate forbids `unsafe`, which setting it needs).
+
+### The health gate
+
+The host daemon judges a switch while it is unconfirmed and the daemon runs its `to`: the record,
+read through the reconcile rule under `switch.lock`, is `pending` or `held` in the `in-progress`
+row, and the daemon's own environment is `releases/<to>` (`beadhive.host_runtime_gate`). Every
+change it makes is a `bh-host-launch` subprocess carrying `--nonce` and `--state` (and
+`--attempt` for `ready`) from the record it decided on, so a launcher that rolled back, counted or
+opened a new attempt meanwhile wins, and the gate reads again (exit 3). It looks every 5 s.
+
+**Pass** needs all of:
+
+1. the daemon reached ready (its application started and published readiness);
+2. one conformance run of `to` no worse than `from`'s last cached run. The conformance job's cache
+   (`$BH_HOME/heartbeat/conformance.json`, which records the measuring release) must hold a run of
+   `to` measured after `started_at`, in which no check that passed in `from`'s last run (seen by
+   the daemon at start, or later before the cache moved on) fails. A check that already failed on
+   `from` does not count against `to`. A failing check with no run of `from` to compare it with is
+   inconclusive, never a failure. A host where no conformance job runs has no run of `to`, so its
+   gate stays inconclusive and holds at `gate_s` for the operator's `confirm`;
+3. on a frame only, one beat carrying `to` accepted by HQ. Until the daemon sends beats itself
+   (`bh-nnh6f9`, deferred) the beat units keep no record of HQ's verdict, so a frame's gate stays
+   inconclusive and holds. Frames cannot switch yet anyway: `switch` refuses on a frame (exit 5).
+
+**Fail** rolls back (`bh-host-launch rollback`, so `from`'s `bh config validate` runs first), and
+only on an explicit verdict: HQ refusing the beat (`AdmissionRefused`, or a refusal code other than
+`no_current_beat`), reason `hq-refused`; or a conformance regression, reason
+`conformance-regression`. Crashes and hangs are the launcher's (`crash-loop`, `startup-hang`).
+After its own rollback the daemon drains gracefully and **exits 75** (`EX_TEMPFAIL`): a real exit
+code, not death by a signal. The launcher, its parent during the attempt, does not count that exit
+(the record is `rolled-back` by then) and ends with the same status 75; it does not start `from`
+itself. Starting `from` is the supervisor's job, so **the adopted unit must restart
+unconditionally: systemd `Restart=always`, launchd `KeepAlive: true`** (ADR Decision 4). A daemon
+that is not under the launcher ends with 75 too. A rollback the check refuses leaves the switch
+`held`, `rollback-refused` (exit 4); the gate then decides nothing more until the operator acts. A
+rollback `bh-host-launch` refuses outright (exit 1, or 5 on a frame) is not retried: the failure
+then only holds at `gate_s`. A transient failure (74, a timeout, a launcher that could not be run)
+is retried at the next look. A failing call is logged as a warning once, and again only when its
+exit code or output changes or 5 minutes have passed.
+
+**Inconclusive** is everything else, and it only holds: no evidence yet, HQ unreachable, a
+transport error, a timeout, any 5xx, a config load failure. When `gate_s` has passed since
+`started_at` with the gate still inconclusive, the daemon writes `hold` (reason `gate-timeout`). A
+`held` switch whose evidence later passes is confirmed (`--state held`), and one that later fails
+is rolled back; an inconclusive look at a `held` switch writes nothing. **An HQ outage of any
+length, longer than the 30 s config snapshot included, therefore ends `held` at `gate_s`, never
+`rolled-back`.** No release is blamed for something HQ did.
+
+**Blind spot: a broken HQ client.** A release whose own HQ client is broken (it cannot reach or
+talk to a healthy HQ) looks exactly like an HQ outage from inside the daemon. It is held at
+`gate_s` (a frame stays parked), never rolled back automatically; the operator decides with
+`confirm` or `rollback`. That is the price of never blaming a release for HQ.
+
+#### The ready report
+
+The launcher starts an attempt's daemon with `BH_HOST_LAUNCH_NONCE` (the record's nonce) and
+`BH_HOST_LAUNCH_ATTEMPT` (`attempt.n`) in its environment, and removes both from every other daemon
+it runs (the `exec` outside a switch, the `rollback-refused` hold). The daemon reports with
+`bh-host-launch ready <value> --nonce N --attempt A` **only for that attempt of that switch**, and
+only while it is still the open one, once per value: `ready` the moment its application publishes
+readiness (a listener on the runtime, not the gate's next look), `load-inconclusive` at its first
+look while it cannot load its config (below). A daemon without the two variables (started by hand,
+or `exec`'d outside a switch) reports nothing, and so does one whose attempt is no longer the open
+one: a daemon left over from an earlier attempt (its launcher killed with SIGKILL) can never report
+for the new child and hide that child's ready timeout. The report changes neither `state` nor
+`nonce`, so the launcher never mistakes it for a transition.
+
+#### A config load failure during a switch (`load-inconclusive`)
+
+Outside a switch, a daemon that cannot load its config fails startup, as before. During an
+unconfirmed switch whose `to` it runs, a **load** failure (HQ or SQL unreachable, a transport
+error, file I/O: the failures `bh config validate` reports as 75) does not end it. The daemon:
+
+- runs on the **HOST layer only**: `host.daemon` from the host config file (`$BH_CONFIG`, else
+  `$BH_HOME/config.yaml`), with no fleet layer and no HQ. Its listener, TLS and network admission
+  come from there; a host section that does not validate on its own, or a host file that cannot
+  be read, still fails startup;
+- serves `/health` with `ready: false` and refuses every other route (503, error code
+  `daemon_not_ready`, not `daemon_draining`): no product routes, components or loops;
+- reports `load-inconclusive`, keeps refreshing its control record, and runs the gate, which sees
+  it not ready, so it can only hold at `gate_s` or roll back on an explicit verdict;
+- retries the full load every 10 s. When the load succeeds, the same process leaves the hold and
+  starts the full daemon (same pid and control record, its listener updated if the loaded config
+  moved it), which then reaches ready and reports `ready`. A **schema refusal**, on a retry or at
+  start, ends the daemon with an error, and the launcher counts it.
+
+#### The control record refresh
+
+The daemon rewrites its control record (`$BH_HOME/run/host-daemon/daemon-*.json`: unchanged
+content, a fresh temporary and a rename, recreated if removed) every
+`min(30, ready_timeout_s / 4)` seconds, reading `ready_timeout_s` from `runtime.json` each time,
+in every mode and whether or not a switch is in flight. The launcher's liveness rule reads its
+modification time and size. The refresh is the first component to start (the earliest startup
+phase), and the daemon also refreshes once when it leaves the `load-inconclusive` hold, before the
+full daemon starts. One gap remains: while the full daemon's other components start, after the
+first refresh, the next one comes a refresh period later. So **`ready_timeout_s` must exceed the
+full daemon's startup time** (its components' startup plus a refresh period); the default 120 s
+leaves ample room.
+
+### The config freeze
+
+While `switch.json`, read through the reconcile rule under `switch.lock`, is `pending` or `held`
+(or unreadable: fail closed), `bh config set` and `bh config unset` of the **host** partition
+refuse, write nothing and say which switch to finish: `from` must still be able to read the host
+config for a rollback. The fleet partition is the fleet reader guard's (ADR Decision 12). There is
+no native `config set`/`unset` yet; the native M3 versions must apply the same rule when they land.
+
+**The one exception is `held`, `rollback-refused`.** Then a host-partition write is allowed only
+if `releases/<from>/bin/bh config validate` exits **0** on the resulting config: the candidate is
+written to a temporary file beside the host config, checked with `BH_CONFIG` naming it (bounded by
+120 s), and removed. Any other exit (1, 75, 70), a signal, a timeout or an unsealed `from` refuses,
+and nothing is written. That is the way out of `rollback-refused`: fix the host config until
+`from` accepts it, then `bh host runtime rollback`. A hand edit of the host config also works, and
+`rollback` checks it itself.
 
 ### `launcher-restore`
 
@@ -563,6 +685,11 @@ reported, never blocking). Top-level `format` is optional: when present it must 
 absent means `1`.
 
 ## Tests that use this contract
+
+The gate, the ready report, the load-inconclusive hold, the control-record refresh and the freeze
+are held by `tests/test_host_runtime_gate.py`, `tests/test_host_daemon_runtime.py` and
+`tests/test_host_runtime_freeze.py` (an injected clock and runner, a mock HQ, no sleeps), and the
+`ready` writer by the Rust `ready_*` tests and `tests/runtime.rs`.
 
 `tests/test_host_runtime_spec.py` validates every example against its schema (valid pass, invalid
 fail), checks the documented defaults against the schema's, and checks this page names every

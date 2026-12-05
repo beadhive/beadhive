@@ -221,8 +221,8 @@ The manual half is in place on a non-frame host (`bh-vukgy5`): `bh host runtime 
 and seals `$BH_HOME/releases/<v>`, and `bh host runtime switch`, `confirm`, `rollback`, `prune`
 and `status` run the release pointer (`$BH_HOME/launcher/bh-host-launch`); see
 [HOST-RUNTIME.md, Operator verbs](HOST-RUNTIME.md#operator-verbs). The daemon unit does not run
-through `current` yet: `adopt` and the automatic health gate are the next sub-epic. Until then a
-switch changes what `<bin>` links and the launcher run, not the installed daemon unit.
+through `current` until `adopt` (`bh-2x5kma`) rewrites it; until then a switch changes what `<bin>`
+links and the launcher run, not the installed daemon unit.
 
 The launcher itself is in place (`bh-luz16s`): `$BH_HOME/launcher/bh-host-launch` with no
 subcommand is the program `adopt` will put in the daemon unit. On every start it reconciles the
@@ -231,6 +231,32 @@ runs the new release's daemon as its child, counts its unplanned exits and hangs
 switch back after `max_failures`; see [HOST-RUNTIME.md, The launcher](HOST-RUNTIME.md#the-launcher).
 Its exit status is the daemon's. When the launcher itself cannot start, `bh host runtime
 launcher-restore` (Python) puts `launcher/bh-host-launch.previous` back.
+
+The daemon carries the rest of the switch (`bh-gb9kb7`; [HOST-RUNTIME.md, The health
+gate](HOST-RUNTIME.md#the-health-gate)):
+
+- **The health gate.** While a switch is unconfirmed and the daemon runs its `to`, it confirms
+  when it is ready, one conformance run of `to` is no worse than `from`'s and, on a frame, HQ
+  accepted a beat; it rolls back only on an explicit verdict (HQ refused the beat: `hq-refused`; a
+  conformance regression: `conformance-regression`), then exits 75 so the supervisor starts
+  `from` (the adopted unit must use systemd `Restart=always` or launchd
+  `KeepAlive: true`); anything inconclusive holds the switch at `gate_s`. It reports `ready`
+  only for the attempt the launcher started it for (`BH_HOST_LAUNCH_NONCE`,
+  `BH_HOST_LAUNCH_ATTEMPT`). An HQ outage, however long, holds
+  and never rolls back; so does a release whose own HQ client is broken, which looks the same from
+  inside (the documented blind spot). Every write is a `bh-host-launch` subcommand
+  (`ready`, `confirm`, `hold`, `rollback`) with compare-and-set; the daemon writes no switch
+  state itself.
+- **Not ready on a config load failure.** During such a switch a config load failure (HQ or SQL
+  unreachable, transport, I/O; not a schema refusal) keeps the daemon up on the HOST layer only,
+  `/health` `ready: false` and every other route refused, reporting `load-inconclusive` and
+  retrying the load every 10 s; when it loads, the same process starts the full daemon. Outside a
+  switch a load failure still fails startup.
+- **Control record refresh.** In every mode the daemon rewrites its control record every
+  `min(30, ready_timeout_s / 4)` seconds, which the launcher's liveness rule reads.
+- **Config freeze.** `bh config set`/`unset` of the host partition refuse while the switch is
+  `pending` or `held`, except under `rollback-refused`, where a write lands only if `from`'s
+  `bh config validate` exits 0 on the result.
 
 ## Rollback
 
