@@ -221,13 +221,13 @@ pub enum Row {
     SetCurrent,
     /// `confirmed`, `previous` is not `from`: `previous` := `from`.
     SetPrevious,
-    /// `pending`, no attempt, `current` = `from`: record `rolled-back`, `aborted`.
+    /// `pending` or `held`, no attempt, `current` = `from`: record `rolled-back`,
+    /// `aborted`.
     Aborted,
     /// `pending` or `held`, an attempt opened, `current` = `from`: record `rolled-back`,
     /// `unrecorded-rollback`.
     UnrecordedRollback,
-    /// `current` is neither `from` nor `to` (or the record fits no row): report, do not
-    /// repair.
+    /// `current` is neither `from` nor `to`: report, do not repair.
     Inconsistent(String),
 }
 
@@ -283,14 +283,10 @@ pub fn plan(record: &RecordRead, current: &Pointer, previous: &Pointer) -> Row {
         State::Confirmed if previous.release() == Some(rec.from.as_str()) => Row::Settled,
         State::Confirmed => Row::SetPrevious,
         State::Pending | State::Held if on_to => Row::InProgress,
-        State::Pending if rec.attempt.n == 0 => Row::Aborted,
-        State::Pending | State::Held if rec.attempt.n > 0 => Row::UnrecordedRollback,
-        // `held` with no attempt and `current` = `from` fits neither `aborted` (a `pending`
-        // row) nor `unrecorded-rollback` (an attempt opened): report it.
-        _ => Row::Inconsistent(format!(
-            "`{}` with no attempt opened and `current` = `from`; no row repairs that",
-            rec.state
-        )),
+        // `current` = `from` with no attempt opened: the switch never ran (a `held` record
+        // included, by operator decision 2026-12-05).
+        State::Pending | State::Held if rec.attempt.n == 0 => Row::Aborted,
+        State::Pending | State::Held => Row::UnrecordedRollback,
     }
 }
 
@@ -320,6 +316,9 @@ pub enum Step {
     MarkerWritten,
     /// A pruned release's seal was removed.
     SealRemoved,
+    /// During promotion: the installed launcher was hard-linked to `.previous`, and is
+    /// still in place.
+    PreviousLinked,
 }
 
 /// Crash injection for tests: an error returned here stops the operation right after
@@ -604,6 +603,14 @@ impl Context<'_> {
         if Version::parse(v).is_none() {
             return Sealing::Unsealed(format!("{v:?} is not a release version"));
         }
+        // A symlinked `releases/<v>` is never trusted: its seal would vouch for another tree.
+        match fs::symlink_metadata(self.home.release(v)) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Sealing::Unsealed("releases/<v> is not a real directory".to_string());
+            }
+            Err(e) => return Sealing::Unsealed(format!("no release directory ({e})")),
+        }
         match fsio::read_optional(&self.home.seal_path(v)) {
             Ok(None) => Sealing::Unsealed("no seal (.bh-release)".to_string()),
             Err(e) => Sealing::Unsealed(format!("the seal cannot be read: {e}")),
@@ -684,7 +691,7 @@ impl Context<'_> {
             );
             return Ok(());
         };
-        fs::create_dir_all(self.home.launcher_dir())?;
+        self.launcher_dir()?;
         let tmp = self
             .home
             .launcher_dir()
@@ -747,14 +754,25 @@ impl Context<'_> {
                 "the launcher already equals current/bin/bh; only the marker is written".into(),
             );
         } else {
-            fs::create_dir_all(self.home.launcher_dir())?;
+            self.launcher_dir()?;
             let tmp = self
                 .home
                 .launcher_dir()
                 .join(format!("{}.new", crate::LAUNCHER_NAME));
             fsio::copy_executable(&source, &tmp)?;
             if fs::symlink_metadata(&launcher).is_ok() {
-                fs::rename(&launcher, self.home.launcher_previous())?;
+                // Keep a launcher in place throughout: hard-link the installed one to
+                // `.previous` (through a temporary and a rename), then rename the new file
+                // over it.
+                let previous_tmp = self
+                    .home
+                    .launcher_dir()
+                    .join(format!("{}.previous.new", crate::LAUNCHER_NAME));
+                fsio::remove_if_present(&previous_tmp)?;
+                fs::hard_link(&launcher, &previous_tmp)?;
+                fs::rename(&previous_tmp, self.home.launcher_previous())?;
+                fsio::sync_dir(&self.home.launcher_dir())?;
+                self.faults.after(Step::PreviousLinked)?;
             }
             fs::rename(&tmp, &launcher)?;
             fsio::sync_dir(&self.home.launcher_dir())?;
@@ -769,6 +787,21 @@ impl Context<'_> {
         self.faults.after(Step::MarkerWritten)?;
         out.details.insert("promoted".into(), Value::from(true));
         Ok(())
+    }
+
+    /// `launcher/`, created when absent; refused unless it is a real directory (a symlink
+    /// would carry every launcher write out of `$BH_HOME`).
+    fn launcher_dir(&self) -> Result<(), Error> {
+        let dir = self.home.launcher_dir();
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_dir() => Ok(()),
+            Ok(_) => Err(Error::Refused(format!(
+                "{} is not a real directory; refusing to write the launcher through it",
+                dir.display()
+            ))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(fs::create_dir(&dir)?),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn unreadable(why: &str) -> Error {
@@ -1153,6 +1186,14 @@ impl Context<'_> {
                 )));
             }
             _ => {}
+        }
+        // A pointer prune cannot read could name any release: protect nothing by guess.
+        for (name, pointer) in [("current", &snap.current), ("previous", &snap.previous)] {
+            if let Pointer::Other(text) = pointer {
+                return Err(Error::Refused(format!(
+                    "`{name}` is {text}, not a releases/<v> link, so prune cannot tell which release it protects; fix it by hand first"
+                )));
+            }
         }
         let mut out = Outcome::new(
             if dry_run { "would-prune" } else { "pruned" },

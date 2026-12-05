@@ -1,14 +1,15 @@
 //! `bh-host-launch <subcommand>`: the operator and wrapper surface of the pointer
-//! primitive (Rust ADR A13). The Python verbs `bh host runtime
-//! status|switch|rollback|confirm|prune` and the daemon's gate are thin wrappers over
-//! these; none of them writes `switch.json` itself.
+//! primitive (Rust ADR A13): `status`, `switch`, `rollback`, `confirm`, `hold`, `prune`
+//! and `reconcile`. The Python verbs `bh host runtime
+//! status|switch|rollback|confirm|prune` and the daemon's gate (`confirm`, `hold`,
+//! `rollback`) are thin wrappers over these; none of them writes `switch.json` itself.
 //!
 //! Exit codes (stable; wrappers branch on them):
 //!
 //! | Code | Meaning |
 //! | --- | --- |
 //! | 0 | done, or nothing to do |
-//! | 1 | refused: a precondition does not hold, nothing written (also an unreadable record and the inconsistent row) |
+//! | 1 | refused: a precondition does not hold, nothing written (also an unreadable record, the inconsistent row, and running as root) |
 //! | 2 | usage |
 //! | 3 | compare-and-set conflict: the record is not what `--nonce` / `--state` said; nothing written, re-read and decide again |
 //! | 4 | rollback refused by `from`'s config check: the switch is `held`, `rollback-refused` |
@@ -127,6 +128,10 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         println!("{USAGE}");
         return ExitCode::from(EXIT_OK);
     }
+    if let Some(why) = refuse_root(rustix::process::geteuid().as_raw()) {
+        eprintln!("{name}: {why}");
+        return ExitCode::from(EXIT_REFUSED);
+    }
     let Some(root) = crate::home::bh_home(&|n| std::env::var_os(n)) else {
         eprintln!("{name}: cannot find a home directory (set BH_HOME)");
         return ExitCode::from(EXIT_REFUSED);
@@ -142,6 +147,14 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     };
     let clock = SystemClock(Instant::now());
     run(&ctx, &args, &frame, &clock)
+}
+
+/// The release pointer belongs to the account that runs the host daemon, never to root
+/// (Rust ADR A13): a root-owned `current` or launcher would lock that account out.
+fn refuse_root(euid: u32) -> Option<&'static str> {
+    (euid == 0).then_some(
+        "refusing to run as root: the release pointer belongs to the account that runs the host daemon (run it as that account, without sudo)",
+    )
 }
 
 fn usage_error(why: &str) -> ExitCode {
@@ -413,4 +426,18 @@ fn release_line(r: &Value) -> String {
             format!("  ({})", tags.join(", "))
         }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn root_is_refused_and_any_other_account_is_not() {
+        assert!(refuse_root(0).unwrap().contains("root"));
+        assert_eq!(refuse_root(1000), None);
+        assert_eq!(refuse_root(501), None);
+    }
 }

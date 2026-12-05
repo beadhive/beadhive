@@ -23,9 +23,14 @@ use std::path::Path;
 pub fn sync(file: &File) -> io::Result<()> {
     #[cfg(target_vendor = "apple")]
     {
-        rustix::fs::fcntl_fullfsync(file)
-            .or_else(|_| rustix::fs::fsync(file))
-            .map_err(io::Error::from)
+        use rustix::io::Errno;
+        match rustix::fs::fcntl_fullfsync(file) {
+            // Only "not supported here" falls back; an I/O error is an I/O error.
+            Err(Errno::NOTSUP | Errno::INVAL | Errno::NOTTY) => {
+                rustix::fs::fsync(file).map_err(io::Error::from)
+            }
+            other => other.map_err(io::Error::from),
+        }
     }
     #[cfg(not(target_vendor = "apple"))]
     {
@@ -49,12 +54,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 ///
 /// Any step failed; `target` is then unchanged or wholly replaced.
 pub fn replace_file(tmp: &Path, target: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode)
-        .open(tmp)?;
+    let mut file = create_fresh(tmp, mode)?;
     file.write_all(bytes)?;
     // `mode` applies only at creation; a leftover temporary keeps its own bits otherwise.
     file.set_permissions(fs::Permissions::from_mode(mode))?;
@@ -71,14 +71,35 @@ pub fn replace_file(tmp: &Path, target: &Path, bytes: &[u8], mode: u32) -> io::R
 ///
 /// Any step failed; `target` is then unchanged or wholly replaced.
 pub fn replace_link(tmp: &Path, target: &Path, text: &Path) -> io::Result<()> {
-    match fs::remove_file(tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
+    remove_if_present(tmp)?;
     symlink(text, tmp)?;
     fs::rename(tmp, target)?;
     sync_dir(parent(target))
+}
+
+/// Removes `path` (a file or a symlink, never what a symlink names); absent is fine.
+///
+/// # Errors
+///
+/// It exists and cannot be removed.
+pub fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Creates `tmp` new: a leftover (a planted symlink included) is unlinked first, and the
+/// open is exclusive and does not follow a symlink, so a write never lands outside the
+/// directory.
+fn create_fresh(tmp: &Path, mode: u32) -> io::Result<File> {
+    remove_if_present(tmp)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(io::Error::other)?)
+        .mode(mode)
+        .open(tmp)
 }
 
 fn parent(path: &Path) -> &Path {
@@ -120,12 +141,7 @@ pub fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
 /// Any step failed.
 pub fn copy_executable(source: &Path, tmp: &Path) -> io::Result<()> {
     let bytes = fs::read(source)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o755)
-        .open(tmp)?;
+    let mut file = create_fresh(tmp, 0o755)?;
     file.write_all(&bytes)?;
     file.set_permissions(fs::Permissions::from_mode(0o755))?;
     sync(&file)

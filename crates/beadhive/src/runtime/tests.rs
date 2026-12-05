@@ -408,8 +408,8 @@ fn the_reconcile_table_row_by_row() {
             none.clone(),
             "inconsistent",
         ),
-        // held with no attempt and current = from fits no repairing row.
-        (&h0, rel("1.0.0"), none.clone(), "inconsistent"),
+        // held with no attempt and current = from: aborted (operator decision 2026-12-05).
+        (&h0, rel("1.0.0"), none.clone(), "aborted"),
     ];
     for (rec, current, previous, want) in cases {
         let row = plan(rec, &current, &previous);
@@ -444,17 +444,20 @@ fn reconcile_repairs_each_row_on_disk() {
     f.record("confirmed", None, 1);
     ctx(&f, &NoFaults, &entropy).reconcile().unwrap();
     assert_eq!(f.previous(), rel("1.0.0"));
-    // pending, no attempt, current = from: aborted.
-    let f = fx("rc-ab");
-    f.two();
-    f.record("pending", None, 0);
-    ctx(&f, &NoFaults, &entropy).reconcile().unwrap();
-    let rec = f.rec();
-    assert_eq!(
-        (rec.state, rec.reason.as_deref()),
-        (State::RolledBack, Some("aborted"))
-    );
-    assert_eq!(rec.nonce, NONCE);
+    // pending or held, no attempt, current = from: aborted.
+    for (state, reason) in [("pending", None), ("held", Some("gate-timeout"))] {
+        let f = fx(&format!("rc-ab-{state}"));
+        f.two();
+        f.record(state, reason, 0);
+        ctx(&f, &NoFaults, &entropy).reconcile().unwrap();
+        let rec = f.rec();
+        assert_eq!(
+            (rec.state, rec.reason.as_deref(), rec.held_since.as_deref()),
+            (State::RolledBack, Some("aborted"), None),
+            "{state}"
+        );
+        assert_eq!(rec.nonce, NONCE);
+    }
     // pending or held, an attempt opened, current = from: unrecorded-rollback.
     for state in ["pending", "held"] {
         let f = fx(&format!("rc-ur-{state}"));
@@ -1159,4 +1162,157 @@ fn status_reports_without_writing() {
         .as_str()
         .unwrap()
         .contains("switch.json.bad"));
+}
+
+// ---- hostile layouts (review bh-fnxq4y, 2026-12-05)
+// ----------------------------------------
+
+#[test]
+fn prune_refuses_when_a_pointer_is_not_a_releases_link() {
+    let _guard = guard();
+    let entropy = Counter::default();
+    for name in ["current", "previous"] {
+        let f = fx(&format!("prune-other-{name}"));
+        f.sealed("1.0.0");
+        f.sealed("2.0.0");
+        f.link("current", "2.0.0");
+        // An absolute link to a real release: it resolves, but is not `releases/<v>`.
+        let path = f.home.join(name);
+        let _ = fs::remove_file(&path);
+        symlink(f.h().release("1.0.0"), &path).unwrap();
+        fs::write(f.h().runtime_json(), r#"{"keep": 0}"#).unwrap();
+        let c = ctx(&f, &NoFaults, &entropy);
+        for dry_run in [true, false] {
+            let err = c.prune(&[], dry_run);
+            assert!(
+                matches!(&err, Err(Error::Refused(m)) if m.contains(name)),
+                "{name}: {err:?}"
+            );
+        }
+        assert!(f.h().release("1.0.0").exists() && f.h().release("2.0.0").exists());
+    }
+}
+
+#[test]
+fn planted_symlinks_at_temporaries_never_carry_a_write_outside_the_home() {
+    let _guard = guard();
+    let f = fx("planted");
+    f.sealed("1.0.0");
+    f.release("2.0.0", Some((true, false)));
+    f.link("current", "1.0.0");
+    let outside = f.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let bait = |name: &str| {
+        let target = outside.join(name);
+        fs::write(&target, "untouched").unwrap();
+        target
+    };
+    fs::create_dir_all(f.h().launcher_dir()).unwrap();
+    fs::write(f.h().launcher(), "old launcher").unwrap();
+    let planted = [
+        (f.home.join("switch.json.new"), bait("record")),
+        (
+            f.h()
+                .launcher_dir()
+                .join(format!("{}.new", crate::LAUNCHER_NAME)),
+            bait("launcher"),
+        ),
+        (f.h().launcher_dir().join("promoted.new"), bait("marker")),
+        (
+            f.h()
+                .launcher_dir()
+                .join(format!("{}.previous.new", crate::LAUNCHER_NAME)),
+            bait("previous"),
+        ),
+    ];
+    for (tmp, target) in &planted {
+        symlink(target, tmp).unwrap();
+    }
+    let entropy = Counter::default();
+    let c = ctx(&f, &NoFaults, &entropy);
+    c.switch("2.0.0", &Expect::default()).unwrap();
+    c.confirm(&Expect::default()).unwrap();
+    for (_, target) in &planted {
+        assert_eq!(
+            fs::read_to_string(target).unwrap(),
+            "untouched",
+            "{}",
+            target.display()
+        );
+    }
+    assert_eq!(f.rec().state, State::Confirmed);
+    assert_eq!(fs::read_to_string(f.h().launcher()).unwrap(), "bh 2.0.0");
+    assert_eq!(
+        fs::read_to_string(f.h().launcher_previous()).unwrap(),
+        "old launcher"
+    );
+    assert_eq!(fs::read_to_string(f.h().promoted()).unwrap(), f.rec().nonce);
+}
+
+#[test]
+fn a_symlinked_launcher_directory_or_release_is_not_trusted() {
+    let _guard = guard();
+    let entropy = Counter::default();
+    // launcher/ as a symlink: the bootstrap refuses rather than write through it.
+    let f = fx("launcher-link");
+    f.two();
+    let elsewhere = f.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    symlink(&elsewhere, f.h().launcher_dir()).unwrap();
+    let err = ctx(&f, &NoFaults, &entropy).switch("2.0.0", &Expect::default());
+    assert!(
+        matches!(&err, Err(Error::Refused(m)) if m.contains("not a real directory")),
+        "{err:?}"
+    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    assert_eq!(f.raw(), None);
+    // releases/<v> as a symlink to a sealed tree: unsealed, never pointed at.
+    let f = fx("release-link");
+    f.sealed("1.0.0");
+    f.link("current", "1.0.0");
+    let real = f.root.join("real-2.0.0");
+    fs::create_dir_all(real.join("bin")).unwrap();
+    fs::write(real.join(".bh-release"), seal_json("2.0.0", false, false)).unwrap();
+    symlink(&real, f.h().release("2.0.0")).unwrap();
+    let c = ctx(&f, &NoFaults, &entropy);
+    assert!(matches!(c.sealing("2.0.0"), Sealing::Unsealed(_)));
+    assert!(matches!(
+        c.switch("2.0.0", &Expect::default()),
+        Err(Error::Refused(_))
+    ));
+    assert_eq!(f.current(), rel("1.0.0"));
+}
+
+#[test]
+fn a_launcher_is_in_place_at_every_step_of_a_promotion() {
+    let _guard = guard();
+    let f = fx("promote-window");
+    f.sealed("1.0.0");
+    f.release("2.0.0", Some((true, false)));
+    f.link("current", "2.0.0");
+    fs::create_dir_all(f.h().launcher_dir()).unwrap();
+    fs::write(f.h().launcher(), "old launcher").unwrap();
+    f.record("pending", None, 1);
+    let entropy = Counter::default();
+    let crash = CrashAfter(Cell::new(Some(Step::PreviousLinked)));
+    assert!(ctx(&f, &crash, &entropy)
+        .confirm(&Expect::default())
+        .is_err());
+    // Died between the link and the rename: the old launcher is still installed, and
+    // `.previous` is the same file.
+    assert_eq!(
+        fs::read_to_string(f.h().launcher()).unwrap(),
+        "old launcher"
+    );
+    assert_eq!(
+        fs::read_to_string(f.h().launcher_previous()).unwrap(),
+        "old launcher"
+    );
+    ctx(&f, &NoFaults, &entropy).reconcile().unwrap();
+    assert_eq!(fs::read_to_string(f.h().launcher()).unwrap(), "bh 2.0.0");
+    assert_eq!(
+        fs::read_to_string(f.h().launcher_previous()).unwrap(),
+        "old launcher"
+    );
+    assert_eq!(fs::read_to_string(f.h().promoted()).unwrap(), NONCE);
 }
