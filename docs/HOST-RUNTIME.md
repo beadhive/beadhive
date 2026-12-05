@@ -393,9 +393,19 @@ absent means `1`.
 `tests/test_host_runtime_spec.py` validates every example against its schema (valid pass, invalid
 fail), checks the documented defaults against the schema's, and checks this page names every
 state, reason, file and knob. The Rust pointer primitive (the only writer) and the Python reader
-load the same schemas and examples. The cross-language contract test has the Rust writer produce
-fixture trees that the Python reader must read, and the Python reader's repair requests must leave
-unchanged (ADR Decision 9).
+load the same schemas and examples. The cross-language contract test is
+[`reconcile-cases.json`](schemas/host-runtime/reconcile-cases.json): one checked-in table of fixture
+trees (a `switch.json` or raw text, the `current` and `previous` links) with the reconcile row and
+`unconfirmed` flag each must classify to, including the unreadable shapes `serde_json` refuses
+(number overflow, lone surrogates, nesting of 128 levels or more). The Rust test builds every tree
+and checks `status`'s row against it; the Python test builds the same trees and checks the reader
+against it, and, when `BH_HOST_LAUNCH_BIN` names a freshly built `bh`, also runs the real
+`bh-host-launch status --json` on each and a live `read()` repair through `reconcile`. Each side is
+held to the file, so the two agree. A Python reader reads under a shared `switch.lock`, retried
+without blocking for a bounded time; past that it reads unlocked (`Classification.locked` says
+which), which is allowed because the frozen answer depends on the record alone, and the pointers
+are read before the record. The reader's repair requests go only through `reconcile` (ADR Decision
+9).
 
 The patterns anchor with `^` and `$`, and Python's `re.search` lets `$` match before a trailing
 newline, so every pattern-checked string (version, timestamp, digest, nonce) also carries a

@@ -16,6 +16,7 @@ on:
   pull_request:
     paths:
       - "crates/**"
+      - "docs/schemas/host-runtime/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -24,6 +25,7 @@ on:
     branches: [main]
     paths:
       - "crates/**"
+      - "docs/schemas/host-runtime/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
