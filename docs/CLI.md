@@ -133,6 +133,15 @@ bh host release-check <version|digest> [--digest D] [--json]
                               read-only: would this frame's grant admit that release; exit
                               0 admitted, 1 refused, 2 usage, 3 undetermined
                               (FRAME-FLEET-MEMBERSHIP.md#ask-before-switching-bh-host-release-check)
+bh host runtime stage <version> [--extra E]... [--wheel W] [--json]
+                              build $BH_HOME/releases/<version> in place with uv, verify it
+                              against the catalog and seal it; exit 0 staged (or already
+                              staged), 1 refused (HOST-RUNTIME.md#operator-verbs)
+bh host runtime status|switch <version>|confirm|rollback|prune
+                              thin wrappers over $BH_HOME/launcher/bh-host-launch: the
+                              release pointer's own --json and exit codes pass through
+                              (0 done, 1 refused, 3 conflict, 4 rollback refused, 5 frame
+                              host, 74 file error)
 bh sync                       build/refresh the hub, the cross-hive aggregate (HUB.md)
 bh role [name]                launch claude in a seat role
 bh report <hive> <title>      file intake into a hive we own (REPORT-CHANNEL.md)

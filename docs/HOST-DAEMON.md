@@ -208,13 +208,21 @@ be proved; clients create a new MCP session and follow the snapshot/reset rule a
 The listener is not a complete remote-HQ transport: under `bh-pc2a.30`, HQ bootstrap and sync are
 still SSH-only, so an HTTPS-token-only container cannot sync HQ. Run those operations from a host.
 
-## Release switching (proposed)
+## Release switching
 
 How the daemon is upgraded in place, with one `current` release pointer, the daemon as the only
 managed unit (beat, session renew and conformance inside it), a health-gated switch with
-automatic rollback and a one-frame-at-a-time fleet rollout, is proposed in
+automatic rollback and a one-frame-at-a-time fleet rollout, is decided in
 [host-runtime-release-pointer-adr.md](design/host-runtime-release-pointer-adr.md) (`bh-yc4ooz`,
-status Proposed). Nothing in it is implemented yet.
+accepted 2026-12-04). The on-disk contract (files, `switch.json` states, write order,
+`runtime.json`) is [HOST-RUNTIME.md](HOST-RUNTIME.md).
+
+The manual half is in place on a non-frame host (`bh-vukgy5`): `bh host runtime stage <v>` builds
+and seals `$BH_HOME/releases/<v>`, and `bh host runtime switch`, `confirm`, `rollback`, `prune`
+and `status` run the release pointer (`$BH_HOME/launcher/bh-host-launch`); see
+[HOST-RUNTIME.md, Operator verbs](HOST-RUNTIME.md#operator-verbs). The daemon unit does not run
+through `current` yet: `adopt` and the automatic health gate are the next sub-epic. Until then a
+switch changes what `<bin>` links and the launcher run, not the installed daemon unit.
 
 ## Rollback
 
