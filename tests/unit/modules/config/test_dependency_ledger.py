@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 from pathlib import Path
+
+import pytest
+
+from harness.shared_build import build_count, build_once
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = ROOT / "scripts/config_dependency_ledger.py"
@@ -16,15 +21,35 @@ def _ledger_module():
     return module
 
 
-def test_checked_config_dependency_ledger_is_current():
+LEDGER_BUILD = "config-dependency-ledger"
+
+
+@pytest.fixture(scope="session")
+def rendered_ledger(tmp_path_factory) -> str:
+    """Build the live ledger once per RUN (not per xdist worker); consumers only read the text."""
+    module = _ledger_module()
+    return build_once(tmp_path_factory, LEDGER_BUILD, lambda: module._render(module.build_ledger()))
+
+
+@pytest.fixture
+def built(rendered_ledger) -> tuple:
+    """A private parsed copy per test, so no test can mutate the shared build."""
+    return _ledger_module(), json.loads(rendered_ledger)
+
+
+def test_checked_config_dependency_ledger_is_current(rendered_ledger):
     module = _ledger_module()
     checked = module.DEFAULT_LEDGER.read_text(encoding="utf-8")
 
-    assert checked == module._render(module.build_ledger())
+    assert checked == rendered_ledger
 
 
-def test_dependency_ledger_records_honest_compatibility_and_no_ci_graduation():
-    ledger = _ledger_module().build_ledger()
+def test_dependency_ledger_is_built_once_per_run(rendered_ledger, tmp_path_factory):
+    assert build_count(tmp_path_factory, LEDGER_BUILD) == 1
+
+
+def test_dependency_ledger_records_honest_compatibility_and_no_ci_graduation(built):
+    _module, ledger = built
 
     assert ledger["baseline"]["historical_test_blast_radius"] == 129
     assert ledger["current"]["production_config_importer_count"] < 95
@@ -47,22 +72,22 @@ def test_dependency_ledger_records_honest_compatibility_and_no_ci_graduation():
     assert ledger["selective_ci_graduation_claimed"] is False
 
 
-def test_dependency_ledger_records_indirect_adapter_patch_points_exactly():
-    ledger = _ledger_module().build_ledger()
+def test_dependency_ledger_records_indirect_adapter_patch_points_exactly(built):
+    _module, ledger = built
     points = ledger["current"]["config_patch_points"]
 
     assert ledger["schema_version"] == 2
-    assert ledger["current"]["config_patch_point_count"] == 352
+    assert ledger["current"]["config_patch_point_count"] == 354
     provisioning_patches = {
         (point["line"], point["target"], point["facade_target"], point["kind"])
         for point in points
         if point["path"] == "tests/test_hq_sql_provision_history_int.py"
     }
     assert provisioning_patches == {
-        (997, "beadhive.config.load", "beadhive.config.load", "direct-facade"),
-        (998, "beadhive.config.hq_dir", "beadhive.config.hq_dir", "direct-facade"),
+        (1068, "beadhive.config.load", "beadhive.config.load", "direct-facade"),
+        (1069, "beadhive.config.hq_dir", "beadhive.config.hq_dir", "direct-facade"),
         (
-            999,
+            1070,
             "beadhive.config.fleet_sql_selected",
             "beadhive.config.fleet_sql_selected",
             "direct-facade",
@@ -75,7 +100,7 @@ def test_dependency_ledger_records_indirect_adapter_patch_points_exactly():
         and point["target"] == "beadhive.config.load_host"
         and point["kind"] == "direct-facade"
     }
-    assert eligibility_host_patches == {96, 178, 180, 182, 197, 214, 225, 322, 417}
+    assert eligibility_host_patches == {96, 181, 183, 185, 200, 217, 228, 328, 432}
     expected = {
         (
             "tests/test_structural_facade_contracts.py",

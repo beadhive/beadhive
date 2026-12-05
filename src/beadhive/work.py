@@ -54,6 +54,7 @@ from . import (
     registry,  # noqa: F401 - injected lifecycle collaborator
     release_order,  # noqa: F401 - injected lifecycle collaborator
     selective_validation,  # noqa: F401 - injected validation collaborator
+    store_target,
     test_report,  # noqa: F401 - injected submission collaborator
     triage_store,  # noqa: F401 - injected submission collaborator
     validation_admission,  # noqa: F401 - injected submission collaborator
@@ -64,6 +65,7 @@ from . import (
     work_group,  # noqa: F401 - injected merge collaborator
     work_guards,
     work_intake,
+    work_intake_cli,  # the outbox/thread/labels handlers, importable alone (bh-lwz8a)
     work_lifecycle,
     work_logic,
     work_merge,
@@ -81,6 +83,7 @@ from . import log as dispatch_log
 from . import schedule as schedule_mod  # noqa: F401 - injected lifecycle collaborator
 from .config_consumer_ports import work_settings as config
 from .run import missing_binary, run  # noqa: F401 - injected submission collaborator
+from .work_intake_cli import _AS, _BEAD, _HIVE, _JSON
 from .work_logic import (
     _MARKER,  # noqa: F401 - injected refine collaborator
     _guard_not_other,
@@ -204,15 +207,34 @@ _is_epic = work_guards.is_epic
 _kind_of = work_guards.kind_of
 
 
-def _push_state(cfg, main, actor, message) -> None:
+def _push_state(cfg, main, actor, message, entry=None) -> None:
     """Best-effort publish of local bead state to the hive's remote (bh-dw3e.6, closing the
     BEADS-SYNC gap): `assign`/`submit` mutate the local DB first, then push so a developer on
     another host actually sees it. `Engine.push_state`'s own `bd dolt push` already exits 0 with
     nothing to do on a solo/no-remote hive (matches the no-remote no-block goal for free); any
     OTHER failure is surfaced as a warning — not raised — so a flaky remote can't turn a already-
-    -successful local mutation into a blocked verb."""
-    from . import engine
+    -successful local mutation into a blocked verb.
 
+    `work.state_push: background` (bh-ez4hp4) hands the push to a detached, coalescing child
+    instead (`state_push`): the push's pre-transfer `dolt fsck` scans the whole store, which on a
+    large store is minutes of CPU the verb would otherwise wait for."""
+    from . import engine, state_push
+
+    if state_push.mode(cfg, entry) == "background":
+        # The verb's own mutation already landed: a child that cannot start must never turn it
+        # into a failed verb (submit runs this after the review gate opened), so warn and push
+        # inline instead.
+        try:
+            log = state_push.start(cfg, main, actor, message)
+        except OSError as exc:
+            typer.echo(f"⚠ background state push could not start: {exc} — pushing inline", err=True)
+        else:
+            if log is not None:
+                typer.echo(
+                    f"→ state committed; push continues in the background (work.state_push); "
+                    f"log: {log}"
+                )
+                return
     res = engine.get_engine(cfg).push_state(main, actor=actor, message=message)
     if res.returncode != 0:
         typer.echo(f"⚠ state push failed: {bd.err_line(res)}", err=True)
@@ -270,10 +292,7 @@ _print_brief = work_guards.print_brief
 
 # ---- verbs ------------------------------------------------------------------
 
-_HIVE = typer.Option("", "--hive", help="target hive (default: cwd's hive)")
-_BEAD = typer.Argument(..., metavar="<id>", help="bead id")
 _BEAD_OPT = typer.Argument("", metavar="<id>", help="bead id (omit when using --group)")
-_AS = typer.Option("", "--as", help="dev/<name> identity (default: config/$BH_DEV/git)")
 _GROUP = typer.Option(
     "", "--group", help="batch mode: comma-separated member ids sharing a batch:<group> label"
 )
@@ -399,9 +418,15 @@ def accept_cmd(
     priority: str = typer.Option("", "--priority", "-p", help="set priority (0-4 / P0-P4)"),
     as_: str = _AS,
     hive: str = _HIVE,
+    work: str = typer.Option("", "--work", help="also track this existing work bead"),
+    new_work: bool = typer.Option(False, "--new-work", help="also create a work bead and track it"),
 ):
-    """Accept an intake report into backlog and clear its intake state."""
-    return work_intake.accept(bead, issue_type, priority, as_, hive)
+    """Accept an intake report into backlog and clear its intake state.
+
+    `--work <id>` / `--new-work` (external intake, bh-v2rr6) also make the report track a work bead
+    (many reports to one); they are off unless `intake.external.enabled` and are mutually
+    exclusive."""
+    return work_intake.accept(bead, issue_type, priority, as_, hive, work, new_work)
 
 
 def reject_cmd(
@@ -430,6 +455,313 @@ def promote_cmd(bead: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     return work_intake.promote(bead, as_, hive)
 
 
+def import_cmd(
+    url: str = typer.Argument(..., help="the external issue's own URL (not a bead id)"),
+    hive: str = _HIVE,
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="classify and report would-create/would-update; write nothing"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+    as_: str = _AS,
+):
+    """Import an external issue as an untriaged, held internal report bead (read-only toward the
+    tracker; off unless `intake.external.enabled`). Re-importing the same URL updates its snapshot
+    and never duplicates it or resets triage."""
+    return work_intake.import_issue(url, hive, dry_run, as_json, as_)
+
+
+def discover_cmd(
+    hive: str = _HIVE,
+    full: bool = typer.Option(
+        False,
+        "--full",
+        help="re-pull every issue including closed ones, then reconcile which are gone",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+    as_: str = _AS,
+):
+    """Discover the hive's external issues: opt-in, pull-only, through the import upsert (held,
+    untriaged reports; resumes from its checkpoint, so a re-run is a no-op). Off unless
+    `intake.external.enabled`; never writes a tracker or the public store. `--full` re-pulls
+    open and closed issues and marks reports whose issue is gone `source_missing`."""
+    return work_intake.discover(hive, full, as_json, as_)
+
+
+def link_cmd(
+    bead: str = _BEAD,
+    to: str = typer.Option("", "--to", help="the work bead (of this hive) the report tracks"),
+    remove: bool = typer.Option(False, "--remove", help="stop tracking (the other reports stay)"),
+    replace: bool = typer.Option(
+        False, "--replace", help="move a report that tracks other work to --to"
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Make an imported report track a work bead, many reports to one (`delivery:pending`); the
+    report stays held and is never work. `--remove` unlinks it (the delivery value is kept and an
+    `unlinked` fact recorded). Off unless `intake.external.enabled`; never touches a tracker."""
+    return work_intake.link(bead, to, remove, replace, as_, hive, as_json)
+
+
+def investigate_cmd(
+    bead: str = typer.Argument(..., metavar="<report>", help="the bound (imported) report"),
+    work: str = typer.Option(
+        "", "--work", help="an existing work bead of this hive that investigates the report"
+    ),
+    new_work: bool = typer.Option(
+        False, "--new-work", help="create a reproduction bead (plain work) that investigates it"
+    ),
+    remove: bool = typer.Option(
+        False, "--remove", help="with --work: that bead stops investigating the report"
+    ),
+    issue_type: str = typer.Option(
+        "", "--type", "-t", help="with --new-work: the new bead's type (default task)"
+    ),
+    priority: str = typer.Option(
+        "", "--priority", "-p", help="with --new-work: the new bead's priority (0-4 / P0-P4)"
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Link reproduction work to an imported report as `investigates`, never `tracks`, so it
+    fires no delivery milestone.
+
+    Closing, merging, claiming or releasing an investigating bead drafts no milestone, writes no
+    `delivery` value and never closes the report; `bh work link` / `accept --work` link the work
+    whose delivery the reporter should hear about. `--work <id>` links an existing bead of this
+    hive, `--new-work` creates a plain one titled "Reproduce: <report title>", `--work <id>
+    --remove` unlinks one, and with neither it lists the report's tracked work and investigating
+    beads. Several beads may investigate one report; the work it tracks may not. The report stays
+    held and its intake state is untouched. Off unless `intake.external.enabled`; never touches a
+    tracker."""
+    return work_intake.investigate(
+        bead, work, new_work, remove, issue_type, priority, as_, hive, as_json
+    )
+
+
+def needs_info_cmd(
+    bead: str = typer.Argument(..., metavar="<report>", help="the bound (imported) report"),
+    ask: str = typer.Option(
+        ..., "--ask", help="the question for the reporter (drafted as a reply; never auto-sent)"
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Ask an imported report's reporter for missing facts: draft the question as a supervised
+    reply (an operator approves and sends it with `bh work outbox`) and move the report to
+    `intake:needs-info`, out of the untriaged queue; it stays held, never work. Refused for a
+    report filed with `bh report` / `bh escalate` (no issue thread, no hold) and while the thread
+    has comments triage has not read. Off unless `intake.external.needs_info.enabled`."""
+    return work_intake.needs_info(bead, ask, as_, hive, as_json)
+
+
+def wake_cmd(
+    bead: str = typer.Argument("", metavar="<report>", help="the waiting report (or --all)"),
+    all_: bool = typer.Option(
+        False, "--all", help="every waiting report (also needs intake.external.needs_info.sweep)"
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Move a report waiting on `intake:needs-info` back to `intake:untriaged` once its thread
+    holds a reply from its reporter (run `bh work thread ingest` first); our own messages never
+    wake it. The reply stays unread for triage, and the report stays held, never work. Reads the
+    stored thread only. Off unless `intake.external.needs_info.enabled`."""
+    return work_intake.wake(bead, all_, as_, hive, as_json)
+
+
+def delivery_release_cmd(
+    tag: str = typer.Argument(..., metavar="<tag>", help="the release tag to verify and record"),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Record a release for the delivery milestone: verify the tag exists (read-only against git),
+    move every report whose merge it contains to `delivery:released`, and draft a `released`
+    record when the hive turned that on. A merge the release cannot be shown to contain stays
+    `delivery:merged` (reported as not verified). Nothing is sent; off unless
+    `intake.external.enabled`."""
+    return work_intake.delivery_release(tag, as_, hive, as_json)
+
+
+def delivery_sweep_cmd(
+    repair: bool = typer.Option(
+        False,
+        "--repair",
+        help="clear each stray `delivery` value (the default only lists them: a dry run)",
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Find the rejected reports (a `duplicate-of` ends in a reject too) that still carry a
+    `delivery` value they never owned, and with `--repair` clear it. Without `--repair` it only
+    lists them. Writes only the local bead store and never contacts the tracker: run `bh work
+    labels sync --include-closed` afterwards to draft the label removal on the issue. `bh doctor`
+    reports the same reports."""
+    return work_intake.delivery_sweep(repair, as_, hive, as_json)
+
+
+_NOTICE_WORK = typer.Argument(..., metavar="<work>", help="the work bead the reports track")
+_NOTICE_REASON = typer.Option(
+    ...,
+    "--reason",
+    help="the public reason posted to each reporter after approval (leak-checked; no bead ids)",
+)
+
+
+def delivery_blocked_cmd(
+    work: str = _NOTICE_WORK,
+    reason: str = _NOTICE_REASON,
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Tell the reporters of tracked work it is blocked: draft a `blocked` record (fixed wording
+    plus your public reason) for every report that tracks <work> and is still
+    `delivery:pending`, superseding an unsent older milestone. A reason naming a bead id, branch
+    or path leaves the record held by the leak check. Nothing is sent: an operator approves and
+    sends it with `bh work outbox`. Off unless `intake.external.milestones.draft_on_blocked`."""
+    return work_intake.delivery_notice("blocked", work, reason, as_, hive, as_json)
+
+
+def delivery_deprioritised_cmd(
+    work: str = _NOTICE_WORK,
+    reason: str = _NOTICE_REASON,
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Tell the reporters of tracked work it was deprioritised: draft a `deprioritised` record
+    (fixed wording plus your public reason) for every report that tracks <work> and is still
+    `delivery:pending`, superseding an unsent older milestone. A reason naming a bead id, branch
+    or path leaves the record held by the leak check. Nothing is sent: an operator approves and
+    sends it with `bh work outbox`. Off unless
+    `intake.external.milestones.draft_on_deprioritised`."""
+    return work_intake.delivery_notice("deprioritised", work, reason, as_, hive, as_json)
+
+
+# ---- review-gated batch triage (bh work triage ...): off by default ---------------------------
+
+
+def triage_review_cmd(
+    pending: bool = typer.Option(False, "--pending", help="the pending set (required)"),
+    batch_size: int = typer.Option(
+        20, "--batch-size", help="reports per batch (whole clusters; a cluster never splits)"
+    ),
+    out: str = typer.Option(
+        "", "--out", metavar="<dir>", help="write one JSON file per batch plus index.json"
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = _JSON,
+):
+    """Build review packets for the pending reports (untriaged, or answered while waiting on
+    their reporter, with no applied proposal): each report's body and FULL thread (ingested
+    first), its proposal and reviews, its duplicate cluster and the global index, in
+    cluster-aware batches. The only write is the thread ingest (and the `--out` files). Needs
+    `intake.external.comments.enabled` and the tracker's `read.comments`."""
+    return work_intake.triage_review(pending, batch_size, out, as_, hive, as_json)
+
+
+def triage_propose_cmd(
+    bead: str = typer.Argument(..., metavar="<report>", help="the report the proposal is for"),
+    source: str = typer.Argument(
+        ..., metavar="<file|->", help="the proposal (or verdict) JSON document; - reads stdin"
+    ),
+    review_of: str = typer.Option(
+        "",
+        "--review-of",
+        metavar="<pass>",
+        help="store a verifier's verdict for review pass N (1, 2, ...; B = 1, C = 2)",
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = _JSON,
+):
+    """Store an analyst's proposal on a report, or with `--review-of <pass>` a verifier's
+    verdict. A proposal names `disposition` (new, tracked, fixed, partially-fixed, duplicate-of,
+    reject, needs-info, reroute, decision) and optionally `targets`, `share_with`, `type`,
+    `priority`, `reporter_text`, `evidence`, `analysed_commit`, `thread_seq`, `fixed_in`,
+    `fix_commit`. A verdict is `{"verdict": confirmed|corrected|unsure, "corrections": [...],
+    "seat"?, "pass"?, "adopt"?: <proposal>}`. Review passes number 1, 2, ... in recording order
+    across rounds; B and C are the batch skill's names for passes 1 and 2. The codec and the leak
+    lint run first: a refusal writes nothing. Nothing reaches a tracker."""
+    return work_intake.triage_propose(bead, source, review_of, as_, hive, as_json)
+
+
+def triage_check_cmd(
+    pending: bool = typer.Option(
+        False, "--pending", help="only reports still awaiting triage (untriaged or needs-info)"
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = _JSON,
+):
+    """Run every deterministic pre-apply check on the open proposals: targets exist and are open
+    (a fix's bead closed), fixing commits are on the integration branch and the fix version is
+    COMPUTED from the first tag containing them, families resolve to one canonical, fields match
+    the disposition, reporter text is leak-free, and nothing went stale (a newer comment, or a
+    cited path changed). Writes nothing; exits 1 when any check fails."""
+    return work_intake.triage_check(pending, as_, hive, as_json)
+
+
+_REROUTE_TO = typer.Option(
+    [],
+    "--reroute-to",
+    metavar="<report>=<hive>",
+    help="the hive a reroute proposal's report is re-filed into (by report id); repeat",
+)
+
+
+def triage_apply_cmd(
+    reviewed: bool = typer.Option(
+        False, "--reviewed", help="apply only proposals a review stands behind (required)"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="check and plan; write nothing"),
+    reroute_to: list[str] = _REROUTE_TO,
+    as_: str = _AS,
+    hive: str = _HIVE,
+    as_json: bool = _JSON,
+):
+    """Apply the reviewed proposals: only those whose last review confirmed them (or corrected
+    them and adopted the correction) and that pass every check, canonicals first, through the
+    existing triage verbs. Replies and questions are DRAFTED, never sent; decisions are listed,
+    never applied; a second run changes nothing. Operator seats only (a dry run: any seat)."""
+    return work_intake.triage_apply(reviewed, dry_run, reroute_to, as_, hive, as_json)
+
+
+def _refuse_public(verb: str, *values) -> None:
+    """Refuse an operational verb aimed at a PUBLIC projection bead (bh-lniwf.5).
+
+    Operational work lives only in a hive's internal store (docs/design/two-store-scope-adr.md
+    section 5). A public id is recognised by its store prefix — unique fleet-wide — so it is
+    refused before anything resolves, reads or mutates a store; a public record can never stand
+    in for an internal bead or gate. A fleet with no `stores` declarations pays one config scan
+    and is otherwise unchanged."""
+    # Only real strings: a direct (non-CLI) call can leave Typer's OptionInfo defaults in place.
+    ids = [b.strip() for v in values if isinstance(v, str) for b in v.split(",") if b.strip()]
+    if not ids:
+        return
+    cfg = config.load()
+    for bead in ids:
+        hit = store_target.bead_scope(cfg, bead)
+        if hit is None:
+            continue
+        entry, scope = hit
+        typer.echo(
+            f"✗ `bh work {verb}` refuses {bead}: it belongs to the {scope} store of "
+            f"{registry.hive_key(entry)}, a projection that never claims, assigns, submits, "
+            "reviews, merges or dispatches work — file or link an internal bead instead",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
 def assign(
     bead: str = _BEAD,
     to: str = typer.Option(..., "--to", help="dev/<name> to assign + provision for"),
@@ -450,6 +782,7 @@ def assign(
     orchestrator (`--json` for the schema).
 
     Served by the `beadhive_core` lifecycle handlers through the one `work_lifecycle` seam."""
+    _refuse_public("assign", bead)
     return work_lifecycle.assign(bead, to, as_, hive, preview, as_json)
 
 
@@ -504,6 +837,7 @@ def claim(
     external orchestrator (`--json` for the schema).
 
     Served by the `beadhive_core` lifecycle handlers through the one `work_lifecycle` seam."""
+    _refuse_public("claim", bead, group, collapse)
     return work_lifecycle.claim(bead, as_, group, collapse, hive, preview, as_json)
 
 
@@ -533,11 +867,12 @@ def _batch_worktree(cfg, hive, bead, main):
 
 # ---- next: the optimistic pick → claim → re-verify loop ----------------------
 #
-# `bd update --claim` is NOT a hard compare-and-swap: two drivers racing for the same bead can
-# both see exit 0, and the last write wins. Every external driver that picks a bead off
-# `bd ready` and then claims it therefore reimplements the same race — badly, and separately.
-# This verb is the ONE safe entry point: pick optimistically, claim, then RE-READ the bead and
-# verify we are the holder, moving to the next candidate when we lost. Losing a race is the
+# `bd update --claim` is an atomic, actor-idempotent claim (bd >= 1.3.0): two drivers racing for
+# the same bead cannot both win, the loser exits non-zero. Picking a bead off `bd ready` and then
+# claiming it is still a pick-then-claim race on WHICH bead, so every external driver would
+# reimplement it. This verb is the ONE safe entry point: pick optimistically, claim (a non-zero
+# exit is a lost race), then RE-READ the bead to confirm we hold it, moving to the next
+# candidate when we lost. Losing a race is the
 # normal case under an unattended dispatcher, not an error, so it is never surfaced as a failure.
 #
 # bh-qczj.2: once a claim is won, the worktree is provisioned through the SAME `worktree.ensure`
@@ -638,9 +973,9 @@ def _try_claim(bead, actor, main) -> bool:
     """Claim `bead` for `actor`, then RE-VERIFY by re-reading it. True only when we hold it.
 
     The re-read is the whole point (see the block comment above): a non-zero claim means we lost
-    outright, but a ZERO claim proves nothing — `bd` will happily hand the same bead to a second
-    caller. `work_next.claim_won` decides from the re-read row, so the verdict is a pure function
-    of what the store actually says rather than of an exit code."""
+    outright (a clean decline, not an error), and a ZERO claim is confirmed rather than trusted:
+    `work_next.claim_won` decides from the re-read row, so the verdict is a pure function of what
+    the store actually says (this also covers an idempotent re-claim by the same actor)."""
     return work_lifecycle.try_claim(bead, actor, main)
 
 
@@ -1090,6 +1425,7 @@ def approve(bead: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     change can't be self-released into the wrong version window."""
     # Served by the API-first `beadhive_core` review handlers through the one `work_review`
     # composition seam (bh-bwnys.1); this docstring is the public `--help` contract.
+    _refuse_public("approve", bead)
     return work_review.approve(bead, as_, hive)
 
 
@@ -1101,6 +1437,7 @@ def bounce(bead: str = _BEAD, message: str = _BOUNCE_MSG, as_: str = _AS, hive: 
     member, so bouncing any member resolves it and blocks `merge --group` (bh-n5z3.6)."""
     # Served by the API-first `beadhive_core` review handlers through the one `work_review`
     # composition seam (bh-bwnys.1), which also records the feedback as a bead comment.
+    _refuse_public("bounce", bead)
     return work_review.bounce(bead, message, as_, hive)
 
 
@@ -1151,11 +1488,11 @@ def _pr_merge_gates(bead, main) -> list[dict]:
     return work_merge.impl__pr_merge_gates(sys.modules[__name__], bead, main)
 
 
-def _ensure_pr_gate(main, bead, ref) -> None:
+def _ensure_pr_gate(main, bead, ref, await_id="") -> None:
     """Idempotently open the bd `gh:pr` gate that blocks `bead` until its landing PR merges —
     bd's own gate check/discover watcher machinery can resolve it, and `work land` resolves any
     survivor at close. Reuses an already-open pr-merge gate on re-runs (submit's reuse rule)."""
-    return work_merge.impl__ensure_pr_gate(sys.modules[__name__], main, bead, ref)
+    return work_merge.impl__ensure_pr_gate(sys.modules[__name__], main, bead, ref, await_id)
 
 
 def _open_landing_pr(cfg, entry, main, bead, data, branch, base):
@@ -1295,6 +1632,7 @@ def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     (the retired `ensure_integration_branch`). Child beads assigned afterward fork off the
     container; `finish` lands it and tears the seat down."""
     otel.set_bead(epic)  # stamp ws.bead/ws.epic on this verb span
+    _refuse_public("start", epic)
     cfg = config.load()
     entry, main, _target, _branch = worktree.locate(cfg, hive, epic, kind="epic")
     actor = identity.resolve_actor(as_, config.work_identity(cfg, entry)["name"] or "")
@@ -1326,6 +1664,9 @@ def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
         f"✓ started {epic} as {actor}; opened container {branch}; seat worktree {target} — "
         f"assign children onto it"
     )
+    # the started milestone (bh-dev42) for reports tracking the epic: free unless opted in,
+    # never fails the start, and keyed on the epic so re-starting it drafts nothing new
+    work_intake.on_work_claimed(cfg, entry, Path(main), [epic], actor, hive)
 
 
 def finish(
@@ -1366,8 +1707,8 @@ def _prune_landed_hive(entry) -> None:
 
 
 def _guard_land_pr_pending(bead, main) -> None:
-    """Refuse `land` on a bead that isn't `pr-pending` — it only completes a `work.landing: pr`
-    landing opened by `merge`/`finish`."""
+    """Refuse `land` on a bead that isn't `pr-pending` — it only completes a PR landing opened
+    by `merge`/`finish` (`work.landing: pr`) or by a `gh:pr` submit."""
     return work_merge.impl__guard_land_pr_pending(sys.modules[__name__], bead, main)
 
 
@@ -1575,6 +1916,7 @@ def resume(
     print the feedback, and re-assert the claim. Address the feedback and `submit` again.
 
     Served by the `beadhive_core` lifecycle handlers through the one `work_lifecycle` seam."""
+    _refuse_public("resume", bead)
     return work_lifecycle.resume(bead, as_, hive)
 
 
@@ -1635,6 +1977,21 @@ def backup(
     return work_backup_cli.impl_backup(
         sys.modules[__name__], bead, status, as_json, from_hook, reap, dry_run, hive
     )
+
+
+def validation_reindex_cmd(
+    rev: str = typer.Option("", "--rev", help="limit to the tree of this revision"),
+    tree: str = typer.Option("", "--tree", help="limit to this exact tree hash"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="report, write and remove nothing"),
+    hive: str = _HIVE,
+    as_json: bool = typer.Option(False, "--json", help="emit one JSON document"),
+):
+    """Rebuild validation verdict pointers from the retained run manifests (recovery after a
+    crash between a green run and its pointer, GitHub #89). A pointer is written only for an
+    identity whose newest run is completed and qualifying-green; every other identity is listed
+    as refused (or revoked, when a pointer it no longer supports is removed), with the reason.
+    Idempotent; `--dry-run` reports without writing."""
+    return validation_ledger.reindex_cli(rev, tree, dry_run, hive, as_json)
 
 
 # ---- show / review (read-only render verbs; bodies live in work_show) -------
@@ -1759,6 +2116,21 @@ CLI_HANDLERS = {
     "work.reject": reject_cmd,
     "work.reroute": reroute_cmd,
     "work.promote": promote_cmd,
+    "work.import": import_cmd,
+    "work.discover": discover_cmd,
+    "work.link": link_cmd,
+    "work.investigate": _bind_cli_handler(investigate_cmd, type_="issue_type"),
+    "work.needs-info": needs_info_cmd,
+    "work.wake": wake_cmd,
+    "work.delivery.blocked": delivery_blocked_cmd,
+    "work.delivery.deprioritised": delivery_deprioritised_cmd,
+    "work.delivery.release": delivery_release_cmd,
+    "work.delivery.sweep": delivery_sweep_cmd,
+    **work_intake_cli.CLI_HANDLERS,
+    "work.triage.apply": triage_apply_cmd,
+    "work.triage.check": triage_check_cmd,
+    "work.triage.propose": triage_propose_cmd,
+    "work.triage.review": triage_review_cmd,
     "work.assign": assign,
     "work.claim": claim,
     "work.next": next_,
@@ -1777,11 +2149,22 @@ CLI_HANDLERS = {
     "work.abandon": abandon,
     "work.close": close,
     "work.backup": backup,
+    "work.validation.reindex": validation_reindex_cmd,
     "work.show": _bind_cli_handler(show, as_json="json_out"),
     "work.review": review,
     "work.refine": refine,
 }
-CLI_PROJECTION = _project_cli_group(app, "work", CLI_HANDLERS)
+CLI_PROJECTION = _project_cli_group(
+    app,
+    "work",
+    CLI_HANDLERS,
+    group_help={
+        "work delivery": "Record delivery milestones for imported external reports.",
+        **work_intake_cli.GROUP_HELP,
+        "work triage": "Review-gated batch triage: review packets, propose, check, apply.",
+        "work validation": "Validation verdict store: rebuild pointers from run manifests.",
+    },
+)
 _CLI_CALLBACKS = _generated_cli_callbacks(app, CLI_PROJECTION)
 
 # Preserve the historical public Python surface: these names were trace-decorated before catalog
@@ -1797,6 +2180,34 @@ accept_cmd = _CLI_CALLBACKS["work.accept"]
 reject_cmd = _CLI_CALLBACKS["work.reject"]
 reroute_cmd = _CLI_CALLBACKS["work.reroute"]
 promote_cmd = _CLI_CALLBACKS["work.promote"]
+import_cmd = _CLI_CALLBACKS["work.import"]
+discover_cmd = _CLI_CALLBACKS["work.discover"]
+link_cmd = _CLI_CALLBACKS["work.link"]
+investigate_cmd = _CLI_CALLBACKS["work.investigate"]
+needs_info_cmd = _CLI_CALLBACKS["work.needs-info"]
+wake_cmd = _CLI_CALLBACKS["work.wake"]
+delivery_blocked_cmd = _CLI_CALLBACKS["work.delivery.blocked"]
+delivery_deprioritised_cmd = _CLI_CALLBACKS["work.delivery.deprioritised"]
+delivery_release_cmd = _CLI_CALLBACKS["work.delivery.release"]
+delivery_sweep_cmd = _CLI_CALLBACKS["work.delivery.sweep"]
+outbox_approve_cmd = _CLI_CALLBACKS["work.outbox.approve"]
+outbox_backfill_close_cmd = _CLI_CALLBACKS["work.outbox.backfill-close"]
+outbox_discard_cmd = _CLI_CALLBACKS["work.outbox.discard"]
+outbox_draft_cmd = _CLI_CALLBACKS["work.outbox.draft"]
+outbox_reconcile_cmd = _CLI_CALLBACKS["work.outbox.reconcile"]
+outbox_reopen_cmd = _CLI_CALLBACKS["work.outbox.reopen"]
+outbox_retry_cmd = _CLI_CALLBACKS["work.outbox.retry"]
+outbox_send_cmd = _CLI_CALLBACKS["work.outbox.send"]
+outbox_send_approved_cmd = _CLI_CALLBACKS["work.outbox.send-approved"]
+outbox_show_cmd = _CLI_CALLBACKS["work.outbox.show"]
+labels_approve_cmd = _CLI_CALLBACKS["work.labels.approve"]
+labels_define_cmd = _CLI_CALLBACKS["work.labels.define"]
+labels_review_cmd = _CLI_CALLBACKS["work.labels.review"]
+labels_sync_cmd = _CLI_CALLBACKS["work.labels.sync"]
+triage_apply_cmd = _CLI_CALLBACKS["work.triage.apply"]
+triage_check_cmd = _CLI_CALLBACKS["work.triage.check"]
+triage_propose_cmd = _CLI_CALLBACKS["work.triage.propose"]
+triage_review_cmd = _CLI_CALLBACKS["work.triage.review"]
 assign = _CLI_CALLBACKS["work.assign"]
 claim = _CLI_CALLBACKS["work.claim"]
 next_ = _CLI_CALLBACKS["work.next"]
@@ -1815,6 +2226,7 @@ resume = _CLI_CALLBACKS["work.resume"]
 abandon = _CLI_CALLBACKS["work.abandon"]
 close = _CLI_CALLBACKS["work.close"]
 backup = _CLI_CALLBACKS["work.backup"]
+validation_reindex_cmd = _CLI_CALLBACKS["work.validation.reindex"]
 show = _CLI_CALLBACKS["work.show"]
 review = _CLI_CALLBACKS["work.review"]
 refine = _CLI_CALLBACKS["work.refine"]

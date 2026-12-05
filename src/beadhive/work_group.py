@@ -291,6 +291,7 @@ def claim_group(cfg, hive, group_arg, as_):
         data = bd.show(m, main)
         work_logic._guard_open(data, m)
         work_logic._guard_not_other(data, actor, m)
+        work_logic._guard_not_held_report(m, main)
         datas[m] = data
     # Reconcile the scheduler's collapsed groups (bh-n5z3.5): `bh work schedule` emits
     # operator-forced collapsed groups but stays read-only/advisory and never stamps batch:<group>
@@ -348,6 +349,10 @@ def claim_group(cfg, hive, group_arg, as_):
         f"✓ claimed batch {group} ({len(members)} beads: {', '.join(members)}) as {actor}; "
         f"worktree {target}"
     )
+    from . import work_intake
+
+    # the started milestone (bh-dev42): free unless opted in, never fails the claim
+    work_intake.on_work_claimed(cfg, entry, main, members, actor, hive)
     if not worktree.in_bead_worktree(target):
         typer.echo(
             f"\nWARNING: cwd is not the batch worktree — edits here target the wrong tree.\n"
@@ -402,16 +407,20 @@ def _validate_group_checkout(
             reuse=reuse,
             phase=phase,
         )
+    from .validation_key_runner import CheckoutKeyRunner
+
     return selective_validation.run(
         entry,
         cfg,
         base_rev=base_sha,
         head_rev=head_sha,
+        phase=phase,
+        legacy_cmd=command,
         repo_path=str(repo_path),
-        runner=lambda key_cmd: worktree.clean_checkout(
+        runner=CheckoutKeyRunner(
+            worktree,
             entry,
             head_sha,
-            key_cmd,
             cfg=cfg,
             reuse=True,
             phase=phase,
@@ -495,7 +504,7 @@ def submit_group(cfg, hive, group_arg, as_):
         typer.echo("✗ could not pin batch validation revisions", err=True)
         raise typer.Exit(1)
     _guard_group_base_ancestor(entry, branch, head_sha, base, base_sha, boundary="submit")
-    count, subjects = worktree.history(entry, head_sha, base_sha)
+    count, subjects = worktree.history(entry, head_sha, base_sha, first_parent=True)
     limit = config.max_commits(cfg, entry) * len(members)  # relaxed: per-bead-commits × members
     ok, msg = work_logic._history_ok(count, subjects, limit)
     if not ok:
@@ -659,7 +668,7 @@ def merge_group(cfg, group_arg, hive, rm):
     if not head_sha or not base_sha:
         typer.echo("✗ could not pin batch validation revisions", err=True)
         raise typer.Exit(1)
-    count, subjects = worktree.history(entry, head_sha, base_sha)
+    count, subjects = worktree.history(entry, head_sha, base_sha, first_parent=True)
     if count == 0 and worktree.landed_via_merge(entry, branch, base):
         # ALREADY LANDED — the batch merged and its bookkeeping half did not finish (bh-lvqs).
         # Reconcile every member and exit 0 instead of routing the operator to the
@@ -815,8 +824,13 @@ def merge_group(cfg, group_arg, hive, rm):
     if rm:
         worktree.reclaim_merged(hive, branch)
     if base == config.integration_branch(cfg, entry):
-        from . import work_backup
+        from . import work_backup, work_intake, work_merge
 
+        # The merge milestone (I10) for the members that closed; a no-op unless intake is on, and
+        # it never fails the merge.
+        work_intake.on_work_merged(
+            cfg, entry, main, base, [m for m in members if m not in failed_close], hive
+        )
         work_backup.reap_after_land(
             cfg=cfg,
             entry=entry,
@@ -824,11 +838,23 @@ def merge_group(cfg, group_arg, hive, rm):
             beads=members,
             echo=lambda line: typer.echo(line, err=line.startswith("⚠")),
         )
+        # Continuous backfill (opt-in): the closed members' commits and timeline, after the slot.
+        work_merge.post_merge_backfill(
+            cfg,
+            entry,
+            main,
+            base,
+            base,
+            [m for m in members if m not in failed_close],
+            base_sha,
+            home=config.home,
+            echo=lambda line: typer.echo(line, err=True),
+        )
     if failed_close:
         typer.echo(
             f"✗ merged batch {group} ({len(members)} beads: {', '.join(members)}) "
             f"({branch} --no-ff → {base}) but FAILED to close: {', '.join(failed_close)} — "
-            f"close manually",
+            f"run `{config.BINARY_ALIAS} worktree mark-landed <id>` for each",
             err=True,
         )
         raise typer.Exit(1)

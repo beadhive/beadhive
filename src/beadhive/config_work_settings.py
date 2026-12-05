@@ -11,6 +11,8 @@ from .modules.config.contracts import (
     DEFAULT_JUNK_GLOBS,
     DEFAULT_PRECIOUS_GLOBS,
     DEFAULT_PRECIOUS_MIN_BYTES,
+    GATE_PROFILE_ALL,
+    GATE_PROFILE_DEFAULT,
 )
 
 _config = FacadeBinding(f"{__package__}.config")
@@ -141,12 +143,13 @@ def review_gate(cfg, entry):
 def work_runtime(cfg, entry):
     """Which scheduler wakes a role binary for a ready bead: claude (Task-tool sub-agent
     fanout, documented not developed) | local (poll loop, harness-agnostic default) |
-    temporal (Temporal workers). Config key `work.runtime`, default `local`. Unknown values
-    fall back to `local` here (the runtime seam's own `get_runtime` raises loudly instead —
-    this getter mirrors `work_landing`/`review_gate`'s tolerant-getter shape so a hand-edited
-    bad value never crashes an unrelated `bh` invocation that only reads config)."""
-    mode = str(work_value(cfg, entry, "runtime", "local"))
-    return mode if mode in ("claude", "local", "temporal") else "local"
+    temporal (Temporal workers) | any name a plugin registered through
+    `beadhive.runtime.register_runtime`. Config key `work.runtime`, default `local`. The name is
+    returned as configured (blank falls back to `local`); config load checks only its syntax;
+    the registry check happens where the value is used (`get_runtime`, `bh config set` /
+    `validate`, hive-ready, doctor) — this getter stays registry-free so reading config never
+    imports the runtime seam."""
+    return str(work_value(cfg, entry, "runtime", "local")).strip() or "local"
 
 
 def work_landing(cfg, entry):
@@ -222,6 +225,66 @@ def ledger_ttl(cfg, entry) -> int:
     return duration_seconds(str(work_value(cfg, entry, "ledger_ttl", DEFAULT_LEDGER_TTL)))
 
 
+DEFAULT_CARRY_MAX_ROOTS = 3
+
+
+def carry_high_water(cfg, entry) -> bool:
+    """Whether carries discover roots beyond the receipt base (attest-keys ADR, section 3.5).
+
+    `work.gate.carry.high_water`, per-hive over global. Unset follows `work.gate.model`: on only
+    under `keys`, so a hive on the default `legacy` model keeps single-hop sourcing. Anything
+    but a real bool degrades to single-hop: discovery only ever adds carry candidates, so the
+    doubtful direction is to add none."""
+    value = layered(cfg, entry, "work.gate.carry", "high_water", None)
+    if value is None:
+        return layered(cfg, entry, "work.gate", "model", "legacy") == "keys"
+    return value is True
+
+
+def carry_max_roots(cfg, entry) -> int:
+    """`work.gate.carry.max_roots` (default 3): newest same-command green roots tried per key.
+    A malformed or negative value degrades to 0, which tries fewer roots, never more."""
+    value = layered(cfg, entry, "work.gate.carry", "max_roots", DEFAULT_CARRY_MAX_ROOTS)
+    if type(value) is not int or value < 0:
+        return 0
+    return value
+
+
+def gate_model(cfg, entry) -> str:
+    """`work.gate.model`, per-hive over global: `keys` only when set exactly; anything else,
+    including unset or a typo, is `legacy` (today's behaviour, the rollback)."""
+    return "keys" if layered(cfg, entry, "work.gate", "model", "legacy") == "keys" else "legacy"
+
+
+def gate_profile(cfg, entry, phase, main_gate=False):
+    """The key names `phase`'s profile names under `work.gate.model: keys`, or `None` for every
+    active key (attest-keys ADR 3.2/3.8).
+
+    Lookup order mirrors :func:`validate_cmd`: `<phase>-main` then `<phase>` when the op
+    targets the integration branch, then `default`. Profiles and subsets layer per name,
+    per-hive over global. Every phase may use a project-defined subset or key list and inherits
+    `default` when unset. Every doubt -- no phase, `all`, an unknown subset,
+    a malformed value, an empty list -- also answers `None`, which runs more, never less.
+    Whether the names exist in the catalog is the evaluator's check."""
+    if not phase:
+        return None
+    lookups = [f"{phase}-main", phase] if main_gate else [phase]
+    value = None
+    for name in [*lookups, GATE_PROFILE_DEFAULT]:
+        value = layered(cfg, entry, "work.gate.profiles", name, None)
+        if value is not None:
+            break
+    if value is None or value == GATE_PROFILE_ALL:
+        return None
+    if isinstance(value, str):
+        value = layered(cfg, entry, "work.gate.subsets", value, None)
+    if not isinstance(value, list) or not value:
+        return None
+    if not all(isinstance(name, str) and name for name in value):
+        return None
+    return tuple(dict.fromkeys(value))
+
+
 def enforce_signing(cfg, entry) -> bool:
     """Whether the merge path refuses a branch carrying any commit git cannot verify as TRUSTED
     (default False). See `config_schema.WorkConfig.enforce_signing` for what it gates, why it is
@@ -235,6 +298,13 @@ def beads_route(cfg, entry):
     because silently degrading this key would silently select (or refuse) the bd CLI route. See
     `config_schema.BeadsConfig.route`."""
     return layered(cfg, entry, "work.beads", "route", "api")
+
+
+def beads_explicit_routing(cfg, entry) -> bool:
+    """`work.beads.explicit_routing` (per-hive > global > False): whether onboard declares
+    bd's `routing.mode: explicit` / `routing.default: .` and doctor reports drift from them
+    (bh-5lpl9.1, docs/design/beads-multi-repo-adoption-adr.md section 3)."""
+    return bool(layered(cfg, entry, "work.beads", "explicit_routing", False))
 
 
 def batch_max_size(cfg, entry):
@@ -337,6 +407,15 @@ def _dispatch_positive_float(cfg, entry, key, default, *, allow_zero=False):
     if value < 0 or (value == 0 and not allow_zero):
         return float(default)
     return value
+
+
+def dispatch_loop(cfg, entry):
+    """Who owns the dispatcher loop for a hive: `bh` (default) | `gc`. Config key
+    `work.dispatch.loop`. Under `gc` bh stands down from dispatch passes, the dispatcher lease,
+    service install/start and reclaim (gas-city-runtime-seam-adr.md Decision 7). Unknown values
+    fall back to `bh`, so a typo can never silently hand the loop away."""
+    value = str(dispatch_value(cfg, entry, "loop", "bh")).strip().lower()
+    return value if value in ("bh", "gc") else "bh"
 
 
 def dispatch_poll_interval(cfg, entry):
@@ -514,6 +593,7 @@ def attest_config(cfg, entry):
         AttestKeyConfig,
         AttestSemanticConfig,
         AttestTrivialConfig,
+        AttestVersionBumpConfig,
     )
 
     raw_keys = layered(cfg, entry, "work.attest", "keys", []) or []
@@ -541,6 +621,15 @@ def attest_config(cfg, entry):
         # An invalid trivial section degrades to OFF, which invalidates more, never less --
         # the same direction every other degradation in this function takes.
         trivial_cfg = AttestTrivialConfig()
+    bump = {}
+    for field in ("enabled", "paths", "keys"):
+        value = layered(cfg, entry, "work.attest.version_bump", field, None)
+        if value is not None:
+            bump[field] = value
+    try:
+        bump_cfg = AttestVersionBumpConfig(**bump)
+    except ValueError:
+        bump_cfg = AttestVersionBumpConfig()  # invalid degrades to OFF: invalidates more
     semantic = {}
     for field in ("enabled", "command", "timeout_seconds"):
         value = layered(cfg, entry, "work.attest.semantic", field, None)
@@ -550,7 +639,25 @@ def attest_config(cfg, entry):
         semantic_cfg = AttestSemanticConfig(**semantic)
     except ValueError:
         semantic_cfg = AttestSemanticConfig()
-    return AttestConfig(keys=keys, impact=impact_cfg, trivial=trivial_cfg, semantic=semantic_cfg)
+    drift = {}
+    for field in ("drift_check", "drift_check_timeout_seconds"):
+        value = layered(cfg, entry, "work.attest", field, None)
+        if value is not None:
+            drift[field] = value
+    try:
+        AttestConfig(**drift)
+    except ValueError:
+        # An invalid drift section degrades to UNSET; under `model: keys` an unset drift check
+        # is itself drift, so this only ever invalidates more.
+        drift = {}
+    return AttestConfig(
+        keys=keys,
+        impact=impact_cfg,
+        trivial=trivial_cfg,
+        version_bump=bump_cfg,
+        semantic=semantic_cfg,
+        **drift,
+    )
 
 
 # ---- release (release-order planning, bh-k2j8) -------------------------------
@@ -567,6 +674,8 @@ __all__ = [
     "routing_tiers",
     "validate_cmd",
     "validate_cmd_is_configured",
+    "gate_model",
+    "gate_profile",
     "validation_bypass_enabled",
     "validation_mode",
     "demo_cmd",
@@ -581,7 +690,11 @@ __all__ = [
     "_DURATION",
     "duration_seconds",
     "ledger_ttl",
+    "DEFAULT_CARRY_MAX_ROOTS",
+    "carry_high_water",
+    "carry_max_roots",
     "enforce_signing",
+    "beads_explicit_routing",
     "beads_route",
     "batch_max_size",
     "dispatch_value",
@@ -593,6 +706,7 @@ __all__ = [
     "dispatch_review_mode",
     "dispatch_reviewer_cross_seat",
     "_dispatch_positive_float",
+    "dispatch_loop",
     "dispatch_poll_interval",
     "dispatch_max_concurrency",
     "dispatch_max_run_seconds",

@@ -1,14 +1,14 @@
 {
   "after": {
-    "classes": 95,
+    "classes": 152,
     "cyclomatic_max": 25,
-    "cyclomatic_mean": 3.592,
-    "cyclomatic_sum": 528,
-    "functions": 147,
-    "functions_over_10": 6,
-    "nonblank_lines": 3795,
-    "physical_lines": 4460,
-    "python_files": 17
+    "cyclomatic_mean": 4.508,
+    "cyclomatic_sum": 1127,
+    "functions": 250,
+    "functions_over_10": 18,
+    "nonblank_lines": 6892,
+    "physical_lines": 7985,
+    "python_files": 19
   },
   "before": {
     "classes": 64,
@@ -23,15 +23,15 @@
     "revision": "5e47c61107a67a26676fc5890a89f0fd0b715c78"
   },
   "delta": {
-    "classes": 31,
+    "classes": 88,
     "cyclomatic_max": 0,
-    "cyclomatic_mean": -0.062,
-    "cyclomatic_sum": 232,
-    "functions": 66,
-    "functions_over_10": 4,
-    "nonblank_lines": 1453,
-    "physical_lines": 1670,
-    "python_files": 3
+    "cyclomatic_mean": 0.854,
+    "cyclomatic_sum": 831,
+    "functions": 169,
+    "functions_over_10": 16,
+    "nonblank_lines": 4550,
+    "physical_lines": 5195,
+    "python_files": 5
   },
   "metric_definition": {
     "cyclomatic": "AST decision count: function base 1 plus branches, boolean decisions, handlers, match cases, comprehensions, and assertions",

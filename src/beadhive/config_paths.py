@@ -62,8 +62,42 @@ class Env(BaseSettings):
     )
 
 
+# The last ``Env`` built, with the class it was built from and the exact process environment it
+# read (bh-cxjk7). Building ``Env`` costs about a millisecond, and one command reads ``_env``
+# thousands of times (every ``config_path``/``home``/``hq_dir`` lookup). The settings are a
+# function of the class and ``os.environ`` alone, so the memo is reused only while both are
+# unchanged: any set, change or removal of any variable rebuilds it, as does a patched class. A
+# class that can read anything else (an env file, a secrets dir, custom sources) is never memoised.
+_ENV_MEMO: tuple[type[BaseSettings], dict[str, str], BaseSettings] | None = None
+
+
+def _reads_only_os_environ(cls: type[BaseSettings]) -> bool:
+    config = cls.model_config
+    return (
+        not config.get("env_file")
+        and not config.get("secrets_dir")
+        and not config.get("cli_parse_args")
+        and cls.settings_customise_sources.__func__  # type: ignore[attr-defined]
+        is BaseSettings.settings_customise_sources.__func__  # type: ignore[attr-defined]
+    )
+
+
+def _settings(api) -> BaseSettings:
+    global _ENV_MEMO
+    cls = api._Env
+    if not _reads_only_os_environ(cls):
+        return cls()
+    environ = dict(os.environ)
+    memo = _ENV_MEMO
+    if memo is not None and memo[0] is cls and memo[1] == environ:
+        return memo[2]
+    settings = cls()
+    _ENV_MEMO = (cls, environ, settings)
+    return settings
+
+
 def env(api, field: str) -> str | None:
-    value = getattr(api._Env(), field)
+    value = getattr(_settings(api), field)
     if value is not None:
         aliases = api._Env.model_fields[field].validation_alias.choices
         if len(aliases) > 1 and os.environ.get(aliases[0]) is None and os.environ.get(aliases[1]):
@@ -80,6 +114,54 @@ def env(api, field: str) -> str | None:
 def home(api) -> Path:
     value = api._env("home")
     return Path(value).expanduser() if value else api._DEFAULT_HOME_NEW
+
+
+_HQ_PATH_MEMO: dict[Path, tuple[tuple[int, int], str | None]] = {}
+
+
+def _host_hq_path(path: Path) -> str | None:
+    """``hq.path`` from the host file, or ``None``. A lightweight ``(mtime, size)``-keyed read
+    that deliberately bypasses the layered loader: ``hq_dir`` is called from the loader's own
+    neighbours, so it must never recurse into (or add parses to) a full load, and a missing,
+    unreadable or malformed file simply means the key is unset."""
+    try:
+        info = path.stat()
+        signature = (info.st_mtime_ns, info.st_size)
+        cached = _HQ_PATH_MEMO.get(path)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        from ruamel.yaml import YAML
+
+        document = YAML(typ="safe").load(path.read_text(encoding="utf-8")) or {}
+        value = (document.get("hq") or {}).get("path")
+        result = str(value).strip() if isinstance(value, str) and value.strip() else None
+    except Exception:  # noqa: BLE001 - config unreadable: behave as if hq.path were unset
+        return None
+    _HQ_PATH_MEMO[path] = (signature, result)
+    return result
+
+
+def hq_dir(api) -> Path:
+    """The HQ checkout. Precedence: ``$BH_HQ`` (legacy ``$WS_HQ``) > host config ``hq.path`` >
+    ``<home>/hq``. The config read is best-effort and never raises: a missing, unreadable or
+    malformed host file falls through to the default, exactly as a host without the key."""
+    value = api._env("hq")
+    if value:
+        return Path(value).expanduser()
+    configured = _host_hq_path(api.config_path())
+    if configured:
+        return Path(configured).expanduser()
+    return api.home() / "hq"
+
+
+def hq_home(api) -> Path:
+    """Parent of the HQ checkout: where HQ-adjacent state (HQ backups, fleet state, beadyard
+    adoption journals) lives. ``<home>`` by default, so an unconfigured host is unchanged.
+    Only a host-config ``hq.path`` (with ``$BH_HQ`` unset) relocates it: ``$BH_HQ`` hosts keep
+    their pre-existing state under ``<home>`` so an upgrade never strands it."""
+    if not api._env("hq") and _host_hq_path(api.config_path()):
+        return api.hq_dir().parent
+    return api.home()
 
 
 def config_path(api) -> Path:
@@ -154,11 +236,40 @@ def _in_use(root: Path) -> bool:
         return False
 
 
+MACOS_USE_TEMP_KEY = "worktrees.macos_use_temp"
+MACOS_ROOT_KEY = "worktrees.macos_root"
+
+
+def host_platform() -> str:
+    """``sys.platform``; the single seam tests inject to exercise the macOS branch on Linux."""
+    return sys.platform
+
+
+def macos_purges_temp(api, cfg=None) -> bool:
+    """True on macOS unless ``worktrees.macos_use_temp`` opts back in. macOS periodic cleanup
+    (dirhelper) purges files under ``$TMPDIR`` not accessed for ~3 days, which gutted a
+    long-lived epic worktree (bh-uwlsw), so the temp dir is not a safe default root there."""
+    if api.host_platform() != "darwin":
+        return False
+    return not bool(api.worktrees_cfg(cfg).get("macos_use_temp", False))
+
+
+def macos_worktrees_root(api, cfg=None) -> Path:
+    """Default root on macOS: ``worktrees.macos_root`` when set, else the disk root
+    (``worktrees.path`` or ``<home>/worktrees``) -- never under ``$TMPDIR``."""
+    value = api.worktrees_cfg(cfg).get("macos_root")
+    if value:
+        return Path(str(value)).expanduser()
+    return api.disk_worktrees_root(cfg)
+
+
 def worktrees_root(api, cfg=None) -> Path:
     """Resolve the shadow worktree root. ``$BH_WORKTREES`` wins; persistent mode uses the disk
     root. Ephemeral mode (default) prefers ``<os-temp>/bh-worktrees`` but that is RAM on many
     Linux hosts, so unless ``worktrees.allow_tmpfs`` opts in it falls back to the disk-backed
-    root (bh-xzsdf). Migration: a RAM-backed temp root that ALREADY holds worktrees keeps
+    root (bh-xzsdf).
+    On macOS the default is the disk root instead (bh-uwlsw).
+    Migration: a RAM-backed temp root that ALREADY holds worktrees keeps
     resolving (so in-flight beads stay reachable); :func:`worktrees_root_refusal` then blocks
     creating anything new there until it drains or the host opts in. An *explicitly* RAM-backed
     root (env / path) is likewise never silently moved."""
@@ -167,6 +278,11 @@ def worktrees_root(api, cfg=None) -> Path:
         return Path(value).expanduser()
     if api.worktrees_ephemeral(cfg):
         temp_root = Path(tempfile.gettempdir()) / "bh-worktrees"
+        # macOS purges $TMPDIR, so every NEW worktree goes outside it (bh-uwlsw), even when the
+        # temp root still holds old ones: those stay reachable through ``worktrees_roots`` (a
+        # lookup-order change) and are never moved automatically.
+        if api.macos_purges_temp(cfg):
+            return api.macos_worktrees_root(cfg)
         if (
             api.worktrees_allow_tmpfs(cfg)
             or not api.is_memory_backed(temp_root)
@@ -174,6 +290,87 @@ def worktrees_root(api, cfg=None) -> Path:
         ):
             return temp_root
     return api.disk_worktrees_root(cfg)
+
+
+def under_os_temp(path: Path) -> bool:
+    """True when ``path`` is under the OS temp dir (the always-sandbox-writable ``gettempdir``)."""
+    try:
+        Path(path).expanduser().resolve().relative_to(Path(tempfile.gettempdir()).resolve())
+    except (ValueError, OSError):
+        return False
+    return True
+
+
+def worktrees_root_needs_grant(api, cfg=None) -> bool:
+    """True when the EFFECTIVE primary root is outside the OS temp dir, so a sandboxed seat
+    needs an explicit write grant for it. Keyed off where the root really resolves, never off
+    ``worktrees.ephemeral``: on macOS (bh-uwlsw) and on Linux hosts whose temp dir is RAM-backed
+    the ephemeral default resolves to the disk root. A legacy in-use ``$TMPDIR`` root needs no
+    grant of its own: it is under the OS temp dir, which sandboxes already make writable."""
+    return not api.under_os_temp(api.worktrees_root(cfg))
+
+
+def _holds_worktrees(root: Path) -> bool:
+    """True when ``root`` holds at least one ``<provider>/<org>/<repo>/<leaf>`` directory.
+    Empty provider/org/repo directories left behind after reclaim do not count."""
+    try:
+        return root.is_dir() and any(p.is_dir() for p in root.glob("*/*/*/*"))
+    except OSError:
+        return False
+
+
+def legacy_temp_root(api, cfg=None) -> Path | None:
+    """The purge-exposed ``<os-temp>/bh-worktrees`` when macOS no longer defaults there but it
+    still holds worktrees (bh-uwlsw); else ``None``. Existing beads in it keep resolving, but
+    nothing new is created there."""
+    if not api.macos_purges_temp(cfg) or api._env("worktrees"):
+        return None
+    temp_root = Path(tempfile.gettempdir()) / "bh-worktrees"
+    if temp_root == api.worktrees_root(cfg) or not _holds_worktrees(temp_root):
+        return None
+    return temp_root
+
+
+def worktrees_roots(api, cfg=None) -> list[Path]:
+    """Every root an EXISTING worktree may live under: the primary ``worktrees_root`` first,
+    then the in-use legacy temp root (macOS only). Look existing paths up through this; create
+    new ones under ``worktrees_root`` only."""
+    roots = [api.worktrees_root(cfg)]
+    legacy = api.legacy_temp_root(cfg)
+    if legacy is not None:
+        roots.append(legacy)
+    return roots
+
+
+def root_containing(api, path, cfg=None) -> Path | None:
+    """The (resolved) worktree root holding ``path``, or ``None`` when it is under none."""
+    try:
+        resolved = Path(path).resolve()
+    except OSError:
+        return None
+    for root in api.worktrees_roots(cfg):
+        try:
+            base = root.resolve()
+            resolved.relative_to(base)
+        except (ValueError, OSError):
+            continue
+        return base
+    return None
+
+
+def legacy_temp_warning(api, cfg=None) -> str | None:
+    """Loud text when macOS still has worktrees under the purge-exposed temp root, else ``None``."""
+    legacy = api.legacy_temp_root(cfg)
+    if legacy is None:
+        return None
+    return (
+        f"macOS purges $TMPDIR and {legacy} still holds worktrees: they can lose their .git "
+        "file and tracked files without warning (bh-uwlsw). New worktrees are created under "
+        f"{api.worktrees_root(cfg)}. Drain the old ones: finish or `bh work abandon <id> --rm` "
+        "each bead there (bh never moves or deletes them for you); once none remain this "
+        "warning stops. A stray directory that is not a worktree also counts: remove it by "
+        "hand to clear the warning."
+    )
 
 
 def worktrees_root_refusal(api, cfg=None) -> str | None:

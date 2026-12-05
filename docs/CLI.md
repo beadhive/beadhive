@@ -12,7 +12,7 @@ decided ADR: [`design/cli-mcp-naming-conventions-adr.md`](design/cli-mcp-naming-
 |---|---|
 | **Planning plane** | `plan` |
 | **Integration plane** | `work`, `worktree` (alias `wt`) |
-| **Hive** | `hive`, `label` |
+| **Hive** | `hive`, `label`, `backfill` (+ flat `backfill-complexity`) |
 | **Fleet / HQ** | `hq`, `host`, `sync`, `role`, `report`, `report-target`, `escalate` |
 | **Admin / infra** | `doctor`, `backup`, `setup`, `config`, `mcp`, `plugin` |
 | **Passthrough** | `bd`, `git` |
@@ -115,6 +115,8 @@ bh worktree local-reclaim   HQ-independent, fail-closed space reclaim (partial d
 bh hive init|add|rm|retire|onboard|list|status|migrate|ready|survey|classify|prefix|enable|disable|policy
                               onboard/inspect hives (HIVES.md); archive list|prune
 bh label validate|sync|report|allowed|docs   registry ops (LABELS.md)
+bh backfill complexity|export|inspect|verify|apply   BeadLog backfill passes, archives and
+                              plan apply (BACKFILL.md); backfill-complexity is the flat alias
 bh hq init|bd|intake          Factory HQ store + cross-hive views (HUB.md)
 bh hq why <hive>              which layer refused a write and the one command that fixes it (HQ.md)
 bh hq placement show|seed|place|release|check|policy
@@ -122,6 +124,10 @@ bh hq placement show|seed|place|release|check|policy
                               run unless --confirm (design/hq-placement-runbook.md). Under
                               the open/trusted trust profiles a frame self-places with
                               `bh host lease adopt <hive>` instead (HQ.md#self-placement)
+bh hq publish-registration [--dry-run]
+                              publish ONLY this host's registration to HQ (the fix
+                              for an adopt refused bound_registration_required); no
+                              workspace update, bead sync or adopt (HQ.md)
 bh host init|identity|list|show|remove|adopt|release|packup
                               this host's manifest + the host lease in Factory HQ
                               (multi-host-model-adr.md); list --lease-hive adds lease state;
@@ -129,6 +135,19 @@ bh host init|identity|list|show|remove|adopt|release|packup
                               (gated on live leases + self-removal); identity fills this
                               host's git name/email/signing-key GAPS from bh's own config
                               and never overwrites an existing value (WORK.md)
+bh host release-check <version|digest> [--digest D] [--json]
+                              read-only: would this frame's grant admit that release; exit
+                              0 admitted, 1 refused, 2 usage, 3 undetermined
+                              (FRAME-FLEET-MEMBERSHIP.md#ask-before-switching-bh-host-release-check)
+bh host runtime stage <version> [--extra E]... [--wheel W] [--json]
+                              build $BH_HOME/releases/<version> in place with uv, verify it
+                              against the catalog and seal it; exit 0 staged (or already
+                              staged), 1 refused (HOST-RUNTIME.md#operator-verbs)
+bh host runtime status|switch <version>|confirm|rollback|prune
+                              thin wrappers over $BH_HOME/launcher/bh-host-launch: the
+                              release pointer's own --json and exit codes pass through
+                              (0 done, 1 refused, 3 conflict, 4 rollback refused, 5 frame
+                              host, 74 file error)
 bh sync                       build/refresh the hub, the cross-hive aggregate (HUB.md)
 bh role [name]                launch claude in a seat role
 bh report <hive> <title>      file intake into a hive we own (REPORT-CHANNEL.md)

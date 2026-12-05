@@ -49,6 +49,21 @@ def test_legacy_missing_version_checks_full_shape_without_stamping():
         validate_settings_mapping({"work": {"max_commits": "3"}}, scope="fleet")
 
 
+@pytest.mark.parametrize("scope", ["host", "fleet"])
+def test_tracker_github_timeout_cap_is_enforced_on_load_without_echoing_the_value(scope):
+    def document(value):
+        return {"plugins": {"tracker-github": {"timeout_seconds": value}}}
+
+    for accepted in (0.5, 30, 300, 300.0):
+        validate_settings_mapping(document(accepted), scope=scope)
+    for refused in (300.0001, 301, 1e9):
+        with pytest.raises(DocumentValidationError) as captured:
+            validate_settings_mapping(document(refused), scope=scope)
+        assert captured.value.path == "plugins.tracker-github.timeout_seconds"
+        assert captured.value.code == "validation_timeout_seconds_above_300"
+        assert str(refused) not in str(captured.value)
+
+
 def test_legacy_beads_section_validates_live_engine_and_keeps_opaque_extensions():
     for beads in (None, {}, {"engine": None}, {"engine": ""}, {"engine": "bd"}):
         validate_settings_mapping({"beads": beads}, scope="host")
@@ -335,6 +350,58 @@ def test_signer_rejects_ecdsa_off_curve(tmp_path):
         validate_allowed_signers(
             f"operator@example.invalid {key_type} {base64.b64encode(raw).decode()}"
         )
+
+
+def _counted_settings_validation(monkeypatch) -> list[tuple[dict, str]]:
+    monkeypatch.setattr(hq_document_validation, "_EMPTY_VALID", set())
+    original = hq_document_validation._validate_mapping
+    calls: list[tuple[dict, str]] = []
+
+    def counted(document, *, scope):
+        calls.append((dict(document), scope))
+        return original(document, scope=scope)
+
+    monkeypatch.setattr(hq_document_validation, "_validate_mapping", counted)
+    return calls
+
+
+def test_an_empty_settings_layer_is_validated_once_per_scope(monkeypatch):
+    calls = _counted_settings_validation(monkeypatch)
+
+    for _ in range(3):
+        validate_settings_mapping({}, scope="fleet")
+        validate_settings_mapping({}, scope="host")
+
+    assert calls == [({}, "fleet"), ({}, "host")]
+
+
+def test_a_non_empty_settings_layer_is_validated_every_time(monkeypatch):
+    calls = _counted_settings_validation(monkeypatch)
+    validate_settings_mapping({}, scope="fleet")
+
+    for _ in range(2):
+        with pytest.raises(DocumentValidationError):
+            validate_settings_mapping({"work": {"max_commits": "3"}}, scope="fleet")
+        validate_settings_mapping({"dolt": {"backend": "docker"}}, scope="host")
+
+    assert len(calls) == 5
+
+
+def test_a_failed_empty_settings_validation_is_not_remembered(monkeypatch):
+    monkeypatch.setattr(hq_document_validation, "_EMPTY_VALID", set())
+    failures = []
+
+    def refusing(document, *, scope):
+        failures.append(scope)
+        raise DocumentValidationError(scope, "<root>", "mapping_required")
+
+    monkeypatch.setattr(hq_document_validation, "_validate_mapping", refusing)
+    for _ in range(2):
+        with pytest.raises(DocumentValidationError):
+            validate_settings_mapping({}, scope="fleet")
+
+    assert failures == ["fleet", "fleet"]
+    assert hq_document_validation._EMPTY_VALID == set()
 
 
 @pytest.mark.usefixtures("runtime_test_scope")

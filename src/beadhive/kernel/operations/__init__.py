@@ -47,14 +47,39 @@ class OperationSpec:
 # leaf without changing this declaration fails tests/test_operation_catalog.py.
 _CLI_ROWS = """
 alerts show|as_json:boolean:o
+backfill apply|plan_path:string:r,hive:string:o,dry_run:boolean:o,pre_state:string:o,audit:string:o,as_json:boolean:o,store:string:o
+backfill collate|hive:string:o,sources:string:o,run_dir:string:o,refresh:boolean:o,yes:boolean:o,as_json:boolean:o
+backfill commits|hive:string:o,apply:boolean:o,dry_run:boolean:o,plan_path:string:o,pre_state:string:o,audit:string:o,option:array:o,as_json:boolean:o,since_cursor:boolean:o
+backfill complexity|hive:string:o,apply:boolean:o,dry_run:boolean:o,plan_path:string:o,pre_state:string:o,audit:string:o,as_json:boolean:o
+backfill coverage|hive:string:o,refresh:boolean:o,as_json:boolean:o
+backfill decide|unit_key:string:r,kind:string:o,bead:string:o,deleted:string:o,reason:string:o,hive:string:o,dry_run:boolean:o,as_json:boolean:o,select:array:o,run_dir:string:o,max_units:integer:o,yes:boolean:o
+backfill docs|hive:string:o,apply:boolean:o,dry_run:boolean:o,plan_path:string:o,pre_state:string:o,audit:string:o,option:array:o,as_json:boolean:o
+backfill export|hive:string:o,out:string:o,as_json:boolean:o,history:boolean:o,store:string:o
+backfill history|hive:string:o,sources:string:o,until:string:o,run_dir:string:o,refresh:boolean:o,yes:boolean:o,as_json:boolean:o
+backfill inspect|path:string:r,as_json:boolean:o
+backfill judge setup|dry_run:boolean:o,install:boolean:o,enable:boolean:o,fnox_config:string:o,fnox_profile:string:o,fnox_key:string:o,as_json:boolean:o
+backfill planning|hive:string:o,apply:boolean:o,dry_run:boolean:o,plan_path:string:o,pre_state:string:o,audit:string:o,option:array:o,as_json:boolean:o
+backfill timeline|hive:string:o,apply:boolean:o,dry_run:boolean:o,plan_path:string:o,pre_state:string:o,audit:string:o,as_json:boolean:o,since_cursor:boolean:o
+backfill verdicts|path:string:r,verdict_class:array:o,engine:string:o,min_confidence:number:o,max_confidence:number:o,as_json:boolean:o
+backfill verify|path:string:r,as_json:boolean:o
+backfill view conflict|path:string:r,as_json:boolean:o
+backfill view cost|path:string:r,as_json:boolean:o
+backfill view decisions|hive:string:o,as_json:boolean:o
+backfill view unit|path:string:r,decision:array:o,as_json:boolean:o
+backfill view verdicts|path:string:r,as_json:boolean:o
+backfill view xref|path:string:r,as_json:boolean:o
 backfill-complexity|hive:string:o,apply:boolean:o,dry_run:boolean:o,plan_path:string:o,pre_state:string:o,audit:string:o,as_json:boolean:o
 backup export|dest:string:o
+backup list|hive:string:o,as_json:boolean:o
 backup migrate-layout|dry_run:boolean:o,confirm:boolean:o
 backup reclaim|root:string:o,hive_id:string:o,dry_run:boolean:o,confirm:boolean:o,force:boolean:o
+backup restore|set_ref:string:o,hive:string:o,hq:boolean:o,dry_run:boolean:o,confirm:string:o,as_json:boolean:o,no_pre_restore_snapshot:boolean:o
+backup snapshot|hive:string:o,hq:boolean:o,dry_run:boolean:o,as_json:boolean:o
 backup usage|as_json:boolean:o
+backup verify|set_ref:string:o,hive:string:o,hq:boolean:o,restore_test:boolean:o,as_json:boolean:o
 bd|
 checkpoint run|bead:string:r,key:string:r,value:string:r,step:string:o,hive:string:o
-config get|key:string:r,scope:string:o
+config get|key:string:r,scope:string:o,hive:string:o
 config init|force:boolean:o
 config path|
 config schema|as_json:boolean:o
@@ -101,12 +126,16 @@ hive init|furnish:boolean:o,claude:boolean:o,skills:boolean:o,observaloop:boolea
 hive list|available:boolean:o,as_json:boolean:o,limit:integer:o,cursor:string:o
 hive migrate|hive_id:string:o,dry_run:boolean:o
 hive migrate-storage|hive_id:string:o,dry_run:boolean:o,confirm:boolean:o,keep_pre_migrate:boolean:o
-hive onboard|hive_id:string:r,clone_url:string:o,furnish:boolean:o,claude:boolean:o,skills:boolean:o,observaloop:boolean:o,agents:boolean:o,opencode:boolean:o,codex:boolean:o,global_grant:boolean:o,force:boolean:o,kind:string:o,prefix:string:o,yes:boolean:o,plugin:array:o,dry_run:boolean:o,skip_check:string:o,hub_sync:boolean:o,as_json:boolean:o
+hive onboard|hive_id:string:r,clone_url:string:o,furnish:boolean:o,claude:boolean:o,skills:boolean:o,observaloop:boolean:o,agents:boolean:o,opencode:boolean:o,codex:boolean:o,global_grant:boolean:o,force:boolean:o,kind:string:o,prefix:string:o,yes:boolean:o,plugin:array:o,dry_run:boolean:o,skip_check:string:o,hub_sync:boolean:o,as_json:boolean:o,local_only:boolean:o,allow_unknown_readers:boolean:o
 hive policy|action:string:o,key:string:o,value:string:o,hive_id:string:o,as_json:boolean:o
 hive prefix|provider:string:r,org:string:r,repo:string:r,kind:string:o
+hive project-issues|hive_id:string:r,dry_run:boolean:o,as_json:boolean:o
 hive ready|verbose:boolean:o,as_json:boolean:o
 hive reclaim|hive_id:string:r,dry_run:boolean:o,backup:boolean:o,confirm:boolean:o,purge:boolean:o
-hive repair|prefix:string:o,node_id:boolean:o,role:boolean:o,server_database:boolean:o,hive:string:o,yes:boolean:o,dry_run:boolean:o
+hive remote|hive:string:o,all_hives:boolean:o,reconcile:boolean:o,dry_run:boolean:o,as_json:boolean:o
+hive remote sync|hive_id:string:r,store:string:r,pull_only:boolean:o,dry_run:boolean:o,as_json:boolean:o,force_with_lease:string:o,confirm:boolean:o
+hive replicate|hive_id:string:r,already_published:boolean:o
+hive repair|prefix:string:o,node_id:boolean:o,role:boolean:o,server_database:boolean:o,hive:string:o,yes:boolean:o,dry_run:boolean:o,local_only:boolean:o,allow_unknown_readers:boolean:o
 hive retire|hive_id:string:r,dry_run:boolean:o,backup:boolean:o,confirm:boolean:o,purge:boolean:o
 hive rm|hive_id:string:r,dry_run:boolean:o,confirm:boolean:o
 hive status|hive_id:string:o,as_json:boolean:o
@@ -138,29 +167,36 @@ host eligible|identity:string:o,hive:string:o,as_json:boolean:o
 host heartbeat|record:string:r,as_json:boolean:o
 host heartbeat-report|free_sessions:integer:o
 host heartbeat-send|free_sessions:integer:o
-host admit|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o
-host cordon|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o
-host drain|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o
-host park|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o
-host resume|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o
-host quarantine|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o
+host admit|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
+host cordon|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
+host drain|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
+host park|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
+host resume|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
+host quarantine|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
 host identity|dry_run:boolean:o
-host init|role:string:r,label:string:o,identity_kind:string:o,identity_value:string:o,remote_only_hive:array:o,force:boolean:o
+host init|role:string:r,label:string:o,identity_kind:string:o,identity_value:string:o,remote_only_hive:array:o,force:boolean:o,instance_ref:string:o
 host lease adopt|hive:string:r,force:boolean:o
 host lease release|hive:string:o,all_hives:boolean:o
 host list|as_json:boolean:o,lease_hive:string:o
 host packup|
-host provision|role:string:o,answers:string:o,auto:boolean:o,dry_run:boolean:o,force:boolean:o,push:boolean:o
+host provision|role:string:o,answers:string:o,auto:boolean:o,dry_run:boolean:o,force:boolean:o,push:boolean:o,allow_archive:boolean:o
 host release|hive:string:o,all_hives:boolean:o
 host retire|dry_run:boolean:o,backup:boolean:o,confirm:boolean:o,purge:boolean:o
-host emergency-admit|action:string:r,frame_id:string:r,hive:string:o,reason:string:o,duration:integer:o,execution_digest:string:o,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o
-host emergency-revoke|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o
-host frame-retire|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o
-host release-upgrade|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_epoch:integer:o,expected_release:string:o,expected_config_head:string:o,release_id:string:o,release_digest:string:o,profile:string:o,config_revision:string:o,expires_at:number:o,plan_sha256:string:o,operator_key:string:o,confirm:boolean:o,operator_settings:string:o,frame_address:string:o,password_stdin:boolean:o
+host emergency-admit|action:string:r,frame_id:string:r,hive:string:o,reason:string:o,duration:integer:o,execution_digest:string:o,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,operator_settings:string:o
+host emergency-revoke|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
+host frame-retire|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_release:string:o,operator_key:string:o,confirm:boolean:o,supersede:boolean:o,deadline:number:o,operator_settings:string:o
+host release-upgrade|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_epoch:integer:o,expected_release:string:o,expected_config_head:string:o,release_id:string:o,release_digest:string:o,profile:string:o,config_revision:string:o,expires_at:number:o,plan_sha256:string:o,operator_key:string:o,confirm:boolean:o,operator_settings:string:o,frame_address:string:o,password_stdin:boolean:o,target_route:string:o
+host release-check|release:string:r,digest:string:o,as_json:boolean:o
 host rm|host_id:string:r,dry_run:boolean:o,confirm:boolean:o,force:boolean:o
+host runtime confirm|nonce:string:o,state:string:o,as_json:boolean:o
+host runtime prune|dry_run:boolean:o,reference_release:array:o,as_json:boolean:o
+host runtime rollback|reason:string:o,check_timeout:integer:o,nonce:string:o,state:string:o,as_json:boolean:o
+host runtime stage|version:string:r,extra:array:o,wheel:string:o,as_json:boolean:o
+host runtime status|as_json:boolean:o
+host runtime switch|version:string:r,nonce:string:o,state:string:o,as_json:boolean:o
 host show|host_id:string:r,as_json:boolean:o
 hq bd|
-hq authority|action:string:r,record:string:o,frame:string:o,public_key:string:o,generation:string:o,expected:string:o,operator_key:string:o,interpreter:string:o,confirm_server_custody:boolean:o,server_root:string:o,socket_path:string:o,policy_digest:string:o,role:string:o,holder_id:string:o,duration:integer:o,client_interpreter:string:o,confirm:boolean:o,operator_settings:string:o,max_duration:string:o,min_remaining:string:o
+hq authority|action:string:r,record:string:o,frame:string:o,public_key:string:o,generation:string:o,expected:string:o,operator_key:string:o,interpreter:string:o,confirm_server_custody:boolean:o,server_root:string:o,socket_path:string:o,policy_digest:string:o,role:string:o,holder_id:string:o,duration:integer:o,client_interpreter:string:o,confirm:boolean:o,operator_settings:string:o,max_duration:string:o,min_remaining:string:o,spec:string:o,allow_downgrade:boolean:o,allow_unknown_readers:boolean:o,plan_sha256:string:o,verb:string:o,plan:boolean:o,manifest:string:o
 hq beadyard|as_json:boolean:o
 hq beadyard-adopt|expected_revision:string:r,confirm:boolean:o,operator_key:string:o,as_json:boolean:o
 hq beadyard-policy-refresh|expected_policy_digest:string:r,expected_config_head:string:r,expected_config_parent:string:r,anchor:array:r,operator_anchor:string:r,confirm:boolean:o
@@ -170,7 +206,9 @@ hq intake|
 hq migrate|to:string:r,dry_run:boolean:o,confirm:boolean:o,intent:string:o,mirror_journal:string:o,operator_key:string:o,suspension_artifact:string:o,suspension_signature:string:o,expected_sql_revision:string:o,expected_git_revision:string:o
 hq placement|action:string:r,prefix:string:o,frame:string:o,expected:string:o,epoch:integer:o,tenure:integer:o,confirm:boolean:o,operator_settings:string:o,failover_after:string:o,executor_floor:string:o
 hq prune-aggregate|dry_run:boolean:o,confirm:boolean:o
+hq publish-registration|dry_run:boolean:o
 hq push|dry_run:boolean:o
+hq release-catalog|action:string:r,version:string:o,reason:string:o,all_:boolean:o,bundle:string:o,wheel:string:o,trusted_root:string:o,operator_settings:string:o
 hq restore|list_only:boolean:o,from_dir:string:o,level:string:o,dry_run:boolean:o,confirm:boolean:o
 hq status|as_json:boolean:o
 hq why|hive:string:r,capability:string:o,as_json:boolean:o
@@ -232,7 +270,7 @@ release preview|rev:string:o,gate:string:o,hive:string:o,tag:string:o,remote:str
 release recover|rev:string:o,tag:string:o,remote:string:o,branch:string:o,hive:string:o,apply:boolean:o,dry_run:boolean:o
 report|hive:string:r,title:string:r,report_type:string:o,as_actor:string:o,description:string:o
 report-target|as_json:boolean:o
-role|name:string:o,harness:string:o,no_hitch:boolean:o,baml_required:boolean:o,seats:boolean:o,bead:string:o,hive:string:o,task:string:o,detached:boolean:o,explain:boolean:o,available_seat:array:o,current_seat:string:o,model:string:o,effort:string:o
+role|name:string:o,harness:string:o,no_hitch:boolean:o,baml_required:boolean:o,seats:boolean:o,bead:string:o,hive:string:o,task:string:o,detached:boolean:o,explain:boolean:o,available_seat:array:o,current_seat:string:o,model:string:o,effort:string:o,outcome_sink:string:o,session_id:string:o
 setup check|as_json:boolean:o
 setup guide|wizard:boolean:o,handoff:boolean:o,force:boolean:o,dry_run:boolean:o
 setup show|
@@ -244,7 +282,7 @@ toolchain exec|hive:string:o
 toolchain list|hive:string:o,as_json:boolean:o
 toolchain show|name:string:r,hive:string:o,as_json:boolean:o
 work abandon|bead:string:r,hive:string:o,rm:boolean:o
-work accept|bead:string:r,type_:string:o,priority:string:o,as_:string:o,hive:string:o
+work accept|bead:string:r,type_:string:o,priority:string:o,as_:string:o,hive:string:o,work:string:o,new_work:boolean:o
 work approve|bead:string:r,as_:string:o,hive:string:o
 work artifacts-uploaded|run_id:string:r,hive:string:o
 work assign|bead:string:r,to:string:r,as_:string:o,hive:string:o,preview:boolean:o,as_json:boolean:o
@@ -254,14 +292,37 @@ work brief|bead:string:r,hive:string:o
 work check|bead:string:r,hive:string:o
 work claim|bead:string:o,as_:string:o,group:string:o,collapse:string:o,hive:string:o,preview:boolean:o,as_json:boolean:o
 work close|bead:string:r,reason:string:o,await_sync:boolean:o,await_timeout:integer:o,as_:string:o,hive:string:o
+work delivery blocked|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
+work delivery deprioritised|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
+work delivery release|tag:string:r,as_:string:o,hive:string:o,as_json:boolean:o
+work delivery sweep|repair:boolean:o,as_:string:o,hive:string:o,as_json:boolean:o
+work discover|hive:string:o,full:boolean:o,as_json:boolean:o,as_:string:o
 work finish|epic:string:r,hive:string:o,override_validation:string:o,override_as:string:o
+work import|url:string:r,hive:string:o,dry_run:boolean:o,as_json:boolean:o,as_:string:o
 work intake|hive:string:o,source:string:o,as_json:boolean:o,no_dupes:boolean:o
+work investigate|bead:string:r,work:string:o,new_work:boolean:o,remove:boolean:o,type_:string:o,priority:string:o,as_:string:o,hive:string:o,as_json:boolean:o
 work issue|bead:string:r,hive:string:o
+work labels approve|batch:string:r,as_:string:o,hive:string:o,as_json:boolean:o
+work labels define|dry_run:boolean:o,prune:boolean:o,approve:string:o,as_:string:o,hive:string:o,as_json:boolean:o
+work labels review|hive:string:o,as_json:boolean:o
+work labels sync|report:string:o,all_:boolean:o,include_closed:boolean:o,dry_run:boolean:o,prune_unmapped:boolean:o,as_:string:o,hive:string:o,as_json:boolean:o
 work land|bead:string:r,hive:string:o
+work link|bead:string:r,to:string:o,remove:boolean:o,replace:boolean:o,as_:string:o,hive:string:o,as_json:boolean:o
 work list|hive:string:o
 work loop|epic:string:r,as_:string:o,hive:string:o,passes:integer:o,as_json:boolean:o,dry_run:boolean:o,seat_binary:string:o,harness:string:o,baml_required:boolean:o
 work merge|bead:string:o,hive:string:o,rm:boolean:o,molecule:boolean:o,group:string:o,override_validation:string:o,override_as:string:o
+work needs-info|bead:string:r,ask:string:r,as_:string:o,hive:string:o,as_json:boolean:o
 work next|as_:string:o,hive:string:o,as_json:boolean:o,epic:string:o
+work outbox approve|outbox_id:string:r,op:array:r,publish:array:o,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox backfill-close|dry_run:boolean:o,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox discard|outbox_id:string:r,reason:string:r,accept_unknown:boolean:o,kind:string:o,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox draft|bead:string:r,text:string:r,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox reconcile|outbox_id:string:o,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox reopen|bead:string:r,text:string:o,reply_file:string:o,dry_run:boolean:o,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox retry|outbox_id:string:r,kind:string:o,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox send|outbox_id:string:r,kind:string:o,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox send-approved|kind:string:o,bead:array:o,as_:string:o,hive:string:o,as_json:boolean:o
+work outbox show|outbox_id:string:o,bead:string:o,open_only:boolean:o,hive:string:o,as_json:boolean:o
 work promote|bead:string:r,as_:string:o,hive:string:o
 work readiness|molecule:string:r,hive:string:o,as_json:boolean:o
 work ready|hive:string:o
@@ -272,8 +333,17 @@ work resume|bead:string:r,as_:string:o,hive:string:o
 work review|bead:string:r,run_validate:boolean:o,demo:boolean:o,fresh:boolean:o,view:array:o,hive:string:o
 work schedule|epic:string:r,hive:string:o,as_json:boolean:o
 work show|bead:string:r,view:array:o,as_json:boolean:o,hive:string:o
+work thread considered|bead:string:r,through:integer:r,as_:string:o,hive:string:o,as_json:boolean:o
+work thread ingest|bead:string:r,as_:string:o,hive:string:o,as_json:boolean:o
+work thread show|bead:string:r,hive:string:o,as_json:boolean:o
+work triage apply|reviewed:boolean:o,dry_run:boolean:o,reroute_to:array:o,as_:string:o,hive:string:o,as_json:boolean:o
+work triage check|pending:boolean:o,as_:string:o,hive:string:o,as_json:boolean:o
+work triage propose|bead:string:r,source:string:r,review_of:string:o,as_:string:o,hive:string:o,as_json:boolean:o
+work triage review|pending:boolean:o,batch_size:integer:o,out:string:o,as_:string:o,hive:string:o,as_json:boolean:o
 work start|epic:string:r,as_:string:o,hive:string:o
 work submit|bead:string:o,as_:string:o,hive:string:o,group:string:o,override_validation:string:o,override_as:string:o
+work validation reindex|rev:string:o,tree:string:o,dry_run:boolean:o,hive:string:o,as_json:boolean:o
+work wake|bead:string:o,all_:boolean:o,as_:string:o,hive:string:o,as_json:boolean:o
 worktree add|hive:string:o,bead:string:o,branch:string:o,dry_run:boolean:o,as_json:boolean:o
 worktree init|path:string:r
 worktree list|as_json:boolean:o,hive:string:o,state:string:o,limit:integer:o,cursor:string:o
@@ -289,6 +359,15 @@ worktree status|hive:string:o,as_json:boolean:o,local_safe:boolean:o,root:array:
 
 _READ_PATHS = {
     "alerts show",
+    "backfill inspect",
+    "backfill verify",
+    "backfill view conflict",
+    "backfill view cost",
+    "backfill view decisions",
+    "backfill view unit",
+    "backfill view verdicts",
+    "backfill view xref",
+    "backup list",
     "backup usage",
     "config get",
     "config path",
@@ -313,6 +392,7 @@ _READ_PATHS = {
     "host dispatch status",
     "host heartbeat-report",
     "host list",
+    "host release-check",
     "host show",
     "hq intake",
     "hq beadyard",
@@ -372,6 +452,7 @@ _HIDDEN_PATHS = {
     "host dispatch run",
     "host packup",
     "host release",
+    "hq release-catalog",
     "statusline",
 }
 
@@ -380,6 +461,9 @@ _HIDDEN_PATHS = {
 # published document also materializes the nearest inherited panel.
 _CLI_PARENT_ROWS = """
 alerts|false|Fleet / HQ
+backfill|false|Hive
+backfill judge|false|
+backfill view|false|
 backup|false|Admin / infra
 checkpoint|false|Integration plane
 config|false|Admin / infra
@@ -397,6 +481,7 @@ host beads|false|
 host daemon|false|
 host dispatch|false|
 host lease|false|
+host runtime|false|
 hq|false|Fleet / HQ
 label|false|Hive
 mcp|false|Admin / infra
@@ -414,6 +499,12 @@ release|false|Integration plane
 setup|false|Admin / infra
 toolchain|false|Hive
 work|false|Integration plane
+work delivery|false|
+work labels|false|
+work outbox|false|
+work thread|false|
+work triage|false|
+work validation|false|
 worktree|false|Integration plane
 wt|true|
 """.strip()
@@ -456,7 +547,10 @@ _CLI_ALIAS_TARGETS: dict[str, tuple[str, dict[str, Any], str]] = {
     },
 }
 
+# ``backfill.complexity`` is the nested presentation of the published flat operation; the flat
+# identity keeps its published declaration unchanged (an additive minor, never a rename).
 _SEMANTIC_ALIASES = {
+    "backfill.complexity": "backfill-complexity",
     "work.finish": "work.merge",
     "work.start": "work.claim",
 }
@@ -589,13 +683,20 @@ _MCP_COARSE_GRAINED = {
 # A composite is a deliberately hand-authored MCP handler which coordinates multiple canonical
 # operations.  Keep this separate from merely coarse batch/opaque tools: those still implement one
 # operation, whereas these entries sanction a wider agent-facing unit over catalog operations.
-# Every component is validated in ``operations()`` so a rename cannot leave a dangling composite.
+# Every component is validated in ``_build_operations()`` so a rename cannot leave a dangling composite.
 _MCP_COMPOSITES = {
     "hive.onboard": ("hive.init", "sync"),
 }
 _SECRET_PATHS = {"dep auth", "harness auth"}
 _HQ_READS = {"hq beadyard", "hq intake", "hq status"}
 _OVERRIDE_NAMES = {"force", "yes", "skip_check"}
+
+# CLI parameters appended to an operation that already publishes MCP-only surface extras after
+# its CLI parameters. The published catalog is append-only by position, so these are placed after
+# those extras (the CLI flag order itself is unchanged). bh-sj2bf, operator option A 2026-11-15.
+_CLI_PARAMETERS_AFTER_SURFACE_EXTRAS = {
+    "hive.onboard": ("local_only", "allow_unknown_readers"),
+}
 
 _MCP_RESOURCE_DIVERGENCE = {
     "alerts.show": "alerts is the established singleton collection resource",
@@ -693,12 +794,32 @@ def _extra_parameter(name: str) -> ParameterSpec:
     return ParameterSpec(name, schema, required)
 
 
-def _raw_cli_rows() -> dict[str, list[ParameterSpec]]:
+#: The parsed declaration tables, keyed on the declaration text they were parsed from: one build
+#: reads them once per CLI path (about 300 times), and re-parsing ``_CLI_ROWS`` on every read made
+#: the catalog build at import quadratic (bh-25fvb: 0.8 s of every ``bh`` invocation). A test that
+#: monkeypatches a declaration gets a fresh parse, exactly as the catalog snapshot is keyed. The
+#: parsed values are shared: readers only read them (every build copies what it keeps).
+_parsed_tables: dict[str, tuple[str, Any]] = {}
+
+
+def _parsed(table: str, source: str, parse) -> Any:
+    cached = _parsed_tables.get(table)
+    if cached is None or cached[0] is not source:
+        cached = (source, parse(source))
+        _parsed_tables[table] = cached
+    return cached[1]
+
+
+def _parse_cli_rows(source: str) -> dict[str, list[ParameterSpec]]:
     rows: dict[str, list[ParameterSpec]] = {}
-    for row in _CLI_ROWS.splitlines():
+    for row in source.splitlines():
         path, encoded = row.split("|", 1)
         rows[path] = _parse_parameters(encoded)
     return rows
+
+
+def _raw_cli_rows() -> dict[str, list[ParameterSpec]]:
+    return _parsed("cli_rows", _CLI_ROWS, _parse_cli_rows)
 
 
 def _canonical_parameters(path: str, parameters: list[ParameterSpec]) -> list[ParameterSpec]:
@@ -717,12 +838,16 @@ def _cli_rows() -> dict[str, tuple[str, list[ParameterSpec]]]:
     }
 
 
-def _parent_rows() -> dict[str, dict[str, Any]]:
+def _parse_parent_rows(source: str) -> dict[str, dict[str, Any]]:
     parents: dict[str, dict[str, Any]] = {}
-    for row in _CLI_PARENT_ROWS.splitlines():
+    for row in source.splitlines():
         path, hidden, panel = row.split("|", 2)
         parents[path] = {"declared_hidden": hidden == "true", "panel": panel or None}
     return parents
+
+
+def _parent_rows() -> dict[str, dict[str, Any]]:
+    return _parsed("parent_rows", _CLI_PARENT_ROWS, _parse_parent_rows)
 
 
 def _effective_parent_value(path: str, key: str) -> Any:
@@ -900,18 +1025,24 @@ def _result_schema(name: str) -> str:
     return JSON_VALUE_ARTIFACT_ID
 
 
-def operations() -> tuple[OperationSpec, ...]:
+def _build_operations() -> tuple[OperationSpec, ...]:
     rows = _cli_rows()
     names = set(rows) | set(_MCP_TOOLS) | set(_MCP_RESOURCES)
     result = []
     for name in sorted(names):
         path, parameters = rows.get(name, ("", []))
-        param_by_name = {parameter.name: parameter for parameter in parameters}
+        late = _CLI_PARAMETERS_AFTER_SURFACE_EXTRAS.get(name, ())
+        param_by_name = {
+            parameter.name: parameter for parameter in parameters if parameter.name not in late
+        }
         for _surface_name, surface_params in filter(
             None, (_MCP_TOOLS.get(name), _MCP_RESOURCES.get(name))
         ):
             for parameter_name in surface_params:
                 param_by_name.setdefault(parameter_name, _extra_parameter(parameter_name))
+        for parameter in parameters:
+            if parameter.name in late:
+                param_by_name[parameter.name] = parameter
         parameters = list(param_by_name.values())
         hq_write = (
             name.startswith("hq.") and name not in {_operation_name(p) for p in _HQ_READS}
@@ -919,7 +1050,13 @@ def operations() -> tuple[OperationSpec, ...]:
         secret_material = path in _SECRET_PATHS
         privilege = (
             "privileged"
-            if hq_write or secret_material or name == "host.release-upgrade"
+            # `bh host runtime` (host runtime ADR Decision 9): privileged, so the native
+            # front door always delegates them; Rust ADR A13's exemption for status, switch,
+            # confirm, rollback and prune applies when the native-ownership table lands.
+            if hq_write
+            or secret_material
+            or name == "host.release-upgrade"
+            or path.startswith("host runtime ")
             else (
                 "unprivileged-read"
                 if path in _READ_PATHS or name in _MCP_RESOURCES
@@ -1013,6 +1150,108 @@ def operations() -> tuple[OperationSpec, ...]:
     return tuple(result)
 
 
+# Every module-level declaration ``_build_operations`` reads.  The process-wide snapshot is keyed
+# on their rendered content, so a test that monkeypatches a declaration (``_CLI_ROWS``,
+# ``monkeypatch.setitem(_MCP_TOOLS, ...)``) is rebuilt on the next read without an explicit
+# invalidation, and restoring it reuses a fresh build of the original declaration.
+_CATALOG_INPUT_NAMES = (
+    "JSON_VALUE_ARTIFACT_ID",
+    "HIVE_STATUS_ARTIFACT_ID",
+    "HIVE_SURVEY_ARTIFACT_ID",
+    "HIVE_ONBOARD_ARTIFACT_ID",
+    "HIVE_READY_ARTIFACT_ID",
+    "_CLI_ROWS",
+    "_READ_PATHS",
+    "_HIDDEN_PATHS",
+    "_CLI_PARENT_ROWS",
+    "_CLI_ALIAS_TARGETS",
+    "_SEMANTIC_ALIASES",
+    "_CLI_PARAMETER_MAP",
+    "_PASSTHROUGH_PATHS",
+    "_CLI_PROMPT_POLICY",
+    "_MCP_NOTIFICATION_URIS",
+    "_MCP_COARSE_GRAINED",
+    "_MCP_COMPOSITES",
+    "_SECRET_PATHS",
+    "_HQ_READS",
+    "_OVERRIDE_NAMES",
+    "_MCP_RESOURCE_DIVERGENCE",
+    "_MCP_TOOLS",
+    "_MCP_RESOURCES",
+)
+_catalog_cache: dict[str, Any] = {}
+
+
+def _catalog_inputs_key() -> str:
+    namespace = globals()
+    return repr(tuple(namespace[name] for name in _CATALOG_INPUT_NAMES))
+
+
+def _thaw(value: Any) -> Any:
+    """Copy the JSON-shaped containers of a catalog value; leaves are immutable scalars."""
+    if isinstance(value, dict):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_thaw(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_thaw(item) for item in value)
+    return value
+
+
+def _copy_operation(operation: OperationSpec) -> OperationSpec:
+    return replace(
+        operation,
+        parameters=tuple(
+            replace(parameter, schema=_thaw(parameter.schema)) for parameter in operation.parameters
+        ),
+        constraints=_thaw(operation.constraints),
+        surfaces=_thaw(operation.surfaces),
+    )
+
+
+def _catalog_snapshot() -> tuple[OperationSpec, ...]:
+    """Return the shared catalog build for the current declarations; never hand it out.
+
+    The snapshot owns copies of every container so it shares nothing with the module tables or
+    with any caller.  Module readers here only read it; :func:`operations` returns copies.
+    """
+    key = _catalog_inputs_key()
+    if _catalog_cache.get("key") != key:
+        snapshot = tuple(_copy_operation(operation) for operation in _build_operations())
+        _catalog_cache.clear()
+        _catalog_cache.update(key=key, operations=snapshot, derived={})
+    return _catalog_cache["operations"]
+
+
+def _derived(name: str, compute):
+    """Memoize one value derived from the current snapshot; dropped with the snapshot."""
+    _catalog_snapshot()
+    derived = _catalog_cache["derived"]
+    if name not in derived:
+        derived[name] = compute()
+    return derived[name]
+
+
+def clear_catalog_cache() -> None:
+    """Drop the process-wide catalog snapshot so the next read rebuilds it from scratch."""
+    _catalog_cache.clear()
+
+
+def operations() -> tuple[OperationSpec, ...]:
+    """Return the canonical catalog, built once per process per declaration content.
+
+    Each call returns independent copies, so a caller mutating a projection dict cannot alter
+    the shared snapshot or what any later caller observes.
+    """
+    return tuple(_copy_operation(operation) for operation in _catalog_snapshot())
+
+
+def _operations_by_name() -> dict[str, OperationSpec]:
+    return _derived(
+        "by_name", lambda: {operation.name: operation for operation in _catalog_snapshot()}
+    )
+
+
 class MCPProjectionError(ValueError):
     """The requested operation is not safe and declared for the requested MCP surface."""
 
@@ -1055,7 +1294,7 @@ def _validated_mcp_projection(operation: OperationSpec) -> dict[str, Any]:
 
 
 def _allowlisted_mcp_operation(name: str) -> tuple[OperationSpec, dict[str, Any]]:
-    operation = next((row for row in operations() if row.name == name), None)
+    operation = _operations_by_name().get(name)
     if operation is None:
         raise MCPProjectionError(f"unknown catalog operation {name!r}")
     return operation, _validated_mcp_projection(operation)
@@ -1095,8 +1334,12 @@ def mcp_resource_projection(name: str) -> tuple[str, tuple[str, ...]]:
 
 def mcp_tool_projections() -> dict[str, tuple[str, tuple[str, ...]]]:
     """Materialize the deterministic safe MCP tool inventory from one catalog snapshot."""
+    return dict(_derived("mcp_tool_projections", _build_mcp_tool_projections))
+
+
+def _build_mcp_tool_projections() -> dict[str, tuple[str, tuple[str, ...]]]:
     result = {}
-    for operation in operations():
+    for operation in _catalog_snapshot():
         projection = operation.surfaces.get("mcp")
         if projection and projection.get("tool"):
             result[operation.name] = _tool_projection(
@@ -1113,8 +1356,12 @@ def mcp_tool_composites() -> dict[str, tuple[str, ...]]:
     result is derived from the same validated catalog snapshot as names and signatures so server
     construction never needs a second composite allowlist.
     """
+    return dict(_derived("mcp_tool_composites", _build_mcp_tool_composites))
+
+
+def _build_mcp_tool_composites() -> dict[str, tuple[str, ...]]:
     result = {}
-    for operation in operations():
+    for operation in _catalog_snapshot():
         projection = operation.surfaces.get("mcp")
         if projection and projection.get("tool"):
             validated = _validated_mcp_projection(operation)
@@ -1126,8 +1373,12 @@ def mcp_tool_composites() -> dict[str, tuple[str, ...]]:
 
 def mcp_resource_projections() -> dict[str, tuple[str, tuple[str, ...]]]:
     """Materialize the deterministic safe MCP resource inventory from one catalog snapshot."""
+    return dict(_derived("mcp_resource_projections", _build_mcp_resource_projections))
+
+
+def _build_mcp_resource_projections() -> dict[str, tuple[str, tuple[str, ...]]]:
     result = {}
-    for operation in operations():
+    for operation in _catalog_snapshot():
         projection = operation.surfaces.get("mcp")
         if projection and projection.get("resource"):
             result[operation.name] = _resource_projection(
@@ -1165,7 +1416,7 @@ def mcp_notification_uris(name: str, **parameters: Any) -> tuple[str, ...]:
 def document() -> dict[str, Any]:
     """Return the deterministic language-neutral catalog document."""
     operation_rows = []
-    for operation in operations():
+    for operation in _catalog_snapshot():
         row = asdict(operation)
         row["parameters"] = list(row["parameters"])
         operation_rows.append(row)
@@ -1269,7 +1520,7 @@ from ._registry import (  # noqa: E402
     bind_registered_operation_names as _bind_registered_operation_names,
 )
 
-_bind_registered_operation_names(frozenset(operation.name for operation in operations()))
+_bind_registered_operation_names(frozenset(operation.name for operation in _catalog_snapshot()))
 del _bind_registered_operation_names
 
 

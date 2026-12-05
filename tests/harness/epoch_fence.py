@@ -227,20 +227,41 @@ def remote_fence(cluster: Cluster) -> dict:
     }
 
 
+#: Every read of :func:`local_state` in ONE statement. Each frame query is a full ``bd sql`` or
+#: ``dolt sql`` process (0.1-0.3 s), and the recorder probes a watched frame before and after
+#: every step: six separate reads were about a quarter of the wall time of the
+#: ``test_epoch_fencing_int`` cases profiled for bh-fz61i. Same tables and rows in one
+#: statement; ``JSON_ARRAYAGG`` keeps each read's full row set.
+_LOCAL_STATE = (
+    "SELECT hashof('main') AS main, "
+    "(SELECT JSON_ARRAYAGG(JSON_OBJECT('frame', frame, 'epoch', epoch)) "
+    "FROM bh_writer WHERE id = 1) AS writer, "
+    "(SELECT JSON_ARRAYAGG(epoch) FROM bh_epoch_live) AS live, "
+    "(SELECT JSON_ARRAYAGG(is_merging) FROM dolt_merge_status) AS merging, "
+    "(SELECT JSON_ARRAYAGG(`table`) FROM dolt_conflicts) AS conflicts, "
+    "(SELECT JSON_ARRAYAGG(`table`) FROM dolt_constraint_violations) AS violations"
+)
+
+
+def _aggregated(value) -> list:
+    """A ``JSON_ARRAYAGG`` cell as a list (a driver may hand JSON back as text; none is NULL)."""
+    if value is None:
+        return []
+    return json.loads(value) if isinstance(value, str) else list(value)
+
+
 def local_state(frame: Frame) -> dict:
     """The frame's own view: writer row, live epoch, open merge, conflicts and violations."""
-    writer = frame.query("SELECT frame, epoch FROM bh_writer WHERE id = 1")
-    live = frame.query("SELECT epoch FROM bh_epoch_live")
-    merging = frame.query("SELECT is_merging FROM dolt_merge_status")
+    (row,) = frame.query(_LOCAL_STATE)
+    writer = _aggregated(row["writer"])
+    merging = _aggregated(row["merging"])
     return {
-        "main": frame.local_main(),
+        "main": row["main"],
         "writer": (writer[0]["frame"], int(writer[0]["epoch"])) if writer else None,
-        "live": sorted(int(row["epoch"]) for row in live),
-        "merging": bool(merging and merging[0]["is_merging"] not in (0, False, "0", "false")),
-        "conflicts": sorted(r["table"] for r in frame.query("SELECT `table` FROM dolt_conflicts")),
-        "violations": sorted(
-            r["table"] for r in frame.query("SELECT `table` FROM dolt_constraint_violations")
-        ),
+        "live": sorted(int(epoch) for epoch in _aggregated(row["live"])),
+        "merging": bool(merging and merging[0] not in (0, False, "0", "false")),
+        "conflicts": sorted(_aggregated(row["conflicts"])),
+        "violations": sorted(_aggregated(row["violations"])),
     }
 
 

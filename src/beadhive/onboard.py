@@ -41,7 +41,7 @@ from typing import Any, NamedTuple
 import typer
 
 from . import bd as bd_mod
-from . import jsonout, registry, safety, store_identity, store_locator
+from . import config, jsonout, registry, safety, store_identity, store_locator
 from . import plugins as _plugins
 from .storage_migrate import SHARED_SERVER_CONFIG_KEY, SHARED_SERVER_FLAG
 from .storage_migrate import origin_has_dolt_data as _probe_origin_has_dolt_data
@@ -119,11 +119,15 @@ class OnboardPlan:
     skipped_checks: list[str] = field(default_factory=list)
     steps_run: list[str] = field(default_factory=list)
     registered: bool = False
+    published: bool = False  # bh-buaij: the bead database was pushed before registration
     installers_run: list[str] = field(default_factory=list)
     hub_synced: bool = False
     warnings: list[str] = field(default_factory=list)  # fenced step failures (non-fatal)
     prefix: str = ""
     kind: str = ""
+    # bh-sj2bf: the local_only reason this run registered (push-denied | opt-in | external),
+    # "" when the registration is replicated or unchanged. Text/warnings only (no JSON field).
+    local_only: str = ""
 
     @property
     def failures(self) -> list[CheckResult]:
@@ -180,6 +184,11 @@ class Ctx:
     # `--hub-sync`, the pre-bh-d5jhc.1 behavior); False = skip the hub step entirely (`hive
     # init`'s default, or explicit `--no-hub-sync`).
     hub_sync: bool | None = False
+    # bh-sj2bf: explicit --local-only (reason opt-in): register this hive local-only to this
+    # host, unset sync.remote and skip publication even when push access is confirmed.
+    local_only: bool = False
+    # bh-sj2bf rollout floor: waive frames whose release is unknown (never an older release).
+    allow_unknown_readers: bool = False
     # ---- derived once by _ensure_derived, read by checks + actions ----
     existing: Any = None
     # The bead-store project id `hive.adopt_existing` read (or the registry recorded), "" when
@@ -194,6 +203,7 @@ class Ctx:
     reconfigure: bool = False
     furnish_explicit: bool = False  # declared this invocation (flag or installer) vs sticky
     _derived: bool = False
+    _local_only_reason: str | None = None  # memo of _local_only_reason (None = not computed)
 
     @property
     def base(self) -> Path:
@@ -806,11 +816,169 @@ def _chk_furnish_needs_ownership(ctx: Ctx) -> tuple[bool, str]:
     _ensure_derived(ctx)
     if not (ctx.furnish and ctx.furnish_explicit):
         return True, "ok"
-    if registry.has_push_access(ctx.provider, ctx.org, ctx.repo):
+    if _push_access(ctx).state == registry.PUSH_CONFIRMED:
         return True, f"push access to {ctx.org}/{ctx.repo} confirmed"
     return False, (
         f"no confirmed push access to {ctx.org}/{ctx.repo} — only the hive's owner may "
         "furnish it (drop --furnish/--claude/--agents/--skills for a zero-footprint onboard)"
+    )
+
+
+def _push_access(ctx: Ctx) -> registry.PushAccess:
+    """The tri-state push-access answer for this hive (bh-9eua2), normalized so a legacy bool
+    answer (True = confirmed, False = denied) still reads as a `PushAccess`."""
+    ans = registry.has_push_access(ctx.provider, ctx.org, ctx.repo)
+    if isinstance(ans, registry.PushAccess):
+        return ans
+    return registry.PushAccess(registry.PUSH_CONFIRMED if ans else registry.PUSH_DENIED)
+
+
+#: what an UNKNOWN push-access probe means, by cause category (named in the refusal)
+_UNKNOWN_CAUSES = {
+    registry.CAUSE_GH_MISSING: ("gh is not on PATH", "install gh and run `gh auth login`"),
+    registry.CAUSE_PROBE_FAILED: (
+        "the gh probe for viewerPermission failed",
+        "check `gh auth status` / network access",
+    ),
+    registry.CAUSE_UNPARSEABLE: (
+        "the gh probe returned an unparseable or unrecognised answer",
+        "check `gh repo view --json viewerPermission` by hand",
+    ),
+    registry.CAUSE_NO_PROBE: (
+        "provider has no push-access probe",
+        "only github hives can be probed",
+    ),
+}
+PUSH_ACCESS_CHECK_ID = "push-access-confirmed"
+
+
+def _push_access_applies(ctx: Ctx) -> bool:
+    """Only a fresh store (no `.beads/` yet) of a non-external hive: an external hive is
+    pull-only and never publishes; an initialized store is not re-guarded."""
+    _ensure_derived(ctx)
+    return ctx.kind != "external" and not (ctx.base / ".beads").exists()
+
+
+def _chk_push_access_known(ctx: Ctx) -> tuple[bool, str]:
+    """Refuse a fleet-registering onboard whose push access cannot be CONFIRMED or DENIED
+    (bh-9eua2): an unknown answer used to silently take the denied path (unset sync.remote,
+    local store) yet still register the hive fleet-wide. confirmed and denied pass untouched.
+    Overridable: `--skip-check push-access-confirmed` knowingly accepts the local path (the
+    beads remote is then left unset, exactly as for a denied hive — bh-dhl6 still holds)."""
+    _ensure_derived(ctx)
+    ans = _push_access(ctx)
+    if ans.state != registry.PUSH_UNKNOWN:
+        return True, f"push access {ans.state}"
+    what, remedy = _UNKNOWN_CAUSES.get(ans.cause, ("push access could not be probed", "retry"))
+    return False, (
+        f"cannot confirm push access to {ctx.org}/{ctx.repo} ({ans.cause}: {what}) — "
+        f"remedy: {remedy} and retry; or pass --skip-check {PUSH_ACCESS_CHECK_ID} to "
+        "onboard it knowingly as a local-only hive (beads remote left unset)"
+    )
+
+
+# ---- local-only hives (bh-sj2bf, docs/design/local-only-hives.md) ----------
+
+
+def _local_only_reason(ctx: Ctx) -> str:
+    """The ``local_only.reason`` this onboard will register, or "" (replicated / unchanged).
+
+    Only a FIRST onboard (no registry entry yet) writes the marker; a re-registration carries
+    an existing one (it is not register-owned) and an existing unpublished registration is
+    `bh hive repair --local-only`'s job. In order: ``external`` (an external hive is never
+    published), ``opt-in`` (explicit ``--local-only``), then — for a fresh store the push guard
+    will leave without a beads remote, when origin carries no ``refs/dolt/data`` to bootstrap
+    from — ``push-denied`` (a definite denied probe) or ``opt-in`` (an unknown probe the operator
+    accepted with ``--skip-check push-access-confirmed``). Memoized: checks and the register
+    action agree on one answer computed before any mutation."""
+    if ctx._local_only_reason is not None:
+        return ctx._local_only_reason
+    _ensure_derived(ctx)
+    reason = ""
+    if ctx.existing is None:
+        if ctx.kind == "external":
+            reason = registry.LOCAL_ONLY_EXTERNAL
+        elif ctx.local_only:
+            reason = registry.LOCAL_ONLY_OPT_IN
+        elif not (ctx.base / ".beads").exists():
+            state = _push_access(ctx).state
+            if state != registry.PUSH_CONFIRMED and not _origin_has_dolt_data(ctx):
+                reason = (
+                    registry.LOCAL_ONLY_PUSH_DENIED
+                    if state == registry.PUSH_DENIED
+                    else registry.LOCAL_ONLY_OPT_IN
+                )
+    ctx._local_only_reason = reason
+    return reason
+
+
+LOCAL_ONLY_OWNER_CHECK_ID = "local-only-owner"
+
+
+def _chk_local_only_owner(ctx: Ctx) -> tuple[bool, str]:
+    """Refuse onboarding a local-only hive on a host that does not own it (R6) — never
+    overridable. Evaluated in ``resolve``, before ``clone`` and ``bd-init``, so a refused
+    onboard clones nothing and creates no database. Reads the existing fleet registry entry
+    directly (the derivation has not run yet)."""
+    from . import host
+
+    entry = registry.find_entry(ctx.cfg, ctx.provider, ctx.org, ctx.repo) if ctx.cfg else None
+    marker = registry.local_only_of(entry)
+    if marker is None:
+        return True, "not local-only"
+    owner = marker["owner_host"]
+    if owner == host.host_id_or_none():
+        return True, f"local-only to this host ({marker['reason']})"
+    tail = (
+        "External hives are never replicated; work on that host."
+        if marker["reason"] == registry.LOCAL_ONLY_EXTERNAL
+        else "Work on that host, or have its owner run "
+        f"`bh hive replicate {entry.get('prefix', '')}` once it has push access."
+    )
+    return False, (
+        f"{ctx.org}/{ctx.repo} (prefix {entry.get('prefix', '')}) is local-only on host "
+        f"{registry.host_label(owner)} ({owner}): its bead database exists only there and was "
+        "never published. Onboarding here would create a second, divergent database under the "
+        f"same prefix. {tail}"
+    )
+
+
+def _chk_local_only_first_onboard(ctx: Ctx) -> tuple[bool, str]:
+    """``--local-only`` declares a FIRST onboard's registration; it never rewrites an existing
+    replicated one (that is ``bh hive repair --local-only --yes``)."""
+    entry = registry.find_entry(ctx.cfg, ctx.provider, ctx.org, ctx.repo) if ctx.cfg else None
+    if entry is None or registry.local_only_of(entry) is not None:
+        return True, "first onboard" if entry is None else "already local-only"
+    return False, (
+        f"--local-only applies to a first onboard: {ctx.org}/{ctx.repo} is already registered "
+        "as replicated; record an existing unpublished registration with "
+        "`bh hive repair --local-only --yes` on the host that holds its store"
+    )
+
+
+def _will_be_local_only(ctx: Ctx) -> bool:
+    return bool(_local_only_reason(ctx))
+
+
+def _chk_local_only_host_id(ctx: Ctx) -> tuple[bool, str]:
+    """A local-only registration records this host's ``host_id`` — never an empty owner."""
+    from . import host
+
+    if host.host_id_or_none():
+        return True, "host.yaml host_id readable"
+    return False, (
+        "this onboard registers a local-only hive owned by this host, but host.yaml (the "
+        f"host_id) is missing or unreadable — run `{config.BINARY_ALIAS} config init` to mint it"
+    )
+
+
+def _chk_local_only_readers(ctx: Ctx) -> tuple[bool, str]:
+    """Rollout floor (R3): never write ``local_only`` while a frame cannot read it."""
+    from . import local_only_rollout
+
+    why = local_only_rollout.refusal(allow_unknown_readers=ctx.allow_unknown_readers)
+    return (why is None), why or (
+        f"every measured frame reads local_only (>= {local_only_rollout.MIN_LOCAL_ONLY_READER})"
     )
 
 
@@ -948,7 +1116,10 @@ def _act_bd_init(ctx: Ctx) -> None:
     from . import hive  # via hive.run so it honors the same run binding hive.init used
 
     _ensure_derived(ctx)
-    if (ctx.base / ".beads").exists():
+    stores_entry = _partitioned_entry(ctx)
+    descriptor = _hq_remote_descriptor(ctx)
+    tracked_scaffold = (ctx.base / ".beads").exists()
+    if tracked_scaffold and not _internal_store_missing(ctx, descriptor):
         # ponytail: idempotent — skip bd init so re-runs (e.g. to add --skills) never abort.
         # Never touches dolt_mode: an already-initialized hive (embedded or otherwise) is left
         # in its current storage mode; only the local backup-artifact ignore rules are healed.
@@ -957,13 +1128,101 @@ def _act_bd_init(ctx: Ctx) -> None:
         typer.echo("ℹ beads already initialized — skipping bd init.")
         hive._ensure_bd_backup_gitignored(ctx.base)
         _configure_auto_export(ctx)
+        if stores_entry is not None:  # a partitioned hive may still lack its public store
+            _bootstrap_stores(ctx, stores_entry, descriptor=descriptor)
         return
     env = dict(os.environ, BD_NON_INTERACTIVE="1")
-    if store_identity.adopt_existing_enabled(ctx.cfg) and _origin_has_dolt_data(ctx):
-        # hive.adopt_existing (bh-m2irb): origin already carries this hive's store, so attach
-        # to it whatever the footprint — minting a fresh one (the furnished branch below) would
-        # fork the hive's history on a fresh host.
-        _bootstrap_adopted(ctx, env)
+    # ONE ordered flow (bh-rz379). The operational store comes first: from the HQ
+    # dolt-remote-descriptor/v1 when the hive declares one — HQ policy wins BEFORE any Git-origin
+    # probe (bh-b1scz.6), so a managed private hive never bootstraps from the code repository's
+    # public refs/dolt/data — else today's mint / origin-bootstrap chain. A partitioned hive
+    # (bh-lniwf.4) runs the same two steps through `store_bootstrap`'s phase order, which then
+    # initialises the public store; its internal phase delegates the clone to the HQ bootstrap
+    # below, so there is exactly one clone path and no double clone.
+    hq_sourced = False
+
+    def operational_store() -> None:
+        nonlocal hq_sourced
+        if descriptor is not None:
+            _bootstrap_from_hq_remote(ctx, descriptor, env)
+            hq_sourced = True
+        else:
+            _bootstrap_from_origin_or_mint(ctx, env)
+
+    if tracked_scaffold:
+        typer.echo(
+            "• beads: .beads/ is checked-out scaffolding without its store — "
+            "cloning from the HQ remote."
+        )
+    if stores_entry is None:
+        operational_store()
+    else:
+        _bootstrap_stores(
+            ctx,
+            stores_entry,
+            descriptor=descriptor,
+            legacy=operational_store,
+            # `.beads/` here is only checked-out scaffolding, never a store (bh-ky918).
+            internal_present=False if tracked_scaffold else None,
+        )
+        hq_sourced = hq_sourced or descriptor is not None
+    # One call site for every fresh-store path above (never reached by the existing-hive skip
+    # branch): persist dolt_mode for real. Automatic Dolt backup stays at bd's shared-server
+    # default (off); opting into a backup is an explicit operator decision.
+    _ensure_server_mode_persisted(ctx)
+    hive._ensure_bd_backup_gitignored(ctx.base)
+    _configure_auto_export(ctx)
+    if not hq_sourced:  # an HQ-declared remote is never the Git origin's (bh-dhl6 guard)
+        _guard_beads_remote(ctx)
+
+
+def _internal_store_missing(ctx: Ctx, descriptor) -> bool:
+    """True when `.beads/` is present but the internal store behind it is demonstrably absent
+    and the hive's HQ descriptor can supply it (bh-ky918).
+
+    A furnished hive TRACKS `.beads/` scaffolding (config.yaml, metadata.json, ...), so on a
+    new host a plain `git clone` already has `.beads/` while the server-mode database does not
+    exist; the `.beads`-exists skip would call that "initialized" and every bd verb would then
+    fail with `database not found`. Narrowest correct predicate, chosen over a blanket
+    store-presence probe so the wide hermetic-test convention (a pre-created `.beads/` means
+    "skip bd") keeps holding: it is only true when ALL of these hold --
+    * the hive declares an HQ descriptor (otherwise there is nothing bh may clone from, and
+      the origin-bootstrap path is exactly what this must never reach);
+    * `.beads/metadata.json` records `dolt_mode: "server"` -- an embedded store lives inside
+      `.beads/` (moving it is `bh hive migrate-storage`'s job), and a bare `.beads/` with no
+      recorded mode (the hermetic-test convention, or an interrupted init) is left alone;
+    * bd is not pointed at a remote server (`BEADS_DOLT_SERVER_HOST` non-local): the shared
+      server's data directory cannot be probed from here, so presence is assumed;
+    * the shared server's on-disk database (`store_locator.has_direct_server_database`, a pure
+      filesystem probe: never starts a server) is absent.
+    Trade-off: a filesystem probe cannot see a server whose data dir differs from
+    `BEADS_SHARED_SERVER_DIR`; in that case we assume present (today's behaviour) rather than
+    risk a clone over a live database."""
+    if descriptor is None or store_locator.dolt_mode(ctx.base) != "server":
+        return False
+    if os.environ.get("BEADS_DOLT_SERVER_HOST", "") not in {"", "127.0.0.1", "localhost", "::1"}:
+        return False
+    database = store_locator.server_database(ctx.base, ctx.prefix or "")
+    if not database:
+        return False
+    return not store_locator.has_direct_server_database(database)
+
+
+def _bootstrap_from_origin_or_mint(ctx: Ctx, env: dict) -> None:
+    """Today's no-HQ-policy path: when origin already carries refs/dolt/data the store is
+    bootstrapped from it — furnished or zero-footprint alike (bh-pjhwe: a furnished hive used to
+    mint a fresh store over existing remote history, which the publish step then skipped, so the
+    two diverged unreconciled) — else a furnished hive mints and a zero-footprint hive mints with
+    zero tracked footprint."""
+    from . import hive
+
+    if _origin_has_dolt_data(ctx):
+        if store_identity.adopt_existing_enabled(ctx.cfg):
+            # hive.adopt_existing (bh-m2irb): the same replica bootstrap, then the store's
+            # identity is verified against the one the registration adopted.
+            _bootstrap_adopted(ctx, env)
+        else:
+            _bootstrap_from_origin(ctx, env)
     elif ctx.furnish:
         bd_init = [
             "bd",
@@ -979,27 +1238,6 @@ def _act_bd_init(ctx: Ctx) -> None:
         # A bare `bd init` (no --remote) always MINTS a fresh store — the shape bh-u562.1
         # Finding 7 measured as reproducing the GH#2455 dirty-config bug under any server mode.
         _bypass_gh2455_dirty_config(ctx)
-    elif _origin_has_dolt_data(ctx):
-        typer.echo("• beads: bootstrapping from origin refs/dolt/data (zero-footprint)")
-        # `bd bootstrap` has no --shared-server flag of its own (unlike `bd init`) — activate
-        # the same target mode via bd's own env var (measured, this bead: a FRESH bootstrap
-        # persists `dolt_mode: "server"` into metadata.json from this alone, same as a fresh
-        # `bd init --shared-server` does — the metadata-drift bh-areg.4 found is specific to
-        # `--reinit-local` re-initializing an EXISTING local store, not this clone-from-origin
-        # path; `_ensure_server_mode_persisted` below still re-asserts it defensively).
-        _run_bd_mint(
-            ["bd", "bootstrap", "--non-interactive"],
-            ctx,
-            env=dict(env, BEADS_DOLT_SHARED_SERVER="1"),
-        )
-        # No GH#2455 bypass here, deliberately: `bd bootstrap`'s sync-from-origin action calls
-        # the SAME clone primitive as `bd init --remote` (bd source: cmd/bd/bootstrap.go's
-        # executeSyncAction -> cloneFromRemote, shared verbatim with cmd/bd/init.go's --remote
-        # handling) — the exact recipe bh-u562.1 Finding 7 measured as producing a clean
-        # `dolt_status` on every server mode, because a clone pulls an already-committed dolt
-        # history rather than minting a fresh one. Re-verified for this bead against a real
-        # git-backed origin in shared-server mode: `dolt_status` was `[]` immediately after
-        # bootstrap. A bare, non-clone `bd init` is what reproduces the bug; bootstrap never is.
     else:
         bd_init = [
             "bd",
@@ -1019,35 +1257,444 @@ def _act_bd_init(ctx: Ctx) -> None:
             )
         # Same reasoning as the furnished branch above: a bare `bd init` mints a fresh store.
         _bypass_gh2455_dirty_config(ctx)
-    # One call site for all three fresh-mint paths above (never reached by the existing-hive
-    # skip branch): persist dolt_mode for real. Automatic Dolt backup stays at bd's shared-server
-    # default (off); opting into a backup is an explicit operator decision.
-    _ensure_server_mode_persisted(ctx)
-    hive._ensure_bd_backup_gitignored(ctx.base)
-    _configure_auto_export(ctx)
-    _guard_beads_remote(ctx)
+
+
+def _bootstrap_from_origin(ctx: Ctx, env: dict) -> str | None:
+    """Replica bootstrap from origin's refs/dolt/data — the second-host case (bh-pjhwe).
+
+    Three things a busy executor needs that a bare `bd bootstrap` does not give it:
+
+    * the database is NAMED from the registered prefix before bd reads metadata
+      (`_stamp_clone_identity`, the HQ-clone path's own stamp): a zero-footprint clone carries no
+      metadata, so bd otherwise lands it on its generic default — a name another hive already
+      uses on the shared server (bh-g5ujg / bh-fnn3d);
+    * the shared server is started when nothing answers yet (`bd bootstrap` never auto-starts
+      it), and running servers are never stopped or restarted;
+    * bd's exclusive shared-Dolt gate, which every other hive's live bd server holds shared, is
+      taken within bd's own bounded window — and, for a database that does not exist yet,
+      bypassed rather than waited on (`replica_bootstrap.run_through_gate`).
+
+    `bd bootstrap` has no --shared-server flag of its own (unlike `bd init`) — the target mode is
+    activated via bd's own env var (measured: a FRESH bootstrap persists `dolt_mode: "server"`
+    from this alone; `_ensure_server_mode_persisted` still re-asserts it defensively).
+
+    No GH#2455 bypass here, deliberately: `bd bootstrap`'s sync-from-origin action calls the
+    SAME clone primitive as `bd init --remote` (bd source: cmd/bd/bootstrap.go's
+    executeSyncAction -> cloneFromRemote) — the exact recipe bh-u562.1 Finding 7 measured as
+    producing a clean `dolt_status` on every server mode, because a clone pulls an
+    already-committed dolt history rather than minting a fresh one."""
+    from . import hive, replica_bootstrap
+
+    shape = "furnished" if ctx.furnish else "zero-footprint"
+    typer.echo(f"• beads: bootstrapping from origin refs/dolt/data ({shape})")
+    database = _stamp_clone_identity(ctx)
+    _start_shared_server_for_clone(ctx)
+
+    def attempt(attempt_env: dict):
+        res = bd_mod.run(
+            ["bootstrap", "--non-interactive"],
+            ctx.base,
+            env=attempt_env,
+            capture=True,
+            hive_aware=False,
+            pin_process_cwd=True,
+        )
+        _echo_captured(res)  # bd's own progress/error output, verbatim (never paraphrased)
+        return res
+
+    res = replica_bootstrap.run_through_gate(
+        attempt,
+        dict(env, BEADS_DOLT_SHARED_SERVER="1"),
+        database,
+        note=lambda line: typer.echo(line, err=True),
+    )
+    if getattr(res, "returncode", 1) != 0:
+        hive.cleanup_failed_bd_init(ctx.base)
+        typer.echo(
+            "✗ beads: replica bootstrap did not complete — bd's error is above. The working "
+            "tree has been cleaned up; no bd server was stopped. Re-run onboarding once the "
+            "cause is resolved.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if database:  # recorded, never re-derived (bh-g5ujg); bd's bootstrap drops the key
+        store_locator.ensure_server_database_persisted(ctx.base, database)
+    # `bd bootstrap` writes no ignore rules at all, so `.beads/` and bd's root gate lock would
+    # leave a zero-footprint checkout dirty — the HQ clone path's own exclusion step.
+    _exclude_clone_footprint(ctx)
+    return database
+
+
+def _echo_captured(res) -> None:
+    """Replay a captured bd invocation's stdout/stderr unchanged, each to its own stream."""
+    out = getattr(res, "stdout", "") or ""
+    err = getattr(res, "stderr", "") or ""
+    if out:
+        typer.echo(out, nl=not out.endswith("\n"))
+    if err:
+        typer.echo(err, err=True, nl=not err.endswith("\n"))
+
+
+def _partitioned_entry(ctx: Ctx):
+    """The HQ-declared entry for this hive when it declares `stores` (bh-lniwf.2), else None.
+
+    Read BEFORE registration: a managed hive's entry exists in fleet config ahead of the host
+    onboarding it, and that declaration is what must win over origin auto-detection. A hive
+    without `stores` returns None and onboarding is byte-for-byte unchanged."""
+    from . import store_target
+
+    if ctx.cfg is None:
+        return None
+    entry = registry.find_entry(ctx.cfg, ctx.provider, ctx.org, ctx.repo)
+    if entry is None or entry.get("stores") is None:
+        return None
+    try:
+        store_target.configured_stores(entry)
+    except store_target.StoreConfigInvalid as e:
+        typer.echo(f"✗ beads: {e}", err=True)
+        raise typer.Exit(1) from None
+    return entry
+
+
+def _bootstrap_stores(
+    ctx: Ctx, entry, *, descriptor=None, legacy=None, internal_present: bool | None = None
+) -> None:
+    """Run the partitioned-store phases (store_bootstrap) in their one order: the internal
+    store first — cloned from the hive's HQ descriptor through `_bootstrap_from_hq_remote`
+    (credentials, seeding, redaction, registration) when one is declared and the store is
+    absent, else `legacy` — then the public store, minted at its detached path and given its
+    own nested remote when it declares one. A failure names its phase and exits; the other store
+    and the config are left untouched, so a re-run resumes idempotently."""
+    from . import store_bootstrap, store_target
+
+    def clone_internal(phase, url: str) -> None:
+        if descriptor is None or descriptor.name != phase.remote or descriptor.url != url:
+            raise store_bootstrap.RemoteUnresolved(
+                store_bootstrap.PHASE_INTERNAL,
+                f"internal store remote {phase.remote!r} is not the hive's HQ dolt_remote — "
+                "refusing to fall back to the code origin",
+            )
+        _bootstrap_from_hq_remote(ctx, descriptor, dict(os.environ, BD_NON_INTERACTIVE="1"))
+
+    try:
+        phases = store_bootstrap.execute_bootstrap(
+            entry,
+            legacy=legacy,
+            internal_present=internal_present,
+            clone_internal=clone_internal,
+            register_public=lambda phase, url: _register_public_remote(ctx, entry, phase, url),
+        )
+    except (store_bootstrap.BootstrapError, store_target.StoreResolutionError) as e:
+        # A store that cannot even be planned (e.g. a public path inside the checkout) is
+        # refused before any phase runs: nothing was created.
+        typer.echo(f"✗ beads: {e}", err=True)
+        raise typer.Exit(1) from None
+    for phase in phases:
+        if phase.mutates:
+            typer.echo(f"• beads: {phase.name} → {phase.target.beads_dir} ({phase.target.scope})")
+
+
+def _register_public_remote(ctx: Ctx, entry, phase, url: str) -> None:
+    """Register a public store's own nested descriptor (bh-rz379) on its fresh mint, with that
+    descriptor's host credentials. Raises with a redacted reason; store_bootstrap discards the
+    mint and names the public phase."""
+    from . import dolt_remote, dolt_remote_credentials, engine, store_target
+
+    nested = store_target.configured_stores(entry).public.dolt_remote
+    target = dolt_remote.classify(url)
+    if not target.allows(dolt_remote.RemoteOp.ADD):
+        raise RuntimeError(f"{target.redacted}: {target.error or target.capabilities.note}")
+    creds = dolt_remote_credentials.resolve(target, nested.credentials, ctx.cfg)
+    if not creds.ok:
+        raise RuntimeError(f"credentials: {creds.missing}")
+    added = engine.get_engine(ctx.cfg).add_remote(
+        phase.target.store_root, str(phase.remote), url, extra_env=creds.env
+    )
+    if added.returncode:
+        tail = (getattr(added, "stderr", "") or "").strip().splitlines()
+        raise RuntimeError(tail[-1] if tail else f"exit {added.returncode}")
+    typer.echo(f"• beads: public remote {phase.remote} → {target.redacted}")
+
+
+#: Explicit, per-invocation operator intent to SEED an empty HQ remote while onboarding. Its
+#: value must name the hive being onboarded (prefix or provider/org/repo), so a stale export
+#: cannot seed a different hive. A failed clone is never read as "empty" (ADR, "Bootstrap from a
+#: descriptor"); only this names the empty case.
+SEED_REMOTE_ENV = "BH_ONBOARD_SEED_REMOTE"
+
+
+def _hq_remote_descriptor(ctx: Ctx):
+    """The hive's HQ ``dolt_remote`` descriptor, or None (no policy: today's behaviour)."""
+    from .modules.config.contracts import DoltRemoteDescriptor
+
+    if not ctx.cfg:
+        return None
+    entry = registry.find_entry(ctx.cfg, ctx.provider, ctx.org, ctx.repo)
+    raw = (entry or {}).get("dolt_remote")
+    return DoltRemoteDescriptor(**dict(raw)) if raw else None
+
+
+def _seed_requested(ctx: Ctx) -> bool:
+    wanted = (os.environ.get(SEED_REMOTE_ENV) or "").strip()
+    return bool(wanted) and wanted in {ctx.prefix, ctx.hive}
+
+
+def _hq_remote_failed(ctx: Ctx, phase: str, detail: str, *, cleanup: bool) -> None:
+    from . import hive
+
+    if cleanup:
+        hive.cleanup_failed_bd_init(ctx.base)
+    typer.echo(f"✗ beads: HQ remote bootstrap failed (phase: {phase}) — {detail}", err=True)
+    typer.echo(
+        "  Nothing was cloned over or deleted: the HQ declaration is unchanged and this "
+        "checkout holds no partial store, so re-running onboarding is safe.",
+        err=True,
+    )
+    raise typer.Exit(1)
+
+
+def _bootstrap_from_hq_remote(ctx: Ctx, descriptor, env: dict) -> None:
+    """Materialise the store from the HQ-declared remote instead of the Git origin.
+
+    Populated remote: ``Engine.clone_remote`` (full history through ``bd bootstrap``). A clone
+    failure — empty, missing, unauthorised or unreachable alike — stops here, names its phase and
+    leaves nothing behind. Empty remote: only with ``BH_ONBOARD_SEED_REMOTE=<this hive>``, a
+    fresh store is minted, registered and pushed; a remote that turns out to hold data rejects
+    that push as a non-fast-forward (never forced)."""
+    from . import dolt_remote, dolt_remote_credentials, engine, hive, replica_bootstrap
+
+    target = dolt_remote.classify(descriptor.url)  # onboarding lands on server mode
+    shown = f"{descriptor.name} → {target.redacted} ({target.family.value})"
+    if not target.allows(dolt_remote.RemoteOp.CLONE):
+        _hq_remote_failed(
+            ctx, "preflight", f"{shown}: {target.error or target.capabilities.note}", cleanup=False
+        )
+    creds = dolt_remote_credentials.resolve(target, descriptor.credentials, ctx.cfg)
+    if not creds.ok:
+        _hq_remote_failed(ctx, "credentials", creds.missing, cleanup=False)
+    eng = engine.get_engine(ctx.cfg)
+    server_env = dict(env, BEADS_DOLT_SHARED_SERVER="1")
+    if not _seed_requested(ctx):
+        typer.echo(f"• beads: cloning full history from the HQ remote {shown}")
+        scaffold = _internal_store_missing(ctx, descriptor)  # BEFORE the stamp writes metadata
+        database = _stamp_clone_identity(ctx)
+        _start_shared_server_for_clone(ctx)
+        extra = {"tracked_scaffold": True} if scaffold else {}
+        # bd's exclusive shared-Dolt gate within bd's own bounded window, bypassed for a
+        # database that does not exist yet — never by stopping other hives' bd servers (bh-pjhwe).
+        cloned = replica_bootstrap.run_through_gate(
+            lambda attempt_env: eng.clone_remote(
+                ctx.base, descriptor.url, env=attempt_env, extra_env=creds.env, **extra
+            ),
+            server_env,
+            database,
+            note=lambda line: typer.echo(line, err=True),
+        )
+        if cloned.returncode:
+            tail = (getattr(cloned, "stderr", "") or "").strip().splitlines()
+            reason = (tail[-1] if tail else f"exit {cloned.returncode}").replace(
+                descriptor.url, target.redacted
+            )
+            _hq_remote_failed(
+                ctx,
+                "clone",
+                f"{reason}. A failed clone is never treated as an empty remote; if this remote "
+                f"is verified EMPTY, re-run with {SEED_REMOTE_ENV}={ctx.prefix or ctx.hive} to "
+                "seed it from a fresh store",
+                cleanup=True,
+            )
+        if scaffold:
+            # The team's committed scaffolding stays authoritative: bd re-serialises
+            # metadata.json (key order, project_id) and the engine's one-call hint touches
+            # config.yaml, which would leave the tracked tree dirty. The database name needs no
+            # `dolt_server_database` key here: a server-mode hive resolves it from the tracked
+            # `dolt_database` (store_locator.server_database, grandfathered).
+            hive.restore_tracked_beads(ctx.base)
+        elif database:  # recorded, never re-derived (bh-g5ujg); bd's bootstrap drops the key
+            store_locator.ensure_server_database_persisted(ctx.base, database)
+        _exclude_clone_footprint(ctx)
+        if descriptor.name != "origin":
+            _register_hq_remote(ctx, eng, descriptor, target, creds, shown)
+            bootstrap_origin = eng.get_remote(ctx.base, "origin")
+            if bootstrap_origin and dolt_remote.same_remote(bootstrap_origin.url, descriptor.url):
+                eng.remove_remote(ctx.base, "origin")
+            _drop_code_origin_registration(ctx, eng, descriptor)
+        return
+    typer.echo(
+        f"• beads: seeding the empty HQ remote {shown} from a fresh store ({SEED_REMOTE_ENV})"
+    )
+    bd_init = [
+        "bd",
+        "init",
+        "--prefix",
+        ctx.prefix,
+        SHARED_SERVER_FLAG,
+        "--skip-agents",
+        "--skip-hooks",
+        "--init-if-missing",
+        # bd init auto-detects the Git origin and CLONES its refs/dolt/data when present, so a
+        # bare init could "seed" the HQ remote with the code origin's (public or legacy) corpus
+        # (bh-wy2ia). Naming the verified-empty descriptor URL makes bd consult it instead of
+        # the origin: empty remote -> fresh mint, the origin ref is never read.
+        "--remote",
+        descriptor.url,
+    ]
+    if not ctx.furnish:
+        bd_init.insert(4, "--setup-exclude")
+    _run_bd_mint(bd_init + ["--non-interactive"], ctx, env=dict(env, **creds.env))
+    if not ctx.furnish and hive._relocate_bd_gitignore(ctx.base):
+        # Zero-footprint, as on the no-HQ mint path: bd's stray root .gitignore would leave the
+        # checkout dirty, and a dirty checkout refuses `bh hive sync remotes --push`.
+        typer.echo(
+            "• beads: relocated bd's .gitignore block into .git/info/exclude (zero-footprint)"
+        )
+    _bypass_gh2455_dirty_config(ctx)
+    # bd init wires the Git origin as `origin` when it can; a brand-new store has no history
+    # to protect, and HQ policy outranks that probe, so the declared name is re-pointed.
+    bd_mod.run(["config", "unset", "sync.remote"], ctx.base, capture=True)
+    wired = eng.get_remote(ctx.base, descriptor.name)
+    if wired is not None and not dolt_remote.same_remote(wired.url, descriptor.url):
+        replaced = eng.replace_remote(
+            ctx.base, descriptor.name, descriptor.url, extra_env=creds.env
+        )
+        if replaced.returncode:
+            _hq_remote_failed(ctx, "register", f"{shown}: could not register", cleanup=True)
+    else:
+        _register_hq_remote(ctx, eng, descriptor, target, creds, shown)
+    if descriptor.name != "origin":
+        # `bd init --remote` registers the descriptor URL under bd's own name `origin`.
+        bootstrap_origin = eng.get_remote(ctx.base, "origin")
+        if bootstrap_origin and dolt_remote.same_remote(bootstrap_origin.url, descriptor.url):
+            eng.remove_remote(ctx.base, "origin")
+    _drop_code_origin_registration(ctx, eng, descriptor)
+    pushed = eng.push_state(
+        ctx.base,
+        message="seed HQ-declared remote",
+        remote=descriptor.name,
+        extra_env=dict(creds.env),
+    )
+    if pushed.returncode:
+        tail = (getattr(pushed, "stderr", "") or "").strip().splitlines()
+        reason = (tail[-1] if tail else f"exit {pushed.returncode}").replace(
+            descriptor.url, target.redacted
+        )
+        _hq_remote_failed(
+            ctx,
+            "seed-push",
+            f"{reason}. A remote that already holds data rejects a seed; clone it instead",
+            cleanup=True,
+        )
+
+
+def _exclude_clone_footprint(ctx: Ctx) -> None:
+    """Keep a zero-footprint HQ clone zero-footprint. Unlike `bd init --setup-exclude`, the
+    `bd bootstrap` clone leaves `.beads/` and bd's root gate lock untracked, so the checkout
+    reads as dirty and `bh hive sync remotes --push` refuses it; exclude both locally, the same
+    `.git/info/exclude` convention the mint path ends with."""
+    from . import hive
+
+    if ctx.furnish:
+        return
+    hive._ensure_stealth_exclude(ctx.base)
+    hive._ensure_gate_lock_exclude(ctx.base)
+
+
+def _drop_code_origin_registration(ctx: Ctx, eng, descriptor) -> None:
+    """Remove bd's auto-wired ``origin`` Git registration from a HQ-managed internal store.
+
+    `bd init` wires the checkout's Git origin as the Dolt remote ``origin`` when it can. When HQ
+    declares a differently named remote for the internal store, that registration would let a
+    bare `bd dolt push` publish the corpus on the code origin's refs/dolt/data (two-store ADR
+    section 3: the internal remote is never git-origin), so it is dropped, for a one-store hive
+    as well as a partitioned one (bh-wy2ia). A descriptor named ``origin`` is left alone."""
+    from . import dolt_remote
+
+    if descriptor.name == "origin":
+        return
+    wired = eng.get_remote(ctx.base, "origin")
+    if wired is None or dolt_remote.classify(wired.url).family != dolt_remote.RemoteFamily.GIT:
+        return
+    removed = eng.remove_remote(ctx.base, "origin")
+    if removed.returncode:
+        _hq_remote_failed(
+            ctx,
+            "register",
+            "could not remove bd's auto-wired `origin` (the code origin) from the internal store",
+            cleanup=True,
+        )
+    typer.echo("• beads: dropped the code origin's auto-wired Dolt remote from the internal store")
+
+
+def _stamp_clone_identity(ctx: Ctx) -> str | None:
+    """Name the shared-server database the HQ clone lands in BEFORE `bd bootstrap` reads it.
+
+    Without it `bd bootstrap` clones into bd's generic `beads` database, a name every hive on
+    the shared server would claim (bh-g5ujg): the two-store clone this path replaced named it
+    from the prefix (`bd init --prefix`), and hub hydration stamps the same identity for the
+    same reason (bh-fnn3d). Returns the database, or None when the prefix cannot name one (the
+    clone then keeps bd's own default)."""
+    from . import hub_bulk
+
+    recorded = store_locator._read_metadata(ctx.base)
+    if recorded.get("dolt_mode") == "server" and recorded.get("dolt_database"):
+        return str(recorded["dolt_database"])  # a checked-out scaffold names its own database
+    database = store_locator.sanitize_database_name(ctx.prefix or "")
+    if not database or database in hub_bulk.GENERIC_DATABASE_NAMES:
+        return None
+    beads = ctx.base / ".beads"
+    beads.mkdir(exist_ok=True)
+    path = beads / "metadata.json"
+    current = store_locator._read_metadata(ctx.base)  # a tracked file keeps its other keys
+    stamp = dict(current, dolt_database=database, dolt_mode="server")
+    if stamp != current or not path.is_file():  # unchanged tracked metadata stays byte-identical
+        path.write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n")
+    return database
+
+
+def _start_shared_server_for_clone(ctx: Ctx) -> None:
+    """`bd bootstrap` never auto-starts the shared server (unlike the `bd init --shared-server`
+    the two-store clone used to run), so a fresh host needs it started first — the same
+    probe-then-start step hub hydration and `hq clone` take (bh-rz379). `bd dolt start` refuses
+    to run outside a beads workspace, and a `.beads/` with a `config.yaml` is the least that
+    counts: an empty one is written for the start and removed again, so the clone still lands
+    in a store-less `.beads/` (a failed clone's cleanup removes the directory too)."""
+    from . import hub
+
+    beads = ctx.base / ".beads"
+    config_path = beads / "config.yaml"
+    created = not config_path.exists()
+    beads.mkdir(exist_ok=True)
+    config_path.touch()
+    try:
+        hub._ensure_shared_server_running(ctx.base)
+    finally:
+        if created and config_path.is_file() and not config_path.read_text().strip():
+            config_path.unlink()
+
+
+def _register_hq_remote(ctx: Ctx, eng, descriptor, target, creds, shown: str) -> None:
+    added = eng.add_remote(ctx.base, descriptor.name, descriptor.url, extra_env=creds.env)
+    if added.returncode:
+        tail = (getattr(added, "stderr", "") or "").strip().splitlines()
+        reason = (tail[-1] if tail else f"exit {added.returncode}").replace(
+            descriptor.url, target.redacted
+        )
+        _hq_remote_failed(ctx, "register", f"{shown}: {reason}", cleanup=True)
 
 
 def _bootstrap_adopted(ctx: Ctx, env: dict) -> None:
-    """Bootstrap a zero-footprint clone from origin's `refs/dolt/data` into the hive's OWN
-    shared-server database (`hive.adopt_existing`, bh-m2irb / bh-6csoa).
+    """Bootstrap a clone from origin's `refs/dolt/data` into the hive's OWN shared-server
+    database and verify it is the adopted store (`hive.adopt_existing`, bh-m2irb / bh-6csoa).
 
-    The default branch below lets `bd bootstrap` resolve its target database itself, and with
-    no `.beads/metadata.json` in the clone (zero-footprint: never tracked) it resolves bd's
-    generic `beads` — on a shared server, a database another hive may already own. `bd
-    bootstrap` has no working `--database` override (bh-8g6cj); seeding `metadata.json` with
-    `dolt_mode: "server"` + `dolt_database: <sanitized prefix>` BEFORE it runs is the lever, the
-    same repoint-then-bootstrap sequence `hub._fetch_cache` and `migrate-storage` use. The name
-    is the one the hub cache hydrates this hive into, so a host whose `bh sync` already
-    hydrated it ATTACHES to that database (bd: "Database already exists", backfilling the
-    project id from it) instead of cloning a second copy — no manual `bd init`/`bd bootstrap`.
-
-    No `project_id` is seeded, deliberately: bd's "Bootstrap metadata repair" maps a project id
-    to whichever server database already claims it and rewrites the seeded name (measured,
-    bh-ajgot's notes) — a stale mapping would put the clone back on the wrong database. The
-    identity is VERIFIED afterwards instead, and a mismatch fails the onboard loudly rather
-    than reporting a hive ready that reads some other hive's beads."""
-    from . import hive, hub
+    The bootstrap itself is :func:`_bootstrap_from_origin` (bh-pjhwe): it names the database
+    from the registered prefix before bd reads metadata, starts the shared server, passes bd's
+    shared-Dolt gate and excludes the clone footprint. On top of it adoption refuses a prefix
+    that names no per-hive database, and VERIFIES the store afterwards — the database it landed
+    in, the project id the registration recorded and the prefix the store declares — so a
+    mismatch fails the onboard loudly rather than reporting a hive ready that reads some other
+    hive's beads. (bh-sfp9o.6: this used to run its own `bd bootstrap`; main's replica bootstrap
+    superseded that sequence, and only the adoption checks remain here.)"""
+    from . import hive
 
     _ensure_derived(ctx)
     database = store_locator.sanitize_database_name(ctx.prefix)
@@ -1058,34 +1705,13 @@ def _bootstrap_adopted(ctx: Ctx, env: dict) -> None:
             err=True,
         )
         raise typer.Exit(1)
-    typer.echo(
-        f"• beads: bootstrapping from origin refs/dolt/data into shared-server database "
-        f"'{database}' (hive.adopt_existing)"
-    )
-    beads = ctx.base / ".beads"
-    beads.mkdir(parents=True, exist_ok=True)
-    seed = {"backend": "dolt", "database": "dolt", "dolt_mode": "server", "dolt_database": database}
-    (beads / "metadata.json").write_text(json.dumps(seed, indent=2, sort_keys=True) + "\n")
-    shared = dict(env, BEADS_DOLT_SHARED_SERVER="1")
-    hub._ensure_shared_server_running(ctx.base)
-    _run_bd_mint(["bd", "bootstrap", "--non-interactive"], ctx, env=shared)
+    typer.echo(f"• beads: adopting this hive's existing store '{database}' (hive.adopt_existing)")
+    _bootstrap_from_origin(ctx, env)
     problem = _adopted_store_problem(ctx, database)
     if problem:
         hive.cleanup_failed_bd_init(ctx.base)
         typer.echo(f"✗ beads: {problem} — refusing to report this hive ready.", err=True)
         raise typer.Exit(1)
-    store_locator.ensure_server_database_persisted(ctx.base, database)
-    config_yaml = beads / "config.yaml"
-    if not config_yaml.exists():
-        # ATTACH case: `bd bootstrap` against a database already on this server ("Database
-        # already exists. Nothing to do" — e.g. hydrated by the hub cache) writes no
-        # config.yaml, and every later `bd config set` then refuses with "run 'bd init' first".
-        # Seed the one key that keeps the checkout on the shared server without the env var.
-        config_yaml.write_text("dolt:\n    shared-server: true\n")
-    # bd takes its gate lock in the checkout ROOT, outside `.beads/`, so the stealth exclude
-    # does not cover it and a freshly materialised hive would read dirty (bh-6csoa). Local
-    # `.git/info/exclude`, never the tracked `.gitignore`.
-    hive._git_exclude("/.beads.gate.lock", ctx.base)
 
 
 def _adopted_store_problem(ctx: Ctx, database: str) -> str:
@@ -1238,6 +1864,53 @@ def _dolt_status_has_dirty_config(raw_stdout: str) -> bool:
 _EXPORT_CONFIG = (("export.auto", "true"), ("export.git-add", "false"))
 
 
+REPAIR_FOOTPRINT_ENV = "BH_ONBOARD_REPAIR_FOOTPRINT"
+
+
+def _repair_footprint_opted_in() -> bool:
+    """bh-h7o9c opt-in (default off): ``BH_ONBOARD_REPAIR_FOOTPRINT=1`` applies and commits the
+    scaffolding repair when re-onboarding an already-registered furnished hive."""
+    return os.environ.get(REPAIR_FOOTPRINT_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _footprint_report_only(ctx: Ctx) -> bool:
+    """bh-h7o9c: True when this run must NOT mutate or commit tracked scaffolding.
+
+    A furnished hive tracks ``.beads/config.yaml`` and friends, so re-onboarding an
+    already-registered one (e.g. just to mint a second store) must not silently edit them and
+    leave an unpushed commit on the live checkout. Fresh onboarding, a footprint declared this
+    invocation (``--furnish`` / an installer flag) and the ``BH_ONBOARD_REPAIR_FOOTPRINT`` opt-in
+    all keep the apply-and-commit behaviour."""
+    return (
+        bool(ctx.furnish)
+        and getattr(ctx, "existing", None) is not None
+        and not getattr(ctx, "furnish_explicit", False)
+        and not _repair_footprint_opted_in()
+    )
+
+
+def _note_footprint_drift(ctx: Ctx, drift: str) -> None:
+    """Report-only drift: a warning (exit stays 0, like every other advisory) naming the opt-in."""
+    warning = (
+        f"{drift} — not repaired on re-onboard; set {REPAIR_FOOTPRINT_ENV}=1 to apply and commit"
+    )
+    typer.echo(f"{_GLYPH_WARN} footprint: {warning}", err=True)
+    if ctx.plan is not None:
+        ctx.plan.warnings.append(f"footprint: {warning}")
+
+
+def _report_export_drift(ctx: Ctx) -> None:
+    """Read-only twin of the ``bd config set`` loop in `_configure_auto_export`."""
+    drifted = []
+    for key, value in _EXPORT_CONFIG:
+        data = bd_mod.json(["config", "get", key], ctx.base)
+        raw = data.get("value", data.get("effective")) if isinstance(data, dict) else None
+        if str(raw).strip().lower() != value:
+            drifted.append(f"{key}={value}")
+    if drifted:
+        _note_footprint_drift(ctx, f"beads config differs from the template ({', '.join(drifted)})")
+
+
 def _configure_auto_export(ctx: Ctx) -> None:
     """Turn on bd's throttled JSONL auto-export so external consumers get a fresh
     ``.beads/issues.jsonl`` without spawning bd, and keep that file out of git.
@@ -1252,6 +1925,10 @@ def _configure_auto_export(ctx: Ctx) -> None:
     from . import hive
 
     if hive._jsonl_is_authoritative(ctx.base):
+        return
+
+    if _footprint_report_only(ctx):
+        _report_export_drift(ctx)
         return
 
     for key, value in _EXPORT_CONFIG:
@@ -1281,8 +1958,12 @@ def _guard_beads_remote(ctx: Ctx) -> None:
     """`bd init` derives the Dolt `sync.remote` from git origin, so onboarding a repo we do NOT own
     would point our beads remote at THEIR upstream. Beads must live on a repo we own or nowhere
     (bh-dhl6): unless push access is confirmed (viewerPermission ADMIN/WRITE/MAINTAIN), unset the
-    remote. Fail-closed — gh absent / non-github / probe error all leave the remote unset."""
-    if registry.has_push_access(ctx.provider, ctx.org, ctx.repo):
+    remote. Fail-closed — denied and unknown (gh absent / non-github / probe error) both leave the
+    remote unset; an unknown hive only gets here when the operator opted in (bh-9eua2)."""
+    if ctx.local_only:
+        _unset_beads_remote_local_only(ctx)
+        return
+    if _push_access(ctx).state == registry.PUSH_CONFIRMED:
         return
     res = bd_mod.run(["config", "unset", "sync.remote"], ctx.base, capture=True)
     if getattr(res, "returncode", 0) == 0:
@@ -1292,8 +1973,84 @@ def _guard_beads_remote(ctx: Ctx) -> None:
         )
 
 
+def _unset_beads_remote_local_only(ctx: Ctx) -> None:
+    """``--local-only``: unset ``sync.remote`` whatever the push access (bh-sj2bf)."""
+    res = bd_mod.run(["config", "unset", "sync.remote"], ctx.base, capture=True)
+    if getattr(res, "returncode", 0) == 0:
+        typer.echo("• beads remote: unset sync.remote — --local-only; beads stay on this host.")
+
+
+def _act_publish(ctx: Ctx) -> None:
+    """Publish the bead database to the hive's remote BEFORE fleet registration (bh-buaij).
+
+    A zero-footprint onboard used to register the hive in ``managed_repos`` while its remote
+    still had no ``refs/dolt/data``: no other host could create a replica, and because
+    hives-ready requires every registered hive's replica, other executors' claims were fenced.
+    So when the store has a beads remote (``sync.remote`` — kept only with confirmed push
+    access, see ``_guard_beads_remote``) and origin does not yet carry ``refs/dolt/data``, push
+    through the managed remote sync's own push leg (``sync_remote._push_dolt_state`` →
+    ``Engine.push_state``, which reserves the remote fence) before ``register`` runs.
+
+    Not applicable (returns quietly): an external hive (pull-only contribution policy, never
+    published), an HQ-declared remote or partitioned stores (``_bootstrap_from_hq_remote``
+    already clones a populated remote or seed-pushes an empty one, failing closed), a store
+    with no beads remote (local by design), or a remote that already carries the data.
+
+    A failed publish on a NEW registration exits before ``register``: the hive is never
+    registered fleet-wide unpublished. The local store is kept, so a re-run takes the
+    already-initialized path and retries the publish. On an already-registered hive (no
+    re-registration this run) a failure is a warning, since there is no registration to hold."""
+    from . import sync_remote
+
+    _ensure_derived(ctx)
+    if ctx.kind == "external" or _hq_remote_descriptor(ctx) is not None:
+        return
+    if _partitioned_entry(ctx) is not None:
+        return
+    if ctx.local_only:
+        # bh-sj2bf: an explicit local-only hive is never published; an already-initialized
+        # store may still carry its remote (the fresh-store guard did not run on it).
+        if bd_mod.sync_remote(ctx.base):
+            _unset_beads_remote_local_only(ctx)
+        return
+    if not bd_mod.sync_remote(ctx.base):
+        return
+    if _origin_has_dolt_data(ctx):
+        typer.echo(f"{_GLYPH_INFO} beads: remote already carries refs/dolt/data — published")
+        return
+    typer.echo(f"{_GLYPH_INFO} beads: publishing the bead database before registration")
+    ok, reason = sync_remote._push_dolt_state(ctx.cfg, ctx.base)
+    if ok:
+        typer.echo(f"{_GLYPH_OK} beads: published refs/dolt/data")
+        if ctx.plan is not None:
+            ctx.plan.published = True
+        return
+    for line in (reason or "").splitlines():
+        typer.echo(f"    - {line}", err=True)
+    if not ctx.reconfigure:
+        warning = (
+            "could not publish the bead database (refs/dolt/data) — other hosts cannot "
+            "replicate this hive until `bh hive sync remotes --push` succeeds"
+        )
+        typer.echo(f"{_GLYPH_WARN} {warning}", err=True)
+        if ctx.plan is not None:
+            ctx.plan.warnings.append(warning)
+        return
+    typer.echo(
+        f"{_GLYPH_FAIL} beads: publishing the bead database failed — the hive was NOT "
+        "registered fleet-wide (an unpublished hive fences other hosts' replicas). The local "
+        "store is kept; fix the push and re-run onboarding.",
+        err=True,
+    )
+    raise typer.Exit(1)
+
+
 def _act_register(ctx: Ctx) -> None:
+    from . import host
+
     if ctx.reconfigure:
+        reason = _local_only_reason(ctx)
+        marker = {"owner_host": host.host_id_or_none() or "", "reason": reason} if reason else None
         registry.register(
             ctx.provider,
             ctx.org,
@@ -1306,9 +2063,12 @@ def _act_register(ctx: Ctx) -> None:
             # rail only (worktree.push_branch refuses it); nothing yet consumes it for a PR.
             contribution="pull" if ctx.kind == "external" else "",
             project_id=ctx.project_id,
+            local_only=marker,
         )
         if ctx.plan is not None:
             ctx.plan.registered = True
+        if reason:
+            _note_local_only(ctx, reason)
     else:
         typer.echo(
             f"ℹ hive already configured: prefix '{ctx.prefix}' (kind={ctx.kind})"
@@ -1317,6 +2077,24 @@ def _act_register(ctx: Ctx) -> None:
             "to change just the prefix).",
             err=True,
         )
+
+
+def _note_local_only(ctx: Ctx, reason: str) -> None:
+    """Surface a local-only registration in text and in the plan's warnings (R7 Q7: no JSON
+    property in this version)."""
+    tail = (
+        "external hives are never replicated"
+        if reason == registry.LOCAL_ONLY_EXTERNAL
+        else f"run `{config.BINARY_ALIAS} hive replicate {ctx.prefix}` once it has push access"
+    )
+    warning = (
+        f"registered {ctx.org}/{ctx.repo} as local-only to this host (reason: {reason}) — its "
+        f"bead database is not published and other hosts skip it; {tail}"
+    )
+    typer.echo(f"{_GLYPH_WARN} {warning}", err=True)
+    if ctx.plan is not None:
+        ctx.plan.local_only = reason
+        ctx.plan.warnings.append(warning)
 
 
 def _act_node_id(ctx: Ctx) -> None:
@@ -1369,6 +2147,41 @@ def _act_beads_role(ctx: Ctx) -> None:
             f"left unchanged; run `{config.BINARY_ALIAS} hive repair --hive {ctx.hive} --role "
             "--yes` to fix"
         )
+
+
+def _act_beads_routing(ctx: Ctx) -> None:
+    """Declare bd's routing as explicit (bh-5lpl9.1) when `work.beads.explicit_routing` is on.
+
+    Sets `routing.mode: explicit` and `routing.default: .` in the hive's `.beads/config.yaml`
+    when UNSET, so bd's actor-based `auto` heuristic is never the operative rule — bh routes by
+    subject and visibility instead (docs/design/beads-methodology-divergence-adr.md). An
+    existing differing value is reported, never overwritten — changing it is an explicit
+    operator act (`bh -r <hive> bd config set <key> <value>`). `hive_repair.EXPECTED_ROUTING`
+    is the one expected-value table. Off by default: with the key unset this step does
+    nothing at all."""
+    from . import config, hive_repair
+
+    entry = registry.find_entry(ctx.cfg, ctx.provider, ctx.org, ctx.repo) if ctx.cfg else None
+    if not config.beads_explicit_routing(ctx.cfg, entry):
+        return
+    current = hive_repair.read_routing(Path(ctx.base))
+    if current is None:
+        return
+    plan = hive_repair.RoutingPlan(entry=entry or {}, cwd=Path(ctx.base), current=current)
+    try:
+        changes = hive_repair.apply_routing(plan, "", overwrite=False)
+    except hive_repair.RepairError as e:
+        typer.echo(f"⚠ beads: {e}")
+        return
+    for change in changes:
+        typer.echo(f"• beads: set {change}")
+    for key, value in plan.drift.items():
+        if value:
+            typer.echo(
+                f"⚠ {key}='{value}' is not '{hive_repair.EXPECTED_ROUTING[key]}' — left "
+                f"unchanged; run `{config.BINARY_ALIAS} -r {ctx.hive} bd config set {key} "
+                f"{hive_repair.EXPECTED_ROUTING[key]}` to fix"
+            )
 
 
 def _installer(name: str, run_it):
@@ -1525,6 +2338,13 @@ def _act_footprint(ctx: Ctx) -> None:
             typer.echo("✓ footprint: .beads/ stealth-excluded (zero-footprint)")
         typer.echo("• footprint: zero — nothing tracked, nothing committed")
         return
+    if _footprint_report_only(ctx):
+        dirty = hive._scaffold_drift(ctx.base)
+        if dirty:
+            _note_footprint_drift(ctx, f"tracked scaffolding has uncommitted changes ({dirty})")
+        else:
+            typer.echo("• footprint: report-only on re-onboard — no tracked scaffolding drift")
+        return
     if hive._remove_stealth_exclude(ctx.base):
         typer.echo("✓ footprint: removed .beads/ stealth exclusion (furnished hive)")
     hive._ensure_export_exclude(ctx.base)
@@ -1585,7 +2405,7 @@ def build_steps(ctx: Ctx) -> list[Step]:
     """The concrete onboarding DAG.
 
     Edges: resolve→clone→identity→{classify,worktree-clean}; classify→prefix;
-    {prefix,worktree-clean}→bd-init→register; register→{installers}；
+    {prefix,worktree-clean}→bd-init→publish→register; register→{installers}；
     {register,installers}→hub-sync. Clone is the preflight/acquire step; hub-sync runs last
     and only when ``ctx.hub_sync is not False`` (onboard defaults to deferred; plain init passes
     ``False`` and skips it). dirty-tree/on-default-branch apply only to an existing folder we
@@ -1600,7 +2420,23 @@ def build_steps(ctx: Ctx) -> list[Step]:
         "resolve",
         "resolve triplet",
         _noop,
-        checks=[Check("valid-triplet", "valid triplet", False, _chk_valid_triplet)],
+        checks=[
+            Check("valid-triplet", "valid triplet", False, _chk_valid_triplet),
+            # bh-sj2bf R6: before clone/bd-init, so a refused onboard creates no database.
+            Check(
+                LOCAL_ONLY_OWNER_CHECK_ID,
+                "hive is local-only to its owning host",
+                False,
+                _chk_local_only_owner,
+            ),
+            Check(
+                "local-only-first-onboard",
+                "--local-only needs a first onboard",
+                False,
+                _chk_local_only_first_onboard,
+                applies=lambda c: c.local_only,
+            ),
+        ],
     )
     clone = Step(
         "clone",
@@ -1697,14 +2533,42 @@ def build_steps(ctx: Ctx) -> list[Step]:
                 _chk_external_no_furnish,
             ),
             Check(
+                PUSH_ACCESS_CHECK_ID,
+                "push access confirmed or denied",
+                True,
+                _chk_push_access_known,
+                applies=_push_access_applies,
+            ),
+            Check(
                 "furnish-needs-ownership",
                 "furnish needs push access",
                 False,
                 _chk_furnish_needs_ownership,
             ),
+            # bh-sj2bf: a local-only registration names its owner and must be readable by
+            # every frame before it is written (rollout floor) — neither is overridable.
+            Check(
+                "local-only-host-id",
+                "local-only owner host_id readable",
+                False,
+                _chk_local_only_host_id,
+                applies=_will_be_local_only,
+            ),
+            Check(
+                "local-only-readers",
+                "every frame can read local_only",
+                False,
+                _chk_local_only_readers,
+                applies=_will_be_local_only,
+            ),
         ],
     )
-    register = Step("register", "register hive", _act_register, requires=["bd-init"], mutates=True)
+    # bh-buaij: publish BEFORE register — a hive registered fleet-wide with no refs/dolt/data
+    # on its remote cannot be replicated, and hives-ready then fences every other executor.
+    publish = Step(
+        "publish", "publish bead database", _act_publish, requires=["bd-init"], mutates=True
+    )
+    register = Step("register", "register hive", _act_register, requires=["publish"], mutates=True)
 
     # NO prepush-hook step (bh-smcj). Onboard used to furnish the pre-push fence hook here,
     # which made bh install a hook file as a side effect of onboarding — the thing
@@ -1795,6 +2659,13 @@ def build_steps(ctx: Ctx) -> list[Step]:
     beads_role = Step(
         "beads-role", "set beads.role", _act_beads_role, requires=["register"], mutates=True
     )
+    beads_routing = Step(
+        "beads-routing",
+        "declare bd routing explicit",
+        _act_beads_routing,
+        requires=["register"],
+        mutates=True,
+    )
 
     # Generic plugin steps: one per registered plugin that declares an on_onboard hook. When
     # the registry is empty, no plugin step is built (integrations are not hardcoded here).
@@ -1821,9 +2692,11 @@ def build_steps(ctx: Ctx) -> list[Step]:
         prefix,
         worktree_clean,
         bd_init,
+        publish,
         register,
         node_id,
         beads_role,
+        beads_routing,
         *installers,
         *plugin_steps,
         hq_parent,

@@ -20,6 +20,7 @@ from typer.models import CommandInfo, TyperInfo
 
 from ...kernel.operations import OperationSpec
 from .declarations import (
+    GROUP_DEFAULT_COMMANDS,
     PROJECTION_EXCLUSIONS,
     TRANSPORT_MECHANICS,
     CliCommandDeclaration,
@@ -127,22 +128,52 @@ def _rebind_commands(bindings: tuple[_CommandBinding, ...]) -> None:
             unique[id(row.info)] = row
         app.registered_commands.clear()
         for row in unique.values():
-            info = row.info
-            declaration = row.declaration
-            app.command(
-                name=declaration.path.rsplit(" ", 1)[-1],
-                cls=info.cls,
-                context_settings=_command_context(declaration),
-                help=info.help,
-                epilog=info.epilog,
-                short_help=info.short_help,
-                options_metavar=info.options_metavar,
-                add_help_option=info.add_help_option,
-                no_args_is_help=info.no_args_is_help,
-                hidden=declaration.declared_hidden,
-                deprecated=info.deprecated,
-                rich_help_panel=info.rich_help_panel,
-            )(info.callback)
+            _register_command(app, row.info, row.declaration)
+
+
+def _register_command(
+    app: typer.Typer, info: CommandInfo, declaration: CliCommandDeclaration
+) -> None:
+    """Register one handler binding on *app* from its catalog declaration."""
+    app.command(
+        name=declaration.path.rsplit(" ", 1)[-1],
+        cls=info.cls,
+        context_settings=_command_context(declaration),
+        help=info.help,
+        epilog=info.epilog,
+        short_help=info.short_help,
+        options_metavar=info.options_metavar,
+        add_help_option=info.add_help_option,
+        no_args_is_help=info.no_args_is_help,
+        hidden=declaration.declared_hidden,
+        deprecated=info.deprecated,
+        rich_help_panel=info.rich_help_panel,
+    )(info.callback)
+
+
+def project_cli_leaf(
+    app: typer.Typer,
+    path: str,
+    *,
+    operation_specs: tuple[OperationSpec, ...] | None = None,
+) -> CliCommandDeclaration:
+    """Rebind the one root leaf *path* of a partial tree from its catalog declaration, exactly as
+    :func:`project_cli_tree` rebinds it in the full tree, and check its handler signature.
+
+    For an import-lazy tree that carries a single root command (the ``bd`` fast path, bh-zlsng):
+    :func:`project_cli_tree` would reject it for not holding the whole inventory."""
+
+    declarations = {row.path: row for row in command_declarations(operation_specs)}
+    declaration = declarations.get(path)
+    if declaration is None or " " in path:
+        raise CatalogProjectionError(f"{path!r} is not a catalog-declared root CLI leaf")
+    bound = [info for info in app.registered_commands if info.name == path]
+    if len(bound) != 1:
+        raise CatalogProjectionError(f"expected one CLI handler binding for {path!r}")
+    app.registered_commands.remove(bound[0])
+    _register_command(app, bound[0], declaration)
+    _validate_live_parameters(app, {path: declaration})
+    return declaration
 
 
 def _rebind_parents(bindings: tuple[_ParentBinding, ...]) -> None:
@@ -231,7 +262,9 @@ def project_cli_tree(
 
     expected_commands = external_commands | {
         path
-        for path in set(declared_commands) - set(PROJECTION_EXCLUSIONS)
+        for path in set(declared_commands)
+        - set(PROJECTION_EXCLUSIONS)
+        - set(GROUP_DEFAULT_COMMANDS)
         if not is_unavailable(path)
     }
     if set(commands) != expected_commands:
@@ -249,7 +282,7 @@ def project_cli_tree(
             f"(missing={sorted(expected_parents - set(parents))!r}, "
             f"extra={sorted(set(parents) - expected_parents)!r})"
         )
-    mechanics = {row.path for row in TRANSPORT_MECHANICS}
+    mechanics = {row.path for row in TRANSPORT_MECHANICS} | set(GROUP_DEFAULT_COMMANDS)
     if callbacks != mechanics:
         raise CatalogProjectionError(
             "CLI transport mechanic drift "
@@ -274,7 +307,11 @@ def project_cli_tree(
             parent_app.registered_groups.append(info)
     _validate_live_parameters(app, declared_commands)
 
-    projected_commands = tuple(row for row in command_rows if row.path in expected_commands)
+    projected_commands = tuple(
+        row
+        for row in command_rows
+        if row.path in expected_commands or row.path in GROUP_DEFAULT_COMMANDS
+    )
     projected_parents = tuple(row for row in parent_rows if row.path in expected_parents)
     material = {
         "commands": [

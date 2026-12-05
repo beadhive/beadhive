@@ -379,8 +379,20 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # this lock is confined to that private, custody-checked journal.
     | _owned("hq_beadyard.py", "_sql_adoption_lock", ".lock")
     | _owned("hq_authority_guard.py", "main", "bh-authority-policy.json")
+    # The host runtime release store (docs/HOST-RUNTIME.md, bh-vukgy5): the seal and the
+    # `.inuse` lock file live inside $BH_HOME/releases/<v>, a release directory, not a repo.
+    | _owned("host_runtime_reader.py", "read_seal", ".bh-release")
+    | _owned("host_runtime_stage.py", "write_seal", ".bh-release")
+    | _owned("host_runtime_stage.py", "_build", ".inuse")
+    | _owned("host_runtime_stage.py", "unused", ".inuse")
     | _owned("hq_git_broker.py", "serve", "bh-authority-policy.json")
     # Beads/Dolt own their repository and embedded-store roots.
+    # Dolt owns its soft-delete area and database directories; the scratch config home lives
+    # inside a unique, bh-created scratch root and is removed with it (bh-ksmt0.4).
+    | _owned("backup_scratch.py", "drop", ".dolt_dropped_databases")
+    | _owned("backup_scratch.py", "_env", ".dolt-home", ".dolt")
+    | _owned("backup_scratch.py", "restore", ".dolt")
+    | _owned("backup_scratch.py", "cleanup_embedded_root", ".dolt-home")
     | _owned("backup.py", "pre_migrate_stores", ".beads")
     | _owned("backup.py", "hive_backup_dir", ".beads")
     | _owned("backup.py", "bd_backup_target", ".beads")
@@ -389,6 +401,9 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("doctor.py", "_data_prefix_mismatches", ".beads")
     | _owned("doctor.py", "_data_node_id", ".beads")
     | _owned("doctor.py", "_data_beads_role", ".beads")
+    | _owned("doctor.py", "_data_unpublished", ".beads")
+    | _owned("hive_local_only.py", "replicate", ".beads")
+    | _owned("hive_local_only.py", "detect_local_only", ".beads")
     | _owned("doctor.py", "_data_store_engine", ".beads")
     | _owned("doctor.py", "_this_host_manifest", ".beads")
     | _owned("doctor.py", "_data_warnings", ".beads")
@@ -406,11 +421,14 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("hive_migrate.py", "<module>", ".beads")
     | _owned("hive_ready.py", "_deprecation_checks", ".beads/PRIME.md")
     | _owned("hive_ready.py", "_schema_version_check", ".beads")
+    | _owned("hive_ready.py", "_internal_store_check", ".beads")
     | _owned("hive_ready.py", "scan", ".beads")
     | _owned("hive_repair.py", "detect", ".beads")
     | _owned("hive_repair.py", "detect_node_id", ".beads")
     | _owned("hive_repair.py", "detect_role", ".beads")
     | _owned("hive_repair.py", "detect_server_database", ".beads")
+    # bd's own routing keys live in the hive's beads config file (bh-5lpl9.1); read-only.
+    | _owned("hive_repair.py", "read_routing", ".beads")
     | _owned("transport_locator.py", "transport_lookup", ".beads")
     | _owned("host_provision.py", "_beads_dirs", ".beads")
     | _owned("host_provision.py", "_store_state", ".beads")
@@ -434,7 +452,11 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("mcp.py", "hq_intake_resource", ".beads")
     | _owned("onboard.py", "_act_bd_init", ".beads")
     | _owned("onboard.py", "_bootstrap_adopted", ".beads")
-    | _owned("publish_export.py", "_resolve_hive_root", ".beads")
+    | _owned("onboard.py", "_push_access_applies", ".beads")
+    | _owned("onboard.py", "_local_only_reason", ".beads")
+    | _owned("onboard.py", "_stamp_clone_identity", ".beads")
+    | _owned("onboard.py", "_start_shared_server_for_clone", ".beads")
+    | _owned("publish_export.py", "_resolve_public_store", ".beads")
     | _owned("report.py", "_target", ".beads")
     | _owned("safety.py", "_scan_bd_dolt_state", ".beads")
     | _owned("storage_migrate.py", "_metadata_path", ".beads")
@@ -444,6 +466,8 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("storage_migrate.py", "migrate_hive", ".beads")
     | _owned("storage_migrate.py", "plan_targets", ".beads")
     | _owned("store_locator.py", "<module>", ".beads")
+    # The StoreTarget seam names each store's beads directory (bh-lniwf.3); it creates nothing.
+    | _owned("store_target.py", "resolve_store", ".beads")
     | _owned("store_locator.py", "embedded_store_dir", ".beads")
     | _owned("store_identity.py", "_local_store_present", ".beads")
     | _owned("store_locator.py", "has_direct_server_database", ".dolt")
@@ -456,8 +480,11 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("hive.py", "_install_claude_settings", ".claude", ".claude/settings.json")
     | _owned("hive.py", "_install_agents_opencode", ".opencode")
     | _owned("hive.py", "_install_bd_steer_opencode", ".opencode")
-    | _owned("hive.py", "_commit_scaffolding", ".beads", ".claude", ".opencode")
+    | _owned("hive.py", "_live_scaffold_paths", ".beads", ".claude", ".opencode")
     | _owned("hive.py", "_jsonl_is_authoritative", ".beads/config.yaml")
+    | _owned("config_leak_guard.py", "_tracked", ".beads/config.yaml")
+    | _owned("config_leak_guard.py", "snapshot", ".beads/config.yaml")
+    | _owned("config_leak_guard.py", "scrub", ".beads/config.yaml")
     | _owned("hive.py", "_untrack_export_jsonl", ".beads/metadata.json")
     | _owned("hive.py", "_install_sandbox_grant", ".claude", ".claude/settings.local.json")
     | _owned("hive.py", "granted_subtree", ".claude")
@@ -475,6 +502,10 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("config_policy.py", "hq_has_remote", ".git")
     | _owned("doctor.py", "_scan", ".git")
     | _owned("worktree_cleanup.py", "impl_live_worktree_dirs", ".git")
+    | _owned("worktree_repair.py", "is_gutted", ".git")
+    | _owned("worktree_repair.py", "_admin_dir", ".git")
+    | _owned("worktree_repair.py", "repair_gutted", ".git")
+    | _owned("worktree_repair.py", "_roll_back", ".git")
     | _owned("worktree_local_reclaim.py", "discover_roots", ".git")
     | _owned("worktree_local_reclaim.py", "_check_local_nodes", ".git")
     | _owned("worktree_local_reclaim.py", "_default_roots", ".beadhive")
@@ -483,6 +514,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("worktree_local_reclaim.py", "_check_claim", "bh-claim.json")
     | _owned("doctor.py", "_channel_drift_warnings", ".git")
     | _owned("doctor.py", "_hq_ahead_warnings", ".git")
+    | _owned("hive_local_only.py", "_lease", ".git")
     | _owned("guard.py", "primary_state", ".git")
     | _owned("herdr_plugin.py", "_managed_worktree", ".git")
     | _owned("hive.py", "_git_exclude", ".git", ".git/info/exclude")
@@ -491,11 +523,16 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("hive.py", "_remove_stealth_exclude", ".git/info/exclude")
     | _owned("hive.py", "_ensure_stealth_exclude", ".git/info/exclude")
     | _owned("hive.py", "_ensure_export_exclude", ".git/info/exclude")
+    | _owned("hive.py", "_ensure_gate_lock_exclude", ".git/info/exclude")
     | _owned("hive.py", "_relocate_bd_gitignore", ".gitignore", ".git/info/exclude")
     | _owned("hive.py", "_ensure_bd_backup_gitignored", ".beads/.gitignore", ".git/info/exclude")
     | _owned("hive_migrate.py", "migrate", ".git")
     | _owned("host_adopt.py", "adopt", ".git")
     | _owned("host_cli.py", "_require_hq_dir", ".git")
+    # bh-8nla1l: publish-registration's HQ-clone precondition, as `_require_hq_dir` above.
+    | _owned("hq.py", "_require_registration_inputs", ".git")
+    # bh-8nla1l: finds the repos git-workspace would call archive candidates, as orca does.
+    | _owned("gitworkspace.py", "on_disk_repos", ".git")
     | _owned("hub.py", "_fetch_cache", ".git")
     | _owned("metadata.py", "_fleet_keys", ".git")
     | _owned("metadata.py", "fingerprint", ".git")
@@ -522,10 +559,17 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # The heartbeat sender's XDG systemd user-unit dir (~/.config/systemd/user; launchd uses
     # ~/Library/LaunchAgents): operator unit install location, not repository-private state.
     | _owned("heartbeat_sender.py", "unit_dir", ".config")
+    # The same user-unit dir, read (never written) for the release each installed bh unit runs
+    # (bh-3n5p1h, stale-process report).
+    | _owned("process_versions.py", "_systemd_dir", ".config")
     | _owned("doctor.py", "_missing_required_dep_warnings", ".nix-profile")
     | _owned("doctor.py", "_devshell_only_warnings", ".nix-profile")
     | _owned("doctor.py", "_data_layout", ".git")
     | _owned("host.py", "discover_signing_key", ".ssh")
+    # The AWS SDK's own shared config/credentials files below the operator's home: a read-only
+    # existence probe deciding whether ambient Dolt S3 credentials exist (bh-b1scz.4). Never
+    # read, never written, and not repository state.
+    | _owned("dolt_remote_credentials.py", "_shared_files", ".aws/config", ".aws/credentials")
     # The protected macOS mise fnox install below the passwd-database account home (not HOME,
     # not a repository): a read-only, ownership/mode-checked lookup of one pinned binary.
     | _owned("hq_sql_transport.py", "_fnox_binary", ".local/share/mise/installs/fnox/1.36.0/fnox")

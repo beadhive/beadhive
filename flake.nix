@@ -66,39 +66,42 @@
 
       # Package the immutable upstream release archives, rather than rebuilding either CLI from
       # source. The version, release commit and GitHub-published archive digests are kept together
-      # here so the binary that is qualified is exactly the binary installed. Beads v1.3.0 was
-      # cut at f45b249ce6b40ba62aecc03949e6371e8f7c79d8 and supports this hive's v62 -> v66
-      # migration; that migration remains a later, explicitly gated operation.
+      # here so the binary that is qualified is exactly the binary installed. Beads v1.3.4 was
+      # cut at 7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde. It adds no schema migration over 1.3.0
+      # (both are at schema v66; bh-tc117 qualification), so it still supports this hive's
+      # v62 -> v66 migration; that migration remains a later, explicitly gated operation.
+      # 1.3.0 stays the supported floor (bd_floor.MIN_ATOMIC_CLAIM_BD and the channel minimum in
+      # scripts/check-channel-toolchain.py): this pin is what the flake installs, not the minimum.
       #
       # PIN BUMP => TRIGGER CANARY (ADR condition 9, bh-p07dv). The hive write guard is shaped by
       # Dolt/bd trigger behaviour measured on exactly these binaries. Moving the bd version here
       # (then `just toolchain-metadata`) fails `just check` only if it leaves the range the canary
       # has been proved on (BH_FENCE_CANARY_DOLT_RANGE / BH_FENCE_CANARY_BD_RANGE, defaults
-      # dolt >=2.3.5,<2.4 and bd >=1.3.0,<1.4; docs/CONFIGURATION.md). Then run `just fence-canary`
-      # on the new binary and widen the range deliberately. A bump inside the range needs no test
+      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4; docs/CONFIGURATION.md). Then run
+      # `just fence-canary` on the new binary and widen the range deliberately. A bump inside the range needs no test
       # edit; the canary still runs on every integration land and prints the versions it proved.
-      beadsReleaseCommit = "f45b249ce6b40ba62aecc03949e6371e8f7c79d8";
+      beadsReleaseCommit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";
       beadsReleaseAssets = {
         x86_64-linux = {
-          asset = "beads_1.3.0_linux_amd64.tar.gz";
-          hash = "sha256-L5K5BOzzW2B+RNxcOSKRc69pxU8Rg+jXCfF3NUDNzzs=";
+          asset = "beads_1.3.4_linux_amd64.tar.gz";
+          hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";
         };
         aarch64-linux = {
-          asset = "beads_1.3.0_linux_arm64.tar.gz";
-          hash = "sha256-TOlEamjtwTICt2yEpH1m+z2tJ4e2RkyVIqEI+vnBxgg=";
+          asset = "beads_1.3.4_linux_arm64.tar.gz";
+          hash = "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=";
         };
         aarch64-darwin = {
-          asset = "beads_1.3.0_darwin_arm64.tar.gz";
-          hash = "sha256-fMdzZ9C4TFAkOhEIvB9zZIaZIRJX1BS5F1QL+Gjmu4U=";
+          asset = "beads_1.3.4_darwin_arm64.tar.gz";
+          hash = "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=";
         };
       };
       beadsRelease = pkgs:
         let release = beadsReleaseAssets.${pkgs.stdenv.hostPlatform.system}; in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "beads";
-          version = "1.3.0";
+          version = "1.3.4";
           src = pkgs.fetchurl {
-            url = "https://github.com/gastownhall/beads/releases/download/v1.3.0/${release.asset}";
+            url = "https://github.com/gastownhall/beads/releases/download/v1.3.4/${release.asset}";
             inherit (release) hash;
           };
           sourceRoot = ".";
@@ -126,39 +129,51 @@
         };
 
       # In this hive's shared-server mode the standalone Dolt CLI IS the server, so its version
-      # governs every database on the server. Dolt 2.3.5 was functionally smoke-tested in
-      # bh-28emy.5 from this same official archive; installing it does not authorize opening or
-      # migrating a production hive. The release target is ad65af6cc937d10fa3c88e2041fed4325968b581.
+      # governs every database on the server. Dolt 2.7.7 is the pin since bh-e11pm: qualified on
+      # x86_64 Linux with bd 1.3.4 from this same official v2.7.7 release (bh-2uwj1, bh-rvznw,
+      # bh-6q7g3). The arm64 Linux and Darwin archives are pinned by the digest GitHub publishes
+      # for each asset; nothing was run on them. Dolt 2.3.5, the pin before, is best effort
+      # (docs/DOLT.md#supported-dolt-version). Installing this does not authorize opening or
+      # migrating a production hive, or moving an HQ server: hq-service still requires 2.3.5.
+      # The release target is 069721216544fb00c75ea2093c61b1c3ef857bd0.
       #
       # PIN BUMP => TRIGGER CANARY (ADR condition 9, bh-p07dv). The hive write guard is shaped by
       # Dolt/bd trigger behaviour measured on exactly these binaries. Moving the Dolt version here
-      # (then `just toolchain-metadata`) fails `just check` only if it leaves the range the canary
+      # (then `just toolchain-metadata`) fails `just check` if it leaves the range the canary
       # has been proved on (BH_FENCE_CANARY_DOLT_RANGE / BH_FENCE_CANARY_BD_RANGE, defaults
-      # dolt >=2.3.5,<2.4 and bd >=1.3.0,<1.4; docs/CONFIGURATION.md). Then run `just fence-canary`
-      # on the new binary and widen the range deliberately. A bump inside the range needs no test
-      # edit; the canary still runs on every integration land and prints the versions it proved.
-      doltReleaseCommit = "ad65af6cc937d10fa3c88e2041fed4325968b581";
+      # dolt `===2.3.5 || ===2.7.7` and bd >=1.3.0,<1.4; docs/CONFIGURATION.md) or names a Dolt version no
+      # trigger profile was measured on (exact versions only, bh-i9pfdm: an unrun patch release
+      # inside the range fails too). Run `just fence-canary` on the new binary, add the version to
+      # DOLT_PROFILES (tests/harness/trigger_canary.py) and widen the range deliberately. The
+      # other measured-version tables fail closed on an unrun version too, so run their files on
+      # it before adding it: MEASURED_DOLT_SEMANTICS
+      # (packages/beadhive-hq-storage-dolt/tests/test_dolt_semantics_int.py) and
+      # MEASURED_TLS_PLACEMENT (tests/test_dolt_tls_placement_int.py). HQ over SQL accepts only
+      # src/beadhive/dolt_server_version.py's SUPPORTED_DOLT_SERVER_VERSIONS, and hq-service has
+      # its own exact check. The canary still runs on every integration land, prints the
+      # versions it proved, and warns when the dolt it ran on is not this pin.
+      doltReleaseCommit = "069721216544fb00c75ea2093c61b1c3ef857bd0";
       doltReleaseAssets = {
         x86_64-linux = {
           asset = "dolt-linux-amd64.tar.gz";
-          hash = "sha256-xJ1MPgBM8VgboNSgDFAjom+E6y7BXV/odu7TbVND9GM=";
+          hash = "sha256-CH07yk+M3mEoG+5FH2AYv1L1Z0VPV4oUkznvkfRmvZI=";
         };
         aarch64-linux = {
           asset = "dolt-linux-arm64.tar.gz";
-          hash = "sha256-nOcPyB5QE56XdY739NxX6Vg+Tl7wWtdddTXDDKoWE4c=";
+          hash = "sha256-FftFgm8+32Sq0GJ4ngUfV2n4oErCSpU29Nac1mZbGdI=";
         };
         aarch64-darwin = {
           asset = "dolt-darwin-arm64.tar.gz";
-          hash = "sha256-rR43cKzLt+igWQaSKOrSK99vJ1kTEhJFG0T1GGYbjkA=";
+          hash = "sha256-TAU8llFxflFB/JQCdRCmW/kFP2TFtHV9OStYZEEip1w=";
         };
       };
       doltRelease = pkgs:
         let release = doltReleaseAssets.${pkgs.stdenv.hostPlatform.system}; in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "dolt";
-          version = "2.3.5";
+          version = "2.7.7";
           src = pkgs.fetchurl {
-            url = "https://github.com/dolthub/dolt/releases/download/v2.3.5/${release.asset}";
+            url = "https://github.com/dolthub/dolt/releases/download/v2.7.7/${release.asset}";
             inherit (release) hash;
           };
           sourceRoot = builtins.replaceStrings [ ".tar.gz" ] [ "" ] release.asset;

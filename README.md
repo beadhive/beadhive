@@ -25,6 +25,9 @@ Beadhive is conceptually, rather than how to drive it, see [beadhive.ai](https:/
 
 ## Install
 
+**Supported platforms:** Linux (x86_64, arm64) and macOS on Apple Silicon. Intel (x86_64)
+macOS is not supported.
+
 **Agents:** point your agent at [`INSTALL.md`](INSTALL.md) — the preferred install path. It
 carries a structured `install:` frontmatter block (the agent reads it, discloses the plan,
 and asks before each command) plus a prose fallback any agent or human can follow.
@@ -61,7 +64,7 @@ The one precondition is nix, which needs root — a system daemon, and an APFS v
 
 For machines where you can't install nix, or won't. It works, and it's genuinely one command
 — but it installs **`bh` alone**, leaving the other four tools to whatever the machine happens
-to have, including a `bd` you then install from HEAD by hand:
+to have, including a `bd` you then install by hand (a released 1.3.x):
 
 ```sh
 uv tool install --force 'beadhive[otel]'   # or: pipx install --force 'beadhive[otel]'
@@ -127,6 +130,8 @@ One line each, and who it's for:
   troubleshoot the loopback-only, unauthenticated, read-only profile.
 - [`docs/COMPLEXITY-ROUTING.md`](docs/COMPLEXITY-ROUTING.md) — **capability-first dispatch.**
   Complexity labels, late-bound model selection, availability, and migration recovery.
+- [`docs/BACKFILL.md`](docs/BACKFILL.md) — **backfill.** `bh backfill` passes, BeadLog
+  export/inspect/verify, plan apply, the safety envelope and recovery.
 - [`docs/HIVES.md`](docs/HIVES.md) and the
   [multi-host ADR](docs/design/multi-host-model-adr.md) — **more than one host.** Hive kinds,
   leases, and host roles.

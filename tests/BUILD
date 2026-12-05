@@ -1,13 +1,43 @@
 python_source(
     name="root-conftest",
     source="conftest.py",
-    dependencies=[":watchdog-diagnostics"],
+    dependencies=[
+        ":watchdog-diagnostics",
+        ":perf-marker",
+        ":schedule-telemetry",
+        ":worksteal-pack",
+        ":collection-prefilter",
+    ],
     tags=["category:test-only", "attest:stateful", "attest:root-composition"],
 )
 
 python_source(
     name="watchdog-diagnostics",
     source="harness/watchdog_diagnostics.py",
+    tags=["category:test-only", "attest:stateful"],
+)
+
+python_source(
+    name="perf-marker",
+    source="harness/perf_marker.py",
+    tags=["category:test-only", "attest:stateful"],
+)
+
+python_source(
+    name="schedule-telemetry",
+    source="harness/schedule_telemetry.py",
+    tags=["category:test-only", "attest:stateful"],
+)
+
+python_source(
+    name="worksteal-pack",
+    source="harness/worksteal_pack.py",
+    tags=["category:test-only", "attest:stateful"],
+)
+
+python_source(
+    name="collection-prefilter",
+    source="harness/collection_prefilter.py",
     tags=["category:test-only", "attest:stateful"],
 )
 
@@ -100,6 +130,7 @@ def _unit_tests(area, owner, role):
 
 
 _unit_tests("", "root", "migration-debt")
+_unit_tests("bootstrap", "bootstrap", "bootstrap")
 _unit_tests("integrations", "integrations/herdr", "integration")
 _unit_tests("kernel/lifecycle", "kernel/lifecycle", "kernel")
 _unit_tests("kernel/operations", "kernel/operations", "kernel")
@@ -108,7 +139,9 @@ _unit_tests("kernel/telemetry", "kernel/telemetry", "kernel")
 _unit_tests("modules/agents", "modules/agents", "capability")
 _unit_tests("modules/config", "modules/config", "capability")
 _unit_tests("modules/hives", "modules/hives", "capability")
+_unit_tests("modules/intake", "modules/intake", "capability")
 _unit_tests("modules/state", "modules/state", "capability")
+_unit_tests("modules/tracker", "modules/tracker", "capability")
 _unit_tests("modules/work", "modules/work", "capability")
 _unit_tests("modules/worktrees", "modules/worktrees", "capability")
 _unit_tests("testing", "testing", "testing-kit")
@@ -159,10 +192,9 @@ python_sources(
 files(
     name="test-config",
     sources=[
-        "closures.toml",
         "fixture_config.yaml",
         "fixture_workspace.toml",
-        "selective-ci-policy.toml",
+        "wall_clock_allowlist.toml",
         "proof/**/*",
         "schemas/**/*",
     ],

@@ -13,6 +13,7 @@ the SAME builders, so the human text output is unchanged.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.metadata
 import json
@@ -29,6 +30,7 @@ from . import (
     bd,
     channels,
     config,
+    config_leak_guard,
     daemon_supervisor,
     doctor_ram,
     dolt_health,
@@ -46,6 +48,7 @@ from . import (
     jsonout,
     metadata,
     otel,
+    path_duplicates,
     private_paths,
     registry,
     safety,
@@ -59,7 +62,35 @@ from .bootstrap.build_verify import collect_build_verify_diagnostics
 from .config_work_settings import attest_config
 from .identity import workspace_mode, workspace_root
 from .kernel.plugins import DiagnosticSeverity
+from .modules.config.domain.runtime_names import validate_runtime_name
 from .run import run
+
+
+def _tripletful(entries) -> list:
+    """`entries` minus provider/org/repo-less ones (bh-n2gj1). Silent: the report-level entry
+    points (`_collect`, `warning_messages`, `show`) already warn per dropped entry via
+    `_skip_tripletless`; this keeps every per-section collector safe when called directly."""
+    kept = []
+    for e in entries or []:
+        try:
+            registry.entry_triplet(e)
+        except registry.FleetEntryError:
+            continue
+        kept.append(e)
+    return kept
+
+
+def _fleet_safe(fn):
+    """Decorate a `cfg`-first section collector so a triplet-less `managed_repos` entry is
+    dropped (read-only diagnostics) instead of raising a bare `KeyError` (bh-n2gj1)."""
+
+    @functools.wraps(fn)
+    def wrapper(cfg, *args, **kwargs):
+        if isinstance(cfg, dict) and cfg.get("managed_repos"):
+            cfg = {**cfg, "managed_repos": _tripletful(cfg["managed_repos"])}
+        return fn(cfg, *args, **kwargs)
+
+    return wrapper
 
 
 def _tracked(root: Path):
@@ -205,6 +236,7 @@ def _render_orgs(items: list[dict]) -> None:
         )
 
 
+@_fleet_safe
 def _data_hives(cfg) -> list[dict]:
     """Hives section: the registered hives as prefix + provider/org/repo + kind."""
     hives = cfg.get("managed_repos", []) or []
@@ -322,6 +354,12 @@ def _section_provenance():
 # ---- worktrees section (shared by `doctor` and `config show`) ---------------
 
 
+def _legacy_temp_root_warnings(cfg) -> list[str]:
+    """macOS still has worktrees under the purge-exposed ``$TMPDIR`` root (bh-uwlsw)."""
+    message = config.legacy_temp_warning(cfg)
+    return [message] if message else []
+
+
 def _data_worktrees(cfg) -> dict:
     """Worktrees section: effective bead/session branches, root, ephemerality, init-rule count."""
     w = config.worktrees_cfg(cfg)
@@ -341,7 +379,8 @@ def _data_worktrees(cfg) -> dict:
 def _render_worktrees(d: dict) -> None:
     typer.echo("\n# Worktrees")
     typer.echo(f"  ephemeral: {str(d['ephemeral']).lower()}")
-    note = "  (OS temp, session-scoped)" if d["ephemeral"] else "  (persistent; sandbox grants on)"
+    in_temp = config.under_os_temp(Path(d["root"]))
+    note = "  (OS temp, session-scoped)" if in_temp else "  (disk; sandbox grants on)"
     typer.echo(f"  root: {d['root']}{note}")
     typer.echo("  branch prefix: wt/  (all managed worktree branches)")
     typer.echo(f"  bead:    {d['bead']}")
@@ -544,6 +583,7 @@ def _orphan_safety_ref_warnings(cfg) -> list[str]:
 # with the exact `hive repair` remediation command, per hive, so it can't get lost.
 
 
+@_fleet_safe
 def _data_prefix_mismatches(cfg) -> list[dict]:
     """Registered hives whose registry prefix disagrees with their beads-DB issue_prefix.
 
@@ -642,6 +682,52 @@ def _section_prefix_mismatches(cfg):
     _render_prefix_mismatches(_data_prefix_mismatches(cfg))
 
 
+# ---- HQ Dolt remotes (bh-b1scz.7) ---------------------------------------------
+# Compares each hive's HQ descriptor (managed_repos[].dolt_remote) with bd's own registration:
+# read-only, local (`bd dolt remote list`), and silent for a fleet that declares none. Object
+# stores have no read-only ahead/behind, so their sync state is reported as unknown — never
+# inferred from, or described as, refs/dolt/data.
+
+
+def _data_hq_remotes(cfg) -> list[dict]:
+    from . import dolt_remote_reconcile
+
+    rows = []
+    for entry in registry.hives(cfg):
+        if not entry.get("dolt_remote"):
+            continue
+        try:
+            report = dolt_remote_reconcile.reconcile_hive(
+                entry, cfg, dry_run=True, check_credentials=False
+            )
+        except Exception as exc:  # noqa: BLE001 - a diagnostic row, never a doctor crash
+            report = dolt_remote_reconcile.HiveRemoteReport(
+                dolt_remote_reconcile._hive_label(entry),
+                dolt_remote_reconcile.Outcome.ERROR,
+                detail=f"{type(exc).__name__} while comparing (details withheld)",
+            )
+        rows.append(report.to_json())
+    return rows
+
+
+def _render_hq_remotes(rows: list[dict]) -> None:
+    if not rows:
+        return
+    typer.echo(f"\n# HQ Dolt remotes ({len(rows)})")
+    for row in rows:
+        good = row["outcome"] in {"in-sync", "no-local-store"}
+        glyph = "✓" if good else "⚠"
+        typer.echo(f"  {glyph} {row['hive']}: {row['outcome']} — HQ {row['desired']}")
+        if row["actual"] and not good:
+            typer.echo(f"    registered: {row['actual']}")
+        if row["outcome"] == "would-add":
+            typer.echo(f"    fix: bh hive remote {row['hive']} --reconcile")
+        elif not good and row["detail"]:
+            typer.echo(f"    {row['detail']}")
+        for caveat in row["caveats"]:
+            typer.echo(f"    note: {caveat}")
+
+
 # ---- node_id section (bh-y85rj) ----------------------------------------------
 # bd's own `bd reclaim --help`: a lease is only meaningful on the replica that granted it, and
 # reclaim SKIPS a lease another replica granted (unless --any-replica) — but only when node_id
@@ -653,6 +739,7 @@ def _section_prefix_mismatches(cfg):
 # the Store Engine section's "no new noise for a fleet that never needed this" bar.
 
 
+@_fleet_safe
 def _data_node_id(cfg) -> dict:
     """This host's resolved node_id (env override first, then the persisted config value —
     mirroring how bd itself resolves it) plus every registered hive whose store has a Dolt
@@ -717,6 +804,7 @@ def _section_node_id(cfg):
 # Prefix Mismatches section above.
 
 
+@_fleet_safe
 def _data_beads_role(cfg) -> list[dict]:
     """Registered hives whose `beads.role` is unset or disagrees with what their registry
     `kind` maps to. A hive with no local checkout/`.beads` is reported UNRESOLVABLE
@@ -784,6 +872,370 @@ def _section_beads_role(cfg):
     _render_beads_role(_data_beads_role(cfg))
 
 
+# ---- unpublished hives (bh-sj2bf, docs/design/local-only-hives.md R9) -------------------------
+# A registered hive whose bead database was never published (origin has no refs/dolt/data) and
+# that is not marked local-only fences every other frame's hives-ready, and a second-host onboard
+# would mint a divergent database. Detection probes the network (one `git ls-remote` per hive
+# with a local store), so it lives here, never in the conformance job. Silent — no header — when
+# there is nothing to report; a probe that cannot answer is never reported as unpublished.
+
+
+def _origin_dolt_data_state(path: Path) -> bool | None:
+    """True/False when `git ls-remote origin refs/dolt/data` answers, None when it cannot."""
+    res = run(
+        ["git", "ls-remote", "origin", "refs/dolt/data"], cwd=str(path), check=False, capture=True
+    )
+    if getattr(res, "returncode", 1) != 0:
+        return None
+    return bool((getattr(res, "stdout", "") or "").strip())
+
+
+@_fleet_safe
+def _data_unpublished(cfg) -> list[dict]:
+    """Registered hives that are unpublished and not local-only: not ``kind: hq``; no
+    ``local_only``, ``dolt_remote`` or ``stores``; a local store on this host; and origin
+    definitively carrying no ``refs/dolt/data``."""
+    findings = []
+    for e in registry.hives(cfg):
+        if e.get("local_only") or e.get("dolt_remote") or e.get("stores"):
+            continue
+        path = registry.hive_dir(e)
+        if not (path / ".beads").is_dir():
+            continue
+        if _origin_dolt_data_state(path) is not False:
+            continue
+        hive_id = f"{e['provider']}/{e['org']}/{e['repo']}"
+        prefix = str(e.get("prefix", ""))
+        findings.append(
+            {
+                "hive": hive_id,
+                "prefix": prefix,
+                "remediation": [
+                    f"push access confirmed: {config.BINARY_ALIAS} hive replicate {prefix}",
+                    f"push denied, or an external hive: {config.BINARY_ALIAS} hive repair "
+                    f"--hive {hive_id} --local-only --yes",
+                    "push access unknown: fix gh/auth and re-run; never guess",
+                ],
+            }
+        )
+    return findings
+
+
+def _render_unpublished(findings: list[dict]) -> None:
+    if not findings:
+        return
+    typer.echo(f"\n# registered hive is unpublished and not local-only ({len(findings)})")
+    for f in findings:
+        typer.echo(f"  ⚠ {f['hive']} (prefix {f['prefix']}): origin has no refs/dolt/data")
+        for line in f["remediation"]:
+            typer.echo(f"    fix ({line})")
+
+
+# ---- bd routing section (bh-5lpl9.1) -------------------------------------------
+# bd falls back to its actor-based `routing.mode auto` heuristic when `routing.mode` is unset;
+# bh routes by subject and visibility instead (docs/design/beads-methodology-divergence-adr.md),
+# so a hive with `work.beads.explicit_routing` on must DECLARE bd's routing
+# (`hive_repair.EXPECTED_ROUTING`). Silent — no header at all — when no hive opts in, so a fleet
+# that never enables the key sees byte-identical doctor output. Only drift is listed.
+
+
+@_fleet_safe
+def _data_beads_routing(cfg) -> list[dict]:
+    """Opted-in hives whose `.beads/config.yaml` leaves `routing.mode` / `routing.default` unset
+    or different from `hive_repair.EXPECTED_ROUTING`. Reads the file directly (no bd process).
+    A hive with no readable config is reported unresolvable (`actual=None`), never skipped."""
+    findings = []
+    for e in registry.hives(cfg):
+        if not config.beads_explicit_routing(cfg, e):
+            continue
+        hive_id = f"{e['provider']}/{e['org']}/{e['repo']}"
+        current = hive_repair.read_routing(registry.hive_dir(e))
+        drift = None if current is None else hive_repair.routing_drift(current)
+        if drift == {}:
+            continue
+        findings.append(
+            {
+                "hive": hive_id,
+                "actual": drift,
+                "expected": dict(hive_repair.EXPECTED_ROUTING),
+                "remediation": (
+                    f"{config.BINARY_ALIAS} -r {hive_id} bd config set routing.mode explicit && "
+                    f"{config.BINARY_ALIAS} -r {hive_id} bd config set routing.default ."
+                ),
+            }
+        )
+    return findings
+
+
+def _render_beads_routing(findings: list[dict]) -> None:
+    if not findings:
+        return
+    typer.echo(f"\n# bd routing ({len(findings)})")
+    for f in findings:
+        if f["actual"] is None:
+            typer.echo(f"  ⚠ {f['hive']}: unresolvable (no readable .beads/config.yaml)")
+        else:
+            got = ", ".join(f"{k}='{v}'" if v else f"{k} unset" for k, v in f["actual"].items())
+            typer.echo(f"  ⚠ {f['hive']}: {got} (expected routing.mode='explicit', default='.')")
+        typer.echo(f"    fix: {f['remediation']}")
+
+
+# ---- intake holds section (bh-eo8br) ---------------------------------------------------
+# A bound external report carries an open `intake-hold:` gate for its whole life, which keeps it out
+# of `bd ready` (external-intake-module-adr.md section 7). This section compares each hive's bound
+# reports with its open holds: an open report without one (it could be offered as work), a hold
+# left open on a closed report (a crash between the forced close and the resolve), and a hold that
+# blocks no bound report. Only a hive whose public store binds a tracker adapter can import a
+# report, so only those hives are read (two bd reads each); every other hive costs nothing and a
+# fleet that binds none sees no section at all. Read-only: the remediation line is the exact
+# command, and the module's `sweep_holds(repair=True)` is what an intake verb repairs with.
+
+
+def _hold_remediation(hive_id: str, finding) -> str:
+    from .modules.intake import HoldFindingKind
+
+    bd_cmd = f"{config.BINARY_ALIAS} -r {hive_id} bd"
+    if finding.kind is HoldFindingKind.MISSING:
+        return (
+            f"{bd_cmd} gate create --blocks {finding.report} --type human --reason "
+            '"intake-hold: external report, never work"'
+        )
+    if finding.kind is HoldFindingKind.UNRESOLVED:
+        return f"{bd_cmd} gate resolve {finding.gate}"
+    return f"{bd_cmd} show {finding.gate} — resolve it by hand if nothing needs the hold"
+
+
+@_fleet_safe
+def _data_intake_holds(cfg) -> list[dict]:
+    """One row per finding across the hives whose public store binds a tracker adapter and that
+    have a local checkout (an uncloned hive is skipped).
+
+    The sweep reads on the ``bd`` CLI whatever ``work.beads.route`` says (bh-9o12j): a diagnostic
+    must not fail, or need a running Beads service, on the thing it diagnoses."""
+    from . import intake_services
+    from .bootstrap.tracker_readiness import has_binding
+
+    findings: list[dict] = []
+    for e in registry.hives(cfg):
+        path = registry.hive_dir(e)
+        if not has_binding([e]) or not path.is_dir():
+            continue
+        hive_id = f"{e['provider']}/{e['org']}/{e['repo']}"
+        for f in intake_services.sweep_holds(path, cli_only=True).findings:
+            findings.append(
+                {
+                    "hive": hive_id,
+                    "kind": f.kind.value,
+                    "report": f.report,
+                    "gate": f.gate,
+                    "detail": f.detail,
+                    "repairable": f.repairable,
+                    "remediation": _hold_remediation(hive_id, f),
+                }
+            )
+    return findings
+
+
+def _render_intake_holds(findings: list[dict]) -> None:
+    if not findings:  # silent when unused, like the tracker adapters section
+        return
+    typer.echo(f"\n# Intake holds ({len(findings)})")
+    for f in findings:
+        typer.echo(f"  ⚠ {f['hive']}: {f['kind']} — {f['detail']}")
+        typer.echo(f"    fix: {f['remediation']}")
+
+
+# ---- intake report end states section (bh-cd03d, bh-c0x0i, bh-qwv0t) ------------------------
+# The invalid report states docs/INTAKE-LIFECYCLE.md lists beyond the hold: a closed bound report
+# whose issue is still open (`closed_open_issue`), a report closed while its completion comment
+# was abandoned so the reporter was never told (`notification_behind`), and a rejected report that
+# still carries a `delivery` value (`stray_delivery`). Read-only. The stray reads only the bead
+# store; the other two need the outbox and a wired tracker plugin, so they are silent when either
+# is off. A hive with a closed bound report costs at most ONE issue listing for the whole run, and
+# a hive with none costs no tracker request. The remediation line is the exact command.
+
+
+def _end_state_row(hive_id: str, kind: str, report: str, detail: str, fix: str, **extra) -> dict:
+    return {
+        "hive": hive_id,
+        "kind": kind,
+        "report": report,
+        "detail": detail,
+        "remediation": fix,
+        **extra,
+    }
+
+
+def _stray_rows(hive_id: str, path) -> list[dict]:
+    from . import intake_services
+
+    bh = f"{config.BINARY_ALIAS} -r {hive_id}"
+    fix = f"{bh} work delivery sweep --repair  (a bare `sweep` is the dry run)"
+    return [
+        _end_state_row(
+            hive_id,
+            "stray_delivery",
+            f.report,
+            f"{f.report} is rejected but carries delivery:{f.delivery}",
+            fix,
+            delivery=f.delivery,
+        )
+        for f in intake_services.sweep_delivery(path, cli_only=True).findings
+    ]
+
+
+def _closed_open_fix(hive_id: str, f) -> str:
+    bh = f"{config.BINARY_ALIAS} -r {hive_id}"
+    if f.repair == "backfill-close":
+        return f"{bh} work outbox backfill-close --dry-run, then without --dry-run"
+    if f.repair == "outbox send":
+        return f"approve and send the drafted close {f.pending}: {bh} work outbox show {f.pending}"
+    return f"{bh} work outbox draft {f.report} --text '<reply>' (backfill-close does not cover it)"
+
+
+def _outbox_end_state_rows(cfg, e, hive_id: str, path) -> list[dict]:
+    from . import intake_services
+
+    call = intake_services.outbox_call(
+        cfg, e, path, lambda port: port.end_states(), hive=hive_id, cli_only=True
+    )
+    if call.code:
+        if call.reason == "tracker_error":  # the one listing failed: say so, never guess
+            return [
+                _end_state_row(
+                    hive_id,
+                    "issue_listing_failed",
+                    "",
+                    call.error,
+                    "retry `bh doctor`; no closed report was checked against its issue",
+                )
+            ]
+        return []  # intake, outbox or the tracker plugin is off: quiet
+    found = call.value
+    if found is None:
+        return []
+    bh = f"{config.BINARY_ALIAS} -r {hive_id}"
+    rows = [
+        _end_state_row(
+            hive_id,
+            "closed_open_issue",
+            f.report,
+            f"{f.report} is closed but its issue {f.issue_url} is still open"
+            + (f" (delivery:{f.delivery})" if f.delivery else ""),
+            _closed_open_fix(hive_id, f),
+            issue=f.issue_url,
+            repair=f.repair,
+            delivery=f.delivery,
+            pending=f.pending,
+        )
+        for f in found.closed_open
+    ]
+    rows += [
+        _end_state_row(
+            hive_id,
+            "notification_behind",
+            f.report,
+            f"{f.report} closed at delivery:{f.delivery} with notified:{f.notified or 'none'}; "
+            f"its completion comment {f.record} was abandoned, so the reporter was never told",
+            f"{bh} work outbox draft {f.report} --text '<reply>', then backfill-close; "
+            "or leave it if the silence was deliberate",
+            delivery=f.delivery,
+            notified=f.notified,
+            record=f.record,
+        )
+        for f in found.behind
+    ]
+    return rows
+
+
+@_fleet_safe
+def _data_intake_reports(cfg) -> list[dict]:
+    """One row per finding across the hives whose public store binds a tracker adapter and that
+    have a local checkout. Reads on the ``bd`` CLI whatever ``work.beads.route`` says (bh-9o12j)."""
+    from .bootstrap.tracker_readiness import has_binding
+
+    rows: list[dict] = []
+    for e in registry.hives(cfg):
+        path = registry.hive_dir(e)
+        if not has_binding([e]) or not path.is_dir():
+            continue
+        hive_id = f"{e['provider']}/{e['org']}/{e['repo']}"
+        rows += _stray_rows(hive_id, path)
+        rows += _outbox_end_state_rows(cfg, e, hive_id, path)
+    return rows
+
+
+def _render_intake_reports(rows: list[dict]) -> None:
+    if not rows:  # silent when unused
+        return
+    typer.echo(f"\n# Intake report end states ({len(rows)})")
+    for r in rows:
+        typer.echo(f"  ⚠ {r['hive']}: {r['kind']} — {r['detail']}")
+        typer.echo(f"    fix: {r['remediation']}")
+
+
+# ---- bead stores section (bh-lniwf.7) -------------------------------------------
+# Partitioned hives (managed_repos[*].stores, docs/design/two-store-scope-adr.md) show EACH store:
+# scope, local root, prefix, transport, authority, sync direction and honest health. Health never
+# claims more than a local read can prove: a store on an HQ remote descriptor (S3 and friends) has
+# no Git ref to compare, so its remote state is `unknown` — and the epoch fence is advisory for it
+# (bh-tfapu). Silent (no header) when no hive declares stores, so an unpartitioned fleet sees
+# byte-identical doctor output. No network: the remote half is never probed here.
+
+
+def _data_stores(cfg) -> list[dict]:
+    from . import store_target
+
+    rows: list[dict] = []
+    for e in registry.hives(cfg):
+        if e.get("stores") is None:
+            continue
+        hive_id = registry.hive_key(e)
+        try:
+            targets = store_target.all_stores(e)
+        except store_target.StoreResolutionError as exc:
+            rows.append({"hive": hive_id, "scope": "?", "error": str(exc)})
+            continue
+        for t in targets:
+            row = t.describe()
+            present = t.beads_dir.is_dir()
+            if not present:
+                health = "missing"
+            elif t.transport == store_target.TRANSPORT_DESCRIPTOR:
+                health = "unknown"
+            else:
+                health = "present"
+            row["health"] = health
+            row["health_detail"] = (
+                "not initialized locally"
+                if not present
+                else (
+                    "remote is an HQ descriptor: no read-only ahead/behind proof; fence advisory"
+                    if health == "unknown"
+                    else "local store present; remote state is not probed by doctor"
+                )
+            )
+            rows.append(row)
+    return rows
+
+
+def _render_stores(rows: list[dict]) -> None:
+    if not rows:
+        return
+    typer.echo(f"\n# bead stores ({len(rows)})")
+    for r in rows:
+        if "error" in r:
+            typer.echo(f"  ✗ {r['hive']}: {r['error']}")
+            continue
+        mark = "✓" if r["health"] == "present" else "⚠"
+        typer.echo(
+            f"  {mark} {r['hive']} [{r['scope']}] prefix={r['prefix']} root={r['beads_dir']} "
+            f"transport={r['transport']} remote={r['remote'] or '-'} "
+            f"authority={r['authority']} sync={r['sync']} health={r['health']}"
+        )
+        typer.echo(f"    {r['health_detail']}")
+
+
 # ---- store engine section (bh-areg.3) ----------------------------------------
 # "Nothing in bh knows a store engine can be DOWN" — embedded mode has no liveness question
 # (in-process engine); mode (a) — bd's shared `dolt sql-server` — can be down, wedged, or on
@@ -834,7 +1286,7 @@ def _data_store_engine(cfg) -> dict:
 
     probe = dolt_health.probe_shared_server() if server_mode_hives else None
     srv_host, port = dolt_health.server_endpoint()
-    return {
+    data = {
         "relevant": True,
         "endpoint": {"host": srv_host, "port": port},
         "server_mode_hives": server_mode_hives,
@@ -843,6 +1295,17 @@ def _data_store_engine(cfg) -> dict:
         "mismatches": mismatches,
         "running": running,
     }
+    # bh-gaytj: opt-in (dolt.server_credentials) value-free check that the RUNNING server has
+    # the credentials it needs; absent from the payload when unconfigured.
+    from . import dolt_server_credentials
+
+    inspected = dolt_server_credentials.inspect(cfg)
+    if inspected.configured:
+        data["server_credentials"] = {
+            **inspected.as_dict(),
+            "lines": dolt_server_credentials.render_inspection(inspected),
+        }
+    return data
 
 
 def _render_store_engine(d: dict) -> None:
@@ -864,6 +1327,8 @@ def _render_store_engine(d: dict) -> None:
     for m in d["mismatches"]:
         typer.echo(f"  ⚠ {m['prefix']}: {m['reason']}")
     _render_running_servers(d.get("running") or {})
+    for line in (d.get("server_credentials") or {}).get("lines", []):
+        typer.echo(f"  {line}")
 
 
 # A ZOMBIE ANSWERS THE PROBE ABOVE (bh-hqmcl). The reachability line is a fact about a PORT, and
@@ -944,7 +1409,7 @@ def _data_dispatch(cfg) -> dict:
     stale_after = config.dispatch_stale_after_seconds(cfg)
     rows = []
     for status in dispatch_status.compute_status_all(cfg):
-        if not status.installed:
+        if not status.installed and status.state != dispatch_status.STATE_ERROR:
             continue
         stale_seconds = status.stale_since_seconds()
         stalled = (
@@ -974,6 +1439,16 @@ def _render_dispatch(d: dict) -> None:
         return
     typer.echo("\n# Unattended Dispatch")
     for row in d["hives"]:
+        if row.get("state") == "error":
+            typer.echo(f"  ✗ {row['hive']}: ERROR — {row['detail']}")
+            continue
+        if row.get("state") == "delegated":
+            typer.echo(f"  ✓ {row['hive']}: delegated (loop: gc)")
+            typer.echo(
+                f"  ⚠ {row['hive']}: a bh dispatch service is still installed but the loop is "
+                f"delegated — `bh host dispatch disable --hive {row['hive']}` to remove it"
+            )
+            continue
         if row["dead"]:
             typer.echo(
                 f"  ✗ {row['hive']}: DEAD — supervised but not running "
@@ -1023,10 +1498,18 @@ def _data_host_daemon(cfg) -> dict:
             "healthy": False,
             "detail": str(exc),
         }
+    verifier = _data_daemon_verifier(cfg)
+    if verifier:
+        data["verifier_problems"] = verifier
     failover = _data_failover_policy(cfg)
     if failover is not None:
         data["failover_policy"] = failover
     return data
+
+
+def _data_daemon_verifier(cfg) -> list[str]:
+    """The bearer verifier named with its provisioning recipe when missing or temporary."""
+    return daemon_supervisor.verifier_problems(cfg or {})
 
 
 def _data_failover_policy(cfg) -> dict | None:
@@ -1082,6 +1565,8 @@ def _render_host_daemon(d: dict) -> None:
     if not d["configured"]:
         typer.echo(f"  - {d['detail']}")
         return
+    for problem in d.get("verifier_problems", ()):
+        typer.echo(f"  ✗ verifier: {problem}")
     if d["state"] == "diagnostics-unavailable":
         typer.echo(f"  ! diagnostics unavailable: {d['detail']}")
         _render_failover_policy(d.get("failover_policy"))
@@ -1219,6 +1704,24 @@ def _render_write_policy(d: dict) -> None:
         return
     for line in write_policy.doctor_lines(d):
         typer.echo(line)
+
+
+def _data_hq_route() -> dict:
+    """This host's HQ route, hq-service-host mark and ``hq.sql`` status (bh-d9anb)."""
+    from .hq_sql_guard import doctor_data
+
+    return doctor_data()
+
+
+def _render_hq_route(d: dict) -> None:
+    typer.echo("\n# HQ route")
+    glyph = "✓" if d["level"] == "ok" else "⚠ WARN"
+    typer.echo(f"  {glyph} hq.route: {d['route']}")
+    typer.echo(f"    hq.service_host: {'true' if d['service_host'] else 'false'}")
+    typer.echo(f"    hq.sql: {'present' if d['sql_block'] else 'absent'}")
+    typer.echo(f"    hq.sql_guard: {d['mode'] if d['explicit'] else 'unset'}")
+    if d["level"] != "ok":
+        typer.echo(f"    {d['detail']}")
 
 
 def _section_group_auth(cfg):
@@ -1499,7 +2002,18 @@ def _data_install(cfg) -> dict:
         "pin": _source_pin(source),
         "legacy": _legacy_plane(),
         "repowise": repowise,
+        "duplicate_bh": _duplicate_bh_data(),
     }
+
+
+def _duplicate_bh_data() -> dict | None:
+    """The duplicate-`bh` report (bh-ej1845) for the Install section, or None when there is
+    only one `bh` on PATH. Never raises: a scan problem must not take doctor down."""
+    try:
+        report = path_duplicates.detect_on_path()
+    except Exception:
+        return None
+    return report.as_dict() if report.duplicate else None
 
 
 def _legacy_plane() -> dict | None:
@@ -1570,6 +2084,12 @@ def _render_install(d: dict) -> None:
     else:
         typer.echo("  ✓ installed snapshot matches source")
     _render_legacy_plane(d.get("legacy"))
+    dup = d.get("duplicate_bh")
+    if dup:
+        mark = "⚠" if dup["warn"] else "note:"
+        typer.echo(f"  {mark} duplicate bh on PATH — {dup['message']}")
+        for fix in dup["fixes"]:
+            typer.echo(f"    fix: {fix}")
     if d.get("repowise"):
         detail = d["repowise"]
         mark = "✓" if detail == "required command flags available" else "⚠"
@@ -1752,6 +2272,7 @@ def _render_inventory(d: dict) -> None:
 
 def _data_disk_usage(hives, root: Path, records) -> dict:
     """Disk-usage section: per-hive disk_bytes (or missing) + the total across present hives."""
+    hives = _tripletful(hives)
     entries = []
     total_bytes = 0
     for e in hives:
@@ -2127,6 +2648,7 @@ def _writer_fence_warnings(status: dict | None) -> list[str]:
     ]
 
 
+@_fleet_safe
 def _data_writer_fence(cfg) -> list[dict]:
     """Writer-fence section: one :func:`_writer_fence_status` per hive cut over on this host."""
     root = Path(workspace_root())
@@ -2214,6 +2736,7 @@ def _forward_warnings(status: dict | None) -> list[str]:
     ]
 
 
+@_fleet_safe
 def _data_forward(cfg) -> list[dict]:
     """Forward-path section: one :func:`_forward_status` per hive it applies to."""
     root = Path(workspace_root())
@@ -2306,6 +2829,9 @@ _KNOWN_HOME_ENTRIES = frozenset(
         "setup-state.json",
         "backups",
         "retros",
+        # The Rust `bh` shim's per-version Python payload environments (bh-dtlxfa): regenerable,
+        # rebuilt by the shim on its next run if removed.
+        "payload",
         # migrate-storage's own bookkeeping — small, machine-local, written at the top level.
         # Classified here (and in the contract doc) by bh-5009a: relocating
         # `storage-migrate-backups/` under `backups/` left these two as the only unexplained
@@ -2322,7 +2848,7 @@ _KNOWN_HOME_ENTRIES = frozenset(
 
 def _configurable_home_entries(cfg) -> set[str]:
     """Basenames of the independently relocatable stores (hq, hub, cache, hitch, and —
-    persistent mode only — worktrees) that currently resolve under `config.home()`. Each
+    worktrees) that currently resolve under `config.home()`. Each
     honours its own override (`$BH_HQ`, `hitch.root`, `worktrees.path`, …), so its expected
     name is read from the accessor rather than assumed; one relocated elsewhere just drops out
     of this set instead of tripping a false positive."""
@@ -2333,8 +2859,9 @@ def _configurable_home_entries(cfg) -> set[str]:
         config.cache_dir(),
         config.hitch_config_dir_root(cfg),
     ]
-    if not config.worktrees_ephemeral(cfg):
-        candidates.append(config.worktrees_root(cfg))
+    # Always classify the root (bh-uwlsw): on macOS the ephemeral default is the disk root under
+    # home. A root under the OS temp dir simply drops out below (not a home entry).
+    candidates.append(config.worktrees_root(cfg))
     names = set()
     for p in candidates:
         try:
@@ -2435,13 +2962,14 @@ def _disabled_attest_key_warnings(cfg, hives) -> list[str]:
     return warnings
 
 
+@_fleet_safe
 def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untracked):
     """Warnings section: config drift, prefix collisions, untracked/unrecognized folders,
     and per-hive checkout/beads/grant issues. Excluded orgs are out of scope — skipped."""
     # Factory HQ is a control-plane store, not a hive checkout.  Callers historically
     # passed raw managed_repos here, so make that boundary explicit before applying
     # hive diagnostics.
-    hives = [e for e in hives if str(e.get("kind", "")) != registry.HQ_KIND]
+    hives = [e for e in _tripletful(hives) if str(e.get("kind", "")) != registry.HQ_KIND]
     manifest = _this_host_manifest()
     declared_remote_only = list(manifest.remote_only_hives) if manifest is not None else []
     known_prefixes = {str(e["prefix"]) for e in hives}
@@ -2533,12 +3061,16 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
                     "intentional (a compile-only default silently lets test regressions "
                     "merge clean)"
                 )
+        try:
+            validate_runtime_name(config.work_runtime(cfg, e))
+        except ValueError as exc:
+            warns.append(f"hive '{e['prefix']}' work.runtime: {exc}")
         if not path.exists():
             warns.append(f"hive '{e['prefix']}' has no local checkout at {path}")
         elif not (path / ".beads").is_dir():
             warns.append(f"hive '{e['prefix']}' has no .beads/ (not initialized)")
         elif (
-            not config.worktrees_ephemeral(cfg)
+            config.worktrees_root_needs_grant(cfg)
             and hive.grant_is_current(cfg, path, e["provider"], e["org"], e["repo"]) is False
         ):
             warns.append(
@@ -2576,6 +3108,9 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
                     "local state as unconfirmed and DO NOT publish it until you re-adopt this "
                     f"host or coordinate with {holder} through the managed sync path"
                 )
+            leak = config_leak_guard.leak_finding(e, path)
+            if leak:
+                warns.append(f"hive '{e['prefix']}': {leak}")
             split_brain = _split_brain_lineage_warning(e, path)
             if split_brain:
                 warns.append(split_brain)
@@ -2595,6 +3130,7 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
     warns += _orphaned_dolt_server_warnings()
     warns += _channel_drift_warnings(cfg, hives)
     warns += _orphan_safety_ref_warnings(cfg)
+    warns += _legacy_temp_root_warnings(cfg)
     warns += doctor_ram.warnings(_data_ram_backed(cfg))
     return warns
 
@@ -2643,19 +3179,35 @@ def _legacy_validation_warnings(entry: dict, path: Path) -> list[str]:
     return warnings
 
 
+def _skip_tripletless(cfg) -> tuple[dict, list[str]]:
+    """`cfg` with provider/org/repo-less `managed_repos` entries dropped, plus one doctor warning
+    per dropped entry. A report spanning the whole fleet must not die on one malformed entry:
+    the raw `e['provider']` indexing below would KeyError the entire run (bh-n2gj1)."""
+    kept: list = []
+    warns: list[str] = []
+    for e in cfg.get("managed_repos", []) or []:
+        try:
+            registry.entry_triplet(e)
+        except registry.FleetEntryError as exc:
+            warns.append(f"skipped malformed fleet entry: {exc}")
+            continue
+        kept.append(e)
+    return {**cfg, "managed_repos": kept}, warns
+
+
 def warning_messages(cfg: dict | None = None) -> list[str]:
     """Return active doctor warnings without rendering the complete report.
 
     This is the source boundary for agent-facing alerts.  It reuses
     ``_data_warnings`` so the two surfaces cannot grow divergent warning rules.
     """
-    cfg = config.load() if cfg is None else cfg
+    cfg, skipped = _skip_tripletless(config.load() if cfg is None else cfg)
     root = Path(workspace_root())
     hives = cfg.get("managed_repos", []) or []
     git_repos, nonrepo, unknown_top = _scan(root, registry.effective_providers(cfg))
     tracked = _tracked(root)
     untracked = (git_repos - tracked) if tracked is not None else set()
-    return _data_warnings(cfg, root, hives, git_repos, nonrepo, unknown_top, untracked)
+    return skipped + _data_warnings(cfg, root, hives, git_repos, nonrepo, unknown_top, untracked)
 
 
 _ADR = "docs/design/release-channel-branches-adr.md"
@@ -2961,6 +3513,7 @@ def _bd_schema_skew_warnings(cfg, hives, root: Path) -> list[str]:
     if not (hq_dir / ".beads").is_dir():
         return []
 
+    hives = _tripletful(hives)
     _paths = [(e, root / e["provider"] / e["org"] / e["repo"]) for e in hives]
     entries = [(e, path) for e, path in _paths if (path / ".beads").is_dir()]
     if not entries:
@@ -3150,6 +3703,29 @@ def _timed(timings: dict, key: str, fn, *args, **kwargs):
     return result
 
 
+def _duplicate_bh_warnings() -> list[str]:
+    """One warning when several `bh` are on PATH: which wins and how to remove the other
+    (bh-ej1845). Empty for the common single-`bh` host."""
+    try:
+        report = path_duplicates.detect_on_path()
+    except Exception:  # a warning source must never take doctor down
+        return []
+    # A shadowed copy behind the wheel's own matching `bh` is a setup-check note, not a doctor
+    # warning: doctor's list is for things to act on.
+    if not report.duplicate or not report.warn:
+        return []
+    parts = [f"duplicate bh on PATH: {report.message}", *(f"fix: {f}" for f in report.fixes)]
+    return [" | ".join(parts)]
+
+
+def _stale_process_warnings() -> list[str]:
+    """One warning per live bh process or installed unit running an older release than this
+    CLI (bh-3n5p1h): ``bh --version`` names the CLI only. Unknown versions say nothing."""
+    from . import process_versions
+
+    return process_versions.stale_warnings()
+
+
 def _collect(cfg, *, full_seats: bool = False) -> dict:
     """Gather the full diagnostics dict, section by section, from the shared inputs.
 
@@ -3158,6 +3734,7 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
     makes no ``typer.echo`` calls, returns a JSON-able dict keyed by section, plus a
     ``timings`` key (section name -> milliseconds, plus ``total``) from a monotonic clock.
     """
+    cfg, skipped = _skip_tripletless(cfg)
     root = Path(workspace_root())
     hives = cfg.get("managed_repos", []) or []
     timings: dict[str, float] = {}
@@ -3216,8 +3793,12 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         "worktrees": _timed(timings, "worktrees", _data_worktrees, cfg),
         "molecules": _timed(timings, "molecules", _data_molecules, cfg),
         "prefix_mismatches": _timed(timings, "prefix_mismatches", _data_prefix_mismatches, cfg),
+        "hq_remotes": _timed(timings, "hq_remotes", _data_hq_remotes, cfg),
         "node_id": _timed(timings, "node_id", _data_node_id, cfg),
         "beads_role": _timed(timings, "beads_role", _data_beads_role, cfg),
+        "beads_routing": _timed(timings, "beads_routing", _data_beads_routing, cfg),
+        "unpublished": _timed(timings, "unpublished", _data_unpublished, cfg),
+        "stores": _timed(timings, "stores", _data_stores, cfg),
         "store_engine": _timed(timings, "store_engine", _data_store_engine, cfg),
         "dispatch": _timed(timings, "dispatch", _data_dispatch, cfg),
         "host_daemon": _timed(timings, "host_daemon", _data_host_daemon, cfg),
@@ -3225,12 +3806,17 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         "authority_expiry": _timed(timings, "authority_expiry", _data_authority_expiry),
         "trust_profile": _timed(timings, "trust_profile", _data_trust_profile, cfg),
         "write_policy": _timed(timings, "write_policy", _data_write_policy, cfg),
+        "hq_route": _timed(timings, "hq_route", _data_hq_route),
         "mcp": _timed(timings, "mcp", _data_mcp, cfg),
         "harness_plugin": _timed(timings, "harness_plugin", _data_harness_plugin, cfg),
         "seats": _timed(timings, "seats", _data_seats, cfg, full=full_seats),
+        "intake_holds": _timed(timings, "intake_holds", _data_intake_holds, cfg),
+        "intake_reports": _timed(timings, "intake_reports", _data_intake_reports, cfg),
         "install": _timed(timings, "install", _data_install, cfg),
         "observability": _timed(timings, "observability", _data_observability, cfg),
         "build_verify": _timed(timings, "build_verify", _data_build_verify, cfg),
+        "tracker_adapters": _timed(timings, "tracker_adapters", _data_tracker_adapters, cfg),
+        "link_coverage": _timed(timings, "link_coverage", _data_link_coverage, cfg),
         "writer_fence": _timed(timings, "writer_fence", _data_writer_fence, cfg),
         "forward": _timed(timings, "forward", _data_forward, cfg),
         "warnings": _timed(
@@ -3246,9 +3832,81 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
             untracked,
         ),
     }
+    data["warnings"] = (
+        skipped
+        + data["warnings"]
+        + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
+        + _timed(timings, "stale_processes", _stale_process_warnings)
+    )
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
     return data
+
+
+def _data_tracker_adapters(cfg) -> list[dict]:
+    """One informational row per store, across every hive, that binds a tracker adapter (T2 of
+    the tracker.adapter ADR). Empty, with the composition never built, when nothing binds one.
+    Offline: no network, no package import, no credential read."""
+    from .bootstrap.tracker_readiness import has_binding, tracker_store_rows
+
+    hives = registry.hives(cfg)
+    if not has_binding(hives):
+        return []
+    return [
+        row.as_dict()
+        for row in tracker_store_rows(
+            hives, plugins=cfg.get("plugins"), plugin_kernel=cfg.get("plugin_kernel")
+        )
+    ]
+
+
+def _render_tracker_adapters(rows: list[dict]) -> None:
+    if not rows:
+        return
+    typer.echo("\n# Tracker adapters")
+    for row in rows:
+        glyph = {"info": "✓", "warning": "!", "error": "✗"}.get(row["severity"], "•")
+        typer.echo(f"  {glyph} {row['hive']} [{row['scope']}] {row['detail']}")
+
+
+def _data_link_coverage(cfg) -> list[dict]:
+    """One advisory row per registered hive with its CACHED link-coverage ratios
+    (``docs/BACKFILL.md`` "Coverage"). Empty, with no cache read, unless
+    ``backfill.coverage.enabled``. A cheap read of one small file per hive: it never runs a bd
+    export or ``git log``, so it can say ``never computed`` or ``stale`` (unusable cache, or
+    measured with other settings) but cannot tell that the inputs moved; that is
+    ``bh backfill coverage``."""
+    from . import backfill_coverage  # lazy: only an enabled section pays for the import
+
+    rows: list[dict] = []
+    for entry in registry.hives(cfg):
+        advisory = backfill_coverage.advisory_for(cfg, entry, Path.cwd(), config.home())
+        if advisory is None:
+            return []
+        rows.append({"hive": registry.hive_key(entry), **advisory.to_json()})
+    return rows
+
+
+def _render_link_coverage(rows: list[dict]) -> None:
+    if not rows:
+        return
+    typer.echo("\n# Link coverage (cached)")
+    glyph = {"ok": "✓", "warn": "!", "never": "•", "stale": "!"}
+    for row in rows:
+        if row["ratios"]:
+            parts = [
+                f"{r['label']} "
+                + ("n/a" if r["ratio"] is None else f"{r['ratio'] * 100:.1f}%")
+                + f" ({r['linked']}/{r['total']})"
+                + (" !" if r["below"] else "")
+                for r in row["ratios"]
+            ]
+            detail = f"{', '.join(parts)} [cached {row['computed_at']}]"
+        else:
+            detail = row["detail"]
+        if row["hint"]:
+            detail += f"; {row['hint']}"
+        typer.echo(f"  {glyph.get(row['state'], '•')} {row['hive']} {detail}")
 
 
 def _data_build_verify(cfg) -> list[dict]:
@@ -3286,10 +3944,12 @@ def doctor_payload(*, full_seats: bool = False) -> dict:
     Returns a JSON-able dict keyed by section (``config``, ``providers``, ``orgs``, ``hives``,
     ``inventory``, ``disk_usage``, ``worktree_disk_usage``, ``ram_backed``, ``fleet_health``,
     ``worktrees``, ``molecules``,
-    ``prefix_mismatches``, ``node_id``, ``beads_role``, ``group_auth``, ``mcp``, ``harness_plugin``,
-    ``seats``,
-    ``install``, ``observability``, ``build_verify``, ``writer_fence``, ``forward``,
-    ``trust_profile``, ``write_policy``, ``warnings``), plus
+    ``prefix_mismatches``, ``hq_remotes``, ``node_id``, ``beads_role``, ``beads_routing``,
+    ``unpublished``, ``stores``, ``group_auth``, ``mcp``, ``harness_plugin``,
+    ``seats``, ``intake_holds``, ``intake_reports``,
+    ``install``, ``observability``, ``build_verify``, ``tracker_adapters``, ``link_coverage``,
+    ``writer_fence``,
+    ``forward``, ``trust_profile``, ``write_policy``, ``warnings``), plus
     ``timings`` (section name -> milliseconds
     from a monotonic clock, plus ``total`` — bh-8nnh7, metadata for attributing doctor's cost,
     always present regardless of ``--json``/verbosity), under the ``schema_version`` / ``command``
@@ -3297,7 +3957,12 @@ def doctor_payload(*, full_seats: bool = False) -> dict:
     (bh-og0q.4's silent-when-unused bar) — every other key is always present. By default
     ``seats`` does NOT run the per-seat `hitch profile preflight` fanout (bh-gqfrm) — pass
     ``full_seats=True`` for the complete per-seat breakdown; the cheap default still says
-    explicitly that per-seat detail was skipped. Exposed as the
+    explicitly that per-seat detail was skipped. ``intake_holds`` (bh-eo8br) is ``[]`` unless a hive
+    whose public store binds a tracker adapter has a bound report out of step with its
+    ``intake-hold:`` gate. ``intake_reports`` (bh-cd03d, bh-c0x0i, bh-qwv0t) is ``[]`` unless such
+    a hive
+    has a closed report whose issue is open, one closed with an abandoned completion comment, or a
+    rejected report holding a ``delivery`` value. Exposed as the
     ``beadhive://doctor`` MCP resource; ``doctor()`` renders the same builders so the text
     output never drifts from this payload.
 
@@ -3314,7 +3979,9 @@ def doctor_payload(*, full_seats: bool = False) -> dict:
 
 def show():
     """Pretty-print the resolved config: the doctor overview + config-only sections."""
-    cfg = config.load()
+    cfg, skipped = _skip_tripletless(config.load())
+    for msg in skipped:
+        typer.echo(f"warning: {msg}", err=True)
     root = Path(workspace_root())
     _overview(cfg, root)
     _section_dimensions(cfg)
@@ -3386,8 +4053,12 @@ def doctor(as_json: bool = False, verbose: bool = False, seats: bool = False):
     _render_worktrees(data["worktrees"])
     _render_molecules(data["molecules"])
     _render_prefix_mismatches(data["prefix_mismatches"])
+    _render_hq_remotes(data.get("hq_remotes") or [])
     _render_node_id(data["node_id"])
     _render_beads_role(data["beads_role"])
+    _render_beads_routing(data.get("beads_routing") or [])
+    _render_unpublished(data.get("unpublished") or [])
+    _render_stores(data.get("stores") or [])
     _render_store_engine(data["store_engine"])
     _render_dispatch(data["dispatch"])
     _render_host_daemon(data["host_daemon"])
@@ -3395,12 +4066,17 @@ def doctor(as_json: bool = False, verbose: bool = False, seats: bool = False):
     _render_authority_expiry(data["authority_expiry"])
     _render_trust_profile(data["trust_profile"])
     _render_write_policy(data["write_policy"])
+    _render_hq_route(data["hq_route"])
     _render_mcp(data["mcp"])
     _render_harness_plugin(data["harness_plugin"])
     _render_seats(data["seats"])
+    _render_intake_holds(data.get("intake_holds") or [])
+    _render_intake_reports(data.get("intake_reports") or [])
     _render_install(data["install"])
     _render_observability(data["observability"])
     _render_build_verify(data["build_verify"])
+    _render_tracker_adapters(data.get("tracker_adapters") or [])
+    _render_link_coverage(data.get("link_coverage") or [])
     _render_writer_fence(data.get("writer_fence") or [])
     _render_forward(data.get("forward") or [])
     _render_warnings(data["warnings"])

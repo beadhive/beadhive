@@ -53,3 +53,23 @@ files(
     ],
     tags=["category:docs", "attest:docs"],
 )
+
+# The Cargo workspace (ADR Decision 10, bh-k0z8wb recommendation 2). Pants has no Rust backend and
+# never orchestrates it: the native `rust` attest key (`just attest-rust`, HQ selectors) is the
+# only gate. This target exists so every Rust file has a Pants owner (check_pants_ownership.py has
+# no allow-list), and it is INERT: no dependency edges and no `attest:` tag, so no Python target or
+# test selection changes. `code` is the closest of the impact backend's fixed change categories
+# (beadhive_pants.impact.CHANGE_CATEGORIES); an unknown one would fail a Pants-routed change closed.
+files(
+    name="rust-workspace",
+    sources=[
+        "crates/**/*",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "rustfmt*.toml",
+        "deny.toml",
+        ".cargo/**/*",
+    ],
+    tags=["category:code"],
+)

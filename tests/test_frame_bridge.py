@@ -7,6 +7,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -193,6 +194,21 @@ def _exercise(app, action):
             return await action(client)
 
     return asyncio.run(run())
+
+
+# Event-loop turns a request may take. These apps run wholly on the loop (no threads or sockets),
+# so an unblocked request needs the same turns however loaded the host is, while one waiting on
+# something only the test can release never finishes.
+_LOOP_TURN_BUDGET = 10_000
+
+
+async def _reached_unaided(condition: Callable[[], bool]) -> bool:
+    """Yield to the loop until `condition` holds; False, instead of a hang, if it never does."""
+    for _ in range(_LOOP_TURN_BUDGET):
+        if condition():
+            return True
+        await asyncio.sleep(0)
+    return False
 
 
 def _headers(token: str, *, origin: str = APP_ORIGIN) -> dict[str, str]:
@@ -1575,7 +1591,7 @@ def test_schema_versions_require_the_exact_supported_integer(schema_version: obj
     assert not frame_bridge.frame_bridge_payload_is_allowlisted("snapshot", envelope)
 
 
-def test_slow_snapshot_source_does_not_block_other_gateway_requests() -> None:
+def test_slow_snapshot_source_does_not_block_other_gateway_requests(monkeypatch) -> None:
     private_key, public_key = _keys()
     config = frame_bridge.DevelopmentFrameBridgeConfig(
         issuer=ISSUER,
@@ -1583,9 +1599,11 @@ def test_slow_snapshot_source_does_not_block_other_gateway_requests() -> None:
         app_origin=APP_ORIGIN,
         gateway_origin=GATEWAY_ORIGIN,
     )
+    entered = asyncio.Event()
     release = asyncio.Event()
 
     async def slow_snapshot():
+        entered.set()
         await release.wait()
         return _snapshot()
 
@@ -1605,23 +1623,39 @@ def test_slow_snapshot_source_does_not_block_other_gateway_requests() -> None:
     )
 
     async def action(client):
-        token = _token(private_key)
-        started_at = time.monotonic()
-        snapshot_task = asyncio.create_task(
-            client.get("/v1/instances/dev/demo/snapshot", headers=_headers(token))
-        )
-        await asyncio.sleep(0)
-        discovery = await client.get(
-            "/v1/instances", params={"limit": "50"}, headers=_headers(token)
-        )
-        discovery_elapsed = time.monotonic() - started_at
-        release.set()
-        snapshot = await snapshot_task
-        return discovery, snapshot, discovery_elapsed
+        # Stop the loop clock: the bridge's call deadline must neither fail this test on a loaded
+        # host nor free a stuck discovery by cancelling the blocked snapshot source.
+        loop = asyncio.get_running_loop()
+        stopped_at = loop.time()
+        monkeypatch.setattr(loop, "time", lambda: stopped_at)
 
-    discovery, snapshot, discovery_elapsed = _exercise(app, action)
+        token = _token(private_key)
+        tasks = [
+            asyncio.create_task(
+                client.get("/v1/instances/dev/demo/snapshot", headers=_headers(token))
+            )
+        ]
+        snapshot_task = tasks[0]
+        try:
+            assert await _reached_unaided(entered.is_set), "snapshot source was never entered"
+            discovery_task = asyncio.create_task(
+                client.get("/v1/instances", params={"limit": "50"}, headers=_headers(token))
+            )
+            tasks.append(discovery_task)
+            assert await _reached_unaided(discovery_task.done), (
+                "discovery is blocked behind the snapshot source"
+            )
+            assert not release.is_set() and not snapshot_task.done()
+            release.set()
+            assert await _reached_unaided(snapshot_task.done), "released snapshot never finished"
+            return discovery_task.result(), snapshot_task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    discovery, snapshot = _exercise(app, action)
     assert discovery.status_code == snapshot.status_code == 200
-    assert discovery_elapsed < 0.25
 
 
 def test_hung_snapshot_saturation_times_out_without_starving_discovery() -> None:

@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from . import operator_actions
+from . import operator_actions, registry
 from .modules.state import (
     AgentRunSnapshot,
     AgentRunSummary,
@@ -41,7 +41,12 @@ DEVELOPMENT_MAX_ID_LENGTH = 256
 DEVELOPMENT_MAX_TITLE_LENGTH = 4_096
 _DEVELOPMENT_WORK_STATUSES = frozenset({"open", "in_progress", "blocked"})
 _INTERNAL_WORK_ITEM_TYPES = frozenset({"event", "gate"})
-_NON_BLOCKING_DEPENDENCIES = frozenset({"parent-child", "related", "discovered-from"})
+# Only these edge types make a dependency a blocker (bd's `AffectsReadyWork` set without
+# `parent-child`, which bh treats as non-blocking). An allow-list of BLOCKING types, never of
+# non-blocking ones: a `tracks` edge or any type bd adds later must not be miscounted as a blocker
+# (external-intake-module-adr.md section 8, divergence D-f). Mirrored in `operator_contract.py` /
+# `operator_work_items.py`; `tests/test_operator_work_items.py` pins that the two agree.
+_BLOCKING_DEPENDENCIES = frozenset({"blocks", "conditional-blocks", "waits-for"})
 _LIVE_AGENT_STATES = frozenset({"starting", "active", "waiting"})
 _MISSING_WORK_ITEM_DETAIL = (
     "The state stream does not expose description, molecule type, or lifecycle timestamps."
@@ -105,12 +110,13 @@ def _freshness(value: Freshness, generated_at: int) -> dict[str, object]:
 
 
 def hive_info(entry: Mapping[str, object], *, canonical_prefix: bool) -> dict[str, str]:
-    canonical = "/".join(str(entry[field]) for field in ("provider", "org", "repo"))
+    provider, org, repo = registry.entry_triplet(entry)  # named FleetEntryError (bh-n2gj1)
+    canonical = f"{provider}/{org}/{repo}"
     return {
         "prefix": canonical if canonical_prefix else str(entry["prefix"]),
-        "provider": str(entry["provider"]),
-        "org": str(entry["org"]),
-        "repo": str(entry["repo"]),
+        "provider": provider,
+        "org": org,
+        "repo": repo,
         "kind": str(entry.get("kind", "")),
     }
 
@@ -181,16 +187,17 @@ def factory_hive_summary(
     unavailable source observably different from an available hive with four zero counts.
     """
 
-    identity = "/".join(str(entry[field]) for field in ("provider", "org", "repo"))
+    provider, org, repo = registry.entry_triplet(entry)  # named FleetEntryError (bh-n2gj1)
+    identity = f"{provider}/{org}/{repo}"
     opaque_ref = hive_subscription_id(identity)
     base: dict[str, object] = {
         "id": identity,
-        "displayLabel": str(entry.get("label") or entry.get("display_name") or entry["repo"]),
+        "displayLabel": str(entry.get("label") or entry.get("display_name") or repo),
         "opaqueRef": opaque_ref,
         "prefix": str(entry["prefix"]),
-        "provider": str(entry["provider"]),
-        "org": str(entry["org"]),
-        "repo": str(entry["repo"]),
+        "provider": provider,
+        "org": org,
+        "repo": repo,
         "kind": str(entry.get("kind", "")),
     }
     observed_at = (
@@ -392,7 +399,7 @@ def _summary_counts(
         if (
             dependency.hive != hive_id
             or dependency.issue_id not in retained_issue_ids
-            or dependency.type in _NON_BLOCKING_DEPENDENCIES
+            or dependency.type not in _BLOCKING_DEPENDENCIES
             or status_by_id.get(dependency.depends_on_id) == "closed"
         ):
             continue

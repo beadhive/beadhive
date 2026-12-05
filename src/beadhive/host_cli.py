@@ -72,6 +72,7 @@ from . import (
     config,
     dispatch_hive_run,
     dispatch_log,
+    dispatch_loop_owner,
     dispatch_status,
     dispatch_supervisor,
     git_identity,
@@ -147,6 +148,17 @@ beads_app = typer.Typer(
     help="the supervised Beads API service (bd serve): one per server-mode hive, loopback only.",
 )
 app.add_typer(beads_app, name="beads")
+
+# `bh host runtime <verb>` (bh-vukgy5; host runtime ADR, docs/HOST-RUNTIME.md) — the release
+# store under $BH_HOME: `stage` builds and seals releases/<v> (Python); status, switch, confirm,
+# rollback and prune are thin wrappers over `$BH_HOME/launcher/bh-host-launch` (Rust ADR A13),
+# deleted when the native-ownership table routes them natively. `bh host release` is taken by
+# the hidden lease alias, hence `runtime`.
+runtime_app = typer.Typer(
+    no_args_is_help=True,
+    help="this host's release store: stage a release, switch current, confirm, roll back, prune.",
+)
+app.add_typer(runtime_app, name="runtime")
 
 
 _cli_telemetry_initializer: Callable[[], None] | None = None
@@ -234,6 +246,7 @@ def daemon_serve(
     ),
 ) -> None:
     from . import daemon_state_broker, host_daemon
+    from .daemon_config import DaemonConfigurationError
 
     try:
         host_daemon.serve(
@@ -242,7 +255,8 @@ def daemon_serve(
             shutdown_budget=shutdown_budget,
             state_broker_factory=daemon_state_broker.DaemonStateBroker.for_host,
         )
-    except host_daemon.DaemonError as exc:
+    except (host_daemon.DaemonError, DaemonConfigurationError) as exc:
+        # Named, with its remedy (e.g. a missing verifier's provisioning recipe, bh-resac).
         typer.echo(f"✗ {exc}", err=True)
         raise typer.Exit(1) from exc
 
@@ -386,6 +400,22 @@ def _beads_fail(exc: Exception) -> typer.Exit:
     return typer.Exit(1)
 
 
+def _echo_ladder(hive: str, spec, service, exc: Exception) -> None:
+    """Print the recovery ladder after a refused start, naming the failed check."""
+    from . import host_beads
+
+    try:
+        current = service.status(spec)
+        state, detail = current.state, current.detail
+    except Exception:  # noqa: BLE001 — diagnosis must never mask the refusal itself
+        state, detail = "", ""
+    if state == "running":
+        return
+    typer.echo("recover with:", err=True)
+    for line in host_beads.remediation_ladder(hive, state, detail):
+        typer.echo(line, err=True)
+
+
 def _beads_record_line(record) -> str:
     return (
         f"{record.url} (pid {record.pid}, bd {record.bd_version or '?'}, "
@@ -406,7 +436,9 @@ def beads_start_cmd(hive: str = _BEADS_HIVE, as_json: bool = _AS_JSON) -> None:
     try:
         outcome = service.start(spec)
     except (service.ServiceError, OSError, ValueError) as exc:
-        raise _beads_fail(exc) from None
+        failed = _beads_fail(exc)
+        _echo_ladder(spec.workspace, spec, service, exc)
+        raise failed from None
     if as_json:
         jsonout.emit(
             {
@@ -520,6 +552,11 @@ def beads_status_cmd(
             typer.echo(f"{row['hive']:40} {row['state']:10} {row['detail']}{supervised}")
             if row["state"] != "running" and row["state"] != "unservable":
                 typer.echo(f"  start it with `{host_beads.start_command(row['hive'])}`")
+                if row["state"] in ("stale", "mismatch", "unready"):
+                    for line in host_beads.remediation_ladder(
+                        row["hive"], row["state"], row["detail"]
+                    ):
+                        typer.echo(line)
     if not healthy:
         raise typer.Exit(1)
 
@@ -733,6 +770,71 @@ def render_table(rows: Sequence[dict[str, object]], columns: Sequence[tuple[str,
 # ---- verbs ---------------------------------------------------------------------
 
 
+class FrameManifestError(ValueError):
+    """A frame role lacks an explicit input its manifest needs; the message names the key."""
+
+
+def frame_manifest_fields(*, instance_ref: str = "", arch: str) -> dict[str, object]:
+    """The frame-only manifest fields open admission requires (``hq_open_admission.request``).
+
+    ``{}`` when this host has no ``host.frame_id`` (not a frame). Otherwise: ``frame_id`` from
+    ``host.frame_id``, ``instance_ref`` from the flag else ``host.instance_ref`` (never inferred),
+    ``release`` from :func:`release_measurement.installed_release` (the heartbeat's source), and
+    ``capabilities`` from the explicit ``host.frame.capabilities.*`` keys plus the machine's
+    `arch`, and ``beadyard_id`` from ``hq.beadyard_id`` (required on the api
+    route, as :func:`beadhive.hq_port.configured_route` resolves it).
+    Anything missing is refused naming its key."""
+    frame_id = host.enrolled_frame_id()
+    if not frame_id:
+        return {}
+    try:
+        settings = config.load_host()
+    except FileNotFoundError:
+        settings = {}
+    section = settings.get("host") or {}
+    ref = (instance_ref or str(section.get("instance_ref") or "")).strip()
+    if not ref:
+        raise FrameManifestError(
+            "this host is a frame (host.frame_id is set) but has no instance identity: set "
+            "host.instance_ref in the HOST config or pass --instance-ref"
+        )
+    declared = ((section.get("frame") or {}).get("capabilities")) or {}
+    missing = [
+        f"host.frame.capabilities.{key}"
+        for key in ("isolation", "trust_zone", "harnesses", "max_sessions")
+        if declared.get(key) is None
+    ]
+    if missing:
+        raise FrameManifestError(
+            "this host is a frame (host.frame_id is set) but its capabilities are not "
+            f"declared: set {', '.join(missing)} in the HOST config"
+        )
+    from .host_manifest_contracts import FrameCapabilities, FrameRelease
+    from .release_measurement import installed_release
+
+    try:
+        measured = installed_release()
+    except Exception as exc:  # editable install / no package files: cannot attest a release
+        raise FrameManifestError(f"cannot measure the installed release: {exc}") from exc
+    hq_section = settings.get("hq") or {}
+    beadyard_id = str(hq_section.get("beadyard_id") or "")
+    from .hq_port import configured_route
+
+    if not beadyard_id and configured_route(settings) == "api":
+        raise FrameManifestError(
+            "this frame is on the api HQ route (BH_HQ_ROUTE, hq.route or hq.mode: api) but "
+            "hq.beadyard_id is not set: the manifest must bind the HQ instance (set "
+            "hq.beadyard_id in the HOST config)"
+        )
+    return {
+        **({"beadyard_id": beadyard_id} if beadyard_id else {}),
+        "frame_id": frame_id,
+        "instance_ref": ref,
+        "release": FrameRelease(**measured),
+        "capabilities": FrameCapabilities(arch=arch, **{k: declared[k] for k in declared}),
+    }
+
+
 def ensure_manifest(
     *,
     role: str,
@@ -742,6 +844,7 @@ def ensure_manifest(
     identity_value: str = "",
     remote_only_hives: list[str] | None = None,
     force: bool = False,
+    instance_ref: str = "",
 ) -> tuple[Path, bool]:
     """Mint/write THIS host's own manifest into HQ — the core ``bh host init`` drives, extracted
     so a second caller (``bh host provision`` — bh-twc8.1) can reuse the identical no-clobber
@@ -754,6 +857,10 @@ def ensure_manifest(
     :data:`hosts.ROLE_NAMES` / :data:`hosts.IDENTITY_MECHANISM_KINDS` — this assumes both are
     already-valid members. `roles` (bh-t1xwp) records a composable role set; `role` is then
     one of its members (the set's highest-tenure role, as `bh host init` passes it).
+
+    A frame role (``host.frame_id`` set) also carries the fields open admission needs; see
+    :func:`frame_manifest_fields`. Its missing inputs are refused (:class:`FrameManifestError`)
+    before anything is written. A host with no ``host.frame_id`` is unchanged.
 
     Returns ``(path, wrote)`` — ``wrote=False`` when an existing manifest was left completely
     untouched (`path` is still the manifest's location either way)."""
@@ -773,7 +880,9 @@ def ensure_manifest(
             return target, False
 
         os_name, arch = _local_os_arch()
+        frame_fields = frame_manifest_fields(instance_ref=instance_ref, arch=arch)
         manifest = hosts.HostManifest(
+            **frame_fields,
             host_id=hid,
             label=label or host.label(),
             os=os_name,
@@ -815,6 +924,11 @@ def init_cmd(
     ),
     remote_only_hive: list[str] | None = _REMOTE_ONLY_HIVE,
     force: bool = _FORCE,
+    instance_ref: str = typer.Option(
+        "",
+        "--instance-ref",
+        help="substrate-owned instance identity for a frame (overrides host.instance_ref)",
+    ),
 ):
     """CLI wrapper over :func:`ensure_manifest`: validates ``--role``/``--identity-kind``
     against their closed sets, then mints/writes — refuses to overwrite an existing manifest
@@ -844,17 +958,36 @@ def init_cmd(
         )
         raise typer.Exit(1)
 
-    target, wrote = ensure_manifest(
-        role=role,
-        roles=role_set if len(role_set) > 1 else None,
-        label=label,
-        identity_kind=identity_kind,
-        identity_value=identity_value,
-        remote_only_hives=remote_only_hive,
-        force=force,
-    )
+    try:
+        target, wrote = ensure_manifest(
+            role=role,
+            roles=role_set if len(role_set) > 1 else None,
+            label=label,
+            identity_kind=identity_kind,
+            identity_value=identity_value,
+            remote_only_hives=remote_only_hive,
+            force=force,
+            instance_ref=instance_ref,
+        )
+    except FrameManifestError as exc:
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
     if not wrote:
         typer.echo(f"skip {target} (exists) — use --force to overwrite")
+        return
+    if hosts.api_route():
+        # The publish result, not the local path: the next snapshot refresh replaces that
+        # file, and a PUT lands in the served config only after an operator rebind (bh-e4aou).
+        host_id = host.host_id()
+        if hosts.served(host_id):
+            typer.echo(f"✓ published {host_id} to HQ; the manifest is served")
+        else:
+            typer.echo(
+                f"✓ published {host_id} to HQ; pending a rebind — the manifest is not served "
+                f"until an operator publishes it with the rebind: copy {target} to the operator "
+                f"host and run `bh hq authority publish-manifest --manifest <that file> --plan`, "
+                "then the same with --confirm"
+            )
         return
     typer.echo(f"✓ wrote {target}")
 
@@ -1295,7 +1428,10 @@ def adopt_cmd(
     force: bool = typer.Option(
         False,
         "--force",
-        help="seize an unexpired lease held by another host (dangerous — logged loudly).",
+        help="seize an unexpired lease held by another host (dangerous — logged loudly). "
+        "Works on Git and SQL HQ only: on hq.route api hq-service refuses every forced "
+        "request, so --force is refused there up front — retire or quarantine a dead holder "
+        "(`bh host frame-retire` / `bh host quarantine`) and adopt without --force instead.",
     ),
 ):
     """Become primary for `hive`: the two-phase, fail-closed adopt
@@ -1309,6 +1445,10 @@ def adopt_cmd(
     using it is exactly how split-brain happens — a forced takeover is logged loudly at the
     primitive level (``host_lease.adopt``'s ``host_lease_forced_takeover`` warning); this
     command surfaces it, it never swallows it.
+
+    ``--force`` cannot help on an ``hq.route: api`` host (bh-lnd5t): hq-service decides every
+    hive-lease request unforced, so it is refused before either remote is touched, naming the
+    recovery that works there (retire or quarantine the dead holder, then adopt unforced).
 
     Self-placement (bh-vl0r3): the ``place`` capability is checked first
     (:func:`beadhive.guard.guard_capability`, :mod:`beadhive.self_placement`). Under the
@@ -1422,9 +1562,12 @@ def release_cmd(hive: str = _HIVE_ARG_OPT, all_hives: bool = _ALL_HELD):
 
 @app.command(
     "provision",
-    help="run the whole new-host adoption path — setup check, config init, git-workspace "
-    "update, hq.remote, hq clone, host init, per-hive bead sync, permission fix, verify — "
-    "idempotently, probing before each step.",
+    help="run the whole new-host adoption path — setup check, config init, hq.remote, hq "
+    "clone, git identity, git-workspace update, host init, per-hive bead sync, permission fix, "
+    "harness plugin, verify, then (--push) hq publish and (answers file) adopt — "
+    "idempotently, probing before each step. The git-workspace step lists the repos it would "
+    "clone and those it would leave as archive candidates, and refuses the latter without "
+    "--allow-archive.",
 )
 @otel.trace_verb("host.provision")
 def provision_cmd(
@@ -1451,7 +1594,21 @@ def provision_cmd(
         help="re-mint this host's manifest even if one is already registered "
         "(never re-mints host_id/host.yaml itself)",
     ),
-    push: bool = typer.Option(False, "--push", help="publish only this host's manifest to HQ"),
+    push: bool = typer.Option(
+        False,
+        "--push",
+        help="also run the `hq publish` step: after the WHOLE provision above passes verify, "
+        "publish this host's registration to HQ. It does not narrow the run — every other "
+        "step still runs. To publish the registration on its own, use "
+        "`bh hq publish-registration`.",
+    ),
+    allow_archive: bool = typer.Option(
+        False,
+        "--allow-archive",
+        help="let `git workspace update` run even when repos on disk are not in the provider "
+        "list (it leaves them as archive candidates). Without it the step lists them and "
+        "does not run.",
+    ),
 ):
     """Thin CLI wrapper over :func:`beadhive.host_provision.provision` — see that module's
     docstring for the full pipeline + the hard requirements it holds itself to (never clobber
@@ -1491,6 +1648,7 @@ def provision_cmd(
         push=push or (plan.hq_push if plan else False),
         adopt=plan.adopt if plan else None,
         hives=plan.hives if plan else None,
+        allow_archive=allow_archive,
     )
     for i, r in enumerate(results, start=1):
         tail = f" — {r.detail}" if r.detail else ""
@@ -1503,6 +1661,15 @@ def provision_cmd(
     if any(r.status == "failed" for r in results):
         typer.echo("\n✗ provisioning incomplete — see the failed step(s) above.", err=True)
         raise typer.Exit(1)
+    if host_provision.held_update(results) is not None:
+        # bh-8nla1l: not a failure, but not an all-clear either.
+        typer.echo(
+            "\n⚠ provisioned EXCEPT `git workspace update`: repos on disk are not in the "
+            "provider list (see that step). Review the list, then re-run with --allow-archive "
+            "to clone the missing repos.",
+            err=True,
+        )
+        return
     if config.fleet_sql_selected():
         typer.echo("\n✓ CONFIG_READY; Beads engine and runtime admission remain separate checks.")
     else:
@@ -1601,11 +1768,32 @@ def _ensure_lease_for_enable(hive: str, cfg: dict) -> tuple[bool, str]:
     )
 
 
-def _dispatch_entry(hive: str, cfg: dict):
+def _refuse_if_loop_delegated(verb: str, hive: str, cfg: dict, entry: dict) -> None:
+    """Loop-owning verbs stand down when the hive declares `work.dispatch.loop: gc` (bh-njarn,
+    ADR Decision 7): refuse BEFORE any lease is taken or any service is installed/started, with
+    a message that names gc as the owner. Reads the shared stand-down predicate."""
+    if dispatch_loop_owner.hive_delegated(cfg, entry):
+        typer.echo(f"✗ {dispatch_loop_owner.refusal(verb, hive)}", err=True)
+        raise typer.Exit(1)
+
+
+def _dispatch_entry_raw(hive: str, cfg: dict):
     main = registry.hive_dir_for(cfg, hive)
     entry = registry.entry_for_dir(cfg, main) or {}
-    resolved = hive or registry.hive_key(entry)
+    resolved = hive or registry.hive_key(entry)  # FleetEntryError on a triplet-less entry
     return entry, resolved
+
+
+def _dispatch_entry(hive: str, cfg: dict):
+    """As `_dispatch_entry_raw`, but a triplet-less / unresolved entry is a clean exit 1, not a
+    traceback (bh-p2ptn)."""
+    try:
+        entry, resolved = _dispatch_entry_raw(hive, cfg)
+        dispatch_log.hive_slug(entry)  # every caller derives the slug; fail clean up front
+        return entry, resolved
+    except registry.FleetEntryError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
 
 
 @dispatch_app.command(
@@ -1655,6 +1843,7 @@ def dispatch_enable_cmd(
     "No such option" rather than an advertised flag that refuses itself."""
     cfg = config.load()
     entry, resolved_hive = _dispatch_entry(hive, cfg)
+    _refuse_if_loop_delegated("host dispatch enable", resolved_hive, cfg, entry)
 
     lease_ok, lease_msg = _ensure_lease_for_enable(resolved_hive, cfg)
     if not lease_ok:
@@ -1758,8 +1947,18 @@ def dispatch_status_cmd(
             typer.echo(_render_dispatch_status_row(row))
         return
 
-    _entry, resolved_hive = _dispatch_entry(hive, cfg)
-    status = dispatch_status.compute_status(resolved_hive, cfg=cfg)
+    try:
+        _entry, resolved_hive = _dispatch_entry_raw(hive, cfg)
+        status = dispatch_status.compute_status(resolved_hive, cfg=cfg)
+    except registry.FleetEntryError as exc:
+        # bh-p2ptn: a triplet-less entry / unresolved cwd is an error ROW, not a traceback.
+        err_row = dispatch_status.error_status(hive or "<unresolved hive>", exc)
+        if as_json:
+            jsonout.emit(err_row.as_dict())
+        else:
+            typer.echo(_render_dispatch_status_row(err_row))
+            typer.echo(f"  {err_row.detail}")
+        raise typer.Exit(1) from exc
     if as_json:
         jsonout.emit(status.as_dict())
         return
@@ -1879,7 +2078,13 @@ def dispatch_run_cmd(
     A human can run this directly for debugging, which is why it is `hidden`, not `internal`-only
     gated: hidden keeps it off `--help` without making it inaccessible."""
     cfg = config.load()
-    driver = dispatch_hive_run.build_run(hive, cfg=cfg, dry_run=dry_run, seat_binary=seat_binary)
+    try:
+        driver = dispatch_hive_run.build_run(
+            hive, cfg=cfg, dry_run=dry_run, seat_binary=seat_binary
+        )
+    except dispatch_loop_owner.LoopDelegatedError as exc:
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
     from . import log as log_mod
 
     log_mod.add_file_sink(str(driver.sink_path))
@@ -1941,23 +2146,38 @@ def _frame_lifecycle(
     supersede,
     deadline,
     emergency_options=None,
+    operator_settings=None,
 ):
-    from .hq_control_plane import control_plane
+    from . import hq_authority_enforce
+    from .hq_operator_settings import select_plane
 
     try:
-        result = control_plane().lifecycle(
-            verb,
-            frame_id,
-            action,
-            expected=expected,
-            expected_host_id=expected_host_id,
-            expected_release=expected_release,
-            operator_key=str(operator_key) if operator_key else "",
-            confirm=confirm,
-            supersede=supersede,
-            deadline=deadline,
-            **(emergency_options or {}),
-        )
+        # bh-siluj: an operator host that is also a frame carries hq.sql.runtime in its own
+        # host.yaml, which the authority writer refuses. Select the plane exactly as
+        # `bh hq authority` does: --operator-settings, else $BH_HQ_OPERATOR_SETTINGS, else
+        # this host's config; hq.authority_mode follows the same file.
+        with hq_authority_enforce.operator_settings(operator_settings):
+            plane = select_plane(operator_settings)
+            if verb == "retire" and action == "apply":
+                # Before the write: what this retirement leaves on the incarnation (bh-7e01c).
+                _warn_writer_placements(plane, expected_host_id, action)
+            result = plane.lifecycle(
+                verb,
+                frame_id,
+                action,
+                expected=expected,
+                expected_host_id=expected_host_id,
+                expected_release=expected_release,
+                operator_key=str(operator_key) if operator_key else "",
+                confirm=confirm,
+                supersede=supersede,
+                deadline=deadline,
+                **(emergency_options or {}),
+            )
+            if verb == "retire" and action != "apply":
+                placements = _warn_writer_placements(plane, result.get("host_id", ""), action)
+                if placements:
+                    result["writer_placements"] = placements
         if verb == "emergency-admit" and action == "plan":
             try:
                 from .heartbeat_report import installed_release
@@ -1982,6 +2202,48 @@ def _frame_lifecycle(
         raise typer.Exit(1) from exc
 
 
+def _warn_writer_placements(plane, holder: str, action: str) -> list[dict]:
+    """Warn that retiring incarnation `holder` leaves hive writer placements on it (bh-7e01c).
+
+    A retirement does not move or release a placement: it names a host_id, and only the new
+    holder's own two-phase adopt moves it. Retiring is still allowed — it is what makes the
+    placement adoptable without --force (a retired holder is evictable) — but it must not be
+    silent, so the plan, the check and the apply each name every placement it leaves behind and
+    the adopt that carries it over. Returns the placements as JSON records."""
+    from . import writer_placement
+
+    if not holder:
+        return []
+    try:
+        placements, unreadable = writer_placement.held_by(
+            {holder}, plane=plane, targets=registry.all_hive_targets(config.load())
+        )
+    except Exception as exc:  # noqa: BLE001 - advisory: never turns a retirement into a refusal
+        typer.echo(
+            f"⚠ could not check {holder}'s hive writer placements: "
+            f"{writer_placement.failure_detail(exc)}",
+            err=True,
+        )
+        return []
+    status = writer_placement.IncarnationStatus(host_id=holder, state="retired")
+    statuses = {holder: status}
+    if placements:
+        typer.echo(
+            f"⚠ incarnation {holder} still holds {len(placements)} hive writer placement(s); "
+            f"retiring it ({action}) does not move them — adopt each on its new holder:",
+            err=True,
+        )
+        for line in writer_placement.handover_lines(placements, statuses):
+            typer.echo(f"  {line}", err=True)
+    for prefix, detail in unreadable:
+        typer.echo(
+            f"⚠ could not read {prefix}'s writer placement to check it is not on {holder}: "
+            f"{detail}",
+            err=True,
+        )
+    return writer_placement.as_records(placements, statuses)
+
+
 def _lifecycle_command(verb: str, *, operation: str | None = None):
     operation = operation or verb
 
@@ -1997,6 +2259,13 @@ def _lifecycle_command(verb: str, *, operation: str | None = None):
         deadline: float | None = typer.Option(
             None, "--deadline", help="drain deadline, Unix seconds"
         ),
+        operator_settings: Annotated[
+            str | None,
+            typer.Option(
+                "--operator-settings",
+                help="operator settings file; overrides $BH_HQ_OPERATOR_SETTINGS",
+            ),
+        ] = None,
     ) -> None:
         _frame_lifecycle(
             verb,
@@ -2009,6 +2278,7 @@ def _lifecycle_command(verb: str, *, operation: str | None = None):
             confirm,
             supersede,
             deadline,
+            operator_settings=operator_settings,
         )
 
     command.__name__ = f"{operation.replace('-', '_')}_cmd"
@@ -2062,6 +2332,12 @@ def release_upgrade_cmd(
     password_stdin: bool = typer.Option(
         False, "--password-stdin", help="provision: read new frame account password from stdin"
     ),
+    target_route: str = typer.Option(
+        "",
+        "--target-route",
+        help="session: reviewed legacy-inbox to session-row transition at the next epoch "
+        "(repeat it on prepare-config, plan, provision and apply)",
+    ),
 ):
     """Review a release rotation of a pending or active SQL frame, preserving identity.
 
@@ -2092,6 +2368,7 @@ def release_upgrade_cmd(
                     "profile": profile,
                     "config_revision": config_revision,
                     "expires_at": expires_at,
+                    **({"route": target_route} if target_route else {}),
                 },
                 plan_sha256=plan_sha256,
                 operator_key=str(operator_key) if operator_key else "",
@@ -2121,6 +2398,13 @@ def emergency_admit_cmd(
     expected_release: str = typer.Option("", "--expected-release"),
     operator_key: Annotated[Path | None, typer.Option("--operator-key")] = None,
     confirm: bool = typer.Option(False, "--confirm"),
+    operator_settings: Annotated[
+        str | None,
+        typer.Option(
+            "--operator-settings",
+            help="operator settings file; overrides $BH_HQ_OPERATOR_SETTINGS",
+        ),
+    ] = None,
 ) -> None:
     """Authorize one hive for at most 30 minutes using separate protected operator authority."""
     _frame_lifecycle(
@@ -2140,6 +2424,7 @@ def emergency_admit_cmd(
             "emergency_duration": duration,
             "execution_digest": execution_digest,
         },
+        operator_settings=operator_settings,
     )
 
 
@@ -2206,8 +2491,18 @@ def rm_cmd(
     try:
         manifest = hosts.load(hq_dir, host_id)
     except FileNotFoundError:
-        typer.echo(f"✗ no host manifest for {host_id!r} in HQ", err=True)
-        raise typer.Exit(1) from None
+        if not (force and hosts.api_route()):
+            hint = (
+                " (published but not yet served? pass --force to withdraw it by id)"
+                if hosts.api_route()
+                else ""
+            )
+            typer.echo(f"✗ no host manifest for {host_id!r} in HQ{hint}", err=True)
+            raise typer.Exit(1) from None
+        # route=api: a manifest published but pending a rebind is not in the served snapshot,
+        # yet the host-bound DELETE by id withdraws it (bh-e4aou).
+        manifest = None
+        typer.echo(f"• {host_id} is not in the served snapshot; withdrawing the published manifest")
     except hosts.ManifestError as exc:
         typer.echo(f"✗ {exc}", err=True)
         raise typer.Exit(1) from None
@@ -2270,6 +2565,62 @@ def rm_cmd(
     typer.echo(f"✓ removed {removed}")
 
 
+def _hive_policy_predicate(payload, hq_dir, prefix, identity):
+    """Add ``hive_policy_bound`` on SQL HQ (bh-2chzr): the frame's grant ``config_revision``
+    must equal the hive's signed frame-policy revision, or adopt refuses. It used to surface
+    only as adopt's refusal while every listed predicate passed. Git HQ: not reported."""
+    from .hq_control_plane import control_plane
+
+    try:
+        plane = control_plane(hq_dir)
+        if getattr(plane, "config_backend", None) not in ("sql", "api"):
+            return
+        binding = plane.hive_policy_binding(prefix, holder_identity=identity)
+    except (ValueError, OSError, RuntimeError, AttributeError) as exc:
+        # Unreadable is ineligible, but say why (bh-n0ttm). A control-plane refusal is a
+        # composed message without credentials or driver text; anything else is named only
+        # by its class, since arbitrary exception text may carry paths or connection detail.
+        from .hq_control_plane import ControlPlaneError
+
+        reason = str(exc) if isinstance(exc, ControlPlaneError) else type(exc).__name__
+        binding = {"prefix": prefix, "bound": False, "error": reason}
+    bound = binding.get("bound") is True
+    payload["predicates"]["hive_policy_bound"] = bound
+    payload["hive_policy_binding"] = binding
+    if not bound:
+        payload["eligible"] = False
+        payload["reason"] += ", hive_policy_bound"
+
+
+@app.command("release-check")
+def release_check_cmd(
+    release: str = typer.Argument(
+        ..., metavar="<version|digest>", help="release version, or sha256:<64 hex> measured digest"
+    ),
+    digest: str = typer.Option(
+        "", "--digest", help="measured digest of the artifact to install, with a version"
+    ),
+    as_json: bool = _AS_JSON,
+):
+    """Read-only: would this frame's current grant admit a release? Exit 0 only if admitted.
+
+    Ask before switching a frame. Applies the frame beat's own admission rule (exact digest
+    pin, or release_policy plus an active release-catalog row at the verified authority head,
+    and the committed host manifest) on hq.route sql or api. Sends and publishes nothing; the
+    installed release is not consulted.
+
+    An exact pin needs a digest. A lone version or digest is completed from the catalog only
+    under a release policy; give both (VERSION --digest D) to judge the exact artifact.
+
+    Exit codes: 0 admitted; 1 refused (the grant would not admit it); 2 usage error;
+    3 undetermined (configuration, authority, catalog or manifest could not be read or
+    verified). Switch only on 0. Admission does not prove that the beat will succeed.
+    """
+    from . import host_release_check
+
+    raise typer.Exit(host_release_check.run(release, digest=digest, as_json=as_json))
+
+
 @app.command("eligible", help="explain frame eligibility and optional hive lease ownership")
 def eligible_cmd(
     identity: str = typer.Argument("", help="host or frame ID; defaults to this host"),
@@ -2317,6 +2668,15 @@ def eligible_cmd(
         payload["eligible"] = payload["eligible"] and held
         if not held:
             payload["reason"] += ", current_hive_lease_holder"
+        if decision is not None:
+            _hive_policy_predicate(payload, hq_dir, str(entry["prefix"]), identity)
+    if identity == _this_host_id():
+        # A unit or process on an older release than this CLI is what fails conformance and
+        # rejects newer fleet config while `bh --version` looks current (bh-3n5p1h). Named,
+        # not a predicate: eligibility itself is the HQ's verdict.
+        from . import process_versions
+
+        payload["stale_processes"] = process_versions.stale_warnings()
     payload["capabilities"] = capability_decisions(decision, held)
     # BH_HQ_AUTHORITY_ENFORCE=false (UNSUPPORTED, bh-6pqul) marks each waived predicate.
     waived = set(payload.get("waived", ()))
@@ -2355,6 +2715,23 @@ def eligible_cmd(
                 ),
             )
         )
+    if not as_json:
+        for line in payload.get("stale_processes") or ():
+            typer.echo(f"⚠ {line}", err=True)
+    binding = payload.get("hive_policy_binding") or {}
+    if not as_json and binding.get("bound") is False and binding.get("repair"):
+        typer.echo(
+            f"hive_policy_bound: policy config revision {binding.get('policy_config_revision')}, "
+            f"grant {binding.get('grant_config_revision')} (slot {binding.get('slot')}); "
+            f"repair: {binding['repair']}",
+            err=True,
+        )
+        if binding.get("repair_caveat"):
+            # bh-vjfwrc / bh-hdx4c7 / bh-fkuzyn: what the repair does to the frame's SQL
+            # principal depends on the route and the service (kept by hq-service v0.1.9,
+            # carried with a Gateway re-point by v0.1.8; on SQL refused unless
+            # BH_HQ_REBIND_SQL_ONLY_FLEET=1, which keeps the provisioned principal).
+            typer.echo(f"  caution: {binding['repair_caveat']}", err=True)
     if not payload["eligible"]:
         raise typer.Exit(1)
 
@@ -2402,3 +2779,164 @@ def capability_decisions(decision, held: bool | None) -> dict:
             row["deferred"] = deferred
         report[name] = row
     return report
+
+
+# ---------------------------------------------------------------- bh host runtime (bh-vukgy5)
+
+_RT_NONCE = typer.Option(
+    None, "--nonce", help="compare-and-set: act only if switch.json still has this nonce"
+)
+_RT_STATE = typer.Option(
+    None, "--state", help="compare-and-set: act only if switch.json is still in this state"
+)
+
+_RT_REFERENCE = typer.Option(
+    [],
+    "--reference-release",
+    help="a release to keep (repeatable); a frame refuses without its grant's reference",
+)
+_RT_EXTRA = typer.Option(
+    [], "--extra", help="a pip extra to add to those carried from current (repeatable)"
+)
+_RT_WHEEL = typer.Option(
+    None, "--wheel", help="install this local platform wheel instead of fetching it from PyPI"
+)
+
+
+def _runtime_home() -> Path:
+    from . import host_runtime_reader
+
+    return host_runtime_reader.default_home()
+
+
+def _runtime_delegate(subcommand: str, args: list[str], *, target: str | None = None) -> None:
+    from . import host_runtime_verbs
+
+    raise typer.Exit(host_runtime_verbs.delegate(_runtime_home(), subcommand, args, target=target))
+
+
+@runtime_app.command("status")
+def runtime_status_cmd(as_json: bool = _AS_JSON):
+    """current, previous, the switch record and every release (runs bh-host-launch status).
+
+    A record that is ahead of the pointers is first repaired by `bh-host-launch reconcile`.
+    Exit codes are bh-host-launch's (docs/HOST-RUNTIME.md).
+    """
+    from . import host_runtime_verbs
+
+    raise typer.Exit(host_runtime_verbs.status(_runtime_home(), as_json=as_json))
+
+
+@runtime_app.command("switch")
+def runtime_switch_cmd(
+    version: str = typer.Argument(..., metavar="<version>", help="a staged (sealed) release"),
+    nonce: str | None = _RT_NONCE,
+    state: str | None = _RT_STATE,
+    as_json: bool = _AS_JSON,
+):
+    """Point current at releases/<version> (runs bh-host-launch switch; refused on a frame).
+
+    The first switch on a host creates current and is not rollback-able. Exit codes: 0 done,
+    1 refused, 2 usage, 3 compare-and-set conflict, 5 frame host, 74 file error.
+    """
+    from . import host_runtime_verbs
+
+    args = host_runtime_verbs.switch_args(version, nonce=nonce, state=state, as_json=as_json)
+    _runtime_delegate("switch", args, target=version)
+
+
+@runtime_app.command("confirm")
+def runtime_confirm_cmd(
+    nonce: str | None = _RT_NONCE,
+    state: str | None = _RT_STATE,
+    as_json: bool = _AS_JSON,
+):
+    """Confirm a pending or held switch by hand (runs bh-host-launch confirm).
+
+    Records confirmed and moves previous to from. Exit codes are bh-host-launch's.
+    """
+    from . import host_runtime_verbs
+
+    _runtime_delegate(
+        "confirm", host_runtime_verbs.confirm_args(nonce=nonce, state=state, as_json=as_json)
+    )
+
+
+@runtime_app.command("rollback")
+def runtime_rollback_cmd(
+    reason: str | None = typer.Option(
+        None, "--reason", help="kebab-case reason recorded (default operator-rollback)"
+    ),
+    check_timeout: int | None = typer.Option(
+        None, "--check-timeout", help="seconds for from's bh config validate (default 120)"
+    ),
+    nonce: str | None = _RT_NONCE,
+    state: str | None = _RT_STATE,
+    as_json: bool = _AS_JSON,
+):
+    """Roll an unconfirmed switch back to from (runs bh-host-launch rollback).
+
+    Exit codes: 0 done, 1 refused, 3 conflict, 4 refused by from's config check (now held,
+    rollback-refused), 5 frame host, 74 file error.
+    """
+    from . import host_runtime_verbs
+
+    _runtime_delegate(
+        "rollback",
+        host_runtime_verbs.rollback_args(
+            reason=reason, check_timeout=check_timeout, nonce=nonce, state=state, as_json=as_json
+        ),
+    )
+
+
+@runtime_app.command("prune")
+def runtime_prune_cmd(
+    dry_run: bool = typer.Option(False, "--dry-run", help="report what would be deleted"),
+    reference_release: list[str] = _RT_REFERENCE,
+    as_json: bool = _AS_JSON,
+):
+    """Delete unprotected, unused releases beyond runtime.json keep (runs bh-host-launch prune)."""
+    from . import host_runtime_verbs
+
+    _runtime_delegate(
+        "prune",
+        host_runtime_verbs.prune_args(
+            dry_run=dry_run, references=reference_release, as_json=as_json
+        ),
+    )
+
+
+@runtime_app.command("stage")
+def runtime_stage_cmd(
+    version: str = typer.Argument(..., metavar="<version>", help="the release to stage"),
+    extra: list[str] = _RT_EXTRA,
+    wheel: Path | None = _RT_WHEEL,
+    as_json: bool = _AS_JSON,
+):
+    """Build releases/<version> in place with uv, verify it against the catalog, and seal it.
+
+    Refuses on low disk (less than twice the previous release), a catalog or measured-digest
+    mismatch, and a schema refusal from the release's own bh config validate. A release that
+    is already sealed is a no-op. Exit 0 staged (or already staged), 1 refused.
+    """
+    from . import host_runtime_stage
+
+    try:
+        result = host_runtime_stage.stage(
+            _runtime_home(),
+            version,
+            host_runtime_stage.default_seams(wheel=wheel),
+            extras=extra,
+        )
+    except (host_runtime_stage.StageRefused, OSError) as exc:
+        if as_json:
+            jsonout.emit({"version": version, "outcome": "refused", "reason": str(exc)})
+        else:
+            typer.echo(f"stage refused: {exc}", err=True)
+        raise typer.Exit(host_runtime_stage.EXIT_REFUSED) from None
+    if as_json:
+        jsonout.emit(result.as_dict())
+    elif result.outcome == "already-staged":
+        typer.echo(f"release {version} is already staged at {result.path}")
+    else:
+        typer.echo(f"staged release {version} at {result.path}")

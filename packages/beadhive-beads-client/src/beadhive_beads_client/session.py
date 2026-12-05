@@ -7,6 +7,7 @@ compatibility explicitly for operations whose HTTP semantics are not approved.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -91,6 +92,22 @@ def cli_compatibility_operations() -> frozenset[str]:
         for row in load_operation_matrix()["operations"]
         if row["classification"] in {"cli-compatibility", "administrative"}
     )
+
+
+#: Supported bd releases: at least this version, any later 1.x.y (major version is the cap).
+MIN_BD_VERSION = (1, 3, 0)
+MAX_BD_MAJOR = 1
+_BD_VERSION_CORE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
+
+
+def _bd_version_supported(version: str | None) -> bool:
+    """Whether ``version`` is ``>=1.3.0,<2``. Only the numeric ``major.minor.patch`` core is
+    compared (a ``-rc1``/``-dev`` suffix is ignored); an unparseable version is unsupported."""
+    match = _BD_VERSION_CORE.match(version or "")
+    if not match:
+        return False
+    core = tuple(int(g) for g in match.groups())
+    return core >= MIN_BD_VERSION and core[0] <= MAX_BD_MAJOR
 
 
 class IncompatibleService(RuntimeError):
@@ -282,8 +299,11 @@ class BeadsSession:
                 time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
     def _verify_context(self, context: ContextResponse) -> None:
-        if context.api_version != "v0" or context.bd_version != "1.3.0":
-            raise IncompatibleService("Beads API or release version differs from pinned v1.3.0")
+        if context.api_version != "v0" or not _bd_version_supported(context.bd_version):
+            raise IncompatibleService(
+                f"Beads API or release version unsupported (need API v0 and bd >=1.3.0,<2; "
+                f"got API {context.api_version!r}, bd {context.bd_version!r})"
+            )
         if (
             context.project_id != self.expected.project_id
             or context.database != self.expected.database
@@ -327,13 +347,21 @@ class BeadsSession:
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise IndeterminateWrite(f"Beads write outcome unknown: {capability}") from exc
 
-    def get_issue(self, issue_id: str, *, include_comments: bool = False) -> IssueDetails:
-        return self._read(
-            "issues.get",
-            get_issue.sync_detailed,
-            issue_id,
-            include_comments=include_comments,
-        )  # type: ignore[return-value]
+    def get_issue(
+        self,
+        issue_id: str,
+        *,
+        include_comments: bool = False,
+        include_dependents: bool = False,
+    ) -> IssueDetails:
+        """``GET /v0/beads/issues/{id}``. ``include_dependents`` (bh-9o12j) fills the row's
+        ``dependents`` with the issues that depend on this one, each carrying its edge type — the
+        reverse of ``dependencies``, which is always present. Omitted from the request when left
+        ``False``, so a caller that does not ask sends exactly what it always did."""
+        kwargs: dict[str, object] = {"include_comments": include_comments}
+        if include_dependents:
+            kwargs["include_dependents"] = True
+        return self._read("issues.get", get_issue.sync_detailed, issue_id, **kwargs)  # type: ignore[return-value]
 
     def list_issues(
         self,
@@ -345,6 +373,13 @@ class BeadsSession:
         status: list[str] | None = None,
         all_: bool = False,
         include_infra: bool = False,
+        label: list[str] | None = None,
+        label_any: list[str] | None = None,
+        type_: str | None = None,
+        include_gates: bool = False,
+        has_metadata_key: str | None = None,
+        metadata_field: list[str] | None = None,
+        brief: bool = False,
     ) -> IssuesPage:
         """``GET /v0/beads/issues``. ``parent`` restricts to RECURSIVE descendants of the named
         issue (the OpenAPI spec's own wording — not the direct one-level edge ``IssueWithCounts``
@@ -364,7 +399,14 @@ class BeadsSession:
         (``bd``'s ``--all``); ``include_infra=True`` admits the configured infrastructure issue
         types (``bd``'s ``--include-infra``); ``status`` is a narrower alternative to ``all_``
         when only specific statuses are wanted, matching this operation's own ``status`` query
-        parameter (repeatable, replaces rather than adds to the default exclusions)."""
+        parameter (repeatable, replaces rather than adds to the default exclusions).
+
+        ``label`` (every named label, AND), ``label_any`` (at least one), ``type_``,
+        ``include_gates`` (admit gate rows, which the default view drops), ``has_metadata_key``
+        (a flat top-level key, its dot part of the name), ``metadata_field`` (``key=value``
+        pairs) and ``brief`` (bh-9o12j) pass this operation's own query parameters through
+        unchanged; each is omitted from the request when left at its default, so an existing
+        caller sends exactly what it always did."""
         kwargs: dict[str, object] = {"limit": limit}
         if cursor is not None:
             kwargs["cursor"] = cursor
@@ -378,6 +420,20 @@ class BeadsSession:
             kwargs["all_"] = True
         if include_infra:
             kwargs["include_infra"] = True
+        if label is not None:
+            kwargs["label"] = label
+        if label_any is not None:
+            kwargs["label_any"] = label_any
+        if type_ is not None:
+            kwargs["type_"] = type_
+        if include_gates:
+            kwargs["include_gates"] = True
+        if has_metadata_key is not None:
+            kwargs["has_metadata_key"] = has_metadata_key
+        if metadata_field is not None:
+            kwargs["metadata_field"] = metadata_field
+        if brief:
+            kwargs["brief"] = True
         return self._read("issues.list", list_issues.sync_detailed, **kwargs)  # type: ignore[return-value]
 
     def list_ready(

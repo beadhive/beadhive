@@ -12,8 +12,25 @@ from types import SimpleNamespace
 import pytest
 import typer
 
-from beadhive import config, daemon_supervisor, hive, hive_ready
+from beadhive import config, daemon_supervisor, hive, hive_ready, registry
+from beadhive.backfill_coverage import state_path
+from beadhive_backfill.coverage import (
+    CoverageReport,
+    CoverageSettings,
+    Ratio,
+    write_coverage_cache,
+)
 from harness.world import git
+
+
+@pytest.fixture(autouse=True)
+def _os_temp_elsewhere(tmp_path, monkeypatch):
+    """The sandbox-grant logic keys off whether the root is under the OS temp dir (bh-uwlsw).
+    pytest's tmp_path lives under it, so point the OS temp dir at a sibling directory: these
+    tests exercise roots OUTSIDE it unless a test opts back in."""
+    other = tmp_path / "_os_temp"
+    other.mkdir()
+    monkeypatch.setattr(config.tempfile, "gettempdir", lambda: str(other))
 
 
 def _make_repo(world, *, org="myorg", repo="myrepo"):
@@ -419,14 +436,16 @@ _CODEX_ENTRY = {
 }
 
 
-def test_codex_sandbox_check_na_for_ephemeral_worktrees(world, capsys):
+def test_codex_sandbox_check_na_for_ephemeral_worktrees(world, capsys, monkeypatch):
     _make_ready(world)  # default config: worktrees.ephemeral omitted -> True
+    # the effective root (the harness's isolated one) is under the OS temp dir: always reachable
+    monkeypatch.setattr(config.tempfile, "gettempdir", lambda: str(world.tmp))
 
     assert _run(verbose=True) == 0
     assert "- codex sandbox" in capsys.readouterr().out
 
 
-def test_codex_sandbox_check_ok_when_persistent_root_is_under_tmp(world, monkeypatch):
+def test_codex_sandbox_check_na_when_root_is_under_os_temp(world, monkeypatch):
     main = _make_ready(world)
     monkeypatch.delenv("BH_WORKTREES", raising=False)  # let worktrees.path drive the root
     cfg = config.load()
@@ -436,8 +455,54 @@ def test_codex_sandbox_check_ok_when_persistent_root_is_under_tmp(world, monkeyp
 
     checks = hive_ready.scan(config.load(), ("github", "myorg", "myrepo"), _CODEX_ENTRY, main)
     (line,) = [c for c in checks if c.label == "codex sandbox"]
-    assert line.state == "ok"
+    assert line.state == "na"
     assert line.required is False
+
+
+def _macos_default(world, monkeypatch):
+    """Simulate macOS on Linux by injection: darwin host, OS temp elsewhere, DEFAULT config
+    (worktrees.ephemeral unset -> true), so the effective root is the disk root (bh-uwlsw)."""
+    from beadhive import config_paths
+
+    main = _make_ready(world)
+    monkeypatch.delenv("BH_WORKTREES", raising=False)
+    monkeypatch.delenv("WS_WORKTREES", raising=False)
+    monkeypatch.setattr(config_paths, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(config_paths, "statfs_type", lambda _p: None)
+    cfg = config.load()
+    cfg["worktrees"] = {"path": str(world.tmp / "disk-wt")}  # ephemeral omitted: default true
+    config.save(cfg)
+    assert config.worktrees_ephemeral(config.load()) is True
+    assert config.worktrees_root_needs_grant(config.load()) is True
+    return main
+
+
+def test_macos_default_ephemeral_codex_sandbox_is_not_na(world, monkeypatch):
+    main = _macos_default(world, monkeypatch)
+    checks = hive_ready.scan(config.load(), ("github", "myorg", "myrepo"), _CODEX_ENTRY, main)
+    (line,) = [c for c in checks if c.label == "codex sandbox"]
+    assert line.state == "off"  # the disk root is outside the sandbox and has no grant
+    assert "worktrees.ephemeral: true" not in line.detail  # no hint to flip an already-on knob
+
+
+def test_macos_default_ephemeral_codex_sandbox_ok_after_grant(world, monkeypatch):
+    main = _macos_default(world, monkeypatch)
+    hive._install_codex_sandbox_grant(config.load(), "github", "myorg", "myrepo", base=main)
+    checks = hive_ready.scan(config.load(), ("github", "myorg", "myrepo"), _CODEX_ENTRY, main)
+    (line,) = [c for c in checks if c.label == "codex sandbox"]
+    assert line.state == "ok"
+
+
+def test_macos_legacy_temp_root_needs_no_separate_grant(world, monkeypatch):
+    """A legacy in-use $TMPDIR root is under the OS temp dir the sandbox already makes
+    writable, so covering the primary (disk) root is sufficient."""
+    from beadhive import config_paths
+
+    _macos_default(world, monkeypatch)
+    os_temp = Path(config.tempfile.gettempdir())
+    (os_temp / "bh-worktrees" / "github" / "o" / "r" / "bh-old").mkdir(parents=True)
+    legacy = config.legacy_temp_root(config.load())
+    assert legacy is not None and config_paths.under_os_temp(legacy)
 
 
 def test_codex_sandbox_check_off_when_persistent_root_is_unreachable(world, monkeypatch):
@@ -740,3 +805,291 @@ def test_host_daemon_detect_only_handoff_warns_without_claiming_lifecycle(monkey
     assert check.state == "warn"
     assert "bh-q0lol.14" in check.detail
     assert "must not be rendered" not in check.detail
+
+
+# ---------------------------------------------------------------------------
+# tracker adapter rows (T2 of the tracker.adapter ADR): informational, one per bound store.
+# ---------------------------------------------------------------------------
+
+_TRACKER_TOKEN = "ghp_" + "A1b2C3d4E5" * 4
+_TRACKER_ON = {
+    "enabled": True,
+    "read": {"issues": {"enabled": True}, "comments": {"enabled": False}},
+}
+
+
+def _tracker_manifest_source():
+    """A TEST-ONLY manifest source: the real package manifest ships separately."""
+    from beadhive.kernel.plugins import (
+        BuiltInManifestSource,
+        ManifestDocument,
+        ManifestProvenance,
+    )
+
+    doc = {
+        "capabilities": {"provides": [{"api_version": 1, "id": "tracker.adapter"}]},
+        "compatibility": {
+            "beadhive": {"maximum_exclusive": "1.0.0", "minimum_inclusive": "0.15.0"},
+            "plugin_kernel": {"maximum_exclusive": "2.0.0", "minimum_inclusive": "1.0.0"},
+        },
+        "configuration": {
+            "legacy_namespaces": [],
+            "namespace": "plugins.tracker-github",
+            "schema_artifact": None,
+        },
+        "lifecycle": {"subscriptions": []},
+        "manifest_version": 1,
+        "plugin_id": "tracker-github",
+        "plugin_version": "1.0.0",
+        "presentation": {"cli": []},
+        "security": {"credentials": [], "executables": [], "permissions": []},
+    }
+    return BuiltInManifestSource(
+        (ManifestDocument(ManifestProvenance("test-only", "t.json"), json.dumps(doc).encode()),)
+    )
+
+
+def _bind_tracker(world, monkeypatch, *, plugins=None, installed=True):
+    """Bind the current hive's public store to the tracker adapter, optionally switching the
+    plugin on, with a test-only manifest source standing in for the package."""
+    from beadhive.bootstrap import tracker as tracker_module
+
+    cfg = config.load()
+    entry = next(e for e in cfg["managed_repos"] if e["repo"] == "myrepo")
+    entry["stores"] = {
+        "internal": {"remote": "widget-private"},
+        "public": {
+            "prefix": "mrpub",
+            "path": str(world.tmp / "stores" / "public"),
+            "remote": "git-origin",
+            "source": "github-issues",
+            "adapter": "tracker-github",
+        },
+    }
+    if plugins is not None:
+        cfg["plugins"] = plugins
+    config.save(cfg)
+    from beadhive.kernel.plugins import BuiltInManifestSource
+
+    source = _tracker_manifest_source() if installed else BuiltInManifestSource(())
+    monkeypatch.setattr(tracker_module, "builtin_manifest_source", lambda: source)
+
+
+def _tracker_lines(world):
+    result = hive_ready.probe_readiness()
+    return result, [c for c in result.checks if c.label == "tracker adapter"]
+
+
+def test_a_hive_with_no_binding_shows_no_tracker_row_and_builds_no_composition(world, monkeypatch):
+    from beadhive.bootstrap import tracker as tracker_module
+
+    def forbidden(**_kwargs):
+        raise AssertionError("an unbound hive must not build the tracker composition")
+
+    monkeypatch.setattr(tracker_module, "compose_tracker_category", forbidden)
+    _make_ready(world)
+
+    result, lines = _tracker_lines(world)
+
+    assert lines == []
+    assert result.ready is True
+
+
+def test_a_bound_store_with_the_plugin_disabled_is_one_na_row_and_changes_nothing(
+    world, monkeypatch
+):
+    _make_ready(world)
+    baseline = hive_ready.probe_readiness()
+    _bind_tracker(world, monkeypatch)  # plugins.tracker-github absent: off
+
+    result, lines = _tracker_lines(world)
+
+    (line,) = lines
+    assert (line.required, line.state) == (False, "na")
+    assert "disabled" in line.detail and line.detail.startswith("public:")
+    # Conformance is unaffected: same verdict and the same set of required checks as unbound.
+    assert result.ready is baseline.ready is True
+    required = [(c.label, c.state) for c in result.checks if c.required]
+    assert required == [(c.label, c.state) for c in baseline.checks if c.required]
+    others = [c for c in result.checks if c.label != "tracker adapter"]
+    assert [(c.label, c.required, c.state) for c in others] == [
+        (c.label, c.required, c.state) for c in baseline.checks
+    ]
+
+
+def test_a_bound_store_whose_plugin_is_not_installed_is_an_off_row_naming_the_extra(
+    world, monkeypatch
+):
+    _make_ready(world)
+    _bind_tracker(world, monkeypatch, installed=False)
+
+    result, (line,) = _tracker_lines(world)
+
+    assert (line.required, line.state) == (False, "off")
+    assert "beadhive[github]" in line.detail
+    assert result.ready is True
+
+
+def test_a_ready_row_names_the_bound_repository_and_never_fails_the_gate(
+    world, monkeypatch, capsys
+):
+    _make_ready(world)
+    _bind_tracker(world, monkeypatch, plugins={"tracker-github": _TRACKER_ON})
+
+    result, (line,) = _tracker_lines(world)
+
+    assert (line.required, line.state) == (False, "ok")
+    assert "myorg/myrepo" in line.detail and "issues.read" in line.detail
+    assert _run(verbose=True) == 0
+    assert "tracker adapter" in capsys.readouterr().out
+
+
+def test_every_problem_row_stays_a_non_required_warning(world, monkeypatch):
+    _make_ready(world)
+    # Enabled but the package is absent: the strongest row the ADR allows (R9 error once on).
+    _bind_tracker(world, monkeypatch, plugins={"tracker-github": _TRACKER_ON}, installed=False)
+
+    result, (line,) = _tracker_lines(world)
+
+    assert (line.required, line.state) == (False, "warn")
+    assert result.ready is True
+    assert _run() == 0
+
+
+def test_the_tracker_row_carries_no_credential(world, monkeypatch, capsys):
+    monkeypatch.setenv("GH_TOKEN", _TRACKER_TOKEN)
+    monkeypatch.setenv("GITHUB_TOKEN", _TRACKER_TOKEN)
+    _make_ready(world)
+    _bind_tracker(world, monkeypatch, plugins={"tracker-github": _TRACKER_ON})
+
+    assert _run(verbose=True) == 0
+    out = capsys.readouterr().out
+    assert "tracker adapter" in out
+    assert _TRACKER_TOKEN not in out
+    payload = hive_ready.ready_payload(True)
+    assert _TRACKER_TOKEN not in json.dumps(payload)
+
+
+# -- advisory link coverage (docs/BACKFILL.md "Coverage"): warns, never fails -------------------
+
+_COV_REFRESH = "bh backfill coverage --refresh"
+
+
+def _enable_coverage(world, main, ratios=None):
+    cfg = config.load()
+    cfg["backfill"] = {"coverage": {"enabled": True}}
+    config.save(cfg)
+    if ratios is None:
+        return
+    entry = registry.find_entry(config.load(), "github", "myorg", "myrepo")
+    write_coverage_cache(
+        state_path(entry, main, config.home()),
+        CoverageReport(
+            computed_at="2026-11-01T00:00:00Z",
+            inputs_hash="sha256:" + "0" * 64,
+            group=None,
+            settings=CoverageSettings(),
+            beads=Ratio(*ratios),
+            commits=Ratio(*ratios),
+            docs=Ratio(*ratios),
+        ),
+    )
+
+
+def _checks():
+    result = hive_ready.probe_readiness()
+    return result, {c.label: c for c in result.checks}
+
+
+def test_coverage_check_off_by_default_adds_no_line(world) -> None:
+    _make_ready(world)
+    result, checks = _checks()
+    assert result.ready and "link coverage" not in checks
+
+
+def test_low_coverage_ratios_warn_but_never_fail_readiness(world) -> None:
+    main = _make_ready(world)
+    _enable_coverage(world, main, ratios=(1, 10))
+
+    result, checks = _checks()
+
+    assert result.ready is True
+    assert (checks["link coverage"].required, checks["link coverage"].state) == (False, "warn")
+    assert "10.0% (1/10) !" in checks["link coverage"].detail
+
+
+def test_missing_coverage_cache_hints_at_refresh_and_never_fails_readiness(world) -> None:
+    main = _make_ready(world)
+    _enable_coverage(world, main)
+
+    result, checks = _checks()
+
+    assert result.ready is True
+    assert checks["link coverage"].state == "off"
+    assert "never computed" in checks["link coverage"].detail
+    assert _COV_REFRESH in checks["link coverage"].detail
+
+
+def test_probe_readiness_ignores_process_cwd_for_repo_files(world):
+    """Probing two hives from a third directory resolves .beads and .claude/settings.json
+    against each probed repo, not the process cwd (bh-9grrq)."""
+    _fake_plugin(world)
+    _install_plugin(world)
+    full = world.ws_root / "github" / "myorg" / "full"
+    bare = world.ws_root / "github" / "myorg" / "bare"
+    for repo in (full, bare):
+        repo.mkdir(parents=True)
+        git("init", "-q", "-b", "main", cwd=repo)
+    (full / ".beads").mkdir()
+    (full / ".claude").mkdir()
+    (full / ".claude" / "settings.json").write_text("{}\n")
+    _register(world, repo="full", prefix="fl", furnish="full")
+    _register(world, repo="bare", prefix="br", furnish="full", hq=False)
+    elsewhere = world.ws_root / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ".beads").mkdir()  # a decoy that must not satisfy either probe
+    world.chdir(elsewhere)
+
+    def states(result):
+        return {c.label: c.state for c in result.checks}
+
+    full_states = states(hive_ready.probe_readiness(cwd=full))
+    bare_states = states(hive_ready.probe_readiness(cwd=bare))
+    assert full_states["beads initialized"] == "ok"
+    assert full_states["claude settings"] == "ok"
+    assert bare_states["beads initialized"] != "ok"
+    assert bare_states["claude settings"] != "ok"
+
+
+def test_probe_readiness_resolves_bundled_skills_and_agents_against_probed_root(world):
+    """Copy mode: the local skills/ and .claude/agents/ are looked up under the probed repo,
+    not the process cwd (bh-9grrq). Plugin mode would return early before either helper."""
+    _fake_plugin(world)
+    full = world.ws_root / "github" / "myorg" / "full"
+    bare = world.ws_root / "github" / "myorg" / "bare"
+    for repo in (full, bare):
+        repo.mkdir(parents=True)
+        git("init", "-q", "-b", "main", cwd=repo)
+    (full / "skills" / "demo-skill").mkdir(parents=True)
+    (full / ".claude" / "agents").mkdir(parents=True)
+    (full / ".claude" / "agents" / "developer.md").write_text("agent\n")
+    _register(world, repo="full", prefix="fl", furnish="full")
+    _register(world, repo="bare", prefix="br", furnish="full", hq=False)
+    cfg = config.load()
+    cfg["claude"] = {"source": "copy"}
+    config.save(cfg)
+    elsewhere = world.ws_root / "elsewhere"
+    # Decoy cwd that holds the files: pre-fix code would find them here for BOTH probes.
+    (elsewhere / "skills" / "demo-skill").mkdir(parents=True)
+    (elsewhere / ".claude" / "agents").mkdir(parents=True)
+    (elsewhere / ".claude" / "agents" / "developer.md").write_text("agent\n")
+    world.chdir(elsewhere)
+
+    def states(result):
+        return {c.label: c.state for c in result.checks}
+
+    full_states = states(hive_ready.probe_readiness(cwd=full))
+    bare_states = states(hive_ready.probe_readiness(cwd=bare))
+    for label in ("skills", "agents"):
+        assert full_states[label] == "ok", label
+        assert bare_states[label] != "ok", label

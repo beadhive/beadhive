@@ -18,7 +18,8 @@ import pytest
 from beadhive import claim_authority, heartbeat_sender, hosts, work_assignment
 from beadhive import frame_eligibility as policy
 from beadhive import hq_sql_runtime as runtime
-from beadhive.hq_control_plane import SqlControlPlane
+from beadhive.hq_control_plane import ControlPlaneError, SqlControlPlane
+from beadhive.hq_framelease_contracts import HeartbeatError
 from beadhive.hq_sql_operator import SqlRuntimeOperator
 from beadhive.hq_sql_placement import PROTECTED_TABLES, check_triggers
 from beadhive.hq_sql_runtime import (
@@ -47,6 +48,7 @@ from beadhive.hq_sql_session import (
     liveness_schema_statements,
     pinned_address,
     session_ddl,
+    within_ttl,
 )
 from beadhive.hq_sql_session_provision import check_account
 
@@ -173,8 +175,10 @@ class _Cursor:
             self.rows = [("frame_a@10.0.0.5", "rt", "main", "2.3.5")]
         elif sql.startswith("SELECT DOLT_HASHOF"):
             self.rows = [("head",)]
-        elif "AS authenticated_fresh_heartbeat" in sql:
+        elif "AS session_epoch_current" in sql:  # the one eligibility statement
             self.rows = [world.session_row]
+        elif "FROM hq_release_catalog" in sql:  # only a release_policy grant asks (bh-vfrem.6)
+            self.rows = list(world.catalog)
         elif "FROM hq_principal_registry" in sql:
             self.rows = [tuple(vars(world.route).values())]
         elif "information_schema.tables" in sql:
@@ -216,6 +220,7 @@ def _world(monkeypatch, *, tables=(), table=None, liveness=None, public=None):
         route=_route(table),
         tables=set(tables),
         session_row=SESSION_ROW,
+        catalog=[],
         public=public,
         lease_row=None,
         statements=[],
@@ -278,12 +283,37 @@ def test_switched_incarnation_reads_one_statement_and_skips_the_inbox(monkeypatc
     assert "fresh_public_observation_fence" not in world.fences
 
 
+@pytest.mark.parametrize(
+    ("column", "age_us", "predicate", "fresh"),
+    [
+        (10, 299_999_999, "authenticated_fresh_heartbeat", True),
+        (10, 300_000_000, "authenticated_fresh_heartbeat", False),  # at the TTL: stale
+        (10, None, "authenticated_fresh_heartbeat", False),  # never renewed
+        (11, 899_999_999, "conformance_pass", True),
+        (11, 900_000_000, "conformance_pass", False),
+    ],
+)
+def test_freshness_thresholds_are_roots_and_exact_to_the_microsecond(
+    monkeypatch, column, age_us, predicate, fresh
+):
+    """The statement returns each age by the HQ server's clock and the committed TTLs (300 s,
+    900 s); root's ``within_ttl`` decides, exactly as the statement's own comparison did
+    (bh-xnn5p: thresholds are domain code)."""
+    authority, world = _world(monkeypatch, tables=BOTH, liveness="signed")
+    row = list(SESSION_ROW)
+    row[column] = age_us
+    world.session_row = tuple(row)
+    session = authority.read_frame_composite(session_liveness=True)[9]
+    assert session.predicates[predicate] is fresh
+    assert within_ttl(age_us, 300 if column == 10 else 900) is fresh
+
+
 def test_legacy_incarnation_reads_exactly_as_before(monkeypatch):
     authority, world = _world(monkeypatch, tables=(), public=PUBLIC)
     result = authority.read_frame_composite(session_liveness=True)
     assert len(result) == 10 and result[9] is None and result[7] == PUBLIC
     assert "fresh_public_observation_fence" in world.fences
-    assert not any("AS authenticated_fresh_heartbeat" in sql for sql, _ in world.statements)
+    assert not any("AS session_epoch_current" in sql for sql, _ in world.statements)
 
 
 def test_phase3_dual_write_keeps_the_inbox_reader_for_0_22_callers(monkeypatch):
@@ -605,6 +635,40 @@ def test_rotated_session_owner_uses_fresh_current_evidence_and_advisory_lease(mo
     assert not any("hq_live_inbox_" in sql for sql, _ in world.statements)
 
 
+# bh-yh8sk: the bounded archive no longer names the grant that minted the lease.
+@pytest.mark.parametrize("signed", [False, True])
+def test_rotated_session_owner_keeps_a_lease_whose_minting_grant_left_the_archive(
+    monkeypatch, signed
+):
+    plane, world, record = _ownership_world(monkeypatch, signed=signed)
+    record["release_upgrade_history"] = []  # truncated by HISTORY_LIMIT
+    revision, lease = plane.read_hive_lease_record("bh", holder_identity="host-1")
+    assert revision == "lease-revision" and lease.held_by("host-1")
+    assert plane.read_hive_lease_record("bh", incumbent_identity="host-1")[1] == lease
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("frame_id", "other-frame"),
+        ("key_fingerprint", "SHA256:other"),
+        ("holder_identity", "other-host"),
+        ("epoch", 3),
+    ],
+)
+def test_truncated_archive_lease_refuses_foreign_or_newer_authority(monkeypatch, field, value):
+    import json
+
+    from beadhive.hq_sql_signatures import canonical
+
+    plane, world, record = _ownership_world(monkeypatch)
+    record["release_upgrade_history"] = []
+    envelope = json.loads(world.lease_row[1])
+    envelope["authority"][field] = value
+    world.lease_row = (world.lease_row[0], canonical(envelope), "", "")
+    assert plane.read_hive_lease_record("bh", holder_identity="host-1")[1] is None
+
+
 @pytest.mark.parametrize("index,value", [(1, 1), (3, 1), (14, 0), (15, 0), (16, 0), (17, 0)])
 def test_session_qualified_owner_refuses_stale_wrong_epoch_and_evidence(monkeypatch, index, value):
     plane, world, _ = _ownership_world(monkeypatch)
@@ -650,3 +714,275 @@ def test_rotated_session_owner_still_requires_exact_protected_lease_and_admissio
     else:
         assert plane.read_hive_lease("bh", holder_identity="other") is None
         assert plane.read_hive_lease("bh", holder_identity="host-1") is None
+
+
+class _CompositePlane:
+    """A plane whose composite read returns a fixed route; nothing else is reachable."""
+
+    def __init__(self, route):
+        self.route = route
+
+    def _runtime_authority(self):
+        route = self.route
+        return SimpleNamespace(
+            read_frame_composite=lambda: (
+                "head",
+                {},
+                route,
+                "active",
+                {"authority": {}, "desired": {}},
+                None,
+                None,
+                None,
+                None,
+            )  # fmt: skip
+        )
+
+
+def _beat_route(table):
+    return PrincipalBinding("frame_a", "frame", "host", "inst", 2, table, "fp")
+
+
+@pytest.mark.parametrize("sign", [False, True])
+def test_beat_skips_a_session_only_route_before_release_grant_or_signer(monkeypatch, capsys, sign):
+    """A frame cut over inbox to session (only principal + credential key changed) skips,
+    whatever the host identity, installed release or signing key would have said."""
+    from beadhive import heartbeat_report as report
+
+    plane = _CompositePlane(_beat_route(session_table("frame_a", 2)))
+    monkeypatch.setattr("beadhive.hq_control_plane.control_plane", lambda *_: plane)
+    monkeypatch.setattr("beadhive.hq_control_plane.SqlControlPlane", type(plane), raising=True)
+    monkeypatch.setattr(report.host, "host_id", lambda: "someone-else")
+    monkeypatch.setattr(report.host, "signing_key", lambda: "key" if sign else None)
+    monkeypatch.setattr(report, "installed_release", lambda: pytest.fail("measured release"))
+    assert heartbeat_sender.main(["beat"]) == 0
+    assert "session-only" in capsys.readouterr().err
+
+
+def test_beat_probes_the_route_before_the_composite_read(monkeypatch, capsys):
+    """Receiver liveness: a session-only principal is not granted the receiver observation the
+    composite read selects, so the session-only route must be recognised on its own read."""
+    route = _beat_route(session_table("frame_a", 2))
+
+    def composite():
+        raise SqlRuntimeError("qualified frame composite unavailable")
+
+    runtime = SimpleNamespace(
+        load_frame_binding=lambda *, expected_head, deadline=None: route,
+        read_frame_composite=composite,
+    )
+    plane = SimpleNamespace(_runtime_authority=lambda: runtime)
+    monkeypatch.setattr("beadhive.hq_control_plane.control_plane", lambda *_: plane)
+    monkeypatch.setattr("beadhive.hq_control_plane.SqlControlPlane", SimpleNamespace)
+    assert heartbeat_sender.main(["beat"]) == 0
+    assert "beat skipped: session-only incarnation" in capsys.readouterr().err
+    # An unreadable route is not proof of anything: the full beat names its refusal.
+    runtime.load_frame_binding = lambda **_: composite()
+    assert heartbeat_sender.main(["beat"]) == 1
+    assert "heartbeat refused (transport)" in capsys.readouterr().err
+
+
+def test_beat_on_an_inbox_route_still_reaches_the_grant_checks(monkeypatch, capsys):
+    from beadhive import heartbeat_report as report
+
+    plane = _CompositePlane(_beat_route(inbox_table("frame_a", 2)))
+    monkeypatch.setattr("beadhive.hq_control_plane.control_plane", lambda *_: plane)
+    monkeypatch.setattr("beadhive.hq_control_plane.SqlControlPlane", type(plane))
+    monkeypatch.setattr(report.host, "host_id", lambda: "someone-else")
+    assert heartbeat_sender.main(["beat"]) == 1
+    err = capsys.readouterr().err
+    assert "heartbeat refused (grant)" in err
+    assert "someone-else" not in err
+
+
+@pytest.mark.parametrize(
+    ("exc", "category"),
+    [
+        (HeartbeatError("installed release differs from reviewed grant"), "release"),
+        (HeartbeatError("local host identity differs from current grant"), "grant"),
+        (HeartbeatError("no recorded host signing key"), "signer"),
+        (HeartbeatError("committed host manifest unavailable"), "configuration"),
+        (SqlRuntimeError("password=hunter2 at db.internal"), "transport"),
+        (ConnectionError("db.internal"), "transport"),
+        (KeyError("anything"), "configuration"),
+        (ControlPlaneError("heartbeat does not match current granted incarnation"), "grant"),
+        (
+            ControlPlaneError("AUTHORITY_NOT_READY: SQL runtime binding unavailable"),
+            "configuration",
+        ),
+    ],
+)
+def test_refusal_category_is_a_fixed_redacted_word(exc, category):
+    from beadhive.heartbeat_report import refusal_category
+
+    assert refusal_category(exc) == category
+
+
+# ---- release ranges on the session carrier (bh-vfrem.6, ADR section 4) -------------------------
+
+REF = {"id": "0.28.2", "digest": "sha256:" + "a" * 64}
+UPGRADED = {"id": "0.28.3", "digest": "sha256:" + "b" * 64}
+POLICY = {"format": 1, "spec": ">=0.28.2,==0.28.*", "catalog": "beadhive"}
+V1 = "beadhive-tree-sha256-v1"
+
+
+def _catalog_row(release, status="active", algorithm=V1, catalog="beadhive"):
+    return (catalog, release["id"], release["digest"], status, algorithm)
+
+
+def _ranged(monkeypatch, *, measured=UPGRADED, catalog=(), policy=POLICY, evidence_epoch=None):
+    """A switched incarnation granted REF with ``policy``, whose evidence measured ``measured``."""
+    authority, world = _world(monkeypatch, tables=BOTH, liveness="signed")
+    desired = world.state["frames"]["frame-1"]["active"]["desired"]
+    desired["release"] = REF
+    if policy is not None:
+        desired["release_policy"] = policy
+    row = list(SESSION_ROW)
+    row[3 if evidence_epoch is not None else 4] = evidence_epoch or measured["id"]
+    if evidence_epoch is None:
+        row[5] = measured["digest"]
+    row[16] = 0  # the exact-digest column is ignored under a policy: it never grants a range
+    world.session_row = tuple(row)
+    world.catalog = list(catalog)
+    return authority, world
+
+
+def _release_matches(authority):
+    return authority.read_frame_composite(session_liveness=True)[9].release_matches
+
+
+def test_in_range_upgrade_is_admitted_at_an_unchanged_epoch(monkeypatch):
+    authority, world = _ranged(monkeypatch, catalog=[_catalog_row(UPGRADED)])
+    assert _release_matches(authority) is True
+    (params,) = [p for sql, p in world.statements if "FROM hq_release_catalog" in sql]
+    # AS OF the verified runtime head, never the working set; keyed by the evidence digest.
+    assert params == ("head", "beadhive", "head", "beadhive", UPGRADED["digest"])
+
+
+@pytest.mark.parametrize(
+    ("name", "catalog", "measured"),
+    [
+        ("unknown digest", [], UPGRADED),
+        (
+            "out of range",
+            [_catalog_row({"id": "0.29.0", "digest": UPGRADED["digest"]})],
+            {"id": "0.29.0", "digest": UPGRADED["digest"]},
+        ),
+        ("revoked", [_catalog_row(UPGRADED), _catalog_row(UPGRADED, "revoked")], UPGRADED),
+        (
+            "id disagrees with the signed binding",
+            [_catalog_row({"id": "0.28.4", "digest": UPGRADED["digest"]})],
+            UPGRADED,
+        ),
+        (
+            "tampered digest",
+            [_catalog_row(UPGRADED)],
+            {"id": "0.28.3", "digest": "sha256:" + "c" * 64},
+        ),
+        ("other catalog", [_catalog_row(UPGRADED, catalog="other")], UPGRADED),
+        (
+            "other algorithm",
+            [_catalog_row(UPGRADED, algorithm="beadhive-tree-sha256-v2")],
+            UPGRADED,
+        ),
+        (
+            "second active digest for the version",
+            [
+                _catalog_row(UPGRADED),
+                _catalog_row({"id": "0.28.3", "digest": "sha256:" + "d" * 64}),
+            ],
+            UPGRADED,
+        ),
+    ],
+)
+def test_a_range_refuses_what_the_catalog_does_not_vouch_for(monkeypatch, name, catalog, measured):
+    authority, _ = _ranged(monkeypatch, catalog=catalog, measured=measured)
+    assert _release_matches(authority) is False, name
+
+
+def test_a_range_still_needs_the_current_evidence_epoch(monkeypatch):
+    authority, _ = _ranged(monkeypatch, catalog=[_catalog_row(UPGRADED)], evidence_epoch=7)
+    assert _release_matches(authority) is False
+
+
+def test_exact_pin_grant_runs_the_same_statement_and_never_reads_the_catalog(monkeypatch):
+    authority, world = _ranged(monkeypatch, policy=None, catalog=[_catalog_row(UPGRADED)])
+    assert _release_matches(authority) is False  # a different digest is not the pin
+    assert not any("hq_release_catalog" in sql for sql, _ in world.statements)
+    (params,) = [
+        p
+        for sql, p in world.statements
+        if sql == ELIGIBILITY_SQL.format(session=BOTH[0], evidence=BOTH[1])
+    ]
+    assert params == ("fixture", REF["digest"], "head", "head", None, "frame_a", 1)
+
+
+def test_lease_holder_read_accepts_an_in_range_upgrade_and_refuses_a_revocation(monkeypatch):
+    plane, world, record = _ownership_world(monkeypatch)
+    record["desired"]["release"] = REF
+    record["desired"]["release_policy"] = POLICY
+    row = list(world.session_row)
+    row[4], row[5], row[16] = UPGRADED["id"], UPGRADED["digest"], 0
+    world.session_row = tuple(row)
+    world.catalog = [_catalog_row(UPGRADED)]
+    manifest = SimpleNamespace(
+        frame_id="frame-1", host_id="host-1", instance_ref="vm-1", beadyard_id=None
+    )
+    # Same epoch (2), same grant: only the measured release moved within the range.
+    assert plane.read_eligibility(manifest, prefix="bh")[2].release_matches
+    assert plane.read_hive_lease_record("bh", holder_identity="host-1")[1].epoch == 19
+    assert plane.read_hive_lease_record("bh", incumbent_identity="host-1")[1].epoch == 19
+    world.catalog = [_catalog_row(UPGRADED), _catalog_row(UPGRADED, "revoked")]
+    assert plane.read_hive_lease("bh", holder_identity="host-1") is None
+
+
+# ---- manifest relaxation on the session carrier (bh-vfrem.7, ADR section 4) --------------------
+
+
+def _manifest_plane(monkeypatch, *, manifest_release, policy=POLICY, catalog=()):
+    plane, world, record = _ownership_world(monkeypatch)
+    record["desired"]["release"] = REF
+    if policy is not None:
+        record["desired"]["release_policy"] = policy
+    row = list(world.session_row)
+    row[4], row[5], row[16] = UPGRADED["id"], UPGRADED["digest"], 0
+    world.session_row = tuple(row)
+    world.catalog = list(catalog)
+    manifest = SimpleNamespace(
+        frame_id="frame-1",
+        host_id="host-1",
+        instance_ref="vm-1",
+        beadyard_id=None,
+        release=SimpleNamespace(model_dump=lambda: dict(manifest_release)),
+    )
+    return plane, manifest, world
+
+
+def test_policy_manifest_equal_to_the_reference_reads_no_extra_catalog_row(monkeypatch):
+    plane, manifest, world = _manifest_plane(
+        monkeypatch, manifest_release=REF, catalog=[_catalog_row(UPGRADED)]
+    )
+    observation = plane.read_eligibility(manifest, prefix="bh")[2]
+    assert observation.release_matches and observation.manifest_release_catalog_row is None
+    assert len([1 for sql, _ in world.statements if "FROM hq_release_catalog" in sql]) == 1
+
+
+def test_policy_manifest_other_than_the_reference_is_judged_on_its_own_row(monkeypatch):
+    from beadhive.frame_eligibility import _manifest_release_ok
+
+    desired = {"release": REF, "release_policy": POLICY}
+    plane, manifest, world = _manifest_plane(
+        monkeypatch, manifest_release=UPGRADED, catalog=[_catalog_row(UPGRADED)]
+    )
+    observation = plane.read_eligibility(manifest, prefix="bh")[2]
+    assert observation.manifest_release_catalog_row["version"] == "0.28.3"
+    # AS OF the verified head, keyed by the manifest digest.
+    asked = [p for sql, p in world.statements if "FROM hq_release_catalog" in sql]
+    assert asked[-1] == ("head", "beadhive", "head", "beadhive", UPGRADED["digest"])
+    assert _manifest_release_ok(UPGRADED, desired, observation)
+    # Not catalogued: refused. Exact pin: any difference from the grant is refused.
+    plane, manifest, _ = _manifest_plane(monkeypatch, manifest_release=UPGRADED, catalog=[])
+    bare = plane.read_eligibility(manifest, prefix="bh")[2]
+    assert not _manifest_release_ok(UPGRADED, desired, bare)
+    assert not _manifest_release_ok(UPGRADED, {"release": REF}, observation)
+    assert _manifest_release_ok(REF, {"release": REF}, observation)

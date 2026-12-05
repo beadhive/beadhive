@@ -203,12 +203,30 @@ def current_policy(host_cfg: Mapping, *, profile=None) -> TenurePolicy:
 
 
 def enabled(host_cfg: Mapping) -> bool:
-    """Whether the cache is on for this host (on by default; ``hq.tenure_cache: false`` or
-    ``BH_HQ_TENURE_CACHE=off`` turns it off)."""
+    """Whether the cache is on for this host.
+
+    ``BH_HQ_TENURE_CACHE=off`` turns it off, and so does ``hq.route: api`` (the cache keys on
+    the SQL reader binding; an api host reads through hq-service). Otherwise an explicit
+    ``hq.tenure_cache`` decides. Unset, it is on once this host has learned an explicit
+    ``hq.trust_profile`` (:func:`beadhive.hq_trust_profile.learned`) and off for a fleet that
+    never set one, so a default (``verified``, no profile) fleet keeps main's per-process read
+    with its bounded retry and hive-local degrade (bh-kjxe9) unchanged (bh-sfp9o.6)."""
     raw = os.environ.get(ENV, "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return False
-    return _section(host_cfg, "hq").get("tenure_cache", True) is not False
+    from .hq_port import HqRouteError, configured_route
+
+    try:
+        if configured_route(host_cfg) == "api":
+            return False
+    except HqRouteError:
+        return False
+    explicit = _section(host_cfg, "hq").get("tenure_cache")
+    if isinstance(explicit, bool):
+        return explicit
+    from . import hq_trust_profile
+
+    return hq_trust_profile.learned() is not None
 
 
 def binding_key(host_cfg: Mapping) -> str:

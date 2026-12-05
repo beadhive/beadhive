@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -16,6 +17,14 @@ from . import config, gitref, hq_authority_ceiling, hq_git_broker, hq_manifest_g
 from . import hq_authority_enforce as authority_mode
 from . import hq_authority_guard as guard
 from .hq_authority_enforce import enforced as authority_enforced
+from .hq_port import (
+    HqDeadline,
+    HqOutcomeUnknown,
+    HqRefused,
+    HqRouteError,
+    HqUnavailable,
+    configured_route,
+)
 from .run import run
 
 if TYPE_CHECKING:
@@ -33,6 +42,24 @@ def _signed_expiry(issued_at, duration, ceiling):
 
 class ControlPlaneError(ValueError):
     """Unavailable protection, rejected authority, or unsupported binding."""
+
+
+def _unavailable(message, code, exc):
+    """Refusal text: stable `code` plus the underlying ValueError's message (bh-ay9lb).
+
+    Only ``str(exc)`` is surfaced (never a repr or payload), collapsed to one line and
+    bounded, so an operator sees why without an exception hook."""
+    reason = " ".join(str(exc).split())[:200] or "unspecified"
+    return f"{message} [{code}]: {reason}"
+
+
+def _frame_rebind_caveat(route):
+    """The qualification of the ``hive_policy_bound`` repair (bh-vjfwrc, bh-fkuzyn): on the api
+    route hq-service v0.1.9 keeps the frame's principal (v0.1.8 renames it and needs a Gateway
+    re-point); on the direct-SQL route the frame keeps its provisioned one (bh-hdx4c7)."""
+    from .hq_rebind_principal import caveat
+
+    return caveat(route)
 
 
 def _require_operator_key(operator_key):
@@ -146,7 +173,7 @@ class HqControlPlane(Protocol):
     def publish_registration_evidence(self, manifest, *, signing_key): ...
     def grant(self, authority, public_key, desired, *, expected, operator_key): ...
     def accept_observation(self, frame, *, expected, operator_key, holder_identity=""): ...
-    def renew(self, *, expected, operator_key, duration=None, ceiling=None): ...
+    def renew(self, *, expected, operator_key, duration=None, ceiling=None, frame=None): ...
     def lifecycle(
         self,
         verb,
@@ -172,6 +199,25 @@ OPEN_ADMISSION_REFUSED = (
     "--operator-key <key> --confirm` once; until then a frame joins through `bh hq authority "
     "grant` and `bh host` lifecycle admit"
 )
+
+
+def session_only_lease_refusal(prefix: str, operation: str) -> str:
+    """Why a session-only frame cannot move its own hive lease, and what can (bh-rlzab).
+
+    A 0.23 session-only incarnation (server-stamped ``_session``/``_evidence`` rows, no signed
+    inbox table) has nowhere to publish a signed hive-lease proposal, and a frame holds only
+    ``SELECT`` on the placement row. Placement is then the director's: name the verb rather
+    than surface the runtime's internal "has no signed inbox"."""
+    return (
+        f"{prefix}: this frame's incarnation is session-only (server-stamped session rows, no "
+        f"signed inbox), so it cannot publish a hive-lease {operation} itself: placement is the "
+        f"director's on a session-only frame. From a host with the director credential "
+        f"(BH_HQ_OPERATOR_SETTINGS or --operator-settings carrying hq.sql.placement_writer) run "
+        f"`bh hq placement show {prefix}` for the revision, then "
+        f"`bh hq placement release {prefix} --expected-revision <R> --confirm` to release it, "
+        f"or `bh hq placement place {prefix} --frame <frame> --expected-revision <R> --confirm` "
+        f"to move it directly. No hive-lease proposal was published."
+    )
 
 
 def open_admission_guard(desired: dict) -> dict:
@@ -438,14 +484,21 @@ class GitControlPlane:
         This is a Git read bracket, not an atomic SQL composite snapshot promise.
         Every read verifies protected policy/witnesses and current validity.
         """
-        revision, _, _ = self._read()
-        desired = self.fetch_config(manifest.frame_id, holder_identity=manifest.host_id)
+        # One verified read opens the bracket and every constituent decision is taken from it
+        # (bh-a6cm3): desired state and the observation's trusted authority come from this
+        # ``state`` and the transport from this custody-verified ``policy``. The closing read
+        # below is a second full read (custody re-hash, signature, witness, expiry); witness
+        # revisions are monotonic, so an unchanged revision there proves no other revision
+        # existed in between, i.e. the per-constituent re-reads this replaced could only have
+        # returned these same content-addressed bytes.
+        revision, state, policy = self._read()
+        desired = self._desired(manifest.frame_id, state, holder_identity=manifest.host_id)
         from .beadyard_identity_file import read_identity
 
         owner = read_identity(self.hq_dir)
         if manifest.beadyard_id != owner or desired["authority"].get("beadyard_id") != owner:
             raise ControlPlaneError("frame belongs to a different beadyard")
-        observation = self.observe(manifest, now=now)
+        observation = self._observe_verified(manifest, state, policy, now=now)
         current, _, _ = self._read()
         if current != revision:
             raise ControlPlaneError("authority changed during eligibility read")
@@ -562,6 +615,30 @@ class GitControlPlane:
             trusted_authority_lookup=trusted_authority,
         )
 
+    def _observe_verified(self, manifest, state, policy, *, now=None):
+        """:meth:`observe` against an authority ``state``/``policy`` this caller already read.
+
+        Only for a caller that brackets the observation with a closing :meth:`_read` and
+        refuses on a changed revision (:meth:`read_eligibility`), so the trusted authority
+        here is the one that bracket proves current.
+        """
+        from . import host_heartbeat_core as hb
+
+        def trusted_authority(_directory, frame):
+            try:
+                return self._watch(frame, state)
+            except ControlPlaneError:
+                return None
+
+        return hb.observe(
+            self.hq_dir,
+            manifest,
+            now=now,
+            remote=self._remote(policy),
+            transport_options=["-c", "protocol.ext.allow=always"],
+            trusted_authority_lookup=trusted_authority,
+        )
+
     def _policy(self):
         if self.authority_anchor is None:
             raise ControlPlaneError("protected authority anchor has not been provisioned")
@@ -615,6 +692,10 @@ class GitControlPlane:
                 remote, policy
             ) or not os.access(remote / "hooks/pre-receive", os.X_OK):
                 raise ControlPlaneError("authority receive guard absent or changed")
+            # The server and client interpreter are usually one file, and hashing it is the
+            # dominant cost of this check (a 31 MB static CPython: about 0.1 s). Read each
+            # distinct path once per check; every expected digest is still compared (bh-fz61i).
+            read: dict[str, str] = {}
             for path, digest in (
                 (remote / "bh-authority-guard.py", policy["guard_digest"]),
                 (remote / "bh-git-broker.py", policy["broker_digest"]),
@@ -622,7 +703,9 @@ class GitControlPlane:
                 (Path(policy["interpreter"]), policy["interpreter_digest"]),
                 (Path(client["client_interpreter"]), client["client_interpreter_digest"]),
             ):
-                if _digest(path) != digest:
+                if str(path) not in read:
+                    read[str(path)] = _digest(path)
+                if read[str(path)] != digest:
                     raise ControlPlaneError("provisioned authority executable/trust bytes changed")
             libraries = remote / "bh-guard-libs"
             files = {str(p.relative_to(libraries)): p for p in libraries.rglob("*") if p.is_file()}
@@ -739,6 +822,7 @@ class GitControlPlane:
             raise ControlPlaneError("invalid authority carrier")
         state = json.loads(_git(self.hq_dir, "show", f"{sha}:authority.json"))
         guard.validate_state(state)
+        guard.refuse_release_policy(state)
         if (
             not witnesses
             or witnesses[-1] != f"{guard.WITNESS}{state['revision']:020d}"
@@ -805,6 +889,7 @@ class GitControlPlane:
             expires_at=expires_at,
         )
         guard.validate_state(state)
+        guard.refuse_release_policy(state)
         blob = _git(self.hq_dir, "hash-object", "-w", "--stdin", data=gitref.encode(state))
         tree = _git(self.hq_dir, "mktree", data=f"100644 blob {blob}\tauthority.json\n")
         args, message = authority_mode.commit_tree_args(
@@ -839,7 +924,13 @@ class GitControlPlane:
             raise ControlPlaneError("authority changed before readback")
         return sha
 
-    def renew(self, *, expected, operator_key, duration=None, ceiling=None):
+    def renew(self, *, expected, operator_key, duration=None, ceiling=None, frame=None):
+        if frame:
+            # bh-2chzr: the grant re-bind is SQL-only; a Git HQ grant is re-issued by `grant`.
+            raise ControlPlaneError(
+                "rebind --frame re-binds a SQL HQ frame grant; on Git HQ re-grant the frame "
+                "with `bh hq authority grant`"
+            )
         sha, state, _ = self._operator_read()
         if not sha:
             raise ControlPlaneError("cannot renew absent authority")
@@ -885,9 +976,12 @@ class GitControlPlane:
         )
 
     def watch_state(self, frame):
+        _, state, _ = self._read()
+        return self._watch(frame, state)
+
+    def _watch(self, frame, state):
         from dataclasses import replace
 
-        _, state, _ = self._read()
         entry = state.get("frames", {}).get(frame)
         if entry is None:
             return None
@@ -933,6 +1027,9 @@ class GitControlPlane:
 
     def fetch_config(self, frame, *, holder_identity=None):
         _, state, _ = self._read()
+        return self._desired(frame, state, holder_identity=holder_identity)
+
+    def _desired(self, frame, state, *, holder_identity=None):
         entry = state.get("frames", {}).get(frame)
         if entry is None:
             raise ControlPlaneError("unknown declared frame")
@@ -1122,6 +1219,10 @@ class GitControlPlane:
         }
         entry["epoch_floor"] = authority.epoch
         return self._write(state, expected, operator_key)
+
+    def release_policy(self, frame, action="plan", **_kwargs):
+        """Fail closed: release ranges need the SQL HQ release catalog (bh-vfrem.5)."""
+        raise ControlPlaneError("release-policy requires the protected SQL control plane")
 
     def bind_beadyard(self, *, expected, operator_key):
         """Atomically bind every live legacy frame without replacing its incarnation.
@@ -1557,6 +1658,26 @@ def _validated_sql_binding(settings):
         raise ControlPlaneError("invalid SQL HOST binding") from None
 
 
+def _committed_host_manifest(snapshot, host_id: str):
+    """``hosts/<host_id>.yaml`` from a verified committed config snapshot, validated."""
+    from ruamel.yaml import YAML
+
+    from . import hosts
+
+    documents = [item for item in snapshot.documents if item.path == f"hosts/{host_id}.yaml"]
+    if not documents:
+        raise CommittedManifestAbsent(f"committed host manifest unavailable for {host_id}")
+    if len(documents) != 1:
+        raise ControlPlaneError("committed host manifest selection invalid")
+    try:
+        raw = YAML(typ="safe").load(documents[0].content)
+        if isinstance(raw, dict) and "state" not in raw:
+            raw = {**raw, "state": "active"}
+        return hosts.HostManifest.model_validate(raw)
+    except Exception:  # noqa: BLE001 - malformed committed input must not expose values
+        raise ControlPlaneError("committed host manifest invalid") from None
+
+
 class SqlControlPlane:
     """SQL config capability; runtime authority needs an explicit separate binding."""
 
@@ -1566,6 +1687,12 @@ class SqlControlPlane:
 
         return release_upgrade(self, frame, action, **kwargs)
 
+    def release_policy(self, frame, action="plan", **kwargs):
+        """Reviewed operator-signed release-policy publication; never advances the epoch."""
+        from .frame_release_policy import release_policy
+
+        return release_policy(self, frame, action, **kwargs)
+
     config_backend = "sql"
 
     @staticmethod
@@ -1573,8 +1700,10 @@ class SqlControlPlane:
         return isinstance(error, CommittedManifestAbsent)
 
     def __init__(self, settings, *, broker=None, clock=time.time, fence_reader=None):
+        from .hq_sql_guard import guard_sql_open
         from .hq_sql_runtime import hive_lease_mode, liveness_mode
 
+        guard_sql_open("SqlControlPlane")
         self.settings = _validated_sql_binding(settings).model_dump()
         self.broker, self.clock = broker, clock
         #: ``prefix -> EpochFence | None``: the hive's current remote ``refs/bh/epoch``.
@@ -1589,23 +1718,7 @@ class SqlControlPlane:
             raise ControlPlaneError(str(exc)) from None
 
     def load_host_manifest(self, host_id: str):
-        from ruamel.yaml import YAML
-
-        from . import hosts
-
-        snapshot = self.config_store().load_snapshot()
-        documents = [item for item in snapshot.documents if item.path == f"hosts/{host_id}.yaml"]
-        if not documents:
-            raise CommittedManifestAbsent(f"committed host manifest unavailable for {host_id}")
-        if len(documents) != 1:
-            raise ControlPlaneError("committed host manifest selection invalid")
-        try:
-            raw = YAML(typ="safe").load(documents[0].content)
-            if isinstance(raw, dict) and "state" not in raw:
-                raw = {**raw, "state": "active"}
-            return hosts.HostManifest.model_validate(raw)
-        except Exception:  # noqa: BLE001 - malformed committed input must not expose values
-            raise ControlPlaneError("committed host manifest invalid") from None
+        return _committed_host_manifest(self.config_store().load_snapshot(), host_id)
 
     def config_store(self, *, operator_key=None, duration=None, ceiling=None):
         from .hq_sql_config import SqlFleetConfigRevisionStore
@@ -1637,6 +1750,13 @@ class SqlControlPlane:
             raise ControlPlaneError(str(exc)) from None
         ready = enforce or self.clock() < state["expires_at"]
         return {"revision": revision, "state": state, "authority_ready": ready}
+
+    def authority_signature(self, revision, state):
+        """The signature verdict of the committed authority at `revision`, read AS OF that
+        commit (so `state` needs no second comparison), over the binding that reads status."""
+        if self.settings.get("runtime") is not None:
+            return self._runtime_authority().head_signature(revision)
+        return self._operator().head_signature(revision)
 
     def eligibility_authority_status(self):
         if self.settings.get("runtime") is None:
@@ -1671,7 +1791,54 @@ class SqlControlPlane:
     def observe(self, manifest, *, now=None, observer_dir=None):
         if observer_dir is not None:
             raise ControlPlaneError("SQL observer storage is protected server-local custody")
+        peer = self._peer_observation(manifest, now=now)
+        if peer is not None:
+            return peer
         return self.read_eligibility(manifest, now=now)[2]
+
+    def _peer_observation(self, manifest, *, now=None):
+        """Another frame's display liveness from hq-service's rows (bh-gq3um), or ``None``
+        when `manifest` is this host's own incarnation (its registry route is this binding's
+        principal), which keeps the full eligibility composite.
+
+        The composite reads only this host's own principal, so every other frame used to fail
+        its identity check and show stale with no LAST_SEEN. A frame that renews through
+        hq-service is judged on its ``hq_live_incarnations`` row
+        (:func:`beadhive.hq_sql_peer_liveness.judge`); a frame without one stays unavailable,
+        with that reason. Read-only and never used to admit a write."""
+        import math
+
+        from .hq_sql_peer_liveness import judge
+
+        at = self.clock() if now is None else now
+        if type(at) not in (int, float) or not math.isfinite(at):
+            raise ControlPlaneError("eligibility clock invalid")
+        try:
+            read = self._runtime_authority().read_peer_liveness(
+                manifest.frame_id,
+                manifest.host_id,
+                manifest.instance_ref,
+                enforce=authority_enforced(),
+            )
+            if read is None:
+                return None
+            route, slot, record, live, policy = read
+            if getattr(manifest, "beadyard_id", None) != record["authority"].get("beadyard_id"):
+                raise ControlPlaneError("frame belongs to a different beadyard")
+            if live is None:
+                raise ControlPlaneError("frame has no hq-service liveness row")
+            return judge(
+                live,
+                policy,
+                now=at,
+                principal=route.principal,
+                epoch=route.epoch,
+                candidate=slot == "candidate",
+            )
+        except ValueError as exc:
+            if isinstance(exc, ControlPlaneError):
+                raise
+            raise ControlPlaneError(f"qualified SQL peer liveness unavailable: {exc}") from None
 
     def watch_state(self, frame):
         try:
@@ -1879,92 +2046,56 @@ class SqlControlPlane:
 
     def grant(self, authority, public_key, desired, *, expected, operator_key, admitted=False):
         from .host_heartbeat_core import ObservationAuthority
-        from .hq_authority_payload import authority_payload
-        from .hq_sql_operator import SqlRuntimeOperator
-        from .hq_sql_signatures import fingerprint
+        from .hq_grant_rules import GrantRefused, grant_transition
+        from .hq_sql_signatures import public_key_problem
 
         _require_operator_key(operator_key)
 
         if not isinstance(authority, ObservationAuthority):
             raise ControlPlaneError("validated candidate authority required")
+        # Validate both keys before any read or mutation, naming which key and why
+        # (fixed reasons, never key material) instead of the generic "unavailable"
+        # (bh-k1jwq).  OpenSSH trailing comments, spaces included, are accepted.
+        for role, key in (
+            ("candidate public key", public_key),
+            (
+                "operator public key (runtime_operator_public_key)",
+                self.settings.get("runtime_operator_public_key"),
+            ),
+        ):
+            problem = public_key_problem(key)
+            if problem is not None:
+                raise ControlPlaneError(f"SQL candidate grant: {role} invalid: {problem}")
         operator = self._operator()
         budget = self._operator_deadline()
         try:
             head, original, _crossref, _policies = operator.load(deadline=budget)
-            if (
-                head != expected
-                or not admitted
-                and (
-                    authority.candidate_expires_at is None
-                    or authority.candidate_expires_at <= self.clock()
-                )
-                or fingerprint(public_key) != authority.key_fingerprint
-                or authority.key_fingerprint
-                == fingerprint(self.settings["runtime_operator_public_key"])
-                or any(
-                    record["authority"]["key_fingerprint"] == authority.key_fingerprint
-                    or record["authority"]["holder_identity"] == authority.holder_identity
-                    for _, record in guard.records(original)
-                )
-            ):
-                raise ControlPlaneError("candidate grant identity or original CAS invalid")
-            state = json.loads(json.dumps(original))
-            entry = state["frames"].setdefault(
-                authority.frame_id,
-                {"active": None, "candidate": None, "retired": [], "epoch_floor": -1},
+            transition = grant_transition(
+                original,
+                head=head,
+                expected=expected,
+                authority=authority,
+                public_key=public_key,
+                desired=desired,
+                admitted=admitted,
+                now=self.clock(),
+                operator_public_key=self.settings["runtime_operator_public_key"],
             )
-            if entry["candidate"] is not None or authority.epoch <= entry["epoch_floor"]:
-                raise ControlPlaneError("candidate exists or epoch does not advance")
-            if admitted and entry["active"] is not None:
-                raise ControlPlaneError("open admission: frame already has an active incarnation")
-            entry["active" if admitted else "candidate"] = {
-                "authority": authority_payload(authority),
-                "public_key": public_key.strip(),
-                "state": "active" if admitted else "pending",
-                "desired": desired,
-                "cordoned": False,
-                "drain_deadline": None,
-                "receipt": {
-                    "sequence": 0,
-                    "sha": "",
-                    "first_seen": None,
-                    "consecutive": 0,
-                    "lease": None,
-                    "registration": None,
-                },
-            }
-            entry["epoch_floor"] = authority.epoch
-            state["revision"] += 1
-            state["issued_at"] = self.clock()
-            state["expires_at"] = guard.operator_signed_expiry(original, state["issued_at"])
-            state["domain"] = (
-                guard.DOMAIN_V2
-                if any(
-                    row["authority"].get("beadyard_id") is not None
-                    for _, row in guard.records(state)
-                )
-                else guard.DOMAIN
-            )
-            guard.validate_state(state)
-            principal = SqlRuntimeOperator.principal_for(authority)
             return operator.publish(
-                state,
+                transition.state,
                 expected_revision=expected,
                 operator_key=operator_key,
-                provisioned_route=(
-                    principal,
-                    authority.frame_id,
-                    authority.holder_identity,
-                    authority.instance_ref,
-                    authority.epoch,
-                    authority.key_fingerprint,
-                ),
+                provisioned_route=transition.provisioned_route,
                 deadline=budget,
             )
+        except GrantRefused as exc:
+            raise ControlPlaneError(str(exc)) from None
         except ValueError as exc:
             if isinstance(exc, ControlPlaneError):
                 raise
-            raise ControlPlaneError("SQL candidate grant unavailable") from None
+            raise ControlPlaneError(
+                _unavailable("SQL candidate grant unavailable", "candidate_grant_refused", exc)
+            ) from None
 
     def prune_inbox(self, frame, *, retention_s, dry_run=False):
         """Operator-side bounded retention of signed-mode heartbeat inbox rows (bh-ce886)."""
@@ -2041,10 +2172,34 @@ class SqlControlPlane:
                 raise
             raise ControlPlaneError("SQL authority identity binding unavailable") from None
 
-    def renew(self, *, expected, operator_key, duration=None, ceiling=None):
+    def renew(
+        self,
+        *,
+        expected,
+        operator_key,
+        duration=None,
+        ceiling=None,
+        frame=None,
+        sql_only_fleet=None,
+    ):
+        """Rebind: re-sign the current authority against the current config head.
+
+        `frame` (``bh hq authority rebind --frame``, bh-2chzr) also re-binds that frame's
+        active/candidate grant ``config_revision`` to the current hive frame-policy revision.
+        Without it a grant keeps its revision (a plain rebind never re-admits a frame to a
+        changed policy), which is how a grant could stay on an old revision through every
+        rebind and release upgrade while adopt refused it.
+
+        A frame rebind that changes the principal a granted slot derives is refused unless
+        `sql_only_fleet` asserts that no frame of this HQ is served through hq-service (see
+        :meth:`_refuse_principal_move`). ``None`` reads the opt-in from
+        ``BH_HQ_REBIND_SQL_ONLY_FLEET`` (bh-hdx4c7)."""
         _require_operator_key(operator_key)
         # Validate the explicit duration against the ceiling before any I/O.
         _signed_expiry(0, duration, ceiling)
+        # Principal moves an SQL-only-fleet rebind applied while the frame kept its provisioned
+        # principal; read by the CLI to remind the operator (bh-witi14).
+        self.last_kept_principal_moves = []
         operator = self._operator()
         budget = self._operator_deadline()
         try:
@@ -2055,6 +2210,18 @@ class SqlControlPlane:
             state["revision"] += 1
             state["issued_at"] = self.clock()
             state["expires_at"] = _signed_expiry(state["issued_at"], duration, ceiling)
+            if frame:
+                self._rebind_frame_grant(state, frame)
+                if sql_only_fleet is None:
+                    from .hq_rebind_principal import sql_only_fleet_opted_in
+
+                    sql_only_fleet = sql_only_fleet_opted_in()
+                if not sql_only_fleet:
+                    self._refuse_principal_move(current, state, frame)
+                else:
+                    from .hq_rebind_principal import state_moves
+
+                    self.last_kept_principal_moves = state_moves(current, state, frame)
             return operator.publish(
                 state,
                 expected_revision=expected,
@@ -2064,7 +2231,84 @@ class SqlControlPlane:
         except ValueError as exc:
             if isinstance(exc, ControlPlaneError):
                 raise
-            raise ControlPlaneError("SQL authority renewal unavailable") from None
+            raise ControlPlaneError(
+                _unavailable("SQL authority renewal unavailable", "authority_renewal_refused", exc)
+            ) from None
+
+    def _rebind_frame_grant(self, state, frame):
+        """Point `frame`'s active/candidate grant at the current frame-policy revision.
+
+        The target is the ``config_revision`` the current config head's ``managed_repos``
+        frame policies carry: the projection the publication about to be signed will bind.
+        A grant serves every hive its revision matches, so the target must be unambiguous:
+        refused when no hive has a frame policy, or when hives carry different revisions
+        (align them in fleet.yaml first). Only ``config_revision`` changes — never the
+        incarnation binding (holder, instance, key, epoch, audience), so the frame keeps its
+        incarnation and replay floor and its next beat follows the new revision.
+
+        The name the grant DERIVES moves with it (``sql_principal`` hashes ``config_revision``,
+        bh-vjfwrc). bh's own SQL route never re-derives it after admission (bh-hdx4c7): the
+        frame logs in as the account provisioned for it, its registry row is found by that
+        authenticated account (``route_at``) and matched to the grant by incarnation (frame,
+        holder, instance, epoch, key), and the director's failover reads the registry the same
+        way. hq-service v0.1.9 (bh-hq-2n6v) reads the registry that way too, but v0.1.8 and
+        frames on bh older than 0.44.2 (bh-fkuzyn) key a frame by the derived name, and this host
+        cannot tell which serve the fleet, so this route refuses a principal-changing frame
+        rebind (:meth:`_refuse_principal_move`) unless the operator asserts the fleet is
+        SQL-only.
+        """
+        from .hq_hive_policy import project_hive_policies
+
+        entry = state.get("frames", {}).get(frame)
+        records = [entry[slot] for slot in ("active", "candidate") if entry and entry.get(slot)]
+        if not records:
+            raise ControlPlaneError(
+                f"rebind --frame {frame}: no active or candidate grant for that frame"
+            )
+        try:
+            snapshot = self.config_store().load_snapshot()
+            policies = project_hive_policies(
+                snapshot, valid_until=state["expires_at"], now=state["issued_at"]
+            )
+        except ValueError:
+            raise ControlPlaneError(
+                f"rebind --frame {frame}: current hive frame policies unavailable"
+            ) from None
+        revisions = sorted({policy["config_revision"] for policy in policies.values()})
+        if len(revisions) != 1:
+            detail = (
+                "no managed hive carries a frame_policy"
+                if not revisions
+                else "managed hives carry different frame_policy.config_revision values ("
+                + ", ".join(
+                    f"{prefix}={policy['config_revision']}"
+                    for prefix, policy in sorted(policies.items())
+                )
+                + "); align them in fleet.yaml and publish the config first"
+            )
+            raise ControlPlaneError(f"rebind --frame {frame}: {detail}. Nothing was changed.")
+        for record in records:
+            record["authority"]["config_revision"] = revisions[0]
+
+    @staticmethod
+    def _refuse_principal_move(before, after, frame):
+        """A frame rebind that changes a granted slot's derived principal, unless the operator
+        asserted an SQL-only fleet (bh-hdx4c7).
+
+        This route publishes the authority and leaves the principal registry alone. bh's SQL
+        readers find the frame by its provisioned account, so for them that is safe, and so
+        is hq-service v0.1.9 with frames on bh 0.44.2 or later (both resolve the registered
+        principal by incarnation, bh-hq-2n6v / bh-fkuzyn). But ``hq.route`` is per host, and
+        hq-service v0.1.8 or a frame on an older bh keys a frame by the name its grant derives:
+        a frame served that way would be refused ``unprovisioned_principal``. Nothing in HQ
+        state tells reliably which service and frame clients serve the fleet, so the operator
+        says so with ``BH_HQ_REBIND_SQL_ONLY_FLEET=1``. Refused, nothing published; a rebind
+        that changes no derived principal (the grant already on the target revision) passes."""
+        from . import hq_rebind_principal
+
+        moves = hq_rebind_principal.state_moves(before, after, frame)
+        if moves:
+            raise ControlPlaneError(hq_rebind_principal.sql_refusal(frame, moves))
 
     def accept_observation(self, frame, *, expected, operator_key, holder_identity=""):
         _require_operator_key(operator_key)
@@ -2384,30 +2628,88 @@ class SqlControlPlane:
         ``refs/bh/epoch`` toward a lease that can never be accepted (bh-qv8ig: agent-hitch
         burned epochs 18-21 this way). Read-only.
         """
-        enforce = authority_enforced()
-        try:
-            _head, _state, _route, slot, record, _snapshot, policies, *_ = (
-                self._runtime_authority().read_frame_composite(enforce=enforce)
-            )
-        except ValueError as exc:
-            if isinstance(exc, ControlPlaneError):
-                raise
-            raise ControlPlaneError("qualified SQL hive policy unavailable") from None
-        policy = policies.get(prefix)
+        binding, policy = self._hive_policy_binding(prefix)
         if policy is None:
             raise ControlPlaneError(
                 f"PLACEMENT: hive {prefix} has no operator-signed frame policy in the HQ "
                 f"authority, so no hive lease for it can be accepted. Give its fleet.yaml "
                 f"managed_repos entry a frame_policy (config_revision "
-                f"{record['authority']['config_revision']}), publish the config, renew the HQ "
+                f"{binding['grant_config_revision']}), publish the config, renew the HQ "
                 f"authority, then adopt again. Nothing was changed."
             )
-        if slot != "active" or policy["config_revision"] != record["authority"]["config_revision"]:
+        if not binding["bound"]:
+            if binding["slot"] != "active":
+                detail = f"this frame's grant is in the {binding['slot']} slot, not active"
+            else:
+                detail = (
+                    f"the hive policy is on config revision {binding['policy_config_revision']} "
+                    f"but this frame's grant is on {binding['grant_config_revision']}; re-bind "
+                    f"the grant from an operator host: {binding['repair']}. Note: "
+                    f"{binding['repair_caveat']}"
+                )
             raise ControlPlaneError(
                 f"PLACEMENT: hive {prefix}'s signed frame policy is not bound to this frame's "
-                "active grant (config revision or admission slot differs). Nothing was changed."
+                f"active grant ({detail}). Nothing was changed."
             )
         return policy
+
+    def hive_policy_binding(self, prefix, *, holder_identity=None):
+        """Read-only: is `holder_identity`'s grant bound to `prefix`'s signed frame policy?
+
+        The predicate adopt, the receiver and the placement director all enforce: an active
+        grant whose ``config_revision`` equals the hive policy's. ``bh host eligible --hive``
+        reports it as ``hive_policy_bound`` (bh-2chzr). `holder_identity` defaults to this
+        frame; another identity is looked up in the same verified authority state. Returns a
+        dict with ``bound``, both revisions, the ``slot`` and the ``repair`` command."""
+        return self._hive_policy_binding(prefix, holder_identity=holder_identity)[0]
+
+    def _hive_policy_binding(self, prefix, *, holder_identity=None):
+        enforce = authority_enforced()
+        try:
+            # Session-routed (bh-n0ttm): liveness is irrelevant to the binding, but without
+            # ``session_liveness`` the composite reads the receiver's public-observation row,
+            # which a session-only incarnation's principal is not granted. The switch reads
+            # the session tables when they exist and the observation row otherwise.
+            _head, state, route, slot, record, _snapshot, policies, *_ = (
+                self._runtime_authority().read_frame_composite(
+                    enforce=enforce, session_liveness=True
+                )
+            )
+        except ValueError as exc:
+            if isinstance(exc, ControlPlaneError):
+                raise
+            raise ControlPlaneError(f"qualified SQL hive policy unavailable: {exc}") from None
+        frame_id = route.frame_id
+        if holder_identity is not None and holder_identity != route.holder_identity:
+            matches = [
+                (fid, name, candidate)
+                for fid, entry in (state.get("frames") or {}).items()
+                for name in ("active", "candidate")
+                if (candidate := (entry or {}).get(name)) is not None
+                and candidate["authority"]["holder_identity"] == holder_identity
+            ]
+            if len(matches) != 1:
+                raise ControlPlaneError(f"no unique current grant for {holder_identity}")
+            frame_id, slot, record = matches[0]
+        policy = policies.get(prefix)
+        grant_revision = record["authority"]["config_revision"]
+        binding = {
+            "prefix": prefix,
+            "frame_id": frame_id,
+            "slot": slot,
+            "grant_config_revision": grant_revision,
+            "policy_config_revision": policy["config_revision"] if policy else None,
+            "bound": policy is not None
+            and slot == "active"
+            and policy["config_revision"] == grant_revision,
+            "repair": (
+                f"bh hq authority rebind --frame {frame_id} --expected-revision <R> "
+                "--operator-key <key> --confirm (R from `bh hq authority status`; "
+                "--operator-key may be omitted in trusted mode)"
+            ),
+            "repair_caveat": _frame_rebind_caveat("sql"),
+        }
+        return binding, policy
 
     @staticmethod
     def _public_observation(row, route, slot, *, granted_public_key, now, signed=False):
@@ -2534,11 +2836,30 @@ class SqlControlPlane:
                 "cordoned": record["cordoned"],
                 "authority": record["authority"],
             }
-            return (
-                head,
-                desired,
-                self._composite_observation(row, route, slot, record, session, now=at),
-            )
+            observation = self._composite_observation(row, route, slot, record, session, now=at)
+            policy = record["desired"].get("release_policy")
+            lease = getattr(observation, "lease", None)
+            if policy is not None and session is None and lease is not None:
+                # Signed-beat carrier under a release range: the catalog row for the beat's
+                # measured digest, AS OF the head this composite verified.
+                row = self._runtime_authority().read_release_catalog_row(
+                    head, policy["catalog"], lease.release.model_dump()
+                )
+                observation = dataclasses.replace(observation, release_catalog_row=row)
+            elif policy is not None and session is not None:
+                # Session carrier: the manifest release stays the reference and need not equal
+                # the grant's; it must itself be admitted (ADR section 4), judged on its own
+                # catalog row AS OF the same verified head.
+                held = getattr(manifest, "release", None)
+                manifest_release = held.model_dump() if held is not None else None
+                if manifest_release is not None and manifest_release != record["desired"].get(
+                    "release"
+                ):
+                    row = self._runtime_authority().read_release_catalog_row(
+                        head, policy["catalog"], manifest_release
+                    )
+                    observation = dataclasses.replace(observation, manifest_release_catalog_row=row)
+            return head, desired, observation
         except ValueError as exc:
             if isinstance(exc, ControlPlaneError):
                 raise
@@ -2839,6 +3160,7 @@ class SqlControlPlane:
         import uuid
 
         from .host_lease_contracts import HostLease, lease_ref
+        from .hq_sql_runtime import SessionOnlyIncarnation
         from .hq_sql_signatures import sign_hive_request
 
         lease_ref(prefix)
@@ -2909,6 +3231,8 @@ class SqlControlPlane:
                 deadline=deadline,
             )
             return request_id, digest.removeprefix("sha256:"), binding, authority["audience"]
+        except SessionOnlyIncarnation:
+            raise ControlPlaneError(session_only_lease_refusal(prefix, operation)) from None
         except ValueError as exc:
             if isinstance(exc, ControlPlaneError):
                 raise
@@ -3050,6 +3374,12 @@ def _managed_hive_dir(entry) -> Path:
     """
     if str(entry.get("kind", "")) == "hq":  # registry.HQ_KIND: local HQ infra, not a triplet
         return config.hq_dir()
+    missing = [k for k in ("provider", "org", "repo") if not entry.get(k)]
+    if missing:  # mirrors registry.entry_triplet (not imported here, see above) (bh-s5721)
+        raise ControlPlaneError(
+            f"fleet entry missing {'/'.join(missing)} (provider/org/repo): "
+            f"prefix={entry.get('prefix')!r}"
+        )
     return (
         config._workspace_root_for_transition()
         / str(entry["provider"])
@@ -3097,9 +3427,19 @@ def _registry_fence_reader(prefix):
     return None if record is None else EpochFence.from_record(record)
 
 
+def host_sql_settings():
+    """This host's validated ``hq.sql`` settings, as the SQL control plane and the SQL port
+    adapter (bh-v3dyp) both take them."""
+    cfg = config.load_host().get("hq", {})
+    return _validated_sql_binding(cfg.get("sql", {})).model_dump()
+
+
 def control_plane(hq_dir=None):
     # Backend connection/trust must be available before fleet/effective resolution.
-    cfg = config.load_host().get("hq", {})
+    host_config = config.load_host()
+    if _route(host_config) == "api":
+        return api_control_plane(host_config)
+    cfg = host_config.get("hq", {})
     sql = _validated_sql_binding(cfg.get("sql", {}))
     if sql.enabled:
         return SqlControlPlane(sql.model_dump())
@@ -3108,17 +3448,26 @@ def control_plane(hq_dir=None):
     return GitControlPlane(hq_dir or config.hq_dir(), authority_anchor=cfg.get("authority_anchor"))
 
 
-def attach_fleet_config(hq_dir=None, *, bootstrap=None, operator_key=None):
+def attach_fleet_config(hq_dir=None, *, bootstrap=None, operator_key=None, hive_local=False):
     """Read back central config using only host-injected connection/trust inputs.
 
     Returning a binding and committed snapshot performs no checkout/Beads hydration,
-    source migration, host identity change or implicit backend switch.
+    source migration, host identity change or implicit backend switch. `hive_local` lets a
+    SQL read that only feeds hive-local config degrade a transient outage to the bounded-age
+    cached verified snapshot in trusted mode (``load_snapshot_or_cached``, bh-kjxe9).
     """
     settings = bootstrap if bootstrap is not None else config.load_host().get("hq", {})
+    if _route({"hq": settings}) == "api":
+        store = api_control_plane({"hq": settings}).config_store()
+        if hive_local:
+            return store, store.load_snapshot_or_cached()
+        return store, store.load_snapshot()
     mode = settings.get("mode", "git")
     sql = _validated_sql_binding(settings.get("sql", {}))
     if sql.enabled:
         store = SqlControlPlane(sql.model_dump()).config_store()
+        if hive_local:
+            return store, store.load_snapshot_or_cached()
         return store, store.load_snapshot()
     if mode != "git":
         raise ControlPlaneError(f"unsupported HQ configuration bootstrap mode: {mode}")
@@ -3127,3 +3476,1119 @@ def attach_fleet_config(hq_dir=None, *, bootstrap=None, operator_key=None):
     )
     store = plane.config_store(operator_key=operator_key)
     return store, store.load_snapshot()
+
+
+# ---- route=api: the control plane over the HQ port (bh-e437a) ------------------------------
+
+
+class HqPlaneUnavailable(HqUnavailable, ControlPlaneError):
+    """The api plane could not serve a call: no hq-service route for the method, or the
+    service could not be reached or read. Nothing was written, and SQL was never tried.
+
+    Both an :class:`~beadhive.hq_port.HqUnavailable` (the port taxonomy) and a
+    :class:`ControlPlaneError`, so a caller that already reports a control-plane refusal
+    (every ``except ValueError`` CLI path) reports this one the same way."""
+
+
+class HqPlaneRefused(HqRefused, ControlPlaneError):
+    """The api plane refused what hq-service served: a definite verdict on the response (it is
+    not bound to the signed authority record, ``authority_unbound``), or the service's own
+    refusal of the request, with its code. Nothing was returned, and SQL was never tried.
+
+    Both an :class:`~beadhive.hq_port.HqRefused` and a :class:`ControlPlaneError`, like
+    :class:`HqPlaneUnavailable`."""
+
+
+def _lease_refusal_hint(code) -> str:
+    """The recovery a hive-lease refusal names, appended to its message (bh-8nla1l)."""
+    if code == "bound_registration_required":
+        return (
+            ". This incarnation has no registration at hq-service: run "
+            f"`{config.BINARY_ALIAS} hq publish-registration` (preview it with --dry-run), "
+            "then adopt again"
+        )
+    return ""
+
+
+def safe_plane_error(method, exc):
+    """A copy of the api plane error *exc* whose text is ``<method>: `` plus its allow-list
+    description (:func:`beadhive.heartbeat_diagnostics.describe`, over the adapter error it
+    wraps when there is one): the class and a refusal's code are kept, raw exception text is
+    not (bh-igd1m)."""
+    from . import heartbeat_diagnostics
+
+    source = exc.__cause__ if isinstance(exc.__cause__, Exception) else exc
+    text = f"{method}: {heartbeat_diagnostics.describe(source)}"
+    if isinstance(exc, HqPlaneRefused):
+        return HqPlaneRefused(exc.code, text)
+    if isinstance(exc, HqPlaneUnavailable):
+        return HqPlaneUnavailable(text)
+    return ControlPlaneError(text)
+
+
+def _service_signs(_record):
+    """The ``signer`` an api-plane admission passes: hq-service builds and signs the grant
+    itself, so a call here is a defect, never a local signature."""
+    raise ControlPlaneError("route=api: hq-service signs the grant; no local signer is used")
+
+
+#: The control-plane methods a ``route: api`` host has no hq-service route for yet. Each raises
+#: :class:`HqPlaneUnavailable` naming itself; none falls back to SQL. Later beads of bh-6se58
+#: move names out of this set as the service gains the route.
+API_UNROUTED = frozenset(
+    {
+        "accept_observation",
+        "bind_beadyard",
+        "fetch_config",
+        "grant",
+        "heartbeat",
+        "heartbeat_reference",
+        "lifecycle",
+        "load_config_authority_snapshot",
+        "propose_hive_lease",
+        "prune_inbox",
+        "read_placement",
+        "release_upgrade",
+        "require_frame_placeable",
+        "require_hive_policy",
+        "watch_state",
+    }
+)
+
+#: Seconds a committed config snapshot read through the port stays valid when the service
+#: names no validity (the SQL store's default ``hq.sql.cache_ttl``).
+API_CONFIG_VALID_FOR_S = 30.0
+
+#: Seconds one api-plane read may take end to end (the SQL plane's default operation timeout).
+API_DEADLINE_S = 15.0
+
+
+def _no_api_route(method: str) -> HqPlaneUnavailable:
+    return HqPlaneUnavailable(f"{method}: no hq-service route on an hq.route api host")
+
+
+def _route(host_config) -> str:
+    """The host's ``hq.route`` (:func:`beadhive.hq_port.configured_route`), as a
+    control-plane refusal when invalid."""
+    try:
+        return configured_route(host_config)
+    except HqRouteError as exc:
+        raise ControlPlaneError(str(exc)) from None
+
+
+def host_route() -> str:
+    """This host's ``hq.route`` (``BH_HQ_ROUTE`` > ``hq.route`` > ``hq.mode: api`` > ``sql``)."""
+    return _route(config.load_host())
+
+
+def _api_port(host_config):
+    """The hq-service adapter :func:`beadhive.hq_service_adapter.select_hq_port` builds for
+    ``route: api``, with whatever response verifier it wires. Lazy, so a ``route: sql`` host
+    never imports the HTTP adapter. Resolved by name, not imported: the adapter reaches the SQL
+    adapter (its ``sql`` route), and a static edge would add an import cycle to the reviewed
+    snapshot (``scripts/check_import_boundaries.py``)."""
+    import importlib
+
+    adapter = importlib.import_module(f"{__package__}.hq_service_adapter")
+    try:
+        return adapter.select_hq_port(host_config, route="api")
+    except HqRouteError as exc:
+        raise ControlPlaneError(str(exc)) from None
+
+
+def api_control_plane(host_config):
+    """The control plane of a ``route: api`` host: every read goes through the HQ port. The
+    host's restore floor (``hq.api.floor_path``) also custodies the bounded-age cached config
+    snapshot (:meth:`ApiConfigStore.load_snapshot_or_cached`)."""
+    from collections.abc import Mapping
+
+    hq = host_config.get("hq") if isinstance(host_config, Mapping) else None
+    api = hq.get("api") if isinstance(hq, Mapping) else None
+    api = api if isinstance(api, Mapping) else {}
+    return ApiControlPlane(
+        _api_port(host_config),
+        floor_path=str(api.get("floor_path") or "") or None,
+        operator_public_key=str(api.get("operator_public_key") or ""),
+    )
+
+
+def host_api_plane():
+    """The api control plane of this host's own config (the operator CLI verbs')."""
+    return api_control_plane(config.load_host())
+
+
+class ApiConfigStore:
+    """Committed fleet config over the port's ``read_config`` (the SQL store's read shape).
+
+    Every snapshot is bound to the signed authority record (bh-h9dn1): the authority envelope
+    the config read carries must be the head and record a separate verified ``GET /authority``
+    serves, or the read is refused (:class:`HqPlaneRefused` ``authority_unbound``). A pinned
+    ``revision`` must still be the current config head, as on the SQL store. Publication and
+    recovery have no hq-service route yet (gap G8): every other public store method raises
+    :class:`HqPlaneUnavailable` naming itself."""
+
+    def __init__(self, plane):
+        self._plane = plane
+
+    def load_snapshot(self, *, revision=None, deadline=None):
+        snapshot = self._plane._bound_snapshot(deadline=deadline)
+        if revision is not None and revision != snapshot.commit_revision:
+            raise ControlPlaneError("requested configuration revision is no longer current")
+        return snapshot
+
+    def load_snapshot_or_cached(self, *, warn=None):
+        """:meth:`load_snapshot`, degrading an unavailable service to the cached verified
+        snapshot (the SQL store's ``load_snapshot_or_cached`` rules, bh-kjxe9): trusted
+        authority mode only, a snapshot bound within ``API_CONFIG_VALID_FOR_S``, and a restore
+        floor that still names the authority head it was bound to. A refusal never degrades."""
+        return self._plane._snapshot_or_cached(warn=warn)
+
+    def authority_binding(self, crossref, policies, *, expires_at, deadline=None):
+        """``(bound, latest_head, bound_snapshot)``: bound only on an exact cross-reference to
+        the current committed head. A tolerated descendant head needs the config history,
+        which the port does not serve here, so it reports not bound (reporting only)."""
+        snapshot = self.load_snapshot(deadline=deadline)
+        head = snapshot.commit_revision
+        bound = (snapshot.backend_identity, snapshot.generation, head) == tuple(crossref)
+        return bound, head, snapshot if bound else None
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def unrouted(*_args, **_kwargs):
+            raise _no_api_route(f"config_store.{name}")
+
+        return unrouted
+
+
+#: Processes that already warned about a degraded api config read (once per floor path).
+_API_DEGRADED_WARNED: set = set()
+
+
+class ApiControlPlane:
+    """The HQ control plane of an ``hq.route: api`` host (bh-e437a).
+
+    Every call is one HQ port call on the hq-service adapter; it opens no SQL connection and
+    never falls back to SQL. Port results are the verified shapes the SQL adapter returns
+    (``read_authority``: ``(head, state, crossref, policies)``; ``read_config``: a
+    :class:`~beadhive.modules.config.domain.ports.FleetConfigSnapshot`; ``read_eligibility``:
+    ``(head, desired, observation)``). A method in :data:`API_UNROUTED` raises
+    :class:`HqPlaneUnavailable` naming the method.
+    """
+
+    config_backend = "api"
+
+    @staticmethod
+    def verified_manifest_absence(error: BaseException) -> bool:
+        return isinstance(error, CommittedManifestAbsent)
+
+    #: The eligibility read takes the hive, so it also reports ``current_hive_lease_holder``
+    #: (the hive-lease row through the port), as the SQL session reader does (bh-h9dn1).
+    session_liveness_reader = True
+
+    def __init__(
+        self,
+        port,
+        *,
+        clock=time.time,
+        deadline_s=API_DEADLINE_S,
+        floor_path=None,
+        operator_public_key="",
+    ):
+        self.port, self.clock = port, clock
+        self._deadline_s = deadline_s
+        self._floor_path = floor_path
+        self._operator_public_key = operator_public_key
+
+    def _port_call(self, method, *args, deadline=None, **kwargs):
+        """``port.<method>(...)`` under one bounded deadline. An unavailable service is an
+        :class:`HqPlaneUnavailable` and a refusal an :class:`HqPlaneRefused` (its code kept),
+        each naming the method; nothing is retried or rerouted."""
+        if deadline is None:
+            deadline = time.monotonic() + self._deadline_s
+        try:
+            return getattr(self.port, method)(*args, deadline=deadline, **kwargs)
+        except (HqPlaneUnavailable, HqPlaneRefused):
+            raise
+        except HqUnavailable as exc:
+            raise HqPlaneUnavailable(f"{method}: {exc}") from exc
+        except HqRefused as exc:
+            raise HqPlaneRefused(exc.code, f"{method}: {exc.reason}") from exc
+
+    @staticmethod
+    def _api_read_error(method, exc):
+        """Map a :class:`~beadhive.hq_api_eligibility.ApiReadError` onto the plane's errors."""
+        if exc.code == "authority_unbound":
+            return HqPlaneRefused("authority_unbound", f"{method}: {exc.reason}")
+        if exc.code == "grant_mismatch":
+            return ControlPlaneError(exc.reason)
+        return HqPlaneUnavailable(f"{method}: {exc.reason}")
+
+    def _signed_authority(self, *, deadline=None):
+        """The verified ``GET /authority`` envelope the api reads are bound to."""
+        return self._port_call("read_authority", deadline=deadline)
+
+    def _bound_snapshot(self, *, deadline=None):
+        """The committed config snapshot, bound to the signed authority record (bh-h9dn1)."""
+        from . import hq_api_eligibility as api_reads
+
+        result = self._port_call("read_config", deadline=deadline)
+        if not isinstance(result, dict):  # the SQL adapter's snapshot passes through
+            return self._snapshot(result)
+        authority = self._signed_authority(deadline=deadline)
+        try:
+            head, _record = api_reads.bind_envelope(
+                result.get("authority"), authority, what="config read"
+            )
+        except api_reads.ApiReadError as exc:
+            raise self._api_read_error("read_config", exc) from None
+        snapshot = self._snapshot(result)
+        # The bound head names the operator's config: its fleet default is authorised when
+        # verified (signed), as the SQL binding learns it. Unverified (trusted), only a host
+        # pinned trusted adopts a trusted default, from the unsigned authority it already
+        # honours (bh-obx3g); a signed host never reaches here with an unsigned record.
+        if authority_enforced():
+            authority_mode.observe_fleet_default(snapshot, authorised=True, via="api")
+        else:
+            authority_mode.observe_pinned_fleet_default(snapshot)
+        self._remember(snapshot, head)
+        return snapshot
+
+    # ---- bounded-age cached snapshot (the SQL store's bh-kjxe9 fallback) ------------------
+
+    def _cache_path(self):
+        if not self._floor_path or not Path(self._floor_path).is_absolute():
+            return None
+        floor = Path(self._floor_path)
+        return floor.with_name(floor.name + ".config-snapshot")
+
+    def _remember(self, snapshot, head):
+        """Persist the snapshot just bound to authority ``head``, owner-only, best effort."""
+        from .modules.config.domain.ports import ordered_documents_digest as _digest
+
+        path = self._cache_path()
+        if path is None:
+            return
+        body = json.dumps(
+            {
+                "authority_head": head,
+                "backend_identity": snapshot.backend_identity,
+                "generation": snapshot.generation,
+                "head": snapshot.commit_revision,
+                "fetched_at": snapshot.fetched_at,
+                "digest": _digest(snapshot.documents),
+                "documents": [[item.path, item.content] for item in snapshot.documents],
+            },
+            sort_keys=True,
+        )
+        temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(body)
+            os.replace(temporary, path)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+
+    def _cached(self, now):
+        """``(reason, snapshot)``: the cached snapshot iff it is within the validity window
+        and the restore floor still names the authority head it was bound to."""
+        from .modules.config.domain.ports import (
+            FleetConfigDocument,
+            FleetConfigSnapshot,
+        )
+        from .modules.config.domain.ports import ordered_documents_digest as _digest
+
+        path = self._cache_path()
+        if path is None or not path.exists() or path.is_symlink():
+            return "no cached verified snapshot", None
+        floor_path = Path(self._floor_path)
+        try:
+            if path.stat().st_mode & 0o077 or floor_path.stat().st_mode & 0o077:
+                return "cached snapshot custody changed", None
+            cached = json.loads(path.read_text())
+            floor = json.loads(floor_path.read_text())
+            documents = tuple(FleetConfigDocument(p, c) for p, c in cached["documents"])
+            fetched_at = float(cached["fetched_at"])
+            authority_head = str(cached["authority_head"])
+            snapshot = FleetConfigSnapshot(
+                cached["backend_identity"],
+                cached["head"],
+                cached["generation"],
+                fetched_at,
+                fetched_at + API_CONFIG_VALID_FOR_S,
+                documents,
+            )
+            digest = cached["digest"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return "cached snapshot unreadable", None
+        if floor.get("head") != authority_head:
+            return "restore floor moved past the cached snapshot", None
+        if _digest(documents) != digest:
+            return "cached snapshot digest mismatch", None
+        if not fetched_at <= now < fetched_at + API_CONFIG_VALID_FOR_S:
+            return f"cached snapshot older than {int(API_CONFIG_VALID_FOR_S)}s", None
+        return None, snapshot
+
+    def _snapshot_or_cached(self, *, warn=None):
+        try:
+            return self._bound_snapshot()
+        except HqPlaneUnavailable as exc:
+            if not authority_mode.trusted():
+                raise HqPlaneUnavailable(
+                    f"{exc}; no cached fallback in signed authority mode"
+                ) from None
+            reason, snapshot = self._cached(self.clock())
+            if snapshot is None:
+                raise HqPlaneUnavailable(f"{exc}; no cached fallback: {reason}") from None
+            if self._floor_path not in _API_DEGRADED_WARNED:
+                _API_DEGRADED_WARNED.add(self._floor_path)
+                age = max(0, int(self.clock() - snapshot.fetched_at))
+                message = (
+                    f"⚠ {exc}; using the cached verified HQ config "
+                    f"{snapshot.commit_revision[:12]} ({age}s old) for this hive-local command"
+                )
+                if warn is not None:
+                    warn(message)
+                else:
+                    print(message, file=sys.stderr)
+            return snapshot
+
+    def _port_write(self, method, *args, **kwargs):
+        """``port.<method>(...)`` for a write, under one bounded deadline. A definite refusal is
+        :class:`HqPlaneRefused` (code kept), an unreachable service :class:`HqPlaneUnavailable`;
+        a write whose outcome is unknown says so. Nothing is retried or rerouted."""
+        deadline = time.monotonic() + self._deadline_s
+        try:
+            return getattr(self.port, method)(*args, deadline=deadline, **kwargs)
+        except HqRefused as exc:
+            raise HqPlaneRefused(exc.code, f"{method}: {exc.reason}") from exc
+        except HqOutcomeUnknown as exc:
+            raise ControlPlaneError(
+                f"{method}: the write may have committed; re-read before retrying ({exc})"
+            ) from exc
+        except (HqUnavailable, HqDeadline) as exc:
+            raise HqPlaneUnavailable(f"{method}: {exc}") from exc
+
+    def config_store(self, *, operator_key=None, duration=None, ceiling=None):
+        return ApiConfigStore(self)
+
+    # ---- join and provisioning (bh-obhfx): the port's admission writes ------------------
+    # No SQL login, no grant, no secret: hq-service holds the only database account, so
+    # ``register_incarnation`` passes no ``login_secret`` and ``admit`` no local signer.
+
+    def publish_manifest(self, manifest, *, expected_revision):
+        """``PUT /manifests/{host_id}``: publish this host's manifest; returns the config head.
+        The service CASes its own config head (``expected_revision`` is the head this caller
+        read, kept for an unknown outcome)."""
+        from . import config_publish_signal
+
+        if hasattr(manifest, "model_dump"):
+            manifest = manifest.model_dump(mode="json", exclude_none=True)
+        try:
+            return self._port_write(
+                "publish_manifest", dict(manifest), expected_revision=expected_revision
+            )
+        finally:
+            config_publish_signal.published()
+
+    def withdraw_manifest(self, host_id, *, expected_revision):
+        """``DELETE /manifests/{host_id}``: withdraw a host's manifest; returns the config head
+        (unchanged, ``replayed``, when there was none)."""
+        from . import config_publish_signal
+
+        try:
+            return self._port_write(
+                "withdraw_manifest", host_id, expected_revision=expected_revision
+            )
+        finally:
+            config_publish_signal.published()
+
+    def register_incarnation(self, authority, *, expected):
+        """``POST /incarnations``: register *authority*'s incarnation (its liveness row) with
+        hq-service. The principal is derived, never chosen: ``frame_`` + 20 hex of the
+        canonical authority identity. Operator-bound at the Gateway. Returns the (unchanged)
+        authority head."""
+        from .hq_sql_signatures import sql_principal
+
+        route = (
+            sql_principal(authority),
+            authority.frame_id,
+            authority.holder_identity,
+            authority.instance_ref,
+            authority.epoch,
+            authority.key_fingerprint,
+        )
+        return self._port_write(
+            "register_incarnation", route, expected_revision=expected, frame_address=""
+        )
+
+    def admit_open(self, authority, public_key, desired, *, expected, operator_key=""):
+        """``POST /admissions/{frame}`` (``kind: open``): open admission in a trusted fleet
+        (:func:`open_admission_guard`). hq-service builds and signs the ACTIVE grant from the
+        committed manifest; the incarnation must already be registered. Frame-bound at the
+        Gateway. Returns the new authority head."""
+        from .hq_port import AdmissionRequest
+
+        desired = open_admission_guard(desired)
+        request = AdmissionRequest(
+            frame=authority.frame_id,
+            authority=authority,
+            public_key=public_key,
+            desired=desired,
+            admitted=True,
+        )
+        return self._port_write(
+            "admit",
+            authority.frame_id,
+            request,
+            signer=_service_signs,
+            expected_revision=expected,
+        )
+
+    def plan_admission(self, authority, public_key, desired, *, expected):
+        """``POST /admissions/{frame}`` with ``"plan": true`` (hq-service v0.1.4, bh-j7pdz):
+        the plan of the open admission :meth:`admit_open` would make, for the operator to sign
+        (an operator-signed authority is never replaced unsigned). Nothing is written.
+        Frame-bound at the Gateway. Returns ``(request body, plan)``."""
+        from .hq_port import AdmissionRequest, admission_body
+
+        desired = open_admission_guard(desired)
+        request = AdmissionRequest(
+            frame=authority.frame_id,
+            authority=authority,
+            public_key=public_key,
+            desired=desired,
+            admitted=True,
+        )
+        plan = self._port_write(
+            "plan_admission", authority.frame_id, request, expected_revision=expected
+        )
+        return admission_body(request, expected), plan
+
+    def apply_admission(self, frame, body):
+        """``POST /admissions/{frame}`` with the planned, operator-signed apply ``body``
+        (bh-j7pdz). Frame-bound at the Gateway. Returns the new authority head."""
+        return self._port_write("apply_admission", frame, body)
+
+    def load_host_manifest(self, host_id: str):
+        return _committed_host_manifest(self.config_store().load_snapshot(), host_id)
+
+    def _snapshot(self, result):
+        """The verified ``read_config`` result as a ``FleetConfigSnapshot``.
+
+        hq-service ``GET /config`` (v0.1.0, ``store/reads.go`` ``ConfigRead``) is ``{authority:
+        {head, record, signature}, publication, sequence, documents_sha256, documents: [{path,
+        kind, ordinal, sha256, content}]}``. The signed ``record`` carries the config
+        cross-reference (``config_backend``, ``config_generation``, ``config_head``), which is the
+        snapshot's backend identity, generation and commit revision; the documents must digest to
+        ``documents_sha256``. The service states no validity window, so the snapshot's is the
+        plane's own ``API_CONFIG_VALID_FOR_S``."""
+        from .modules.config.domain.ports import (
+            FleetConfigDocument,
+            FleetConfigSnapshot,
+            ordered_documents_digest,
+        )
+
+        if isinstance(result, FleetConfigSnapshot):
+            return result
+        try:
+            record = result["authority"]["record"]
+            documents = tuple(
+                FleetConfigDocument(str(item["path"]), str(item["content"]))
+                for item in result["documents"]
+            )
+            if ordered_documents_digest(documents) != result["documents_sha256"]:
+                raise ValueError("config documents do not match their digest")
+            fetched = float(self.clock())
+            return FleetConfigSnapshot(
+                record["config_backend"],
+                record["config_head"],
+                record["config_generation"],
+                fetched,
+                fetched + API_CONFIG_VALID_FOR_S,
+                documents,
+            )
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise HqPlaneUnavailable(
+                "read_config: the verified result is not a committed config snapshot"
+            ) from None
+
+    def authority_state(self, *, allow_expired=False):
+        """``(head, state, crossref, policies)``: the verified operator authority.
+
+        The verified ``GET /authority`` body is the signed envelope ``{head, record,
+        signature}``; ``record`` is the signed authority (``state``, ``hive_policies`` and the
+        ``config_backend`` / ``config_generation`` / ``config_head`` cross-reference), the same
+        record the SQL operator writes. A 4-tuple (the SQL adapter's shape) passes through."""
+        result = self._port_call("read_authority", allow_expired=allow_expired)
+        if isinstance(result, tuple) and len(result) == 4:
+            return result
+        try:
+            record = result["record"]
+            crossref = (
+                record["config_backend"],
+                record["config_generation"],
+                record["config_head"],
+            )
+            state = record["state"]
+            float(state["expires_at"])
+            return str(result["head"]), state, crossref, dict(record.get("hive_policies") or {})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise HqPlaneUnavailable(
+                "read_authority: the verified result is not an authority"
+            ) from None
+
+    def authority_status(self):
+        enforce = authority_enforced()
+        revision, state, *_ = self.authority_state(allow_expired=not enforce)
+        ready = enforce or self.clock() < state["expires_at"]
+        return {"revision": revision, "state": state, "authority_ready": ready}
+
+    def authority_signature(self, revision, state):
+        """The signature verdict of the authority at `revision`, verified here in either
+        authority mode (trusted mode's response verifier checks no signature).
+
+        hq-service ``GET /authority`` is ``{head, record, signature}``: the signed record and
+        the committed ``operator_signature`` column. The verdict is ``unavailable`` unless
+        this read's head and state are the ones the status printed."""
+        from .hq_sql_signatures import (
+            authority_signature_report,
+            signature_report,
+            verify_authority,
+        )
+
+        envelope = self._signed_authority()
+        try:
+            head, record, signature = (envelope[k] for k in ("head", "record", "signature"))
+            same = head == revision and record["state"] == state
+        except (KeyError, TypeError):
+            return signature_report("unavailable")
+        if not same:
+            return signature_report("unavailable")
+        return authority_signature_report(
+            signature,
+            public_key=self._operator_public_key,
+            verify=lambda: verify_authority(
+                record, signature, granted_public_key=self._operator_public_key
+            ),
+        )
+
+    def eligibility_authority_status(self):
+        """The verified authority status (``revision``, ``state``, ``authority_ready``)."""
+        return self.authority_status()
+
+    def read_eligibility(self, manifest, *, now=None, prefix=None):
+        """``(head, desired, observation)``, bound to the signed authority record (bh-h9dn1).
+
+        hq-service ``GET /eligibility/{frame}`` (v0.1.0, ``EligibilityRead``) is ``{head,
+        config_head, frame_id, active, principal, epoch, route, liveness, release}``; the adapter
+        returns it beside the verified ``authority`` envelope it checked head and config head
+        against. The plane further requires the ``active`` grant to be the signed record's own
+        and the committed manifest to be that grant's incarnation (the SQL plane's check), asks
+        the service to judge the manifest's release, and folds principal, epoch, route,
+        liveness and the release verdict into a session-carrier observation
+        (:func:`beadhive.hq_api_eligibility.eligibility`), so the frame predicates evaluate as
+        on the SQL session carrier. ``prefix`` also reads the hive's lease row for
+        ``current_hive_lease_holder``. A 3-tuple (the SQL adapter's shape) passes through."""
+        return self._eligibility(manifest, prefix=prefix)[0]
+
+    def _eligibility(self, manifest, *, prefix=None, hive_lease=None):
+        """``((head, desired, observation), active, policies)``; ``hive_lease`` is an
+        already-read ``(revision, lease)`` for ``prefix``'s holder predicate."""
+        from . import hq_api_eligibility as api_reads
+
+        measured = api_reads.manifest_release(manifest)
+        result = self._port_call(
+            "read_eligibility",
+            manifest.frame_id,
+            **({"measured": measured} if measured is not None else {}),
+        )
+        if isinstance(result, tuple) and len(result) == 3:
+            return result, None, {}
+        lease_error = None
+        if hive_lease is None and prefix is not None:
+            # The lease row feeds ONE predicate, ``current_hive_lease_holder`` (bh-5i27m): a
+            # failed lease read fails that predicate closed (no holder) and is surfaced as the
+            # observation's ``reason``; it is not an authority read failure, so the frame's
+            # other predicates are still judged on the signed eligibility read.
+            try:
+                hive_lease = self._hive_lease_row(prefix)
+            except authority_mode.AuthorityEnforcementError:
+                raise
+            except (ValueError, OSError, RuntimeError) as exc:
+                lease_error = f"hive lease unavailable for {prefix}: {exc}"
+        try:
+            head, active, desired, policies, observation = api_reads.eligibility(
+                result,
+                manifest,
+                enforce=authority_enforced(),
+                measured=measured,
+                hive_lease=hive_lease[1] if hive_lease is not None else None,
+            )
+        except api_reads.ApiReadError as exc:
+            raise self._api_read_error("read_eligibility", exc) from None
+        if observation is None:  # no active grant
+            from .host_heartbeat_core import VerifiedObservation
+
+            observation = VerifiedObservation(
+                status="missing", verified=True, age_basis="hq-server-session-row"
+            )
+        elif lease_error is not None:
+            observation = dataclasses.replace(observation, reason=lease_error)
+        return (head, desired, observation), active, policies
+
+    def _hive_lease_row(self, prefix):
+        """``(revision, lease)``: the hive's lease row, unqualified; ``("", None)`` when the
+        service knows no lease for ``prefix`` (``unknown_prefix``: never adopted)."""
+        from . import hq_api_eligibility as api_reads
+
+        try:
+            body = self._port_call("read_hive_lease", prefix)
+        except HqPlaneRefused as exc:
+            if exc.code == "unknown_prefix":
+                return "", None
+            raise
+        if isinstance(body, tuple) and len(body) == 2:  # the SQL adapter's shape
+            return body
+        try:
+            return api_reads.hive_lease(prefix, body)
+        except api_reads.ApiReadError as exc:
+            raise self._api_read_error("read_hive_lease", exc) from None
+
+    def read_hive_lease_record(self, prefix, *, holder_identity=None, incumbent_identity=None):
+        """``(revision, lease)`` over the port's hive-lease read (bh-h9dn1).
+
+        Unqualified, the row as stored. ``incumbent_identity`` returns it only when it names
+        that host and the host holds a current grant in the signed authority; ``holder_identity``
+        only when, in addition, the holder's grant is active, uncordoned and bound to the hive's
+        signed policy and its session evidence passes (the SQL session reader's conjuncts:
+        epoch, fresh session, conformance, release, current holder), or an emergency grant is
+        locally active. The api lease carries no authority envelope, so the SQL reader's
+        same-incarnation lineage check is the signed grant's holder identity here."""
+        from .frame_emergency import locally_active
+        from .hq_authority_guard import emergency_review_required
+
+        if holder_identity is not None and incumbent_identity is not None:
+            raise ControlPlaneError("hive lease identity qualifier ambiguous")
+        revision, lease = self._hive_lease_row(prefix)
+        identity = holder_identity if holder_identity is not None else incumbent_identity
+        if lease is None or identity is None:
+            return revision, lease
+        if lease.host_id != identity:
+            return revision, None
+        try:
+            manifest = self.load_host_manifest(identity)
+        except FileNotFoundError:
+            return revision, None
+        (_head, _desired, observation), active, policies = self._eligibility(
+            manifest, prefix=prefix, hive_lease=(revision, lease)
+        )
+        if active is None:
+            return revision, None
+        emergency = locally_active(active, prefix, self.clock())
+        waive = authority_mode.content_waived()
+        if not waive and emergency_review_required(active) and not emergency:
+            return revision, None
+        if incumbent_identity is not None:
+            return revision, lease
+        policy = policies.get(prefix)
+        authority_ok = waive or not (
+            active["state"] != "active"
+            or active["cordoned"]
+            or policy is None
+            or authority_enforced()
+            and (
+                self.clock() >= policy["valid_until"]
+                or policy["config_revision"] != active["authority"]["config_revision"]
+            )
+        )
+        session_ok = (
+            getattr(observation, "session_epoch_matches", False)
+            and not observation.candidate
+            and getattr(observation, "authenticated_fresh_heartbeat", False)
+            and getattr(observation, "conformance_pass", False)
+            and getattr(observation, "release_matches", False)
+            and getattr(observation, "current_hive_lease_holder", False)
+        )
+        if (
+            not authority_ok
+            or not observation.verified
+            or not session_ok
+            or (not observation.fresh and not emergency)
+        ):
+            return revision, None
+        return revision, lease
+
+    def read_hive_lease(self, prefix, *, holder_identity=None):
+        return self.read_hive_lease_record(prefix, holder_identity=holder_identity)[1]
+
+    def publish_hive_lease(self, prefix, lease, *, expected, operation, force=False):
+        """Submit this frame's signed hive-lease request through the port (bh-h9dn1).
+
+        hq-service v0.1.0 ``POST /hive-leases/{prefix}`` takes the same signed request envelope
+        the SQL frame writes to its inbox (``beadhive/sql-hive-lease/v1``/``v2``,
+        :func:`~beadhive.hq_sql_signatures.sign_hive_request`) and decides it at once
+        (``lease.Decide``); the answer's revision is the new lease revision, the next CAS. The
+        request is built from this frame's verified grant and route
+        (:func:`beadhive.hq_frame_grant.frame_grant`; ``authority_revision`` is the verified
+        head) with the SQL plane's own client-side checks. A refusal is :class:`HqPlaneRefused`
+        carrying the service's code; a write whose outcome is unknown is
+        :class:`HqLeaseUnknown`. Never SQL."""
+        import importlib
+        import uuid
+
+        from . import host
+        from .host_lease_contracts import HostLease, lease_ref
+        from .hq_port import HqOutcomeUnknown
+        from .hq_sql_signatures import SqlSignatureError, sign_hive_request
+
+        lease_ref(prefix)
+        if (
+            force
+            or operation not in {"adopt", "renew", "release"}
+            or not isinstance(lease, HostLease)
+            or not isinstance(expected, str)
+        ):
+            raise ControlPlaneError("frame hive lease proposal requires bound unforced operation")
+        frame = host.enrolled_frame_id()
+        if not frame:
+            raise ControlPlaneError("AUTHORITY_NOT_READY: this host has no host.frame_id")
+        result = self._port_call("read_eligibility", frame)
+        # Resolved by name: hq_frame_grant reads this module's ApiControlPlane, and a static
+        # edge would add an import cycle to the reviewed snapshot (as ``_api_port``).
+        frame_grant = importlib.import_module(f"{__package__}.hq_frame_grant").frame_grant
+        try:
+            grant = frame_grant(result, frame)
+        except HqRefused as exc:
+            raise HqPlaneRefused(exc.code, f"publish_hive_lease: {exc.reason}") from None
+        except HqUnavailable as exc:
+            raise HqPlaneUnavailable(f"publish_hive_lease: {exc}") from None
+        record, route = grant.record, grant.route
+        moving = operation in {"adopt", "renew"}
+        if (
+            moving
+            and (record["state"] != "active" or record["cordoned"])
+            or operation != "release"
+            and lease.host_id != route.holder_identity
+            or operation == "release"
+            and lease.host_id != ""
+        ):
+            raise ControlPlaneError("hive lease proposal requires exact active incarnation")
+        if operation != "release":
+            from .frame_emergency import cap_lease
+
+            lease = cap_lease(record, prefix, lease, self.clock())
+        authority = record["authority"]
+        request_id = str(uuid.uuid4())
+        request = {
+            "domain": (
+                "beadhive/sql-hive-lease/v2"
+                if authority.get("beadyard_id") is not None
+                else "beadhive/sql-hive-lease/v1"
+            ),
+            "request_id": request_id,
+            "principal": route.principal,
+            "frame_id": route.frame_id,
+            "holder_identity": route.holder_identity,
+            "instance_ref": route.instance_ref,
+            "epoch": route.epoch,
+            "key_fingerprint": route.signer_fingerprint,
+            "audience": authority["audience"],
+            "config_revision": authority["config_revision"],
+            "authority_revision": grant.head,
+            "prefix": prefix,
+            "expected_revision": expected,
+            "operation": operation,
+            "force": False,
+            "lease": lease.to_record(),
+        }
+        if authority.get("beadyard_id") is not None:
+            request["beadyard_id"] = authority["beadyard_id"]
+        try:
+            envelope = sign_hive_request(request, signing_key=host.signing_key())
+        except SqlSignatureError as exc:
+            raise ControlPlaneError(f"hive lease request signing failed: {exc}") from None
+        try:
+            submission = self._port_call("submit_hive_lease", grant.anchor, prefix, envelope)
+        except HqOutcomeUnknown:
+            raise HqLeaseUnknown(request_id, "", expected, "unknown") from None
+        if submission.outcome == "refused":
+            raise HqPlaneRefused(
+                submission.refusal or "refused",
+                f"hq-service refused the hive lease {operation} for {prefix} (request "
+                f"{request_id}): {submission.refusal}. A definite refusal, NOT an HQ outage; the "
+                f"CAS revision {expected or '(absent)'} was not consumed"
+                + _lease_refusal_hint(submission.refusal),
+            )
+        if not submission.revision:
+            raise HqLeaseUnknown(request_id, submission.digest, expected, "unknown")
+        return submission.revision
+
+    # ---- registration evidence (bh-igd1m): the SQL plane's publish_registration(_evidence) --
+
+    def publish_registration_evidence(self, manifest, *, signing_key, snapshot=None):
+        """Submit this incarnation's signed registration through ``POST /registrations``.
+
+        The request is the SQL plane's (:meth:`SqlControlPlane.publish_registration_evidence`):
+        ``beadhive/sql-registration/v2`` when the manifest binds a beadyard (``v1`` otherwise),
+        the full manifest, and the grant's identity, audience and verified authority head,
+        signed by this frame's own key (:func:`~beadhive.hq_sql_signatures.sign_registration`).
+        The grant and route come from the verified eligibility read
+        (:func:`beadhive.hq_frame_grant.frame_grant`), the beadyard from the bound config
+        snapshot; the same client-side checks refuse a manifest that is not this grant's.
+
+        hq-service decides at once (``store/registration.go``): the answer is the accepted
+        revision ``sha256:<request digest>``. A refusal is :class:`HqPlaneRefused` with the
+        service's code. A timeout or lost connection after the request was sent is a
+        :class:`ControlPlaneError` naming the request (the outcome is unknown). A 5xx answer is
+        :class:`HqPlaneUnavailable`, but the adapter cannot tell a failure before the commit
+        from one after it, so the registration MAY be stored then too; both messages say so
+        (a repeat is then refused ``evidence_conflict``). Every error's text is bh's fixed text
+        or the :mod:`~beadhive.heartbeat_diagnostics` allow-list description: never exception
+        text, key material or a response body. Never SQL."""
+        import importlib
+        import uuid
+
+        from . import heartbeat_diagnostics, host, hosts
+        from .hq_sql_signatures import SqlSignatureError, sign_registration
+
+        method = "publish_registration"
+        manifest = hosts.HostManifest.model_validate(manifest)
+        # The manifest's frame, as the join before this reads it; an enrolled host.frame_id must
+        # agree. The Gateway binds the eligibility read to the caller's own frame anyway.
+        frame = manifest.frame_id
+        enrolled = host.enrolled_frame_id()
+        if not frame or (enrolled and enrolled != frame):
+            raise ControlPlaneError("registration manifest differs from this host's frame")
+        frame_grant = importlib.import_module(f"{__package__}.hq_frame_grant").frame_grant
+        try:
+            result = self.port.read_eligibility(frame, deadline=time.monotonic() + self._deadline_s)
+            grant = frame_grant(result, frame)
+        except HqRefused as exc:
+            raise HqPlaneRefused(
+                exc.code, f"{method}: {heartbeat_diagnostics.describe(exc)}"
+            ) from None
+        except (HqUnavailable, HqDeadline) as exc:
+            raise HqPlaneUnavailable(f"{method}: {heartbeat_diagnostics.describe(exc)}") from None
+        if snapshot is None:
+            snapshot = self._registration_snapshot()
+        if snapshot.commit_revision != grant.config_head:
+            raise ControlPlaneError(
+                f"{method}: authority moved between the eligibility and config reads"
+            )
+        record, route = grant.record, grant.route
+        authority = record["authority"]
+        if (
+            manifest.frame_id != route.frame_id
+            or manifest.host_id != route.holder_identity
+            or manifest.instance_ref != route.instance_ref
+            or authority["key_fingerprint"] != route.signer_fingerprint
+            or manifest.beadyard_id != snapshot.beadyard_id
+            or manifest.beadyard_id != authority.get("beadyard_id")
+        ):
+            raise ControlPlaneError("registration manifest differs from current grant")
+        request_id = str(uuid.uuid4())
+        request = {
+            "domain": (
+                "beadhive/sql-registration/v2"
+                if manifest.beadyard_id is not None
+                else "beadhive/sql-registration/v1"
+            ),
+            "request_id": request_id,
+            "principal": route.principal,
+            "frame_id": route.frame_id,
+            "holder_identity": route.holder_identity,
+            "instance_ref": route.instance_ref,
+            "epoch": route.epoch,
+            "key_fingerprint": route.signer_fingerprint,
+            "audience": authority["audience"],
+            "authority_revision": grant.head,
+            "manifest": manifest.model_dump(mode="json", exclude_none=True),
+        }
+        if manifest.beadyard_id is not None:
+            request["beadyard_id"] = manifest.beadyard_id
+        try:
+            envelope = sign_registration(request, signing_key=signing_key)
+        except SqlSignatureError as exc:
+            raise ControlPlaneError(
+                f"registration signing failed: {heartbeat_diagnostics.safe_message(str(exc))}"
+            ) from None
+        try:
+            submission = self.port.submit_registration(
+                grant.anchor, envelope, deadline=time.monotonic() + self._deadline_s
+            )
+        except HqOutcomeUnknown:
+            raise ControlPlaneError(
+                f"{method}: the outcome of registration {request_id} is unknown; it may have "
+                "been accepted. A repeat for this incarnation is refused evidence_conflict "
+                "if it was"
+            ) from None
+        except HqRefused as exc:  # a malformed call (bad_request) is not a Submission
+            raise HqPlaneRefused(
+                exc.code, f"{method}: {heartbeat_diagnostics.describe(exc)}"
+            ) from None
+        except (HqUnavailable, HqDeadline) as exc:
+            raise HqPlaneUnavailable(
+                f"{method}: {heartbeat_diagnostics.describe(exc)}. If hq-service answered 5xx, "
+                f"registration {request_id} may still have been stored; a repeat for this "
+                "incarnation is refused evidence_conflict if it was"
+            ) from None
+        if submission.outcome == "refused":
+            code = submission.refusal or "refused"
+            raise HqPlaneRefused(
+                code,
+                f"hq-service refused the registration of {route.holder_identity} epoch "
+                f"{route.epoch} (request {request_id}): code={code}. A definite refusal, NOT "
+                "an HQ outage",
+            )
+        if not submission.revision:
+            raise HqPlaneUnavailable(f"{method}: hq-service response carries no revision")
+        return submission.revision
+
+    def _registration_snapshot(self):
+        """The bound config snapshot for a registration, its read errors described through the
+        allow-list (:func:`safe_plane_error`): ``_port_call`` keeps the adapter's text, which
+        can carry URLs and credential references."""
+        try:
+            return self._bound_snapshot()
+        except (HqPlaneUnavailable, HqPlaneRefused) as exc:
+            raise safe_plane_error("publish_registration", exc) from None
+
+    def publish_registration(self, manifest, *, attempts=3):
+        """The SQL plane's :meth:`SqlControlPlane.publish_registration` on hq-service: the
+        committed manifest of ``manifest`` (a host id) or the given ``HostManifest``, signed
+        with this host's recorded frame key and submitted once. ``attempts`` is validated as
+        on SQL; nothing is retried (the service answers at once). Returns ``True``."""
+        from . import host, hosts
+
+        if type(attempts) is not int or attempts < 1:
+            raise ControlPlaneError("registration attempt bound invalid")
+        snapshot = None
+        if isinstance(manifest, hosts.HostManifest):
+            record = manifest
+        elif isinstance(manifest, str):
+            snapshot = self._registration_snapshot()
+            try:
+                record = _committed_host_manifest(snapshot, manifest)
+            except CommittedManifestAbsent:
+                raise ControlPlaneError("committed host manifest unavailable") from None
+        else:
+            raise ControlPlaneError("validated registration manifest required")
+        key = host.signing_key()
+        if not key:
+            raise ControlPlaneError("frame registration requires its own runtime signing key")
+        self.publish_registration_evidence(record, signing_key=key, snapshot=snapshot)
+        return True
+
+    def hive_policy_binding(self, prefix, *, holder_identity=None):
+        """Read-only: is ``holder_identity``'s grant bound to ``prefix``'s signed frame policy
+        (``bh host eligible --hive``'s ``hive_policy_bound``)? The SQL plane's dict, read from
+        the verified signed authority. ``holder_identity`` defaults to this host."""
+        if holder_identity is None:
+            from . import host
+
+            holder_identity = host.host_id()
+        _head, state, _crossref, policies = self.authority_state(
+            allow_expired=not authority_enforced()
+        )
+        matches = [
+            (frame_id, name, grant)
+            for frame_id, entry in (state.get("frames") or {}).items()
+            for name in ("active", "candidate")
+            if (grant := (entry or {}).get(name)) is not None
+            and grant["authority"]["holder_identity"] == holder_identity
+        ]
+        if len(matches) != 1:
+            raise ControlPlaneError(f"no unique current grant for {holder_identity}")
+        frame_id, slot, grant = matches[0]
+        policy = policies.get(prefix)
+        grant_revision = grant["authority"]["config_revision"]
+        return {
+            "prefix": prefix,
+            "frame_id": frame_id,
+            "slot": slot,
+            "grant_config_revision": grant_revision,
+            "policy_config_revision": policy["config_revision"] if policy else None,
+            "bound": policy is not None
+            and slot == "active"
+            and policy["config_revision"] == grant_revision,
+            "repair": (
+                f"bh hq authority rebind --frame {frame_id} --expected-revision <R> "
+                "--operator-key <key> --confirm (R from `bh hq authority status`; "
+                "--operator-key may be omitted in trusted mode)"
+            ),
+            "repair_caveat": _frame_rebind_caveat("api"),
+        }
+
+    def observe(self, manifest, *, now=None, observer_dir=None):
+        if observer_dir is not None:
+            raise ControlPlaneError("api observer storage is protected server-local custody")
+        return self.read_eligibility(manifest, now=now)[2]
+
+    def renew(self, *, expected, operator_key, duration=None, ceiling=None, frame=None):
+        """Rebind through ``POST /authority/rebind/{plan,apply}`` (bh-lejfy). With ``frame``,
+        :attr:`last_frame_rebind` then holds what the applied rebind did to the frame's
+        principal (bh-vjfwrc), for the CLI to report; ``None`` until a frame rebind applies."""
+        from . import hq_api_operator
+
+        self.last_frame_rebind = None
+        seen = {}
+        try:
+            head = hq_api_operator.rebind(
+                self,
+                expected=expected,
+                operator_key=operator_key,
+                duration=duration,
+                ceiling=ceiling,
+                frame=frame,
+                report=seen,
+            )
+            if frame:
+                self.last_frame_rebind = seen
+            return head
+        except hq_api_operator.ApiOperatorError as exc:
+            raise ControlPlaneError(str(exc)) from None
+
+    def rebind_plan(self, *, expected="", duration=None, ceiling=None, frame=None):
+        """``bh hq authority rebind --plan``: ``POST /authority/rebind/plan`` only (bh-hb75g)."""
+        from . import hq_api_operator
+
+        try:
+            return hq_api_operator.rebind_plan(
+                self, expected=expected, duration=duration, ceiling=ceiling, frame=frame
+            )
+        except hq_api_operator.ApiOperatorError as exc:
+            raise ControlPlaneError(str(exc)) from None
+
+    def operator_publish_manifest(self, manifest, **kwargs):
+        """``bh hq authority publish-manifest``: the signed manifest publication that also
+        rebinds (``POST /manifests/{host_id}/publish/{plan,apply}``, hq-service v0.1.3)."""
+        from . import config_publish_signal, hq_api_operator
+
+        try:
+            return hq_api_operator.publish_manifest(self, manifest, **kwargs)
+        except hq_api_operator.ApiOperatorError as exc:
+            raise ControlPlaneError(str(exc)) from None
+        finally:
+            if not kwargs.get("plan_only"):
+                config_publish_signal.published()
+
+    def release_policy(self, frame, action="plan", **kwargs):
+        """Release-policy plan/apply through ``POST /authority/release-policy/{frame}/...``."""
+        from . import hq_api_operator
+
+        try:
+            return hq_api_operator.release_policy(self, frame, action, **kwargs)
+        except hq_api_operator.ApiOperatorError as exc:
+            raise ControlPlaneError(str(exc)) from None
+
+    def __getattr__(self, name):
+        if name in API_UNROUTED:
+
+            def unrouted(*_args, **_kwargs):
+                raise _no_api_route(name)
+
+            return unrouted
+        raise AttributeError(name)

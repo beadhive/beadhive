@@ -8,6 +8,7 @@ No validated document is rewritten or normalized here.
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import tomllib
@@ -24,12 +25,14 @@ from .beadyard_identity import DOCUMENT_PATH, BeadyardIdentityError, parse_docum
 from .complexity import tier_names
 from .hive_schema_contracts import HiveSchemaRecord
 from .host_manifest_contracts import DEPRECATED_ROLE_ALIASES, HostManifest
+from .modules.config.application import plugin_settings
 from .modules.config.application.resolution import (
     ConfigResolutionError,
     ResolutionInputs,
     resolve_config,
 )
 from .modules.config.contracts import (
+    HIVE_PLUGINS_HINT,
     SCHEMA_VERSION,
     BeadhiveConfig,
     LegacyBeadsConfig,
@@ -50,9 +53,10 @@ _PROVIDER_LISTS = frozenset({"include", "exclude"})
 class DocumentValidationError(ValueError):
     """A value-free, path-specific failure of a persisted document contract."""
 
-    def __init__(self, kind: str, path: str, code: str):
-        self.kind, self.path, self.code = kind, path, code
-        super().__init__(f"{kind} document invalid at {path}: {code}")
+    def __init__(self, kind: str, path: str, code: str, hint: str = ""):
+        self.kind, self.path, self.code, self.hint = kind, path, code, hint
+        text = f"{kind} document invalid at {path}: {code}"
+        super().__init__(f"{text}: {hint}" if hint else text)
 
 
 @lru_cache(maxsize=1)
@@ -81,6 +85,10 @@ def _settings_validator() -> Draft202012Validator:
     ].info.fields
     for field in legacy_engine_fields:
         beads[field]["anyOf"].append({"const": ""})
+    # `work.runtime` is syntax-only at load (names plugins register are checked where the value
+    # is used), so the private raw gate drops the published built-in enum for every scope that
+    # embeds WorkConfig (host, and per-hive ManagedRepoEntry.work).
+    schema["$defs"]["WorkConfig"]["properties"]["runtime"] = {"type": "string", "minLength": 1}
     return Draft202012Validator(schema)
 
 
@@ -98,10 +106,19 @@ def _hive_validator() -> Draft202012Validator:
     return Draft202012Validator(HiveSchemaRecord.model_json_schema())
 
 
+def _schema_hint(path: tuple) -> str:
+    """The value-free rule behind a refusal at ``path``, where it is worth stating."""
+    per_hive_plugins = len(path) == 3 and path[0] == "managed_repos" and path[2] == "plugins"
+    return HIVE_PLUGINS_HINT if per_hive_plugins else ""
+
+
 def _check_raw_schema(kind: str, validator: Draft202012Validator, raw: Mapping) -> None:
     for violation in validator.iter_errors(raw):
         raise DocumentValidationError(
-            kind, _safe_path(violation.absolute_path), f"schema_{violation.validator}"
+            kind,
+            _safe_path(violation.absolute_path),
+            f"schema_{violation.validator}",
+            _schema_hint(tuple(violation.absolute_path)),
         ) from None
 
 
@@ -136,6 +153,13 @@ def _safe_path(parts) -> str:
     )
 
 
+#: Scopes whose EMPTY document has validated. With no keys the result depends only on the
+#: schema and defaults (no env, no credentials), so it cannot change within a process; it was
+#: about 30 ms, paid twice per subprocess a bh process without config files spawns (``run``
+#: resolves ``GIT_WORKSPACE`` from the config), e.g. a sandboxed HQ frame (bh-fz61i).
+_EMPTY_VALID: set[str] = set()
+
+
 def validate_settings_mapping(document: Mapping[str, Any], *, scope: str) -> None:
     """Validate a HOST or FLEET fragment without env, credentials, or HOST bootstrap.
 
@@ -148,6 +172,14 @@ def validate_settings_mapping(document: Mapping[str, Any], *, scope: str) -> Non
         raise ValueError("settings scope must be host or fleet")
     if not isinstance(document, Mapping):
         raise DocumentValidationError(scope, "<root>", "mapping_required")
+    if not document and scope in _EMPTY_VALID:
+        return
+    _validate_mapping(document, scope=scope)
+    if not document:
+        _EMPTY_VALID.add(scope)
+
+
+def _validate_mapping(document: Mapping[str, Any], *, scope: str) -> None:
     if "schema_version" in document:
         version = document["schema_version"]
         if type(version) is not int or version != SCHEMA_VERSION:
@@ -165,7 +197,9 @@ def validate_settings_mapping(document: Mapping[str, Any], *, scope: str) -> Non
         code = first.code
         if first.path == "git_workspace" and code == "validation_value_error":
             code = "internal_root_forbidden_use_BH_HOME"
-        raise DocumentValidationError(scope, _safe_path(first.path.split(".")), code) from None
+        raise DocumentValidationError(
+            scope, _safe_path(first.path.split(".")), code, first.hint
+        ) from None
 
 
 def _parse_yaml(content: str, kind: str) -> Mapping[str, Any]:
@@ -178,6 +212,82 @@ def _parse_yaml(content: str, kind: str) -> Mapping[str, Any]:
     if not isinstance(parsed, Mapping):
         raise DocumentValidationError(kind, "<root>", "mapping_required")
     return parsed
+
+
+FLEET_JSON_PATH = "fleet.json"
+
+
+#: Largest magnitude a float64 holds exactly (2**53 - 1).
+_MAX_SAFE_INT = 2**53 - 1
+
+
+def _json_safe(node: Any) -> Any:
+    """Plain JSON data only: a YAML value JSON cannot carry exactly is refused, never coerced."""
+    if node is None or isinstance(node, (bool, str)):
+        return node
+    if isinstance(node, int):
+        # A Go/JS float64 reader loses integers beyond 2**53 silently; the fleet schema does not
+        # bound integers, so refuse rather than publish a projection a reader would misread.
+        if abs(node) > _MAX_SAFE_INT:
+            raise DocumentValidationError("fleet_json", "<root>", "integer_out_of_safe_range")
+        return node
+    if isinstance(node, float):
+        if node != node or node in (float("inf"), float("-inf")):
+            raise DocumentValidationError("fleet_json", "<root>", "non_finite_number")
+        return node
+    if isinstance(node, Mapping):
+        if not all(isinstance(key, str) for key in node):
+            raise DocumentValidationError("fleet_json", "<root>", "non_string_key")
+        return {key: _json_safe(value) for key, value in node.items()}
+    if isinstance(node, (list, tuple)):
+        return [_json_safe(item) for item in node]
+    raise DocumentValidationError("fleet_json", "<root>", "non_json_value")
+
+
+def canonical_fleet_json(fleet_yaml: str) -> str:
+    """The canonical JSON projection of ``fleet.yaml`` (the ``fleet.json`` document, bh-vrqne).
+
+    Canonical means the ruamel safe, duplicate-key-refusing load of ``fleet.yaml`` (the same load
+    :func:`validate_document` applies) dumped with sorted keys, compact ``(",", ":")`` separators,
+    ``ensure_ascii=False`` (raw UTF-8, not ``\\u`` escapes), ``allow_nan=False`` and NO trailing
+    newline: the convention of the repo's other canonical-JSON helpers. A value JSON cannot carry
+    exactly (a YAML date or timestamp, a non-string key, NaN/Infinity) raises
+    :class:`DocumentValidationError` rather than being coerced, so no projection can diverge
+    silently from the YAML.
+    """
+    parsed = _json_safe(_parse_yaml(fleet_yaml, "fleet"))
+    return json.dumps(
+        parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+
+
+def with_fleet_json(
+    documents: tuple[FleetConfigDocument, ...],
+) -> tuple[FleetConfigDocument, ...]:
+    """``documents`` with ``fleet.json`` regenerated from ``fleet.yaml``, right after it.
+
+    Any incoming ``fleet.json`` is dropped and recomputed (a caller republishing a read-back
+    snapshot never carries a stale one); idempotent. Placement after ``fleet.yaml`` is
+    deterministic and keeps the beadyard identity document last. ``fleet.yaml`` is NOT validated
+    here: callers validate first, so a refused fleet never gets a projection. No ``fleet.yaml``
+    returns the documents unchanged for the caller's own refusal.
+    """
+    base = tuple(doc for doc in documents if doc.path != FLEET_JSON_PATH)
+    fleet = next((doc for doc in base if doc.path == "fleet.yaml"), None)
+    if fleet is None:
+        return base
+    projection = FleetConfigDocument(FLEET_JSON_PATH, canonical_fleet_json(fleet.content))
+    index = base.index(fleet) + 1
+    return (*base[:index], projection, *base[index:])
+
+
+def _validate_fleet_json(content: str) -> None:
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        raise DocumentValidationError("fleet_json", "<root>", "json_syntax") from None
+    if not isinstance(parsed, dict):
+        raise DocumentValidationError("fleet_json", "<root>", "mapping_required")
 
 
 def _validate_workspace(content: str) -> None:
@@ -229,6 +339,9 @@ def validate_document(path: str, content: str) -> None:
         return
     if path == "fleet.yaml":
         validate_settings_mapping(_parse_yaml(content, "fleet"), scope="fleet")
+        return
+    if path == FLEET_JSON_PATH:
+        _validate_fleet_json(content)
         return
     if match := _HOST_PATH.fullmatch(path):
         raw = dict(_parse_yaml(content, "host"))
@@ -284,6 +397,50 @@ def validate_documents(documents: tuple[FleetConfigDocument, ...]) -> None:
         validate_document(document.path, document.content)
     if "fleet.yaml" not in seen:
         raise DocumentValidationError("snapshot", "fleet.yaml", "required")
+    _check_fleet_json_matches(documents)
+
+
+def _check_fleet_json_matches(documents: tuple[FleetConfigDocument, ...]) -> None:
+    """A present ``fleet.json`` must be exactly the projection of the ``fleet.yaml`` beside it."""
+    projection = next((doc for doc in documents if doc.path == FLEET_JSON_PATH), None)
+    if projection is None:
+        return
+    fleet = next(doc for doc in documents if doc.path == "fleet.yaml")
+    if projection.content != canonical_fleet_json(fleet.content):
+        raise DocumentValidationError("fleet_json", "<root>", "projection_mismatch")
+
+
+def _fleet_mapping(documents: tuple[FleetConfigDocument, ...]) -> Mapping[str, Any]:
+    content = next((doc.content for doc in documents if doc.path == "fleet.yaml"), None)
+    if content is None:
+        return {}
+    try:
+        return _parse_yaml(content, "fleet")
+    except DocumentValidationError:
+        return {}  # an unreadable previous carrier (repair): every setting counts as changed
+
+
+def check_publication_plugin_settings(
+    documents: tuple[FleetConfigDocument, ...],
+    previous: tuple[FleetConfigDocument, ...] = (),
+) -> None:
+    """Refuse a PUBLICATION whose changed third-party plugin settings fail the plugin's check.
+
+    Publication only, and beside :func:`validate_document` rather than inside it: reading a
+    committed document must stay a pure function of its bytes, so a plugin installed on a reader
+    can never make the fleet config unreadable. The check is the one the publisher has installed;
+    settings this publication leaves unchanged from ``previous`` are not judged again.
+    """
+    problems = plugin_settings.publication_problems(
+        _fleet_mapping(previous), _fleet_mapping(documents)
+    )
+    if problems:
+        raise DocumentValidationError(
+            "fleet",
+            problems[0].shown,
+            "plugin_settings_refused",
+            "; ".join(row.render() for row in problems),
+        )
 
 
 #: Ordered-snapshot digests that already passed :func:`validate_documents` in this process.
@@ -373,6 +530,9 @@ def validate_repair_carrier(documents: tuple[FleetConfigDocument, ...]) -> None:
         if path == DOCUMENT_PATH:
             validate_document(path, document.content)
             continue
+        if path == FLEET_JSON_PATH:
+            _validate_fleet_json(document.content)
+            continue
         if _WORKSPACE_PATH.fullmatch(path):
             try:
                 parsed = tomllib.loads(document.content)
@@ -388,7 +548,11 @@ def validate_repair_carrier(documents: tuple[FleetConfigDocument, ...]) -> None:
 
 
 __all__ = (
+    "FLEET_JSON_PATH",
     "DocumentValidationError",
+    "canonical_fleet_json",
+    "check_publication_plugin_settings",
+    "with_fleet_json",
     "clear_validated_snapshots",
     "validate_document",
     "validate_documents",

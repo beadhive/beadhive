@@ -7,7 +7,10 @@ tree.  In particular, Click's eager root version option does not need that tree 
 from __future__ import annotations
 
 import importlib.metadata
+import os
 import sys
+
+from . import phase_timings as _phase_timings  # noqa: F401 - marks the entry (bh-17g6b)
 
 
 def _requests_root_version(argv: list[str]) -> bool:
@@ -24,6 +27,38 @@ def _requests_root_version(argv: list[str]) -> bool:
 
 
 _WORKTREE_GROUPS = frozenset({"worktree", "wt"})
+
+#: Verbs that run for the life of a service: never under the per-invocation config memo (the
+#: same set as ``cli._LONG_LIVED_VERBS``, kept here so the memo can start before that import).
+_LONG_LIVED_VERBS = frozenset({"host", "mcp"})
+
+#: Root options that consume the next argument (``bh --hive <h> <verb> ...``).
+_ROOT_VALUE_OPTIONS = frozenset({"--hive"})
+
+
+def _invoked_verb(argv: list[str]) -> str:
+    """The subcommand *argv* selects, skipping the root options; ``""`` when there is none."""
+
+    skip = False
+    for argument in argv:
+        if skip:
+            skip = False
+            continue
+        if argument == "--":
+            return ""
+        if argument in _ROOT_VALUE_OPTIONS:
+            skip = True
+            continue
+        if not argument.startswith("-"):
+            return argument
+    return ""
+
+
+def _completing() -> bool:
+    """Whether Click's shell completion drives this process (``_BH_COMPLETE`` and kin)."""
+    return any(key.startswith("_") and key.endswith("_COMPLETE") for key in os.environ)
+
+
 LOCAL_RECLAIM_VERB = "local-reclaim"
 
 
@@ -45,6 +80,12 @@ def main() -> None:
     if _requests_root_version(sys.argv[1:]):
         print(importlib.metadata.version("beadhive"))
         return
+    if sys.argv[1:2] == ["_service"]:
+        # A generated service unit runs its in-tree module through the stable `bh` entry
+        # point (bh-3n5p1h, service_launcher): no command tree, no config memo.
+        from .service_launcher import run_service
+
+        raise SystemExit(run_service(sys.argv[2:]))
     local_reclaim = _local_reclaim_argv(sys.argv[1:])
     if local_reclaim is not None:
         from .worktree_local_reclaim import main as local_reclaim_main
@@ -65,6 +106,35 @@ def main() -> None:
             args.append("--dry-run")
         raise SystemExit(local_reclaim_main(args, mode=argv[1]))
 
-    from . import cli
+    if _invoked_verb(argv) in _LONG_LIVED_VERBS:
+        from . import cli
 
-    cli.main()
+        cli.main()
+        return
+    # A one-shot verb resolves the effective config once (bh-pc9rf), from the first read on:
+    # importing the command tree already loads it (logging), before ``cli._root`` runs.
+    from . import config_store
+
+    with config_store.process_load_memo():
+        # The external-report verbs (bh-lwz8a), `bh bd <verb>` (bh-zlsng) and every other
+        # `bh work <verb>` leaf (bh-bpi6ws) import only their own path: a single outbox send or
+        # bead read paid for the whole command tree. Shell completion walks the full tree.
+        if not _completing():
+            from . import cli_fastpath
+
+            fast = cli_fastpath.app_for(argv)
+            if fast is not None:
+                from . import cli_root
+
+                cli_fastpath.prepare(argv)  # bd write / work leaf: the full tree's startup reads
+                cli_root.run(fast)
+                return
+        from . import cli_plugin_mounts
+
+        if not _completing() and not cli_plugin_mounts.verb_needs_plugin_groups(
+            _invoked_verb(argv)
+        ):
+            cli_plugin_mounts.defer()  # no plugin module is imported for a non-plugin verb
+        from . import cli
+
+        cli.main()

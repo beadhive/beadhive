@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import types
 
-from beadhive import config, hive
+from beadhive import bd, config, hive
 
 # ---- fake adapter -----------------------------------------------------------
 
@@ -335,9 +335,19 @@ def _stub_hive_init_prereqs(monkeypatch, tmp_path):
     monkeypatch.setattr(hive.registry, "classify", lambda *a, **k: "org-native")
     monkeypatch.setattr(hive.registry, "derive_prefix", lambda *a, **k: ("ac-api", []))
     monkeypatch.setattr(hive.registry, "org_policy", lambda *a, **k: "")
+    monkeypatch.setattr(hive.registry, "has_push_access", lambda *a, **k: True)  # no real gh probe
     monkeypatch.setattr(hive.registry, "register", lambda *a, **k: None)
     monkeypatch.setattr(
         hive, "run", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    )
+    # Onboarding reaches the real `bd` binary through the `bd.run` seam (9 calls, one of them a
+    # ~13 s `bd init`). The Beads database is incidental here: these tests exercise the
+    # installer-dispatch tail, and the onboard steps are proven by the onboard and integration
+    # tests. Answer every call at the `bd.run` port with a success (`bd.json` routes through it).
+    monkeypatch.setattr(
+        bd,
+        "run",
+        lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="{}", stderr=""),
     )
 
 

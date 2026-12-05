@@ -43,7 +43,7 @@ diagnostic compatibility; safety never depends on its presence or execution.
 
 **A SECOND, UNRELATED PRE-PUSH BEHAVIOUR LIVES HERE TOO** (bh-ku9n9.5):
 :func:`check_push_main`, the attested-green lookup the main-merge gate consults before it
-spends ~371s re-running `just check-all` on a tree something already proved. It shares nothing
+spends ~1536s re-running `just check-all` on a tree something already proved. It shares nothing
 with the fence above except the git lifecycle point — and, deliberately, the shape: a
 `(ok, detail)` predicate with the whole hook contract in a verb (`bh hive hook push-main`), so
 neither hook file owns logic that can drift from bh's own notion of the gate.
@@ -307,6 +307,34 @@ def push_main_cmd(cfg, entry, gate_cmd: str = "") -> tuple[str, str]:
     return cmd, ""
 
 
+def _attested_green_hit(cfg, entry, rev: str, on_miss: str) -> str | None:
+    """The opt-in per-key acceptance (attest-keys ADR 3.4, `work.gate.push.accept_attested_green`).
+
+    Returns the success detail (one line per key state) when the flag is on AND
+    `selective_validation.attested_green(entry, cfg, rev, "push-main")` holds for the exact pushed
+    tree; `None` for every other outcome, including any exception, so the caller falls through to
+    the aggregate lookup and the full gate. Flag unset, false, or any non-boolean is OFF: this
+    function then does nothing at all."""
+    try:
+        if config.layered(cfg, entry, "work.gate.push", "accept_attested_green", False) is not True:
+            return None
+        from . import selective_validation  # lazy: nothing is imported with the flag off
+
+        if not selective_validation.attested_green(entry, cfg, rev, PUSH_MAIN_PHASE):
+            return None
+        keys = selective_validation.required_keys(entry, cfg, PUSH_MAIN_PHASE)
+        tree = validation_ledger.tree_of(entry, rev)
+        verdicts = validation_ledger.key_verdicts(entry, tree, keys, cfg=cfg)
+        states = "\n".join(f"  {name}: {v.state.value}" for name, v in sorted(verdicts.items()))
+        return (
+            "✓ attested green: every push-main profile key is current or carried "
+            f"at tree {tree[:12]} — "
+            f"skipping the full gate for {rev[:12]}\n{states}"
+        )
+    except Exception:  # noqa: BLE001 — ANY failure means "fall through", never "pass"
+        return None
+
+
 def check_push_main(
     rev: str, hive_id: str = "", gate_cmd: str = "", on_miss: str = "gate runs"
 ) -> tuple[bool, str]:
@@ -330,7 +358,7 @@ def check_push_main(
     `green_verdict`, so this gate and every landing boundary get it from one place.
 
     That asymmetry is why the `except Exception` below is correct rather than lazy: the failure
-    mode of this lookup is "we ran the 371s gate we would have run anyway", so swallowing a
+    mode of this lookup is "we ran the 1536s gate we would have run anyway", so swallowing a
     surprise and falling through is strictly safer than propagating it (which, from a git hook,
     would BLOCK a push that today succeeds).
 
@@ -343,6 +371,13 @@ def check_push_main(
     *full* one. Unconfigured therefore looks up nothing at all and the gate runs — the tier
     contract's "a hive that supports nothing gets exactly today's behaviour".
 
+    **Per-key acceptance (opt-in).** With `work.gate.push.accept_attested_green` true (per hive or
+    global; default false) the exact pushed tree is also accepted when
+    `selective_validation.attested_green(..., "push-main")` holds: every required profile key
+    current or carried, none red, no drift. It is consulted after the bypass and before the
+    aggregate lookup below. An absent or red required key, drift, or any exception falls through
+    to that lookup and then the full gate. With the flag off none of this runs.
+
     **`gate_cmd`** is what the caller says it will run on a miss. When given, the resolved phase
     must equal it exactly or the lookup refuses: a `push-main` key naming a *different* (and
     possibly weaker) command than the hook actually runs is precisely the "ambiguous
@@ -353,7 +388,7 @@ def check_push_main(
     verdict: every caller's `False` is the safe side of its own decision, which is the reason one
     predicate can serve both.
 
-    WHAT THIS DOES NOT SOLVE: only the HIT path is fast. A miss still runs ~371s inside the
+    WHAT THIS DOES NOT SOLVE: only the HIT path is fast. A miss still runs ~1536s inside the
     push, holding the connection git opened before the hook started, so the SSH keepalive from
     bh-53o8f (`scripts/push-main.sh` / `just push`) is still required — see that script's
     header. This makes the expensive path rarer; it does not make it safe to run bare."""
@@ -380,6 +415,9 @@ def check_push_main(
                 emit=False,
             )
             return True, bypassed.message
+        attested = _attested_green_hit(cfg, entry, rev, on_miss)
+        if attested is not None:
+            return True, attested
         cmd, refusal = push_main_cmd(cfg, entry, gate_cmd)
         if refusal:
             return False, f"{refusal} ({on_miss})"
@@ -400,3 +438,66 @@ def check_push_main(
         )
     except Exception as exc:  # noqa: BLE001 — ANY failure means "run the gate", never "pass"
         return False, f"• verdict lookup failed ({type(exc).__name__}: {exc}) — {on_miss}"
+
+
+def run_missing_keys(rev: str, hive_id: str = "", gate_cmd: str = "") -> tuple[bool, str]:
+    """`(ok, detail)` after running ONLY the push-main keys that are absent for `rev`'s tree
+    (attest-keys ADR 3.4/3.3, `docs/design/attest-keys-single-gate-model-adr.md`).
+
+    Called by `bh hive hook push-main` after :func:`check_push_main` missed. It is
+    inert (`ok=False`, empty detail) unless the hive is on `work.gate.model: keys` AND the opt-in
+    `work.gate.push.accept_attested_green` is true: a legacy hive, and a keys hive that has not
+    opted into per-key acceptance, get exactly the full gate as before.
+
+    Otherwise: refuse on catalog drift up front, run `selective_validation.run(phase="push-main")`
+    so only the keys without a current or carried verdict execute, then RE-ASK the one predicate
+    (:func:`_attested_green_hit`) -- the exit is never the evaluator's rc alone. **Every doubt is
+    `ok=False`, which means the caller runs the legacy full gate**: drift, an evaluator error or
+    non-zero rc, an unresolvable tree, any exception, or the evaluator reaching for the legacy
+    command (its own drift fallback). The legacy command is never run from here -- it stays in
+    the hook script, where `record_full_gate` records it."""
+    try:
+        cfg = config.load()
+        entry = registry.resolve_hive(cfg, hive_id) if hive_id else registry.current_hive(cfg)
+        if not entry:
+            return False, ""
+        if config.gate_model(cfg, entry) != "keys":
+            return False, ""
+        if config.layered(cfg, entry, "work.gate.push", "accept_attested_green", False) is not True:
+            return False, ""
+        from . import selective_validation, worktree  # lazy: legacy hooks import neither
+        from .validation_key_runner import CheckoutKeyRunner
+
+        if not selective_validation.configured(cfg, entry):
+            return False, ""
+        if not selective_validation.catalog_ok(entry, cfg, rev):
+            return False, "• attest catalog drift — the full gate runs"
+        parent = _git(["rev-parse", "--verify", "-q", f"{rev}^"], registry.hive_dir(entry))
+        base = (parent.stdout or "").strip() if getattr(parent, "returncode", 1) == 0 else ""
+
+        # The evaluator's legacy fallback (the gate command) is refused with exit 1: only the
+        # hook script runs the gate.
+        key_runner = CheckoutKeyRunner(
+            worktree, entry, rev, refuse=gate_cmd, cfg=cfg, reuse=True, phase="push-main"
+        )
+
+        rc = selective_validation.run(
+            entry,
+            cfg,
+            base_rev=base or rev,
+            head_rev=rev,
+            phase=PUSH_MAIN_PHASE,
+            legacy_cmd=gate_cmd,
+            runner=key_runner,
+        )
+        if rc != 0:
+            return False, f"• missing keys did not all pass (exit {rc}) — the full gate runs"
+        hit = _attested_green_hit(cfg, entry, rev, "gate runs")
+        if hit is None:
+            return False, "• keys ran but the tree is still not attested green — the full gate runs"
+        return True, hit
+    except Exception as exc:  # noqa: BLE001 — ANY failure means "run the gate", never "pass"
+        return (
+            False,
+            f"• running missing keys failed ({type(exc).__name__}: {exc}) — the full gate runs",
+        )

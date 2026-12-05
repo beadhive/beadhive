@@ -1,0 +1,477 @@
+# Host runtime on-disk contract
+
+> Status: **normative spec**, accepted with the
+> [host runtime release-pointer ADR](design/host-runtime-release-pointer-adr.md) (`bh-yc4ooz`,
+> approved 2026-12-04). The Rust pointer primitive (`bh-fnxq4y`,
+> `crates/beadhive/src/runtime/`, run as `bh-host-launch`) is its one writer; the Python reader
+> (`bh-3tjjct`) reads it. The ADR holds the reasons; this
+> page holds the exact files, fields, states and write order that both implementations and every
+> test must agree on. Where the two differ, fix this page and the ADR together.
+
+Everything below lives under `$BH_HOME` (`~/.beadhive/` by default), owned by the account that
+runs the host daemon. The machine-readable parts are JSON Schemas in
+[`docs/schemas/host-runtime/`](schemas/host-runtime/), with valid and invalid example files that
+Rust and Python tests load:
+
+| File | Schema (draft 2020-12) | Examples |
+| --- | --- | --- |
+| `switch.json` | [`switch-v1.schema.json`](schemas/host-runtime/switch-v1.schema.json) | `examples/valid/switch-*.json`, `examples/invalid/switch-*.json` |
+| `releases/<v>/.bh-release` | [`release-seal-v1.schema.json`](schemas/host-runtime/release-seal-v1.schema.json) | `examples/valid/release-seal.json`, `examples/invalid/release-seal-*.json` |
+| `runtime.json` | [`runtime-v1.schema.json`](schemas/host-runtime/runtime-v1.schema.json) | `examples/valid/runtime-*.json`, `examples/invalid/runtime-*.json` |
+
+The schemas check shape and the state and reason pairings. The write order, the reconcile table
+and the compare-and-set rule are behaviour, so they are tested by the contract test over fixture
+trees, not by a schema.
+
+## Layout
+
+```text
+$BH_HOME/
+  releases/
+    <v>.lock                 install lock (flock), taken for the whole install
+    <v>.installing           marker; present while an install runs or was interrupted
+    <v>/                     one wheel-channel environment, built in place, never moved
+      bin/bh                 the platform wheel's shim
+      .bh-release            the seal, written last
+      .inuse                 lock file; every process running this release holds it shared
+  current  -> releases/<v>   relative symlink
+  previous -> releases/<u>   relative symlink; moves only at confirm
+  switch.json                the switch record
+  switch.lock                lock file for every write to switch.json, current and previous
+  runtime.json               runtime settings
+  launcher/
+    bh-host-launch           the daemon unit's program
+    bh-host-launch.previous  the launcher it replaced
+    promoted                 nonce of the switch whose launcher is installed (no newline)
+<bin>/<name> -> $BH_HOME/current/bin/<name>
+```
+
+`<bin>` is `$BH_HOME/bin`, or `BEADHIVE_INSTALL_DIR` when the standalone installer used one, and
+`<name>` is each of the five multicall `ENTRIES` names. Outside `releases/`, nothing names a
+versioned path. Temporary names, all in `$BH_HOME` so a rename never crosses a filesystem:
+`current.new`, `previous.new`, `switch.json.new`, `launcher/bh-host-launch.new`,
+`launcher/bh-host-launch.previous.new`, `launcher/promoted.new`. A leftover temporary is ignored
+by readers and **unlinked** by the next writer, which then creates it afresh (exclusive, not
+following a symlink), so a planted symlink at a temporary's name never carries a write out of
+`$BH_HOME`. `launcher/` must be a real directory; a writer refuses a symlink there.
+
+### Releases
+
+- `<v>` is the release version string in canonical PEP 440 form: digits and dots, then optional
+  `a`/`b`/`rc` and `.post` / `.dev` parts and a `+local` part, all lowercase, no epoch, no
+  whitespace, no path separator (`0.44.4`, `0.45.0rc1`, `0.45.0.dev3+g1a2b`). The schemas pin the
+  shape with one pattern, which rejects `.`, `..`, empty and whitespace. It is the same string in
+  the directory name, the seal's `version`, and `switch.json`'s `from` and `to`.
+- A release is **sealed** if and only if `releases/<v>/.bh-release` exists and parses as a seal of
+  a known format whose `version` equals `<v>`, and `releases/<v>` is a real directory, not a
+  symlink. A directory without a seal is never pointed at,
+  never switched to, and never pruned (the next install of `<v>` starts it over).
+- The install protocol is the one `payload.rs` uses: take `<v>.lock`, create `<v>.installing`,
+  build in place, write the seal last, remove the marker. A directory with `<v>.installing` and no
+  seal is an interrupted build.
+- The install writes everything in the directory, including `bin/` entry points and bytecode,
+  before it writes the seal. After the seal, nothing in the directory changes.
+
+### `current` and `previous`
+
+Both are **relative** symlinks whose text is exactly `releases/<v>`, so a restored or moved
+`$BH_HOME` stays valid. `current` always names a sealed release once a host has adopted the
+layout. `previous` names the release that was `current` before the last confirmed switch and is
+absent on a host that has never confirmed one.
+
+### `.inuse`
+
+An empty file, created when the install creates the directory, so it exists before the seal does.
+Every process started from the release holds a **shared**
+`flock` on it for its whole lifetime: the shim takes it before `exec`, without close-on-exec, and
+the payload's bootstrap takes it when it was started without the shim. Prune takes a
+non-blocking **exclusive** `flock` and deletes the release only if that succeeds (the ADR's
+Decision 6 lists the other conditions). The native `bh-host-launch` subcommands take no `.inuse`
+themselves (they run no payload), and prune's exclusive attempt never waits.
+
+### `switch.lock`
+
+An empty file. Every writer of `switch.json`, `current`, `previous` or the launcher copy holds an
+**exclusive** `flock` on it for the whole read-compare-write. The writers are the launcher and the
+`bh-host-launch` subcommands `switch`, `rollback`, `confirm`, `hold`, `reconcile` and `prune`.
+**Python never writes `switch.json`, `current` or `previous`:** the Python verbs and the daemon are
+readers, and every change to them goes through one of those subcommands (Rust ADR A13). **The one
+exception is `launcher/`:** `adopt` and `launcher-restore` are the only Python writers of it, they
+write nothing else, and they hold `switch.lock` while they do.
+
+The lock is held only for that critical section, never while waiting for a daemon or a network
+call. Lock order, to avoid deadlock: `switch.lock` first, then a release's `.inuse` (prune only),
+never the reverse.
+
+### Which binary writes, and the no-launcher bootstrap
+
+One binary writes the record: `$BH_HOME/launcher/bh-host-launch`. So that this holds before any
+launcher exists:
+
+1. A Python wrapper runs `$BH_HOME/launcher/bh-host-launch`. If that file is absent it runs, once,
+   the `bin/bh` of the release `current` names (or of the switch target when there is no
+   `current`), invoked under the name `bh-host-launch`.
+2. Every `bh-host-launch` write subcommand first checks, under `switch.lock`, whether
+   `launcher/bh-host-launch` is absent. If so it installs the launcher from its own executable
+   before it touches the record: no `.previous`, no `promoted` marker, and only on a non-frame
+   host. **The bootstrap install is exempt from the seal's launcher rule** (see Promotion): in
+   sub-epic A every seal has `artifact_verified: false` and only B's `adopt` sets
+   `allow_unverified_launcher`, so the rule would never admit it. No unit runs the launcher
+   before `adopt`, and `adopt` applies the rule (re-promote or refuse) when it rewrites the
+   unit.
+3. `adopt` later finds the launcher there and only rewrites the unit.
+
+### First pointer
+
+On a host with no `current` and no `switch.json`, `switch` creates `current` as a symlink to
+`releases/<to>` (steps 2 and 3 of the write order), writes **no record**, and the result is not
+rollback-able: there is no `from`. The next `switch` has a `from` and records as usual. The first
+pointer's launcher bootstrap installs **the target's** `releases/<to>/bin/bh` as the launcher
+(which is also the binary the wrapper ran, rule 1 above).
+
+A host with a `switch.json` but no `current` is not a first pointer: `switch` refuses, because
+`current` is neither `from` nor `to` (that row of the reconcile table is reported, never
+repaired).
+
+### Manual confirm
+
+In sub-epic A, `bh host runtime confirm`, a thin wrapper over `bh-host-launch confirm`, confirms a
+pending manual switch by hand. The automatic gate that confirms or rolls back on its own belongs to
+sub-epic B. Manual confirm applies the same launcher rule as every promotion, so in sub-epic A
+(every seal unverified, no `allow_unverified_launcher`) it records `confirmed` and moves
+`previous` but **skips the promotion** and writes no `promoted` marker; the bootstrap launcher
+stays.
+
+## The seal: `releases/<v>/.bh-release`
+
+A JSON object, `format: 1`, written last and atomically (temporary file in the same directory,
+`fsync`, rename). Schema: `release-seal-v1.schema.json`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `format` | `1` | Seal format. A reader that sees another number treats the release as unsealed. |
+| `version` | string | The release version; equals the directory's `<v>`. |
+| `wire_release` | string | The wire release the payload speaks. |
+| `measured_digest` | 64 hex digits | Measured digest of the staged `beadhive/` payload, computed by the **current** release's code, equal to the catalog row's `measured_digest`. |
+| `artifact_sha256` | 64 hex digits | sha256 of the installed artifact (the platform wheel), equal to the catalog's digest for that artifact. |
+| `target` | string | Platform target of the artifact. |
+| `artifact_verified` | boolean | `false` while per-artifact catalog rows do not exist. Frame adoption and rollout refuse `false`. |
+| `allow_unverified_launcher` | boolean, optional | `true` when a non-frame host adopted with `--allow-unverified-launcher`. Absent means `false`. |
+| `extras` | array of strings | Sorted, unique pip extras installed; carried to the next release's install. |
+| `catalog_row` | object or `null` | The catalog row the staging check matched, as the stager recorded it; `null` on a host with no catalog. |
+| `sealed_at` | timestamp | When the seal was written. |
+
+Timestamps everywhere in this contract are RFC 3339 UTC with whole seconds and a trailing `Z`
+(`2026-12-04T19:30:00Z`).
+
+## `switch.json`
+
+One record: the in-flight switch, or the last finished one. It is replaced whole, never edited in
+place. Schema: `switch-v1.schema.json`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `format` | `1` | A launcher that sees another number runs `current` and does not roll back. |
+| `nonce` | 32 lowercase hex digits | 128 random bits, fresh for every switch. With `state`, the compare-and-set key. |
+| `from` | version | The release `current` named before the switch. |
+| `to` | version | The release the switch points `current` at. |
+| `started_at` | timestamp | When the switch was recorded. `gate_s` is measured from it. |
+| `gate_s` | integer, at least 1 | The gate window, copied from `runtime.json` when the switch starts. |
+| `attempt.n` | integer, at least 0 | Attempts the launcher has opened. `0` means none. |
+| `attempt.ready` | `null`, `"ready"` or `"load-inconclusive"` | What the open attempt's daemon reported. Cleared to `null` when an attempt opens. |
+| `failures` | integer, at least 0 | Unplanned exits of the new release counted since the switch. |
+| `state` | string | One of the four states below. |
+| `reason` | string or `null` | Why the state was entered. |
+| `held_since` | timestamp | Present only in state `held`: when the switch entered `held`. `held_max` is measured from it. |
+
+Readers ignore unknown keys inside a known `format`.
+
+### States
+
+| State | Meaning | Left by |
+| --- | --- | --- |
+| `pending` | Switched; the gate is running. `reason` is `null`. | pass: `confirmed`; fail: `rolled-back`; `gate_s` elapsed while inconclusive: `held`, reason `gate-timeout` |
+| `held` | The gate was inconclusive past `gate_s` (reason `gate-timeout`), or a rollback was refused by the config check (reason `rollback-refused`). The new release keeps running. `reason` and `held_since` are required. | the gate completing (not after `rollback-refused`); `confirm`; `rollback` |
+| `confirmed` | Done; `previous` is `from`. `reason` is `null`. | the next switch |
+| `rolled-back` | `current` is `from` again. `reason` is required. | the next switch |
+
+### Reasons
+
+| Reason | Only in state | Meaning |
+| --- | --- | --- |
+| `aborted` | `rolled-back`, with `attempt.n` = 0 | The writer died after recording `pending` and before flipping `current`, or the launcher flipped back before any attempt opened (the record may have been `pending` or `held`); the switch never ran. Written by reconcile. The one rollback pull may retry. |
+| `unrecorded-rollback` | `rolled-back`, with `attempt.n` >= 1 | A rollback flipped `current` back but could not record it (unwritable state); reconcile records it once the record is writable. |
+| `gate-timeout` | `held` | `gate_s` elapsed with the gate still inconclusive. Written by `bh-host-launch hold`. |
+| `operator-rollback` | `rolled-back` | The operator's own `rollback`. |
+| `rollback-refused` | `held` | The rollback-target check refused. Terminal until the operator acts; the gate does not re-run. |
+| `crash-loop` | `rolled-back` | `failures` reached `max_failures` by crashes or non-zero exits. |
+| `startup-hang` | `rolled-back` | `failures` reached `max_failures` by ready timeouts or liveness hangs. |
+
+Other gate failure causes (an explicit HQ refusal of the new release's beat, a local ready
+regression, a conformance regression) also write `rolled-back` with a kebab-case reason. Their
+spellings are fixed by the gate beads (`bh-7r6859`); the schema
+accepts any kebab-case string there, and a reader must not fail on a reason it does not know.
+`pending` and `confirmed` always carry `reason: null`.
+
+### Compare-and-set
+
+Every transition is compare-and-set. A writer takes the exclusive `switch.lock`, reads
+`switch.json`, checks that `state` and `nonce` are what it read earlier (what it decided on), and
+writes only then; otherwise it writes nothing and re-evaluates. The launcher's rollback and the
+daemon's confirm (which runs `bh-host-launch confirm`) therefore cannot both win. A new switch
+writes a fresh `nonce`, and is refused
+unless the current record is `confirmed` or `rolled-back` (or absent).
+
+## Write order
+
+The writer holds `switch.lock`. A switch from `from` to `to`:
+
+1. Write `switch.json` as `{state: pending, from, to, nonce, attempt: {n: 0, ready: null},
+   failures: 0, …}` to `switch.json.new`, `fsync` the file, rename it over `switch.json`.
+2. Create `current.new` as a symlink to `releases/<to>` and `rename("current.new", "current")`.
+3. `fsync` the directory `$BH_HOME`.
+
+The pointer primitive also flushes `$BH_HOME` right after step 1's rename, so the record's rename
+is durable before the pointer's can be.
+
+`fsync` means `fsync(2)` on Linux and `fcntl(F_FULLFSYNC)` on macOS, where plain `fsync` does not
+flush the drive cache (when `F_FULLFSYNC` fails with `ENOTSUP`, `EINVAL` or `ENOTTY`, a filesystem
+that does not support it, plain `fsync`; any other error, `EIO` included, is a failure). The same
+applies to every file and directory fsync in this contract.
+
+Every later transition uses the same order: **record first, then pointer.** `rolled-back` is
+written before `current` moves back to `from`; `confirmed` is written before `previous` moves to
+`from`. `previous` moves through `previous.new` and a rename, with the same directory `fsync`. A
+crash can therefore leave the record ahead of the pointers, never behind.
+
+`confirm` is four steps, each fsynced: (1) record `confirmed`; (2) move `previous` to `from`; (3)
+**promote the launcher**: copy the release's `bin/bh` to `launcher/bh-host-launch.new`, hard-link
+the installed `bh-host-launch` to `bh-host-launch.previous` (through `bh-host-launch.previous.new`
+and a rename), then rename the new file over `bh-host-launch`, so a launcher is in place at every
+step; (4) write `launcher/promoted` (the record's `nonce`, 32 hex digits, no newline) through
+`launcher/promoted.new` and a rename. A crash after (1) is repaired by the `confirmed` row of the
+reconcile table; a crash during (3) leaves the old launcher in place (`.previous` may already be a
+second link to it, and a leftover `.new` is replaced by the next writer); a crash after (3) and
+before (4) leaves `promoted` stale, so the `confirmed` row promotes again, which is idempotent. When
+`launcher/bh-host-launch` already equals `current/bin/bh` byte for byte, the re-promotion skips the
+copy and the renames and only writes the marker.
+
+**Promotion is recorded per nonce.** `launcher/promoted` holds the nonce of the switch whose
+launcher is installed. The `confirmed` row promotes only when `launcher/promoted` is absent or
+holds a different nonce than the record, `current` is sealed, and the seal passes the rule
+`confirm` itself applies (`artifact_verified` is true, or `allow_unverified_launcher` is true on a
+non-frame host). It is skipped in the "neither `from` nor `to`" row. `launcher-restore` puts
+`bh-host-launch.previous` back and writes the record's current nonce into `launcher/promoted`, so
+neither the next start nor a `reconcile` call undoes the restore; the next `confirm` promotes
+again. With no record, or an unreadable one, there is no nonce to write, so `launcher-restore`
+writes no marker.
+
+`rename(2)` replaces a symlink atomically on Linux and macOS.
+
+## Reconcile
+
+On every launcher start, under `switch.lock`, before anything else, the pointers are made to
+agree with the record. Every other reader (`status`, the daemon, the config freeze, the fleet
+guard) applies the same table; a reader that is not the launcher and finds a record to repair
+calls `bh-host-launch reconcile`, which takes `switch.lock` and repairs it; the reader itself
+writes nothing.
+
+| Record | Pointers found | Action |
+| --- | --- | --- |
+| `rolled-back` | `current` is not `from` | `current` := `from` |
+| `confirmed` | `previous` is not `from` | `previous` := `from` |
+| `pending` or `held`, `attempt.n` = 0 | `current` = `from` | The switch never happened. Record `rolled-back`, reason `aborted` (a `held` record included: operator decision, 2026-12-05). |
+| `pending` or `held`, an attempt opened (`attempt.n` > 0) | `current` = `from` | A rollback's flip landed but its record did not. Record `rolled-back`, reason `unrecorded-rollback`, once the record is writable. |
+| `pending` or `held` | `current` = `to` | A switch in progress; nothing to fix. |
+| any state | `current` is neither `from` nor `to` | Someone moved `current` by hand. **Report, do not repair:** `status` prints `inconsistent`, no pointer or record is written, and readers treat a `pending` or `held` record as unconfirmed. |
+
+A `rolled-back` or `confirmed` record whose `current` is neither `from` nor `to` is in the
+"neither" row too: that row wins over the `rolled-back` and `confirmed` rows, so nothing points
+`current` back over a hand-made change.
+
+**Unwritable state.** Applies to an **unconfirmed** switch only (`pending` or `held`). If
+`switch.json` cannot be written (disk full, read-only), the launcher flips `current` to `from` when
+`from` is sealed and runs it, logging the reason; otherwise it runs `current`. It never flips
+while the switch is `held` with reason `rollback-refused`, because `from` cannot read the config.
+The record then still says `pending` or `held` with `current` = `from`, which reconcile reads as
+`aborted` when `attempt.n` = 0 (third row) and as `unrecorded-rollback` otherwise (fourth row).
+
+### Unreadable record: fail closed
+
+A `switch.json` that does not parse, is not an object, or has a `format` this reader does not know
+is **unreadable**, and an unreadable record is treated as an unconfirmed switch:
+
+- the config freeze and the fleet guard treat it like `pending` (host-partition writes and new
+  fleet keys are refused);
+- a new `switch` refuses;
+- `status` says the record is unreadable and prints the recovery: check which release `current`
+  names, then move `switch.json` aside (for example to `switch.json.bad`) to mean "no switch", or
+  run `$BH_HOME/launcher/bh-host-launch reconcile` once `launcher-restore` has put a launcher
+  there that understands the format. Those are the only two ways out: `confirm` (like every other
+  write subcommand) refuses an unreadable record, so it cannot be the repair;
+- the launcher runs `current` and does not roll back, with the same capped exponential backoff it
+  uses outside a switch.
+
+Nothing repairs an unreadable record automatically. A **missing** `switch.json` is not unreadable:
+it means no switch is in flight.
+
+## `bh-host-launch` subcommands
+
+The pointer primitive is a library module (`crates/beadhive/src/runtime/`) that the launcher
+(sub-epic B) reuses, run by hand or by a wrapper as `bh-host-launch <subcommand>`: the shim binary
+recognises that name by `argv[0]` (also `bh-host-launch.previous`) before the payload `ENTRIES`
+and runs no payload. It reads and writes only the invoking account's `$BH_HOME` (and reads the
+HOST config, below), does no HQ, network or catalog I/O, and never runs as root: with an
+effective uid of 0 every subcommand but `help` refuses (exit 1). Unix only:
+Windows refuses until it has a pointer-file encoding.
+
+| Subcommand | Does |
+| --- | --- |
+| `status` | Reads the record, the pointers, the releases (sealed or why not), the launcher and `runtime.json`, and reports the reconcile row. **Writes nothing and takes no lock**; when the row needs a repair it says so, and the `bh host runtime status` wrapper runs `reconcile`. |
+| `switch <v>` | Refuses an unreadable record or an unconfirmed one (`pending`, `held`), an unsealed `<v>`, a record without `current`, the "neither" row, and a row that needs a repair (run `reconcile` first). `<v>` already `current` is a no-op. Otherwise the write order above, with `gate_s` from `runtime.json`; with no `current` and no record, the first pointer. |
+| `rollback [--reason R]` | `pending` or `held` with `current` = `to` only, `from` sealed. Takes `switch.lock` to decide, **releases it**, runs `from`'s `bh config validate` (below), takes it again and writes only if `state`, `nonce` and `current` are unchanged: `rolled-back` with reason `R` (default `operator-rollback`; never `gate-timeout`, `rollback-refused`, `aborted` or `unrecorded-rollback`), then `current` := `from`. A `confirmed` switch is not rolled back: switch to `previous` instead. |
+| `confirm` | `pending` or `held` (any reason) with `current` = `to`: the four steps of the write order. |
+| `hold [--reason R]` | `pending` → `held` with `R` (`gate-timeout`, the default, or `rollback-refused`) and `held_since` = now. `held`, `gate-timeout` → `held`, `rollback-refused` keeps `held_since` (the switch never left `held`). The same reason again is a no-op; `rollback-refused` → `gate-timeout` is refused (terminal until the operator acts). |
+| `prune [--dry-run] [--reference-release V]...` | Refuses an unreadable or unconfirmed record, and a `current` or `previous` that exists but is not a `releases/<v>` link (it could name any release). Keeps `current`, `previous`, an unconfirmed `from`/`to`, every `--reference-release` and the newest `keep` of the rest, **newest by PEP 440 version order**; skips unsealed directories (and sealed ones with a `<v>.installing` marker) and any whose `.inuse` exclusive lock is taken. It deletes the seal first, then the directory, so a crash leaves an unsealed directory that the next install starts over. |
+| `reconcile` | Applies the reconcile table under `switch.lock`, then the `confirmed` row's promotion. An unreadable record and the "neither" row are refused (exit 1) and nothing is written. |
+
+**Compare-and-set from a caller.** `switch`, `rollback`, `confirm` and `hold` take `--nonce N` and
+`--state S`: the record must still have that nonce and state, or nothing is written and the exit
+code is 3. Without them the subcommand decides on what it reads under the lock.
+
+**Exit codes**, which wrappers branch on: 0 done or nothing to do; 1 refused, nothing written
+(including an unreadable record and the "neither" row); 2 usage; 3 compare-and-set conflict; 4
+rollback refused by the config check (the switch is now `held`, `rollback-refused`); 5 a frame
+host (the operation belongs to the rollout flow); 74 a file operation failed. Every subcommand
+takes `--json` for a machine-readable result on stdout; a `rollback`'s child output goes to
+stderr.
+
+**The rollback-target check** is `releases/<from>/bin/bh config validate`, the one subprocess,
+bounded by `--check-timeout` (default 120 s; past it the child is killed). Its exit code reads as
+the ADR's Decision 13 contract: 0 passes; 1 refuses **only from a release that has the
+contract**; 75, any other non-zero, a signal, a timeout or a failure to start is inconclusive and
+the rollback proceeds with a warning. The first release with the contract is a constant in the
+crate (`CONTRACT_SINCE`), unset until the release that ships sub-epic B's exit codes is known;
+until then every `from` is older than the contract, so exit 1 is inconclusive too.
+
+**Frame hosts.** `switch` and `rollback` refuse (exit 5) on a host with a frame grant. With no HQ
+I/O, the grant is recognised by its local enrolment marker: a non-empty `host.frame_id` in the
+HOST config (`$BH_CONFIG`, else `$BH_HOME/config.yaml`), the marker the payload's own
+`beadhive.host.frame_binding` reads. A HOST config that exists but cannot be read counts as a
+frame (fail closed). `prune` must keep the grant's reference release, which only HQ knows, so on
+a frame it refuses unless the caller (the `bh host runtime prune` wrapper, which reads the grant)
+passes it with `--reference-release`. `status`, `confirm`, `hold` and `reconcile` run on a frame;
+the launcher bootstrap never does.
+
+## Operator verbs
+
+`bh host runtime` (sub-epic A, `bh-vukgy5`) is the operator surface. All of it acts on the
+invoking account's `$BH_HOME` and needs no `sudo`.
+
+| Verb | Does |
+| --- | --- |
+| `stage <v> [--extra E]... [--wheel W]` | Python. Builds and seals `releases/<v>` (below). |
+| `status [--json]` | Reads the state through the Python reader; a record that needs a repair is repaired by `bh-host-launch reconcile` first. Then runs `bh-host-launch status`. |
+| `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). |
+
+The five wrappers decide nothing and write nothing: they find the program by the bootstrap rule
+above (the launcher, else once the `bin/bh` of `current`'s release or of the switch target),
+run it with stdio inherited, and exit with its code. The fallback runs only a **sealed**
+release. With nothing to run, `switch`, `confirm`, `rollback` and `prune` refuse (exit 1);
+`status` prints what the reader sees and exits 0.
+On a frame, `prune` needs the grant's reference release; no local copy of the grant exists, so
+the operator passes it with `--reference-release` and the native side refuses without it. The
+wrappers are deleted when the native-ownership table (`bh-fplzbl`) routes these operations to the
+native front door (Rust ADR A13); until then the catalog marks every `bh host runtime` operation
+`privileged`, so the native front door delegates them.
+
+`stage <v>`, in order, refusing with nothing sealed:
+
+1. `<v>` must be a canonical release version. A sealed `releases/<v>` is a no-op (exit 0) and is
+   never removed or rebuilt: a `<v>.installing` marker beside a seal (a stage that died after
+   sealing, since the seal is written last) is only removed.
+2. Free space under `releases/` must be at least twice the size of the previous release (the one
+   `current` names, else the newest sealed one).
+3. It takes `<v>.lock` (exclusive, not waited on: a concurrent stage of `<v>` is refused), creates
+   `<v>.installing`, and removes an unsealed `releases/<v>` left by an interrupted build. It
+   refuses instead, removing nothing, when that version is `current`, `previous` or the switch
+   record's `from` or `to`, when `current` or `previous` is not a `releases/<v>` link (it could
+   name this directory), when the record is unreadable, when a `.bh-release` exists but does not
+   read as a known seal, or when a process holds its `.inuse` (a non-blocking exclusive `flock`
+   fails). The leftover is removed here, before the catalog and fetch steps run.
+4. The catalog. On a frame, `bh host release-check <v>` must admit it. On an `hq.route: api` host,
+   the release catalog must hold exactly one active digest for `<v>`; a catalog that cannot be
+   read refuses. Any other host has no catalog: the seal records `catalog_row: null` and staging
+   warns that nothing was verified against one.
+5. The artifact is this host's **platform wheel** of `<v>` (from PyPI, or `--wheel`); a pure
+   wheel is refused, because its `bin/bh` cannot run `bh-host-launch`. Its sha256 must equal any
+   digest the catalog holds for that file. Today the catalog holds only the pure wheel's, so the
+   platform wheel is unverified and staging warns.
+6. `uv venv --python 3.12 releases/<v>`, then `.inuse`, then `uv pip install` of
+   `beadhive[<extras>] @ <the wheel>` with `UV_COMPILE_BYTECODE=1`. The extras are the current
+   seal's plus any `--extra`.
+7. The measured digest of the staged `beadhive/` files, computed by the running (current)
+   release's code from the staged dist-info's `RECORD`, must equal the catalog row's. Nothing
+   staged has run yet.
+8. `releases/<v>/bin/bh config validate`, read by the same rule as the rollback-target check: 0
+   passes; 1 is a schema refusal, and refuses, only from a release that has the exit-code
+   contract (`<v>` at or after `CONTRACT_SINCE`, one value in Rust `check.rs` and Python
+   `host_runtime_stage.py`, held equal by a test). Until sub-epic B sets it, exit 1 is
+   inconclusive too. Inconclusive (that exit 1, 75, a shim refusal such as 70, a signal, a
+   timeout of 120 s) continues with a warning.
+9. The seal (mode 0644), atomically, with `artifact_verified: false`; then the marker is removed.
+
+A refusal after step 3 removes the tree that stage built, and its marker. `stage` writes only
+under `releases/`: never `switch.json`, `current`, `previous` or `launcher/`.
+
+## `runtime.json`
+
+Runtime settings, outside the strict config so no rollback target can refuse them. Every key is
+optional and has the default below; an absent or empty file means all defaults; unknown keys are
+ignored. Values are read when used, and the switch copies `gate_s` into `switch.json`. Schema:
+`runtime-v1.schema.json`.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `keep` | integer, at least 0 | `3` | Newest releases prune keeps, besides the protected ones. |
+| `gate_s` | integer, at least 1 | `600` | Seconds a pending switch may stay inconclusive before it is `held`. |
+| `ready_timeout_s` | integer, at least 1 | `120` | Seconds an attempt has to report ready, and the liveness window after. |
+| `max_failures` | integer, at least 1 | `3` | Unplanned exits of an unconfirmed release before the launcher rolls back. |
+| `held_max` | integer, at least 1 | `3600` | Seconds `held` may last before the daemon raises an alert. Alert only; nothing changes. |
+| `frame_evidence.in_process` | boolean | `false` | Run beat, renew and conformance inside the daemon. |
+| `rollout.pull` | boolean | `false` | Pull and stage a rollout target from HQ. |
+| `rollout.max_unavailable` | integer, at least 1 | `1` | Frames the rollout loop takes out of service at a time. |
+
+A value of the wrong type or out of range is treated as absent for that key (the default applies).
+The reader **logs each such value, naming the key, every time it reads the file**, and `status`
+reports it; it never blocks a rollback. If the file does not parse, is not a JSON object, or has a
+`format` other than `1`, the whole file is ignored the same way (every default applies, logged and
+reported, never blocking). Top-level `format` is optional: when present it must be `1`, and
+absent means `1`.
+
+## Tests that use this contract
+
+`tests/test_host_runtime_spec.py` validates every example against its schema (valid pass, invalid
+fail), checks the documented defaults against the schema's, and checks this page names every
+state, reason, file and knob. The Rust pointer primitive (the only writer) and the Python reader
+load the same schemas and examples. The cross-language contract test is
+[`reconcile-cases.json`](schemas/host-runtime/reconcile-cases.json): one checked-in table of fixture
+trees (a `switch.json` or raw text, the `current` and `previous` links) with the reconcile row and
+`unconfirmed` flag each must classify to, including the unreadable shapes `serde_json` refuses
+(number overflow, lone surrogates, nesting of 128 levels or more). The Rust test builds every tree
+and checks `status`'s row against it; the Python test builds the same trees and checks the reader
+against it, and, when `BH_HOST_LAUNCH_BIN` names a freshly built `bh`, also runs the real
+`bh-host-launch status --json` on each and a live `read()` repair through `reconcile`. Each side is
+held to the file, so the two agree. One residual is accepted and not fixed: integers and decimals
+within about one ulp of the `f64` maximum may classify differently between Python and Rust,
+because `serde_json` is built without `float_roundtrip`. A `switch.json` or pointer that exists
+but cannot be opened (a directory, no permission) is unreadable on both sides, never an I/O
+error. A Python reader reads under a shared `switch.lock`, retried
+without blocking for a bounded time; past that it reads unlocked (`Classification.locked` says
+which), which is allowed because the frozen answer depends on the record alone, and the pointers
+are read before the record. The reader's repair requests go only through `reconcile` (ADR Decision
+9).
+
+The patterns anchor with `^` and `$`, and Python's `re.search` lets `$` match before a trailing
+newline, so every pattern-checked string (version, timestamp, digest, nonce) also carries a
+`not: {pattern: "\\s"}` guard; Rust and Python therefore agree on `"0.45.0\n"`.

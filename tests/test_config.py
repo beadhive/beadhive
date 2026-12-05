@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from beadhive import config, home_migration
+from beadhive import config, config_paths, home_migration
 from beadhive.run import run
 
 _CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -574,3 +574,62 @@ def test_cli_invocation_triggers_the_stale_schema_version_warning(caplog):
 
     assert result.exit_code == 0
     assert any("config_schema_version_stale" in r.message for r in caplog.records)
+
+
+def test_env_reuse_follows_every_environment_change(monkeypatch):
+    """`_env` reuses the last settings only for the identical environment and class (bh-cxjk7)."""
+    monkeypatch.setenv("BH_ROLE", "first")
+    monkeypatch.delenv("WS_ROLE", raising=False)
+    assert config._env("role") == "first"
+    assert config._env("role") == "first"
+
+    monkeypatch.setenv("BH_ROLE", "second")
+    assert config._env("role") == "second"
+    monkeypatch.setenv("BH_ROLE", "")
+    assert config._env("role") is None
+    monkeypatch.setenv("WS_ROLE", "old")
+    assert config._env("role") == "old"
+    monkeypatch.delenv("WS_ROLE")
+    assert config._env("role") is None
+    monkeypatch.setenv("BH_ROLE", "third")
+    assert config._env("role") == "third"
+    # A variable the field does not read still counts: the key is the whole environment.
+    monkeypatch.setenv("BH_CXJK7_UNRELATED", "1")
+    assert config._env("role") == "third"
+
+
+def _settings_api(settings_class):
+    """A stand-in for the config facade that ``config_paths.env`` reads its collaborators from."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(_Env=settings_class, _warning=lambda *a, **k: None, __name__="fake")
+
+
+def test_env_reuse_honours_a_different_settings_class(monkeypatch):
+    monkeypatch.setenv("BH_ROLE", "real")
+    monkeypatch.delenv("WS_ROLE", raising=False)
+
+    class Patched(config._Env):
+        def model_post_init(self, context):
+            object.__setattr__(self, "role", "patched")
+
+    assert config_paths.env(_settings_api(config._Env), "role") == "real"
+    assert config_paths.env(_settings_api(Patched), "role") == "patched"
+    assert config_paths.env(_settings_api(config._Env), "role") == "real"
+
+
+def test_env_is_never_reused_for_settings_that_read_more_than_the_environment(
+    tmp_path, monkeypatch
+):
+    env_file = tmp_path / "bh.env"
+    env_file.write_text("BH_ROLE=from-file\n")
+    monkeypatch.delenv("BH_ROLE", raising=False)
+    monkeypatch.delenv("WS_ROLE", raising=False)
+
+    class FileBacked(config._Env):
+        model_config = {**config._Env.model_config, "env_file": str(env_file)}
+
+    api = _settings_api(FileBacked)
+    assert config_paths.env(api, "role") == "from-file"
+    env_file.write_text("BH_ROLE=edited\n")
+    assert config_paths.env(api, "role") == "edited"

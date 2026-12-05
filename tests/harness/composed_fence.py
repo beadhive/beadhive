@@ -50,6 +50,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,11 +61,14 @@ from harness.writer_fencing import (
     BD_SERVER,
     CAS,
     DOLT_CLI,
+    DOLT_QUIET_ENV,
     Cluster,
     Frame,
     HQUnreachable,
     Placement,
     Run,
+    Template,
+    port_free,
 )
 
 __all__ = [
@@ -223,6 +227,7 @@ def adopt(
     reclaim: bool = False,
     before_push: Callable[[], None] | None = None,
     attempts: int = 4,
+    clock: Callable[[], float] = time.monotonic,
 ) -> AdoptResult:
     """Placement-first, idempotent adopt step 2 (bh-cvk70 R3, bh-vje85 R2) on the composed fence.
 
@@ -231,7 +236,7 @@ def adopt(
     this node's guard is short of the full trigger set (bh-sieai R1: a frame short of them
     refuses to act as writer). Otherwise it commits the bump (+ reclaim) and pushes; a
     non-fast-forward rejection loops back to the data check."""
-    started = time.monotonic()
+    started = clock()
     result = AdoptResult("abandoned: retries exhausted")
     for attempt in range(1, attempts + 1):
         result.attempts = attempt
@@ -268,7 +273,7 @@ def adopt(
             result.outcome = "landed"
             result.reclaimed = reverting
             break
-    result.seconds = round(time.monotonic() - started, 3)
+    result.seconds = round(clock() - started, 3)
     return result
 
 
@@ -501,14 +506,14 @@ class SqlHQ(_Reachability):
                 )
             )
             self.port = free_port()
-            (self.root / "server.yaml").write_text(
-                f"data_dir: {self.root / 'data'}\n"
-                f"listener:\n  host: 127.0.0.1\n  port: {self.port}\n"
-            )
+            self._write_config()
+        elif not port_free(self.port):
+            self.rebind_port(free_port())  # taken while HQ was down (bh-i970d)
         env = {
             "PATH": os.environ.get("PATH", ""),
             "DOLT_ROOT_PATH": str(self.root / "dolt-root"),
             "HOME": str(self.root / "home"),
+            **DOLT_QUIET_ENV,
         }
         with (self.root / "server.log").open("a") as log:
             self.proc = subprocess.Popen(
@@ -532,6 +537,16 @@ class SqlHQ(_Reachability):
         if first:
             self._provision()
         return self
+
+    def _write_config(self) -> None:
+        (self.root / "server.yaml").write_text(
+            f"data_dir: {self.root / 'data'}\nlistener:\n  host: 127.0.0.1\n  port: {self.port}\n"
+        )
+
+    def rebind_port(self, port: int) -> None:
+        """Move a STOPPED HQ to ``port`` (bh-i970d: a template restore found its port taken)."""
+        self.port = port
+        self._write_config()
 
     def down(self) -> None:
         self.up = False
@@ -739,10 +754,11 @@ class GitHQ(_Reachability):
 
     mode = "git"
 
-    def __init__(self, root: Path, *, prefix: str = "fx"):
+    def __init__(self, root: Path, *, prefix: str = "fx", wall: Callable[[], float] = time.time):
         super().__init__()
         self.root = root
         self.prefix = prefix
+        self.wall = wall  # epoch seconds for the advisory ``expires_at`` hint
         self.repo = root / "hq.git"
         self.work = root / "hq-work"
         self._parked = root / "hq.git.down"
@@ -803,8 +819,8 @@ class GitHQ(_Reachability):
             host_id=writer,
             label=writer,
             epoch=epoch,
-            adopted_at=now_stamp(),
-            expires_at=now_stamp(time.time() + 1800),
+            adopted_at=now_stamp(self.wall()),
+            expires_at=now_stamp(self.wall() + 1800),
         ).to_record()
 
     def place(
@@ -927,12 +943,23 @@ class Director:
 
     Staleness is the HQ server's own clock on the placed frame's session row (bh-wtsrc). Only
     staleness the director OBSERVED while HQ was reachable counts, on its monotonic clock, so an
-    HQ outage never makes every frame look dead the moment HQ returns."""
+    HQ outage never makes every frame look dead the moment HQ returns.
 
-    def __init__(self, hq: SqlHQ, failover_after: float, hive: str = "hive"):
+    ``clock`` is the director's monotonic clock (real by default; a test passes
+    ``FakeClock.monotonic`` and advances it instead of sleeping, bh-qwbrz)."""
+
+    def __init__(
+        self,
+        hq: SqlHQ,
+        failover_after: float,
+        hive: str = "hive",
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self.hq = hq
         self.failover_after = failover_after
         self.hive = hive
+        self.clock = clock
         self.observed_since: float | None = None
         self.last_seen: float | None = None
         #: A gap between two successful observations longer than this is an unobserved window
@@ -944,7 +971,7 @@ class Director:
     def due(self) -> bool:
         placed = self.hq.placement(self.hive).writer
         staleness = self.hq.staleness(placed) if placed and self.hq.up else None
-        now = time.monotonic()
+        now = self.clock()
         if staleness is None:
             self.observed_since = self.last_seen = None
             return False
@@ -960,11 +987,19 @@ class Director:
         return placed
 
 
-def _renew_loop(port: int, frame: str, password: str, interval: float, stop: str) -> None:
+def _renew_loop(
+    port: int,
+    frame: str,
+    password: str,
+    interval: float,
+    stop: str,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
     """A frame's liveness loop (module scope: spawn target). A no-op UPDATE; the operator
     trigger stamps server UTC. Dies with the frame (``Renewer.kill``). The stop signal is a
     plain file, not a multiprocessing Event: SIGKILLing a process parked in ``Event.wait``
-    leaves the Event's lock held and the controller's later ``set()`` deadlocks (measured)."""
+    leaves the Event's lock held and the controller's later ``set()`` deadlocks (measured).
+    ``sleep`` paces the cadence (picklable; real by default)."""
     import pymysql
 
     conn = None
@@ -987,20 +1022,28 @@ def _renew_loop(port: int, frame: str, password: str, interval: float, stop: str
                 if conn is not None:
                     conn.close()
             conn = None
-        time.sleep(interval)
+        sleep(interval)
 
 
 class Renewer:
-    """One spawned renewal process per frame (``harness.processes``)."""
+    """One spawned renewal process per frame (``harness.processes``). ``sleep`` paces the
+    child's cadence; it crosses a spawn boundary, so it must be picklable."""
 
-    def __init__(self, hq: SqlHQ, frame: str, interval: float):
+    def __init__(
+        self,
+        hq: SqlHQ,
+        frame: str,
+        interval: float,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
         from harness.processes import process_context
 
         ctx = process_context()
         self.stop_file = hq.root / f"renewer-{frame}-{uuid.uuid4().hex[:6]}.stop"
         self.proc = ctx.Process(
             target=_renew_loop,
-            args=(hq.port, frame, _FRAME_PASSWORD, interval, str(self.stop_file)),
+            args=(hq.port, frame, _FRAME_PASSWORD, interval, str(self.stop_file), sleep),
             name=f"renewer-{frame}",
             daemon=True,
         )
@@ -1161,9 +1204,75 @@ class World:
     cluster: Cluster
     hq: SqlHQ | GitHQ
     moves: MoveLog | None = None
+    #: The directory holding both ``cluster`` and ``hq``: what a template copies.
+    root: Path | None = None
 
     def __getitem__(self, name: str) -> Frame:
         return self.cluster[name]
+
+    # -- template rewind (bh-i970d) ---------------------------------------------------------
+    def stop_processes(self, *, discard: bool = False) -> None:
+        """Stop HQ and every frame in parallel; the files stay. ``discard``: see
+        :meth:`Cluster.stop_processes`."""
+        with ThreadPoolExecutor(2) as pool:
+            hq = pool.submit(self.hq.down)
+            self.cluster.stop_processes(discard=discard)
+            hq.result()
+
+    def start_processes(self) -> None:
+        """Restart HQ and every frame, then clear the Python-side caches."""
+        with ThreadPoolExecutor(2) as pool:
+            hq = pool.submit(self.hq.resume)
+            self.cluster.start_processes()
+            hq.result()
+        self.cluster.reset_caches()
+        self.hq._cut.clear()
+        self.hq._last = self._boot_placement
+        self.moves = MoveLog(self.cluster)
+
+    def snapshot(self) -> Template:
+        """:meth:`Cluster.snapshot` for the whole world: HQ stops and restarts with the frames,
+        and the template is ``root`` (cluster and HQ together)."""
+        if self.root is None:
+            raise RuntimeError("World.snapshot() needs World.root")
+        if isinstance(self.hq, SqlHQ):
+            # placement is autocommit DML: commit it so HQ's working set is clean at boot
+            self.hq._exec(("root", ""), "CALL DOLT_ADD('-A')")
+            self.hq._exec(("root", ""), "CALL DOLT_COMMIT('--allow-empty', '-m', 'fixture: boot')")
+        self._boot_placement = self.hq.placement()
+        self.stop_processes()
+        self._template = Template(self.root)
+        self._template.capture()
+        cl = self.cluster
+        self._saved = ({n: (dict(f.env), f.port) for n, f in cl.frames.items()}, self.hq_port)
+        self.start_processes()
+        return self._template
+
+    @property
+    def hq_port(self) -> int | None:
+        return getattr(self.hq, "port", None)
+
+    def restore(self) -> dict[str, float]:
+        """Rewind to :meth:`snapshot` (stop, copy back over ``root``, restart). Returns the
+        phase timings in seconds; ``total`` is the whole rewind."""
+        template = getattr(self, "_template", None)
+        if template is None:
+            raise RuntimeError("restore() without snapshot()")
+        timings: dict[str, float] = {}
+        started = time.monotonic()
+        self.stop_processes(discard=True)  # the copy below replaces every file
+        timings["stop"] = round(time.monotonic() - started, 3)
+        template.restore(timings)
+        frames, hq_port = self._saved
+        for name, (env, port) in frames.items():
+            self.cluster.frames[name].env, self.cluster.frames[name].port = dict(env), port
+        if hq_port is not None:
+            self.hq.port = hq_port
+        mark = time.monotonic()
+        self.start_processes()
+        timings["start"] = round(time.monotonic() - mark, 3)
+        timings["total"] = round(time.monotonic() - started, 3)
+        return timings
 
 
 @contextlib.contextmanager
@@ -1196,7 +1305,7 @@ def composed_world(
         with cluster:
             first = writer or next((n for n, k in frames if k != DOLT_CLI), frames[0][0])
             install(cluster, first)
-            world = World(cluster, hq)
+            world = World(cluster, hq, root=root)
             world.moves = MoveLog(cluster)
             yield world
     finally:
@@ -2009,11 +2118,13 @@ class _Driver:
         return steps
 
 
-def run_schedule(world: World, seed: int, *, length: int = 6) -> Schedule:
+def run_schedule(
+    world: World, seed: int, *, length: int = 6, clock: Callable[[], float] = time.monotonic
+) -> Schedule:
     """Run one seeded schedule of ``length`` random events, recover, and check every invariant.
 
     The caller owns the checkpoint/rewind around it (:func:`rewind_world`)."""
-    started = time.monotonic()
+    started = clock()
     world.moves = MoveLog(world.cluster)
     driver = _Driver(world, seed, length)
     try:
@@ -2023,7 +2134,7 @@ def run_schedule(world: World, seed: int, *, length: int = 6) -> Schedule:
         driver.schedule.result = check_invariants(world, acknowledged=driver.schedule.acknowledged)
     except Exception as exc:  # a harness failure is recorded with its seed, never swallowed
         driver.schedule.error = f"{type(exc).__name__}: {exc}"[:2000]
-    driver.schedule.seconds = round(time.monotonic() - started, 2)
+    driver.schedule.seconds = round(clock() - started, 2)
     return driver.schedule
 
 

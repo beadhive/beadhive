@@ -1,4 +1,20 @@
-"""Committed, ordered fleet configuration in the dedicated Dolt config database."""
+"""Committed, ordered fleet configuration in the dedicated Dolt config database.
+
+Publication and its ambiguous-commit recovery go through the HQ storage port (bh-x7xtc,
+``docs/design/hq-storage-port-adr.md``): :func:`publish_documents` is one
+``CommittedHistory.publish`` of a :func:`publication_changes` change set, and
+:func:`confirmed_publication` is ``lookup_publication`` by the immutable publication UUID. The
+Dolt adapter (``beadhive_hq_storage_dolt.DoltConfigHistory``, composed by
+:func:`beadhive.hq_storage_composition.config_history`) owns those statements. Root keeps the
+domain: document validation, beadyard identity, storage version, the host floor, and the
+committed reads that verify a head (they still run root SQL on a reader cursor, because
+``hq_sql_runtime``'s combined read hands its own cursor to :meth:`committed_snapshot_at`).
+
+Strict recovery (ADR section 2, rule 4): ``Unknown`` is ``PublicationUnknown`` carrying the
+ORIGINAL publication UUID and parent. ``NotConfirmed`` never authorises reissuing it, minting a
+new UUID, or retrying against a refreshed parent. Initial seeding into the empty schema
+(:meth:`SqlFleetConfigRevisionStore.initialize_snapshot`) is the separate bh-4shu3 contract.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 import tomllib
 import uuid
@@ -15,20 +32,41 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 
+from beadhive_hq_storage import (
+    Applied,
+    ChangeSet,
+    CommittedHistory,
+    Confirmed,
+    Conflict,
+    IntegrityViolation,
+    InvalidRequest,
+    NotProvisioned,
+    OperationId,
+    Revision,
+    StorageError,
+    Unknown,
+)
+
+from . import config_publish_signal
 from .beadyard_identity import (
     DOCUMENT_PATH,
     BeadyardIdentityError,
     parse_document,
     validate_publication_identity,
 )
+from .dolt_server_version import refuse_unsupported_dolt_version
 from .hq_document_validation import (
+    FLEET_JSON_PATH,
     DocumentValidationError,
+    check_publication_plugin_settings,
     validate_documents,
     validate_documents_memoized,
     validate_repair_carrier,
+    with_fleet_json,
 )
 from .hq_sql_deadline import flock_until
 from .hq_sql_transport import FnoxBroker, SqlTransportError, connect
+from .hq_storage_composition import runtime_statements
 from .modules.config.domain.ports import (
     FleetConfigDocument,
     FleetConfigSnapshot,
@@ -77,7 +115,7 @@ MAX_BYTES = 4 * 1024 * 1024
 _COMMITTED_CACHE: dict[tuple, tuple] = {}
 _COMMITTED_CACHE_LIMIT = 16
 PATH = re.compile(
-    r"beadyard\.json|fleet\.yaml|workspace(?:-[A-Za-z0-9_-]+)?\.toml|allowed_signers|"
+    r"beadyard\.json|fleet\.yaml|fleet\.json|workspace(?:-[A-Za-z0-9_-]+)?\.toml|allowed_signers|"
     r"hosts/[A-Za-z0-9_-]+\.yaml|"
     r"hives/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.yaml"
 )
@@ -88,17 +126,46 @@ class SqlConfigError(ValueError):
 
 
 class SqlConfigUnavailable(SqlConfigError):
-    """The reader could not be reached (connect failure or deadline): transient, so a command
-    may retry or serve the elected-tenure cache (:mod:`beadhive.hq_tenure_cache`, bh-kjxe9).
-    Every other :class:`SqlConfigError` means HQ answered and refused, and fails closed."""
+    """The verified config reader could not be reached or answered (transient, bh-kjxe9).
+
+    Only this subclass is retried and only it may degrade to a cached verified snapshot (the
+    bounded-age hive-local copy, or the elected-tenure cache of :mod:`beadhive.hq_tenure_cache`
+    where it is on). Verification refusals (rollback, fork, schema, identity, digest) stay
+    plain :class:`SqlConfigError` and fail closed at once.
+    """
+
+
+#: Bounded retry of a transient config read (bh-kjxe9): attempts in total, first backoff.
+#: The backoff doubles per retry (0.25 s, then 0.5 s), so a dead reader costs at most
+#: 0.75 s of sleep on top of the per-attempt connection deadline.
+CONFIG_READ_ATTEMPTS = 3
+CONFIG_READ_BACKOFF_S = 0.25
+#: Process-level degraded snapshot per pinned binding: once a hive-local read has fallen back,
+#: later reads in the same command reuse it until its age bound instead of retrying again.
+_DEGRADED: dict[tuple, FleetConfigSnapshot] = {}
+_degraded_warned: set[tuple] = set()
+
+
+class SqlConfigDeadline(SqlConfigError):
+    """The caller's deadline was spent before the config write was sent; nothing was written."""
+
+
+def _require_time(deadline) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise SqlConfigDeadline("HQ config operation deadline exceeded before the write")
 
 
 class PublicationUnknown(SqlConfigError):
-    """DOLT_COMMIT may have succeeded; recover by immutable publication ID."""
+    """DOLT_COMMIT may have succeeded; recover by immutable publication ID.
 
-    def __init__(self, publication_id: str, expected_revision: str):
+    The port's ``Unknown`` for a config publication. ``reason`` is its ``Unknown.reason``
+    (``deadline`` / ``transport`` / ``commit``) when the port reported one, else ``None`` (the
+    commit acknowledged but its readback failed)."""
+
+    def __init__(self, publication_id: str, expected_revision: str, reason: str | None = None):
         self.publication_id = publication_id
         self.expected_revision = expected_revision
+        self.reason = reason
         super().__init__(
             "configuration publication acknowledgment unknown; recover exact "
             f"publication {publication_id} against original parent {expected_revision}"
@@ -159,6 +226,8 @@ def _kind(path):
         return "beadyard"
     if path == "fleet.yaml":
         return "fleet"
+    if path == FLEET_JSON_PATH:
+        return "fleet_json"
     if path.startswith("workspace"):
         return "workspace"
     if path == "allowed_signers":
@@ -170,8 +239,42 @@ def _kind(path):
     raise SqlConfigError("unsupported configuration document path")
 
 
+#: The carriers already proven valid, by (storage version, ordered document digest): the checks are
+#: a pure function of those, and one intake host check re-qualified the same committed revision
+#: 14 times, about 2 s of YAML parsing (bh-25fvb). Only a success is kept (the precedent is
+#: ``validate_documents_memoized``, bh-931we); the reads, the digest, witness and floor checks
+#: around it still run on every call. Bounded, oldest first out.
+_VALID_CARRIERS: dict[tuple[object, str], None] = {}
+_VALID_CARRIERS_MAX = 16
+_valid_carriers_lock = threading.Lock()
+
+
 def _validate_carrier(documents, *, version=None):
     """Mandatory SQL carrier, partition and secret checks, including for repair."""
+    key = None
+    if (
+        isinstance(documents, tuple)
+        and documents
+        and all(
+            isinstance(d, FleetConfigDocument)
+            and isinstance(d.path, str)
+            and isinstance(d.content, str)
+            for d in documents
+        )
+    ):
+        key = (version, ordered_documents_digest(documents))
+        with _valid_carriers_lock:
+            if key in _VALID_CARRIERS:
+                return
+    _check_carrier(documents, version=version)
+    if key is not None:
+        with _valid_carriers_lock:
+            _VALID_CARRIERS[key] = None
+            while len(_VALID_CARRIERS) > _VALID_CARRIERS_MAX:
+                del _VALID_CARRIERS[next(iter(_VALID_CARRIERS))]
+
+
+def _check_carrier(documents, *, version=None):
     if not isinstance(documents, tuple) or not documents:
         raise SqlConfigError("ordered configuration documents required")
     seen = set()
@@ -225,8 +328,8 @@ def _validate_carrier(documents, *, version=None):
                 source = tomllib.loads(document.content)
             except (ValueError, UnicodeError):
                 raise SqlConfigError("workspace configuration syntax invalid") from None
-        elif document.path in ("allowed_signers", DOCUMENT_PATH):
-            continue
+        elif document.path in ("allowed_signers", DOCUMENT_PATH, FLEET_JSON_PATH):
+            continue  # fleet.json is cross-checked against fleet.yaml by validate_documents
         else:
             try:
                 source = YAML(typ="safe").load(document.content)
@@ -259,6 +362,132 @@ def _validate(documents):
         validate_documents(documents)
     except DocumentValidationError as exc:
         raise SqlConfigError(str(exc)) from None
+
+
+def _check_plugin_settings(documents, previous=()):
+    """The publication-only check of changed third-party plugin settings (never on read)."""
+    try:
+        check_publication_plugin_settings(documents, previous)
+    except DocumentValidationError as exc:
+        raise SqlConfigError(str(exc)) from None
+
+
+def _validated_with_fleet_json(documents):
+    """Validate the caller's documents, then add ``fleet.json`` (bh-vrqne).
+
+    Any incoming ``fleet.json`` is dropped first and regenerated, so a read-back snapshot
+    republished after a ``fleet.yaml`` edit never carries a stale projection. The projection is
+    built only AFTER ``_validate`` accepted the fleet: a refused fleet raises here with nothing
+    derived, and the caller has written nothing.
+    """
+    typed = isinstance(documents, tuple) and all(
+        isinstance(d, FleetConfigDocument) for d in documents
+    )
+    if typed:
+        documents = tuple(d for d in documents if d.path != FLEET_JSON_PATH)
+    _validate(documents)
+    if not typed:
+        return documents  # _validate refused it; only a stubbed validator reaches here
+    try:
+        return with_fleet_json(documents)
+    except DocumentValidationError as exc:
+        raise SqlConfigError(str(exc)) from None
+
+
+PUBLICATION_AUTHOR = "HQ operator <hq-operator@localhost>"
+_SCHEMA_VERSION_DOCUMENT = "hq_config_meta/schema_version"
+_DOCUMENT_PREFIX = "hq_config_documents/"
+
+
+def publication_changes(documents, *, schema_version) -> ChangeSet:
+    """The port change set of one config publication.
+
+    ``ChangeSet.tables`` is exactly :data:`TABLES`, the explicit staging allowlist. The
+    documents are the storage ``schema_version`` then every document's raw UTF-8 bytes in
+    publication order, named ``<table>/<name>`` (``beadhive_hq_storage_dolt.config_change_set``
+    encodes the same; ``tests/contracts/test_hq_storage_composition.py`` pins them equal)."""
+    return ChangeSet(
+        documents=(
+            (_SCHEMA_VERSION_DOCUMENT, str(int(schema_version)).encode("ascii")),
+            *(
+                (_DOCUMENT_PREFIX + document.path, document.content.encode("utf-8"))
+                for document in documents
+            ),
+        ),
+        tables=frozenset(TABLES),
+    )
+
+
+def publish_documents(
+    history: CommittedHistory,
+    documents,
+    *,
+    schema_version,
+    expected_revision,
+    publication_id,
+) -> str:
+    """Publish once through the port and return the exact committed revision.
+
+    ``Conflict`` is the publication CAS conflict. ``Unknown`` raises :class:`PublicationUnknown`
+    with the ORIGINAL UUID and parent and is never reissued here (ADR section 2, rule 4). A
+    refusal before anything was sent is a :class:`SqlConfigError`."""
+    try:
+        outcome = history.publish(
+            publication_changes(documents, schema_version=schema_version),
+            expected_head=Revision(expected_revision),
+            operation=OperationId(publication_id),
+            author=PUBLICATION_AUTHOR,
+            message=f"HQ config publication {publication_id}",
+        )
+    except (NotProvisioned, IntegrityViolation) as exc:
+        raise SqlConfigError(str(exc)) from None
+    except (InvalidRequest, StorageError):
+        raise SqlConfigError("configuration publication failed") from None
+    if isinstance(outcome, Applied):
+        return str(outcome.revision)
+    if isinstance(outcome, Conflict):
+        raise SqlConfigError("configuration publication CAS conflict")
+    if isinstance(outcome, Unknown):
+        raise PublicationUnknown(publication_id, expected_revision, outcome.reason)
+    raise PublicationUnknown(publication_id, expected_revision)
+
+
+def confirmed_publication(history: CommittedHistory, publication_id, *, expected_revision):
+    """``lookup_publication`` of the exact original publication: the revision it is visible
+    at when ``Confirmed``, else ``None``. ``None`` is only "no confirmed outcome now"; it never
+    authorises a reissue, a new UUID, or a refreshed-parent retry."""
+    try:
+        outcome = history.lookup_publication(
+            OperationId(publication_id), expected_head=Revision(expected_revision)
+        )
+    except StorageError:
+        raise SqlConfigError("committed publication recovery unavailable") from None
+    return str(outcome.revision) if isinstance(outcome, Confirmed) else None
+
+
+def _recovery(publication_id, expected_revision, confirmed, head, rows, descends):
+    """The recovery verdict from the port's lookup and the reader's witness rows.
+
+    No witness row is ``None``. A witness against another parent is refused. A confirmed
+    witness that the head descends from is the :class:`PublicationRecovery`. A witness row the
+    port did not confirm (it landed between the two reads) is ``None``: still never a reissue.
+    """
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0][1] != expected_revision:
+        raise SqlConfigError("committed publication identity or parent mismatch")
+    if not descends:
+        raise SqlConfigError("committed publication parent is not an ancestor")
+    if confirmed is None:
+        return None
+    sequence, _, digest = rows[0]
+    return PublicationRecovery(publication_id, expected_revision, head, sequence, digest)
+
+
+def _warn_stderr(message: str) -> None:
+    import sys
+
+    print(message, file=sys.stderr)
 
 
 class _BoundedCursor:
@@ -300,10 +529,24 @@ def _bounded_cursor(connection, deadline, timeout):
 class SqlFleetConfigRevisionStore:
     """One-connection AS OF read and original-parent Dolt publication CAS."""
 
-    def __init__(self, settings, *, broker=None, clock=time.time):
+    def __init__(self, settings, *, broker=None, clock=time.time, history=None, sleep=time.sleep):
+        from .hq_sql_guard import guard_sql_open
+
+        guard_sql_open("SqlFleetConfigRevisionStore")
         self.settings = settings
         self.broker = broker or FnoxBroker()
         self.clock = clock
+        self.sleep = sleep
+        self._history = history
+
+    @property
+    def history(self) -> CommittedHistory:
+        """The port's ``CommittedHistory`` for publication and its recovery (bh-x7xtc)."""
+        if self._history is None:
+            from .hq_storage_composition import config_history
+
+            self._history = config_history(self.settings, broker=self.broker)
+        return self._history
 
     def _open(self, role, *, deadline=None):
         binding = self.settings.get(role)
@@ -312,16 +555,20 @@ class SqlFleetConfigRevisionStore:
         own_deadline = time.monotonic() + binding["operation_timeout"]
         deadline = min(deadline, own_deadline) if deadline is not None else own_deadline
         if time.monotonic() >= deadline:
-            raise SqlConfigUnavailable("HQ config operation deadline exceeded")
+            raise SqlConfigError("HQ config operation deadline exceeded")
         try:
             return connect(binding, self.broker, deadline=deadline), deadline
         except SqlTransportError:
             raise SqlConfigUnavailable("verified HQ config connection unavailable") from None
 
+    def endpoint(self, role="reader") -> str:
+        """``<role> <host>:<port>`` of a binding: names where, never who (no user/secret)."""
+        binding = self.settings.get(role) or {}
+        return f"{role} {binding.get('host') or '?'}:{binding.get('port') or '?'}"
+
     @staticmethod
     def _head(cursor):
-        cursor.execute("SELECT DOLT_HASHOF('HEAD')")
-        head = cursor.fetchone()[0]
+        head = runtime_statements(cursor).head()
         if not isinstance(head, str) or not head:
             raise SqlConfigError("committed HQ config head unavailable")
         return head
@@ -372,21 +619,19 @@ class SqlFleetConfigRevisionStore:
             not principal.startswith(binding["user"] + "@")
             or database != binding["database"]
             or branch != "main"
-            or version != "2.3.5"
         ):
             raise SqlConfigError("HQ SQL principal, schema, branch or version mismatch")
+        refuse_unsupported_dolt_version(
+            version, SqlConfigError, "HQ SQL principal, schema, branch or version mismatch"
+        )
 
     @staticmethod
     def _committed(cursor, head, *, validate_semantics=True):
         # Dolt accepts parameterized revision expressions with AS OF. All three
-        # reads use the *captured* immutable hash, never a moving HEAD alias.
-        cursor.execute(
-            "SELECT singleton_id,schema_version,backend_identity,generation,"
-            "publication_sequence,publication_id,documents_sha256,document_count "
-            "FROM hq_config_meta AS OF %s",
-            (head,),
-        )
-        rows = cursor.fetchall()
+        # reads use the *captured* immutable hash, never a moving HEAD alias. The statements
+        # are the HQ storage port's Dolt adapter's (bh-xnn5p), on the caller's transaction.
+        sql = runtime_statements(cursor)
+        rows = sql.config_meta_at(head)
         if len(rows) != 1:
             raise SqlConfigError("HQ config metadata missing or duplicated")
         (singleton, version, backend, generation, sequence, publication_id, digest, count) = rows[0]
@@ -399,23 +644,14 @@ class SqlFleetConfigRevisionStore:
         ):
             raise SqlConfigError("HQ config schema or authority metadata invalid")
         if version == 3:
-            cursor.execute(
-                "SELECT initial_attempt_nonce FROM hq_config_meta AS OF %s WHERE singleton_id=1",
-                (head,),
-            )
-            nonce_row = cursor.fetchone()
+            nonce_row = sql.config_nonce_at(head)
             if nonce_row is None:
                 raise SqlConfigError("HQ config initial arbitration witness missing")
             try:
                 _publication_uuid(nonce_row[0])
             except SqlConfigError:
                 raise SqlConfigError("HQ config initial arbitration witness invalid") from None
-        cursor.execute(
-            "SELECT path,ordinal,kind,content,content_sha256 "
-            "FROM hq_config_documents AS OF %s ORDER BY ordinal",
-            (head,),
-        )
-        raw = cursor.fetchall()
+        raw = sql.config_documents_at(head)
         documents = []
         for ordinal, (path, position, kind, content, content_sha) in enumerate(raw):
             if position != ordinal or kind != _kind(path):
@@ -446,12 +682,7 @@ class SqlFleetConfigRevisionStore:
                 raise SqlConfigError(str(exc)) from None
         if len(documents) != count or _digest(documents) != digest:
             raise SqlConfigError("HQ config publication digest mismatch")
-        cursor.execute(
-            "SELECT publication_sequence,generation,documents_sha256,document_count "
-            "FROM hq_config_publications AS OF %s WHERE publication_id=%s",
-            (head, publication_id),
-        )
-        witness = cursor.fetchone()
+        witness = sql.config_witness_at(head, publication_id)
         if witness != (sequence, generation, digest, count):
             raise SqlConfigError("HQ config publication witness mismatch")
         return backend, generation, sequence, documents, version
@@ -529,10 +760,10 @@ class SqlFleetConfigRevisionStore:
                 or not re.fullmatch(r"[0-9a-v]{32}", bound_head)
             ):
                 return None
-            cursor.execute("SELECT HAS_ANCESTOR(%s,%s)", (current.commit_revision, bound_head))
-            if cursor.fetchone()[0] != 1:
+            sql = runtime_statements(cursor)
+            if sql.has_ancestor(current.commit_revision, bound_head) != 1:
                 return None
-            bound = self.committed_snapshot_at(cursor, bound_head)
+            bound = self.committed_snapshot_at(sql, bound_head)
         except Exception:  # noqa: BLE001 - an unprovable H0 is "not bound": fail closed
             return None
         if (bound.backend_identity, bound.generation, bound.commit_revision) != tuple(crossref):
@@ -616,17 +847,12 @@ class SqlFleetConfigRevisionStore:
             if sequence < prior_sequence or (sequence == prior_sequence and head != prior_head):
                 raise SqlConfigError("HQ configuration rollback or amended head detected")
             if sequence > prior_sequence:
-                cursor.execute("SELECT HAS_ANCESTOR(%s,%s)", (head, prior_head))
-                if cursor.fetchone()[0] != 1:
+                sql = runtime_statements(cursor)
+                if sql.has_ancestor(head, prior_head) != 1:
                     raise SqlConfigError("HQ configuration history fork detected")
                 # The first new witness after the floor must name the exact prior
                 # immutable commit. A gap without its witness is a fork/recovery event.
-                cursor.execute(
-                    "SELECT expected_parent_revision FROM hq_config_publications AS OF %s "
-                    "WHERE publication_sequence=%s",
-                    (head, prior_sequence + 1),
-                )
-                row = cursor.fetchone()
+                row = sql.config_parent_at(head, prior_sequence + 1)
                 if row is None or row[0] != prior_head:
                     raise SqlConfigError("HQ configuration publication ancestry changed")
             body = json.dumps(
@@ -650,6 +876,158 @@ class SqlFleetConfigRevisionStore:
                 temporary.unlink(missing_ok=True)
 
     def load_snapshot(self, *, revision=None, deadline=None):
+        """Read and verify the current committed snapshot, retrying a transient outage.
+
+        Only :class:`SqlConfigUnavailable` is retried, at most :data:`CONFIG_READ_ATTEMPTS`
+        times with doubling backoff, and never past the caller's `deadline`. The final error
+        names the reader endpoint and how many attempts failed (bh-kjxe9).
+        """
+        delay = CONFIG_READ_BACKOFF_S
+        attempt = 1
+        while True:
+            try:
+                snapshot = self._load_snapshot_once(revision=revision, deadline=deadline)
+            except SqlConfigUnavailable as exc:
+                if attempt >= CONFIG_READ_ATTEMPTS or (
+                    deadline is not None and time.monotonic() + delay >= deadline
+                ):
+                    raise SqlConfigUnavailable(
+                        f"{exc} ({self.endpoint()}; failed {attempt} of "
+                        f"{CONFIG_READ_ATTEMPTS} attempts)"
+                    ) from None
+                self.sleep(delay)
+                attempt += 1
+                delay *= 2
+                continue
+            self._remember(snapshot)
+            return snapshot
+
+    # ---- bounded-age verified snapshot cache (bh-kjxe9) ----------------------------------
+
+    def _cache_path(self) -> Path | None:
+        floor = self.settings.get("floor_path")
+        if not floor or not Path(floor).is_absolute():
+            return None
+        path = Path(floor)
+        return path.with_name(path.name + ".snapshot")
+
+    def _degraded_key(self) -> tuple:
+        settings = self.settings
+        return (
+            settings.get("backend_identity"),
+            settings.get("generation"),
+            settings.get("floor_path"),
+        )
+
+    def _remember(self, snapshot) -> None:
+        """Persist the snapshot just verified against the floor, owner-only, best effort."""
+        _DEGRADED.pop(self._degraded_key(), None)
+        path = self._cache_path()
+        if path is None:
+            return
+        body = json.dumps(
+            {
+                "backend_identity": snapshot.backend_identity,
+                "generation": snapshot.generation,
+                "head": snapshot.commit_revision,
+                "fetched_at": snapshot.fetched_at,
+                "digest": _digest(snapshot.documents),
+                "documents": [[item.path, item.content] for item in snapshot.documents],
+            },
+            sort_keys=True,
+        )
+        temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(body)
+            os.replace(temporary, path)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+
+    def _cache_refusal(self, now) -> tuple[str | None, FleetConfigSnapshot | None]:
+        """``(reason, snapshot)``: the cached snapshot iff it is within ``hq.sql.cache_ttl``
+        and the local restore floor still names its exact head; else a fixed reason."""
+        settings = self.settings
+        path = self._cache_path()
+        if path is None or not path.exists() or path.is_symlink():
+            return "no cached verified snapshot", None
+        floor_path = Path(settings["floor_path"])
+        try:
+            if path.stat().st_mode & 0o077 or floor_path.stat().st_mode & 0o077:
+                return "cached snapshot custody changed", None
+            cached = json.loads(path.read_text())
+            floor = json.loads(floor_path.read_text())
+            documents = tuple(FleetConfigDocument(p, c) for p, c in cached["documents"])
+            fetched_at = float(cached["fetched_at"])
+            head = cached["head"]
+            backend = cached["backend_identity"]
+            generation = cached["generation"]
+            digest = cached["digest"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return "cached snapshot unreadable", None
+        if (
+            backend != "sql:" + str(settings.get("backend_identity"))
+            or generation != settings.get("generation")
+            or (floor.get("backend"), floor.get("generation"))
+            != (settings.get("backend_identity"), generation)
+        ):
+            return "cached snapshot belongs to another backend or generation", None
+        if floor.get("head") != head:
+            return "restore floor moved past the cached snapshot", None
+        if _digest(documents) != digest:
+            return "cached snapshot digest mismatch", None
+        ttl = settings["cache_ttl"]
+        if not fetched_at <= now < fetched_at + ttl:
+            return f"cached snapshot older than hq.sql.cache_ttl ({ttl}s)", None
+        return None, FleetConfigSnapshot(
+            backend_identity=backend,
+            commit_revision=head,
+            generation=generation,
+            fetched_at=fetched_at,
+            valid_until=fetched_at + ttl,
+            documents=documents,
+        )
+
+    def load_snapshot_or_cached(self, *, warn=None):
+        """:meth:`load_snapshot`, degrading a transient outage to the cached verified snapshot.
+
+        For hive-local reads only (the ``bh bd`` passthrough). The fallback needs **trusted**
+        authority mode, a snapshot verified within ``hq.sql.cache_ttl``, and a local restore
+        floor that still names that snapshot's head (same revision floor). Signed mode, a
+        verification refusal, or a stale/absent/moved cache all fail closed. One warning is
+        printed per process and binding.
+        """
+        from . import hq_authority_enforce as authority_mode
+
+        key = self._degraded_key()
+        now = self.clock()
+        reused = _DEGRADED.get(key)
+        if reused is not None and reused.fetched_at <= now < reused.valid_until:
+            return reused
+        try:
+            return self.load_snapshot()
+        except SqlConfigUnavailable as exc:
+            if not authority_mode.trusted():
+                raise SqlConfigUnavailable(
+                    f"{exc}; no cached fallback in signed authority mode"
+                ) from None
+            reason, snapshot = self._cache_refusal(self.clock())
+            if snapshot is None:
+                raise SqlConfigUnavailable(f"{exc}; no cached fallback: {reason}") from None
+            _DEGRADED[key] = snapshot
+            if key not in _degraded_warned:
+                _degraded_warned.add(key)
+                age = max(0, int(self.clock() - snapshot.fetched_at))
+                message = (
+                    f"⚠ {exc}; using the cached verified HQ config "
+                    f"{snapshot.commit_revision[:12]} ({age}s old, "
+                    f"hq.sql.cache_ttl={self.settings['cache_ttl']}s) for this hive-local command"
+                )
+                (warn or _warn_stderr)(message)
+            return snapshot
+
+    def _load_snapshot_once(self, *, revision=None, deadline=None):
         connection, deadline = self._open("reader", deadline=deadline)
         try:
             binding = self.settings["reader"]
@@ -666,7 +1044,7 @@ class SqlFleetConfigRevisionStore:
         except SqlConfigError:
             raise
         except Exception:
-            raise SqlConfigError("committed HQ configuration unavailable") from None
+            raise SqlConfigUnavailable("committed HQ configuration unavailable") from None
         finally:
             connection.close()
 
@@ -739,12 +1117,16 @@ class SqlFleetConfigRevisionStore:
         finally:
             connection.close()
 
-    def recover_publication(self, publication_id, *, expected_revision):
+    def recover_publication(self, publication_id, *, expected_revision, deadline=None):
         """Read committed current history for an uncertain original publication.
 
         None means no *confirmed* outcome on this branch; callers must not retry
         with a refreshed parent or UUID. A later valid publication may have
         advanced HEAD, so the returned witness is deliberately not a snapshot.
+
+        The port's ``lookup_publication`` decides (by the immutable UUID against the ORIGINAL
+        parent); the reader's floor-checked read then supplies the witness's sequence and
+        digest and refuses a UUID witnessed against another parent.
         """
         try:
             if str(uuid.UUID(publication_id)) != publication_id:
@@ -753,7 +1135,19 @@ class SqlFleetConfigRevisionStore:
             raise SqlConfigError("immutable publication ID invalid") from None
         if not isinstance(expected_revision, str) or not expected_revision:
             raise SqlConfigError("original publication parent required")
-        connection, deadline = self._open("reader")
+        _require_time(deadline)
+        confirmed = confirmed_publication(
+            self.history, publication_id, expected_revision=expected_revision
+        )
+        bounded = {} if deadline is None else {"deadline": deadline}
+        head, rows, descends = self._publication_witness(
+            publication_id, expected_revision, **bounded
+        )
+        return _recovery(publication_id, expected_revision, confirmed, head, rows, descends)
+
+    def _publication_witness(self, publication_id, expected_revision, *, deadline=None):
+        """``(head, witness rows, head descends from the parent)`` at the floor-checked head."""
+        connection, deadline = self._open("reader", deadline=deadline)
         try:
             binding = self.settings["reader"]
             timeout = min(binding["read_timeout"], binding["write_timeout"])
@@ -768,18 +1162,13 @@ class SqlFleetConfigRevisionStore:
                     "WHERE publication_id=%s",
                     (head, publication_id),
                 )
-                rows = cursor.fetchall()
-                if not rows:
-                    connection.rollback()
-                    return None
-                if len(rows) != 1 or rows[0][1] != expected_revision:
-                    raise SqlConfigError("committed publication identity or parent mismatch")
-                cursor.execute("SELECT HAS_ANCESTOR(%s,%s)", (head, expected_revision))
-                if cursor.fetchone()[0] != 1:
-                    raise SqlConfigError("committed publication parent is not an ancestor")
-                sequence, _, digest = rows[0]
+                rows = tuple(tuple(row) for row in cursor.fetchall())
+                descends = False
+                if len(rows) == 1 and rows[0][1] == expected_revision:
+                    cursor.execute("SELECT HAS_ANCESTOR(%s,%s)", (head, expected_revision))
+                    descends = cursor.fetchone()[0] == 1
             connection.rollback()
-            return PublicationRecovery(publication_id, expected_revision, head, sequence, digest)
+            return head, rows, descends
         except SqlConfigError:
             raise
         except Exception:
@@ -795,7 +1184,8 @@ class SqlFleetConfigRevisionStore:
         refreshed parent. Normal load remains unavailable until a verified seed
         commit has been installed as the host's initial floor.
         """
-        _validate(documents)
+        documents = _validated_with_fleet_json(documents)
+        _check_plugin_settings(documents)
         _publication_uuid(publication_id)
         if not isinstance(expected_schema_parent, str) or not expected_schema_parent:
             raise SqlConfigError("original schema parent required")
@@ -1075,13 +1465,23 @@ class SqlFleetConfigRevisionStore:
             connection.close()
 
     def publish_snapshot(
-        self, documents, *, expected_revision, explicit_adoption=False, publication_id=None
+        self,
+        documents,
+        *,
+        expected_revision,
+        explicit_adoption=False,
+        publication_id=None,
+        deadline=None,
     ):
+        """Publish once. A ``deadline`` (monotonic) spent before the write is sent raises
+        :class:`SqlConfigDeadline`; once the write may have gone out the outcome is
+        :class:`PublicationUnknown` (recover by ``recover_publication``)."""
         return self._publish_snapshot(
             documents,
             expected_revision=expected_revision,
             explicit_adoption=explicit_adoption,
             publication_id=publication_id,
+            deadline=deadline,
         )
 
     def repair_snapshot(self, documents, *, expected_revision):
@@ -1098,10 +1498,17 @@ class SqlFleetConfigRevisionStore:
         from . import hq_authority_fence_notice as notice
 
         probe = notice.probe_authority(self)
+        try:  # the notice must judge the documents actually committed (with fleet.json)
+            documents = _validated_with_fleet_json(documents)
+        except Exception:  # noqa: BLE001 - the core refuses the invalid candidate itself
+            pass
         notice.announce_before(probe, expected_revision, documents)
-        published = self._publish_snapshot_core(
-            documents, expected_revision=expected_revision, **kwargs
-        )
+        try:
+            published = self._publish_snapshot_core(
+                documents, expected_revision=expected_revision, **kwargs
+            )
+        finally:
+            config_publish_signal.published()  # seen by this process's next config load
         notice.announce_after(probe, published.commit_revision, documents)
         return published
 
@@ -1113,8 +1520,10 @@ class SqlFleetConfigRevisionStore:
         allow_invalid_previous=False,
         explicit_adoption=False,
         publication_id=None,
+        deadline=None,
     ):
-        _validate(documents)
+        documents = _validated_with_fleet_json(documents)
+        _require_time(deadline)
         if not isinstance(expected_revision, str) or not expected_revision:
             raise SqlConfigError("original expected configuration revision required")
         if publication_id is None:
@@ -1126,9 +1535,49 @@ class SqlFleetConfigRevisionStore:
                 raise SqlConfigError("immutable publication ID invalid") from None
             if parsed_publication.version != 4 or str(parsed_publication) != publication_id:
                 raise SqlConfigError("immutable publication ID invalid")
-        digest = _digest(documents)
-        connection, deadline = self._open("publisher")
-        crossed_commit = False
+        bounded = {} if deadline is None else {"deadline": deadline}
+        target_version = self._publication_preflight(
+            documents,
+            expected_revision=expected_revision,
+            allow_invalid_previous=allow_invalid_previous,
+            explicit_adoption=explicit_adoption,
+            **bounded,
+        )
+        _require_time(deadline)
+        committed_hash = publish_documents(
+            self.history,
+            documents,
+            schema_version=target_version,
+            expected_revision=expected_revision,
+            publication_id=publication_id,
+        )
+        # DOLT_COMMIT commits the SQL transaction; rollback cannot undo it. A failed or
+        # differing readback leaves the outcome uncertain: recover by the original UUID.
+        try:
+            snapshot = self.load_snapshot(revision=committed_hash, **bounded)
+        except Exception:
+            raise PublicationUnknown(publication_id, expected_revision) from None
+        if snapshot.documents != documents:
+            raise PublicationUnknown(publication_id, expected_revision)
+        return snapshot
+
+    def _publication_preflight(
+        self,
+        documents,
+        *,
+        expected_revision,
+        allow_invalid_previous,
+        explicit_adoption,
+        deadline=None,
+    ):
+        """The publisher's read-only checks of the original parent; the storage version.
+
+        Identity, the exact expected head, a clean working tree, the table allowlist, the
+        committed (or, for repair, raw) previous carrier, beadyard identity, the version
+        monotonicity and the host floor, all before the port publish is attempted. The port
+        publish re-checks the head, the working tree and the allowlist in its own transaction.
+        """
+        connection, deadline = self._open("publisher", deadline=deadline)
         try:
             binding = self.settings["publisher"]
             timeout = min(binding["read_timeout"], binding["write_timeout"])
@@ -1160,82 +1609,28 @@ class SqlFleetConfigRevisionStore:
                     )
                 except BeadyardIdentityError:
                     raise SqlConfigError("beadyard identity publication conflict") from None
+                _check_plugin_settings(documents, previous_documents)
                 target_version = max(previous_version, 2 if proposed_id is not None else 1)
                 if target_version < previous_version:
                     raise SqlConfigError("HQ config storage version cannot regress")
                 _validate_carrier(documents, version=target_version)
                 self._check_floor(cursor, backend, generation, sequence, head, deadline=deadline)
-                cursor.execute(
-                    "UPDATE hq_config_meta SET schema_version=%s,"
-                    "publication_sequence=%s,publication_id=%s,"
-                    "documents_sha256=%s,document_count=%s "
-                    "WHERE singleton_id=1 AND publication_sequence=%s",
-                    (
-                        target_version,
-                        sequence + 1,
-                        publication_id,
-                        digest,
-                        len(documents),
-                        sequence,
-                    ),
-                )
-                if cursor.rowcount != 1:
-                    raise SqlConfigError("configuration publication CAS conflict")
-                cursor.execute("DELETE FROM hq_config_documents")
-                for ordinal, document in enumerate(documents):
-                    kind = _kind(document.path)
-                    body = document.content.encode("utf-8")
-                    cursor.execute(
-                        "INSERT INTO hq_config_documents "
-                        "(path,ordinal,kind,content,content_sha256) VALUES (%s,%s,%s,%s,%s)",
-                        (document.path, ordinal, kind, body, hashlib.sha256(body).hexdigest()),
-                    )
-                cursor.execute(
-                    "INSERT INTO hq_config_publications VALUES (%s,%s,%s,%s,%s,%s)",
-                    (
-                        publication_id,
-                        sequence + 1,
-                        generation,
-                        expected_revision,
-                        digest,
-                        len(documents),
-                    ),
-                )
-                cursor.execute(
-                    "CALL DOLT_ADD('hq_config_meta','hq_config_documents','hq_config_publications')"
-                )
-                crossed_commit = True
-                cursor.execute(
-                    "CALL DOLT_COMMIT('-m',%s,'--author',%s)",
-                    (
-                        f"HQ config publication {publication_id}",
-                        "HQ operator <hq-operator@localhost>",
-                    ),
-                )
-                committed = cursor.fetchone()
-                if not committed or not isinstance(committed[0], str):
-                    raise PublicationUnknown(publication_id, expected_revision)
-                committed_hash = committed[0]
-            # DOLT_COMMIT commits the SQL transaction; rollback cannot undo it.
-            snapshot = self.load_snapshot(revision=committed_hash, deadline=deadline)
-            if snapshot.documents != documents:
-                raise PublicationUnknown(publication_id, expected_revision)
-            return snapshot
-        except SqlConfigError as exc:
-            if not crossed_commit:
-                connection.rollback()
-                raise
-            if isinstance(exc, PublicationUnknown):
-                raise
-            raise PublicationUnknown(publication_id, expected_revision) from None
+            connection.rollback()
+            return target_version
+        except SqlConfigError:
+            _quiet_rollback(connection)
+            raise
         except Exception as exc:
-            if not crossed_commit:
-                connection.rollback()
-                if getattr(exc, "args", (None,))[0] in (1213, 1205):
-                    raise SqlConfigError("configuration publication CAS conflict") from None
-                raise SqlConfigError("configuration publication failed") from None
+            _quiet_rollback(connection)
             if getattr(exc, "args", (None,))[0] in (1213, 1205):
                 raise SqlConfigError("configuration publication CAS conflict") from None
-            raise PublicationUnknown(publication_id, expected_revision) from None
+            raise SqlConfigError("configuration publication failed") from None
         finally:
             connection.close()
+
+
+def _quiet_rollback(connection):
+    try:
+        connection.rollback()
+    except Exception:  # noqa: BLE001, S110 - the read transaction is abandoned either way
+        pass

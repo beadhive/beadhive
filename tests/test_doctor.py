@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from typer.testing import CliRunner
 
 from beadhive import (
     config,
+    daemon_auth,
+    daemon_config,
     daemon_supervisor,
     doctor,
     dolt_health,
@@ -26,9 +30,19 @@ from beadhive import (
     safety,
     worktree,
 )
+from beadhive.daemon_config import DaemonConfigurationError, HostDaemonConfig
+from beadhive.daemon_contract import AuthScope
 from beadhive.metadata import RepoMetadata
 from beadhive.safety import Category
-from test_work import _git, fakebd, hive  # noqa: F401 — fixtures resolved by name
+from test_work import (  # noqa: F401 — fixtures resolved by name
+    _git,
+    fake_build_verifier,
+    fakebd,
+    hive,
+)
+
+# The build verifier is incidental to these tests; keep the real Pants run out of doctor_payload.
+pytestmark = pytest.mark.usefixtures("fake_build_verifier")
 
 
 def _mol_branch(main, epic):
@@ -701,14 +715,38 @@ def _write_dolt_metadata(hive_dir, **fields):
     (hive_dir / ".beads" / "metadata.json").write_text(json.dumps(fields))
 
 
-def test_data_store_engine_silent_when_no_beads_dir(hive, fakebd, monkeypatch):  # noqa: F811
+@pytest.fixture
+def no_host_dolt_servers(monkeypatch):
+    """Hermetic running-server inventory: the real scan reads the HOST's process table, which
+    includes dolt servers other concurrent tests start (bh-v0f8c). Tests whose subject is not
+    zombie detection inject this empty inventory through the `_data_running_servers` seam."""
+    empty = {
+        "backend": "(unset)",
+        "shared_server_dir": "",
+        "shared_server_dir_exists": False,
+        "authoritative": "",
+        "detail": "",
+        "servers": [],
+        "zombies": [],
+    }
+    monkeypatch.setattr(doctor, "_data_running_servers", lambda: dict(empty))
+
+
+def test_data_store_engine_silent_when_no_beads_dir(
+    hive,  # noqa: F811
+    fakebd,  # noqa: F811
+    no_host_dolt_servers,
+    monkeypatch,
+):
     """The plain `hive` fixture has no `.beads/` checkout — nothing to report, matching the
     acceptance bar's silent-by-default rule."""
     monkeypatch.delenv("BEADS_DOLT_SHARED_SERVER", raising=False)
     assert doctor._data_store_engine(config.load()) == {"relevant": False}
 
 
-def test_data_store_engine_silent_for_an_all_embedded_fleet(prefix_hive, monkeypatch):
+def test_data_store_engine_silent_for_an_all_embedded_fleet(
+    prefix_hive, no_host_dolt_servers, monkeypatch
+):
     """No new noise for users who never migrate (bh-areg.3's own acceptance bar)."""
     _write_dolt_metadata(prefix_hive.main, dolt_mode="embedded")
     monkeypatch.delenv("BEADS_DOLT_SHARED_SERVER", raising=False)
@@ -716,7 +754,9 @@ def test_data_store_engine_silent_for_an_all_embedded_fleet(prefix_hive, monkeyp
     assert doctor._data_store_engine(_cfg_one_hive("mr")) == {"relevant": False}
 
 
-def test_data_store_engine_reports_a_reachable_server_mode_hive(prefix_hive, monkeypatch):
+def test_data_store_engine_reports_a_reachable_server_mode_hive(
+    prefix_hive, no_host_dolt_servers, monkeypatch
+):
     _write_dolt_metadata(prefix_hive.main, dolt_mode="server")
     monkeypatch.delenv("BEADS_DOLT_SHARED_SERVER", raising=False)
     monkeypatch.setattr(
@@ -733,7 +773,9 @@ def test_data_store_engine_reports_a_reachable_server_mode_hive(prefix_hive, mon
     assert data["mismatches"] == []
 
 
-def test_data_store_engine_reports_an_unreachable_server_mode_hive(prefix_hive, monkeypatch):
+def test_data_store_engine_reports_an_unreachable_server_mode_hive(
+    prefix_hive, no_host_dolt_servers, monkeypatch
+):
     _write_dolt_metadata(prefix_hive.main, dolt_mode="server")
     monkeypatch.setattr(
         doctor.dolt_health,
@@ -747,7 +789,9 @@ def test_data_store_engine_reports_an_unreachable_server_mode_hive(prefix_hive, 
     assert "refused" in data["detail"]
 
 
-def test_data_store_engine_reports_engine_metadata_mismatch(prefix_hive, monkeypatch):
+def test_data_store_engine_reports_engine_metadata_mismatch(
+    prefix_hive, no_host_dolt_servers, monkeypatch
+):
     """Newly-in-scope surfacing (bh-areg.1's review): metadata pins embedded but the shared
     server is actually active for this run — bd's own main.go warns about exactly this."""
     _write_dolt_metadata(prefix_hive.main, dolt_mode="embedded")
@@ -816,7 +860,9 @@ def test_render_store_engine_shows_mismatch_warning(capsys):
     assert "⚠ mr:" in out
 
 
-def test_section_store_engine_renders_end_to_end(prefix_hive, monkeypatch, capsys):
+def test_section_store_engine_renders_end_to_end(
+    prefix_hive, no_host_dolt_servers, monkeypatch, capsys
+):
     _write_dolt_metadata(prefix_hive.main, dolt_mode="server")
     monkeypatch.setattr(
         doctor.dolt_health,
@@ -1278,6 +1324,7 @@ _ENVELOPE = {"schema_version", "command"}
 # The section keys beadhive://doctor exposes; asserted here and in the MCP resource test.
 _DOCTOR_SECTIONS = {
     "config",
+    "hq_route",
     "providers",
     "orgs",
     "hives",
@@ -1289,8 +1336,12 @@ _DOCTOR_SECTIONS = {
     "worktrees",
     "molecules",
     "prefix_mismatches",
+    "hq_remotes",
     "node_id",
     "beads_role",
+    "beads_routing",
+    "unpublished",
+    "stores",
     "store_engine",
     "dispatch",
     "host_daemon",
@@ -1301,9 +1352,13 @@ _DOCTOR_SECTIONS = {
     "mcp",
     "harness_plugin",
     "seats",
+    "intake_holds",
+    "intake_reports",
     "install",
     "observability",
     "build_verify",
+    "tracker_adapters",
+    "link_coverage",
     "writer_fence",
     "forward",
     "warnings",
@@ -2331,7 +2386,7 @@ def test_layout_flags_an_unrecognized_entry():
 
 def test_layout_known_fixed_entries_are_not_flagged():
     home = config.home()
-    dirs = ("hq-backups", "backups", "retros")
+    dirs = ("hq-backups", "backups", "retros", "payload")
     for name in doctor._KNOWN_HOME_ENTRIES:
         (home / name).mkdir() if name in dirs else (home / name).touch()
     d = doctor._data_layout({})
@@ -2918,3 +2973,463 @@ def test_ram_warn_gib_config_default_and_fallback():
     assert config.worktrees_ram_warn_bytes({"worktrees": {"ram_warn_gib": 0}}) == 0
     assert config.worktrees_ram_warn_bytes({"worktrees": {"ram_warn_gib": 1.5}}) == int(1.5 * _GIB)
     assert config.worktrees_ram_warn_bytes({"worktrees": {"ram_warn_gib": "junk"}}) == 4 * _GIB
+
+
+# --- bh-resac: the daemon's bearer verifier is never recorded under a temporary directory ---
+# On the operator Mac the daemon could not start after an upgrade: its configuration named a
+# temporary verifier file that had since been deleted. Durable config now refuses such a path
+# at write time; daemon start, setup and doctor name a missing verifier with its provisioning
+# recipe instead of a bare failure.
+
+_VERIFIER_KEY = "host.daemon.auth.credential_file"
+
+
+def _provision(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    daemon_auth.provision_credential_file(
+        path,
+        credential_id="operator-ui",
+        audience="beadhive-host",
+        principal="operator:local",
+        scopes=(AuthScope.OPERATOR_READ,),
+        expires_at=int(time.time()) + 3600,
+    )
+    return path
+
+
+def _daemon(path: Path) -> dict:
+    return {"host": {"daemon": {"enabled": True, "auth": {"credential_file": str(path)}}}}
+
+
+@pytest.fixture
+def temporary(monkeypatch, tmp_path):
+    """``tmp_path/tmp`` is this host's only temporary directory; ``tmp_path/home`` is durable."""
+    root = tmp_path / "tmp"
+    root.mkdir()
+    monkeypatch.setattr(daemon_config, "temporary_roots", lambda: (root.resolve(),))
+    return root
+
+
+def test_temporary_root_recognises_platform_temp_directories(monkeypatch):
+    monkeypatch.setenv("TMPDIR", "/var/folders/xy/T")
+    assert daemon_config.temporary_root("/tmp/verifier.json") is not None
+    assert daemon_config.temporary_root("/var/folders/xy/T/verifier.json") is not None
+    assert daemon_config.temporary_root("/private/var/folders/ab/T/v.json") is not None
+    assert daemon_config.temporary_root("/Users/operator/.beadhive/verifier.json") is None
+    assert daemon_config.temporary_root("relative/verifier.json") is None
+    assert daemon_config.temporary_root(None) is None
+
+
+def test_config_write_refuses_a_temporary_verifier_path(temporary, tmp_path):
+    for dotted, raw, as_json in (
+        (_VERIFIER_KEY, str(temporary / "verifier.json"), False),
+        ("host.daemon", f'{{"auth": {{"credential_file": "{temporary}/v.json"}}}}', True),
+        ("host.daemon.auth", f'{{"credential_file": "{temporary}/v.json"}}', True),
+    ):
+        result = config.set_value(dotted, raw, as_json=as_json, cfg={})
+        assert not result["ok"], dotted
+        message = " ".join(item["message"] for item in result["problems"])
+        assert "temporary directory" in message and "HOST-DAEMON.md" in message
+    durable = config.set_value(_VERIFIER_KEY, str(tmp_path / "home" / "verifier.json"), cfg={})
+    assert durable["ok"], durable["problems"]
+
+
+def test_upgrade_that_cleared_a_temporary_verifier_names_it_with_the_recipe(
+    temporary, tmp_path, monkeypatch
+):
+    """The reinstall path: a verifier recorded under a temp dir before the guard existed."""
+    verifier = _provision(temporary / "daemon-credentials.json")
+    settings = HostDaemonConfig.model_validate(_daemon(verifier)["host"]["daemon"])
+    # Works today, but setup and doctor warn that it will not survive.
+    daemon_config.validate_for_listener_startup(settings)
+    advisories = daemon_supervisor.setup_advisories(_daemon(verifier))
+    assert [item["id"] for item in advisories][-1] == "host-daemon-verifier"
+    assert "temporary directory" in advisories[-1]["message"]
+    assert "HOST-DAEMON.md" in advisories[-1]["message"]
+
+    verifier.unlink()  # the upgrade / reboot cleared the temp directory
+    with pytest.raises(DaemonConfigurationError) as refused:
+        daemon_config.validate_for_listener_startup(settings)
+    message = str(refused.value)
+    assert str(verifier) in message and "does not exist" in message
+    assert "recorded under the temporary directory" in message
+    assert "provision_credential_file" in message
+    problems = doctor._data_daemon_verifier(_daemon(verifier))
+    assert len(problems) == 1 and "does not exist" in problems[0]
+    advisory = daemon_supervisor.setup_advisories(_daemon(verifier))[0]
+    assert advisory["id"] == "host-daemon-structural" and "HOST-DAEMON.md" in advisory["message"]
+
+    # `bh host daemon serve` names it too, instead of a traceback.
+    from beadhive.cli import app
+
+    config.save(_daemon(verifier))
+    result = CliRunner().invoke(app, ["host", "daemon", "serve"])
+    assert result.exit_code == 1
+    assert "does not exist" in result.output and "HOST-DAEMON.md" in result.output
+
+    # Reprovisioned into the durable owner-only location, everything is clean.
+    durable = _provision(tmp_path / "home" / "daemon-credentials.json")
+    assert durable.stat().st_mode & 0o077 == 0
+    settings = HostDaemonConfig.model_validate(_daemon(durable)["host"]["daemon"])
+    daemon_config.validate_for_listener_startup(settings)
+    assert doctor._data_daemon_verifier(_daemon(durable)) == []
+    assert daemon_config.verifier_advisories(settings) == []
+
+
+def test_missing_durable_verifier_is_named_without_a_temporary_cause(temporary, tmp_path):
+    missing = tmp_path / "home" / "daemon-credentials.json"
+    settings = HostDaemonConfig.model_validate(_daemon(missing)["host"]["daemon"])
+    with pytest.raises(DaemonConfigurationError, match="does not exist; provision") as refused:
+        daemon_config.validate_for_listener_startup(settings)
+    assert "recorded under the temporary directory" not in str(refused.value)
+
+
+def test_data_store_engine_reports_server_credentials_only_when_configured(
+    prefix_hive, no_host_dolt_servers, monkeypatch
+):
+    from beadhive import dolt_health, dolt_server_credentials
+
+    _write_dolt_metadata(prefix_hive.main, dolt_mode="server")
+    monkeypatch.setattr(
+        doctor.dolt_health,
+        "probe_shared_server",
+        lambda **k: doctor.dolt_health.ProbeResult(True, "ok"),
+    )
+    cfg = _cfg_one_hive("mr")
+    assert "server_credentials" not in doctor._data_store_engine(cfg)
+
+    ref = {"config_path": "/etc/fnox.toml", "profile": "default"}
+    cfg["dolt"] = {
+        "server_credentials": "host",
+        "remote_credentials": {
+            "host": {
+                "source": "fnox",
+                "access_key_id": {**ref, "key": "k"},
+                "secret_access_key": {**ref, "key": "s"},
+            }
+        },
+    }
+    monkeypatch.setattr(
+        dolt_health,
+        "running_servers",
+        lambda **k: [dolt_health.RunningServer(5, "/d", True, "", "shared")],
+    )
+    monkeypatch.setattr(dolt_server_credentials, "read_proc_environ", lambda pid: {"PATH": "x"})
+    block = doctor._data_store_engine(cfg)["server_credentials"]
+    assert block["servers"][0]["state"] == "missing"
+    assert any("restart" in line for line in block["lines"])
+
+
+# ---- tracker adapter rows (T2 of the tracker.adapter ADR) -----------------------------------
+
+_TRACKER_TOKEN = "ghp_" + "A1b2C3d4E5" * 4
+
+
+def _tracker_cfg(*, adapter="tracker-github", plugins=None, kind="") -> dict:
+    stores = {"public": {"source": "github-issues"}}
+    if adapter:
+        stores["public"]["adapter"] = adapter
+    entry = {
+        "provider": "github",
+        "org": "octo",
+        "repo": "widgets",
+        "prefix": "w",
+        "stores": stores,
+    }
+    if kind:
+        entry["kind"] = kind
+    cfg: dict = {"managed_repos": [entry]}
+    if plugins is not None:
+        cfg["plugins"] = plugins
+    return cfg
+
+
+def _with_test_manifest(monkeypatch, installed=True):
+    from beadhive.bootstrap import tracker as tracker_module
+    from beadhive.kernel.plugins import (
+        BuiltInManifestSource,
+        ManifestDocument,
+        ManifestProvenance,
+    )
+
+    doc = {
+        "capabilities": {"provides": [{"api_version": 1, "id": "tracker.adapter"}]},
+        "compatibility": {
+            "beadhive": {"maximum_exclusive": "1.0.0", "minimum_inclusive": "0.15.0"},
+            "plugin_kernel": {"maximum_exclusive": "2.0.0", "minimum_inclusive": "1.0.0"},
+        },
+        "configuration": {
+            "legacy_namespaces": [],
+            "namespace": "plugins.tracker-github",
+            "schema_artifact": None,
+        },
+        "lifecycle": {"subscriptions": []},
+        "manifest_version": 1,
+        "plugin_id": "tracker-github",
+        "plugin_version": "1.0.0",
+        "presentation": {"cli": []},
+        "security": {"credentials": [], "executables": [], "permissions": []},
+    }
+    docs = (ManifestDocument(ManifestProvenance("test-only", "t.json"), json.dumps(doc).encode()),)
+    source = BuiltInManifestSource(docs if installed else ())
+    monkeypatch.setattr(tracker_module, "builtin_manifest_source", lambda: source)
+
+
+def test_doctor_tracker_section_is_empty_and_silent_when_no_store_binds_an_adapter(
+    monkeypatch, capsys
+):
+    from beadhive.bootstrap import tracker as tracker_module
+
+    def forbidden(**_kwargs):
+        raise AssertionError("an unbound fleet must not build the tracker composition")
+
+    monkeypatch.setattr(tracker_module, "compose_tracker_category", forbidden)
+
+    rows = doctor._data_tracker_adapters(_tracker_cfg(adapter=None))
+    doctor._render_tracker_adapters(rows)
+
+    assert rows == []
+    assert capsys.readouterr().out == ""
+
+
+def test_doctor_tracker_row_for_a_disabled_plugin_is_information(monkeypatch, capsys):
+    _with_test_manifest(monkeypatch)
+
+    rows = doctor._data_tracker_adapters(_tracker_cfg())
+    doctor._render_tracker_adapters(rows)
+    out = capsys.readouterr().out
+
+    (row,) = rows
+    assert (row["hive"], row["scope"], row["state"], row["severity"], row["rule"]) == (
+        "github/octo/widgets",
+        "public",
+        "disabled",
+        "info",
+        "R6",
+    )
+    assert (
+        "# Tracker adapters" in out
+        and "github/octo/widgets [public] tracker-github: disabled" in out
+    )
+
+
+def test_doctor_tracker_row_for_a_ready_store_names_repository_and_operations(monkeypatch):
+    _with_test_manifest(monkeypatch)
+    plugins = {"tracker-github": {"enabled": True, "read": {"issues": {"enabled": True}}}}
+
+    (row,) = doctor._data_tracker_adapters(_tracker_cfg(plugins=plugins))
+
+    assert (row["state"], row["severity"], row["project"]) == ("ready", "info", "octo/widgets")
+    assert row["operations"] == ["issues.read"]
+
+
+def test_doctor_tracker_rows_skip_hq_and_never_leak_a_credential(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", _TRACKER_TOKEN)
+    monkeypatch.setenv("GITHUB_TOKEN", _TRACKER_TOKEN)
+    _with_test_manifest(monkeypatch)
+    plugins = {"tracker-github": {"enabled": True}}
+
+    assert doctor._data_tracker_adapters(_tracker_cfg(plugins=plugins, kind="hq")) == []
+    rows = doctor._data_tracker_adapters(_tracker_cfg(plugins=plugins))
+    assert rows and _TRACKER_TOKEN not in json.dumps(rows)
+
+
+def test_doctor_payload_tracker_section_is_always_present_and_empty_for_an_unbound_fleet(
+    hive,  # noqa: F811
+    fakebd,  # noqa: F811
+):
+    assert doctor.doctor_payload()["tracker_adapters"] == []
+
+
+# ---- intake holds (bh-eo8br) ---------------------------------------------------------------
+
+
+def _hold_cfg(tmp_path, *, adapter="tracker-github", checkout=True) -> dict:
+    cfg = _tracker_cfg(adapter=adapter)
+    cfg["managed_repos"][0]["path"] = str(tmp_path)
+    if checkout:
+        tmp_path.mkdir(exist_ok=True)
+    return cfg
+
+
+def _finding(kind, report="w-1", gate=""):
+    from beadhive.modules.intake import HoldFinding, HoldFindingKind
+
+    return HoldFinding(HoldFindingKind(kind), report, gate, f"{kind} detail")
+
+
+def test_intake_holds_sweep_reads_only_hives_that_bind_a_tracker_adapter(
+    monkeypatch, tmp_path
+) -> None:
+    from beadhive import intake_services
+
+    swept: list[Path] = []
+
+    def sweep(directory, **kwargs):
+        from beadhive.modules.intake import HoldSweep
+
+        swept.append(directory)
+        return HoldSweep((_finding("missing"),))
+
+    monkeypatch.setattr(intake_services, "sweep_holds", sweep)
+    monkeypatch.setattr(doctor.registry, "hive_dir", lambda entry: Path(entry["path"]))
+
+    assert doctor._data_intake_holds(_hold_cfg(tmp_path / "unbound", adapter=None)) == []
+    assert doctor._data_intake_holds(_hold_cfg(tmp_path / "uncloned", checkout=False)) == []
+    assert swept == []  # an unbound or uncloned hive costs nothing: no bd read at all
+    rows = doctor._data_intake_holds(_hold_cfg(tmp_path))
+
+    assert swept == [tmp_path]
+    assert [(r["hive"], r["kind"], r["report"], r["repairable"]) for r in rows] == [
+        ("github/octo/widgets", "missing", "w-1", True)
+    ]
+
+
+def test_the_hold_sweep_never_needs_the_beads_service(monkeypatch, tmp_path) -> None:
+    """bh-9o12j: under the default ``api`` route with no service running, doctor's read-only
+    sweep reads on the bd CLI instead of failing the whole run on the thing it diagnoses."""
+    from beadhive import intake_beads, intake_services
+
+    class Routes:
+        def issue_list(self, **kwargs):
+            return []
+
+        def gate_list(self, **kwargs):
+            return []
+
+    def no_service(main, entry):
+        raise AssertionError("the diagnostic must not resolve a Beads session")
+
+    monkeypatch.setattr(intake_beads, "session_factory", no_service)
+    monkeypatch.setattr(intake_services.bd_cli, "routes", lambda directory: Routes())
+    monkeypatch.setattr(doctor.registry, "hive_dir", lambda entry: Path(entry["path"]))
+
+    assert doctor._data_intake_holds(_hold_cfg(tmp_path)) == []
+
+
+def test_each_finding_carries_the_exact_command_that_fixes_it(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    from beadhive import intake_services
+    from beadhive.modules.intake import HoldSweep
+
+    findings = (
+        _finding("missing", "w-1"),
+        _finding("unresolved", "w-2", "w-g2"),
+        _finding("orphaned", "", "w-g3"),
+    )
+    monkeypatch.setattr(intake_services, "sweep_holds", lambda d, **kw: HoldSweep(findings))
+    monkeypatch.setattr(doctor.registry, "hive_dir", lambda entry: Path(entry["path"]))
+
+    rows = doctor._data_intake_holds(_hold_cfg(tmp_path))
+    doctor._render_intake_holds(rows)
+
+    fixes = [r["remediation"] for r in rows]
+    assert fixes[0].startswith("bh -r github/octo/widgets bd gate create --blocks w-1 --type human")
+    assert "intake-hold: external report, never work" in fixes[0]
+    assert fixes[1] == "bh -r github/octo/widgets bd gate resolve w-g2"
+    assert fixes[2].startswith("bh -r github/octo/widgets bd show w-g3")
+    assert [r["repairable"] for r in rows] == [True, True, False]
+    out = capsys.readouterr().out
+    assert "# Intake holds (3)" in out and "missing — missing detail" in out and "fix: bh -r" in out
+
+
+def test_an_unbound_fleet_renders_nothing_and_the_payload_section_is_empty(
+    capsys,
+    hive,  # noqa: F811
+    fakebd,  # noqa: F811
+) -> None:
+    doctor._render_intake_holds([])
+
+    assert capsys.readouterr().out == ""
+    assert doctor.doctor_payload()["intake_holds"] == []
+
+
+# ---- intake report end states (bh-cd03d, bh-c0x0i, bh-qwv0t) --------------------------------
+
+
+def _end_state_patches(monkeypatch, *, strays=(), call=None):
+    from beadhive import intake_services
+    from beadhive.modules.intake import DeliverySweep
+
+    calls: list[dict] = []
+
+    def outbox_call(cfg, entry, directory, run, **kwargs):
+        calls.append(kwargs)
+        return call if call is not None else intake_services.OutboxCall(1, "off", "outbox_disabled")
+
+    monkeypatch.setattr(intake_services, "sweep_delivery", lambda d, **kw: DeliverySweep(strays))
+    monkeypatch.setattr(intake_services, "outbox_call", outbox_call)
+    monkeypatch.setattr(doctor.registry, "hive_dir", lambda entry: Path(entry["path"]))
+    return calls
+
+
+def test_end_state_findings_are_quiet_when_the_outbox_or_tracker_is_off(
+    monkeypatch, tmp_path
+) -> None:
+    calls = _end_state_patches(monkeypatch)
+
+    assert doctor._data_intake_reports(_hold_cfg(tmp_path)) == []
+    assert doctor._data_intake_reports(_hold_cfg(tmp_path / "unbound", adapter=None)) == []
+    assert len(calls) == 1  # an unbound hive makes no call at all
+    assert calls[0]["cli_only"] is True
+
+
+def test_end_state_findings_name_each_state_and_its_repair(monkeypatch, tmp_path, capsys) -> None:
+    from beadhive import intake_services
+    from beadhive.modules.intake import (
+        ClosedOpenIssue,
+        EndStateFindings,
+        NotificationBehind,
+        StrayDelivery,
+    )
+
+    found = EndStateFindings(
+        closed_open=(
+            ClosedOpenIssue("w-1", "https://x/1", "backfill-close", "released"),
+            ClosedOpenIssue("w-2", "https://x/2", "outbox draft"),
+            ClosedOpenIssue("w-3", "https://x/3", "outbox send", pending="ob-1"),
+        ),
+        behind=(NotificationBehind("w-4", "merged", "", "ob-9"),),
+        listed=True,
+    )
+    _end_state_patches(
+        monkeypatch,
+        strays=(StrayDelivery("w-5", "pending"),),
+        call=intake_services.OutboxCall(0, value=found),
+    )
+
+    rows = doctor._data_intake_reports(_hold_cfg(tmp_path))
+    doctor._render_intake_reports(rows)
+
+    assert [(r["kind"], r["report"]) for r in rows] == [
+        ("stray_delivery", "w-5"),
+        ("closed_open_issue", "w-1"),
+        ("closed_open_issue", "w-2"),
+        ("closed_open_issue", "w-3"),
+        ("notification_behind", "w-4"),
+    ]
+    fixes = {r["report"]: r["remediation"] for r in rows}
+    assert "work delivery sweep --repair" in fixes["w-5"]
+    assert "backfill-close --dry-run" in fixes["w-1"]
+    assert "work outbox draft w-2" in fixes["w-2"]
+    assert "ob-1" in fixes["w-3"]
+    assert "ob-9" in rows[-1]["detail"] and rows[-1]["notified"] == ""
+    out = capsys.readouterr().out
+    assert "# Intake report end states (5)" in out and "fix: " in out
+
+
+def test_a_failed_issue_listing_is_one_row_never_a_guess(monkeypatch, tmp_path) -> None:
+    from beadhive import intake_services
+
+    _end_state_patches(
+        monkeypatch,
+        call=intake_services.OutboxCall(1, "the issue listing failed: X", "tracker_error"),
+    )
+    (row,) = doctor._data_intake_reports(_hold_cfg(tmp_path))
+    assert row["kind"] == "issue_listing_failed"
+
+
+def test_the_payload_end_state_section_is_empty_for_an_unbound_fleet(hive, fakebd) -> None:  # noqa: F811
+    doctor._render_intake_reports([])
+    assert doctor.doctor_payload()["intake_reports"] == []

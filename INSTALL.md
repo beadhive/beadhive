@@ -128,12 +128,32 @@ things — a **package install** (puts `bh` on your PATH) and a one-time
 Whoever is installing (agent or human) should **ask before running each
 command**.
 
+## Supported platforms
+
+Linux (x86_64, arm64) and macOS on Apple Silicon. **Intel (x86_64) macOS is not supported**:
+`cryptography` 49+ publishes no Intel-macOS wheels, so the PyPI install would build from source
+and fail, and nixpkgs dropped `darwin-x86_64`, so there is no managed path either. On an Intel
+Mac `bh setup check` exits 1 and reports `platform.supported: false` (with `--json`); the setup
+Guide stops rather than choosing a route.
+
 ## 1. Install `bh` (pick ONE)
 
 `bh` doesn't work alone — it drives four other tools: `bd` (beads), `dolt`, `gh`
 and `git-workspace`. **That is the whole difference between these two routes.**
 The managed path installs and version-pins all five together. The PyPI route
 installs `bh` and leaves the other four to whatever your machine happens to have.
+
+### Supported Dolt version
+
+Beadhive supports Dolt 2.7.7, the version its toolchain pins, and recommends it. It was
+qualified on x86_64 Linux only: on arm64 Linux and on macOS on Apple silicon the toolchain
+installs 2.7.7, but nothing was run there. Dolt 2.3.5, the previous pin, is best effort: bh
+still accepts it, but it is no longer the version Beadhive is qualified on. Other versions are
+not supported. Do not use Dolt 2.4.0 through 2.4.2.
+
+Keep an HQ server on Dolt 2.3.5 for now: hq-service does not accept 2.7.7 yet. What was tested
+on 2.7.7, and what best effort means, is in
+[docs/DOLT.md](docs/DOLT.md#supported-dolt-version).
 
 ### Managed path (recommended)
 
@@ -206,8 +226,8 @@ step b, almost all of it download rather than compilation.
 
 **Requirements and limits, stated up front:**
 
-- **macOS: Apple Silicon only.** Intel Macs are gone from nixpkgs, so there is no
-  managed path for them — use the PyPI route below.
+- **macOS: Apple Silicon only.** Intel Macs are not a supported platform (see
+  [Supported platforms](#supported-platforms)).
 - **Linux: x86_64 is proven**; arm64 evaluates but hasn't been run in anger.
 - **nix ≥ 2.30** for `nix profile add`, which 2.30.0 renamed from `nix profile
   install` (tag dated 2025-07-08; `add` is absent in 2.29.0). Step a's installer
@@ -254,11 +274,19 @@ see exactly where you stand on your machine:
 bh setup check
 ```
 
-On this route you also need to install `bd` yourself, from HEAD —
-`brew install --HEAD beads` — because every tagged release through v1.1.2 embeds
-a dolt older than v2.2.0, whose pull can hang on a large store. **The managed
-path above needs none of this**: its `bd` is already that build, pinned.
-[`docs/DOLT.md`](docs/DOLT.md) has the detail.
+Also compare `dolt version` with the [supported Dolt version](#supported-dolt-version).
+
+On this route you also need to install `bd` yourself: a **released** `bd` 1.3.x
+(1.3.0 or newer), never a build from HEAD. bh refuses to claim beads on an older
+release. The [beads releases page](https://github.com/gastownhall/beads/releases)
+lists them. `brew install beads` installs whatever Homebrew's current stable
+release is; the command pins nothing, so check `bd version` after you install or
+upgrade. Homebrew's `beads` formula also depends on its `dolt` formula, which pins
+nothing either, so compare `dolt version` too. **The managed path above needs none
+of this**: its `bd` and Dolt are pinned together. If you are moving from an older
+`bd` or from a HEAD build, read
+[the upgrade note](docs/UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br)
+first.
 
 Homebrew is last because it builds `bh`'s native deps (pydantic-core,
 cryptography, rpds-py) from source unless a bottle is published for your
@@ -271,6 +299,26 @@ don't want them. The MCP server ships in the core install.
 Since 0.8.0 a new hive's Dolt database is created on **`bd`'s own shared
 `dolt sql-server`** — started by `bd` itself on `127.0.0.1:3308`, nothing for you
 to run, on either route.
+
+### The binary channel, and keeping only one `bh`
+
+Since ADR A12 the PyPI wheel is the primary binary channel. `uv tool install --force beadhive`
+puts the Rust `bh` in the uv tool env on the three platform-wheel targets (x86_64 and aarch64 Linux,
+aarch64 macOS), and a pure wheel puts the Python `bh` there everywhere else. Standalone archives
+(GitHub Release assets) and the Homebrew bottle install the same shim elsewhere; they need `uv`
+on PATH (or `BH_UV`) to run the Python payload.
+
+Keep **one** `bh` on PATH, preferably the wheel's. If you have several, PATH order decides which
+runs, and `bh setup check` and `bh doctor` both report it: they name every copy, say which one
+wins, warn when the winner is not the wheel's or the copies report different versions (a stale
+install), and print the removal command for the copy to drop:
+
+| Copy to remove | Command |
+|---|---|
+| the wheel's, in a uv tool env | `uv tool uninstall beadhive` |
+| Homebrew | `brew uninstall beadhive` |
+| a standalone archive | delete that file |
+| pipx | `pipx uninstall beadhive` |
 
 ### Docker (nothing installed but Docker)
 

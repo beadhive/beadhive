@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import io
 import json
 import os
+import re
 import shlex
 import subprocess
+import tarfile
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 
 import typer
 
@@ -92,6 +98,89 @@ def _blocks(key, rc) -> bool:
     return rc != 0 and not (rc == 75 and key.policy != "required")
 
 
+def _echo_key(name: str, rc: int, elapsed: float, unaffected: bool) -> None:
+    state = "ran green" if rc == 0 else "unknown" if rc == 75 else f"ran red (exit {rc})"
+    mark = "✓" if rc == 0 else "?" if rc == 75 else "✗"
+    if unaffected:
+        typer.echo(f"  {mark} {name}: {state} (no qualifying source verdict) [{elapsed:.3f}s]")
+    else:
+        typer.echo(f"  {mark} {name}: {state} ({elapsed:.3f}s)")
+
+
+def _side_by_side_engine(runner, cfg, entry=None):
+    """The local broker engine when it is selected and ``runner`` can run a group, else None.
+
+    Only a runner with ``run_group`` (:class:`~beadhive.validation_key_runner.CheckoutKeyRunner`)
+    can share one checkout between keys; any other runner keeps today's sequential path, and so
+    does engine ``slots`` (nothing else is read for it).
+    """
+    if not callable(getattr(runner, "run_group", None)):
+        return None
+    from . import validation_broker_engine
+
+    return validation_broker_engine.local_engine(
+        cfg if isinstance(cfg, dict) else {}, entry, warn=lambda line: typer.echo(line, err=True)
+    )
+
+
+def _run_side_by_side(
+    engine,
+    runner,
+    keys: Sequence,
+    costs: Mapping[str, float],
+    *,
+    entry,
+    cfg,
+    fail_fast: bool,
+    on_result: Callable[[str, int, float], None],
+):
+    """Every pending key as ONE gate group through ``engine`` (bh-qhrl6), then the report.
+
+    The group finishes: a red key does not stop its siblings, so every key records its own
+    verdict, and the caller's aggregate (and the boundary's rollback/bounce rules) applies once.
+    ``BH_VALIDATION_FAIL_FAST`` still stops further keys starting. Keys the engine cannot run come
+    back in ``fallback`` for the sequential path.
+    """
+    from . import validation_reservations
+    from .validation_side_by_side import GroupKey, summary_lines
+
+    group_keys = [
+        GroupKey(
+            name=key.name,
+            command=key.cmd,
+            reservation=validation_reservations.resolve_reservation(key.name, cfg, entry),
+            expected_seconds=costs.get(key.name)
+            or validation_reservations.expected_seconds(key.name, cfg, entry),
+            required=key.policy == "required",
+        )
+        for key in keys
+    ]
+    typer.echo(
+        f"  → running {len(group_keys)} key(s) side by side through the local validation broker"
+    )
+
+    def report(outcome) -> None:
+        if outcome.rc is not None:
+            on_result(outcome.name, outcome.rc, outcome.wall_s)
+
+    result = runner.run_group(
+        engine,
+        group_keys,
+        report=report,
+        fail_fast=fail_fast,
+        warn=lambda line: typer.echo(line, err=True),
+    )
+    for line in summary_lines(result):
+        typer.echo(line)
+    if result.fallback:
+        typer.echo(
+            f"  ! {len(result.fallback)} key(s) fall back to the sequential slots path: "
+            f"{', '.join(result.fallback)}",
+            err=True,
+        )
+    return result
+
+
 def warn_impact_fallback(reason: str) -> None:
     """Make fail-closed expansion visible even in long validation logs."""
     typer.echo("", err=True)
@@ -114,24 +203,146 @@ def configured(cfg, entry) -> bool:
     return bool(config.attest_config(cfg, entry).keys)
 
 
-def all_keys_green(entry, cfg, rev: str) -> bool:
-    """Return whether every configured key proves ``rev`` green.
+_TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
-    Optionality controls whether a lifecycle boundary may proceed; it never turns missing or
-    red evidence into proof that the aggregate full-gate command passed.
+
+def attested_green(entry, cfg, rev: str, phase: str) -> bool:
+    """Does the ledger prove the project's configured phase profile green for this tree?
+
+    Requires the keys model, a resolved tree, a catalog with no disabled keys, qualifying
+    current or carried evidence for every required key, no required current-red key, a clean
+    catalog drift check and passing always-run checks. Unset or doubtful profiles require
+    every catalog key. Missing or red evidence outside a valid profile does not satisfy that
+    key and does not block this boundary. Every exception fails closed.
     """
+    try:
+        return _attested_green(entry, cfg, rev, phase)
+    except Exception as exc:  # fail closed: an unreadable predicate input is never a pass
+        typer.echo(
+            f"attested_green({phase}) failed closed: {type(exc).__name__}: {exc}"[:300], err=True
+        )
+        return False
+
+
+def _attested_green(entry, cfg, rev: str, phase: str) -> bool:
+    if not rev or not phase:
+        return False
+    if config.gate_model(cfg, entry) != "keys":
+        return False
+    tree = validation_ledger.tree_of(entry, rev)
+    if not _TREE_ID.fullmatch(tree or ""):
+        return False
     keys = attest_keys(config.attest_config(cfg, entry))
     if not keys or any(key.is_disabled() for key in keys):
         return False
-    verdicts = validation_ledger.key_verdicts(entry, rev, keys, cfg=cfg)
-    return all(
-        verdict.state == validation_ledger.KeyVerdictState.CARRIED
-        or (
-            verdict.state == validation_ledger.KeyVerdictState.CURRENT
-            and validation_ledger.is_qualifying_green(verdict.record or {})
-        )
-        for verdict in verdicts.values()
+    keys = required_keys(entry, cfg, phase)
+    verdicts = validation_ledger.key_verdicts(entry, tree, keys, cfg=cfg)
+    if set(verdicts) != {key.name for key in keys}:
+        return False
+    states = validation_ledger.KeyVerdictState
+    for verdict in verdicts.values():
+        if verdict.state == states.CURRENT and not validation_ledger.is_qualifying_green(
+            verdict.record or {}
+        ):
+            return False  # current-red (or malformed): a real result no carry can outvote
+        if verdict.state not in (states.CURRENT, states.CARRIED):
+            return False
+    return catalog_ok(entry, cfg, tree) and validation_ledger.always_run_ok(entry, cfg)
+
+
+def catalog_payload(entry, cfg) -> list[dict]:
+    """The live HQ catalog as the drift-check command's stdin: name, cmd, enabled, by name."""
+    keys = config.attest_config(cfg, entry).keys
+    return sorted(
+        ({"name": key.name, "cmd": key.cmd, "enabled": key.enabled} for key in keys),
+        key=lambda item: item["name"],
     )
+
+
+def catalog_digest(payload: Sequence[Mapping]) -> str:
+    """Stable digest of the catalog payload; any HQ catalog edit changes it."""
+    canonical = json.dumps(list(payload), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _drift_cache_cmd(digest: str, drift_check: str) -> str:
+    """The ledger identity of one drift verdict: (tree, catalog digest, drift-check cmd_hash)."""
+    return f"catalog-drift:{digest}:{validation_ledger.cmd_hash(drift_check)}"
+
+
+def _archive_checkout(entry, rev: str, target: Path) -> None:
+    """Materialise ``rev``'s tree under ``target`` without touching the hive checkout."""
+    from . import registry
+
+    archive = subprocess.run(
+        ["git", "-C", str(registry.hive_dir(entry)), "archive", "--format=tar", rev],
+        capture_output=True,
+        check=True,
+    ).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(target, filter="data")
+
+
+def catalog_drift(entry, cfg, rev: str, checkout: Path | str | None = None) -> str | None:
+    """Why the live HQ catalog cannot be trusted at ``rev``, or ``None`` when it matches.
+
+    Opt-in guard (attest-keys ADR, 3.6). With ``work.attest.drift_check`` unset and the gate
+    model not ``keys`` nothing runs and nothing changes. Exit 0 from the opaque command is "no
+    drift"; a nonzero exit, a timeout, an unlaunchable command, or an unset command under
+    ``model: keys`` is drift. Only a clean verdict is cached, keyed by (tree, catalog digest,
+    drift-check cmd_hash), so a red or timed-out check always re-runs.
+    """
+    attest = config.attest_config(cfg, entry)
+    command = attest.drift_check
+    if command is None:
+        if config.layered(cfg, entry, "work.gate", "model", "legacy") == "keys":
+            return "drift check unset: work.attest.drift_check is required under model: keys"
+        return None
+    payload = catalog_payload(entry, cfg)
+    digest = catalog_digest(payload)
+    cache_cmd = _drift_cache_cmd(digest, command)
+    if validation_ledger.green_verdict(entry, rev, cache_cmd, cfg=cfg) is not None:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="bh-drift-") as scratch:
+            cwd = checkout
+            if cwd is None:
+                cwd = Path(scratch)
+                _archive_checkout(entry, rev, cwd)
+            result = subprocess.run(
+                shlex.split(command),
+                cwd=cwd,
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=attest.drift_check_timeout_seconds,
+            )
+    except subprocess.TimeoutExpired:
+        return f"drift check timed out after {attest.drift_check_timeout_seconds:g}s"
+    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as exc:
+        return f"drift check could not run: {type(exc).__name__}: {exc}"[:300]
+    validation_ledger.record(
+        entry, rev, cache_cmd, result.returncode, cfg=cfg, phase="catalog-drift"
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        return f"drift check exited {result.returncode}: {detail}"[:2000]
+    return None
+
+
+def catalog_ok(entry, cfg, rev: str, checkout: Path | str | None = None) -> bool:
+    """True when the live HQ catalog matches the repo at ``rev`` (or no check is configured).
+
+    Fails closed: every drift reason from :func:`catalog_drift` is printed and reads False.
+    """
+    try:
+        reason = catalog_drift(entry, cfg, rev, checkout)
+    except Exception as exc:  # fail closed: an unreadable check is drift, never a pass
+        reason = f"drift check failed: {type(exc).__name__}: {exc}"[:300]
+    if reason is not None:
+        typer.echo(f"attest catalog drift: {reason}", err=True)
+    return reason is None
 
 
 def record_full_gate_keys(entry, cfg, rev: str, cmd: str, rc: int) -> None:
@@ -152,6 +363,11 @@ def record_full_gate_keys(entry, cfg, rev: str, cmd: str, rc: int) -> None:
         str(validation[phase]).strip() for phase in FULL_GATE_PHASES if phase in validation
     }
     if cmd.strip() not in full_commands:
+        return
+    # Under `work.gate.model: keys` the partition this expansion assumes is only trusted while
+    # the runtime drift check holds; a drifted catalog (including the evaluator's own drift
+    # fallback to the legacy command) records no key proof.
+    if config.gate_model(cfg, entry) == "keys" and not catalog_ok(entry, cfg, rev):
         return
     for key in keys:
         if not key.is_disabled():
@@ -317,6 +533,223 @@ def semantic_selection(attest, repo: str, base_rev: str, head_rev: str, keys: Se
         return None, record
 
 
+def _git_out(repo: str, *args: str) -> str | None:
+    """stdout of ``git -C repo args`` or ``None`` on any failure (doubt, never a guess)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo, *args], capture_output=True, text=True, check=False, timeout=60
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def version_bump_carry(
+    attest,
+    repo: str,
+    head_rev: str,
+    receipt,
+    keys: Sequence,
+    *,
+    parent_green=None,
+):
+    """``(receipt, record)`` -- the receipt with a version-only bump's behaviour keys moved to
+    *unaffected* so the existing receipt carry path (``carry_key_verdict``) transfers the parent's
+    green verdicts, recorded as carried with the parent tree and this judge's record.
+
+    Two independent judges must agree (configured path globs AND the parsing content judge,
+    ``version_bump_judge``), HEAD must have exactly one parent whose tree is the receipt's base,
+    and each carried key needs a green verdict of its own at the parent (``parent_green(key)``).
+    Everything else -- a fallback receipt, any doubt, any git failure -- returns the receipt
+    unchanged: the normal route, which only ever runs more.
+    """
+    from . import version_bump_judge as judge
+
+    policy = getattr(attest, "version_bump", None)
+    if policy is None or not policy.enabled or not policy.keys or receipt is None:
+        return receipt, {"applied": False}
+    if receipt.fallback_reason or not receipt.base_tree or receipt.base_tree == receipt.head_tree:
+        return receipt, {"applied": False}
+    line = _git_out(repo, "rev-list", "--parents", "-n", "1", head_rev)
+    parents = line.split()[1:] if line else []
+    parent_tree = ""
+    if len(parents) == 1:
+        parent_tree = (
+            _git_out(repo, "rev-parse", "--verify", f"{parents[0]}^{{tree}}") or ""
+        ).strip()
+
+    def read(paths):
+        out = {}
+        for path in paths:
+            pair = []
+            for rev in (parents[0], head_rev):
+                text = _git_out(repo, "show", f"{rev}:{path}")
+                pair.append(text)
+            out[path] = (pair[0], pair[1])
+        return out
+
+    carry, record = judge.decide(
+        policy,
+        receipt.changed_paths,
+        read,
+        parents=parents,
+        base_tree=receipt.base_tree,
+        parent_tree=parent_tree,
+    )
+    if not carry:
+        return receipt, record
+    wanted = set(policy.keys)
+    eligible = [
+        key.name
+        for key in keys
+        if key.name in wanted
+        and key.name in receipt.invalidated_keys
+        and (parent_green is None or parent_green(key))
+    ]
+    if not eligible:
+        record.update(applied=False, reason="no named key has a green parent verdict")
+        return receipt, record
+    from dataclasses import replace
+
+    from .modules.work.domain.impact import KeyEvidence
+
+    record.update(
+        carried_keys=sorted(eligible),
+        original_backend=receipt.backend,
+        original_backend_version=receipt.backend_version,
+    )
+    evidence = dict(receipt.evidence)
+    for name in eligible:
+        evidence[name] = KeyEvidence("version-bump")
+    rewritten = replace(
+        receipt,
+        backend="version-bump",
+        backend_version="1",
+        invalidated_keys=tuple(n for n in receipt.invalidated_keys if n not in eligible),
+        unaffected_keys=(*receipt.unaffected_keys, *eligible),
+        evidence=evidence,
+        judge=record,
+    )
+    return rewritten, record
+
+
+def _root_receipt_doubt(root_receipt, root, head_tree: str) -> str:
+    """Why a root-to-head receipt cannot carry anything, or ``""`` when it may.
+
+    The receipt must be a real, non-degraded answer about exactly the root tree and exactly the
+    head tree; unowned paths and global inputs anywhere in the span invalidate every key.
+    """
+    if root_receipt is None:
+        return "resolver gave no answer"
+    if root_receipt.fallback_reason:
+        return f"resolver fallback: {root_receipt.fallback_reason}"
+    if root_receipt.base_tree != root.tree or root_receipt.head_tree != head_tree:
+        return "receipt does not span this root to the head tree"
+    if root_receipt.unowned_paths:
+        return f"unowned paths in the span: {', '.join(root_receipt.unowned_paths[:3])}"
+    if root_receipt.global_inputs_hit:
+        return f"global inputs in the span: {', '.join(root_receipt.global_inputs_hit[:3])}"
+    return ""
+
+
+def high_water_carry(
+    entry,
+    cfg,
+    *,
+    resolver,
+    repo: str,
+    head_rev: str,
+    receipt,
+    keys: Sequence,
+) -> tuple[str, ...]:
+    """Carry each of ``keys`` from its root run, returning the names now carried at the head.
+
+    Attest-keys ADR, section 3.5.  ``keys`` are unaffected by ``receipt`` (base to head) but have
+    no qualifying run on the base to carry from, typically because the base itself only holds a
+    carry.  For each key the candidate roots come from
+    :func:`validation_ledger.carry_root_candidates`; every distinct root is resolved once,
+    root to head directly and shared across keys, and a key carries only when that whole-span
+    receipt lists it unaffected.  :func:`validation_ledger.carry_key_verdict` then re-reads the
+    root's current green run as the source and keeps its ``source_tree``, ``source_run_id`` and
+    ``at``, so no age or TTL is refreshed.
+
+    Every doubt costs a run, never proof: a lookup error drops the key's candidates, a resolver
+    error, fallback, unowned path, global input or tree mismatch drops the root, and a key left
+    without a carry stays pending.
+    """
+    head_tree = receipt.head_tree
+    if not head_tree or not receipt.base_tree or receipt.is_fallback:
+        return ()
+    max_roots = config.carry_max_roots(cfg, entry)
+    candidates: dict[str, tuple] = {}
+    for key in keys:
+        try:
+            candidates[key.name] = validation_ledger.carry_root_candidates(
+                entry,
+                receipt.base_tree,
+                key,
+                max_roots=max_roots,
+                exclude=(head_tree,),
+                cfg=cfg,
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            candidates[key.name] = ()
+
+    # One resolve per distinct root, asked about every key that lists it.
+    wanted: dict[str, list] = {}
+    for key in keys:
+        for root in candidates[key.name]:
+            wanted.setdefault(root.tree, [])
+            if key not in wanted[root.tree]:
+                wanted[root.tree].append(key)
+    receipts: dict[str, object] = {}
+
+    def root_receipt(root):
+        if root.tree not in receipts:
+            try:
+                answer = resolver.resolve(repo, root.rev, head_rev, wanted[root.tree])
+            except Exception as exc:  # noqa: BLE001 - a root that cannot be resolved is skipped
+                typer.echo(
+                    f"  · high-water root {root.tree[:12]} skipped: {type(exc).__name__}: {exc}"[
+                        :300
+                    ]
+                )
+                answer = None
+            doubt = _root_receipt_doubt(answer, root, head_tree)
+            if answer is not None and doubt:
+                typer.echo(f"  · high-water root {root.tree[:12]} skipped: {doubt}"[:300])
+            receipts[root.tree] = None if doubt else answer
+        return receipts[root.tree]
+
+    carried: list[str] = []
+    for key in keys:
+        for root in candidates[key.name]:
+            proof = root_receipt(root)
+            if proof is None or not proof.is_unaffected(key.name):
+                continue
+            if not validation_ledger.carry_key_verdict(entry, key, proof, cfg=cfg):
+                continue
+            try:
+                found = validation_ledger.key_verdict(entry, head_rev, key, cfg=cfg)
+            except (KeyError, OSError, ValueError):
+                continue
+            record = found.record or {}
+            if (
+                found.state != validation_ledger.KeyVerdictState.CARRIED
+                or record.get("source_tree") != root.tree
+                or record.get("receipt_digest") != proof.digest
+            ):
+                continue
+            typer.echo(
+                f"  ✓ {key.name}: carried from root {root.tree[:12]} "
+                f"(run {root.run_id}, high-water past base {receipt.base_tree[:12]}) "
+                f"via receipt {proof.digest[:12]}"
+            )
+            carried.append(key.name)
+            break
+    return tuple(carried)
+
+
 def run(
     entry,
     cfg,
@@ -327,15 +760,29 @@ def run(
     repo_path: str | None = None,
     full: bool = False,
     receipt_override=None,
+    phase: str | None = None,
+    main_gate: bool = False,
+    legacy_cmd: str | None = None,
 ) -> int:
     """Resolve impact, carry proven greens, run invalidated keys, and aggregate policy.
 
     Exit 75 is UNKNOWN.  It blocks required keys and is tolerated for optional keys; every
     other non-zero result blocks regardless of policy.
+
+    ``phase`` (with ``main_gate`` for an op onto the integration branch, resolving
+    ``<phase>-main`` first exactly as :func:`config.validate_cmd` does) names the lifecycle
+    boundary.  It changes nothing under ``work.gate.model: legacy`` (the default).  Under
+    ``keys`` (attest-keys ADR 3.3) the runtime catalog drift check runs first and, on drift,
+    the phase's legacy command (``legacy_cmd``, else ``validate_cmd(phase)``) runs instead of
+    any key and no key proof is recorded; otherwise only the phase profile's keys are
+    evaluated and every other active key is reported ``not required by <phase>``.
     """
     # The whole selective run already holds one cfg; the inter-lane verdict/carry/tree reads
     # resolve the workspace root from it rather than re-loading config per git call (bh-931we).
-    with identity.config_scope(cfg if isinstance(cfg, Mapping) else None):
+    with (
+        identity.config_scope(cfg if isinstance(cfg, Mapping) else None),
+        validation_records.manifest_cache(),
+    ):
         return _run(
             entry,
             cfg,
@@ -345,7 +792,34 @@ def run(
             repo_path=repo_path,
             full=full,
             receipt_override=receipt_override,
+            phase=phase,
+            main_gate=main_gate,
+            legacy_cmd=legacy_cmd,
         )
+
+
+def _profile_keys(entry, cfg, keys: Sequence, phase: str | None, main_gate: bool):
+    """The phase profile's key names under ``model: keys``, or ``None`` for every active key.
+
+    A profile naming any key absent from the catalog is doubt, and doubt runs every key.
+    """
+    names = config.gate_profile(cfg, entry, phase, main_gate=main_gate)
+    if names is None:
+        return None
+    unknown = sorted(set(names) - {key.name for key in keys})
+    if unknown:
+        typer.echo(f"  · {phase} profile names unknown key(s) {unknown} — running every active key")
+        return None
+    return frozenset(names)
+
+
+def required_keys(entry, cfg, phase: str, *, main_gate: bool = False) -> tuple:
+    """The phase's catalog keys; an unset or doubtful profile requires the full catalog."""
+    keys = attest_keys(config.attest_config(cfg, entry))
+    profile = _profile_keys(entry, cfg, keys, phase, main_gate)
+    if profile is None:
+        return tuple(keys)
+    return tuple(key for key in keys if key.name in profile) or tuple(keys)
 
 
 def _run(
@@ -358,16 +832,42 @@ def _run(
     repo_path: str | None,
     full: bool,
     receipt_override,
+    phase: str | None,
+    main_gate: bool,
+    legacy_cmd: str | None,
 ) -> int:
     attest = config.attest_config(cfg, entry)
     keys = attest_keys(attest)
     if not keys:
         return runner(config.validate_cmd(cfg, entry))
+    profile = None
+    if config.gate_model(cfg, entry) == "keys":
+        if not catalog_ok(entry, cfg, head_rev):
+            fallback = (
+                legacy_cmd
+                if legacy_cmd is not None
+                else config.validate_cmd(cfg, entry, phase, main_gate=main_gate)
+            )
+            typer.echo(
+                f"  ! {phase or 'validation'}: attest catalog drift — running the legacy "
+                f"command {fallback!r}; no key proof is recorded"
+            )
+            return runner(fallback)
+        profile = _profile_keys(entry, cfg, keys, phase, main_gate)
     active_keys = tuple(key for key in keys if not key.is_disabled())
     for key in keys:
         if key.is_disabled():
             expiry = f" (until {key.disabled_until.isoformat()})" if key.disabled_until else ""
             typer.echo(f"  · {key.name}: DISABLED — {key.disabled_reason}{expiry}")
+    if profile is not None:
+        required = tuple(key for key in active_keys if key.name in profile)
+        if required:
+            for key in active_keys:
+                if key.name not in profile:
+                    typer.echo(f"  · {key.name}: not required by {phase}")
+            active_keys = required
+        else:
+            typer.echo(f"  · {phase} profile names no active key — running every active key")
     from . import registry
 
     repo = repo_path or str(registry.hive_dir(entry))
@@ -417,6 +917,28 @@ def _run(
 
         resolver = NativeFullResolver(GitTreeDiff())
     receipt = receipt_override or resolver.resolve(repo, base_rev, head_rev, active_keys)
+    if receipt_override is None and not full:
+
+        def _parent_green(key) -> bool:
+            try:
+                verdict = validation_ledger.key_verdict(entry, base_rev, key, cfg=cfg)
+            except (KeyError, OSError, ValueError):
+                return False
+            return verdict.state == validation_ledger.KeyVerdictState.CURRENT and (
+                validation_ledger.is_qualifying_green(verdict.record or {})
+            )
+
+        receipt, bump_record = version_bump_carry(
+            attest, repo, head_rev, receipt, active_keys, parent_green=_parent_green
+        )
+        if bump_record.get("applied"):
+            typer.echo(
+                "  · version-bump judge: carrying "
+                f"{', '.join(bump_record['carried_keys'])} from parent tree "
+                f"{str(bump_record['parent_tree'])[:12]} (path+content judges agree)"
+            )
+        elif bump_record.get("reason") and bump_record.get("path_verdict") == TRIVIAL_YES:
+            typer.echo(f"  · version-bump judge: not applied — {bump_record['reason']}")
     if receipt.fallback_reason:
         if attest.impact.on_unresolved == "strict":
             error_unresolved_impact(receipt.fallback_reason)
@@ -448,6 +970,7 @@ def _run(
 
     # (name, ran-for-want-of-a-source-verdict) for every key that must execute.
     pending: list[tuple[str, bool]] = []
+    uncarried: list[str] = []
     for name in receipt.unaffected_keys:
         key = by_name[name]
         if reuse_exact_tree(key):
@@ -461,7 +984,25 @@ def _run(
                 f"via receipt {receipt.digest[:12]}"
             )
             outcomes[name] = 0
-        elif key.policy == "required":
+        else:
+            uncarried.append(name)
+
+    if uncarried and config.carry_high_water(cfg, entry):
+        for name in high_water_carry(
+            entry,
+            cfg,
+            resolver=resolver,
+            repo=repo,
+            head_rev=head_rev,
+            receipt=receipt,
+            keys=[by_name[name] for name in uncarried],
+        ):
+            outcomes[name] = 0
+
+    for name in uncarried:
+        if name in outcomes:
+            continue
+        if by_name[name].policy == "required":
             pending.append((name, True))
         else:
             typer.echo(f"  ? {name}: unknown (no qualifying source verdict)")
@@ -493,7 +1034,30 @@ def _run(
 
     unaffected_run = dict(pending)
     names = [name for name, _ in pending]
-    for name in cheapest_first(names, historical_costs(entry, [by_name[n] for n in names])):
+    costs = historical_costs(entry, [by_name[n] for n in names])
+    ordered = cheapest_first(names, costs)
+    engine = None if stopped_after or not ordered else _side_by_side_engine(runner, cfg, entry)
+    if engine is not None:
+        group = _run_side_by_side(
+            engine,
+            runner,
+            [by_name[name] for name in ordered],
+            costs,
+            entry=entry,
+            cfg=cfg,
+            fail_fast=fail_fast,
+            on_result=lambda name, rc, elapsed: _echo_key(name, rc, elapsed, unaffected_run[name]),
+        )
+        for outcome in group.outcomes.values():
+            outcomes[outcome.name] = outcome.rc
+            if outcome.rc is None:
+                typer.echo(
+                    f"  · {outcome.name}: not run — fail-fast after {group.stopped_after} "
+                    f"({FAIL_FAST_ENV})"
+                )
+        stopped_after = group.stopped_after
+        ordered = tuple(group.fallback)  # what the local engine could not run: today's path
+    for name in ordered:
         key = by_name[name]
         if stopped_after:
             typer.echo(f"  · {name}: not run — fail-fast after {stopped_after} ({FAIL_FAST_ENV})")
@@ -501,12 +1065,7 @@ def _run(
             continue
         rc, elapsed = run_key(key)
         outcomes[name] = rc
-        state = "ran green" if rc == 0 else "unknown" if rc == 75 else f"ran red (exit {rc})"
-        mark = "✓" if rc == 0 else "?" if rc == 75 else "✗"
-        if unaffected_run[name]:
-            typer.echo(f"  {mark} {name}: {state} (no qualifying source verdict) [{elapsed:.3f}s]")
-        else:
-            typer.echo(f"  {mark} {name}: {state} ({elapsed:.3f}s)")
+        _echo_key(name, rc, elapsed, unaffected_run[name])
         if fail_fast and _blocks(key, rc):
             stopped_after = name
 
@@ -531,14 +1090,16 @@ __all__ = [
     "FULL_GATE_PHASES",
     "PRECHECK_PHASE",
     "UNRESOLVED_IMPACT_EXIT",
-    "all_keys_green",
+    "attested_green",
     "cheapest_first",
     "configured",
     "error_unresolved_impact",
     "fail_fast_enabled",
+    "high_water_carry",
     "historical_costs",
     "precheck_cmd",
     "run",
     "record_full_gate_keys",
+    "required_keys",
     "warn_impact_fallback",
 ]

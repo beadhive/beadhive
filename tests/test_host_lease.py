@@ -550,3 +550,158 @@ def test_every_expiry_READER_agrees_not_just_the_guard(zone):
         # 30 min of runway with a 5 min renew interval: live, and not yet due for renewal.
         assert host_lease.lease_state(live, at=_DST_SUMMER, renew_interval=300.0) == "held"
         assert not live.is_expired(_DST_SUMMER)
+
+
+# ---- --force reaches the takeover path over a stale expectation (bh-lnd5t) -----------------
+
+
+class _Events:
+    def __init__(self):
+        self.seen: list[tuple] = []
+
+    def warning(self, event, **kw):
+        self.seen.append((event, kw))
+
+    def names(self):
+        return [event for event, _kw in self.seen]
+
+
+def _record(remote, cwd):
+    return host_lease.read_record(remote, PREFIX, cwd=cwd)
+
+
+def test_force_over_a_stale_expectation_re_reads_and_takes_over(
+    hq_remote, host_a, host_b, monkeypatch
+):
+    _adopt(hq_remote, host_a, HOST_A, ttl=600.0)
+    stale, _lease = _record(hq_remote, host_b)
+    host_lease.renew(hq_remote, PREFIX, host_id=HOST_A, cwd=host_a, ttl=600.0, at=T0 + 1)
+    fresh, renewed = _record(hq_remote, host_b)
+    assert fresh != stale and renewed.epoch == 1
+    events = _Events()
+    monkeypatch.setattr(host_lease.log, "get_logger", lambda *_a, **_k: events)
+
+    out = host_lease.adopt(
+        hq_remote,
+        PREFIX,
+        host_id=HOST_B,
+        label="desk",
+        cwd=host_b,
+        at=T0 + 2,
+        force=True,
+        epoch=2,
+        expected=stale,
+    )
+    assert (out.lease.host_id, out.lease.epoch) == (HOST_B, 2)
+    assert out.previous == renewed  # decided from the fresh re-read, not the stale one
+    assert events.names() == ["host_lease_forced_reread", "host_lease_forced_takeover"]
+    assert events.seen[0][1]["stale_expectation"] == stale
+    assert events.seen[0][1]["fresh_expectation"] == fresh
+    assert events.seen[1][1]["from_host"] == HOST_A
+
+
+def test_the_same_stale_expectation_without_force_still_loses(hq_remote, host_a, host_b):
+    _adopt(hq_remote, host_a, HOST_A, ttl=600.0)
+    stale, _lease = _record(hq_remote, host_b)
+    host_lease.renew(hq_remote, PREFIX, host_id=HOST_A, cwd=host_a, ttl=600.0, at=T0 + 1)
+    before = _record(hq_remote, host_b)
+    with pytest.raises(host_lease.HostLeaseRejected, match="placement moved since it was read"):
+        host_lease.adopt(
+            hq_remote,
+            PREFIX,
+            host_id=HOST_B,
+            label="desk",
+            cwd=host_b,
+            at=T0 + 700,  # A's lease is even expired: the expectation alone loses it
+            epoch=2,
+            expected=stale,
+        )
+    assert _record(hq_remote, host_b) == before
+
+
+def test_force_still_loses_to_a_concurrent_adopt_at_or_past_its_epoch(hq_remote, host_a, host_b):
+    _adopt(hq_remote, host_a, HOST_A, ttl=600.0)
+    stale, _lease = _record(hq_remote, host_b)
+    # Another adopt moved placement to epoch 2 in between: the real concurrent change.
+    host_lease.adopt(
+        hq_remote, PREFIX, host_id=HOST_A, label="lap", cwd=host_a, at=T0 + 1, ttl=600.0
+    )
+    before = _record(hq_remote, host_b)
+    assert before[1].epoch == 2
+    with pytest.raises(host_lease.HostLeaseRejected, match="placement moved since it was read"):
+        host_lease.adopt(
+            hq_remote,
+            PREFIX,
+            host_id=HOST_B,
+            label="desk",
+            cwd=host_b,
+            at=T0 + 2,
+            force=True,
+            epoch=2,
+            expected=stale,
+        )
+    assert _record(hq_remote, host_b) == before  # nothing written
+
+
+def test_force_cas_still_loses_to_a_change_after_its_re_read(
+    hq_remote, host_a, host_b, monkeypatch
+):
+    _adopt(hq_remote, host_a, HOST_A, ttl=600.0)
+    stale, _lease = _record(hq_remote, host_b)
+    host_lease.renew(hq_remote, PREFIX, host_id=HOST_A, cwd=host_a, ttl=600.0, at=T0 + 1)
+    real_read = host_lease._read
+    moved = []
+
+    def read_then_move(remote, prefix, *, cwd):
+        result = real_read(remote, prefix, cwd=cwd)
+        if not moved:  # one-shot: the holder renews again right after the forced re-read
+            moved.append(True)
+            host_lease.renew(remote, prefix, host_id=HOST_A, cwd=host_a, ttl=600.0, at=T0 + 2)
+        return result
+
+    monkeypatch.setattr(host_lease, "_read", read_then_move)
+    with pytest.raises(host_lease.HostLeaseRejected, match="another host won the race"):
+        host_lease.adopt(
+            hq_remote,
+            PREFIX,
+            host_id=HOST_B,
+            label="desk",
+            cwd=host_b,
+            at=T0 + 3,
+            force=True,
+            epoch=2,
+            expected=stale,
+        )
+    assert real_read(hq_remote, PREFIX, cwd=host_b)[1].host_id == HOST_A
+
+
+class _ApiPlane:
+    """An ``hq.route: api`` frame plane: it must never be read or written under --force."""
+
+    config_backend = "api"
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def __getattr__(self, name):
+        def record(*_a, **_kw):
+            self.calls.append(name)
+            raise AssertionError(f"api plane {name} called under --force")
+
+        return record
+
+
+def test_force_is_refused_up_front_on_the_api_route_naming_the_recovery(
+    hq_remote, host_b, monkeypatch
+):
+    plane = _ApiPlane()
+    monkeypatch.setattr(host_lease, "_frame_plane", lambda _cwd: plane)
+    with pytest.raises(host_lease.HostLeaseRejected) as excinfo:
+        host_lease.adopt(
+            hq_remote, PREFIX, host_id=HOST_B, label="desk", cwd=host_b, at=T0, force=True
+        )
+    text = str(excinfo.value)
+    assert "--force cannot take over a host lease on hq.route api" in text
+    assert "bh host frame-retire plan" in text and "bh host quarantine plan" in text
+    assert f"bh host lease adopt {PREFIX}` WITHOUT --force" in text
+    assert plane.calls == []  # refused before anything was read or written

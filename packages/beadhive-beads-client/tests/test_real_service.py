@@ -1,4 +1,4 @@
-"""Opt-in conformance against one disposable, real Beads 1.3.0 service."""
+"""Opt-in conformance against one disposable, real Beads service of a supported release."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from beadhive_beads_client import (
     RemoteEndpoint,
     ServiceProblem,
 )
+from beadhive_beads_client.session import _bd_version_supported
 from beads_v1_3.models import (
     AddCommentRequest,
     AddDependenciesRequest,
@@ -80,7 +81,8 @@ def test_real_v13_reads_mutations_and_reconciliation() -> None:
 
     with BeadsSession(endpoint, expected) as session:
         assert session.context is not None
-        assert session.context.bd_version == "1.3.0"
+        served = session.context.bd_version
+        assert _bd_version_supported(served), f"serving bd {served!r} is not >=1.3.0,<2"
         with pytest.raises(ServiceProblem) as absent:
             session.get_issue("conf-does-not-exist")
         assert absent.value.problem.code == "not_found"

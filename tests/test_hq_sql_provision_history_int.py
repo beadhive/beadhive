@@ -18,7 +18,7 @@ from beadhive.hq_sql_runtime_schema import (
     evidence_table,
     session_table,
 )
-from beadhive.hq_sql_session import evidence_ddl, session_ddl
+from beadhive.hq_sql_session import SessionError, _existing, evidence_ddl, session_ddl
 from beadhive.hq_sql_session_provision import (
     provision_incarnation,
     provision_liveness_schema,
@@ -563,7 +563,23 @@ def test_public_cli_provisions_and_rotates_session_route_with_persisted_floors(
                 ),
             )
             cursor.execute("CREATE USER 'provisioner'@'localhost' IDENTIFIED BY 'fixture-secret'")
-            cursor.execute("GRANT ALL ON *.* TO 'provisioner'@'localhost' WITH GRANT OPTION")
+            # Exactly the documented server-local binding (docs/HQ.md#runtime-sql-privileges),
+            # never ALL: a broad fixture grant hid the missing UPDATE delegation (bh-t759y).
+            # UPDATE ON <runtime>.* WITH GRANT OPTION is granted after the gap is shown.
+            config_db = config_settings["reader"]["database"]
+            for grant in (
+                f"GRANT SELECT ON `{DB}`.* TO {{u}} WITH GRANT OPTION",
+                f"GRANT UPDATE ON `{DB}`.`hq_authority` TO {{u}}",
+                f"GRANT INSERT ON `{DB}`.`hq_principal_registry` TO {{u}}",
+                f"GRANT INSERT ON `{DB}`.`hq_live_floors` TO {{u}}",
+                f"GRANT EXECUTE ON PROCEDURE `{DB}`.`dolt_add` TO {{u}}",
+                f"GRANT EXECUTE ON PROCEDURE `{DB}`.`dolt_commit` TO {{u}}",
+                f"GRANT CREATE, TRIGGER, INSERT ON `{DB}`.* TO {{u}}",
+                f"GRANT SELECT ON `{config_db}`.* TO {{u}} WITH GRANT OPTION",
+                "GRANT CREATE USER ON *.* TO {u}",
+                "GRANT SELECT ON `mysql`.* TO {u}",
+            ):
+                cursor.execute(grant.format(u="'provisioner'@'localhost'"))
             settings = {
                 **config_settings,
                 "enabled": True,
@@ -718,6 +734,61 @@ def test_public_cli_provisions_and_rotates_session_route_with_persisted_floors(
                 reader.verified_state_at(cursor, _head(cursor))
             reviewed = invoke("plan")
             assert reviewed["route"] == "session" and not reviewed["provisioned"]
+            # Without the UPDATE delegation the preflight names it and provision refuses
+            # before writing anything (bh-t759y; 0.25.3 reported ready, then failed midway).
+            update_grant = f"UPDATE ON `{DB}`.* WITH GRANT OPTION"
+            assert not reviewed["preflight"]["ready"]["provision"]
+            assert any(update_grant in item for item in reviewed["preflight"]["provision"])
+            assert reviewed["preflight"]["ready"]["apply"]
+            provision_flags = [
+                "--confirm",
+                "--plan-sha256",
+                reviewed["plan_sha256"],
+                "--frame-address",
+                "127.0.0.1",
+                "--password-stdin",
+            ]
+            before = _head(cursor)
+            gap = runner.invoke(
+                host_cli.app,
+                ["release-upgrade", "provision", *arguments, *provision_flags],
+                input="fixture-secret\n",
+            )
+            assert gap.exit_code == 1 and update_grant in gap.output
+            assert "provisioner" not in gap.output and "fixture-secret" not in gap.output
+            assert _head(cursor) == before
+            assert not invoke("plan")["provisioning_incomplete"]
+            if preparation_failure == "lost_ack":
+                # Reproduce the 0.25.3 partial state: tables, triggers and an account with no
+                # table grants, uncommitted schemas, runtime HEAD unmoved. Supported resume
+                # after the grant completes it without manual SQL.
+                import pymysql
+
+                from beadhive.hq_sql_capabilities import denied
+
+                restricted = pymysql.connect(
+                    host="127.0.0.1", port=port, user="provisioner",
+                    password="fixture-secret", database=DB, autocommit=True,
+                )  # fmt: skip
+                with restricted.cursor() as partial, pytest.raises(pymysql.MySQLError) as caught:
+                    resume_incarnation(
+                        partial,
+                        reviewed["principal"],
+                        reviewed["new_epoch"],
+                        frame_address="127.0.0.1",
+                        password="fixture-secret",
+                        database=DB,
+                    )
+                assert denied(caught.value)
+                restricted.close()
+                assert _head(cursor) == before
+                partial_plan = invoke("plan")
+                assert partial_plan["plan_sha256"] == reviewed["plan_sha256"]
+            cursor.execute(
+                f"GRANT UPDATE ON `{DB}`.* TO 'provisioner'@'localhost' WITH GRANT OPTION"
+            )
+            reviewed = invoke("plan")
+            assert reviewed["preflight"]["ready"]["provision"], reviewed["preflight"]
             if preparation_failure is None:
                 from beadhive import hq_sql_session_provision
                 from beadhive.hq_sql_session import SessionError
@@ -1034,4 +1105,215 @@ def test_public_cli_provisions_and_rotates_session_route_with_persisted_floors(
                 guard.guard_claim_epoch(claim, "bh", verb="publish")
             cursor.execute("SELECT revision,lease_json FROM hq_live_hive_leases WHERE prefix='bh'")
             assert cursor.fetchone() == (lease_revision, body)
+        connection.close()
+
+
+def _first_incarnation(fixture, frame_id="new-frame"):
+    """A frame with no authority entry yet: admission grants it epoch 0 (bh-a0wem)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from beadhive.hq_sql_signatures import fingerprint
+
+    public_key = (
+        Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+        .decode()
+    )
+    authority = {
+        **fixture.record["authority"],
+        "frame_id": frame_id,
+        "holder_identity": str(uuid4()),
+        "instance_ref": "vm-new",
+        "key_fingerprint": fingerprint(public_key),
+        "epoch": 0,
+    }
+    return sql_principal(ObservationAuthority(**authority)), authority, public_key
+
+
+def test_new_frame_first_incarnation_provisioning_advances_every_floor(
+    tmp_path, fixture, monkeypatch
+):
+    """Epoch-0 stamps for a frame with no authority entry are reviewed provisioning."""
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "signed")
+    assert "new-frame" not in fixture.state["frames"]
+    with _server(tmp_path) as port:
+        connection = _root(port)
+        with connection.cursor() as cursor:
+            cursor.execute(f"CREATE DATABASE {DB}")
+            cursor.execute(f"USE {DB}")
+            initial = _initial(cursor, fixture)
+            readers = [
+                _reader(tmp_path, fixture, initial, name)
+                for name in ("operator", "frame", "observer")
+            ]
+            for reader in readers:
+                reader.verified_state_at(cursor, initial)
+            principal, _authority, _key = _first_incarnation(fixture)
+            provision_incarnation(
+                cursor,
+                principal,
+                0,
+                frame_address="127.0.0.1",
+                password=PASSWORD,
+                database=DB,
+            )
+            provisioned = _head(cursor)
+            assert provisioned != initial
+            for reader in readers:
+                state, _crossref, _policies = reader.verified_state_at(cursor, provisioned)
+                assert state == fixture.state
+                floor = json.loads(Path(reader.settings["runtime_floor_path"]).read_text())
+                assert floor["head"] == provisioned and floor["sequence"] == 4
+            cursor.execute(
+                "SELECT principal FROM hq_principal_registry WHERE principal=%s", (principal,)
+            )
+            assert not cursor.fetchall()
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    "unsafe", ["registered", "reserved", "archived", "wrong_epoch", "partial", "noncanonical"]
+)
+def test_first_incarnation_provisioning_refuses_everything_else(
+    tmp_path, fixture, monkeypatch, unsafe
+):
+    """Epoch 0 is only for a principal no record or registry row names (bh-a0wem)."""
+    import copy
+
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "signed")
+    principal, authority, public_key = _first_incarnation(fixture)
+    epoch = 0
+    if unsafe in ("reserved", "archived"):
+        record = copy.deepcopy(fixture.record)
+        record.update(public_key=public_key, authority=dict(authority))
+        if unsafe == "archived":
+            # The epoch-0 record survives only in the signed release-upgrade archive.
+            current = copy.deepcopy(record)
+            current["authority"]["epoch"] = 1
+            current["release_upgrade_history"] = [
+                {
+                    "authority_revision": "reviewed-prior-head",
+                    "config_head": "c" * 32,
+                    "plan_sha256": "sha256:" + "a" * 64,
+                    "record": record,
+                }
+            ]
+            record = current
+        fixture.state["frames"]["new-frame"] = {
+            "active": None,
+            "candidate": record,
+            "retired": [],
+            "epoch_floor": record["authority"]["epoch"],
+        }
+    elif unsafe == "wrong_epoch":
+        # Neither a first incarnation nor any existing frame's next epoch (4).
+        epoch = 1
+        principal = sql_principal(ObservationAuthority(**{**authority, "epoch": epoch}))
+    with _server(tmp_path) as port:
+        connection = _root(port)
+        with connection.cursor() as cursor:
+            cursor.execute(f"CREATE DATABASE {DB}")
+            cursor.execute(f"USE {DB}")
+            initial = _initial(cursor, fixture)
+            if unsafe == "registered":
+                cursor.execute(
+                    "INSERT INTO hq_principal_registry VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    (
+                        principal,
+                        authority["frame_id"],
+                        authority["holder_identity"],
+                        authority["instance_ref"],
+                        epoch,
+                        session_table(principal, epoch),
+                        authority["key_fingerprint"],
+                    ),
+                )
+                initial = _commit(cursor)
+            reader = _reader(tmp_path, fixture, initial, "operator")
+            reader.verified_state_at(cursor, initial)
+            for ddl in (session_ddl(principal, epoch), evidence_ddl(principal, epoch)):
+                cursor.execute(ddl[0])
+                if unsafe != "partial" or ddl[0].split()[2].endswith("_session"):
+                    cursor.execute(
+                        ddl[1].replace("UTC_TIMESTAMP(6)", "UTC_TIMESTAMP(3)")
+                        if unsafe == "noncanonical"
+                        else ddl[1]
+                    )
+                cursor.execute(ddl[2])
+            head = _commit(cursor)
+            reason = {
+                "registered": "already registered incarnation",
+                "reserved": "not an unauthorized next or first",
+                "archived": "not an unauthorized next or first",
+                "wrong_epoch": "not an unauthorized next or first",
+                "partial": "incomplete session/evidence trigger pair",
+                "noncanonical": "not a canonical session/evidence stamp-trigger pair",
+            }[unsafe]
+            with pytest.raises(SqlRuntimeError, match="amended authority") as refused:
+                reader.verified_state_at(cursor, head)
+            assert reason in str(refused.value)
+            assert "docs/HQ.md#restore-floor-recovery" in str(refused.value)
+            assert (
+                json.loads(Path(reader.settings["runtime_floor_path"]).read_text())["head"]
+                == initial
+            )
+        connection.close()
+
+
+@pytest.mark.parametrize("pending", [None, "dropped_tables", "dropped_trigger"])
+def test_reprovision_at_same_sequence_stays_additive_or_refuses(
+    tmp_path, fixture, monkeypatch, pending
+):
+    """bh-14h9r: the 8r5uj -> 78jp5 sequence. A never-admitted frame is provisioned as
+    incarnation A (epoch 0), re-joined with a new principal B at the same epoch and
+    re-provisioned with no authority publication in between. Provisioning B must stay purely
+    additive, or refuse before committing; it never leaves a head the floor fences."""
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "signed")
+    first, second = "frame_" + "a" * 20, "frame_" + "c" * 20
+    with _server(tmp_path) as port:
+        connection = _root(port)
+        with connection.cursor() as cursor:
+            cursor.execute(f"CREATE DATABASE {DB}")
+            cursor.execute(f"USE {DB}")
+            initial = _initial(cursor, fixture)
+            reader = _reader(tmp_path, fixture, initial, "operator")
+            reader.verified_state_at(cursor, initial)
+            provision = dict(frame_address="127.0.0.1", password=PASSWORD, database=DB)
+            provision_incarnation(cursor, first, 0, **provision)
+            floor = _head(cursor)
+            reader.verified_state_at(cursor, floor)
+            old = [f"{session_table(first, 0)}_stamp", f"{evidence_table(first, 0)}_stamp"]
+            if pending == "dropped_tables":
+                # Retiring A's tables drops its triggers from the working dolt_schemas.
+                cursor.execute(f"DROP TABLE {session_table(first, 0)}")
+                cursor.execute(f"DROP TABLE {evidence_table(first, 0)}")
+            elif pending == "dropped_trigger":
+                cursor.execute(f"DROP TRIGGER {old[0]}")
+            if pending:
+                with pytest.raises(SessionError) as refused:
+                    provision_incarnation(cursor, second, 0, **provision)
+                message = str(refused.value)
+                assert "docs/HQ.md#restore-floor-recovery" in message
+                assert "CALL DOLT_CHECKOUT('dolt_schemas')" in message
+                assert old[0] in message
+                assert _head(cursor) == floor
+                assert not _existing(cursor, (session_table(second, 0),))
+                reader.verified_state_at(cursor, floor)
+                # The named recovery restores A's fragments; the retry is then additive.
+                if pending == "dropped_tables":
+                    for ddl in (session_ddl(first, 0), evidence_ddl(first, 0)):
+                        cursor.execute(ddl[0])
+                        cursor.execute(ddl[2])
+                cursor.execute("CALL DOLT_CHECKOUT('dolt_schemas')")
+            provision_incarnation(cursor, second, 0, **provision)
+            head = _head(cursor)
+            assert head != floor
+            reader.verified_state_at(cursor, head)
+            assert (
+                json.loads(Path(reader.settings["runtime_floor_path"]).read_text())["head"] == head
+            )
+            cursor.execute("SELECT name FROM dolt_schemas WHERE type='trigger'")
+            assert set(old) <= {row[0] for row in cursor.fetchall()}
         connection.close()

@@ -19,9 +19,18 @@ from beadhive.adapters.impact_paths import (
 from beadhive.bootstrap.impact import attest_keys
 from beadhive.modules.config.contracts import AttestConfig
 
+try:
+    from check_attest_catalog import catalog_key_errors
+except ImportError:  # imported as scripts.check_native_impact_map
+    from scripts.check_attest_catalog import catalog_key_errors
+
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_CODE_KEYS = ("stateful", "integration", "demos")
 ROOT_COMPOSITION_KEY = "root-composition"
+# The stateful suite no longer re-runs the real-tree structural assertions (bh-w2zi5); the
+# architecture-contracts key owns them, so it must be selected for every path stateful is.
+STATEFUL_KEY = "stateful"
+STRUCTURAL_KEY = "architecture-contracts"
 
 
 def tracked_files(repo: Path) -> tuple[str, ...]:
@@ -29,6 +38,20 @@ def tracked_files(repo: Path) -> tuple[str, ...]:
         ["git", "-C", str(repo), "ls-files", "-z"], capture_output=True, check=True
     )
     return tuple(path.decode() for path in result.stdout.split(b"\0") if path)
+
+
+def structural_selection_errors(rules: dict[str, tuple[str, ...]]) -> list[str]:
+    """Every pattern selecting stateful must be covered by an architecture-contracts pattern."""
+    structural = rules.get(STRUCTURAL_KEY)
+    stateful = rules.get(STATEFUL_KEY)
+    if structural is None or stateful is None:
+        return []  # a missing key is reported by the catalog check
+    return [
+        f"{STATEFUL_KEY}: selector {pattern!r} is not covered by {STRUCTURAL_KEY}, so a change "
+        f"selecting {STATEFUL_KEY} would skip the structural checks it no longer repeats"
+        for pattern in stateful
+        if not any(matches_path(pattern, covering) for covering in structural)
+    ]
 
 
 def check(repo: Path, attest: AttestConfig, paths: tuple[str, ...] | None = None) -> list[str]:
@@ -45,6 +68,8 @@ def check(repo: Path, attest: AttestConfig, paths: tuple[str, ...] | None = None
     for name, patterns in rules.items():
         if not patterns:
             errors.append(f"{name}: no {PATHS_BACKEND} selector patterns")
+
+    errors += structural_selection_errors(rules)
 
     paths = tracked_files(repo) if paths is None else paths
     uncovered = [
@@ -90,6 +115,9 @@ def main() -> int:
         return 1
     attest = config_work_settings.attest_config(cfg, entry)
     errors = check(ROOT, attest)
+    # The live catalog must carry exactly the justfile attest-* keys (KEY_RECIPES); a key absent
+    # here is never selected or recorded by selective validation (bh-x9hco).
+    errors += catalog_key_errors(key.name for key in attest_keys(attest))
     if errors:
         print("native-impact-map: invalid", file=sys.stderr)
         for error in errors:

@@ -8,9 +8,129 @@ is importing its root conftest, so plugin hooks and xdist workers observe the sa
 
 from __future__ import annotations
 
+import os
 from importlib.util import find_spec
 
-_plugins = ["harness.watchdog_diagnostics"]
+import pytest
+
+_plugins = [
+    "harness.watchdog_diagnostics",
+    "harness.perf_marker",
+    "harness.schedule_telemetry",
+    "harness.worksteal_pack",
+    "harness.collection_prefilter",
+]
 if find_spec("stateful_fixtures") is not None:  # pants: no-infer-dep
     _plugins.append("stateful_fixtures")
 pytest_plugins = tuple(_plugins)
+
+
+@pytest.fixture(autouse=True)
+def _outer_broker_environment_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Root tests never depend on whether the outer gate ran under slots or the local engine, or
+    with fail-fast: the broker's engine selector, lease, every grant variable and the caller's
+    fail-fast opt-in are removed from the process (a test that needs one sets it itself)."""
+    for name in list(os.environ):
+        if name.startswith("BH_GRANT_") or name in {
+            "BH_VALIDATION_FAIL_FAST",
+            "BH_VALIDATION_BROKER_ENGINE",
+            "BH_VALIDATION_LEASE",
+        }:
+            monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_host_path_duplicate_scan(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the duplicate-`bh` scan off the host PATH so no test depends on what is installed
+    (bh-ej1845). tests/test_path_duplicates.py opts out and plants its own files."""
+    if request.module.__name__.endswith("test_path_duplicates"):
+        return
+    from beadhive import path_duplicates
+
+    monkeypatch.setattr(path_duplicates, "detect_on_path", lambda *a, **k: path_duplicates.Report())
+
+
+@pytest.fixture(autouse=True)
+def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> None:
+    """Keep the stale-process scan (bh-3n5p1h) off this host's real units, process records and
+    HQ: ``bh doctor`` / ``bh host eligible`` and a fleet ``config set`` read none of them in a
+    test. Records follow ``BH_HOME`` when a test sets it; tests of the scan pass their own dirs."""
+    from pathlib import Path
+
+    from beadhive import fleet_reader_guard, process_versions
+
+    scratch = tmp_path_factory.mktemp("process-versions")
+    monkeypatch.setattr(process_versions, "_systemd_dir", lambda: scratch / "systemd")
+    monkeypatch.setattr(process_versions, "_launchd_dir", lambda: scratch / "LaunchAgents")
+    monkeypatch.setattr(process_versions, "_system_dir", lambda: scratch / "system")
+    monkeypatch.setattr(
+        process_versions,
+        "_default_home",
+        lambda: Path(os.environ["BH_HOME"]) if os.environ.get("BH_HOME") else scratch / "home",
+    )
+    monkeypatch.setattr(fleet_reader_guard, "fleet_readers", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hives-ready remeasure (bh-7akxs) never retries or waits in a test by default; a test of
+    the retry sets the env itself and injects a fake sleeper."""
+    monkeypatch.setenv("BH_CONFORMANCE_RETRIES", "0")
+    monkeypatch.setenv("BH_CONFORMANCE_RETRY_DELAY", "0")
+
+
+@pytest.fixture(scope="session")
+def _outbox_state_home(tmp_path_factory: pytest.TempPathFactory):
+    return tmp_path_factory.mktemp("xdg-state")
+
+
+@pytest.fixture(autouse=True)
+def _outbox_pacer_off_the_wall_clock(monkeypatch: pytest.MonkeyPatch, _outbox_state_home) -> None:
+    """The outbox write pacer (bh-eqtxv) never waits on real time or writes the real host-level
+    ledger in a test: ``XDG_STATE_HOME`` points at a scratch directory, and the pacing seam
+    (``beadhive.outbox_pacing``, a standard-library module, so patching it costs nothing) gives
+    fake clocks over a fresh memory ledger, whether or not the composition root is imported yet.
+    A test of the real runtime or of the file ledger uses its own."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(_outbox_state_home))
+    from beadhive import outbox_pacing
+
+    built: list = []  # one fake host per test, shared by its commands
+
+    def fake_runtime():
+        # imported only when a pacer is built, so no test loads the intake module through here
+        if not built:
+            from beadhive.testing.intake.pacing import FakePacerClock, MemoryWriteLedger
+
+            clock, ledger = FakePacerClock(), MemoryWriteLedger()
+            built.append(
+                outbox_pacing.PacingRuntime(
+                    clock.monotonic, clock.wall, clock.wait, lambda _host: ledger
+                )
+            )
+        return built[0]
+
+    monkeypatch.setattr(outbox_pacing, "runtime", fake_runtime)
+
+
+#: The signed-HQ backend fixture (real SSH-signed pre-receive guard, git broker process and frame
+#: sandbox). The process boundary is what its tests prove, so they run in the integration lane
+#: (bh-100df). Matched by defining module, since ``backend`` is also a parametrize name elsewhere;
+#: the module is imported both as ``tests.<name>`` and ``<name>``.
+_SIGNED_HQ_BACKEND_MODULE = "test_hq_authority_backend"
+
+
+def _requests_signed_hq_backend(item: pytest.Item) -> bool:
+    info = getattr(item, "_fixtureinfo", None)
+    defs = info.name2fixturedefs.get("backend") if info is not None else None
+    if not defs:
+        return False
+    module = getattr(defs[-1].func, "__module__", "")
+    return module.rpartition(".")[2] == _SIGNED_HQ_BACKEND_MODULE
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        if _requests_signed_hq_backend(item):
+            item.add_marker(pytest.mark.integration)

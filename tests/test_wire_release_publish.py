@@ -9,13 +9,15 @@ contract-release gate.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
-import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
@@ -29,6 +31,10 @@ WIRE = Path("docs") / "schemas" / "wire"
 # Sorts among the existing `hive.*` operations, so the new catalog member lands mid-list.
 FIXTURE_VERB = "hive fixture-probe|as_json:boolean:o"
 FIXTURE_OPERATION = "hive.fixture-probe"
+# The releases the publish flow and its gates exercise: one deprecated entry below the floor,
+# the 1.5.0 supported floor (the oldest immutable release) and the live latest release.
+FIXTURE_DEPRECATED = "1.4.0"
+FIXTURE_FLOOR = "1.5.0"
 
 
 def _script(name: str) -> ModuleType:
@@ -50,11 +56,31 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout
 
 
+def _copy_minimal_wire_tree(root: Path) -> None:
+    """Copy the deprecated, floor and latest releases, with an index listing only those."""
+    index = json.loads((ROOT / WIRE / "index.json").read_text())
+    keep = {FIXTURE_DEPRECATED, FIXTURE_FLOOR, str(index["latest"])}
+    index["releases"] = [row for row in index["releases"] if row["version"] in keep]
+    assert {row["version"] for row in index["releases"]} == keep
+    assert next(row for row in index["releases"] if row["version"] == FIXTURE_DEPRECATED)[
+        "deprecated"
+    ]
+    for row in index["releases"]:
+        release = Path(row["manifest"]).parent
+        shutil.copytree(ROOT / WIRE / release, root / WIRE / release)
+    (root / WIRE / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """An isolated integration branch carrying the real wire releases and gate scripts."""
+    """An isolated integration branch carrying a minimal wire release history and the scripts.
+
+    The history is the deprecated 1.4.0 entry, the 1.5.0 floor and the live latest release, so
+    each test's gate runs do not grow with every published release. Every supported release on
+    disk is still validated by tests/test_wire_schemas.py and by the wire-schema gate itself.
+    """
     root = tmp_path / "hive"
-    shutil.copytree(ROOT / WIRE, root / WIRE)
+    _copy_minimal_wire_tree(root)
     (root / "scripts").mkdir()
     for name in ("check_wire_schema_compat.py", "publish_wire_release.py"):
         shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
@@ -87,15 +113,19 @@ def _catalog_is_current(repo: Path) -> bool:
     return target.read_text(encoding="utf-8") == PUBLISH.render_catalog()
 
 
-def _wire_gate(repo: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "scripts/check_wire_schema_compat.py"],
-        cwd=repo,
-        env={**os.environ, "BH_WIRE_SCHEMA_BASE_REF": "main"},
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+@dataclass(frozen=True)
+class GateResult:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def _wire_gate(repo: Path) -> GateResult:
+    """Run the gate in-process; the baseline is still read from the repo's real git history."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        status = COMPAT.run(repo, "main")
+    return GateResult(status, out.getvalue(), err.getvalue())
 
 
 def _contract_errors() -> list[str]:
@@ -243,7 +273,7 @@ def test_an_operation_added_after_the_baseline_is_immutable_once_published(
 
 
 def test_editing_a_published_supported_release_in_place_fails(repo: Path) -> None:
-    catalog = repo / WIRE / "v1.5.0" / PUBLISH.CATALOG
+    catalog = repo / WIRE / f"v{FIXTURE_FLOOR}" / PUBLISH.CATALOG
     document = json.loads(catalog.read_text())
     document["operations"].pop()
     catalog.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
@@ -261,10 +291,10 @@ def test_releases_below_the_supported_floor_must_be_marked_deprecated(repo: Path
     assert all(COMPAT._semver_tuple(version) >= (1, 5, 0) for version in repository.releases)
 
     index = _index(repo)
-    unmarked = next(row for row in index["releases"] if row["version"] == "1.4.0")
+    unmarked = next(row for row in index["releases"] if row["version"] == FIXTURE_DEPRECATED)
     del unmarked["deprecated"]
     (repo / WIRE / "index.json").write_text(json.dumps(index, indent=2) + "\n")
-    with pytest.raises(ValueError, match="1.4.0 is below the supported floor"):
+    with pytest.raises(ValueError, match=f"{FIXTURE_DEPRECATED} is below the supported floor"):
         COMPAT.load_repository(reader)
     # A baseline from before the marks existed only skips pre-floor history.
     assert COMPAT.load_repository(reader, require_deprecation_marks=False).latest is not None
@@ -294,3 +324,23 @@ def test_a_base_without_a_supported_release_validates_the_new_baseline(repo: Pat
 
     assert gate.returncode == 0, gate.stdout + gate.stderr
     assert f"{supported[-1]} validated as the new supported baseline" in gate.stdout
+
+
+def test_publish_reads_base_versions_from_the_real_git_merge_base(tmp_path: Path) -> None:
+    """The one real-git proof of publish's base lookup; the other tests use a snapshot."""
+    root = tmp_path / "real"
+    (root / WIRE).mkdir(parents=True)
+    shutil.copy2(ROOT / WIRE / "index.json", root / WIRE / "index.json")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Wire Publish Test")
+    git("config", "user.email", "wire-publish@example.invalid")
+    assert PUBLISH._base_versions(root, "main") is None
+    git("add", ".")
+    git("commit", "-qm", "integration base")
+
+    expected = {row["version"] for row in _index(root)["releases"]}
+    assert PUBLISH._base_versions(root, "main") == expected

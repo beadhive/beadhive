@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:beadhive:wire-schema:plugin-protocol:1",
+  "title": "bh-plugin/1 — out-of-process plugin protocol (bh-jq2d7v spike draft, NOT a published wire artifact)",
+  "description": "JSON-RPC 2.0 messages, one UTF-8 JSON object per line (NDJSON) on the plugin's stdin/stdout, as MCP's stdio transport. stderr is free-form diagnostics only. The host starts the plugin, sends `initialize`, then calls; EOF on stdin or `shutdown` ends it. Port payloads (`args`, `value`, reader `items`) are each capability's own versioned shapes: in the proposal they are published as separate wire artifacts per capability major (for example urn:beadhive:wire-schema:port.worktree-manager:1 and the existing bdlg-evidence-v1 artifact record).",
+  "oneOf": [
+    {"$ref": "#/$defs/Request"},
+    {"$ref": "#/$defs/Notification"},
+    {"$ref": "#/$defs/Result"},
+    {"$ref": "#/$defs/Error"}
+  ],
+  "$defs": {
+    "Id": {"type": "integer", "minimum": 0},
+    "SemVer": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
+    "CapabilityRef": {
+      "description": "`<capability id>@<api major>`, as CapabilityRef.render() prints it.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)+@[1-9][0-9]*$"
+    },
+    "Request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jsonrpc", "id", "method"],
+      "properties": {
+        "jsonrpc": {"const": "2.0"},
+        "id": {"$ref": "#/$defs/Id"},
+        "method": {
+          "enum": [
+            "initialize",
+            "shutdown",
+            "ping",
+            "capability/call",
+            "reader/read",
+            "reader/header-options",
+            "lifecycle/deliver",
+            "host/judge"
+          ],
+          "x-beadhive-closed-union": true
+        },
+        "params": {"type": "object"}
+      },
+      "allOf": [
+        {"if": {"properties": {"method": {"const": "initialize"}}},
+         "then": {"properties": {"params": {"$ref": "#/$defs/InitializeParams"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "capability/call"}}},
+         "then": {"properties": {"params": {"$ref": "#/$defs/CallParams"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "reader/read"}}},
+         "then": {"properties": {"params": {"$ref": "#/$defs/ReadParams"}}, "required": ["params"]}},
+        {"if": {"properties": {"method": {"const": "lifecycle/deliver"}}},
+         "then": {"properties": {"params": {"$ref": "#/$defs/DeliverParams"}}, "required": ["params"]}}
+      ]
+    },
+    "Notification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jsonrpc", "method", "params"],
+      "properties": {
+        "jsonrpc": {"const": "2.0"},
+        "method": {"enum": ["reader/items", "$/cancel", "$/log"], "x-beadhive-closed-union": true},
+        "params": {"type": "object"}
+      }
+    },
+    "Result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jsonrpc", "id", "result"],
+      "properties": {"jsonrpc": {"const": "2.0"}, "id": {"$ref": "#/$defs/Id"}, "result": true}
+    },
+    "Error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jsonrpc", "id", "error"],
+      "properties": {
+        "jsonrpc": {"const": "2.0"},
+        "id": {"anyOf": [{"$ref": "#/$defs/Id"}, {"type": "null"}]},
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message"],
+          "properties": {
+            "code": {
+              "description": "JSON-RPC codes plus: -32001 port error (typed, data.kind is the error identity Decision 9 rule 2 matches on); -32002 incompatible host or protocol; -32003 not initialized; -32004 cancelled; -32005 unknown capability or method.",
+              "type": "integer"
+            },
+            "message": {"type": "string"},
+            "data": {
+              "type": "object",
+              "properties": {
+                "kind": {"type": "string", "minLength": 1},
+                "fields": {"type": "object"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "InitializeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "host", "plugin_id", "config"],
+      "properties": {
+        "protocol": {"const": "bh-plugin/1"},
+        "host": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["beadhive", "plugin_kernel", "wire_release"],
+          "properties": {
+            "beadhive": {"$ref": "#/$defs/SemVer"},
+            "plugin_kernel": {"$ref": "#/$defs/SemVer"},
+            "wire_release": {"$ref": "#/$defs/SemVer"}
+          }
+        },
+        "plugin_id": {"type": "string"},
+        "config": {"description": "Exactly the plugin's own `plugins.<plugin_id>` namespace, already validated against its plugin-config schema.", "type": "object"},
+        "credentials": {
+          "description": "Resolved values of the manifest's declared credentials that the operator granted, by credential id. Absent ids were not granted. Never logged.",
+          "type": "object",
+          "additionalProperties": {"type": "string"}
+        }
+      }
+    },
+    "InitializeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "plugin_id", "plugin_version", "manifest_sha256", "serves"],
+      "properties": {
+        "protocol": {"const": "bh-plugin/1"},
+        "plugin_id": {"type": "string"},
+        "plugin_version": {"$ref": "#/$defs/SemVer"},
+        "manifest_sha256": {"description": "sha256 of the manifest bytes the plugin was built with; the host refuses a plugin whose digest differs from the manifest discovery validated.", "type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "serves": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["capability", "methods"],
+                "properties": {
+                  "capability": {"$ref": "#/$defs/CapabilityRef"},
+                  "methods": {"type": "array", "items": {"type": "string"}},
+                  "attributes": {"description": "Constant port attributes (for worktree.manager@1: binds, remove_releases_bindings).", "type": "object"}
+                }
+              }
+            },
+            "readers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "version", "categories"],
+                "properties": {
+                  "name": {"type": "string"},
+                  "version": {"type": "string"},
+                  "categories": {"type": "array", "items": {"type": "string"}},
+                  "header_options": {"type": "boolean"}
+                }
+              }
+            },
+            "subscriptions": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "CallParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability", "method", "args"],
+      "properties": {
+        "capability": {"$ref": "#/$defs/CapabilityRef"},
+        "method": {"type": "string", "minLength": 1},
+        "args": {"type": "object"}
+      }
+    },
+    "ReadParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reader", "root", "options"],
+      "properties": {
+        "reader": {"type": "string"},
+        "root": {"type": "string"},
+        "options": {"type": "object"},
+        "cursor": true,
+        "batch": {"type": "integer", "minimum": 1, "maximum": 10000}
+      }
+    },
+    "ReaderItems": {
+      "description": "Params of the `reader/items` notification; `items` are bdlg-evidence-v1 artifact records (Artifact.to_json()).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "items"],
+      "properties": {"request": {"$ref": "#/$defs/Id"}, "items": {"type": "array", "items": {"type": "object"}}}
+    },
+    "DeliverParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subscription_id", "event", "context"],
+      "properties": {
+        "subscription_id": {"type": "string"},
+        "event": {"description": "A kernel lifecycle event id, `<family>.<phase>` (EVENTS_BY_ID).", "type": "string", "pattern": "^[a-z-]+\\.[a-z-]+$"},
+        "context": {"description": "The event's typed context (for worktree.*: hive_id, worktree_id, correlation_id).", "type": "object"}
+      }
+    }
+  }
+}

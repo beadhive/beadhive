@@ -1,0 +1,18 @@
+{
+  "capabilities": {"provides": [{"api_version": 1, "id": "beadlog.reader.docs"}, {"api_version": 1, "id": "beadlog.reader.git"}, {"api_version": 1, "id": "beadlog.reader.planning"}]},
+  "compatibility": {
+    "beadhive": {"maximum_exclusive": "1.0.0", "minimum_inclusive": "0.15.0"},
+    "plugin_kernel": {"maximum_exclusive": "2.0.0", "minimum_inclusive": "1.0.0"}
+  },
+  "configuration": {"legacy_namespaces": [], "namespace": "plugins.spike-beadlog-readers", "schema_artifact": null},
+  "lifecycle": {"subscriptions": []},
+  "manifest_version": 1,
+  "plugin_id": "spike-beadlog-readers",
+  "plugin_version": "0.1.0",
+  "presentation": {"cli": []},
+  "security": {
+    "credentials": [],
+    "executables": [{"name": "git", "required": true, "version": {"maximum_exclusive": "999.0.0", "minimum_inclusive": "2.0.0"}}],
+    "permissions": [{"id": "filesystem.workspace.read", "purpose": "read design documents, planning trees and git history of the repository being backfilled", "required": true}]
+  }
+}

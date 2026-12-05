@@ -6,6 +6,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
 from scripts.pytest_with_report import COVERAGE_ENV_VAR, pytest_argv
 from scripts.report_timings import rankings
 
@@ -57,6 +58,7 @@ def test_unwritable_report_directory_preserves_pytest_exit_code(tmp_path: Path) 
             "tests/test_pytest_with_report.py::does_not_exist",
         ],
         env={**os.environ, test_report.ENV_VAR: str(tmp_path / "missing")},
+        cwd=ROOT,
         capture_output=True,
         text=True,
         timeout=60,
@@ -80,6 +82,7 @@ def test_coverage_switch_writes_to_the_same_drop_zone(tmp_path: Path) -> None:
     assert coverage.name != junit.name
 
 
+@pytest.mark.integration
 def test_coverage_switch_produces_xml_in_the_drop_zone(tmp_path: Path) -> None:
     result = subprocess.run(
         [
@@ -93,6 +96,7 @@ def test_coverage_switch_produces_xml_in_the_drop_zone(tmp_path: Path) -> None:
             test_report.ENV_VAR: str(tmp_path),
             COVERAGE_ENV_VAR: "1",
         },
+        cwd=ROOT,
         capture_output=True,
         text=True,
         timeout=120,

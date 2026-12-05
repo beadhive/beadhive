@@ -26,9 +26,11 @@ from __future__ import annotations
 import datetime
 import difflib
 import json
+import os
 import re
 import types
 import typing
+from collections.abc import Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,11 +49,13 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_core import PydanticUndefined
+from pydantic_core import PydanticCustomError, PydanticUndefined
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from ...complexity import ComplexityTier, tier_names
 from ...kernel.daemon.contracts.config import HostDaemonConfig
+from ..tracker.contracts import MAX_REQUEST_TIMEOUT_SECONDS
+from .domain.runtime_names import check_runtime_name_syntax
 
 #: ISO-8601 duration parser for `WorkConfig.ledger_ttl` — pydantic's own, so `P1D` / `PT30M`
 #: need no hand-rolled grammar (`config.duration_seconds` uses the same adapter at read time).
@@ -175,6 +179,21 @@ class WorktreesConfig(_Section):
             "Env: BH_WORKTREES_ALLOW_TMPFS=1."
         ),
     )
+    macos_use_temp: bool = Field(
+        False,
+        description=(
+            "macOS only. Off by default: the ephemeral default root is NOT under $TMPDIR, "
+            "because macOS periodic cleanup purges old files there and has gutted long-lived "
+            "worktrees. True opts back into <os-temp>/bh-worktrees."
+        ),
+    )
+    macos_root: str = Field(
+        "",
+        description=(
+            "macOS only. Default worktree root when ephemeral and not using $TMPDIR. Empty "
+            "(default) uses the disk root: `path` or ~/.beadhive/worktrees."
+        ),
+    )
     max_live: int = Field(
         64,
         ge=0,
@@ -275,6 +294,16 @@ class DispatchConfig(_Section):
             "type:human review gate) | advise (warn, allow — explicit opt-out)."
         ),
     )
+    loop: Literal["bh", "gc"] = Field(
+        "bh",
+        description=(
+            "Who owns the dispatcher loop: bh (default) | gc (Gas City). Under gc, bh does not "
+            "run dispatch passes, take the dispatcher lease, install/start the dispatch "
+            "service or reclaim gc-held claims, and `bh host dispatch status` reports "
+            "`delegated`. Lifecycle verbs (claim, submit, review, merge, gate resolve) are "
+            "unchanged. See docs/design/gas-city-runtime-seam-adr.md (Decision 7)."
+        ),
+    )
     # ---- local runtime tier (bh-c6dk.5) ----
     # In-process caps and timings for `bh work loop`. Deliberately under the EXISTING
     # work.dispatch section rather than a parallel one (bh-c6dk.5's design field), and
@@ -354,6 +383,14 @@ class BeadsConfig(_Section):
             "api+cli-fallback: the API when a capable session opens, else the bd CLI route "
             "selected before the first Beads operation (never a retry). cli: always the bd CLI "
             "route. An unknown value is refused, never defaulted."
+        ),
+    )
+    explicit_routing: bool = Field(
+        False,
+        description=(
+            "Declare bd's own routing on the hive (bh-5lpl9.1): onboard sets `routing.mode: "
+            "explicit` and `routing.default: .` in .beads/config.yaml when absent, and "
+            "`bh doctor` lists hives where either is unset or differs. Off by default."
         ),
     )
 
@@ -530,6 +567,34 @@ class RoutingConfig(_Section):
 _ATTEST_KEY_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
+class AttestKeyResourcesConfig(_Section):
+    """Optional per-key validation reservation (bh-9oc32): REPLACES the code default for the key.
+
+    Absent means the default in ``beadhive.validation_reservations``; there is no field-wise
+    merge, so an override states the whole reservation."""
+
+    cpu_min: float = Field(..., ge=0, description="CPUs that must be free before the key starts.")
+    cpu_max: float = Field(..., ge=0, description="Most CPUs the broker may grant (speedup knee).")
+    memory_mb: int = Field(
+        ..., ge=0, description="Memory in MiB at cpu_max, including tmpfs scratch."
+    )
+    pools: dict[str, int] = Field(
+        default_factory=dict,
+        description="Named pool amounts, e.g. {'dolt-servers': 2}.",
+    )
+    expected_s: float | None = Field(
+        None, gt=0, description="Expected wall seconds; absent uses the measured default."
+    )
+
+    @model_validator(mode="after")
+    def _ordered(self) -> AttestKeyResourcesConfig:
+        if self.cpu_max < self.cpu_min:
+            raise ValueError("attest key resources need cpu_min <= cpu_max")
+        if any(amount < 0 for amount in self.pools.values()):
+            raise ValueError("attest key resources pool amounts must be non-negative")
+        return self
+
+
 class AttestKeyConfig(_Section):
     """One attest key (Attested Green ADR, Amendment 1): an OPAQUE command bh runs verbatim and
     never parses, an execution state, an evidence policy, and per-backend selectors only the
@@ -570,6 +635,13 @@ class AttestKeyConfig(_Section):
         description=(
             "Optional timezone-aware expiry. Once reached, a disabled key automatically runs "
             "again (fail-closed) even while enabled remains false."
+        ),
+    )
+    resources: AttestKeyResourcesConfig | None = Field(
+        None,
+        description=(
+            "Optional validation reservation for this key (cpu_min, cpu_max, memory_mb, pools). "
+            "Absent uses the built-in per-key default. Never part of the command or its hash."
         ),
     )
     selectors: dict[str, str] = Field(
@@ -666,7 +738,7 @@ class AttestTrivialConfig(_Section):
     test", which carries no proof at all. Keeping them apart is what stops a policy skip from
     being recorded as carried evidence: the keys this drops are treated exactly like a
     disabled key -- they neither run, block, satisfy the aggregate, nor produce carryable
-    proof, so `all_keys_green` still refuses to call the revision fully attested."""
+    proof, so `attested_green` still refuses to call the revision fully attested."""
 
     enabled: bool = Field(
         False,
@@ -692,6 +764,39 @@ class AttestTrivialConfig(_Section):
         description=(
             "Key names that still run for a trivial change. Every other key is skipped by "
             "policy. An empty list disables the short-circuit rather than skipping everything."
+        ),
+    )
+
+
+class AttestVersionBumpConfig(_Section):
+    """CARRY the parent's behaviour-key verdicts through a version-only release bump.
+
+    Unlike ``trivial`` (a policy skip that leaves the revision not fully attested), this is
+    evidence: when HEAD differs from its single, attested-green parent ONLY by a version bump
+    (two judges must agree: these path globs AND a content judge that parses the diff), the
+    named keys are carried from the parent tree and recorded as carried, with the parent tree
+    and the judge record in the receipt. Every other key runs normally."""
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "Whether a version-only bump carries the parent's verdicts. Off by default: a hive "
+            "must opt in."
+        ),
+    )
+    paths: list[str] = Field(
+        default_factory=lambda: ["CHANGELOG.md", "pyproject.toml", "uv.lock", "server.json"],
+        description=(
+            "fnmatch globs; EVERY changed path must match one (path judge). The content judge "
+            "additionally requires the diff to be a version bump only."
+        ),
+    )
+    keys: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Key names whose parent verdict is carried (the behaviour keys, e.g. integration, "
+            "stateful, demos, architecture-contracts, root-composition). Keys not named run "
+            "normally. An empty list disables the policy."
         ),
     )
 
@@ -725,10 +830,36 @@ class AttestConfig(_Section):
         default_factory=AttestTrivialConfig,
         description="Policy short-circuit for trivially non-behavioral changes.",
     )
+    version_bump: AttestVersionBumpConfig = Field(
+        default_factory=AttestVersionBumpConfig,
+        description="Carry the parent's verdicts through a content-checked version-only bump.",
+    )
     semantic: AttestSemanticConfig = Field(
         default_factory=AttestSemanticConfig,
         description="Advisory semantic key selection; never produces carryable proof.",
     )
+
+    drift_check: str | None = Field(
+        None,
+        description=(
+            "Opt-in runtime catalog drift check (attest-keys ADR, 3.6): an OPAQUE command bh runs "
+            "at the evaluated revision's checkout with the live catalog (name, cmd, enabled) as "
+            "JSON on stdin. Exit 0 means no drift; anything else is drift. Unset (the default) "
+            "runs nothing."
+        ),
+    )
+    drift_check_timeout_seconds: float = Field(
+        60.0,
+        gt=0,
+        description="Seconds the drift-check command may run before it counts as drift.",
+    )
+
+    @field_validator("drift_check")
+    @classmethod
+    def _drift_check_not_blank(cls, v):
+        if v is not None and not v.strip():
+            raise ValueError("attest drift_check must not be blank")
+        return v
 
     @field_validator("keys")
     @classmethod
@@ -738,6 +869,32 @@ class AttestConfig(_Section):
         if duplicates:
             raise ValueError(f"duplicate attest key names: {duplicates}")
         return v
+
+
+class GateCarryConfig(_Section):
+    """High-water carry source discovery (attest-keys ADR, section 3.5).
+
+    A carry's source is always a current green run of the key (its *root*). With high-water
+    discovery the evaluator may also try the root that a valid carried record on the receipt
+    base points at, and the newest same-command green roots within TTL, each re-proven by one
+    receipt spanning root to head. The root's age and TTL are kept; nothing is refreshed."""
+
+    high_water: bool | None = Field(
+        None,
+        description=(
+            "Discover carry roots beyond the receipt base. Unset follows work.gate.model: on "
+            "under `keys`, off otherwise (single-hop sourcing, today's behaviour). false "
+            "restores single-hop sourcing explicitly."
+        ),
+    )
+    max_roots: int = Field(
+        3,
+        ge=0,
+        description=(
+            "Newest same-command green runs within TTL tried as carry roots per key, after the "
+            "base's own root. 0 disables that ledger scan."
+        ),
+    )
 
 
 class ValidationPriorityConfig(_Section):
@@ -853,6 +1010,337 @@ class ValidationMemoryConfig(_Section):
         return _memory_size(value, name=info.field_name, allow_zero=True)
 
 
+class ValidationBrokerBudgetConfig(_Section):
+    """`work.validation_broker.budget` — the most the local engine may grant at once (bh-qrixp)."""
+
+    cpu: float = Field(
+        0.0,
+        ge=0,
+        description="CPUs the local engine may grant at once; 0 means every CPU this host reports.",
+    )
+    memory: str = Field(
+        "100%",
+        description=(
+            "Memory the local engine may grant at once: bytes, a K/M/G/T size or a percentage of "
+            "RAM. Admission also never exceeds measured MemAvailable less the floor."
+        ),
+    )
+    pools: dict[str, int] = Field(
+        default_factory=lambda: {"dolt-servers": 28},
+        description=(
+            "Named counted pools no sensor can see, e.g. dolt-servers: concurrent Dolt servers "
+            "the host's validation keys may hold. A reservation naming an absent pool is refused."
+        ),
+    )
+
+    @field_validator("memory", mode="before")
+    @classmethod
+    def _memory(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=False)
+
+    @field_validator("pools")
+    @classmethod
+    def _non_negative_pools(cls, v):
+        for name, amount in v.items():
+            if amount < 0:
+                raise ValueError(f"work.validation_broker.budget.pools.{name} must be >= 0")
+        return v
+
+
+class ValidationBrokerFloorConfig(_Section):
+    """`work.validation_broker.floor` — what the local engine leaves free (the AMBER floor)."""
+
+    cpu: float = Field(0.0, ge=0, description="CPUs held back from the measured CPU count.")
+    memory: str = Field(
+        "4G",
+        description=(
+            "Memory held back from measured MemAvailable: bytes, a K/M/G/T size or a percentage "
+            "of RAM. The floor is the larger of this and memory_percent."
+        ),
+    )
+    memory_percent: float = Field(
+        8.5,
+        ge=0,
+        le=100,
+        description="Memory held back as a percentage of RAM; the larger of the two floors wins.",
+    )
+
+    @field_validator("memory", mode="before")
+    @classmethod
+    def _memory(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+
+class ValidationBrokerPackerConfig(_Section):
+    """`work.validation_broker.packer` — the group-aware packer's knobs (validation-broker ADR)."""
+
+    laggard_first: bool = Field(
+        True, description="Within a gate, start the longest expected key first."
+    )
+    laggard_flex: bool = Field(
+        True,
+        description="Offer each gate's laggard spare CPU up to cpu_max before the headroom rule.",
+    )
+    easy: bool = Field(
+        True,
+        description="Generalised EASY backfill: a backfill never delays a reserved blocked key.",
+    )
+    headroom_cpu: float = Field(
+        8.0, ge=0, description="CPUs held back from flexible grants for keys other than a laggard."
+    )
+    group_major: bool = Field(
+        False,
+        description=(
+            "Reorder waiting gates by queued work minus aging x time waited; off admits gates "
+            "in arrival order within a priority class."
+        ),
+    )
+    aging: float = Field(
+        4.0, ge=0, description="Work-seconds forgiven per second waited; only with group_major."
+    )
+
+
+class ValidationBrokerRootConfig(_Section):
+    """One `work.validation_broker.roots` entry — a bounded execution root (bh-mf1o4)."""
+
+    path: str = Field(
+        ...,
+        description=(
+            "Absolute directory (~ expands) the local engine may place key runs on. Each run's "
+            "clean checkout and hermetic fence TMPDIR scratch both live under it."
+        ),
+    )
+    kind: Literal["disk", "tmpfs"] = Field(
+        ...,
+        description="disk, or tmpfs: a RAM-backed root whose usage also counts against memory.",
+    )
+    max_bytes: str = Field(
+        ...,
+        description=(
+            "The most the root's runs may reserve at once: bytes or a K/M/G/T size. Admission "
+            "also never exceeds the filesystem's measured free space."
+        ),
+    )
+
+    @field_validator("path")
+    @classmethod
+    def _absolute(cls, v):
+        if not os.path.isabs(os.path.expanduser(v)):
+            raise ValueError(f"work.validation_broker.roots path must be absolute: {v!r}")
+        return v
+
+    @field_validator("max_bytes", mode="before")
+    @classmethod
+    def _size(cls, value, info):
+        text = _memory_size(value, name=info.field_name, allow_zero=False)
+        if not text or text.endswith("%") or text.lower() in ("none", "infinity"):
+            raise ValueError("max_bytes must be bytes or a K/M/G/T size greater than zero")
+        return text
+
+
+class ValidationBrokerConfig(_Section):
+    """`work.validation_broker` — which engine admits validation jobs (bh-qrixp, opt-in)."""
+
+    engine: Literal["slots", "local"] = Field(
+        "slots",
+        description=(
+            "slots (default) keeps today's host file-lock slots exactly; local is the in-process "
+            "reservation broker. BH_VALIDATION_BROKER_ENGINE temporarily overrides it. A local "
+            "engine that is misconfigured, unavailable or failing falls back to slots, loudly."
+        ),
+    )
+    budget: ValidationBrokerBudgetConfig = Field(
+        default_factory=ValidationBrokerBudgetConfig,
+        description="The local engine's configured budget (cpu, memory, named pools).",
+    )
+    floor: ValidationBrokerFloorConfig = Field(
+        default_factory=ValidationBrokerFloorConfig,
+        description="What the local engine leaves free of measured availability.",
+    )
+    packer: ValidationBrokerPackerConfig = Field(
+        default_factory=ValidationBrokerPackerConfig,
+        description="Ordering, backfill and flexible-grant knobs of the local engine.",
+    )
+    repoll_seconds: float = Field(
+        1.0,
+        gt=0,
+        description="Seconds between availability re-reads while a local-engine client waits.",
+    )
+    roots: list[ValidationBrokerRootConfig] = Field(
+        default_factory=list,
+        description=(
+            "Execution roots (bh-mf1o4, local engine only), in preference order. Each key run "
+            "is placed on exactly one root holding its checkout and fence scratch. Empty "
+            "(default): runs use today's locations."
+        ),
+    )
+    setup: list[str] = Field(
+        default_factory=lambda: ["uv sync --all-packages --inexact"],
+        description=(
+            "Local engine only (bh-qhrl6): commands run once in a gate's shared checkout, after "
+            "the verify init rules and before any key starts, so no key's own sync changes the "
+            "shared environment under another key. A failing command sends the gate's keys to "
+            "the sequential slots path. Default: sync every uv workspace package."
+        ),
+    )
+
+    @field_validator("setup")
+    @classmethod
+    def _setup_commands(cls, v):
+        if any(not command.strip() for command in v):
+            raise ValueError("work.validation_broker.setup commands must be non-empty")
+        return v
+
+    @model_validator(mode="after")
+    def _distinct_roots(self):
+        paths = [os.path.normpath(os.path.expanduser(root.path)) for root in self.roots]
+        for i, first in enumerate(paths):
+            for second in paths[i + 1 :]:
+                if os.path.commonpath([first, second]) in (first, second):
+                    raise ValueError(
+                        "work.validation_broker.roots must be distinct and not nested: "
+                        f"{first} and {second}"
+                    )
+        return self
+
+
+class GatePushConfig(_Section):
+    """`work.gate.push` — the pre-push hook's opt-in per-key acceptance (attest-keys ADR 3.8)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    accept_attested_green: bool = Field(
+        False,
+        description=(
+            "Opt in: the push-main hook also accepts the exact pushed tree when every key required "
+            "by its configured profile is current or carried at that tree (selective_validation."
+            "attested_green). Off (the default) keeps today's aggregate-command lookup and full "
+            "gate byte for byte; an absent or red key, drift, or any error falls through to them."
+        ),
+    )
+
+
+#: The closed lifecycle phase vocabulary a `work.gate.profiles` entry may name (attest-keys
+#: ADR 3.2). `default` is not a phase: it is the profile every unlisted phase uses.
+GATE_PHASES = (
+    "check",
+    "submit",
+    "review",
+    "merge",
+    "merge-main",
+    "molecule",
+    "postland",
+    "union",
+    "release",
+    "push-main",
+)
+#: The profile value meaning "every active key".
+GATE_PROFILE_ALL = "all"
+GATE_PROFILE_DEFAULT = "default"
+
+
+def _gate_profile_names(value: str | list[str]) -> list[str]:
+    return [value] if isinstance(value, str) else list(value)
+
+
+class GateConfig(_Section):
+    """`work.gate` — gate-model settings (attest-keys single-gate ADR, 3.2, 3.5 and 3.8)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: Literal["legacy", "keys"] = Field(
+        "legacy",
+        description=(
+            "Gate model. legacy (the default) runs today's per-phase command strings and every "
+            "catalog key at every selective boundary; keys runs each phase's profile through "
+            "the selective evaluator, with the runtime catalog drift check and a fallback to "
+            "the phase's legacy command on drift. Setting legacy is the rollback."
+        ),
+    )
+    profiles: dict[str, str | list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Per-phase key profile, consulted only under model: keys. Keys are phases (check, "
+            "submit, review, merge, merge-main, molecule, postland, union, release, push-main) "
+            "or `default`; values are `all`, a subset name, or an explicit list of key names. "
+            "Every phase accepts project-defined profiles and inherits `default` (itself `all` "
+            "when unset). Projects determine their own strictness and boundary policy. "
+            "A `merge-main` profile wins for a merge onto "
+            "the integration branch, else `merge`."
+        ),
+    )
+    subsets: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Named key subsets a profile may reference, e.g. fast: [docs, unit].",
+    )
+    carry: GateCarryConfig = Field(
+        default_factory=GateCarryConfig,
+        description="High-water carry source discovery.",
+    )
+    push: GatePushConfig = Field(default_factory=GatePushConfig)
+
+    @field_validator("profiles")
+    @classmethod
+    def _known_phases(cls, v):
+        unknown = sorted(set(v) - set(GATE_PHASES) - {GATE_PROFILE_DEFAULT})
+        if unknown:
+            raise ValueError(
+                f"unknown gate phase(s) {unknown}: profiles name one of "
+                f"{[*GATE_PHASES, GATE_PROFILE_DEFAULT]}"
+            )
+        for phase, value in v.items():
+            names = _gate_profile_names(value)
+            if not names:
+                raise ValueError(f"work.gate.profiles.{phase} must not be empty")
+            for name in names:
+                if not _ATTEST_KEY_NAME.fullmatch(name):
+                    raise ValueError(
+                        f"work.gate.profiles.{phase}: {name!r} is not a lowercase slug"
+                    )
+        return v
+
+    @field_validator("subsets")
+    @classmethod
+    def _slug_subsets(cls, v):
+        for subset, names in v.items():
+            if subset == GATE_PROFILE_ALL or not _ATTEST_KEY_NAME.fullmatch(subset):
+                raise ValueError(f"invalid gate subset name {subset!r}")
+            if not names:
+                raise ValueError(f"work.gate.subsets.{subset} must not be empty")
+            for name in names:
+                if not _ATTEST_KEY_NAME.fullmatch(name):
+                    raise ValueError(f"work.gate.subsets.{subset}: {name!r} is not a key name")
+        return v
+
+
+def gate_reference_errors(
+    profiles: Mapping[str, str | list[str]],
+    subsets: Mapping[str, list[str]],
+    key_names: Sequence[str],
+) -> list[str]:
+    """Unknown subset or key names in an EFFECTIVE (layered) gate configuration.
+
+    A string profile is `all` or a subset name; a list profile names keys directly. Key names
+    are checked only when a catalog is in effect: with no keys the profiles are never consulted
+    (a no-catalog hive keeps its `validate_cmd`)."""
+    errors: list[str] = []
+    known = set(key_names)
+    for phase, value in sorted(profiles.items()):
+        if isinstance(value, str):
+            if value != GATE_PROFILE_ALL and value not in subsets:
+                errors.append(f"work.gate.profiles.{phase}: unknown subset {value!r}")
+        elif known:
+            missing = sorted(set(value) - known)
+            if missing:
+                errors.append(f"work.gate.profiles.{phase}: unknown key name(s) {missing}")
+    if known:
+        for subset, names in sorted(subsets.items()):
+            missing = sorted(set(names) - known)
+            if missing:
+                errors.append(f"work.gate.subsets.{subset}: unknown key name(s) {missing}")
+    return errors
+
+
 class WorkConfig(_Section):
     """Integration-plane driver (`bh work`) settings — drives a bead assigned -> merged."""
 
@@ -888,6 +1376,13 @@ class WorkConfig(_Section):
         description=(
             "Host memory policy for validation children: MemoryHigh/MemoryMax in the user "
             "systemd scope and a MemAvailable admission floor."
+        ),
+    )
+    validation_broker: ValidationBrokerConfig = Field(
+        default_factory=ValidationBrokerConfig,
+        description=(
+            "Validation broker engine selection and the local engine's budget, floor and packer "
+            "(validation-broker ADR). Opt-in: the default slots engine is today's admission."
         ),
     )
     validation_protocol: Literal["none", "beadhive-validation-result/v1"] = Field(
@@ -955,17 +1450,27 @@ class WorkConfig(_Section):
         default_factory=RoutingConfig,
         description="Complexity-tier model routing intent (selection is reader-owned).",
     )
-    runtime: Literal["claude", "local", "temporal"] = Field(
+    runtime: str = Field(
         "local",
         description=(
-            "Which scheduler wakes a role binary for a ready bead: claude (today's Task-tool "
-            "sub-agent fanout — documented, not a bh-owned implementation; harness-bound, "
-            "cannot be the default) | local (poll loop + subprocess supervision, "
-            "harness-agnostic default) | temporal (Temporal workers, fleet-scale). Mirrors the "
-            "`beads.engine` seam in engine.py: a config key selects a thin implementation, not "
-            "a plugin framework. See docs/WORK.md#runtime-tiers and "
-            "docs/design/work-runtime-tiers-adr.md."
+            "Which scheduler wakes a role binary for a ready bead, by registered name: claude "
+            "(today's Task-tool sub-agent fanout — documented, not a bh-owned implementation; "
+            "harness-bound, cannot be the default) | local (poll loop + subprocess supervision, "
+            "harness-agnostic default) | temporal (Temporal workers, fleet-scale) | any name a "
+            "plugin registered with `beadhive.runtime.register_runtime`. Validated against that "
+            "registry when the config loads; an unregistered name is rejected. See "
+            "docs/WORK.md#runtime-tiers, docs/design/work-runtime-tiers-adr.md and "
+            "docs/design/gas-city-runtime-seam-adr.md. The published contract schema keeps the "
+            "built-in names as its `enum` (a closed enum cannot be removed within an official "
+            "contract major); names plugins register are validated by the registry at load."
         ),
+        # Same-major compatibility (contract_release `closed-union members changed`): dropping
+        # the enum is a major-cut decision, so the published schema still lists the built-ins
+        # while the model accepts any well-formed name. NOTE: the `description` above is part of
+        # the published artifact and still describes the pre-bh-igvro behaviour (registry
+        # validated at load); rewording it needs a contract-release regeneration, so it is left
+        # for the operator's call.
+        json_schema_extra={"enum": ["claude", "local", "temporal"]},
     )
     landing: Literal["local", "pr"] = Field(
         "local",
@@ -976,6 +1481,16 @@ class WorkConfig(_Section):
     )
     push_remote: str = Field(
         "origin", description="Remote branch pushes target (submit gh:* publish + landing: pr)."
+    )
+    state_push: Literal["sync", "background"] = Field(
+        "sync",
+        description=(
+            "Where assign/submit run their best-effort bead-state push: sync (inline, the "
+            "verb waits) | background (a detached child that coalesces with other pushes for "
+            "the same store and logs to <bh home>/logs/state-push.log). The push's "
+            "pre-transfer `dolt fsck` scans the whole store, so on a large store it is minutes "
+            "of CPU per verb."
+        ),
     )
     integration_branch: str = Field(
         "main", description="Base the bead branch merges back to / is measured against."
@@ -1028,6 +1543,15 @@ class WorkConfig(_Section):
         ),
     )
 
+    @field_validator("runtime")
+    @classmethod
+    def _registered_runtime(cls, v):
+        """`work.runtime` must be a well-formed runtime name — SYNTAX only at load
+        (gas-city-runtime-seam-adr.md Decision 1). Whether a package provides it is checked
+        where the value is used, so one hive's choice cannot break config load on a host that
+        lacks the package."""
+        return check_runtime_name_syntax(v)
+
     @field_validator("validate_subset")
     @classmethod
     def _subset_placeholder(cls, v):
@@ -1073,6 +1597,13 @@ class WorkConfig(_Section):
         description=(
             "Attest key catalog + impact resolver (Attested Green ADR, Amendment 1). Absent is "
             "today's whole-tree gate: no keys, native-full."
+        ),
+    )
+    gate: GateConfig = Field(
+        default_factory=GateConfig,
+        description=(
+            "Gate-model settings (attest-keys ADR): high-water carry discovery and the opt-in "
+            "push-hook acceptance."
         ),
     )
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)
@@ -1226,10 +1757,133 @@ class HqSqlConfig(_Section):
         return self
 
 
+class HqReleaseCatalogConfig(_Section):
+    """Signed release catalog automation (``hq.release_catalog``, bh-vfrem.4). HOST-local: it
+    names the host whose daemon runs the importer. The catalog credential itself is
+    ``hq.sql.release_catalog`` in the operator settings file, never in host.yaml."""
+
+    auto_import: StrictBool = Field(
+        False,
+        description=(
+            "Run a host-daemon timer that imports each new PyPI release into the signed release "
+            "catalog (`bh hq release-catalog import`, same verification, INSERT-only "
+            "credential). Off by default. Needs dolt-server HQ, the catalog writer settings file "
+            "and `beadhive[release-verify]`; it never imports an older or pre-release version, "
+            "and does nothing until the first entry has been imported by hand."
+        ),
+    )
+    interval_seconds: float = Field(
+        3600.0,
+        gt=0,
+        le=86_400,
+        description="Seconds between PyPI listings while auto_import is on.",
+    )
+    operator_settings: str = Field(
+        "",
+        description=(
+            "Absolute path of the operator settings file carrying hq.sql.release_catalog. When "
+            "empty, BH_HQ_OPERATOR_SETTINGS in the daemon's environment is used."
+        ),
+    )
+    trusted_root: str = Field(
+        "",
+        description=(
+            "Absolute path of a pinned Sigstore trusted_root.json for offline verification. "
+            "When empty the TUF root is refreshed online."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _absolute_paths(self):
+        for name in ("operator_settings", "trusted_root"):
+            value = getattr(self, name)
+            if value and not Path(value).is_absolute():
+                raise ValueError(f"release_catalog {name} must be an absolute path")
+        return self
+
+
+class HqApiConfig(_Section):
+    """Where this host reaches the HQ service (``hq.api``, bh-g76hp). Used only when
+    ``hq.route`` is ``api``. HOST-local. The caller's identity is the credential the Gateway
+    ``hq`` plane authenticates (a client certificate on its TLS listener, or the auth proxy
+    in front of its socket), never a value carried in a request."""
+
+    url: str = Field(
+        "",
+        description=(
+            "Base URL of the Gateway hq plane, for example `https://hq.example.org:8443`. "
+            "Over `unix_socket` it is only the request authority (default `http://hq`)."
+        ),
+    )
+    unix_socket: str = Field(
+        "",
+        description=(
+            "Absolute path of the Gateway hq plane's proxy socket. When set, requests go over "
+            "it instead of the network."
+        ),
+    )
+    client_cert: str = Field(
+        "", description="Absolute path of this frame's mTLS client certificate (PEM)."
+    )
+    client_key: str = Field(
+        "", description="Absolute path of the private key for `client_cert` (PEM)."
+    )
+    ca_cert: str = Field(
+        "", description="Absolute path of the CA bundle that verifies the Gateway (PEM)."
+    )
+    operator_public_key: str = Field(
+        "",
+        description=(
+            "OpenSSH Ed25519 public key of the HQ operator. Authority, config and eligibility "
+            "responses are verified against it (`signed` authority mode); unset, they are "
+            "refused in that mode."
+        ),
+    )
+    floor_path: str = Field(
+        "",
+        description=(
+            "Absolute path of this host's durable restore floor for api reads. Unset, "
+            "authority-bearing reads are refused (nothing is verified without a floor)."
+        ),
+    )
+    initial_revision: str = Field(
+        "", description="Head the restore floor starts at when no floor file exists yet."
+    )
+    backend_identity: str = Field("", description="Pinned HQ backend identity (optional).")
+    generation: str = Field("", description="Pinned HQ authority generation (optional).")
+
+    @model_validator(mode="after")
+    def _absolute_paths(self):
+        if self.operator_public_key and not self.operator_public_key.startswith("ssh-ed25519 "):
+            raise ValueError("hq.api operator_public_key must be an Ed25519 public key")
+        for name in ("unix_socket", "client_cert", "client_key", "ca_cert", "floor_path"):
+            value = getattr(self, name)
+            if value and not Path(value).is_absolute():
+                raise ValueError(f"hq.api {name} must be an absolute path")
+        if bool(self.client_cert) != bool(self.client_key):
+            raise ValueError("hq.api client_cert and client_key are set together")
+        return self
+
+
 class HqConfig(_Section):
     """Factory HQ remote (``hq``) — where the factory's central HQ store publishes to."""
 
-    mode: Literal["git", "dolt-server"] = "git"
+    mode: Literal["git", "dolt-server", "api"] = Field(
+        "git",
+        description=(
+            "HQ backend: `git` (default), `dolt-server` (the HQ SQL server) or `api` (a HOST "
+            "bootstrap that reaches HQ only through the hq-service, the same as `hq.route: "
+            "api`; it needs `hq.api` and carries no `hq.sql`)."
+        ),
+    )
+    path: str | None = Field(
+        None,
+        description=(
+            "HOST-only location of the HQ checkout. Precedence: $BH_HQ (legacy $WS_HQ) > "
+            "`hq.path` > <BH_HOME>/hq. HQ-adjacent state (HQ backups, fleet authority state, "
+            "beadyard adoption journals) lives beside the resolved HQ directory."
+        ),
+    )
     beadyard_id: str | None = Field(
         None,
         description=(
@@ -1269,6 +1923,16 @@ class HqConfig(_Section):
             "one is set. BH_HQ_AUTHORITY_MODE, when set, overrides this value."
         ),
     )
+    authority_expiry_recheck_s: float = Field(
+        300.0,
+        ge=0,
+        description=(
+            "HOST-only. Seconds a command reuses its last read of the HQ authority status for "
+            "the expiry warning (default 300). `0` re-reads on every command. The first read "
+            "of a process uses the default; the value is learned from the host config that "
+            "read loads anyway."
+        ),
+    )
     default_authority_mode: Literal["signed", "trusted"] = Field(
         "signed",
         description=(
@@ -1280,6 +1944,57 @@ class HqConfig(_Section):
             "fleet also admits a registering frame without an operator grant (open "
             "admission). Upgrade every frame to 0.24.0 before setting it: 0.23.x rejects the "
             "key."
+        ),
+    )
+    route: Literal["sql", "api"] = Field(
+        "sql",
+        description=(
+            "HOST-only. Which adapter this host's HQ calls use: `sql` (default; this host "
+            "opens the HQ SQL server itself) or `api` (the hq-service, through the Gateway hq "
+            "plane named by `hq.api`). There is no fallback between them: an `api` host whose "
+            "service is down fails, and switching back is this one setting."
+        ),
+    )
+    session_via_port: bool = Field(
+        False,
+        description=(
+            "HOST-only, `hq.route: sql` hosts only. Route this frame's session renew and "
+            "conformance-evidence post through the HQ port (the SQL adapter) instead of the "
+            "direct SQL session calls. Off (default) keeps the direct SQL path unchanged. An "
+            "`hq.route: api` host ignores it: it always renews and posts evidence through "
+            "hq-service. `BH_HQ_SESSION_VIA_PORT` (`1`/`true`) overrides it for one process. A "
+            "port renew that cannot be sent is a failed renewal, never a silent SQL fallback."
+        ),
+    )
+    session_dual_write: bool = Field(
+        False,
+        description=(
+            "HOST-only. Retired (bh-65s71): accepted and ignored. An `hq.route: api` host "
+            "reads and writes no SQL frame runtime, so hq-service is the only writer of its "
+            "session and evidence; a SQL dual write waits on bh-ubpoc. "
+            "`BH_HQ_SESSION_DUAL_WRITE` is ignored too."
+        ),
+    )
+    service_host: bool = Field(
+        False,
+        description=(
+            "HOST-only. Marks this host as the hq-service host (bh-d9anb), the only host that "
+            "may open HQ SQL directly (the SQL openers, placement, `hq migrate`, `bh hq "
+            "authority prune-inbox`). Off (default): every SQL opener on this host is guarded "
+            "per `hq.sql_guard`. Nothing infers it. `BH_HQ_SERVICE_HOST` (`1`/`true`) overrides "
+            "it for one process."
+        ),
+    )
+    sql_guard: Literal["warn", "refuse", "off"] | None = Field(
+        None,
+        description=(
+            "HOST-only. What a host not marked `hq.service_host` gets when something opens HQ "
+            "SQL: `warn` writes one stderr line per process and call site, naming the opener "
+            "and caller, and changes no exit code or output; `refuse` raises before "
+            "connecting; `off` is silent. Unset (default, 0.40.0): an `hq.route: api` host "
+            "warns and an `hq.route: sql` host is untouched and silent; a later release makes "
+            "`warn` plus refuse the default. The guard never selects a route and never falls back. "
+            "`BH_HQ_SQL_GUARD` overrides it for one process."
         ),
     )
     trust_profile: Literal["open", "trusted", "verified", "attested"] = Field(
@@ -1323,16 +2038,20 @@ class HqConfig(_Section):
             "revocation latency equals it outside `attested`."
         ),
     )
-    tenure_cache: StrictBool = Field(
-        True,
+    tenure_cache: StrictBool | None = Field(
+        None,
         description=(
             "HOST: whether commands read the verified HQ config snapshot and their `author` / "
-            "`claim` decisions from the elected-tenure cache the host daemon refreshes (on by "
-            "default, SQL HQ only). `false` (or BH_HQ_TENURE_CACHE=off) restores one HQ read "
-            "per command."
+            "`claim` decisions from the elected-tenure cache the host daemon refreshes (SQL "
+            "route only; an `hq.route: api` host never uses it). Unset (default): on once this "
+            "host has learned an explicit hq.trust_profile, off otherwise, so a fleet with no "
+            "profile keeps one HQ read per command. `false` (or BH_HQ_TENURE_CACHE=off) "
+            "turns it off; `true` turns it on without a profile."
         ),
     )
+    api: HqApiConfig = Field(default_factory=HqApiConfig)
     sql: HqSqlConfig = Field(default_factory=HqSqlConfig)
+    release_catalog: HqReleaseCatalogConfig = Field(default_factory=HqReleaseCatalogConfig)
 
     remote: str = Field(
         "",
@@ -1346,6 +2065,18 @@ class HqConfig(_Section):
             "confirm the result interactively unless `--auto` is passed."
         ),
     )
+
+    @model_validator(mode="after")
+    def _api_route_binding(self):
+        """``hq.route: api`` (or ``hq.mode: api``) needs the service endpoint in ``hq.api``;
+        ``hq.sql`` is optional there and never consulted for HQ calls (bh-e437a)."""
+        explicit_route = "route" in self.model_fields_set
+        if self.mode == "api" and explicit_route and self.route != "api":
+            raise ValueError("hq.mode api needs hq.route api (or no hq.route)")
+        api_route = self.route == "api" if explicit_route else self.mode == "api"
+        if api_route and not (self.api.url or self.api.unix_socket):
+            raise ValueError("hq.route api needs hq.api.url or hq.api.unix_socket")
+        return self
 
 
 # ---- host (multi-host primary / host lease, bh-ytbb.6) ------------------------
@@ -1540,6 +2271,31 @@ class FrameBridgeIdentityConfig(_Section):
     primary_hive_id: str | None = None
 
 
+class HostFrameCapabilitiesConfig(_Section):
+    """Operator-declared capabilities of this frame (``host.frame.capabilities``), published in
+    its host manifest by ``bh host init``. Every field is explicit: nothing is probed or inferred
+    (``arch`` alone comes from the running machine)."""
+
+    isolation: Literal["kvm", "microvm", "container", "workstation"] | None = Field(
+        None, description="Isolation the frame runs under (required to enroll a frame)."
+    )
+    trust_zone: Literal["self-hosted", "vendor-hosted"] | None = Field(
+        None, description="Trust zone of the frame's substrate (required to enroll a frame)."
+    )
+    harnesses: list[str] | None = Field(
+        None, description="Agent harnesses the frame offers (required to enroll a frame)."
+    )
+    max_sessions: int | None = Field(
+        None, ge=0, description="Concurrent sessions the frame accepts (required to enroll)."
+    )
+
+
+class HostFrameConfig(_Section):
+    """Frame-declared manifest inputs (``host.frame``); HOST-only, never fleet-published."""
+
+    capabilities: HostFrameCapabilitiesConfig = Field(default_factory=HostFrameCapabilitiesConfig)
+
+
 class HostConfig(_Section):
     """Multi-host model policy (``host``) — how this factory arbitrates who may write a hive.
 
@@ -1551,6 +2307,15 @@ class HostConfig(_Section):
         "",
         description="Enrollment-owned Fleet identity; config storage does not enroll a host.",
     )
+    instance_ref: str = Field(
+        "",
+        description=(
+            "Substrate-owned instance identity of this frame, published in its host manifest "
+            "by `bh host init` (`--instance-ref` overrides). Never inferred: a frame without "
+            "it cannot be admitted."
+        ),
+    )
+    frame: HostFrameConfig = Field(default_factory=HostFrameConfig)
     frame_bridge: FrameBridgeIdentityConfig = Field(default_factory=FrameBridgeIdentityConfig)
     lease: HostLeaseConfig = Field(default_factory=HostLeaseConfig)
     dispatch: HostDispatchConfig = Field(default_factory=HostDispatchConfig)
@@ -1956,6 +2721,489 @@ class ReleaseConfig(_Section):
     )
 
 
+# ---- backfill ----------------------------------------------------------------
+
+
+class BackfillJudgeConfig(_Section):
+    """``backfill.judge`` — the opt-in judge for backfill reconcile's fuzzy residual
+    (docs/design/backfill-platform-adr.md section 4). Off by default: the deterministic lexical
+    engine answers alone and no subprocess is spawned. When enabled, ``command`` speaks the
+    ``bh-judge/1`` envelope on stdin/stdout and any failure falls back to deterministic. The
+    standalone ``beadlog`` CLI takes the same keys as ``--judge-*`` flags and
+    ``BEADLOG_JUDGE_*`` env vars."""
+
+    enabled: bool = Field(False, description="Ask the judge command for the fuzzy residual.")
+    command: str = Field(
+        "bh-judge-haiku",
+        min_length=1,
+        description="bh-judge/1 command line (the bundled reference needs beadlog-sources[haiku] "
+        "and ANTHROPIC_API_KEY in its environment).",
+    )
+    timeout_seconds: float = Field(
+        30.0, gt=0, description="Seconds one judge call may run before it falls back."
+    )
+    model: str = Field(
+        "claude-haiku-5-5", min_length=1, description="Model named in every bh-judge/1 request."
+    )
+    auto_accept: dict[str, float] = Field(
+        default_factory=dict,
+        description="Judgment family -> confidence (0..1) at or above which a judged verdict needs "
+        "no human review. Empty (default): every judged verdict is reviewed.",
+    )
+    max_calls_per_run: int = Field(
+        100, ge=0, description="Judge calls one run may make; past it the judge abstains."
+    )
+    cost_per_call_usd: float | None = Field(
+        None,
+        ge=0,
+        description="Operator-estimated USD per judge call, used only to report a run's judge "
+        "cost. Null (default): no cost is reported.",
+    )
+    resume: bool = Field(
+        True,
+        description="bh backfill history feeds the run directory's previous collation to the "
+        "next run as the B5 prior, so judged queries are answered from it instead of asked again "
+        "and a run stopped by max_calls_per_run continues where it stopped.",
+    )
+    credential: HqFnoxRef = Field(
+        default_factory=HqFnoxRef,
+        description="Host-local fnox lookup (config_path, profile, key) for ANTHROPIC_API_KEY; "
+        "a reference only, never the value. Empty (default): the key must already be in the "
+        "environment.",
+    )
+
+    @field_validator("auto_accept")
+    @classmethod
+    def _thresholds(cls, value: dict[str, float]) -> dict[str, float]:
+        for family, threshold in value.items():
+            if not family or not 0 <= threshold <= 1:
+                raise ValueError(f"auto_accept[{family!r}] must be a family -> 0..1 threshold")
+        return value
+
+
+class BackfillGapfillConfig(_Section):
+    """``backfill.timeline.gapfill`` — the opt-in, bounded ``dolt_history_*`` gap fill for beads
+    that have no ``created`` row in the events table (docs/BACKFILL.md "Gap fill"). Off by
+    default: ``bh backfill export --history`` reads the events table only and no history scan
+    runs. When enabled it issues read-only ``SELECT`` batches of ``batch_size`` beads, each with
+    ``timeout_seconds`` as its time limit. ``on_created`` (also off) instead gap-fills just the
+    beads one create-mode backfill apply created."""
+
+    enabled: bool = Field(
+        False, description="Recover snapshot-level history for beads lacking a created event."
+    )
+    on_created: bool = Field(
+        False,
+        description="After a create-mode backfill apply, gap-fill only the beads that run "
+        "created (bounded by batch_size / timeout_seconds); independent of enabled.",
+    )
+    batch_size: int = Field(
+        25,
+        ge=1,
+        description="Beads per dolt_history scan. Each scan walks every store commit "
+        "(~10 s) and returns one row per commit per bead (~3 MB of CSV per bead).",
+    )
+    timeout_seconds: float = Field(
+        180.0, gt=0, description="Seconds one gap-fill query may run before the run stops."
+    )
+
+
+class BackfillTimelineConfig(_Section):
+    """``backfill.timeline`` — settings of the history/timeline export (off by default)."""
+
+    gapfill: BackfillGapfillConfig = Field(
+        default_factory=BackfillGapfillConfig,
+        description="Opt-in dolt_history gap fill for beads that predate the events table.",
+    )
+
+
+class BackfillCoverageConfig(_Section):
+    """``backfill.coverage`` — link-coverage metrics (docs/BACKFILL.md "Coverage"). Off by
+    default: ``bh backfill coverage`` always works when run by hand, but an applied backfill pass
+    refreshes the cached state only when ``enabled`` (and the advisory ``doctor`` / ``hive ready``
+    checks read it only then). ``code_types`` and ``doc_roots`` define what is measured."""
+
+    enabled: bool = Field(
+        False,
+        description="Refresh the cached coverage state after every applied backfill pass.",
+    )
+    code_types: list[str] = Field(
+        default_factory=lambda: ["bug", "chore", "feature", "task"],
+        description="Bead types that count as code-bearing in the closed-beads-with-commits "
+        "ratio. event, gate and molecule never count, whatever is listed.",
+    )
+    doc_roots: list[str] = Field(
+        default_factory=lambda: ["docs"],
+        min_length=1,
+        description="Repo-relative directories whose *.md files are the docs-linked-to-a-bead set.",
+    )
+    example_limit: int = Field(
+        5, ge=0, description="Top unlinked examples kept per ratio in the cached state."
+    )
+    warn_below: float = Field(
+        0.60,
+        ge=0.0,
+        le=1.0,
+        description="Advisory threshold applied to each cached coverage ratio by bh doctor and "
+        "bh hive ready (when enabled): a ratio below it renders a warning, never a failure.",
+    )
+
+
+class BackfillContinuousConfig(_Section):
+    """``backfill.continuous`` — keep linkage and timeline current with small incremental runs
+    (docs/BACKFILL.md "Incremental and continuous backfill"). Off by default: nothing runs after a
+    merge or a sync until ``enabled``. Every run is best effort (a failure warns, the merge or
+    sync carries on) and reads only what moved since the pass's cursor."""
+
+    enabled: bool = Field(
+        False,
+        description="Run the incremental passes after the configured triggers.",
+    )
+    passes: list[Literal["commits", "timeline"]] = Field(
+        default_factory=lambda: ["commits", "timeline"],
+        description="Incremental passes run, in order: commits (git.commits appends) and "
+        "timeline (metadata.lifecycle.* facts).",
+    )
+    triggers: list[Literal["post-merge", "sync"]] = Field(
+        default_factory=lambda: ["post-merge"],
+        description="What starts a run: post-merge (after bh work merge / finish lands on the "
+        "integration branch) and/or sync (after bh hive sync pulls a hive).",
+    )
+
+
+class BackfillHistoryConfig(_Section):
+    """``backfill.history`` — settings of ``bh backfill history`` (the BeadLog history pipeline,
+    docs/BACKFILL.md "History pipeline"). The command is the opt-in: nothing here runs it. Every
+    default is inert: the run stops before the store is written unless ``--until apply`` says
+    otherwise."""
+
+    run_dir: str = Field(
+        "",
+        description="Persistent run directory (evidence.jsonl, collation.json, plan.bdlg). "
+        "Empty (default): <bh home>/state/backfill-history/<hive>. --run-dir wins.",
+    )
+    sources: list[Literal["git", "docs", "planning", "github"]] = Field(
+        default_factory=lambda: ["git", "docs", "planning"],
+        description="Readers used when --sources is not given. github also needs "
+        "backfill.sources.github.enabled and the tracker-github plugin enabled.",
+    )
+    ledgers: list[str] = Field(
+        default_factory=list,
+        description="Ledger names (registered hive prefixes) whose id sets resolve foreign bead "
+        "tokens. Empty (default): every registered ledger (one bd export each, on first use); "
+        "the hive's own ledger is always read.",
+    )
+
+
+class BackfillSourceConfig(_Section):
+    """One reader's options (``backfill.sources.<name>``)."""
+
+    options: dict[str, str] = Field(
+        default_factory=dict,
+        description="Reader options passed through verbatim (strings; lists comma-separated). "
+        "A key set here wins over the typed keys of the section.",
+    )
+
+
+class BackfillDocsSourceConfig(BackfillSourceConfig):
+    """``backfill.sources.docs`` — the docs reader."""
+
+    formats: list[Literal["markdown", "html"]] = Field(
+        default_factory=lambda: ["markdown"],
+        min_length=1,
+        description="Doc formats read. html is opt-in: add it to read HTML pages.",
+    )
+    layouts: list[str] = Field(
+        default_factory=list,
+        description="Layout presets of the docs reader. Empty (default): the reader's presets.",
+    )
+
+
+class BackfillGithubSourceConfig(BackfillSourceConfig):
+    """``backfill.sources.github`` — the GitHub snapshot reader (tracker-github plugin)."""
+
+    enabled: bool = Field(
+        False,
+        description="Allow the github reader (an offline read of a snapshot the tracker-github "
+        "plugin wrote). Needs plugins.tracker-github.enabled too.",
+    )
+    snapshot: str = Field(
+        "github-snapshot.json",
+        min_length=1,
+        description="The snapshot file, relative to the hive checkout.",
+    )
+
+
+class BackfillSourcesConfig(_Section):
+    """``backfill.sources`` — per-reader settings of the history pipeline."""
+
+    git: BackfillSourceConfig = Field(default_factory=BackfillSourceConfig)
+    docs: BackfillDocsSourceConfig = Field(default_factory=BackfillDocsSourceConfig)
+    planning: BackfillSourceConfig = Field(default_factory=BackfillSourceConfig)
+    github: BackfillGithubSourceConfig = Field(default_factory=BackfillGithubSourceConfig)
+
+
+class BackfillAttachConfig(_Section):
+    """``backfill.collate.attach`` — B4, attaching docs to units."""
+
+    tiers: list[Literal["explicit", "same-change", "own-add", "shared-path", "lexical"]] = Field(
+        default_factory=lambda: ["explicit", "same-change", "shared-path", "lexical"],
+        description="Attach tiers run, in order; drop one to turn it off. own-add is opt-in "
+        "(not in the default list): a doc whose first-add commit no unit claimed becomes a "
+        "doc-unit of its own, evidenced by that commit; place it after same-change.",
+    )
+    lexical_percent: int = Field(
+        60, ge=1, le=100, description="Minimum overlap percent of the lexical tier."
+    )
+    lexical_min_tokens: int = Field(
+        2, ge=1, description="Fewest shared tokens the lexical tier accepts."
+    )
+    standalone: bool = Field(True, description="Make a doc-unit of a doc no tier attached.")
+    max_per_unit: int | None = Field(
+        None,
+        ge=1,
+        description="Opt-in. Unset (default): no cap. The most docs a unit takes from the "
+        "guessing tiers (shared-path, lexical); explicit and same-change attachments are exempt. "
+        "A doc over the cap falls to the next tier, then stands alone.",
+    )
+    rename_guard: bool = Field(
+        False,
+        description="Opt-in. A doc moved by its first-add commit (a rename) is not attached "
+        "through that commit, so a reorganising merge does not collect the docs it moved. "
+        "Makes the git reader keep rename status.",
+    )
+    rank: Literal["evidence", "proximity"] = Field(
+        "evidence",
+        description="How shared-path picks among candidate units. evidence (default): most "
+        "evidence, then key. proximity: nearest in time to the doc's add commit, then subject "
+        "overlap, then edit size (paths touched), then key; the runner-up is recorded.",
+    )
+
+
+class BackfillIdentifyConfig(_Section):
+    """``backfill.collate.identify`` — B5, identifying units against the baseline."""
+
+    new_threshold: int | None = Field(
+        None,
+        ge=1,
+        le=100,
+        description="Integer percent: a unit nothing else decided whose fuzzy score is below it "
+        "is NEW (inferred, reviewed). Null (default): the step is off.",
+    )
+    max_candidates: int = Field(
+        5, ge=1, description="Baseline beads (and epics) offered to the match query."
+    )
+    merge_fallback: Literal["none", "commits"] = Field(
+        "none",
+        description="Opt-in. none (default): a merge unit that ends residual, NOISE or SKIP "
+        "projects nothing (its commits are reported as hidden_commits). commits: such a merge is "
+        "replaced by the commit-rule units of its commits (those include_types admits), which "
+        "are identified in the same run.",
+    )
+    merge_identity: Literal["unit", "commits"] = Field(
+        "unit",
+        description="Opt-in. unit (default): a merge unit is identified by its own title. "
+        "commits: a merge none of whose commits has a baseline candidate is NEW, whatever its "
+        "own title matched; a merge whose commits partly match keeps the usual flow and the "
+        "run records which commits matched.",
+    )
+
+
+class BackfillStatusConfig(_Section):
+    """``backfill.collate.status`` — B6, status, dates and conflicts."""
+
+    rules: list[
+        Literal[
+            "doc-draft-code-landed",
+            "doc-design-only-feat",
+            "doc-accepted-no-code",
+            "plan-open-summary",
+            "clock-doc-date",
+            "clock-review-merge",
+        ]
+    ] = Field(
+        default_factory=lambda: [
+            "doc-draft-code-landed",
+            "doc-design-only-feat",
+            "doc-accepted-no-code",
+            "plan-open-summary",
+        ],
+        description="Conflict rules run. The clock-* rules are opt-in.",
+    )
+    design_only: list[str] = Field(
+        default_factory=lambda: ["design only"],
+        description="Phrases that make a doc's declared status design only.",
+    )
+    summary_suffix: str = Field(
+        "-summary.md", min_length=1, description="File-name suffix of a plan item's summary doc."
+    )
+    date_tolerance_days: int = Field(
+        1, ge=0, description="Days a doc's declared date may differ from its add commit."
+    )
+    clock_tolerance_seconds: int = Field(
+        86400, ge=0, description="Seconds a review may be merged before its first change."
+    )
+    doc_default: Literal["closed", "open", "from-doc"] = Field(
+        "from-doc",
+        description="Status of a unit with no evidential closure (only docs). from-doc (default): "
+        "open when a doc declares a status in doc_open (or a design-only phrase), else closed; "
+        "the add commit is then the unit's creation, never its close. closed: the add commit "
+        "closes it (0.36 output for git-history runs). open: every such unit stays open. "
+        "Evidence always wins.",
+    )
+    doc_open: list[
+        Literal[
+            "proposed", "draft", "accepted", "delivered", "superseded", "rejected", "deprecated"
+        ]
+    ] = Field(
+        default_factory=lambda: ["draft", "proposed"],
+        description="Declared doc statuses that keep a unit open under doc_default = from-doc.",
+    )
+    close_on_evidence: bool = Field(
+        True,
+        description="A re-run appends the closed transition to an open (or backfill-started) "
+        "origin:backfill bead whose unit now has closing evidence (a merged change or review, a "
+        "release, a closed tracker item, a plan done marker), at the evidence's own time. false "
+        "leaves such beads in their current phase.",
+    )
+    in_progress_on_evidence: bool = Field(
+        True,
+        description="A unit with in-progress evidence (an opened review) gets an in_progress "
+        "transition at the evidence's own time, on creation and on a re-run. false writes none.",
+    )
+
+
+class BackfillCollateConfig(_Section):
+    """``backfill.collate`` — B3 clustering plus the B4 to B6 sub-sections, and ``create``.
+    Every default is the library's own; nothing creates a bead until ``create`` is changed."""
+
+    create: Literal["off", "propose"] = Field(
+        "off",
+        description="off (default): link only, units that match no bead are reported and "
+        "propose nothing. propose: a unit that matches no bead is proposed as a bead (closed, "
+        "or open for a draft or proposed doc under status.doc_default).",
+    )
+    create_priority: int = Field(
+        2,
+        ge=0,
+        le=4,
+        description="Priority (0 = highest, 4 = lowest) every bead a create-mode apply makes "
+        "carries, epics and doc units included; 2 matches `bd create`. Beads made by earlier "
+        "runs keep what they were stored with.",
+    )
+    rules: list[Literal["plan-item", "local-bead", "review", "merge", "commit"]] = Field(
+        default_factory=lambda: ["plan-item", "local-bead", "review", "merge", "commit"],
+        description="B3 claim rules run, in order.",
+    )
+    include_types: list[str] = Field(
+        default_factory=lambda: ["feat"],
+        description="Conventional-commit types the commit rule makes units of (* = any).",
+    )
+    epics: bool = Field(True, description="Group units into area epics.")
+    areas: dict[str, str] = Field(
+        default_factory=dict,
+        description="Area overrides (a hive's own: backfill.hives.<prefix>.collate.areas): a key "
+        "with a / is a path prefix, any other key renames a derived area.",
+    )
+    path_depth: int = Field(1, ge=1, description="Directory segments of a path-derived area.")
+    min_epic_units: int = Field(2, ge=1, description="Fewest units an area needs for an epic.")
+    merge_types: list[str] | None = Field(
+        None,
+        description="Opt-in. Unset (default): the merge rule makes a unit of every merge and "
+        "derives no type. A list of merge types (conventional types, untyped, or * for any) "
+        "limits the merge rule to those merges and records each unit's type; a merge left out "
+        "releases its commits to the commit rule. * records the type without filtering. "
+        "include_types stays commit-only.",
+    )
+    merge_titles: Literal["derived", "subject"] = Field(
+        "derived",
+        description="derived (default since 0.38): a merge unit is titled from the merge body's "
+        "first line, else its first commit's subject, else a readable branch name. subject: "
+        "the merge subject (0.37 titles).",
+    )
+    noise: list[Literal["branch-sync"]] = Field(
+        default_factory=lambda: ["branch-sync"],
+        description="Merge subject shapes flagged as noise (default since 0.38: branch-sync, "
+        "Merge branch 'x' [into y] and Merge remote-tracking branch 'x', never a pull request "
+        "merge). A flagged merge stays visible in view unit, is skipped by identify and "
+        "releases its commits to the commit rule. [] flags none (0.37).",
+    )
+    attach: BackfillAttachConfig = Field(default_factory=BackfillAttachConfig)
+    identify: BackfillIdentifyConfig = Field(default_factory=BackfillIdentifyConfig)
+    status: BackfillStatusConfig = Field(default_factory=BackfillStatusConfig)
+
+
+class BackfillDecisionsConfig(_Section):
+    """``backfill.decisions`` — how a re-run treats a backfilled bead that was deleted."""
+
+    on_delete: Literal["ignore", "report", "skip"] = Field(
+        "ignore",
+        description="ignore (default): a deleted backfilled bead's unit is proposed again. "
+        "report: a re-run lists the beads the last apply created that are gone now. skip: also "
+        "records a skip decision for each (`bh backfill decide --deleted <bead> skip` does the "
+        "same one bead at a time, whatever this says).",
+    )
+    select_max: int = Field(
+        200,
+        ge=1,
+        description="`bh backfill decide --select` refuses to decide more units than this in one "
+        "run unless `--max` raises it or `--yes` is given.",
+    )
+
+
+class BackfillHiveOverlay(_Section):
+    """``backfill.hives.<prefix>`` — one hive's overlay of the host ``backfill`` block.
+
+    Every section of :class:`BackfillConfig` **except** ``judge`` (one host-wide credit-spending
+    command stays one host-wide setting, so a ``judge`` key is rejected here) and ``hives``
+    itself (overlays do not nest). Only the keys the operator wrote take effect: the overlay is
+    merged key by key over the host block (mappings merge, lists and scalars replace)."""
+
+    timeline: BackfillTimelineConfig = Field(
+        default_factory=BackfillTimelineConfig,
+        description="History/timeline export settings, including the opt-in dolt_history gap fill.",
+    )
+    coverage: BackfillCoverageConfig = Field(
+        default_factory=BackfillCoverageConfig,
+        description="Link-coverage metrics: what is measured and the opt-in cache refresh.",
+    )
+    continuous: BackfillContinuousConfig = Field(
+        default_factory=BackfillContinuousConfig,
+        description="Opt-in incremental backfill after merges and syncs.",
+    )
+    history: BackfillHistoryConfig = Field(
+        default_factory=BackfillHistoryConfig,
+        description="bh backfill history: run directory, default sources, ledger restriction.",
+    )
+    sources: BackfillSourcesConfig = Field(
+        default_factory=BackfillSourcesConfig,
+        description="Per-reader settings of the history pipeline (docs formats, github opt-in).",
+    )
+    collate: BackfillCollateConfig = Field(
+        default_factory=BackfillCollateConfig,
+        description="Collation options (B3 to B6) and the create mode of bh backfill history.",
+    )
+    decisions: BackfillDecisionsConfig = Field(
+        default_factory=BackfillDecisionsConfig,
+        description="Operator decisions (bh backfill decide): what a deleted bead's unit becomes.",
+    )
+
+
+class BackfillConfig(BackfillHiveOverlay):
+    """``backfill`` — shared backfill engine settings (every behavior off by default)."""
+
+    judge: BackfillJudgeConfig = Field(
+        default_factory=BackfillJudgeConfig,
+        description="Opt-in bh-judge/1 command judge for reconcile; deterministic when off.",
+    )
+    hives: dict[str, BackfillHiveOverlay] = Field(
+        default_factory=dict,
+        description="Per-hive overlays keyed by the hive's registered prefix (never derived): "
+        "backfill.hives.<prefix>.<section>... overrides the host block for that hive. Host "
+        "config only; judge is not overridable.",
+    )
+
+
 # ---- otel / observaloop -------------------------------------------------------
 
 
@@ -2023,6 +3271,220 @@ class ObservaloopConfig(_Section):
     )
 
 
+# ---- dolt remote descriptor (bh-b1scz, docs/design/hq-dolt-remote-descriptor-adr.md) ----
+
+#: The stable contract id other molecules cite (bh-lniwf nests the same model per store).
+DOLT_REMOTE_DESCRIPTOR_CONTRACT = "dolt-remote-descriptor/v1"
+DOLT_REMOTE_DEFAULT_NAME = "origin"
+#: The only query keys an ``s3://`` URL may carry: Dolt's provider-addressing parameters.
+DOLT_REMOTE_S3_QUERY_KEYS = frozenset({"endpoint", "region", "path-style"})
+#: Schemes whose URL may carry a (password-less) login name: Git SSH routes by user.
+DOLT_REMOTE_USER_SCHEMES = frozenset({"git+ssh", "ssh"})
+#: Families that address one database by a storage location (bucket path or directory).
+DOLT_REMOTE_LOCATION_SCHEMES = frozenset({"s3", "aws", "gs", "file", "az", "oss"})
+_DOLT_REMOTE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,62}")
+_DOLT_REMOTE_LABEL = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+_DOLT_REMOTE_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://(.*)", re.DOTALL)
+_DOLT_REMOTE_SECRET_KEY = re.compile(
+    r"(key|secret|token|passw|credential|signature|sig|auth|session)", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class DoltRemoteUrlParts:
+    """A Dolt remote URL split without ``urllib``'s IPv6 guess (``aws://[table:bucket]/db``)."""
+
+    scheme: str
+    userinfo: str
+    host: str
+    path: str
+    query: tuple[tuple[str, str], ...]
+    fragment: str
+
+
+def _dolt_remote_error(code: str, message: str) -> PydanticCustomError:
+    return PydanticCustomError(code, message)
+
+
+def split_dolt_remote_url(url: str) -> DoltRemoteUrlParts:
+    """Split *url* into parts, raising a value-free ``PydanticCustomError`` when malformed."""
+
+    if not isinstance(url, str) or not url.strip():
+        raise _dolt_remote_error("dolt_remote_url_required", "Dolt remote URL is required")
+    if url != url.strip() or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise _dolt_remote_error(
+            "dolt_remote_url_malformed", "Dolt remote URL contains whitespace or control bytes"
+        )
+    match = _DOLT_REMOTE_SCHEME.fullmatch(url)
+    if match is None:
+        raise _dolt_remote_error(
+            "dolt_remote_url_malformed", "Dolt remote URL needs an explicit scheme://"
+        )
+    scheme, rest = match.group(1).lower(), match.group(2)
+    rest, hash_mark, fragment = rest.partition("#")
+    if hash_mark:
+        raise _dolt_remote_error(
+            "dolt_remote_url_malformed", "Dolt remote URL may not carry a #fragment"
+        )
+    rest, _, query_text = rest.partition("?")
+    authority, slash, path = rest.partition("/")
+    path = slash + path
+    userinfo, at, host = authority.rpartition("@")
+    if not at:
+        userinfo, host = "", authority
+    query: list[tuple[str, str]] = []
+    if query_text:
+        for item in query_text.split("&"):
+            key, _, value = item.partition("=")
+            if not key:
+                raise _dolt_remote_error(
+                    "dolt_remote_url_malformed", "Dolt remote URL has an empty query key"
+                )
+            query.append((key, value))
+    return DoltRemoteUrlParts(scheme, userinfo, host, path, tuple(query), fragment)
+
+
+def validate_dolt_remote_url(url: str) -> DoltRemoteUrlParts:
+    """Reject secrets and malformed shapes; accept unknown schemes (classified at runtime)."""
+
+    parts = split_dolt_remote_url(url)
+    if parts.userinfo and (":" in parts.userinfo or parts.scheme not in DOLT_REMOTE_USER_SCHEMES):
+        raise _dolt_remote_error(
+            "dolt_remote_embedded_credential",
+            "Dolt remote URL may not embed credentials; configure them on the host",
+        )
+    for key, _value in parts.query:
+        if _DOLT_REMOTE_SECRET_KEY.search(key) and key.lower() not in DOLT_REMOTE_S3_QUERY_KEYS:
+            raise _dolt_remote_error(
+                "dolt_remote_embedded_credential",
+                "Dolt remote URL may not embed credentials; configure them on the host",
+            )
+    if parts.query and parts.scheme != "s3":
+        raise _dolt_remote_error(
+            "dolt_remote_query_unsupported", "only s3:// Dolt remote URLs take query parameters"
+        )
+    unknown = [key for key, _ in parts.query if key.lower() not in DOLT_REMOTE_S3_QUERY_KEYS]
+    if unknown:
+        raise _dolt_remote_error(
+            "dolt_remote_query_unsupported",
+            "s3:// query keys are limited to endpoint, region and path-style",
+        )
+    if parts.scheme in ("file", "git+file"):
+        # `git+file:///abs/repo.git` is a local Git repository carrying refs/dolt/data — the
+        # form bd itself registers for a path origin — so, like file://, it has no host.
+        if parts.host not in ("", "localhost") or not parts.path.startswith("/"):
+            raise _dolt_remote_error(
+                "dolt_remote_url_malformed", f"{parts.scheme}:// Dolt remote needs an absolute path"
+            )
+    elif parts.scheme in DOLT_REMOTE_LOCATION_SCHEMES:
+        if not parts.host or parts.path.strip("/") == "":
+            raise _dolt_remote_error(
+                "dolt_remote_url_malformed",
+                "object-store Dolt remote needs scheme://bucket/database-path",
+            )
+    elif not parts.host:
+        raise _dolt_remote_error("dolt_remote_url_malformed", "Dolt remote URL needs a host")
+    return parts
+
+
+def dolt_remote_location(url: str) -> str | None:
+    """Normalised storage location of an object-store/file URL, else ``None``.
+
+    Two managed hives with the same location would share one Dolt history (ADR, "One location
+    per database"); a different S3 ``endpoint`` is a different location, so the query stays.
+    """
+
+    try:
+        parts = split_dolt_remote_url(url)
+    except PydanticCustomError:
+        return None
+    if parts.scheme not in DOLT_REMOTE_LOCATION_SCHEMES:
+        return None
+    path = parts.path.rstrip("/")
+    if parts.scheme == "file":
+        return f"file://{os.path.normpath(path or '/')}"
+    query = "&".join(f"{k.lower()}={v}" for k, v in sorted(parts.query))
+    location = f"{parts.scheme}://{parts.host.lower()}{path}"
+    return f"{location}?{query}" if query else location
+
+
+class DoltRemoteDescriptor(_Section):
+    """``dolt-remote-descriptor/v1``: the non-secret desired Dolt remote of one hive.
+
+    Fleet-owned (``managed_repos[].dolt_remote``). Absent means today's behaviour.
+    Credentials never live here — ``credentials`` only names a host-local profile.
+    """
+
+    url: str = Field(description="Dolt remote URL (s3://bucket/path, file:///abs, git+ssh://…).")
+    name: str = Field(
+        DOLT_REMOTE_DEFAULT_NAME, description="Canonical Dolt remote name to register it under."
+    )
+    credentials: str = Field(
+        "",
+        description="Host credential profile label (dolt.remote_credentials.<label>); "
+        "empty = ambient AWS SDK chain.",
+    )
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _valid_url(cls, value):
+        if not isinstance(value, str):
+            raise _dolt_remote_error("dolt_remote_url_required", "Dolt remote URL is required")
+        validate_dolt_remote_url(value)
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value):
+        if not _DOLT_REMOTE_NAME.fullmatch(value):
+            raise _dolt_remote_error("dolt_remote_name_invalid", "invalid Dolt remote name")
+        return value
+
+    @field_validator("credentials")
+    @classmethod
+    def _valid_label(cls, value):
+        if value and not _DOLT_REMOTE_LABEL.fullmatch(value):
+            raise _dolt_remote_error(
+                "dolt_remote_credentials_label_invalid", "invalid credential profile label"
+            )
+        return value
+
+
+class DoltRemoteCredentialConfig(_Section):
+    """HOST-local credential source for one ``credentials`` label. Never holds a secret value:
+    ``fnox`` entries are lookups resolved through the host's fnox broker at call time."""
+
+    source: Literal["ambient", "instance-role", "aws-profile", "fnox"] = Field(
+        "ambient",
+        description="ambient = AWS SDK chain; instance-role = trust instance metadata; "
+        "aws-profile = set AWS_PROFILE; fnox = read keys through the fnox broker.",
+    )
+    aws_profile: str = Field("", description="AWS profile name for source=aws-profile.")
+    access_key_id: HqFnoxRef = Field(default_factory=HqFnoxRef)
+    secret_access_key: HqFnoxRef = Field(default_factory=HqFnoxRef)
+    session_token: HqFnoxRef = Field(default_factory=HqFnoxRef)
+    s3_checksums: Literal["", "when_required"] = Field(
+        "",
+        description="Opt-in relaxed AWS SDK checksum handling for this profile (bh-81gpj). "
+        "when_required sets AWS_RESPONSE_CHECKSUM_VALIDATION and "
+        "AWS_REQUEST_CHECKSUM_CALCULATION to when_required in every dolt/bd env using the "
+        "profile and in the rendered server credentials file. Needed for Garage multipart "
+        "objects. Empty (default) = SDK default.",
+    )
+
+    @model_validator(mode="after")
+    def _complete_source(self):
+        if self.aws_profile and not re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", self.aws_profile):
+            raise ValueError("invalid AWS profile name")
+        if self.source == "aws-profile" and not self.aws_profile:
+            raise ValueError("source aws-profile needs aws_profile")
+        if self.source == "fnox":
+            for ref in (self.access_key_id, self.secret_access_key):
+                if not (ref.config_path and ref.profile and ref.key):
+                    raise ValueError("source fnox needs access_key_id and secret_access_key refs")
+        return self
+
+
 # ---- dolt / dimensions / passthrough / log / archive / metadata --------------
 
 
@@ -2043,6 +3505,39 @@ class DoltConfig(_Section):
         "docker",
         description="Container runtime pre-step (none = no probe, external Dolt server).",
     )
+    remote_credentials: dict[str, DoltRemoteCredentialConfig] = Field(
+        default_factory=dict,
+        description="HOST-local credential profiles for HQ Dolt remote descriptors, keyed by "
+        "the descriptor's `credentials` label (bh-b1scz). Lookups only, never secret values.",
+    )
+
+    server_credentials: str = Field(
+        "",
+        description="Label of a dolt.remote_credentials profile whose resolved AWS environment "
+        "bh injects into the shared dolt sql-server when bh starts it (bh-pphik). In server "
+        "mode the sql-server, not the bd client, performs the s3:// transfer and only sees "
+        "its own start-up environment; one credential per host. Empty (default) = bh adds "
+        "nothing: the server inherits whatever its parent environment carries.",
+    )
+
+    @field_validator("server_credentials")
+    @classmethod
+    def _valid_server_label(cls, value):
+        if value and not _DOLT_REMOTE_LABEL.fullmatch(value):
+            raise _dolt_remote_error(
+                "dolt_remote_credentials_label_invalid", "invalid credential profile label"
+            )
+        return value
+
+    @field_validator("remote_credentials")
+    @classmethod
+    def _valid_labels(cls, value):
+        for label in value:
+            if not _DOLT_REMOTE_LABEL.fullmatch(label):
+                raise _dolt_remote_error(
+                    "dolt_remote_credentials_label_invalid", "invalid credential profile label"
+                )
+        return value
 
 
 class DimensionConfig(_Section):
@@ -2338,6 +3833,929 @@ class HerdrConfig(_Section):
         return value
 
 
+# ---- plugins.tracker-github (tracker-adapter-plugin-adr.md section 3) -------------
+# Host-owned authority for the `tracker-github` plugin. Every switch is off and every boolean is
+# STRICT, so a hand-edited `"false"` is invalid rather than truthy. There is deliberately no
+# `repo` key: owner and repository come from the bound hive's identity triplet (ADR B2), and no
+# key can hold a credential, a command or an approval. Validation messages never repeat a value.
+
+TRACKER_GITHUB_CREDENTIAL_SOURCES: tuple[str, ...] = ("env", "gh")
+
+
+class _QuietSection(_Section):
+    """A section whose ValidationError never repeats an input value (validated standalone by
+    fragment composition and the composition root, where a caller may format ``str(exc)``)."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class TrackerGithubFlag(_QuietSection):
+    """One strict, default-off operation switch."""
+
+    enabled: StrictBool = Field(False, description="Enable this operation (default off).")
+
+
+class TrackerGithubCredential(_QuietSection):
+    """Where the ambient credential is looked up; names and precedence only, never a value."""
+
+    sources: list[Literal["env", "gh"]] = Field(
+        default_factory=lambda: list(TRACKER_GITHUB_CREDENTIAL_SOURCES),
+        description="Credential source names in precedence order (`env`: GH_TOKEN/GITHUB_TOKEN; "
+        "`gh`: the gh CLI). Empty means anonymous reads only.",
+    )
+
+    per_invocation_cache: StrictBool = Field(
+        False,
+        description=(
+            "Keep the first token resolved in memory for the rest of ONE command, instead of "
+            "deriving it again for every GitHub operation (one `gh auth token` each). Opt-in, "
+            "default off: it is the one exception to the never-cached credential, never written "
+            "or logged, and a token rotated or revoked mid-command is not picked up until the "
+            "next command."
+        ),
+    )
+
+    @field_validator("sources")
+    @classmethod
+    def _unique_sources(cls, value):
+        if len(set(value)) != len(value):
+            raise ValueError("credential sources must be unique members of: env, gh")
+        return value
+
+
+class TrackerGithubRead(_QuietSection):
+    """Read operations (`issues.read`, `comments.read`) and their scope."""
+
+    issues: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag, description="`issues.read` (default off)."
+    )
+    comments: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag, description="`comments.read` (default off)."
+    )
+    labels: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag,
+        description="`labels.read`: read the repository's label definitions (default off).",
+    )
+    include_closed: StrictBool = Field(
+        True, description="Scope within a read: include closed issues. Not a feature switch."
+    )
+    page_size: int | None = Field(
+        None, strict=True, ge=1, le=100, description="Listing page size (1-100); unset = API."
+    )
+
+
+class TrackerGithubRetry(_QuietSection):
+    """The adapter's retry budget."""
+
+    max_retries: int = Field(3, strict=True, ge=0, description="Retries per request.")
+    max_single_wait_seconds: float = Field(
+        60, strict=True, gt=0, allow_inf_nan=False, description="Longest single wait."
+    )
+    max_total_wait_seconds: float = Field(
+        120,
+        strict=True,
+        gt=0,
+        allow_inf_nan=False,
+        description="Total wait budget; at least max_single_wait_seconds.",
+    )
+
+    @model_validator(mode="after")
+    def _single_within_total(self):
+        if self.max_single_wait_seconds > self.max_total_wait_seconds:
+            raise ValueError(
+                "retry.max_single_wait_seconds must not exceed retry.max_total_wait_seconds"
+            )
+        return self
+
+
+class TrackerGithubLabels(_QuietSection):
+    """`labels.change`: necessary, never sufficient (each write needs a single-use grant)."""
+
+    enabled: StrictBool = Field(False, description="Enable `labels.change` (default off).")
+    owned_prefixes: list[str] = Field(
+        default_factory=list,
+        description="Label prefixes Beadhive owns; empty means no label write is possible.",
+    )
+
+    @field_validator("owned_prefixes")
+    @classmethod
+    def _nonempty_prefixes(cls, value):
+        if any(not item or item != item.strip() for item in value):
+            raise ValueError("write.labels.owned_prefixes entries must be non-empty and trimmed")
+        return value
+
+    @model_validator(mode="after")
+    def _enabled_needs_an_owned_prefix(self):
+        # Fail closed at load: an enabled write with nothing it may touch can only be a mistake.
+        if self.enabled and not self.owned_prefixes:
+            raise ValueError(
+                "write.labels.enabled needs a non-empty write.labels.owned_prefixes "
+                "(an empty list means no label write is possible)"
+            )
+        return self
+
+
+class TrackerGithubWrite(_QuietSection):
+    """Write operations. Enabling one is necessary, never sufficient."""
+
+    comment: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag, description="`comment.create` (default off)."
+    )
+    labels: TrackerGithubLabels = Field(default_factory=TrackerGithubLabels)
+    label_definitions: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag,
+        description="`labels.define`: create or update repository label definitions "
+        "(default off; each use needs an operator-approved single-use grant).",
+    )
+    issue_close: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag,
+        description="`issue.close`: close an issue with its reason (completed, not_planned or "
+        "duplicate), never touching its labels (default off; each use needs an "
+        "operator-approved single-use grant).",
+    )
+    issue_reopen: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag,
+        description="`issue.reopen`: reopen a closed issue on the operator's say "
+        "(`bh work outbox reopen`), never touching its labels (default off; each use needs an "
+        "operator-approved single-use grant).",
+    )
+    issue_type: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag,
+        description="`issue.type`: read an issue's type and set it to one the organization "
+        "defines, never touching its labels (default off; each write needs an operator-approved "
+        "single-use grant).",
+    )
+    issue_fields: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag,
+        description="`issue.fields`: read an issue's field values and set the named ones (such "
+        "as Priority) to an option the organization defines, never touching its labels or other "
+        "fields (default off; each write needs an operator-approved single-use grant).",
+    )
+
+
+class TrackerGithubConfig(_QuietSection):
+    """``plugins.tracker-github`` — the GitHub tracker adapter plugin (host-owned).
+
+    Off unless configured: no owner, no port and no network while ``enabled`` is false. A store
+    binding (``managed_repos[].stores.public.adapter``) never enables anything here.
+    """
+
+    enabled: StrictBool = Field(False, description="The plugin's own gate (default off).")
+    base_url: str | None = Field(
+        None,
+        description="GitHub Enterprise Server API prefix (https, no userinfo, query or "
+        "fragment); unset = the public API.",
+    )
+    credential: TrackerGithubCredential = Field(default_factory=TrackerGithubCredential)
+    read: TrackerGithubRead = Field(default_factory=TrackerGithubRead)
+    http_cache: TrackerGithubFlag = Field(
+        default_factory=TrackerGithubFlag,
+        description="Conditional requests for the id-reconcile pass (default off).",
+    )
+    timeout_seconds: float = Field(
+        30,
+        strict=True,
+        gt=0,
+        allow_inf_nan=False,
+        description="Seconds before a connect or read is abandoned (finite; default 30). "
+        "A number greater than zero: zero, negative, boolean and non-numeric values are "
+        "refused, and there is no way to disable the timeout.",
+    )
+    retry: TrackerGithubRetry = Field(default_factory=TrackerGithubRetry)
+    write: TrackerGithubWrite = Field(default_factory=TrackerGithubWrite)
+
+    @field_validator("timeout_seconds")
+    @classmethod
+    def _timeout_within_cap(cls, value):
+        # A validator, not `le=`: the cap is a correctness limit enforced here and in the adapter
+        # transport from one shared constant, and must not alter the published config JSON
+        # schema. Refused, never clamped; the value is not repeated.
+        if value > MAX_REQUEST_TIMEOUT_SECONDS:
+            # The error type carries the bound: the persisted-document gate reports only the
+            # field path and this code, so `config set`/load name the key and the cap.
+            raise PydanticCustomError(
+                f"timeout_seconds_above_{MAX_REQUEST_TIMEOUT_SECONDS}",
+                f"timeout_seconds must be at most {MAX_REQUEST_TIMEOUT_SECONDS} seconds",
+            )
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def _https_api_prefix(cls, value):
+        if value is None:
+            return value
+        # Never repeat the value: a URL can carry userinfo, i.e. a credential.
+        try:
+            parts = urlsplit(value)
+            valid_port = parts.port is None or parts.port > 0
+        except ValueError:
+            parts, valid_port = None, False
+        if (
+            parts is None
+            or not valid_port
+            or parts.scheme != "https"
+            or not parts.hostname
+            or "@" in parts.netloc
+            or "?" in value
+            or "#" in value
+        ):
+            raise ValueError("base_url must be an https URL without userinfo, query or fragment")
+        return value
+
+
+# ---- plugins.beadlog-xtdb (beadlog-format-adr.md amendment A6, bh-cntr0) -----------
+# Host-owned settings of the opt-in XTDB BeadLog store plugin (capability `beadlog.store`).
+# Off by default. bh never starts, stops or upgrades the node: these keys only tell bh where the
+# operator's loopback node is and what doctor checks. No key can hold the password: it comes from
+# the host's fnox secret broker through `credential`, and a DSN that embeds one is refused.
+
+#: The XTDB 2.2.0 image digest the loader and the bh-cntr0 operational spike validated.
+BEADLOG_XTDB_VALIDATED_IMAGE = (
+    "ghcr.io/xtdb/xtdb@sha256:a6a426505b95a36e4e0e1d0de88efcf4220cb6bde8f1f5e594b0a1f92a948a77"
+)
+_DIGEST_PINNED_IMAGE_RE = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
+_CONNINFO_PASSWORD_RE = re.compile(r"(?:^|\s)password\s*=", re.IGNORECASE)
+
+
+class BeadlogXtdbConfig(_QuietSection):
+    """``plugins.beadlog-xtdb`` — the XTDB BeadLog store plugin (host-owned; off by default).
+
+    Enabling it makes ``bh backfill apply|export --store xtdb`` reach the operator-run node named
+    by ``dsn``; ``bh plugin beadlog-xtdb doctor`` checks the node and this host. Nothing here
+    starts a node, and no key holds a secret.
+    """
+
+    enabled: StrictBool = Field(False, description="The plugin's own gate (default off).")
+    dsn: str = Field(
+        "host=127.0.0.1 port=5432 user=xtdb dbname=xtdb",
+        description="libpq connection string (key=value or postgresql:// URI) of the loopback "
+        "XTDB pgwire port. Never a password: one embedded here is refused; the password comes "
+        "from `credential`.",
+    )
+    credential: HqFnoxRef = Field(
+        default_factory=HqFnoxRef,
+        description="Host-local fnox lookup (config_path, profile, key) of the node's "
+        "XTDB_PASSWORD; the value is resolved by the secret broker when needed and never stored, "
+        "logged or echoed. Unset = no password (doctor reports it).",
+    )
+    image: str = Field(
+        BEADLOG_XTDB_VALIDATED_IMAGE,
+        description="The digest-pinned XTDB image the operator runs (`<repo>@sha256:<64 hex>`; "
+        "a tag such as `latest` is refused). Doctor warns when it is not the validated digest.",
+    )
+    data_dir: str = Field(
+        "",
+        description="Absolute host path mounted as the node's /var/lib/xtdb, for the doctor's "
+        "filesystem check (a tmpfs or ramfs directory is refused). Unset = not checked.",
+    )
+    health_url: str = Field(
+        "http://127.0.0.1:8080/healthz/alive",
+        description="The node's loopback healthz URL, probed with GET (the stock image "
+        "HEALTHCHECK sends HEAD, which XTDB answers 405).",
+    )
+
+    @field_validator("dsn")
+    @classmethod
+    def _no_secret_in_dsn(cls, value):
+        # Never repeat the value: it is the field most likely to carry a pasted password.
+        text = value.strip()
+        if text.lower().startswith(("postgresql://", "postgres://")):
+            try:
+                parts = urlsplit(text)
+                has_password = parts.password is not None or "password=" in parts.query.lower()
+            except ValueError:
+                raise ValueError("dsn is not a valid postgresql:// URI") from None
+            if has_password:
+                raise ValueError("dsn must not embed a password; use `credential` (fnox)")
+        elif _CONNINFO_PASSWORD_RE.search(text):
+            raise ValueError("dsn must not embed a password; use `credential` (fnox)")
+        return value
+
+    @field_validator("image")
+    @classmethod
+    def _digest_pinned(cls, value):
+        if not _DIGEST_PINNED_IMAGE_RE.fullmatch(value):
+            raise ValueError("image must be pinned by digest: <repository>@sha256:<64 hex>")
+        return value
+
+    @field_validator("data_dir")
+    @classmethod
+    def _absolute_data_dir(cls, value):
+        if value and not Path(value).is_absolute():
+            raise ValueError("data_dir must be an absolute path")
+        return value
+
+    @field_validator("health_url")
+    @classmethod
+    def _http_health_url(cls, value):
+        try:
+            parts = urlsplit(value)
+            valid_port = parts.port is None or parts.port > 0
+        except ValueError:
+            parts, valid_port = None, False
+        if (
+            parts is None
+            or not valid_port
+            or parts.scheme not in {"http", "https"}
+            or not parts.hostname
+            or "@" in parts.netloc
+        ):
+            raise ValueError("health_url must be an http(s) URL without userinfo")
+        return value
+
+
+# ---- intake.external (external-intake-module-adr.md section 15) -------------------
+
+
+class IntakeDiscoveryConfig(_QuietSection):
+    """``intake.external.discovery`` — the opt-in host-daemon discovery timer (everything off).
+
+    The timer runs pull-only discovery (the same upsert as `bh work import`; never a tracker or a
+    public-store write) every ``interval_seconds``. It runs only when ``intake.external.enabled``
+    AND ``discovery.enabled`` are both true; ``interval_seconds`` has no default, so enabling the
+    timer without choosing a cadence fails validation instead of picking one for the operator.
+    """
+
+    enabled: StrictBool = Field(
+        False, description="Run the host-daemon discovery timer (default off)."
+    )
+    interval_seconds: float | None = Field(
+        None,
+        gt=0,
+        le=604_800,
+        description="Seconds between discovery runs. Required when `enabled` is true.",
+    )
+    full_reconcile_every: int = Field(
+        24,
+        ge=1,
+        le=100_000,
+        description=(
+            "Every Nth timer run is a full pass (all issues including closed, then the id "
+            "reconcile that marks `source_missing`); the rest resume from the checkpoint."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _interval_is_chosen_when_enabled(self) -> IntakeDiscoveryConfig:
+        if self.enabled and self.interval_seconds is None:
+            raise ValueError("discovery.enabled needs discovery.interval_seconds")
+        return self
+
+
+class IntakeCommentsConfig(_QuietSection):
+    """``intake.external.comments`` — comment ingestion for bound reports (everything off).
+
+    With ``enabled`` (and ``intake.external.enabled``) `bh work thread ingest` reads a bound
+    report's issue comments into its private thread record and `bh work thread show` reports what
+    is new since the last triage read. It only ever READS the tracker (it also needs the tracker
+    plugin's ``read.comments.enabled``) and never writes the public store; replies stay the
+    outbox's, each approved by an operator.
+    """
+
+    enabled: StrictBool = Field(
+        False, description="Ingest the comments of bound reports' issues (default off)."
+    )
+    deletion_confirmations: int = Field(
+        2,
+        ge=1,
+        le=100,
+        description=(
+            "Complete comment-id snapshots that must agree a comment is gone before it is "
+            "tombstoned."
+        ),
+    )
+    purge_deleted_bodies: StrictBool = Field(
+        True,
+        description=(
+            "Drop a tombstoned comment's latest body (its digest is kept; this is not erasure)."
+        ),
+    )
+    max_body_chars: int | None = Field(
+        None,
+        ge=0,
+        le=10_000_000,
+        description="Optional cap on a stored comment body (its digest is of the full body).",
+    )
+
+
+class IntakeMilestonesConfig(_QuietSection):
+    """``intake.external.milestones`` — which delivery milestones DRAFT an outbox record.
+
+    A milestone only ever drafts: nothing is sent without an operator's per-record approval, and
+    nothing drafts unless ``intake.external.outbox.enabled`` is on as well. All off by default.
+    """
+
+    draft_on_merge: StrictBool = Field(
+        False,
+        description=(
+            "Draft a `merged` progress notice when linked work merges (default off); "
+            "the completion milestone drafts its record regardless."
+        ),
+    )
+    draft_on_release: StrictBool = Field(
+        False,
+        description=(
+            "Draft a `released` progress notice when a release is verified (default off); "
+            "the completion milestone drafts its record regardless."
+        ),
+    )
+    append_release_to_closed: StrictBool = Field(
+        False,
+        description="Also draft the `released` notice (comment only) for a closed report (off).",
+    )
+    catch_up_on_link: StrictBool = Field(
+        False,
+        description=(
+            "When `bh work link` (or `accept --work`) links a report to work that already merged, "
+            "give it the milestones it missed from the merge (and verified release) another "
+            "tracking report recorded: `delivery:merged`/`released`, a record where drafting is "
+            "on, then the completion policy (default off: the report stays `delivery:pending`)."
+        ),
+    )
+    draft_on_start: StrictBool = Field(
+        False,
+        description=(
+            "Draft a `started` record for each report that tracks work when that work is claimed "
+            "for the first time; a re-claim, a resume or a claim after an abandon drafts nothing "
+            "(default off; a failure never fails the claim)."
+        ),
+    )
+    draft_on_blocked: StrictBool = Field(
+        False,
+        description=(
+            "Allow `bh work delivery blocked <work> --reason <public text>` to draft a `blocked` "
+            "record for each report that tracks the work (default off)."
+        ),
+    )
+    draft_on_deprioritised: StrictBool = Field(
+        False,
+        description=(
+            "Allow `bh work delivery deprioritised <work> --reason <public text>` to draft a "
+            "`deprioritised` record for each report that tracks the work (default off)."
+        ),
+    )
+
+
+class IntakeNeedsInfoConfig(_QuietSection):
+    """``intake.external.needs_info`` — waiting for a bound report's reporter (everything off).
+
+    With ``enabled`` (and ``intake.external.enabled``) `bh work needs-info <report> --ask <text>`
+    drafts the question as a supervised reply (it also needs ``outbox.enabled``, and
+    ``comments.enabled`` so the reply can be heard) and moves the report to
+    ``intake:needs-info``; `bh work wake <report>` moves it back to ``intake:untriaged`` once its
+    thread holds a reporter's reply. ``sweep`` additionally allows `bh work wake --all` over every
+    waiting report. Nothing here sends: the question posts only after an operator approves it.
+    """
+
+    enabled: StrictBool = Field(
+        False,
+        description=(
+            "Allow `bh work needs-info` and `bh work wake <report>` for bound reports "
+            "(default off)."
+        ),
+    )
+    sweep: StrictBool = Field(
+        False,
+        description=(
+            "Allow `bh work wake --all` to wake every waiting report its reporter answered; "
+            "needs `enabled` too (default off)."
+        ),
+    )
+
+
+#: GitHub's documented general content-creation limits (80 a minute, 500 an hour): the defaults
+#: and the hard upper bounds of the outbox write pace (``bh-eqtxv``). The intake module's
+#: ``MAX_WRITES_PER_MINUTE`` / ``MAX_WRITES_PER_HOUR`` hold the same figures (a test pins them).
+OUTBOX_MAX_WRITES_PER_MINUTE = 80
+OUTBOX_MAX_WRITES_PER_HOUR = 500
+
+
+class IntakeOutboxConfig(_QuietSection):
+    """``intake.external.outbox`` — the per-hive opt-in for communication records.
+
+    Enabling it lets milestones draft records and lets an operator approve them; it never sends
+    anything by itself, and the adapter's own write flag and a per-record approval minting a
+    single-use grant are still required to post. ``labels_enabled`` is the separate switch for
+    the ``labels.change`` operation: without it (and ``enabled``) no label operation can be
+    approved or sent, whatever the adapter's labels capability allows. ``batch_recheck_seconds``
+    bounds how long a one-process batch reuses its host check (``bh-pc9rf``).
+    ``send_writes_per_minute`` / ``send_writes_per_hour`` pace every outbox write request on the
+    host (``bh-eqtxv``): on by default at GitHub's documented content-creation limits, which are
+    also their hard upper bounds (a safety limit: a larger value is refused, never clamped).
+    """
+
+    enabled: StrictBool = Field(
+        False, description="Allow outbox records to be drafted and approved (default off)."
+    )
+    labels_enabled: StrictBool = Field(
+        False,
+        description=(
+            "Allow `labels.change` operations to be approved and sent; needs `enabled` too and "
+            "is separate from the tracker plugin's labels capability (default off)."
+        ),
+    )
+    mode: Literal["supervised"] = Field(
+        "supervised", description="The only accepted mode: every send needs an operator approval."
+    )
+    batch_recheck_seconds: int = Field(
+        0,
+        ge=0,
+        description=(
+            "How long a one-process batch (`bh work outbox send-approved`, `bh work labels "
+            "approve --batch`) reuses its primary-host check and epoch read before taking them "
+            "again; every operation still holds its own per-binding lock, spends its own grant "
+            "and writes its own receipt. 0 (the default) re-checks on every operation, as a "
+            "single send does; a positive value is an opt-in (the factory sets 300 once every "
+            "host runs 0.35.3)."
+        ),
+    )
+    send_writes_per_minute: int = Field(
+        OUTBOX_MAX_WRITES_PER_MINUTE,
+        json_schema_extra={"minimum": 1, "maximum": OUTBOX_MAX_WRITES_PER_MINUTE},
+        description=(
+            "The most outbox write requests (`bh work outbox send` and `send-approved`) started "
+            "in any minute, counted across every command and hive on this host in the host-level "
+            "write ledger. 1 to 80; 80 (the default) is GitHub's documented limit of 80 "
+            "content-generating requests a minute, so a larger value is refused. There is no "
+            "unpaced mode."
+        ),
+    )
+    send_writes_per_hour: int = Field(
+        OUTBOX_MAX_WRITES_PER_HOUR,
+        json_schema_extra={"minimum": 1, "maximum": OUTBOX_MAX_WRITES_PER_HOUR},
+        description=(
+            "The most outbox write requests started in any rolling hour on this host, on the "
+            "same terms; a batch whose next operation does not fit stops with `hourly_budget` "
+            "and a re-run continues once the hour frees. 1 to 500; 500 (the default) is GitHub's "
+            "documented limit of 500 content-generating requests an hour, so a larger value is "
+            "refused."
+        ),
+    )
+
+    @field_validator("send_writes_per_minute", "send_writes_per_hour")
+    @classmethod
+    def _github_write_limit(cls, value, info):
+        per_minute = info.field_name == "send_writes_per_minute"
+        bound = OUTBOX_MAX_WRITES_PER_MINUTE if per_minute else OUTBOX_MAX_WRITES_PER_HOUR
+        window = "a minute" if per_minute else "an hour"
+        if not 1 <= value <= bound:
+            raise ValueError(
+                f"{info.field_name} must be from 1 to {bound}: GitHub documents at most {bound} "
+                f"content-generating requests {window} and warns that writing on while rate "
+                "limited may get the integration banned (a safety limit: never clamped, and there "
+                "is no unpaced mode)"
+            )
+        return value
+
+
+#: The label dimensions the registry-derived projection may name (the registry's own axes).
+INTAKE_LABEL_DIMENSIONS: tuple[str, ...] = (
+    "intake",
+    "delivery",
+    "progress",
+    "type",
+    "priority",
+    "component",
+)
+_LABEL_COLOR_RE = re.compile(r"[0-9a-fA-F]{6}")
+
+
+class IntakeLabelOverride(_QuietSection):
+    """One projected label's display override; every field is optional."""
+
+    name: str | None = Field(None, description="The label name, replacing the derived one.")
+    description: str | None = Field(None, description="The label description.")
+    color: str | None = Field(None, description="Six hex digits, no leading `#`.")
+
+    @field_validator("name", "description")
+    @classmethod
+    def _nonblank(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("an override name and description must not be blank when set")
+        return value
+
+    @field_validator("color")
+    @classmethod
+    def _hex_color(cls, value):
+        if value is not None and not _LABEL_COLOR_RE.fullmatch(value):
+            raise ValueError("an override color must be six hex digits")
+        return value
+
+
+#: The default bead type -> GitHub issue type map (the organization's default types: GitHub has
+#: no ``Chore``, so a chore is a ``Task``).
+INTAKE_ISSUE_TYPE_MAP = {"bug": "Bug", "feature": "Feature", "task": "Task", "chore": "Task"}
+#: The default bead priority -> ``Priority`` issue-field option map.
+INTAKE_PRIORITY_FIELD_MAP = {"P0": "Urgent", "P1": "High", "P2": "Medium", "P3": "Low", "P4": "Low"}
+_PRIORITY_KEY_RE = re.compile(r"[Pp][0-4]")
+
+
+def _trimmed_values(value: dict[str, str], key: str) -> dict[str, str]:
+    for name, mapped in value.items():
+        if (
+            not name.strip()
+            or name != name.strip()
+            or not mapped.strip()
+            or mapped != mapped.strip()
+        ):
+            raise ValueError(f"{key} keys and values must be non-empty and trimmed")
+    return value
+
+
+class IntakeIssueTypeConfig(_QuietSection):
+    """``intake.external.labels.issue_type`` — the bead type onto the GitHub issue type.
+
+    Drafted by `bh work labels sync` and the transition refresh beside the labels, approved in the
+    same batch and sent with `--kind type`; only while the tracker plugin's
+    ``write.issue_type.enabled`` is on (the one gate). An unmapped bead type is skipped with a
+    note, never guessed.
+    """
+
+    map: dict[str, str] = Field(
+        default_factory=lambda: dict(INTAKE_ISSUE_TYPE_MAP),
+        description="Bead type -> issue type name the organization defines (default bug->Bug, "
+        "feature->Feature, task->Task, chore->Task). Setting it replaces the whole map; a bead "
+        "type it does not name is skipped with a note.",
+    )
+
+    @field_validator("map")
+    @classmethod
+    def _trimmed(cls, value):
+        return _trimmed_values(value, "intake.external.labels.issue_type.map")
+
+
+class IntakePriorityFieldConfig(_QuietSection):
+    """``intake.external.labels.priority_field`` — the bead priority onto a single-select issue
+    field (GitHub's ``Priority``).
+
+    Drafted beside the labels like the type, sent with `--kind fields`; only while the tracker
+    plugin's ``write.issue_fields.enabled`` is on. An unmapped priority is skipped with a note.
+    """
+
+    name: str = Field("Priority", description="The issue field the priority is written to.")
+    map: dict[str, str] = Field(
+        default_factory=lambda: dict(INTAKE_PRIORITY_FIELD_MAP),
+        description="Bead priority (P0-P4) -> the field's option name (default P0->Urgent, "
+        "P1->High, P2->Medium, P3->Low, P4->Low). Setting it replaces the whole map; a priority "
+        "it does not name is skipped with a note.",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _name_trimmed(cls, value):
+        if not value.strip() or value != value.strip():
+            raise ValueError(
+                "intake.external.labels.priority_field.name must be non-empty, trimmed"
+            )
+        return value
+
+    @field_validator("map")
+    @classmethod
+    def _priority_keys(cls, value):
+        if any(not _PRIORITY_KEY_RE.fullmatch(key) for key in value):
+            raise ValueError("intake.external.labels.priority_field.map keys must be P0 to P4")
+        if len({key.upper() for key in value}) != len(value):
+            raise ValueError("intake.external.labels.priority_field.map names a priority twice")
+        return _trimmed_values(value, "intake.external.labels.priority_field.map")
+
+
+class IntakeLabelsConfig(_QuietSection):
+    """``intake.external.labels`` — the registry-derived GitHub label projection (host-owned, off).
+
+    Nothing here reads or writes a repository: it only shapes the label catalog the application
+    derives from the registry. Writing it still needs ``plugins.tracker-github.read.labels`` /
+    ``write.label_definitions`` and a per-use operator-approved grant, and the ``prefix`` must be
+    listed in ``plugins.tracker-github.write.labels.owned_prefixes`` (checked where both are
+    known, by `bh config validate`).
+    """
+
+    enabled: StrictBool = Field(
+        False, description="Enable the label projection for external intake (default off)."
+    )
+    prefix: str = Field(
+        "bh:",
+        description="The namespace prefix of every projected label; must be one of "
+        "`plugins.tracker-github.write.labels.owned_prefixes` when labels are written.",
+    )
+    project: list[str] = Field(
+        default_factory=lambda: list(INTAKE_LABEL_DIMENSIONS),
+        description="The registry dimensions projected as labels, in order (a subset of: "
+        + ", ".join(INTAKE_LABEL_DIMENSIONS)
+        + ").",
+    )
+    aliases: dict[str, str] = Field(
+        default_factory=dict,
+        description="Dimension -> display group, replacing the dimension name in a label.",
+    )
+    colors: dict[str, str] = Field(
+        default_factory=dict,
+        description="Dimension -> six hex digits (no `#`): the label color of that dimension.",
+    )
+    overrides: dict[str, IntakeLabelOverride] = Field(
+        default_factory=dict,
+        description="`dimension/value` -> name, description or color overriding one label.",
+    )
+    on_transition: StrictBool = Field(
+        False, description="Reflect a state change onto the label at transition time (default off)."
+    )
+    issue_type: IntakeIssueTypeConfig = Field(default_factory=IntakeIssueTypeConfig)
+    priority_field: IntakePriorityFieldConfig = Field(default_factory=IntakePriorityFieldConfig)
+
+    @field_validator("prefix")
+    @classmethod
+    def _prefix_trimmed(cls, value):
+        if not value or value != value.strip():
+            raise ValueError("intake.external.labels.prefix must be non-empty and trimmed")
+        return value
+
+    @field_validator("project")
+    @classmethod
+    def _known_dimensions(cls, value):
+        unknown = [d for d in value if d not in INTAKE_LABEL_DIMENSIONS]
+        if unknown or len(set(value)) != len(value):
+            raise ValueError(
+                "intake.external.labels.project must be unique members of: "
+                + ", ".join(INTAKE_LABEL_DIMENSIONS)
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _keys_and_colors(self):
+        for key, group in self.aliases.items():
+            if key not in INTAKE_LABEL_DIMENSIONS:
+                raise ValueError("intake.external.labels.aliases names an unknown dimension")
+            if not group.strip() or group != group.strip():
+                raise ValueError("intake.external.labels.aliases values must be non-empty, trimmed")
+        for key, color in self.colors.items():
+            if key not in INTAKE_LABEL_DIMENSIONS:
+                raise ValueError("intake.external.labels.colors names an unknown dimension")
+            if not _LABEL_COLOR_RE.fullmatch(color):
+                raise ValueError("intake.external.labels.colors values must be six hex digits")
+        for key in self.overrides:
+            dimension, sep, value = key.partition("/")
+            if not sep or not value.strip() or dimension not in INTAKE_LABEL_DIMENSIONS:
+                raise ValueError(
+                    "intake.external.labels.overrides keys must be `dimension/value` "
+                    "with a known dimension"
+                )
+        return self
+
+
+class IntakeExternalConfig(_QuietSection):
+    """``intake.external`` — external issue intake (host-owned; everything off).
+
+    Off unless configured: with ``enabled`` false `bh work import` refuses and the intake port is
+    the null one. Nothing here binds a tracker, holds a credential, a grant or an approval, and no
+    key can enable or pre-approve a tracker write: a write is only ever the operator's, per record.
+    """
+
+    enabled: StrictBool = Field(
+        False,
+        description="Enable external issue intake: `bh work import` and `discover` (default off).",
+    )
+    default_type: Literal["bug", "feature", "chore"] = Field(
+        "bug", description="The issue type of an imported report."
+    )
+    discovery: IntakeDiscoveryConfig = Field(default_factory=IntakeDiscoveryConfig)
+    completion_policy: Literal["close-on-merge", "close-on-release"] = Field(
+        "close-on-merge",
+        description=(
+            "Which delivery milestone completes a linked report: `close-on-merge` closes it once "
+            "the work merged (and its record, if any, settled); `close-on-release` keeps it open "
+            "and held until the release is verified."
+        ),
+    )
+    milestones: IntakeMilestonesConfig = Field(default_factory=IntakeMilestonesConfig)
+    outbox: IntakeOutboxConfig = Field(default_factory=IntakeOutboxConfig)
+    comments: IntakeCommentsConfig = Field(default_factory=IntakeCommentsConfig)
+    needs_info: IntakeNeedsInfoConfig = Field(default_factory=IntakeNeedsInfoConfig)
+    labels: IntakeLabelsConfig = Field(default_factory=IntakeLabelsConfig)
+
+
+class IntakeConfig(_QuietSection):
+    """``intake`` — the intake module's host-owned settings."""
+
+    external: IntakeExternalConfig = Field(default_factory=IntakeExternalConfig)
+
+
+class TrackerSyncConfig(_QuietSection):
+    """``tracker_sync`` — the tracker pull of `bh hive remote sync` (host-owned, off)."""
+
+    commit_after_pull: StrictBool = Field(
+        False,
+        description=(
+            "After a successful pull from the tracker, `dolt commit` the imported rows so they "
+            "do not sit in the store's Dolt working set (bh-cm4er). Default off: the pull leaves "
+            "them uncommitted, and the report counts and warns about them."
+        ),
+    )
+    overlap_repull: StrictBool = Field(
+        False,
+        description=(
+            "After the incremental pull, re-pull every issue the bound tracker adapter reports "
+            "since bh's own inclusive checkpoint, so an edit bd's end-of-sync last_sync skips "
+            "still lands (bh-clqa5). Needs the hive's tracker adapter bound with issues.read "
+            "enabled. Default off: only bd's incremental pull runs."
+        ),
+    )
+
+
+# ---- plugins / plugin_kernel (plugin-kernel-v1-adr.md section 6) -----------------
+
+PLUGIN_ID_RE = re.compile(r"[a-z][a-z0-9-]*")
+_CAPABILITY_KEY_RE = re.compile(r"[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+@[1-9][0-9]*")
+
+
+class PluginsConfig(_QuietSection):
+    """``plugins.<plugin_id>`` — the canonical plugin-owned namespaces.
+
+    Built-in fragments are validated against their published models; an unknown plugin id is
+    retained as opaque, inactive data (the published schema's policy), never activated by being
+    present. Each field's persisted key is its plugin id (the alias); absent = today's behaviour.
+    """
+
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
+
+    herdr: HerdrConfig | None = Field(None, description="Canonical namespace of `herdr`.")
+    hitch: HitchConfig | None = Field(None, description="Canonical namespace of `hitch`.")
+    observaloop: ObservaloopConfig | None = Field(
+        None, description="Canonical namespace of `observaloop`."
+    )
+    orca: OrcaConfig | None = Field(None, description="Canonical namespace of `orca`.")
+    repowise: RepowiseConfig | None = Field(None, description="Canonical namespace of `repowise`.")
+    tracker_github: TrackerGithubConfig | None = Field(
+        None,
+        alias="tracker-github",
+        description="The GitHub tracker adapter plugin (host-owned; every switch off).",
+    )
+    beadlog_xtdb: BeadlogXtdbConfig | None = Field(
+        None,
+        alias="beadlog-xtdb",
+        description="The XTDB BeadLog store plugin (host-owned; off by default).",
+    )
+
+
+#: Ids core owns: every built-in namespace above, plus the built-in manifest with none. A
+#: third-party plugin owns none of them, and no per-hive ``plugins`` block may name one.
+RESERVED_PLUGIN_IDS: frozenset[str] = frozenset(
+    {info.alias or name for name, info in PluginsConfig.model_fields.items()} | {"pants"}
+)
+
+#: Value-free statement of the per-hive key rule, for diagnostics.
+HIVE_PLUGINS_HINT = (
+    "managed_repos[].plugins keys must be third-party plugin ids (lowercase letters, digits and "
+    "'-'); a built-in plugin keeps its own settings keys"
+)
+
+
+def _third_party_plugin_keys(schema: dict[str, Any]) -> None:
+    """State the per-hive ``plugins`` key rule in the published JSON Schema, as the validator
+    enforces it. Stated from the field's first release: adding it later would narrow it."""
+    for branch in schema["anyOf"]:
+        if branch.get("type") == "object":
+            branch["propertyNames"] = {
+                "pattern": f"^{PLUGIN_ID_RE.pattern}$",
+                "not": {"enum": sorted(RESERVED_PLUGIN_IDS)},
+            }
+
+
+class PluginKernelSection(_QuietSection):
+    """``plugin_kernel`` — core-owned discovery policy, enablement and owner selection.
+
+    The shape :func:`beadhive.kernel.plugins.parse_kernel_config` accepts, checked here without
+    importing the kernel. Messages never repeat a key or value.
+    """
+
+    enabled: dict[str, StrictBool] = Field(
+        default_factory=dict,
+        description="Per-plugin enablement override (plugin id -> boolean); `false` always wins.",
+    )
+    capability_owners: dict[str, str] = Field(
+        default_factory=dict,
+        description="Selected owner per capability (`capability.id@MAJOR` -> plugin id).",
+    )
+    allow_external_entry_points: StrictBool = Field(
+        False, description="Discover third-party entry-point manifests (default off)."
+    )
+
+    @field_validator("enabled")
+    @classmethod
+    def _plugin_id_keys(cls, value):
+        if any(not PLUGIN_ID_RE.fullmatch(key) for key in value):
+            raise ValueError("plugin_kernel.enabled keys must be plugin ids")
+        return value
+
+    @field_validator("capability_owners")
+    @classmethod
+    def _owner_rows(cls, value):
+        for key, owner in value.items():
+            if not _CAPABILITY_KEY_RE.fullmatch(key) or not PLUGIN_ID_RE.fullmatch(owner):
+                raise ValueError(
+                    "plugin_kernel.capability_owners must map capability.id@MAJOR to a plugin id"
+                )
+        return value
+
+
 # ---- managed_repos -------------------------------------------------------------
 
 
@@ -2381,9 +4799,322 @@ class FrameHivePolicy(_Section):
         return value
 
 
+# ---- managed_repos[*].stores (bh-lniwf.2) ---------------------------------------
+# Optional per-repository bead stores: docs/design/two-store-scope-adr.md. Absent = today's one
+# implicit store at the checkout's .beads, byte-for-byte. A store NAMES a remote descriptor
+# (bh-b1scz's `dolt-remote-descriptor/v1`, declared per hive as `managed_repos[*].dolt_remote`)
+# and never embeds a URL, credential or transport detail; `git-origin` is reserved for "ride the
+# code origin's refs/dolt/data". (Not `origin`: that is the descriptor's own default NAME.)
+
+STORE_SCOPES: tuple[str, ...] = ("internal", "public")
+GIT_ORIGIN_REMOTE = "git-origin"
+_STORE_PREFIX_RE = re.compile(r"[a-z][a-z0-9-]*")
+_REMOTE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_SYNC_FOR_AUTHORITY: dict[str, frozenset[str]] = {
+    "local": frozenset({"push-pull", "none"}),
+    "remote": frozenset({"pull-only", "none"}),
+}
+
+#: The known-adapter table (tracker-adapter-plugin-adr.md section 4, B6): adapter plugin id ->
+#: the ``stores.<scope>.source`` it serves. A CLOSED static table, exactly as ``source`` is a
+#: closed ``Literal``: config load may not consult plugin discovery, so a new adapter id is a
+#: schema release. Drift-tested against the built-in manifests once the adapter package ships.
+KNOWN_TRACKER_ADAPTERS: Mapping[str, str] = types.MappingProxyType(
+    {"tracker-github": "github-issues"}
+)
+_ADAPTER_ID_RE = re.compile(r"[a-z][a-z0-9-]{0,63}")
+_ADAPTER_SHAPE_MESSAGE = (
+    "adapter must be a plugin id (lowercase letters, digits and hyphens, at most 64 characters)"
+)
+
+#: Store models never repeat an input value in a ValidationError: ``store_target`` embeds
+#: ``str(ValidationError)`` in ``StoreConfigInvalid``, and a pasted token must not be printed.
+#: The setting must be on the model that is VALIDATED (``ManagedRepoStores``), so both carry it.
+_STORE_MODEL_CONFIG = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class StoreDescriptor(_Section):
+    """One bead store of a managed repository (``managed_repos[*].stores.<scope>``)."""
+
+    model_config = _STORE_MODEL_CONFIG
+
+    prefix: str | None = Field(
+        None,
+        description="Bead-id prefix of this store. Unique across every managed store. "
+        "`internal` defaults to (and must equal) the hive `prefix`; required for `public`.",
+    )
+    path: str | None = Field(
+        None,
+        description="Detached store root holding `.beads/` (absolute or `~`). `internal`: "
+        "absent = the checkout's own `.beads`; `public`: required, outside the checkout.",
+    )
+    remote: str | None = Field(
+        None,
+        description="Name of the store's HQ Dolt remote descriptor, never a URL or credential: "
+        "`internal` names the hive's `dolt_remote` (bh-b1scz); `public` names its own nested "
+        "`dolt_remote`. `git-origin` is reserved for the code origin's refs/dolt/data.",
+    )
+    dolt_remote: DoltRemoteDescriptor | None = Field(
+        None,
+        description="The store's own `dolt-remote-descriptor/v1` (bh-rz379). Public stores "
+        "only: the internal store's descriptor is the hive's `dolt_remote`. `remote` names it "
+        "and defaults to its `name`.",
+    )
+    authority: Literal["local", "remote"] | None = Field(
+        None,
+        description="Who is canonical: `local` (this store; internal) or `remote` (the "
+        "external system, e.g. GitHub; public).",
+    )
+    sync: Literal["push-pull", "pull-only", "none"] | None = Field(
+        None,
+        description="Sync direction. `local` authority allows push-pull|none; `remote` "
+        "authority allows pull-only|none.",
+    )
+    source: Literal["github-issues"] | None = Field(
+        None, description="Projection source of a `public` store; forbidden on `internal`."
+    )
+    dispatch: bool | None = Field(
+        None,
+        description="Whether the store may issue operational work. Only `internal` may; a "
+        "public store set to true is rejected.",
+    )
+    adapter: str | None = Field(
+        None,
+        description="Plugin id of the tracker adapter serving this store (public only; requires "
+        "`source`). Fleet-owned intent: it never enables a plugin, a read or a write. Never a "
+        "URL, repository or credential. Absent = unbound (today's behaviour).",
+    )
+
+    @field_validator("adapter")
+    @classmethod
+    def _adapter_is_a_plugin_id(cls, value):
+        # R2. The value is deliberately NOT echoed: anything not shaped like a plugin id might
+        # be a pasted secret.
+        if value is not None and not _ADAPTER_ID_RE.fullmatch(value):
+            raise ValueError(_ADAPTER_SHAPE_MESSAGE)
+        return value
+
+    @field_validator("prefix")
+    @classmethod
+    def _valid_prefix(cls, value):
+        if value is not None and not _STORE_PREFIX_RE.fullmatch(value):
+            raise ValueError(
+                f"store prefix {value!r} must start with a lowercase letter and contain only "
+                "lowercase letters, digits and hyphens"
+            )
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def _valid_path(cls, value):
+        if value is not None and not (value.startswith("/") or value.startswith("~")):
+            raise ValueError(f"store path {value!r} must be absolute or start with ~")
+        return value
+
+    @field_validator("remote")
+    @classmethod
+    def _valid_remote(cls, value):
+        if value is None:
+            return value
+        if "://" in value or "@" in value or ":" in value:
+            raise ValueError(
+                f"store remote {value!r} must name an HQ remote descriptor, not embed a URL, "
+                "host or credential — declare the URL on the descriptor (bh-b1scz)"
+            )
+        if not _REMOTE_NAME_RE.fullmatch(value):
+            raise ValueError(f"store remote {value!r} is not a valid descriptor name")
+        return value
+
+    @model_validator(mode="after")
+    def _remote_names_the_nested_descriptor(self):
+        """A nested descriptor is what ``remote`` names: default the name from it, and refuse a
+        store that names one remote while nesting another, or nests the reserved code origin."""
+        nested = self.dolt_remote
+        if nested is None:
+            return self
+        if nested.name == GIT_ORIGIN_REMOTE:
+            raise ValueError(
+                f"store dolt_remote.name {GIT_ORIGIN_REMOTE!r} is reserved for the code origin's "
+                "refs/dolt/data — name the descriptor something else"
+            )
+        if self.remote is None:
+            self.remote = nested.name
+        elif self.remote != nested.name:
+            raise ValueError(
+                f"store remote {self.remote!r} does not name its nested dolt_remote {nested.name!r}"
+            )
+        return self
+
+    def effective_authority(self, scope: str) -> str:
+        return self.authority or ("local" if scope == "internal" else "remote")
+
+    def effective_sync(self, scope: str) -> str:
+        if self.sync:
+            return self.sync
+        return "push-pull" if self.effective_authority(scope) == "local" else "pull-only"
+
+
+class ManagedRepoStores(_Section):
+    """``managed_repos[*].stores`` — the explicit internal/public store pair (bh-lniwf.2)."""
+
+    model_config = _STORE_MODEL_CONFIG
+
+    internal: StoreDescriptor | None = Field(
+        None, description="The private, operational store (required when `stores` is set)."
+    )
+    public: StoreDescriptor | None = Field(
+        None, description="The optional public projection store (explicit access only)."
+    )
+
+    @model_validator(mode="after")
+    def _coherent(self):
+        problems = store_pair_problems(self)
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+
+def store_pair_problems(stores: ManagedRepoStores) -> list[str]:
+    """Every per-repository store rule (two-store ADR sections 2-4), as messages."""
+    problems: list[str] = []
+    internal, public = stores.internal, stores.public
+    if internal is None:
+        return [
+            "stores.internal is required when `stores` is declared — the operational store "
+            "must be named, never inferred"
+        ]
+    for scope, store in (("internal", internal), ("public", public)):
+        if store is None:
+            continue
+        authority = store.effective_authority(scope)
+        sync = store.effective_sync(scope)
+        if sync not in _SYNC_FOR_AUTHORITY[authority]:
+            allowed = "|".join(sorted(_SYNC_FOR_AUTHORITY[authority]))
+            problems.append(
+                f"stores.{scope}: sync={sync!r} is invalid with authority={authority!r} "
+                f"(allowed: {allowed})"
+            )
+    if internal.effective_authority("internal") != "local":
+        problems.append("stores.internal: authority must be 'local' (bh writes it)")
+    if internal.path is not None:
+        problems.append(
+            "stores.internal: path is not supported — the internal store stays at the "
+            "checkout's .beads (two-store ADR section 11)"
+        )
+    if internal.source is not None:
+        problems.append("stores.internal: source is only valid on a public store")
+    if internal.dispatch is False:
+        problems.append("stores.internal: dispatch cannot be false — it is the operational store")
+    if internal.dolt_remote is not None:
+        problems.append(
+            "stores.internal: dolt_remote is not supported — the internal store's descriptor is "
+            "the hive's own `dolt_remote` (bh-b1scz); name it with stores.internal.remote"
+        )
+    if public is not None:
+        if not public.prefix:
+            problems.append("stores.public: prefix is required")
+        if not public.path:
+            problems.append("stores.public: path is required (a detached store root)")
+        if public.effective_authority("public") != "remote":
+            problems.append(
+                "stores.public: authority must be 'remote' (GitHub is authoritative for the "
+                "projection; sync is pull-only)"
+            )
+        if public.dispatch:
+            problems.append(
+                "stores.public: dispatch cannot be true — a public store is never operational"
+            )
+        if internal.prefix and public.prefix == internal.prefix:
+            problems.append("stores: internal and public must use different prefixes")
+        if internal.remote is not None and internal.remote == public.remote:
+            problems.append("stores: internal and public must name different remotes")
+        if public.remote not in (None, GIT_ORIGIN_REMOTE) and public.dolt_remote is None:
+            problems.append(
+                f"stores.public: remote {public.remote!r} has no descriptor — a public store "
+                "declares its own `dolt_remote` (or names 'git-origin'); it never borrows the "
+                "hive's internal descriptor"
+            )
+        if internal.remote == GIT_ORIGIN_REMOTE:
+            problems.append(
+                "stores.internal: remote cannot be 'git-origin' when a public store exists — that "
+                "would publish private beads on the code origin's refs/dolt/data"
+            )
+    for scope, store in (("internal", internal), ("public", public)):
+        if store is not None:
+            problems += adapter_problems(scope, store.adapter, store.source)
+    return problems
+
+
+def adapter_problems(
+    scope: str,
+    adapter: str | None,
+    source: str | None,
+    known: Mapping[str, str] = KNOWN_TRACKER_ADAPTERS,
+) -> list[str]:
+    """The document-only binding rules R1, R3, R4 and R5 for one store's ``adapter``
+    (tracker-adapter-plugin-adr.md section 4); empty when it is unset. R2, the shape, is the
+    field validator. Pure: no discovery, environment, network or plugin import. Only an id that
+    already passed the R2 shape is ever repeated."""
+    if adapter is None:
+        return []
+    if scope != "public":
+        return [f"stores.{scope}: adapter is only valid on a public store"]
+    if adapter not in known:
+        return [
+            f"stores.{scope}: unknown tracker adapter {adapter!r} — known adapters: "
+            f"{', '.join(sorted(known))}"
+        ]
+    if source is None:
+        return [
+            f"stores.{scope}: adapter {adapter!r} needs `source: {known[adapter]}` — a bound "
+            "store must name the tracker it mirrors"
+        ]
+    if source != known[adapter]:
+        return [
+            f"stores.{scope}: adapter {adapter!r} serves source {known[adapter]!r}, not {source!r}"
+        ]
+    return []
+
+
+#: Why a hive is local-only (bh-sj2bf, docs/design/local-only-hives.md R1). The members are
+#: frozen once published: the additive contract gate compares enum members exactly.
+LOCAL_ONLY_REASONS = ("push-denied", "opt-in", "external", "migrated")
+
+
+class LocalOnlyMarker(_Section):
+    """``managed_repos[*].local_only`` — the hive's bead database exists only on its owning host.
+
+    Presence is the flag: there is no ``enabled: false`` form, and clearing it deletes the key.
+    Absent is today's replicated behaviour."""
+
+    owner_host: str = Field(
+        ...,
+        description="The owning host's host_id (host.yaml); the only host that may lease, claim "
+        "or onboard this hive.",
+    )
+    reason: Literal["push-denied", "opt-in", "external", "migrated"] = Field(
+        ...,
+        description="Why the hive is local-only: `push-denied` (no push access at onboard), "
+        "`opt-in` (explicit --local-only), `external` (an external hive never replicates) or "
+        "`migrated` (an existing unpublished registration recorded by `bh hive repair "
+        "--local-only`).",
+    )
+
+    @field_validator("owner_host")
+    @classmethod
+    def _owner_host_trimmed(cls, v: str) -> str:
+        if not v or v != v.strip():
+            raise ValueError("local_only.owner_host must be a non-empty trimmed host_id")
+        return v
+
+
 class ManagedRepoEntry(_Section):
     """One entry in ``managed_repos`` — a hive `bh hive init` maintains, with optional
     per-hive overrides of the sections above."""
+
+    # Validated standalone (hq_hive_policy), so it is a validation ROOT for the stores block:
+    # without this its str(ValidationError) repeats a stores value (see _STORE_MODEL_CONFIG).
+    model_config = _STORE_MODEL_CONFIG
 
     provider: str = Field("", description="Repo-group path (auth/fetch mechanism label).")
     org: str = Field("", description="Org/account the repo belongs to.")
@@ -2415,6 +5146,15 @@ class ManagedRepoEntry(_Section):
         description="Marks a hive as a Contribution-plane target. Today only `pull` "
         "(upstream is a read rail; nothing yet consumes it as a push/PR target).",
     )
+
+    @field_validator("plugins")
+    @classmethod
+    def _third_party_plugin_ids(cls, value):
+        if value is not None and any(
+            not PLUGIN_ID_RE.fullmatch(key) or key in RESERVED_PLUGIN_IDS for key in value
+        ):
+            raise ValueError(HIVE_PLUGINS_HINT)
+        return value
 
     @field_validator("kind", "furnish", "contribution", mode="before")
     @classmethod
@@ -2454,9 +5194,128 @@ class ManagedRepoEntry(_Section):
         description="Per-hive override of the off-primary write policy, its readiness "
         "warning and batch bead sync (`write_policy`, `readiness_warning`, `sync`).",
     )
+    plugins: dict[str, dict[str, Any]] | None = Field(
+        None,
+        description="Per-hive settings of third-party plugins, `plugins.<plugin_id>`, merged "
+        "over the top-level block (the hive value wins). Settings never enable a plugin. Built-in "
+        "plugin ids are refused. No secrets. Absent = the top-level block alone.",
+        json_schema_extra=_third_party_plugin_keys,
+    )
+    dolt_remote: DoltRemoteDescriptor | None = Field(
+        None,
+        description="HQ-declared desired Dolt remote (dolt-remote-descriptor/v1); absent keeps "
+        "today's Git-origin behaviour.",
+    )
+    stores: ManagedRepoStores | None = Field(
+        None,
+        description="Optional explicit internal/public bead stores (bh-lniwf.2). Absent = the "
+        "one implicit store at the checkout's .beads (today's behavior).",
+    )
+    local_only: LocalOnlyMarker | None = Field(
+        None,
+        description="Marks a hive whose bead database exists only on its owning host (never "
+        "published). Absent = replicated (today's behavior). Refused alongside `dolt_remote` "
+        "or `stores`.",
+    )
+
+    @model_validator(mode="after")
+    def _local_only_is_unreplicated(self):
+        """An HQ-declared remote (or explicit store set) is already replicated, so it cannot
+        also be local-only to one host (bh-sj2bf)."""
+        if self.local_only is not None and (
+            self.dolt_remote is not None or self.stores is not None
+        ):
+            raise ValueError(
+                "local_only cannot be combined with dolt_remote or stores — an HQ-declared "
+                "remote is already replicated"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _internal_prefix_is_hive_prefix(self):
+        internal = self.stores.internal if self.stores is not None else None
+        if internal is not None and internal.prefix and self.prefix:
+            if internal.prefix != self.prefix:
+                raise ValueError(
+                    f"stores.internal.prefix {internal.prefix!r} must equal the hive prefix "
+                    f"{self.prefix!r} — the internal store keeps the hive's ids"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _internal_remote_is_hive_descriptor(self):
+        """The internal store's descriptor IS the hive's ``dolt_remote`` (bh-rz379): when both
+        are declared, ``stores.internal.remote`` must name it, and a public store may not."""
+        internal = self.stores.internal if self.stores is not None else None
+        if internal is None or self.dolt_remote is None:
+            return self
+        hive_name = self.dolt_remote.name
+        if internal.remote is not None and internal.remote != hive_name:
+            raise ValueError(
+                f"stores.internal.remote {internal.remote!r} must name the hive dolt_remote "
+                f"{hive_name!r} — the hive descriptor is the internal store's remote"
+            )
+        public = self.stores.public
+        if public is not None and public.remote == hive_name:
+            raise ValueError(
+                f"stores.public.remote {hive_name!r} names the hive's internal descriptor — "
+                "a public store declares its own dolt_remote"
+            )
+        return self
 
 
 # ---- top level ------------------------------------------------------------------
+
+
+def _declared_dolt_remotes(entry: ManagedRepoEntry) -> list[DoltRemoteDescriptor]:
+    """Every descriptor one hive declares: the hive's own (its internal store) and each store's
+    nested one (bh-rz379). One location per database holds across all of them."""
+    found = [entry.dolt_remote] if entry.dolt_remote is not None else []
+    if entry.stores is not None:
+        for scope in STORE_SCOPES:
+            store = getattr(entry.stores, scope)
+            if store is not None and store.dolt_remote is not None:
+                found.append(store.dolt_remote)
+    return found
+
+
+def fleet_store_problems(entries: Sequence[ManagedRepoEntry]) -> list[str]:
+    """Cross-entry store collisions, as messages (two-store ADR section 4)."""
+    problems: list[str] = []
+    hive_prefixes: dict[str, str] = {}
+    for entry in entries:
+        if entry.prefix:
+            hive_prefixes.setdefault(entry.prefix, f"{entry.org}/{entry.repo}")
+    claimed: dict[str, str] = {}
+    paths: dict[str, str] = {}
+    remotes: dict[str, str] = {}
+    for entry in entries:
+        if entry.stores is None:
+            continue
+        hive = f"{entry.org}/{entry.repo}"
+        for scope in STORE_SCOPES:
+            store = getattr(entry.stores, scope)
+            if store is None:
+                continue
+            label = f"{hive} stores.{scope}"
+            if scope == "public" and store.prefix:
+                owner = hive_prefixes.get(store.prefix) or claimed.get(store.prefix)
+                if owner:
+                    problems.append(f"{label}: prefix {store.prefix!r} is already used by {owner}")
+                claimed[store.prefix] = label
+            if store.path:
+                key = os.path.normpath(os.path.expanduser(store.path))
+                if key in paths:
+                    problems.append(f"{label}: path {store.path!r} is already used by {paths[key]}")
+                paths[key] = label
+            if store.remote and store.remote != GIT_ORIGIN_REMOTE:
+                if store.remote in remotes:
+                    problems.append(
+                        f"{label}: remote {store.remote!r} is already used by "
+                        f"{remotes[store.remote]} — each store needs its own remote path"
+                    )
+                remotes[store.remote] = label
+    return problems
 
 
 class LegacyBeadsConfig(BaseModel):
@@ -2488,6 +5347,10 @@ class BeadhiveConfig(BaseSettings):
         env_nested_delimiter="__",
         extra="forbid",
         nested_model_default_partial_update=True,
+        # The validation root of every daemon/bootstrap call site that formats the error
+        # (`str(exc)`), so no config value — a pasted token anywhere — is repeated. Structured
+        # renderers (`validate_config`, resolution) read `msg`/`loc` and are unaffected.
+        hide_input_in_errors=True,
     )
 
     schema_version: int = Field(
@@ -2533,9 +5396,107 @@ class BeadhiveConfig(BaseSettings):
     repowise: RepowiseConfig = Field(default_factory=RepowiseConfig)
     hitch: HitchConfig = Field(default_factory=HitchConfig)
     herdr: HerdrConfig = Field(default_factory=HerdrConfig)
+    backfill: BackfillConfig | None = Field(
+        None,
+        description="Backfill engine settings (host-owned, opt-in judge). Absent = deterministic "
+        "only.",
+    )
+    intake: IntakeConfig | None = Field(
+        None,
+        description="External issue intake (host-owned, every switch off). Absent = intake off.",
+    )
+    tracker_sync: TrackerSyncConfig | None = Field(
+        None,
+        description="`bh hive remote sync` tracker pull settings (host-owned, off). Absent = "
+        "the pull leaves its rows uncommitted.",
+    )
+    plugins: PluginsConfig | None = Field(
+        None,
+        description="Canonical plugin-owned namespaces `plugins.<plugin_id>`. Built-in fragments "
+        "are validated; an unknown id is kept as opaque inactive data. Absent = today.",
+    )
+    plugin_kernel: PluginKernelSection | None = Field(
+        None,
+        description="Core-owned plugin discovery policy: enablement overrides, capability owner "
+        "selection, external entry points. Absent = the kernel defaults.",
+    )
     managed_repos: list[ManagedRepoEntry] = Field(
         default_factory=list, description="Managed hives — maintained by `bh hive init`."
     )
+
+    @field_validator("managed_repos")
+    @classmethod
+    def _distinct_dolt_remote_locations(cls, value):
+        """Each object-store database needs its own path (ADR "One location per database")."""
+        seen: set[str] = set()
+        for repo in value:
+            for descriptor in _declared_dolt_remotes(repo):
+                location = dolt_remote_location(descriptor.url)
+                if location is None:
+                    continue
+                if location in seen:
+                    raise _dolt_remote_error(
+                        "dolt_remote_path_shared",
+                        "two managed stores declare the same Dolt remote location",
+                    )
+                seen.add(location)
+        return value
+
+    @model_validator(mode="after")
+    def _store_references(self):
+        """Fleet-wide store uniqueness (bh-lniwf.2): every store-declared prefix is unique
+        across EVERY managed store (hive prefixes included), and every detached path and every
+        non-`git-origin` remote name is unique. Legacy entries without `stores` are untouched, so
+        a pre-existing hive-prefix collision is still only reported, never newly rejected."""
+        errors = fleet_store_problems(self.managed_repos)
+        if errors:
+            raise ValueError("; ".join(errors))
+        return self
+
+    @model_validator(mode="after")
+    def _label_projection_prefix_is_owned(self):
+        """``intake.external.labels.prefix`` must be an owned label namespace whenever the label
+        projection is on and the tracker plugin may write labels (``write.labels.enabled`` or
+        ``write.label_definitions.enabled``): Beadhive never writes a label it does not own."""
+        labels = self.intake.external.labels if self.intake is not None else None
+        github = self.plugins.tracker_github if self.plugins is not None else None
+        if labels is None or github is None or not labels.enabled:
+            return self
+        write = github.write
+        if not (write.labels.enabled or write.label_definitions.enabled):
+            return self
+        if not any(labels.prefix.startswith(owned) for owned in write.labels.owned_prefixes):
+            raise ValueError(
+                "intake.external.labels.prefix is not covered by "
+                "plugins.tracker-github.write.labels.owned_prefixes (list the prefix there: "
+                "a label write only touches owned labels)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _gate_references(self):
+        """Unknown subset or key names in `work.gate`, checked on the EFFECTIVE view: the
+        global section alone, then each hive layered over it the way the readers layer it
+        (profiles and subsets per name, the attest key list replaced whole)."""
+        glob = self.work
+        errors = gate_reference_errors(
+            glob.gate.profiles, glob.gate.subsets, [key.name for key in glob.attest.keys]
+        )
+        for repo in self.managed_repos:
+            hive = repo.work
+            if hive is None:
+                continue
+            keys = hive.attest.keys if "keys" in hive.attest.model_fields_set else glob.attest.keys
+            hive_errors = gate_reference_errors(
+                {**glob.gate.profiles, **hive.gate.profiles},
+                {**glob.gate.subsets, **hive.gate.subsets},
+                [key.name for key in keys],
+            )
+            label = repo.prefix or repo.repo or "?"
+            errors += [f"hive {label}: {error}" for error in hive_errors if error not in errors]
+        if errors:
+            raise ValueError("; ".join(errors))
+        return self
 
     @classmethod
     def settings_customise_sources(
@@ -2680,7 +5641,7 @@ def _field_info(dotted: str, model: type[BaseModel] = BeadhiveConfig):
     node_model = model
     info = None
     for i, part in enumerate(parts):
-        fields = getattr(node_model, "model_fields", None)
+        fields = _fields_by_key(node_model) if getattr(node_model, "model_fields", None) else None
         info = fields.get(part) if fields else None
         if info is None:
             return None
@@ -2726,13 +5687,26 @@ def field_default(dotted: str) -> Any:
     return info.default
 
 
+def _persisted_key(model: type[BaseModel], name: str, info: Any) -> str:
+    """The key a field is written under: its alias when the alias is the ONLY accepted
+    spelling (``plugins.tracker-github``), else the field name. A model that also populates by
+    name (``work.validate_overrides``) keeps reporting the field name, as it always has."""
+    if isinstance(info.alias, str) and not model.model_config.get("populate_by_name"):
+        return info.alias
+    return name
+
+
+def _fields_by_key(model: type[BaseModel]) -> dict[str, Any]:
+    return {_persisted_key(model, name, info): info for name, info in model.model_fields.items()}
+
+
 def iter_schema_fields(
     model: type[BaseModel] = BeadhiveConfig, prefix: str = ""
 ) -> list[SchemaField]:
     """Flatten *model*'s fields into dotted :class:`SchemaField` rows, recursing into nested
     sub-models (``otel.genai.model``, …) — the same key space `bh config get/set` operate on."""
     out: list[SchemaField] = []
-    for name, info in model.model_fields.items():
+    for name, info in _fields_by_key(model).items():
         path = f"{prefix}{name}"
         out.append(
             SchemaField(
@@ -2796,9 +5770,17 @@ __all__ = (
     "AttestImpactConfig",
     "AttestSemanticConfig",
     "AttestTrivialConfig",
+    "AttestVersionBumpConfig",
     "AttestKeyConfig",
+    "BackfillCollateConfig",
+    "BackfillConfig",
+    "BackfillCoverageConfig",
+    "BackfillHistoryConfig",
+    "BackfillJudgeConfig",
     "BackupConfig",
+    "BEADLOG_XTDB_VALIDATED_IMAGE",
     "BeadhiveConfig",
+    "BeadlogXtdbConfig",
     "BeadsConfig",
     "ClaudeConfig",
     "ConflictConfig",
@@ -2824,8 +5806,13 @@ __all__ = (
     "HostLeaseConfig",
     "HqConfig",
     "IdentityConfig",
+    "IntakeConfig",
+    "IntakeDiscoveryConfig",
+    "IntakeExternalConfig",
+    "KNOWN_TRACKER_ADAPTERS",
     "LogConfig",
     "ManagedRepoEntry",
+    "ManagedRepoStores",
     "MetadataConfig",
     "ObservaloopConfig",
     "OrcaConfig",
@@ -2833,6 +5820,8 @@ __all__ = (
     "OrgEntry",
     "OtelConfig",
     "PassthroughConfig",
+    "PluginKernelSection",
+    "PluginsConfig",
     "ReleaseConfig",
     "RepowiseConfig",
     "RoutingConfig",
@@ -2840,9 +5829,14 @@ __all__ = (
     "SCHEMA_VERSION",
     "SUBSET_PLACEHOLDER",
     "SchemaField",
+    "StoreDescriptor",
+    "TrackerGithubConfig",
+    "TrackerSyncConfig",
+    "ValidationBrokerConfig",
     "WorkConfig",
     "WorktreeInitRule",
     "WorktreesConfig",
+    "adapter_problems",
     "field_default",
     "iter_schema_fields",
     "known_keys",

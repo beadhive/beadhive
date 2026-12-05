@@ -228,6 +228,23 @@ and `--confirm`; use `check` to read back protected state. `drain apply` also
 requires `--deadline`. `frame-retire` is frame lifecycle retirement; `bh host
 retire` is the separate host-local decommission workflow.
 
+**Writer placements stay on the incarnation** (`bh-7e01c`). A hive's writer placement (its HQ
+host lease) names a `host_id`, so a frame that joins with a new incarnation, for example on a
+route cut-over, leaves every placement on the old one. Neither the join nor the retirement
+moves or releases a placement: only the new holder's own two-phase adopt does. Both say so
+instead of staying silent:
+
+- `bh hq authority join` (and the join inside `bh host init` / `bh hq push`) reports each hive
+  whose placement still names an earlier incarnation of the same frame, under
+  `writer_placements` in its JSON and as a `⚠` line on stderr, with the command that carries it
+  over: `bh host lease adopt <hive>` on the new incarnation once the old one is retired or
+  quarantined (no `--force` needed), or the retirement to run first.
+- `bh host frame-retire plan|check|apply` warns when the incarnation it retires still holds a
+  placement, names each hive and the adopt to run on its new holder, and adds
+  `writer_placements` to the plan and check JSON. The retirement is not refused: retiring is
+  what lets the new holder adopt the placement without `--force`. A placement that could not be
+  read is named too; a read failure never blocks the retirement.
+
 An observation is not an admission. The sender publishes a signed bounded
 heartbeat, for example `bh host heartbeat /run/beadhive/heartbeat.json`. Its
 record binds frame ID, canonical HQ ID (v2), host incarnation, substrate
@@ -311,11 +328,31 @@ no observer receipt to wait for.
   `REQUIRE SSL`, and no hive database is co-hosted on the HQ server.
 - `git` HQ keeps the signed `HeartbeatLease`. Execution frames are scoped to `dolt-server` HQ.
 
-**Release ranges (`bh-vfrem`) are not part of 0.23.0.** A frame grant still pins one release;
-`release_matches` compares against it exactly. When release ranges land, `release_matches` and
-`conformance_pass` become range-aware over the evidence row; until then a release change is a
-reviewed grant rotation (`bh host release-upgrade`). The version ranges that do exist in 0.23.0
-belong to the test canary, not to grants
+**Release ranges (`bh-vfrem`, 0.29.0).** A SQL frame grant can carry an optional
+`desired.release_policy` (`format`, a canonical PEP 440 `spec`, `catalog`). Without it the grant
+is an exact pin and `release_matches` compares against `desired.release` exactly, as in 0.23.0.
+With it, `release_matches` is `release_policy.admits`: the evidence epoch is current, the measured
+digest has an **active** row in the signed release catalog, the row's version equals the reported
+release id, and the version satisfies the spec. Both carriers (the session statement and the
+signed beat) judge it, and the frame's own `heartbeat_report` refuses only outside the policy.
+The grant's `release` becomes the policy's reference release, which the committed host manifest
+keeps. `conformance_pass` is unchanged. Consequences:
+
+- An in-range upgrade is an install and a daemon restart. No epoch advance, new principal or
+  operator key. Frames may run mixed in-range patches.
+- An out-of-range upgrade, a profile change, an emergency admission and every Git-HQ frame still
+  use the exact pin and the reviewed rotation (`bh host release-upgrade`).
+- `admit` still pins registration and first beat to the grant's reference release, so an
+  already-upgraded in-range host is admitted or re-provisioned on the reference release, or the
+  reference is re-planned.
+- A policy can only be set once **every** frame reads 0.29.0 or later
+  (`MIN_RELEASE_POLICY_READER`); readers on older releases cannot parse the grant.
+- Waived mode (`BH_HQ_AUTHORITY_ENFORCE=false`) drops the policy conjunct as it drops the pin.
+
+Operator steps (range, catalog provisioning and import, revocation, rollback and the factory
+dogfood) are in the [release-range runbook](design/frame-release-upgrade-runbook.md#release-ranges-in-range-upgrades-without-rotation);
+the design is [frame-release-range-adr.md](design/frame-release-range-adr.md). The version ranges
+that existed in 0.23.0 belong to the test canary, not to grants
 ([CONFIGURATION](CONFIGURATION.md#fence-canary-ranges)).
 
 Inspect a candidate and a hive's policy with:
@@ -343,6 +380,87 @@ incumbent hive lease: ordinary renewal/release remains bound to the current
 authority, original compare-and-swap and expiry policy. Preserve the same host,
 frame, actor, key, branches and leases across config cutover; do not reset or
 re-enroll an incumbent as a migration shortcut.
+
+### Ask before switching: `bh host release-check`
+
+A grant that does not admit a new release lets every build, copy and switch step pass and then
+refuses each beat, so the frame's session lapses. Ask first, on the frame, with the `bh` that is
+running now:
+
+```sh
+bh host release-check <version|digest> [--digest sha256:…] [--json]
+```
+
+**Switch only on exit 0.** It reads this frame's verified authority and applies the beat's own
+rules, the same functions `heartbeat_report.generate` calls: this host is the grant's holder,
+the release passes (exact digest pin, or `release_policy` plus an active release-catalog row `AS
+OF` the verified head), and the committed host manifest matches the grant and names a release the
+grant admits. The installed release is never consulted.
+
+Best is to judge the exact artifact. Build the new environment, measure it with its own
+interpreter, then ask with both halves:
+
+```sh
+<new-env>/bin/python -c 'from beadhive.release_measurement import installed_release as m; print(m())'
+bh host release-check 0.41.1 --digest sha256:<measured>
+```
+
+(`scripts/release-manifest.py` computes the same digest from a wheel.)
+
+| What you pass | Exact pin | `release_policy` |
+|---|---|---|
+| `VERSION --digest D` | the digest decides; the version is not part of the rule (`id_checked: false`) | that exact pair is judged |
+| `D` alone | judged | the version is taken from the catalog; refused `ambiguous_digest` if several versions hold `D` |
+| `VERSION` alone | refused `digest_required`, even for the grant's own reference version | the catalog's active digest for the version is judged and reported; compare it with what you will install |
+
+A version must be written as an install reports it (`0.41.1`, not `v0.41.1`); a digest is
+`sha256:` and 64 lowercase hex digits.
+
+| Exit | `outcome` | `reason` values |
+|---|---|---|
+| 0 | `admitted` | `admitted` |
+| 1 | `refused`: the grant was read and would not admit it here | `pin_mismatch`, `digest_required`, `release_not_catalogued`, `outside_release_policy`, `ambiguous_digest`, `identity_mismatch`, `manifest_unavailable`, `manifest_mismatch`, `no_current_grant`, `unprovisioned_principal`, `grant_retired` |
+| 2 | (CLI usage error, no payload) | a malformed argument |
+| 3 | `undetermined`: something could not be read or verified | `configuration_unavailable`, `unsupported_hq`, `authority_unavailable`, `authority_unverified`, `authority_refused`, `unknown_catalog`, `unsupported_policy`, `catalog_unavailable`, `manifest_unreadable`, `check_failed` |
+
+`--json` prints one document with every key always present (`schema_version` 1, `command`
+`host release-check`):
+
+| Key | Value |
+|---|---|
+| `admitted`, `outcome`, `reason`, `detail` | the verdict; `detail` is fixed bh text, never transport or config error text |
+| `release` | `{requested, id, digest, id_checked}`: what you passed and what was judged; unknown halves are `null` |
+| `route` | `sql`, `api` or `null` (configuration unreadable) |
+| `authority` | `{head, mode}` (`mode`: `signed` or `trusted`), or `null` if none was read |
+| `grant` | `{frame_id, epoch, state, basis, release, release_policy}` (`basis`: `pin` or `release_policy`), or `null` |
+| `catalog_row` | the row that judged the asked release (`{catalog, version, measured_digest, status, algorithm, active_digests}`), or `null` |
+| `not_proven` | the limits below, as strings |
+
+**Routes.** Both `hq.route: sql` (this host's SQL frame runtime) and `hq.route: api`
+(hq-service). On `api` it uses only `GET /authority`, `GET /eligibility/{frame}`, `GET /config`
+and `GET /release-catalog/{catalog}` (with a measured release for the verdict row, without one to
+complete a lone version or digest). It never reads `/hive-leases`. As for the beat on this route,
+the client verifies the authority signature (in `signed` mode) and restore floor, authority
+expiry is hq-service's check, and the catalog row is as hq-service serves it. A Git HQ host has
+no such admission to ask about and gets `unsupported_hq`.
+
+**No writes.** It sends no beat, session renewal, evidence or HQ write. Like every verified
+authority read, it may advance this host's local restore floor and learned fleet authority mode.
+
+**`admitted` does not prove:**
+
+- that the grant, committed manifest or catalog stay as read until the switch and the next beat;
+- that the switched install measures that digest and reports that version (nothing is built or
+  measured here);
+- that the *target* release applies the same rule: the running `bh` judges. A downgrade to a
+  release older than `release_policy` support would apply an exact pin instead;
+- the rest of the beat: hive readiness and other conformance checks, session capacity, the
+  signing key, session renewal, transport and the receiver's or hq-service's acceptance;
+- the catalog row's Sigstore provenance, which is not re-verified here;
+- in `trusted` mode, the authority's signature or expiry.
+
+`BH_HQ_AUTHORITY_ENFORCE=false` waives eligibility predicates, not the beat's release rule, so
+the verb still applies the rule.
 
 ## Add another machine
 

@@ -64,6 +64,7 @@ def run(
     hive_aware=True,
     no_work_markers=(),
     forward=None,
+    timeout_info=None,
 ):
     """Run a `bd` subcommand scoped to the hive via `-C <cwd>` (so the right Beads DB is hit
     regardless of the process cwd / `--hive`). Prepends `--actor <name>` for the audit trail;
@@ -80,6 +81,9 @@ def run(
     forwarded checkout's bd to the hive's primary; the passthrough sets it (bh-7yuny)."""
     from . import engine  # lazy: engine imports bd, so keep the cycle import-safe
 
+    extra = {"timeout_info": timeout_info} if timeout_info is not None else {}
+    if forward is not None:
+        extra["forward"] = forward
     return engine.get_engine().invoke(
         args,
         cwd=cwd,
@@ -91,7 +95,7 @@ def run(
         env=env,
         hive_aware=hive_aware,
         no_work_markers=tuple(no_work_markers),
-        forward=forward,
+        **extra,
     )
 
 
@@ -497,8 +501,17 @@ def create(create_args, cwd) -> tuple[int, str]:
     labels) have violations, returns `(1, msg)` listing that bead's problems and runs
     nothing; otherwise `(bd's exit code, "")`. The gate is per-bead — pre-existing label
     debt elsewhere in the hive never blocks an unrelated create. Callers render `error`.
-    `--help`/`-h` always falls through — usage should print even with label violations."""
+    `--help`/`-h` always falls through — usage should print even with label violations.
+
+    THE WRITER FENCE IS HERE TOO (bh-phghi). This is the one core every create path shares —
+    `bh bd create`, `bh bd create --json` and the MCP `bd_create` tool — so the fence is decided
+    on the args this bead is ACTUALLY created with. Gating only the outer argv let
+    `create --json <file>` through as a parentless "intake" create while its payload carried
+    `parent`, and the MCP tool reached bd with no gate at all."""
     if not _is_help(create_args):
+        refusal = guard.bd_write_refusal(["create", *create_args], cwd)
+        if refusal:
+            return 1, refusal.removeprefix("✗ ")
         problems = new_bead_problems(
             config.load(), workspace_identity(cwd), _user_labels(create_args)
         )
@@ -775,6 +788,19 @@ def import_labeled(import_args, cwd) -> tuple[int, str]:
     return _rc_error(result)
 
 
+def export_jsonl(cwd, *, all_=True, output=None):
+    """The ONE bulk read of a hive's issue rows: ``bd export [--all]`` as JSONL text.
+
+    Never a per-bead loop (``bd history`` costs ~20 s per bead; backfill-platform-adr.md section
+    5). With ``output`` the rows go to that file and the text is ``""``. Returns ``None`` when bd
+    fails, like :func:`json`; callers that must not proceed on a failed read raise themselves."""
+    res = routes(cwd).issue_export_jsonl(all_=all_, output=output)
+    if res.returncode != 0:
+        _warn_missing_binary(res, cwd)
+        return None
+    return res.stdout or ""
+
+
 def _import(import_args, cwd):
     """CLI wrapper over `import_labeled`: echo the error to stderr, return the exit code."""
     code, error = import_labeled(import_args, cwd)
@@ -785,63 +811,16 @@ def _import(import_args, cwd):
 
 _WISP_MOLECULE_QUERY = ["mol", "wisp", "list", "--all", "--json"]
 
-# Cobra persistent flags are valid before, between, or after subcommands. Classification cannot
-# simply discard tokens beginning with ``-``: a value such as ``ops/a`` would remain and shift the
-# command path in ``mol --actor ops/a squash``. Keep this list aligned with ``bd --help``. Unknown
-# flags stay in the token stream, making an unrecognised command shape fail harmlessly in bd.
-_BD_GLOBAL_VALUE_FLAGS = frozenset(
-    {
-        "--actor",
-        "--database",
-        "--db",
-        "--directory",
-        "--dolt-auto-commit",
-        "--mem-profile",
-        "-C",
-    }
-)
-_BD_GLOBAL_BOOL_FLAGS = frozenset(
-    {
-        "--cpu-profile",
-        "--global",
-        "--help",
-        "--ignore-schema-skew",
-        "--json",
-        "--no-color",
-        "--quiet",
-        "--readonly",
-        "--sandbox",
-        "--verbose",
-        "--version",
-        "-h",
-        "-q",
-        "-v",
-        "-V",
-    }
-)
-
 
 def _without_bd_global_flags(args) -> list[str]:
-    """Return bd's command tokens with Cobra persistent flags and their values removed."""
-    tokens = [str(token) for token in args]
-    command: list[str] = []
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        name, equals, _value = token.partition("=")
-        if name in _BD_GLOBAL_VALUE_FLAGS:
-            index += 1 if equals else 2
-            continue
-        if name in _BD_GLOBAL_BOOL_FLAGS:
-            index += 1
-            continue
-        # pflag accepts the short value form ``-C/path`` as well as ``-C /path``.
-        if token.startswith("-C") and token != "-C":
-            index += 1
-            continue
-        command.append(token)
-        index += 1
-    return command
+    """Return bd's command tokens with Cobra persistent flags and their values removed.
+
+    Cobra persistent flags are valid before, between, or after subcommands. Classification
+    cannot simply discard tokens beginning with ``-``: a value such as ``ops/a`` would remain and
+    shift the command path in ``mol --actor ops/a squash``. The flag set and the pflag spellings
+    are owned by :func:`beadhive.guard.strip_bd_global_flags` (one list, aligned with the pinned
+    ``bd --help``); unknown flags stay in the token stream."""
+    return guard.strip_bd_global_flags(args)
 
 
 def _is_guarded_wisp_cleanup(args) -> bool:
@@ -854,6 +833,10 @@ def _is_guarded_wisp_cleanup(args) -> bool:
     """
     command = _without_bd_global_flags(args)
     positionals = [token for token in command if not token.startswith("-")]
+    if guard.bd_verb(args) == guard.UNPARSED_VERB and "mol" in positionals:
+        # An unknown flag before the verb may have taken a value that now leads the stream:
+        # fail closed by classifying from the first `mol` (bh-phghi).
+        positionals = positionals[positionals.index("mol") :]
     closed = any(
         token == "--closed"
         or (
@@ -971,7 +954,17 @@ def _run_one(args, cwd, cfg=None):
         return _create(args[1:], cwd)
     if args and args[0] == "import":
         return _import(args[1:], cwd)
-    return run(args, cwd, hive_aware=False, pin_process_cwd=True, forward=True).returncode
+    from . import engine
+
+    extra = {}
+    if engine.is_long_transfer(args):  # short verbs keep run()'s default timeout untouched
+        info = engine.transfer_timeout(args, cwd)
+        extra = {
+            "timeout": info.seconds,
+            "timeout_info": info,
+            "env": engine.transfer_env(args, cwd, info=info),
+        }
+    return run(args, cwd, hive_aware=False, pin_process_cwd=True, forward=True, **extra).returncode
 
 
 def passthrough(mode, target, args):

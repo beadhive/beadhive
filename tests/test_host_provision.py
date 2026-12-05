@@ -108,33 +108,134 @@ def _enable_git_workspace_with_source(world):
     (world.ws_root / "workspace.toml").write_text('[[provider]]\nprovider = "github"\n')
 
 
-def test_git_workspace_update_dry_run_makes_no_subprocess_call(world, monkeypatch):
+def _git_repo(root: Path, rel: str) -> None:
+    (root / rel / ".git").mkdir(parents=True)
+
+
+def _fake_workspace_run(listed: list[str], calls: list, *, lock_rc=0, update_rc=0):
+    """A ``run`` double for the git-workspace step: ``git workspace --workspace <stage> lock``
+    writes a lockfile naming *listed* into the STAGE it was pointed at (as the real child does);
+    a bare ``git workspace update`` returns *update_rc*. Every call is recorded."""
+
+    def fake(cmd, **k):
+        calls.append(list(cmd))
+        if cmd[:3] == ["git", "workspace", "--workspace"] and cmd[-1] == "lock":
+            if lock_rc:
+                return _Res(lock_rc, "", "provider query failed")
+            body = "".join(f'[[repo]]\npath = "{p}"\nurl = "x"\n' for p in listed)
+            (Path(cmd[3]) / "workspace-lock.toml").write_text(body)
+            return _Res(0)
+        if cmd == ["git", "workspace", "update"]:
+            return _Res(update_rc, "", "boom" if update_rc else "")
+        return _Res(1)
+
+    return fake
+
+
+def _updates(calls):
+    return [c for c in calls if c == ["git", "workspace", "update"]]
+
+
+def test_git_workspace_update_dry_run_lists_the_exact_repos_and_never_touches_the_root(
+    world, monkeypatch
+):
+    """bh-8nla1l: the plan names what the update would clone — not just "would run" — and the
+    only child it runs is the provider lock, in a private staging directory."""
     _enable_git_workspace_with_source(world)
+    _git_repo(world.ws_root, "github/acme/kept")
+    before = sorted(p.relative_to(world.ws_root) for p in world.ws_root.rglob("*"))
     calls = []
-    monkeypatch.setattr(host_provision, "run", lambda *a, **k: calls.append(a) or _Res())
+    monkeypatch.setattr(
+        host_provision,
+        "run",
+        _fake_workspace_run(["github/acme/kept", "github/acme/new-a", "github/acme/new-b"], calls),
+    )
 
     result = host_provision._step_git_workspace_update(dry_run=True)
 
     assert result.status == "would"
-    assert calls == []
+    assert "clone 2, archive candidates 0, keep 1" in result.detail
+    assert "clone:   github/acme/new-a" in result.detail
+    assert "clone:   github/acme/new-b" in result.detail
+    assert _updates(calls) == []
+    assert all(Path(c[3]).resolve() != world.ws_root.resolve() for c in calls)
+    assert sorted(p.relative_to(world.ws_root) for p in world.ws_root.rglob("*")) == before
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_git_workspace_update_refuses_archive_candidates_without_allow_archive(
+    world, monkeypatch, dry_run
+):
+    """The reported workstation: repos on disk the provider list does not name. Neither a dry
+    run nor a live one plans to run the update over them; both list every one."""
+    _enable_git_workspace_with_source(world)
+    for rel in ("contrib/me/beads", "contrib/me/observaloop", "github/acme/kept"):
+        _git_repo(world.ws_root, rel)
+    calls = []
+    monkeypatch.setattr(
+        host_provision, "run", _fake_workspace_run(["github/acme/kept", "github/acme/new"], calls)
+    )
+
+    result = host_provision._step_git_workspace_update(dry_run=dry_run)
+
+    assert result.status == "skipped"
+    assert "NOT run" in result.detail and "--allow-archive" in result.detail
+    assert "archive: contrib/me/beads" in result.detail
+    assert "archive: contrib/me/observaloop" in result.detail
+    assert "clone:   github/acme/new" in result.detail
+    assert "archive: github/acme/kept" not in result.detail
+    assert _updates(calls) == []
+    assert (world.ws_root / "contrib/me/beads/.git").is_dir()  # nothing moved
+
+
+def test_git_workspace_update_runs_over_archive_candidates_only_with_allow_archive(
+    world, monkeypatch
+):
+    _enable_git_workspace_with_source(world)
+    _git_repo(world.ws_root, "contrib/me/beads")
+    calls = []
+    monkeypatch.setattr(host_provision, "run", _fake_workspace_run([], calls))
+
+    planned = host_provision._step_git_workspace_update(dry_run=True, allow_archive=True)
+    assert planned.status == "would"
+    assert "archive: contrib/me/beads" in planned.detail
+    assert _updates(calls) == []
+
+    result = host_provision._step_git_workspace_update(dry_run=False, allow_archive=True)
+
+    assert result.status == "done"
+    assert "archive: contrib/me/beads" in result.detail
+    assert len(_updates(calls)) == 1
+
+
+def test_git_workspace_update_fails_when_its_plan_cannot_be_computed(world, monkeypatch):
+    """An update whose effect nobody could list does not run."""
+    _enable_git_workspace_with_source(world)
+    calls = []
+    monkeypatch.setattr(host_provision, "run", _fake_workspace_run([], calls, lock_rc=1))
+
+    result = host_provision._step_git_workspace_update(dry_run=False)
+
+    assert result.status == "failed"
+    assert "provider query failed" in result.detail
+    assert _updates(calls) == []
 
 
 def test_git_workspace_update_runs_and_reports_done(world, monkeypatch):
     _enable_git_workspace_with_source(world)
-
-    def fake_run(cmd, **k):
-        return _Res(0) if cmd[:2] == ["git", "workspace"] else _Res(1)
-
-    monkeypatch.setattr(host_provision, "run", fake_run)
+    calls = []
+    monkeypatch.setattr(host_provision, "run", _fake_workspace_run(["github/acme/r"], calls))
 
     result = host_provision._step_git_workspace_update(dry_run=False)
 
     assert result.status == "done"
+    assert "clone:   github/acme/r" in result.detail
+    assert len(_updates(calls)) == 1
 
 
 def test_git_workspace_update_reports_failed_on_nonzero_exit(world, monkeypatch):
     _enable_git_workspace_with_source(world)
-    monkeypatch.setattr(host_provision, "run", lambda *a, **k: _Res(1, "", "boom"))
+    monkeypatch.setattr(host_provision, "run", _fake_workspace_run([], [], update_rc=1))
 
     result = host_provision._step_git_workspace_update(dry_run=False)
 
@@ -943,6 +1044,111 @@ def test_verify_claims_usable_once_the_host_carries_a_hive(world, monkeypatch):
     assert "fully provisioned and usable" in result.detail
 
 
+# ---- a `git workspace update` held for archive candidates (bh-8nla1l) ---------------------
+
+
+def _held_update_result():
+    """The real step's held result, over a workspace carrying one repo no provider lists."""
+    return host_provision.StepResult(
+        "git workspace update",
+        "skipped",
+        "NOT run: 1 repo(s) on disk are not in the provider list ...",
+        reason=host_provision.ARCHIVE_HOLD,
+    )
+
+
+def test_the_held_step_carries_the_machine_readable_reason(world, monkeypatch):
+    _enable_git_workspace_with_source(world)
+    _git_repo(world.ws_root, "contrib/me/beads")
+    monkeypatch.setattr(host_provision, "run", _fake_workspace_run([], []))
+
+    result = host_provision._step_git_workspace_update(dry_run=False)
+
+    assert result.reason == host_provision.ARCHIVE_HOLD
+    assert host_provision.held_update([result]) is result
+    allowed = host_provision._step_git_workspace_update(dry_run=True, allow_archive=True)
+    assert host_provision.held_update([allowed]) is None
+
+
+def test_verify_after_a_held_update_claims_neither_usable_nor_a_failure(world, monkeypatch):
+    """The wiring is fine (no failure), but the repos the update would clone are missing: the
+    verdict says so and names --allow-archive instead of claiming `usable`."""
+    _fully_wired_host(monkeypatch, fleet_hives=_NVHACK)
+    (registry.hive_dir(config.load()["managed_repos"][0]) / ".beads").mkdir(parents=True)
+    host_provision._step_fix_permissions(dry_run=False)
+    assert "fully provisioned and usable" in host_provision._step_verify().detail  # baseline
+
+    result = host_provision._step_verify(prior=[_held_update_result()])
+
+    assert result.status == "done", result.detail
+    assert "fully provisioned and usable" not in result.detail
+    assert "`usable` is not claimed" in result.detail
+    assert "did NOT run (archive candidates" in result.detail
+    assert "--allow-archive" in result.detail
+
+
+def test_verify_after_a_held_update_on_a_host_with_no_clones_says_why(world, monkeypatch):
+    """Without the note this read "carries NO hive clones (<root> is empty of them)", which is
+    false on a workstation full of repos the provider list does not name."""
+    _fully_wired_host(monkeypatch)
+
+    result = host_provision._step_verify(prior=[_held_update_result()])
+
+    assert result.status == "done", result.detail
+    assert "is empty of them" not in result.detail
+    assert "0 hive clone(s) present" in result.detail
+    assert "--allow-archive" in result.detail
+
+
+def test_a_failing_verify_after_a_held_update_still_names_it(monkeypatch):
+    result = host_provision._step_verify(prior=[_held_update_result()])  # bare home: fails
+
+    assert result.status == "failed"
+    assert "host identity" in result.detail
+    assert "--allow-archive" in result.detail
+
+
+def test_provision_threads_a_held_update_into_bead_sync_and_verify(monkeypatch):
+    """End to end through :func:`provision`: the real bead sync and verify run after a held
+    update and both say why the hives are missing."""
+    held = _held_update_result()
+    for func_name, plan_name in zip(_STEP_FUNCS, host_provision.PLAN, strict=True):
+        if func_name in {"_step_bead_sync", "_step_verify"}:
+            continue
+        result = (
+            held
+            if plan_name == "git workspace update"
+            else host_provision.StepResult(plan_name, "skipped")
+        )
+        monkeypatch.setattr(host_provision, func_name, lambda *_a, _r=result, **_k: _r)
+    host_provision._step_config_init(dry_run=False)
+    config.hq_dir().mkdir(parents=True, exist_ok=True)
+
+    by_name = {r.name: r for r in host_provision.provision(role="viewer")}
+
+    assert by_name["bead sync"].status == "skipped"
+    assert "no hive clones present on disk yet" in by_name["bead sync"].detail
+    assert host_provision.HELD_UPDATE_NOTE in by_name["bead sync"].detail
+    assert host_provision.HELD_UPDATE_NOTE in by_name["verify"].detail
+
+
+def test_cli_after_a_held_update_warns_instead_of_an_all_clear(monkeypatch):
+    def fake_provision(**kwargs):
+        return [
+            _held_update_result(),
+            host_provision.StepResult("verify", "done", "`usable` is not claimed"),
+        ]
+
+    monkeypatch.setattr(host_provision, "provision", fake_provision)
+
+    result = runner.invoke(app, ["host", "provision", "--role", "viewer", "--auto"])
+
+    assert result.exit_code == 0, result.output
+    assert "host fully provisioned" not in result.output
+    assert "provisioned EXCEPT `git workspace update`" in result.output
+    assert "--allow-archive" in result.output
+
+
 def test_a_skip_chain_cannot_end_with_a_host_taking_a_lease(world, monkeypatch):
     """The beadhive-factory sequence: no workspace*.toml anywhere, so `git workspace update`
     skips, `bead sync` then skips for want of clones, and `adopt` is requested anyway.
@@ -1053,6 +1259,53 @@ def test_cli_dry_run_prints_the_ordered_plan_and_exits_zero():
     for name in host_provision.PLAN:
         assert name in result.output
     assert not host.path().exists()  # zero mutation
+
+
+def test_cli_passes_allow_archive_through_and_defaults_it_off(monkeypatch):
+    seen = []
+
+    def fake_provision(**kwargs):
+        seen.append(kwargs["allow_archive"])
+        return [host_provision.StepResult("verify", "done")]
+
+    monkeypatch.setattr(host_provision, "provision", fake_provision)
+
+    for argv, expected in ((["--auto"], False), (["--auto", "--allow-archive"], True)):
+        result = runner.invoke(app, ["host", "provision", "--role", "viewer", *argv])
+        assert result.exit_code == 0, result.output
+        assert seen.pop() is expected
+
+
+def test_push_help_says_it_adds_a_step_and_names_the_standalone_verb():
+    """bh-8nla1l: the old help ("publish only this host's manifest to HQ") read as a narrow
+    mode; --push adds the final publish step and every other step still runs."""
+    import inspect
+
+    from beadhive import host_cli
+
+    params = inspect.signature(host_cli.provision_cmd).parameters
+    text = params["push"].default.help
+    assert "only this host" not in text
+    assert "every other step still runs" in text
+    assert "bh hq publish-registration" in text
+    assert "--allow-archive" in params["allow_archive"].default.param_decls
+
+
+def test_provision_threads_allow_archive_into_the_workspace_step(monkeypatch):
+    seen = {}
+    for func_name, plan_name in zip(_STEP_FUNCS, host_provision.PLAN, strict=True):
+
+        def fake_step(*_a, _name=plan_name, **k):
+            if _name == "git workspace update":
+                seen.update(k)
+            return host_provision.StepResult(_name, "skipped")
+
+        monkeypatch.setattr(host_provision, func_name, fake_step)
+
+    host_provision.provision(role="viewer")
+    assert seen["allow_archive"] is False
+    host_provision.provision(role="viewer", allow_archive=True)
+    assert seen["allow_archive"] is True
 
 
 def test_cli_exits_nonzero_when_a_step_fails(monkeypatch):

@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
+from . import hq_authority_enforce
 from .beadyard_identity import parse_id
 from .hq_authority_payload import authority_payload
 from .hq_framelease_contracts import DOMAIN_V2, HeartbeatLease
@@ -24,6 +25,8 @@ from .hq_framelease_contracts import DOMAIN_V2, HeartbeatLease
 DOMAIN = b"beadhive/sql-framelease/v1\x00"
 DOMAIN_V2_SIGNATURE = b"beadhive/sql-framelease/v2\x00"
 AUTHORITY_DOMAIN = b"beadhive/sql-authority/v1\x00"
+#: The operator's signature over one hq-service release-catalog row (hq-service store/catalog.go).
+CATALOG_DOMAIN = b"beadhive/hq-catalog/v1\x00"
 HIVE_LEASE_DOMAIN = b"beadhive/sql-hive-lease/v1\x00"
 HIVE_LEASE_DOMAIN_V2 = b"beadhive/sql-hive-lease/v2\x00"
 REGISTRATION_DOMAIN = b"beadhive/sql-registration/v1\x00"
@@ -65,18 +68,50 @@ def sql_principal(authority) -> str:
     return "frame_" + hashlib.sha256(canonical(identity)).hexdigest()[:20]
 
 
-def fingerprint(public_key: str) -> str:
-    """OpenSSH SHA256 fingerprint of an Ed25519 public key, without shell tools."""
+def _key_problem(public_key) -> tuple[str | None, bytes]:
+    """``(reason, wire)`` for one OpenSSH public-key line; reason is None when valid.
+
+    Accepts the ``authorized_keys`` shape OpenSSH writes: ``ssh-ed25519 <base64>``
+    followed by an optional free-form trailing comment, which may itself contain
+    spaces (``ssh-keygen -C "Jane Doe laptop"``).  Reasons are fixed text naming the
+    structural defect, never key material or comment content (bh-k1jwq).
+    """
+    if not isinstance(public_key, str):
+        return "not text", b""
+    text = public_key.strip()
+    if not text:
+        return "empty", b""
+    if any(ch in text for ch in "\r\n\x00"):
+        return "must be a single OpenSSH public-key line", b""
+    parts = text.split(maxsplit=2)
+    if parts[0] != "ssh-ed25519":
+        return "key type is not ssh-ed25519", b""
+    if len(parts) < 2:
+        return "key data missing", b""
     try:
-        parts = public_key.strip().split()
-        if len(parts) not in (2, 3) or parts[0] != "ssh-ed25519":
-            raise ValueError()
         wire = base64.b64decode(parts[1], validate=True)
         key = serialization.load_ssh_public_key(" ".join(parts[:2]).encode())
-        if not isinstance(key, Ed25519PublicKey):
-            raise ValueError()
     except (ValueError, TypeError, binascii.Error):
-        raise SqlSignatureError("invalid granted Ed25519 public key") from None
+        return "key data is not a valid base64 OpenSSH blob", b""
+    if not isinstance(key, Ed25519PublicKey):
+        return "key data is not an Ed25519 key", b""
+    return None, wire
+
+
+def public_key_problem(public_key) -> str | None:
+    """Non-secret reason `public_key` is not a usable Ed25519 key line, else None."""
+    return _key_problem(public_key)[0]
+
+
+def fingerprint(public_key: str) -> str:
+    """OpenSSH SHA256 fingerprint of an Ed25519 public key, without shell tools.
+
+    The trailing comment is ignored, exactly as ``ssh-keygen -lf`` ignores it, so a
+    key's fingerprint never depends on its description.
+    """
+    reason, wire = _key_problem(public_key)
+    if reason is not None:
+        raise SqlSignatureError(f"invalid granted Ed25519 public key: {reason}")
     return "SHA256:" + base64.b64encode(hashlib.sha256(wire).digest()).decode().rstrip("=")
 
 
@@ -138,19 +173,81 @@ def sign_authority(record: dict, *, signing_key: str) -> str:
         raise SqlSignatureError("operator signing key unavailable or invalid") from None
 
 
-def verify_authority(record: dict, signature: str, *, granted_public_key: str) -> None:
+def sign_catalog_record(record: dict, *, signing_key: str) -> str:
+    """Sign one release-catalog plan record (``CATALOG_DOMAIN``) with the operator key."""
+    if not isinstance(signing_key, str) or not Path(signing_key).is_absolute():
+        raise SqlSignatureError("explicit absolute operator signing key required")
+    try:
+        private = serialization.load_ssh_private_key(Path(signing_key).read_bytes(), password=None)
+        if not isinstance(private, Ed25519PrivateKey):
+            raise ValueError()
+        return base64.b64encode(
+            private.sign(CATALOG_DOMAIN + canonical(record, limit=4 * 1024 * 1024))
+        ).decode()
+    except (OSError, TypeError, ValueError):
+        raise SqlSignatureError("operator signing key unavailable or invalid") from None
+
+
+def verify_authority(
+    record: dict, signature: str, *, granted_public_key: str, domain: bytes = AUTHORITY_DOMAIN
+) -> None:
     try:
         public = serialization.load_ssh_public_key(granted_public_key.encode())
         if not isinstance(public, Ed25519PublicKey):
             raise SqlSignatureError("operator key type unsupported")
         public.verify(
             base64.b64decode(signature, validate=True),
-            AUTHORITY_DOMAIN + canonical(record, limit=4 * 1024 * 1024),
+            domain + canonical(record, limit=4 * 1024 * 1024),
         )
     except SqlSignatureError:
         raise
     except (ValueError, TypeError, InvalidSignature, binascii.Error):
         raise SqlSignatureError("protected SQL authority signature invalid") from None
+
+
+def signature_report(status: str, signer_fingerprint: str | None = None) -> dict:
+    """The signature fields of ``bh hq authority status``.
+
+    ``signed`` is derived from *status* alone: it is true only for ``verified``, and a signer
+    fingerprint is carried only then. The other statuses (``unsigned``, ``invalid``,
+    ``no_pinned_key``, ``unavailable``, ``unsupported_backend``) are all ``signed: false``.
+    """
+    verified = status == "verified"
+    return {
+        "signed": verified,
+        "signature_status": status,
+        "signer_fingerprint": signer_fingerprint if verified else None,
+    }
+
+
+def authority_signature_report(signature, *, public_key, verify) -> dict:
+    """Judge one committed authority *signature*; a signature that is only present is never
+    ``signed``.
+
+    *verify* is the route's existing signature check. It must verify under *public_key*, the
+    host-pinned operator key, and raise :class:`SqlSignatureError` for a bad signature. An
+    Ed25519 signature names no signer, so the signer is known only when that check passes: it
+    is then the holder of the key that verified. Nothing else reports a fingerprint.
+    """
+    if isinstance(signature, memoryview):
+        signature = signature.tobytes()
+    if not isinstance(signature, str | bytes) or not signature:
+        return signature_report("unavailable")
+    if hq_authority_enforce.unsigned_signature(signature):
+        return signature_report("unsigned")
+    if not public_key:
+        return signature_report("no_pinned_key")
+    try:
+        signer = fingerprint(public_key)
+    except SqlSignatureError:
+        return signature_report("no_pinned_key")
+    try:
+        verify()
+    except SqlSignatureError:
+        return signature_report("invalid")
+    except Exception:  # noqa: BLE001 - an incomplete check is never a verdict of "signed"
+        return signature_report("unavailable")
+    return signature_report("verified", signer)
 
 
 def sign_hive_request(request: dict, *, signing_key: str) -> dict:

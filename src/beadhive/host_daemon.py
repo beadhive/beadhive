@@ -1163,6 +1163,8 @@ def build_product_application(
     cfg: dict | None = None,
     settings: HostDaemonConfig | None = None,
     failover_loop: Any = None,
+    release_catalog_loop: Any = None,
+    intake_discovery_loop: Any = None,
     tenure_loop: Any = None,
     sync_loop: Any = None,
 ) -> Starlette:
@@ -1300,6 +1302,12 @@ def build_product_application(
         # The director's unattended failover loop (bh-16347.5): only when
         # host.daemon.failover.enabled built one in `serve`; off by default.
         product_components.append(failover_loop.component())
+    if release_catalog_loop is not None:
+        # Opt-in release catalog auto-import (bh-vfrem.4): hq.release_catalog.auto_import.
+        product_components.append(release_catalog_loop.component())
+    if intake_discovery_loop is not None:
+        # Opt-in external-issue discovery (bh-df64b): intake.external.discovery.enabled.
+        product_components.append(intake_discovery_loop.component())
     if tenure_loop is not None:
         # The elected-tenure cache refresher (bh-ofszz): only on a SQL-HQ host with the cache
         # on, built in `serve`. Commands read what it writes and never refresh it themselves.
@@ -1442,6 +1450,31 @@ def _failover_loop(settings: HostDaemonConfig, cfg: dict | None = None) -> Any:
         raise DaemonError(str(exc)) from None
 
 
+def _release_catalog_loop(cfg: dict) -> Any:
+    """The release catalog auto-import timer when ``hq.release_catalog.auto_import`` (off by
+    default). A refused configuration refuses startup, like the failover loop."""
+    if not (((cfg or {}).get("hq") or {}).get("release_catalog") or {}).get("auto_import"):
+        return None
+    from .director_failover import host_hq_mode
+    from .release_catalog_auto_import import AutoImportRefused, build_loop
+
+    try:
+        return build_loop(cfg, hq_mode=host_hq_mode(cfg))
+    except AutoImportRefused as exc:
+        raise DaemonError(str(exc)) from None
+
+
+def _intake_discovery_loop(cfg: dict) -> Any:
+    """The external-issue discovery timer when ``intake.external.discovery.enabled`` (off by
+    default). A refused configuration refuses startup, like the release catalog loop."""
+    from .intake_discovery import DiscoveryRefused, build_loop
+
+    try:
+        return build_loop(cfg)
+    except DiscoveryRefused as exc:
+        raise DaemonError(str(exc)) from None
+
+
 def _tenure_loop() -> Any:
     """The elected-tenure cache refresher (trust-profiles ADR section 3, bh-ofszz) when this
     host reads SQL HQ with ``hq.tenure_cache`` on; ``None`` otherwise. Never refuses startup:
@@ -1497,6 +1530,9 @@ def serve(
         settings = HostDaemonConfig.model_validate(effective)
     validate_for_listener_startup(settings)
     failover_loop = _failover_loop(settings, raw_config)
+    # Programmatic callers that pass typed settings carry no HQ config section: nothing to run.
+    release_catalog_loop = _release_catalog_loop(raw_config or {})
+    intake_discovery_loop = _intake_discovery_loop(raw_config or {})
     tenure_loop = _tenure_loop()
     sync_loop = _sync_loop()
 
@@ -1511,6 +1547,10 @@ def serve(
     singleton = DaemonSingleton.acquire(
         key, listener_host=listener_host, listener_port=listener_port
     )
+    from . import process_versions
+
+    # The release this daemon actually runs, for `bh doctor` / `bh host eligible` (bh-3n5p1h).
+    process_versions.record("host-daemon", home=Path(key.bh_home))
     try:
         # Lazy so importing/running ordinary CLI and stdio paths remains daemon-independent.
         import uvicorn
@@ -1526,6 +1566,8 @@ def serve(
             settings=settings,
             state_broker_factory=state_broker_factory,
             failover_loop=failover_loop,
+            release_catalog_loop=release_catalog_loop,
+            intake_discovery_loop=intake_discovery_loop,
             tenure_loop=tenure_loop,
             sync_loop=sync_loop,
         )
@@ -1559,3 +1601,4 @@ def serve(
         # Outer lifespan normally completes first.  This idempotent fallback also covers bind,
         # import, startup, and signal failures before/around lifespan entry.
         singleton.release()
+        process_versions.forget("host-daemon", home=Path(key.bh_home))

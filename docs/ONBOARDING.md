@@ -89,11 +89,7 @@ Follow any shell-profile instructions the installer prints. On Apple Silicon thi
 eval "$(/opt/homebrew/bin/brew shellenv)"
 ```
 
-On Intel Macs:
-
-```sh
-eval "$(/usr/local/bin/brew shellenv)"
-```
+Intel Macs are not a supported platform.
 
 Add the `eval` line to your shell profile (`~/.zshrc` or `~/.bash_profile`) so `brew` is on
 `PATH` in every future session. Verify:
@@ -278,6 +274,13 @@ pass, and writes a cache to `~/.beadhive/setup-state.json`. Every `bh` verb exce
 `bh <verb>` on a fresh install tells you to run `bh setup check` first. Re-running at any
 time refreshes the cache.
 
+`bh setup check` also exits 1 on an unsupported platform (Intel macOS): the human render prints
+`✗ unsupported platform: …` on stderr, and `--json` carries `platform: {os, arch, supported,
+reason, rosetta}` with `platform.supported` false and `satisfied` false. `rosetta` is true for
+an Apple Silicon Mac running an x86_64 Python or shell under Rosetta; the reason then asks for a
+native arm64 Python and terminal instead. The cache records setup
+incomplete, so every gated verb refuses too.
+
 If any tool is missing, `bh setup check` names it. Install the missing tools per the table
 below and re-run until it exits green.
 
@@ -289,15 +292,17 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
 |---|---|---|---|---|
 | git-workspace | `command -v git-workspace` | `brew install git-workspace` | clone/layout management | Yes |
 | `gh` | `command -v gh` | `brew install gh` + `gh auth login` | GitHub CLI (fork classification, API) | Yes (all setups; see note) |
-| `bd` (beads) | `command -v bd` | `brew install beads` (Brewfile) | issue tracker engine | Yes |
-| dolt | `command -v dolt` | `brew install dolt` (Brewfile) | Dolt beads backend | Yes |
+| `bd` (beads) | `command -v bd` | `brew install beads` (Brewfile); check `bd version` is 1.3.x | issue tracker engine | Yes |
+| dolt | `command -v dolt` | `brew install dolt` (Brewfile); check the [supported version](DOLT.md#supported-dolt-version) | Dolt beads backend | Yes |
 | container runtime | `command -v docker \|\| command -v colima \|\| command -v podman` | operator-supplied — **NOT in the Brewfile** | container runtime | Yes, for container mode |
 
 **Notes:**
 
-- `beads` and `dolt` are in the repo's `Brewfile` (`brew "beads", args: ["HEAD"]`,
+- `beads` and `dolt` are in the repo's `Brewfile` (`brew "beads"`,
   `brew "dolt"`). `gh` is pinned in `.mise.toml` at `gh = "2.95.0"`.
   `git-workspace` is an external tool not in the Brewfile.
+- **`brew "dolt"` names no version**, so neither it nor `brew install dolt` pins Dolt. Compare
+  `dolt version` with the [supported Dolt version](DOLT.md#supported-dolt-version).
 - **Put mise's shims on `PATH`, or `bh` cannot see half its dependencies.** `bh setup check`
   resolves tools with `shutil.which()` on the inherited `PATH` (`setup.py :: PROBE_TABLE`),
   and `.mise.toml` tools reach `PATH` only once mise is activated. Measured on a bare Debian
@@ -317,11 +322,12 @@ The env var `WS_SKIP_SETUP_CHECK=1` bypasses the gate for debugging.
   dependencies on a bare Debian host. Supply your own: Docker Desktop, colima or OrbStack
   on macOS, the distro daemon on Linux. `bh` probes for docker/colima/podman and drives
   whichever it finds.
-- **`beads` is pinned to HEAD deliberately.** Since 0.8.0 a new hive is created on `bd`'s
-  shared `dolt sql-server`, and every tagged `bd` release through v1.1.2 embeds a dolt older
-  than v2.2.0 — the build whose `bd dolt pull` can hang indefinitely on a large store. Install
-  it with `brew install --HEAD beads`. See [DOLT](DOLT.md) and
-  [UPGRADING § 0.7.x → 0.8.0](UPGRADING.md#07x--080--the-store-engine-moves-to-bds-shared-dolt-server).
+- **`brew "beads"` names no version either.** It installs Homebrew's current stable release,
+  never a build from HEAD. bh needs a released `bd` 1.3.x (1.3.0 or newer), so check
+  `bd version` after you install or upgrade. The managed path in
+  [INSTALL.md](../INSTALL.md#managed-path-recommended) pins `bd`. A host that has a HEAD build,
+  or an older `bd`, should read
+  [the upgrade note](UPGRADING.md#bh-no-longer-advises-installing-bd-from-head-bh-zl3br) first.
 - `gh` is probed unconditionally — ALL five tools must be found for `setup==true`. Making
   `gh` conditional on the configured provider is a planned improvement. If you are on
   GitLab or Gitea only, install `gh` to pass the gate but skip GitHub-specific config.
@@ -488,6 +494,13 @@ sockets out of commits. On a furnished hive `bh hive init` repairs any stealth e
 commits the scaffold as `chore(agf): hive scaffolding (beads + agent config)` (re-runs amend
 if unpushed, or commit as `chore(agf): hive scaffolding repair`). External hives (forks /
 distinct-upstream repos) can never be furnished.
+
+Re-onboarding an already-registered furnished hive (for example `bh hive onboard <hive>
+--no-hub-sync` just to mint a second store) is **report-only** for tracked scaffolding: it does
+not run `bd config set export.auto`, untrack files, or commit, and prints a `footprint:` warning
+(exit stays 0) naming any drift. Set `BH_ONBOARD_REPAIR_FOOTPRINT=1` (default off) for that run to
+apply the repair and commit it as above. A fresh onboard, or a run that declares `--furnish` / an
+installer flag, is unchanged.
 
 Recurring Dolt backups are opt-in for shared-server hives; onboarding does not enable them based
 on a Git remote. If you explicitly enable bd's filesystem backup, keep its destination at the
@@ -733,6 +746,19 @@ what it filed. Pushing is safe here *because* the right-hand column stays gated:
 thing a host without the lease can have to push is a new top-level bead with a random id, and
 `refs/dolt/data` is a git ref, so a push that is not a fast-forward is rejected outright
 rather than silently interleaved.
+
+**The fence applies to every create path alike** (`bh-phghi`): `bh bd create`, `bh bd create
+--json <file>` and the MCP `bd_create` tool all decide on the arguments each bead is actually
+created with, so a `parent` inside a `--json` payload or an MCP item needs the lease exactly
+like `--parent` on the command line. The read verbs a subcommand or flag turns into a write are
+writes too: `bh bd comments add`, `bh bd ready --claim` (and `bh work ready --claim`) and
+`bh bd duplicates --auto-merge`.
+
+**A cut-over hive has no intake tier.** On a hive whose data carries `bh_writer` (the in-data
+writer fence) every bd write, a top-level `create` included, is the writer frame's alone: the
+data's own guard refuses a non-writer replica's write, and `bh bd` refuses it first with the
+writer-fence refusal. File into such a hive from its writer frame. The table above describes a
+legacy, lease-gated hive.
 
 **Still convention, not mechanism:** "the executor owns execution" is enforced only by who
 holds the lease. It is mutual exclusion, not a permission grade — a host either holds the

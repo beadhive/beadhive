@@ -1,0 +1,34 @@
+[project]
+name = "beadhive-gascity"
+version = "0.1.0"
+description = "Optional Gas City runtime for bh work loop: gc's tmux sessions host loop-scheduled seats"
+requires-python = ">=3.11"
+# A RUNTIME package (bh-1kvun): it depends on beadhive and plugs into `bh work loop` through the
+# `beadhive.runtimes` entry point below. Root never imports it; `work.runtime: gascity` resolves
+# it by name (docs/RUNTIME-INTEGRATION.md). Core bh does not depend on this package or on Gas
+# City. Not published: publishing is a release decision (bh-6ypq2).
+#
+# The floor is the first beadhive release with the core APIs this package imports
+# (beadhive.runtime.manager with hive_dir and check_launch, beadhive.runtime.plugin_settings);
+# against 0.41.0 the entry point fails with an ImportError. It must name the version the release
+# bump cuts: change it if the release is not 0.42.0. Inside this uv workspace the source below
+# wins and uv records no specifier in uv.lock, so the floor does not stop the workspace resolving
+# while the root is still 0.41.0; only built wheels and git installs enforce it.
+dependencies = ["beadhive>=0.42.0"]
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.uv.sources]
+beadhive = { workspace = true }
+
+[project.entry-points."beadhive.runtimes"]
+gascity = "beadhive_gascity.runtime:make_runtime"
+
+[project.entry-points."beadhive.plugin_settings"]
+gascity = "beadhive_gascity.settings:SCHEMA"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/beadhive_gascity"]

@@ -153,7 +153,9 @@ alerts:
 # bare `uv run` self-sufficient (extras are NEVER synced by default).
 worktrees:
   # ephemeral (default true if omitted): worktrees live in an OS temp dir, are session-
-  # scoped + disposable, and need no sandbox grant. `path` is ignored in this mode.
+  # scoped + disposable. `path` is not used for the primary root while the temp root is in
+  # effect, but on macOS and on Linux hosts with a RAM-backed temp dir the effective root falls
+  # back to the disk root, which DOES need a sandbox grant (`bh hive init --codex`/`--claude`).
   # Set false for persistent worktrees under `path` + harness sandbox-grant management
   # (`bh hive init --claude`). No resume of abandoned long-running tasks yet — agents are
   # expected to dispose of worktrees promptly.
@@ -252,6 +254,19 @@ worktrees:
 #                                  # BH_VALIDATION_MEMORY_FLOOR overrides it per invocation.
 #     admission_timeout_seconds: 1800  # then refuse to start (exit 75); 0 waits forever.
 #     admission_poll_seconds: 5
+#   validation_broker:             # host-owned, opt-in validation broker engine (bh-qrixp).
+#     engine: slots                # slots (today's admission) | local; BH_VALIDATION_BROKER_ENGINE
+#                                  # overrides it. A failing local engine falls back to slots.
+#     budget: {cpu: 0, memory: "100%", pools: {dolt-servers: 28}}  # cpu 0 = every host CPU
+#     floor: {cpu: 0, memory: "4G", memory_percent: 8.5}  # larger memory floor wins
+#     packer: {laggard_first: true, laggard_flex: true, easy: true, headroom_cpu: 8,
+#              group_major: false, aging: 4}
+#     repoll_seconds: 1
+#     roots: []                    # local only (bh-mf1o4): one bounded root per key run holds its
+#                                  # checkout and fence scratch, e.g.
+#                                  # [{path: /srv/bh-runs, kind: disk, max_bytes: 200G}]
+#     setup: ["uv sync --all-packages --inexact"]  # local only (bh-qhrl6): run once per gate in
+#                                  # the keys' shared checkout before any key starts
 #   validate_subset: "./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}"
 #                                  # OPTIONAL template that re-runs only NAMED failing tests, one
 #                                  # required {tests} placeholder — a value missing it is rejected
@@ -275,6 +290,12 @@ worktrees:
 #         disabled_reason: "temporary capacity incident bh-example"  # required when disabled
 #         disabled_until: "2026-09-22T00:00:00Z"  # optional; expiry re-enables fail-closed
 #         selectors: {pants: "attest:stateful"}
+#   gate:
+#     carry:                       # high-water carry discovery (attest-keys ADR, section 3.5)
+#       high_water: true           # unset follows work.gate.model (on only under `keys`);
+#                                  # false = single-hop: carry only from a run on the base tree.
+#                                  # A root keeps its own run time and TTL; nothing is refreshed.
+#       max_roots: 3               # newest same-command green roots tried per key (0 = none)
 #   demo_cmd: "just demo"          # how `bh work review --demo` exercises the feature (default none)
 #   review_gate: "human"           # bd gate opened at submit: human | timer | gh:run | gh:pr
 #   routing:
@@ -294,6 +315,10 @@ worktrees:
 #                                  # push + `gh pr create`; gh:pr gate + `bh work land` complete
 #                                  # the close once the PR merges — docs/WORK.md "PR-governed landing")
 #   push_remote: origin            # remote branch pushes target (submit gh:* publish + landing: pr)
+#   state_push: sync               # sync | background: where assign/submit push bead state; the
+#                                  # push's dolt fsck scans the whole store. background suits
+#                                  # single-host or forwarded hives: other hosts may see an
+#                                  # assignment 5-10 min late (docs/CONFIGURATION.md)
 #   integration_branch: "main"     # base the bead branch merges back to / is measured against
 #   max_commits: 10                # submit rejects a branch with more commits than this over base
 #   enforce_signing: false         # true: merge refuses a branch unless EVERY commit in the range

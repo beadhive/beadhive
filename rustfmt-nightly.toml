@@ -1,0 +1,11 @@
+# The one nightly pin, used ONLY for formatting (ADR Decision 10). rustfmt.toml turns on import
+# controls that are nightly-only; a stable rustfmt does not fail on them, it silently IGNORES them.
+# So `just rust-fmt` / `just rust-fmt-check` read `date` below and run
+# `cargo +nightly-<date> fmt`, never a bare `cargo fmt`.
+#
+# The date is pinned, not floating, so the tree formats identically on every host. Same date as
+# beadhive-app's rustfmt-nightly.toml (checked at dce76ec on 2026-12-02); bump the two together.
+# Provision it with:
+#   rustup toolchain install nightly-<date> --profile minimal --component rustfmt
+[toolchain]
+date = "2026-08-01"

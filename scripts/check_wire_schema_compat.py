@@ -5,7 +5,9 @@ The candidate is the working tree. The baseline is the merge base with the CI ta
 (`BH_WIRE_SCHEMA_BASE_REF`, default `main`). Supported release directories present at the base
 are immutable; a new release is compared with the base's latest release when both share a major.
 JSON Schema artifacts use full schema compatibility; operation-catalog data uses append-only
-semantic compatibility after validation against its separately manifested schema.
+semantic compatibility after validation against its separately manifested schema. bh-plugin/1
+conformance fixtures (bh-352g4t) are validated message by message against the release's own
+protocol and port schemas, and a case may not be dropped within a major.
 
 Releases below ``SUPPORTED_FLOOR`` (1.5.0) are deprecated history: the candidate must mark them
 ``"deprecated": true`` in both ``index.json`` and their manifest, and they are otherwise neither
@@ -15,6 +17,8 @@ baseline, so the candidate's first supported release is validated as the new bas
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -35,6 +39,11 @@ OPERATION_CATALOG_ARTIFACT_ID = "urn:beadhive:wire-catalog:operations:1"
 OPERATION_CATALOG_SCHEMA_ID = "urn:beadhive:wire-schema:operation-catalog:1"
 JSON_SCHEMA_ARTIFACT = "json-schema"
 CATALOG_DATA_ARTIFACT = "operation-catalog-data"
+PLUGIN_CONFORMANCE_ARTIFACT_ID = "urn:beadhive:wire-fixtures:plugin-conformance:1"
+PLUGIN_CONFORMANCE_DATA_ARTIFACT = "plugin-conformance-data"
+PLUGIN_PROTOCOL_SCHEMA_ID = "urn:beadhive:wire-schema:plugin-protocol:1"
+BDLG_EVIDENCE_SCHEMA_ID = "urn:beadhive:wire-schema:bdlg-evidence:1"
+BH_JUDGE_SCHEMA_ID = "urn:beadhive:wire-schema:bh-judge:1"
 
 
 class Reader(Protocol):
@@ -49,19 +58,61 @@ class FilesystemReader:
         return (self.root / path).read_bytes()
 
 
-@dataclass(frozen=True)
 class GitReader:
-    root: Path
-    commit: str
+    """Read blobs at one commit through a single long-lived ``git cat-file --batch`` process.
+
+    Reads are memoised, so a path requested twice costs one object lookup.  Call ``close``
+    (or use as a context manager) to reap the process.
+    """
+
+    def __init__(self, root: Path, commit: str) -> None:
+        self.root = root
+        self.commit = commit
+        self._process: subprocess.Popen[bytes] | None = None
+        self._cache: dict[Path, bytes] = {}
+
+    def _batch(self) -> subprocess.Popen[bytes]:
+        if self._process is None:
+            self._process = subprocess.Popen(
+                ["git", "cat-file", "--batch"],
+                cwd=self.root,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        return self._process
 
     def read(self, path: Path) -> bytes:
-        result = subprocess.run(
-            ["git", "show", f"{self.commit}:{path.as_posix()}"],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-        )
-        return result.stdout
+        cached = self._cache.get(path)
+        if cached is not None:
+            return cached
+        spec = f"{self.commit}:{path.as_posix()}"
+        process = self._batch()
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(spec.encode() + b"\n")
+        process.stdin.flush()
+        header = process.stdout.readline().split()
+        if len(header) != 3 or header[1] != b"blob":
+            raise FileNotFoundError(f"no blob at {spec}")
+        size = int(header[2])
+        data = process.stdout.read(size)
+        process.stdout.read(1)  # trailing newline after the object body
+        self._cache[path] = data
+        return data
+
+    def close(self) -> None:
+        process, self._process = self._process, None
+        if process is not None:
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.close()
+            process.wait()
+            process.stdout.close()
+
+    def __enter__(self) -> GitReader:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
 
 @dataclass(frozen=True)
@@ -95,10 +146,69 @@ class RepositoryRelease:
 
 
 def _load_json(reader: Reader, path: Path) -> Any:
+    return _load_json_bytes(reader, path)[1]
+
+
+def _load_json_bytes(reader: Reader, path: Path) -> tuple[bytes, Any]:
+    """Return a file's exact bytes and the JSON value parsed from those same bytes."""
     try:
-        return json.loads(reader.read(path))
+        raw = reader.read(path)
+        return raw, json.loads(raw)
     except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot load {path}: {exc}") from exc
+
+
+# Exact schema bytes that already passed ``check_schema`` in this process. Supported releases
+# repeat the same few schema files (640 schema artifacts across 40 releases, 16 distinct contents,
+# when this cache was added), so the gate would otherwise re-check identical bytes hundreds of
+# times per load. Only a pass is remembered, and only for byte-identical content: a schema that
+# differs by a single byte is checked again, and a schema that fails is never recorded, so it
+# fails again every time it is read. The set lives in this module object, so it never outlives
+# the process and is never shared between processes.
+_VALID_SCHEMA_CONTENT: set[bytes] = set()
+
+
+def _check_schema(raw: bytes, document: Any) -> None:
+    """``Draft202012Validator.check_schema(document)``, reusing a pass for identical bytes.
+
+    ``document`` must be the value parsed from exactly ``raw`` (see ``_load_json_bytes``).
+    """
+    if raw in _VALID_SCHEMA_CONTENT:
+        return
+    Draft202012Validator.check_schema(document)
+    _VALID_SCHEMA_CONTENT.add(raw)
+
+
+# Exact (catalog schema bytes, catalog data bytes) pairs whose catalog already validated against
+# that schema with no error in this process (bh-cxjk7). Validating one operation catalog takes
+# most of a second, and the gate loads every supported release twice: once from the candidate
+# tree and once from the baseline, whose published releases must be byte-identical to the
+# candidate's. The same rules as ``_VALID_SCHEMA_CONTENT`` hold: the key is both files' exact
+# bytes, so a one-byte change to either is validated again; only a pass is recorded, so a catalog
+# that fails fails again on every read; the set never outlives the process. The verdict depends on
+# nothing but those two documents: the catalog schema's references are all local (``#/$defs``),
+# and the validator is built from the schema alone, with no registry or format checker.
+_VALID_CATALOG_CONTENT: set[tuple[bytes, bytes]] = set()
+
+
+def _catalog_validation_errors(
+    schema_raw: bytes, schema: Any, catalog_raw: bytes, catalog: Any
+) -> list[Any]:
+    """Validation errors of ``catalog`` against ``schema``, reusing a pass for identical bytes.
+
+    ``schema`` and ``catalog`` must be the values parsed from exactly ``schema_raw`` and
+    ``catalog_raw`` (see ``_load_json_bytes``).
+    """
+    key = (schema_raw, catalog_raw)
+    if key in _VALID_CATALOG_CONTENT:
+        return []
+    errors = sorted(
+        Draft202012Validator(schema).iter_errors(catalog),
+        key=lambda error: tuple(str(part) for part in error.absolute_path),
+    )
+    if not errors:
+        _VALID_CATALOG_CONTENT.add(key)
+    return errors
 
 
 def _artifact_type(artifact_id: str) -> str:
@@ -106,6 +216,8 @@ def _artifact_type(artifact_id: str) -> str:
         return JSON_SCHEMA_ARTIFACT
     if artifact_id == OPERATION_CATALOG_ARTIFACT_ID:
         return CATALOG_DATA_ARTIFACT
+    if artifact_id == PLUGIN_CONFORMANCE_ARTIFACT_ID:
+        return PLUGIN_CONFORMANCE_DATA_ARTIFACT
     raise ValueError(f"unsupported artifact id/type: {artifact_id!r}")
 
 
@@ -153,6 +265,7 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
 
         release_dir = manifest_path.parent
         artifacts: dict[str, Artifact] = {}
+        raw_artifacts: dict[str, bytes] = {}
         files = [manifest_path]
         manifest_artifacts = manifest.get("artifacts")
         if not isinstance(manifest_artifacts, list) or not manifest_artifacts:
@@ -160,10 +273,10 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
         for item in manifest_artifacts:
             artifact_id = str(item.get("id", ""))
             artifact_path = release_dir / str(item.get("path", ""))
-            document = _load_json(reader, artifact_path)
+            raw, document = _load_json_bytes(reader, artifact_path)
             artifact_type = _artifact_type(artifact_id)
             if artifact_type == JSON_SCHEMA_ARTIFACT:
-                Draft202012Validator.check_schema(document)
+                _check_schema(raw, document)
             if document.get("$id") != artifact_id:
                 raise ValueError(f"{artifact_path}: $id does not match manifest id")
             if artifact_id in artifacts:
@@ -182,6 +295,7 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
                 document,
                 artifact_type,
             )
+            raw_artifacts[artifact_id] = raw
             files.append(artifact_path)
 
         for artifact in artifacts.values():
@@ -193,9 +307,11 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
                     f"{artifact.path}: catalog data requires schema artifact "
                     f"{OPERATION_CATALOG_SCHEMA_ID}"
                 )
-            validation_errors = sorted(
-                Draft202012Validator(catalog_schema.schema).iter_errors(artifact.document),
-                key=lambda error: tuple(str(part) for part in error.absolute_path),
+            validation_errors = _catalog_validation_errors(
+                raw_artifacts[OPERATION_CATALOG_SCHEMA_ID],
+                catalog_schema.schema,
+                raw_artifacts[artifact.artifact_id],
+                artifact.document,
             )
             if validation_errors:
                 error = validation_errors[0]
@@ -204,6 +320,12 @@ def load_repository(reader: Reader, *, require_deprecation_marks: bool = True) -
                     for part in error.absolute_path
                 )
                 raise ValueError(f"{artifact.path} {location}: {error.message}")
+
+        conformance = artifacts.get(PLUGIN_CONFORMANCE_ARTIFACT_ID)
+        if conformance is not None:
+            problems = plugin_conformance_errors(conformance.document, artifacts)
+            if problems:
+                raise ValueError(f"{conformance.path}: {problems[0]}")
 
         fixture_path = release_dir / str(manifest.get("conformance_fixtures", ""))
         fixtures = _load_json(reader, fixture_path)
@@ -767,6 +889,37 @@ def _approved_host_push_draft(old: dict[str, Any], new: dict[str, Any]) -> bool:
 _APPROVED_OPTIONAL_STRING_PARAMS: dict[str, tuple[str, ...]] = {
     "host.release-upgrade": ("operator_settings",),
     "hq.authority": ("operator_settings", "max_duration", "min_remaining"),
+    # bh-siluj (acceptance criteria: the frame lifecycle verbs honour --operator-settings
+    # exactly as `bh hq authority` does): the same appended optional string, nothing else.
+    **{
+        f"host.{verb}": ("operator_settings",)
+        for verb in (
+            "admit",
+            "cordon",
+            "drain",
+            "park",
+            "resume",
+            "quarantine",
+            "frame-retire",
+            "emergency-admit",
+            "emergency-revoke",
+        )
+    },
+    # operator approval 2026-11-02 (bh-qjrj9, sub-epic bh-wj8d7): `bh backfill apply|export
+    # --store <name>` appends one optional string to each verb. Without it (or with `--store bd`)
+    # both keep their exact request, output, exit codes and JSON keys; `xtdb` resolves the opt-in
+    # `beadlog.store` plugin.
+    "backfill.apply": ("store",),
+    "backfill.export": ("store",),
+    # operator approval 2026-11-13 (bh-g71fi, ADR bh-meuhp Q1 refinement posted on the bead):
+    # `bh config get <key> --hive <prefix>` appends one optional string. Without it the verb keeps
+    # its exact request, output and exit codes; with it the value is read as that hive sees it.
+    "config.get": ("hive",),
+    # bh-im4dm (bead acceptance under kickoff-approved epic bh-0a5vq, gas-city-runtime-seam ADR
+    # Decision 2; confirm at its human review gate): `bh role --outcome-sink {stdout,bead}
+    # --session-id <id>` appends two optional strings. Without them (`stdout` is the default) the
+    # verb keeps its exact request, output and exit codes.
+    "role": ("outcome_sink", "session_id"),
 }
 _OPTIONAL_STRING_PARAM = {
     "privilege": "inherited",
@@ -780,12 +933,83 @@ _OPTIONAL_STRING_PARAM = {
 # their exact parameter order and behavior. This is an independent wire minor;
 # the runtime correction remains a package PATCH release.
 _APPROVED_OPTIONAL_REPAIR_PARAMS = {
+    # bh-sj2bf (operator approval 2026-11-15, recorded on bh-ndkos/bh-sj2bf): local-only hives
+    # append `--local-only` and the rollout-floor waiver `--allow-unknown-readers` to onboard and
+    # repair. Callers that omit them keep their exact request, output and exit codes.
+    "hive.onboard": {
+        "local_only": {"type": "boolean"},
+        "allow_unknown_readers": {"type": "boolean"},
+    },
+    "hive.repair": {
+        "local_only": {"type": "boolean"},
+        "allow_unknown_readers": {"type": "boolean"},
+    },
+    # bh-6se58.3 (operator approval: Brian Cripe, 2026-11-21, recorded on bh-6se58.3): `bh host
+    # init` appends the optional `--instance-ref` (overrides HOST key host.instance_ref) so a
+    # route=api frame manifest can carry it. Callers that omit it keep their exact request.
+    "host.init": {
+        "instance_ref": {"type": "string"},
+    },
+    # bh-8nla1l (operator-approved kickoff, 2026-11-30; bead acceptance criterion 3: provision
+    # never leaves repos as archive candidates without an explicit confirmation flag): `bh host
+    # provision --allow-archive` appends one optional boolean. Callers that omit it keep their
+    # exact request; the git-workspace step now lists and refuses archive candidates instead.
+    "host.provision": {
+        "allow_archive": {"type": "boolean"},
+    },
     "host.release-upgrade": {
         "frame_address": {"type": "string"},
         "password_stdin": {"type": "boolean"},
+        # bh-ct91o (operator approval: Brian Cripe, 2026-10-15, recorded on bh-ct91o): the
+        # reviewed legacy-inbox -> session transition is one appended optional string. Callers
+        # that omit it keep their exact request, plan digest and route family.
+        "target_route": {"type": "string"},
     },
     # bh-7iovd: the reviewed HQ-independent recovery route and its bounded path
     # scope append only these exact optional inputs to the existing public verbs.
+    # bh-vfrem.5 (operator approval: Brian Cripe, 2026-10-22, recorded on bh-vfrem.5):
+    # `bh hq authority release-policy plan|apply` appends these five optional inputs to the
+    # existing verb.
+    # Callers that omit them keep their exact request and behaviour.
+    "hq.authority": {
+        "spec": {"type": "string"},
+        "allow_downgrade": {"type": "boolean"},
+        "allow_unknown_readers": {"type": "boolean"},
+        "plan_sha256": {"type": "string"},
+        "verb": {"type": "string"},
+        # bh-hb75g (operator-filed bead acceptance, `bh hq authority rebind --plan`, and the
+        # dispatcher's go-ahead for the route=api manifest publication, 2026-11-23): `--plan`
+        # (rebind / publish-manifest preview) and `--manifest` (publish-manifest's input) append
+        # two optional inputs. Callers that omit them keep their exact request and behaviour.
+        "plan": {"type": "boolean"},
+        "manifest": {"type": "string"},
+    },
+    # bh-73td2 (operator-authorised wire 2.16.0 cut, dispatcher instruction 2026-10-29): the
+    # external-intake linking options `accept --work <id>` / `--new-work` append these two
+    # optional inputs to the existing verb (bh-v2rr6). Callers that omit them keep their exact
+    # request and the plain accept it has always been.
+    "work.accept": {
+        "work": {"type": "string"},
+        "new_work": {"type": "boolean"},
+    },
+    # bh-yk67l (operator approval 2026-10-31, sub-epic bh-b3xhd):
+    # `bh backfill export --history` appends one optional boolean to the 2.17.0 verb. The default
+    # export keeps its exact request, output, exit codes and JSON keys; only the flag is new.
+    "backfill.export": {"history": {"type": "boolean"}},
+    # operator approval 2026-11-02 (sub-epic bh-wj8d7): `bh backfill timeline --since-cursor`
+    # appends one optional boolean (default off). A run without it keeps its exact request,
+    # output, exit codes and JSON keys.
+    "backfill.timeline": {"since_cursor": {"type": "boolean"}},
+    # operator approval 2026-11-14 (bh-espkv, ADR bh-5e4r1 D6): bh backfill decide
+    # --select/--run-dir/--max/--yes append four optional inputs; --yes is the established
+    # confirm-past-guard override (backfill.history, backfill.collate, hive.onboard ...).
+    # Callers that omit them keep the exact single-key request, output and exit codes.
+    "backfill.decide": {
+        "select": {"type": "array", "items": {}},
+        "run_dir": {"type": "string"},
+        "max_units": {"type": "integer"},
+        "yes": {"type": "boolean"},
+    },
     "worktree.status": {
         "local_safe": {"type": "boolean"},
         "root": {"type": "array", "items": {}},
@@ -805,6 +1029,11 @@ _APPROVED_OPTIONAL_REPAIR_PARAMS = {
 }
 
 
+# The one approved appended parameter the catalog classifies `privileged-override` (`--yes`), and
+# the only parameter whose `constraints.override_parameters` entry may be dropped when comparing.
+_APPROVED_PRIVILEGED_OVERRIDES: dict[str, tuple[str, ...]] = {"backfill.decide": ("yes",)}
+
+
 def _approved_optional_parameter(operation, item):
     if not isinstance(item, dict):
         return False
@@ -815,7 +1044,12 @@ def _approved_optional_parameter(operation, item):
         schema = _APPROVED_OPTIONAL_REPAIR_PARAMS.get(operation, {}).get(parameter)
         if schema is None:
             return False
-        expected = {"privilege": "inherited", "required": False, "schema": schema}
+        privilege = (
+            "privileged-override"
+            if parameter in _APPROVED_PRIVILEGED_OVERRIDES.get(operation, ())
+            else "inherited"
+        )
+        expected = {"privilege": privilege, "required": False, "schema": schema}
     return {key: value for key, value in item.items() if key != "name"} == expected
 
 
@@ -864,6 +1098,14 @@ def _without_approved_params(name: str, operation: dict[str, Any]) -> dict[str, 
     kept = [item for item in parameters if not _approved_optional_parameter(name, item)]
     dropped = {item["name"] for item in parameters if item not in kept}
     candidate["parameters"] = kept
+    constraints = candidate.get("constraints")
+    approved_overrides = _APPROVED_PRIVILEGED_OVERRIDES.get(name, ())
+    if isinstance(constraints, dict) and isinstance(constraints.get("override_parameters"), list):
+        constraints["override_parameters"] = [
+            item
+            for item in constraints["override_parameters"]
+            if not (item in dropped and item in approved_overrides)
+        ]
     if isinstance(cli.get("parameters"), list):
         cli["parameters"] = [item for item in cli["parameters"] if item not in dropped]
     recovery_alias = {
@@ -890,6 +1132,34 @@ def _approved_host_push_file(
     )
 
 
+def _compare_parents_by_path(old: Any, new: Any, errors: list[str]) -> bool:
+    """Match published CLI parent groups by ``path``, like operations by name.
+
+    The parents are listed in path order, so a group added between two published ones (for
+    example ``work outbox``) shifts every later index; a positional comparison would reject that
+    additive change. A removed or changed parent still fails. Returns ``False`` (so the caller
+    falls back to the strict positional comparison) when either side is not a list of uniquely
+    ``path``-keyed objects."""
+
+    def keyed(value: Any) -> dict[str, Any] | None:
+        if not isinstance(value, list):
+            return None
+        rows = {item.get("path"): item for item in value if isinstance(item, dict)}
+        paths_ok = all(isinstance(path, str) for path in rows)
+        return rows if paths_ok and len(rows) == len(value) else None
+
+    old_rows, new_rows = keyed(old), keyed(new)
+    if old_rows is None or new_rows is None:
+        return False
+    for path in sorted(set(old_rows) - set(new_rows)):
+        errors.append(f"$.cli_parents[path={path!r}]: published CLI parent was removed")
+    for path in sorted(set(old_rows) & set(new_rows)):
+        _compare_catalog_value(
+            old_rows[path], new_rows[path], f"$.cli_parents[path={path!r}]", errors
+        )
+    return True
+
+
 def catalog_compatibility_errors(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     """Return append-only, same-major compatibility failures for catalog data.
 
@@ -904,6 +1174,8 @@ def catalog_compatibility_errors(old: dict[str, Any], new: dict[str, Any]) -> li
     for key in sorted(new_keys - old_keys):
         errors.append(f"$.{key}: top-level field was added to the published catalog shape")
     for key in sorted(old_keys & new_keys):
+        if key == "cli_parents" and _compare_parents_by_path(old[key], new[key], errors):
+            continue
         _compare_catalog_value(old[key], new[key], f"$.{key}", errors)
 
     old_version = str(old.get("catalog_version", ""))
@@ -944,6 +1216,267 @@ def catalog_compatibility_errors(old: dict[str, Any], new: dict[str, Any]) -> li
     return errors
 
 
+PLUGIN_MANIFEST_ID = "urn:beadhive:wire-schema:plugin-manifest:1"
+
+# bh-id160a (ADR docs/design/rust-front-end-python-payload-adr.md Decisions 3 and 8 as amended by
+# A7, accepted by the operator 2026-12-01; bead acceptance under kickoff-approved epic bh-is01vy;
+# confirm at its human review gate): plugin-manifest:1 gains exactly one optional, closed
+# `runtime` member naming how an out-of-process bh-plugin/1 plugin is started. Every existing
+# manifest stays valid. A manifest that declares `runtime` is refused by an older host's closed
+# top level, which is the fail-closed outcome: an older host cannot spawn such a plugin anyway.
+# The generic rule above still forbids an optional addition to a closed object; only this exact
+# member is exempt, and only on the release that first adds it.
+_APPROVED_MANIFEST_RUNTIME: dict[str, Any] = {
+    "additionalProperties": False,
+    "description": (
+        "How an out-of-process plugin is started. Absent for a plugin loaded in process. The "
+        "host spawns the executable, resolved by basename inside the plugin's own install "
+        "directory (never an argv, shell command or path), and speaks the named protocol "
+        "major with it on stdio; discovery never starts it."
+    ),
+    "properties": {
+        "executable": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$", "type": "string"},
+        "protocol": {"pattern": "^bh-plugin/[1-9][0-9]*$", "type": "string"},
+    },
+    "required": ["protocol", "executable"],
+    "type": "object",
+}
+
+
+def _without_approved_manifest_runtime(
+    artifact_id: str, old: dict[str, Any], new: dict[str, Any]
+) -> dict[str, Any]:
+    """Drop bh-id160a's approved optional ``runtime`` member (only when it matches exactly)."""
+    if artifact_id != PLUGIN_MANIFEST_ID:
+        return new
+    old_properties = old.get("properties")
+    new_properties = new.get("properties")
+    if not isinstance(old_properties, dict) or not isinstance(new_properties, dict):
+        return new
+    if "runtime" in old_properties or "runtime" in new.get("required", []):
+        return new
+    if new_properties.get("runtime") != _APPROVED_MANIFEST_RUNTIME:
+        return new
+    candidate = deepcopy(new)
+    del candidate["properties"]["runtime"]
+    return candidate
+
+
+def _defs_validator(schema: dict[str, Any], name: str) -> Draft202012Validator:
+    """A validator for one ``$defs`` entry of ``schema``, resolving its local references."""
+    return Draft202012Validator({"$defs": schema.get("$defs", {}), "$ref": f"#/$defs/{name}"})
+
+
+def _port_artifact_id(capability: Any) -> str:
+    """``worktree.manager@1`` -> ``urn:beadhive:wire-schema:port.worktree-manager:1``."""
+    name, _, major = str(capability).rpartition("@")
+    return f"{SCHEMA_ARTIFACT_PREFIX}port.{name.replace('.', '-')}:{major}"
+
+
+def _first_error(validator: Draft202012Validator, value: Any) -> str | None:
+    errors = sorted(validator.iter_errors(value), key=lambda error: list(error.absolute_path))
+    if not errors:
+        return None
+    location = "".join(f"[{part!r}]" for part in errors[0].absolute_path)
+    return f"{location or '$'}: {errors[0].message}"
+
+
+#: Who may send each bh-plugin/1 method (requests and notifications).
+_SENDER = {
+    "initialize": "host",
+    "shutdown": "host",
+    "ping": "host",
+    "capability/call": "host",
+    "reader/read": "host",
+    "reader/header-options": "host",
+    "lifecycle/deliver": "host",
+    "reader/credit": "host",
+    "$/cancel": "host",
+    "host/judge": "plugin",
+    "reader/items": "plugin",
+    "$/log": "plugin",
+}
+
+
+def _codec_refusal(value: Any) -> bool:
+    """Whether the Path codec refuses something JSON Schema cannot see.
+
+    A bytes-form path whose bytes are valid UTF-8 (not canonical), or contain NUL, and a
+    string path containing NUL are schema-valid but refused with -32602 by the escape rule.
+    """
+    if isinstance(value, dict):
+        if set(value) == {"bytes"} and isinstance(value["bytes"], str):
+            try:
+                raw = base64.b64decode(value["bytes"], validate=True)
+            except (binascii.Error, ValueError):
+                return True
+            if b"\0" in raw:
+                return True
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return False
+            return True
+        return any(_codec_refusal(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_codec_refusal(item) for item in value)
+    return isinstance(value, str) and "\0" in value
+
+
+def plugin_conformance_errors(
+    document: dict[str, Any], artifacts: dict[str, Artifact]
+) -> list[str]:
+    """Problems of a bh-plugin/1 conformance fixture document against its own release.
+
+    Every recorded message must validate against plugin-protocol:1; a response is paired with
+    the request it answers (each side numbers its own requests) and its result checked against
+    the method's result shape, the port artifact's ``<method>.result`` or ``error.<kind>`` when
+    the capability has one, and bh-judge:1 for ``host/judge``. Reader items must be
+    bdlg-evidence:1 records. Path cases must carry a schema-valid wire value unless refused.
+    """
+    protocol = artifacts.get(PLUGIN_PROTOCOL_SCHEMA_ID)
+    if protocol is None or protocol.artifact_type != JSON_SCHEMA_ARTIFACT:
+        return [f"conformance fixtures require schema artifact {PLUGIN_PROTOCOL_SCHEMA_ID}"]
+    if document.get("format_version") != 1:
+        return ["format_version must be 1"]
+    sessions = document.get("sessions")
+    path_cases = document.get("path_cases")
+    if not isinstance(sessions, list) or not sessions:
+        return ["sessions must be a non-empty list"]
+    if not isinstance(path_cases, list) or not path_cases:
+        return ["path_cases must be a non-empty list"]
+    schema = protocol.schema
+    messages = Draft202012Validator(schema)
+    results = {
+        "initialize": _defs_validator(schema, "InitializeResult"),
+        "capability/call": _defs_validator(schema, "CallResult"),
+        "reader/read": _defs_validator(schema, "ReadResult"),
+        "reader/header-options": _defs_validator(schema, "HeaderOptionsResult"),
+        "lifecycle/deliver": _defs_validator(schema, "DeliverResult"),
+        "host/judge": _defs_validator(schema, "HostJudgeResult"),
+    }
+
+    def schema_of(artifact_id: str) -> dict[str, Any] | None:
+        artifact = artifacts.get(artifact_id)
+        if artifact is None or artifact.artifact_type != JSON_SCHEMA_ARTIFACT:
+            return None
+        return artifact.schema
+
+    evidence = schema_of(BDLG_EVIDENCE_SCHEMA_ID)
+    judge = schema_of(BH_JUDGE_SCHEMA_ID)
+    errors: list[str] = []
+    names: set[str] = set()
+    path_def = _defs_validator(schema, "Path")
+    for case in path_cases:
+        name = str(case.get("name", ""))
+        if not name or name in names:
+            errors.append(f"path case names must be unique and non-empty: {name!r}")
+        names.add(name)
+        try:
+            value = json.loads(str(case.get("wire_json")))
+        except json.JSONDecodeError as exc:
+            errors.append(f"path case {name}: wire_json is not JSON: {exc}")
+            continue
+        if "os_bytes_hex" in case:
+            if problem := _first_error(path_def, value):
+                errors.append(f"path case {name}: {problem}")
+        elif not case.get("refused"):
+            errors.append(f"path case {name}: needs os_bytes_hex or a refused reason")
+
+    for session in sessions:
+        name = str(session.get("name", ""))
+        if not name or name in names:
+            errors.append(f"session names must be unique and non-empty: {name!r}")
+        names.add(name)
+        exchange = session.get("exchange")
+        if not isinstance(exchange, list) or not exchange:
+            errors.append(f"session {name}: exchange must be a non-empty list")
+            continue
+        outstanding: dict[tuple[str, Any], dict[str, Any]] = {}
+        for index, entry in enumerate(exchange):
+            where = f"session {name} #{index}"
+            sender = entry.get("from") if isinstance(entry, dict) else None
+            message = entry.get("message") if isinstance(entry, dict) else None
+            if sender not in ("host", "plugin") or not isinstance(message, dict):
+                errors.append(f"{where}: an entry is {{from: host|plugin, message: object}}")
+                continue
+            if problem := _first_error(messages, message):
+                errors.append(f"{where}: {problem}")
+                continue
+            method = message.get("method")
+            params = message.get("params") or {}
+            if method is not None and _SENDER.get(method, sender) != sender:
+                errors.append(f"{where}: {method} is sent by the {_SENDER[method]}, not {sender}")
+                continue
+            if method is not None and "id" in message:
+                outstanding[(sender, message["id"])] = message
+                continue
+            if method == "reader/items" and evidence is not None:
+                for item in params.get("items", []):
+                    if problem := _first_error(Draft202012Validator(evidence), item):
+                        errors.append(f"{where}: item: {problem}")
+                continue
+            if method is not None:
+                continue
+            other = "plugin" if sender == "host" else "host"
+            request = outstanding.pop((other, message.get("id")), None)
+            if request is None:
+                errors.append(f"{where}: answers no outstanding {other} request")
+                continue
+            answered = request.get("method")
+            call = request.get("params") or {}
+            port_id = _port_artifact_id(call.get("capability"))
+            port = schema_of(port_id) if answered == "capability/call" else None
+            payload: tuple[dict[str, Any], Any] | None = None
+            if port is not None:
+                payload = (port, call)
+            elif answered == "host/judge" and judge is not None:
+                payload = (judge, call.get("query"))
+            if payload is not None:
+                # Params a peer answered must be valid payload; params it refused as invalid
+                # (-32602) must not be: the fixture and the payload artifact agree.
+                refused = message.get("error", {}).get("code") == -32602
+                problem = _first_error(Draft202012Validator(payload[0]), payload[1])
+                if refused and problem is None and not _codec_refusal(payload[1]):
+                    errors.append(f"{where}: -32602 for params the payload schema accepts")
+                elif not refused and problem is not None and "result" in message:
+                    errors.append(f"{where}: {answered} params: {problem}")
+            if "result" in message and answered in results:
+                if problem := _first_error(results[answered], message["result"]):
+                    errors.append(f"{where}: {answered} result: {problem}")
+                elif port is not None and (
+                    problem := _first_error(
+                        _defs_validator(port, f"{call.get('method')}.result"),
+                        message["result"]["value"],
+                    )
+                ):
+                    errors.append(f"{where}: {port_id} result: {problem}")
+                elif answered == "host/judge" and judge is not None:
+                    if problem := _first_error(Draft202012Validator(judge), message["result"]):
+                        errors.append(f"{where}: host/judge result: {problem}")
+            elif "error" in message and port is not None:
+                kind = (message["error"].get("data") or {}).get("kind")
+                if f"error.{kind}" in port.get("$defs", {}):
+                    data = message["error"]["data"]
+                    if problem := _first_error(_defs_validator(port, f"error.{kind}"), data):
+                        errors.append(f"{where}: {port_id} error: {problem}")
+        if outstanding:
+            errors.append(
+                f"session {name}: requests never answered: {sorted(map(str, outstanding))}"
+            )
+    return errors
+
+
+def plugin_conformance_compatibility_errors(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """Within a major a published conformance case is never dropped (fewer cases weaken it)."""
+
+    def names(document: dict[str, Any]) -> set[str]:
+        rows = [*document.get("sessions", []), *document.get("path_cases", [])]
+        return {str(row.get("name")) for row in rows}
+
+    return [f"conformance case {name!r} removed" for name in sorted(names(old) - names(new))]
+
+
 def compare_releases(old: Release, new: Release) -> list[str]:
     if old.major != new.major:
         return []
@@ -961,14 +1494,15 @@ def compare_releases(old: Release, new: Release) -> list[str]:
                 f"to {new_artifact.artifact_type}"
             )
             continue
-        comparator = (
-            catalog_compatibility_errors
-            if old_artifact.artifact_type == CATALOG_DATA_ARTIFACT
-            else compatibility_errors
+        comparator = {
+            CATALOG_DATA_ARTIFACT: catalog_compatibility_errors,
+            PLUGIN_CONFORMANCE_DATA_ARTIFACT: plugin_conformance_compatibility_errors,
+        }.get(old_artifact.artifact_type, compatibility_errors)
+        new_document = _without_approved_manifest_runtime(
+            artifact_id, old_artifact.document, new_artifact.document
         )
         errors.extend(
-            f"{artifact_id} {error}"
-            for error in comparator(old_artifact.document, new_artifact.document)
+            f"{artifact_id} {error}" for error in comparator(old_artifact.document, new_document)
         )
     return errors
 
@@ -990,18 +1524,22 @@ def _baseline_has_wire_index(root: Path, commit: str) -> bool:
     return result.returncode == 0
 
 
-def main() -> int:
-    root = Path(__file__).resolve().parents[1]
+def run(root: Path, base_ref: str, *, baseline_reader: Reader | None = None) -> int:
+    """Validate the working tree at ``root`` against the baseline and return the exit status.
+
+    Without ``baseline_reader`` the baseline is the merge base with ``base_ref`` read through
+    git.  Passing a reader (for example a ``FilesystemReader`` over a baseline copy) skips git.
+    """
+    git_reader: GitReader | None = None
     try:
         candidate_reader = FilesystemReader(root)
         candidate = load_repository(candidate_reader)
-        base_ref = os.environ.get("BH_WIRE_SCHEMA_BASE_REF", "main")
-        base_commit = _merge_base(root, base_ref)
-        if base_commit is None or not _baseline_has_wire_index(root, base_commit):
-            print(f"wire-schema-compat: initial release validated; no baseline at {base_ref!r}")
-            return 0
-
-        baseline_reader = GitReader(root, base_commit)
+        if baseline_reader is None:
+            base_commit = _merge_base(root, base_ref)
+            if base_commit is None or not _baseline_has_wire_index(root, base_commit):
+                print(f"wire-schema-compat: initial release validated; no baseline at {base_ref!r}")
+                return 0
+            baseline_reader = git_reader = GitReader(root, base_commit)
         baseline = load_repository(baseline_reader, require_deprecation_marks=False)
         if baseline.latest is None:
             print(
@@ -1043,6 +1581,14 @@ def main() -> int:
     except (ValueError, KeyError) as exc:
         print(f"wire-schema-compat: invalid release: {exc}", file=sys.stderr)
         return 2
+    finally:
+        if git_reader is not None:
+            git_reader.close()
+
+
+def main() -> int:
+    root = Path(__file__).resolve().parents[1]
+    return run(root, os.environ.get("BH_WIRE_SCHEMA_BASE_REF", "main"))
 
 
 if __name__ == "__main__":

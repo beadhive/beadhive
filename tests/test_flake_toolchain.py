@@ -16,9 +16,13 @@ from __future__ import annotations
 
 import json
 import re
+from importlib.resources import files
 from pathlib import Path
 
+from ruamel.yaml import YAML
+
 from beadhive import deps
+from beadhive.setup import BEST_EFFORT_DOLT_VERSION, SUPPORTED_DOLT_VERSION, dolt_fix_advisory
 
 FLAKE = Path(__file__).resolve().parent.parent / "flake.nix"
 METADATA = FLAKE.parent / "docker" / "toolchain-metadata.json"
@@ -72,39 +76,41 @@ def test_the_flake_points_at_deps_py_rather_than_annotating_each_line():
     assert "PROBE_TABLE" not in match.group(1)
 
 
-def test_beads_is_the_final_immutable_130_release_archive():
+def test_beads_is_the_final_immutable_134_release_archive():
     text = FLAKE.read_text()
-    assert 'version = "1.3.0";' in text
-    assert 'beadsReleaseCommit = "f45b249ce6b40ba62aecc03949e6371e8f7c79d8";' in text
-    assert 'asset = "beads_1.3.0_linux_amd64.tar.gz";' in text
-    assert 'hash = "sha256-L5K5BOzzW2B+RNxcOSKRc69pxU8Rg+jXCfF3NUDNzzs=";' in text
-    assert "github.com/gastownhall/beads/releases/download/v1.3.0/" in text
+    assert 'version = "1.3.4";' in text
+    assert 'beadsReleaseCommit = "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde";' in text
+    assert 'asset = "beads_1.3.4_linux_amd64.tar.gz";' in text
+    assert 'hash = "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=";' in text
+    assert "github.com/gastownhall/beads/releases/download/v1.3.4/" in text
     assert "fetchFromGitHub" not in text
     assert "vendorHash" not in text
-    assert "1.3.0-rc" not in text
+    assert "1.3.4-rc" not in text
+    assert "beads_1.3.0_" not in text
     assert "beadsRc" not in text
     for asset, hash_ in {
-        "beads_1.3.0_linux_amd64.tar.gz": "sha256-L5K5BOzzW2B+RNxcOSKRc69pxU8Rg+jXCfF3NUDNzzs=",
-        "beads_1.3.0_linux_arm64.tar.gz": "sha256-TOlEamjtwTICt2yEpH1m+z2tJ4e2RkyVIqEI+vnBxgg=",
-        "beads_1.3.0_darwin_arm64.tar.gz": "sha256-fMdzZ9C4TFAkOhEIvB9zZIaZIRJX1BS5F1QL+Gjmu4U=",
+        "beads_1.3.4_linux_amd64.tar.gz": "sha256-F1wmkEveP/kWjSKC/2tW8XsX9gwi+lrLPazJ+zRlMDo=",
+        "beads_1.3.4_linux_arm64.tar.gz": "sha256-9O5us+x5uy1+udcXxz77y2+nY8xw9ya00FW3Kv3WitU=",
+        "beads_1.3.4_darwin_arm64.tar.gz": "sha256-sIqcFb/4DEIjXzKUb5SmVmp9kJRP6K/kXz/S81BZbNs=",
     }.items():
         assert f'asset = "{asset}";' in text
         assert f'hash = "{hash_}";' in text
 
 
-def test_dolt_is_the_immutable_235_release_archive():
+def test_dolt_is_the_immutable_277_release_archive():
+    """bh-e11pm: the pin is the official v2.7.7 release. Each hash is the SRI form of the
+    sha256 GitHub publishes for that asset (re-checked against the downloaded archive); the tag
+    v2.7.7 points at the release commit below."""
     text = FLAKE.read_text()
-    assert 'version = "2.3.5";' in text
-    assert 'doltReleaseCommit = "ad65af6cc937d10fa3c88e2041fed4325968b581";' in text
-    assert 'asset = "dolt-linux-amd64.tar.gz";' in text
-    assert 'hash = "sha256-xJ1MPgBM8VgboNSgDFAjom+E6y7BXV/odu7TbVND9GM=";' in text
-    assert "github.com/dolthub/dolt/releases/download/v2.3.5/" in text
-    assert "dolt231" not in text
-    assert "2.3.1" not in text
+    assert 'version = "2.7.7";' in text
+    assert 'doltReleaseCommit = "069721216544fb00c75ea2093c61b1c3ef857bd0";' in text
+    assert "github.com/dolthub/dolt/releases/download/v2.7.7/" in text
+    for old in ("2.3.1", "dolt231", "download/v2.3.5/", 'version = "2.3.5";', "ad65af6cc937"):
+        assert old not in text, old
     for asset, hash_ in {
-        "dolt-linux-amd64.tar.gz": "sha256-xJ1MPgBM8VgboNSgDFAjom+E6y7BXV/odu7TbVND9GM=",
-        "dolt-linux-arm64.tar.gz": "sha256-nOcPyB5QE56XdY739NxX6Vg+Tl7wWtdddTXDDKoWE4c=",
-        "dolt-darwin-arm64.tar.gz": "sha256-rR43cKzLt+igWQaSKOrSK99vJ1kTEhJFG0T1GGYbjkA=",
+        "dolt-linux-amd64.tar.gz": "sha256-CH07yk+M3mEoG+5FH2AYv1L1Z0VPV4oUkznvkfRmvZI=",
+        "dolt-linux-arm64.tar.gz": "sha256-FftFgm8+32Sq0GJ4ngUfV2n4oErCSpU29Nac1mZbGdI=",
+        "dolt-darwin-arm64.tar.gz": "sha256-TAU8llFxflFB/JQCdRCmW/kFP2TFtHV9OStYZEEip1w=",
     }.items():
         assert f'asset = "{asset}";' in text
         assert f'hash = "{hash_}";' in text
@@ -119,9 +125,52 @@ def test_toolchain_uses_release_asset_derivations_and_metadata_matches():
 
     rows = {row["name"]: row for row in json.loads(METADATA.read_text())}
     assert rows["bd"]["package"] == "beads"
-    assert rows["bd"]["version"] == "1.3.0"
+    assert rows["bd"]["version"] == "1.3.4"
     assert rows["dolt"]["package"] == "dolt"
-    assert rows["dolt"]["version"] == "2.3.5"
+    assert rows["dolt"]["version"] == "2.7.7"
+
+
+def _toolchain_dolt_pin() -> str:
+    """The Dolt version the toolchain pins, read from the metadata the test above holds in step
+    with `flake.nix`."""
+    rows = {row["name"]: row for row in json.loads(METADATA.read_text())}
+    return rows["dolt"]["version"]
+
+
+def test_the_central_server_template_runs_the_toolchain_dolt_pin():
+    """`bh dolt up` runs whatever this template names, so a floating tag such as `latest` can
+    start a Dolt that Beadhive does not support (bh-ya8hk)."""
+    source = files("beadhive.templates") / "docker-compose.yml"
+    template = YAML(typ="safe").load(source.read_text())
+
+    assert template["services"]["beads-db"]["image"] == (
+        f"dolthub/dolt-sql-server:{_toolchain_dolt_pin()}"
+    )
+
+
+def test_the_dolt_advisory_sends_users_only_to_the_toolchain_dolt_pin():
+    """An open-ended floor such as `>= 2.2.0` also admits unsupported releases (bh-ya8hk). The
+    external server the advisory suggests is the pinned one, with the same support statement the
+    docs publish."""
+    pin = _toolchain_dolt_pin()
+    assert pin == SUPPORTED_DOLT_VERSION
+    statement = (
+        f"Beadhive supports Dolt {pin}, the version its toolchain pins, and recommends it. "
+        "It was qualified on x86_64 Linux only: on arm64 Linux and on macOS on Apple silicon "
+        f"the toolchain installs {pin}, but nothing was run there. "
+        f"Dolt {BEST_EFFORT_DOLT_VERSION}, the previous pin, is best effort: bh still accepts "
+        "it, but it is no longer the version Beadhive is qualified on. Other versions are not "
+        "supported. Do not use Dolt 2.4.0 through 2.4.2."
+    )
+    advisory = dolt_fix_advisory("bd version 1.1.2")
+    assert advisory is not None
+    words = " ".join(advisory.split())
+
+    assert f"external dolt sql-server running Dolt {pin} (`bd init --server`)" in words
+    assert statement in words
+    assert ">=" not in words
+    for doc in ("INSTALL.md", "docs/DOLT.md"):
+        assert statement in " ".join((FLAKE.parent / doc).read_text().split()), doc
 
 
 def test_no_group_member_is_supplied_by_the_flake():

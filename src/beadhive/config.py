@@ -146,7 +146,11 @@ def hub_dir() -> Path:
 
 
 def hq_dir() -> Path:
-    return _config_paths.named_home(_facade(), "hq", "hq")
+    return _config_paths.hq_dir(_facade())
+
+
+def hq_home() -> Path:
+    return _config_paths.hq_home(_facade())
 
 
 def cache_dir() -> Path:
@@ -171,6 +175,42 @@ def worktrees_allow_tmpfs(cfg=None) -> bool:
 
 def disk_worktrees_root(cfg=None) -> Path:
     return _config_paths.disk_worktrees_root(_facade(), cfg)
+
+
+def host_platform() -> str:
+    return _config_paths.host_platform()
+
+
+def macos_purges_temp(cfg=None) -> bool:
+    return _config_paths.macos_purges_temp(_facade(), cfg)
+
+
+def macos_worktrees_root(cfg=None) -> Path:
+    return _config_paths.macos_worktrees_root(_facade(), cfg)
+
+
+def under_os_temp(path: Path) -> bool:
+    return _config_paths.under_os_temp(path)
+
+
+def worktrees_root_needs_grant(cfg=None) -> bool:
+    return _config_paths.worktrees_root_needs_grant(_facade(), cfg)
+
+
+def legacy_temp_root(cfg=None) -> Path | None:
+    return _config_paths.legacy_temp_root(_facade(), cfg)
+
+
+def worktrees_roots(cfg=None) -> list[Path]:
+    return _config_paths.worktrees_roots(_facade(), cfg)
+
+
+def root_containing(path, cfg=None) -> Path | None:
+    return _config_paths.root_containing(_facade(), path, cfg)
+
+
+def legacy_temp_warning(cfg=None) -> str | None:
+    return _config_paths.legacy_temp_warning(_facade(), cfg)
 
 
 def worktrees_root_refusal(cfg=None) -> str | None:
@@ -284,12 +324,27 @@ def load_fleet():
     return _config_store.load_fleet(_facade())
 
 
+def process_load_memo():
+    """Context: resolve the effective config once for this one-shot invocation (``bh-pc9rf``;
+    see :func:`beadhive.config_store.process_load_memo`). Long-lived services never enter it."""
+    return _config_store.process_load_memo()
+
+
+def hive_local_config_reads():
+    """Context: config reads here only feed hive-local work; a trusted frame may then serve
+    them from the bounded-age cached verified HQ snapshot during a transient outage."""
+    return _config_store.hive_local_reads()
+
+
 def load_fleet_raw_for_repair():
     """Opaque local Git FLEET source for explicit repair only."""
     return _config_store.load_fleet_raw_for_repair(_facade())
 
 
 def fleet_sql_selected() -> bool:
+    """Whether this HOST selects the central (non-Git) HQ: ``hq.sql.enabled`` on a
+    ``route: sql`` host, or ``hq.route: api`` (bh-e437a). Keyed on the route, so an api host
+    with no ``hq.sql`` block takes every central-HQ branch, reached through the HQ port."""
     return _config_store.sql_selected(_facade())
 
 
@@ -399,6 +454,11 @@ def _write_transaction(scope: str):
 
 def migrate_hive_keys_if_needed() -> None:
     _config_policy.migrate_hive_keys_if_needed(_facade())
+
+
+def remembered_effective() -> dict | None:
+    """The effective config this invocation already loaded, while still current (else None)."""
+    return _config_store.remembered_effective(_facade())
 
 
 def warn_stale_schema_version_if_needed() -> None:

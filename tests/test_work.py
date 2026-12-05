@@ -9,6 +9,7 @@ Beads while every git/worktree op runs for real. Non-`bd` calls (the validation 
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime
 import io
 import json
@@ -52,6 +53,7 @@ from beadhive import (
 from beadhive.modules.work.domain.impact import AttestKey, ImpactReceipt, KeyEvidence
 from beadhive.run import run as real_run
 from harness.processes import process_context
+from harness.tree_templates import TreeTemplates, copy_tree, tree_digest, worker_templates
 from harness.validation_state import age as age_verdict
 
 _CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -352,6 +354,7 @@ class FakeBd:
             bead = args[args.index("--blocks") + 1] if "--blocks" in args else ""
             reason = args[args.index("--reason") + 1] if "--reason" in args else ""
             gtype = args[args.index("--type") + 1] if "--type" in args else "human"
+            await_id = args[args.index("--await-id") + 1] if "--await-id" in args else ""
             # Mirror real `bd gate` shape: description carries the reason (so `review_gates` can
             # tell a review gate from a kickoff one) and the gate records its await_type.
             self.gates.append(
@@ -360,6 +363,7 @@ class FakeBd:
                     "status": "open",
                     "description": f"blocks {bead}\n\nReason: {reason}",
                     "await_type": gtype,
+                    "await_id": await_id,
                 }
             )
             # Mirror bd's create-then-wire order: the gate bead exists, but the blocking dep
@@ -418,10 +422,43 @@ class FakeBd:
 # ---- fixtures --------------------------------------------------------------
 
 
+class _NoFindingsBuildVerifier:
+    """A BuildVerifier that reports a clean build. Satisfies the plugin port; spawns nothing."""
+
+    def verify(self, repo):
+        return ()
+
+
 @pytest.fixture
-def hive(tmp_path, monkeypatch):
-    ws_root = tmp_path / "ws"
-    main = ws_root / "github" / "myorg" / "myrepo"
+def fake_build_verifier(monkeypatch):
+    """Inject a fake ``BuildVerifierProvider`` at the doctor's build-verify seam (bh-um0rg).
+
+    ``doctor._data_build_verify`` keys on ``Path.cwd()``: from the repository root it finds
+    ``pants.toml`` and runs the real Pants verifier (~13 s per ``doctor_payload``), which is
+    incidental to every doctor test that is not about build verification. Plugin discovery stays
+    real; only the provider the discovered owner resolves to is replaced, through the existing
+    ``providers=`` parameter of ``collect_build_verify_diagnostics``.
+    """
+    from beadhive import doctor
+    from beadhive.bootstrap import build_verify
+
+    fake = build_verify.BuildVerifierProvider(
+        "pants", lambda _selectors: _NoFindingsBuildVerifier()
+    )
+    real = doctor.collect_build_verify_diagnostics
+
+    def _with_fake(repo, attest, **kwargs):
+        return real(repo, attest, **{**kwargs, "providers": (fake,)})
+
+    monkeypatch.setattr(doctor, "collect_build_verify_diagnostics", _with_fake)
+
+
+def _base_hive(templates: TreeTemplates) -> None:
+    """Capture the hive's repository and bare remote, built with real git once per worker.
+
+    `remote add` is the one path-bearing step, so it runs per test against the copied remote."""
+    live = templates.reset_live()
+    main = live / "ws" / "github" / "myorg" / "myrepo"
     main.mkdir(parents=True)
     _git("init", "-q", "-b", "main", cwd=main)
     _git("config", "user.email", "human@example.com", cwd=main)
@@ -429,9 +466,19 @@ def hive(tmp_path, monkeypatch):
     (main / "README.md").write_text("# x\n")
     _git("add", "-A", cwd=main)
     _git("commit", "-qm", "chore: init", cwd=main)
+    _git("init", "-q", "--bare", str(live / "remote.git"), cwd=live)
+    templates.capture("base")
 
+
+@pytest.fixture
+def hive(tmp_path, monkeypatch, tmp_path_factory):
+    templates = worker_templates(tmp_path_factory, "work-hive")
+    if "base" not in templates:
+        _base_hive(templates)
+    templates.restore("base", into=tmp_path)
+    ws_root = tmp_path / "ws"
+    main = ws_root / "github" / "myorg" / "myrepo"
     remote = tmp_path / "remote.git"
-    _git("init", "-q", "--bare", str(remote), cwd=tmp_path)
     _git("remote", "add", "origin", str(remote), cwd=main)
 
     cfg_path = tmp_path / "config.yaml"
@@ -448,7 +495,15 @@ def hive(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    return SimpleNamespace(main=main, wts=tmp_path / "wts", remote=remote, cfg_path=cfg_path)
+    return SimpleNamespace(
+        main=main,
+        wts=tmp_path / "wts",
+        remote=remote,
+        cfg_path=cfg_path,
+        root=tmp_path,
+        templates=templates,
+        monkeypatch=monkeypatch,
+    )
 
 
 @pytest.fixture
@@ -477,11 +532,14 @@ class FakeGh:
         self.calls = []
         self.prs = list(prs or [])
         self.create_url = create_url
+        self.create_rc = 0  # set non-zero to make `gh pr create` fail
 
     def __call__(self, cmd, **_kw):
         self.calls.append(list(cmd))
         sub = cmd[2] if len(cmd) > 2 else ""
         if cmd[:2] == ["gh", "pr"] and sub == "create":
+            if self.create_rc:
+                return _CP(self.create_rc, "", "pull request create failed: GraphQL error")
             return _CP(0, self.create_url + "\n", "")
         if cmd[:2] == ["gh", "pr"] and sub == "list":
             state = cmd[cmd.index("--state") + 1].lower()
@@ -616,8 +674,8 @@ def test_refine_dry_run_rejects_merge_before_backup_or_rebase(
 ):
     """The CLI dry-run traverses the real plan loader but refuses a merge row before any
     safety-ref or rebase mutation can begin."""
-    epic = "mr-refine-merge"
-    _start_and_land_children(hive, fakebd, epic, count=1)
+    epic = _TEMPLATE_EPIC
+    _restored_landed_children(hive, fakebd, epic, count=1)
     entry = registry.resolve_hive(config.load(), "myrepo")
     branch = f"wt/bead/epic/{epic}"
     base = worktree.base_of(entry, branch, "main")
@@ -662,8 +720,8 @@ def test_refine_autosquash_rejects_merge_range_before_backup_or_rebase(
 ):
     """A fixup marker makes autosquash active, but an assembled epic range also contains its
     reviewed merge bubble. Both preview and apply must refuse before any topology rewrite seam."""
-    epic = f"mr-autosquash-merge-{dry_run}"
-    seat = _start_and_land_children(hive, fakebd, epic, count=1)
+    epic = _TEMPLATE_EPIC
+    seat = _restored_landed_children(hive, fakebd, epic, count=1)
     entry = registry.resolve_hive(config.load(), "myrepo")
     branch = f"wt/bead/epic/{epic}"
     rows = worktree.commit_rows(entry, "main", branch)
@@ -864,6 +922,59 @@ def test_submit_tolerates_container_refresh_merge(hive, fakebd):
     work.submit(bead="mr-1.2", hive="myrepo")  # rejects if the refresh polluted base..child
 
     assert fakebd.states["mr-1.2"]["review"] == "pending"
+
+
+def _child_with_refresh_merge(hive, fakebd, upstream_commits):
+    """A child of a container that resolved divergence by merging the integration branch into
+    itself (bh-sl7w0); main brought `upstream_commits` commits the container base lacks."""
+    _kicked_off_pair(fakebd)
+    work.claim(bead="mr-1.1", as_="", hive="myrepo")
+    wt = _wt_of(hive, "mr-1.1")
+    _commit(wt, "feat: own first", fname="own1.txt")
+    for i in range(upstream_commits):
+        _commit(hive.main, f"fix: upstream {i}", fname=f"up{i}.txt")
+    _git(
+        "merge",
+        "--no-ff",
+        "-q",
+        "-m",
+        "chore(merge): refresh wt/bead/epic/mr-1 from main",
+        "main",
+        cwd=wt,
+    )
+    return wt
+
+
+def test_history_counts_only_first_parent_for_refresh_merge(hive, fakebd):
+    _child_with_refresh_merge(hive, fakebd, upstream_commits=12)
+    entry = registry.resolve_hive(config.load(), "myrepo")
+    branch, base = "wt/bead/issue/mr-1.1", "wt/bead/epic/mr-1"
+    assert worktree.history(entry, branch, base, first_parent=True)[0] == 2  # own + merge
+    assert worktree.history(entry, branch, base)[0] == 2 + 12
+
+
+def test_submit_passes_with_refresh_merge_of_many_upstream_commits(hive, fakebd):
+    wt = _child_with_refresh_merge(hive, fakebd, upstream_commits=12)
+    _commit(wt, "feat: own second", fname="own2.txt")
+    work.submit(bead="mr-1.1", hive="myrepo")  # 12 upstream commits > max_commits=10
+    assert fakebd.states["mr-1.1"]["review"] == "pending"
+
+
+def test_submit_still_rejects_too_many_own_commits_after_refresh(hive, fakebd):
+    wt = _child_with_refresh_merge(hive, fakebd, upstream_commits=3)
+    for i in range(11):
+        _commit(wt, f"feat: own extra {i}", fname=f"extra{i}.txt")
+    with pytest.raises(typer.Exit):
+        work.submit(bead="mr-1.1", hive="myrepo")
+    assert "review" not in fakebd.states.get("mr-1.1", {})
+
+
+def test_submit_still_rejects_nonconventional_own_commit_after_refresh(hive, fakebd):
+    wt = _child_with_refresh_merge(hive, fakebd, upstream_commits=3)
+    _commit(wt, "wip junk", fname="junk.txt")
+    with pytest.raises(typer.Exit):
+        work.submit(bead="mr-1.1", hive="myrepo")
+    assert "review" not in fakebd.states.get("mr-1.1", {})
 
 
 def _second_clone(hive, tmp_path):
@@ -1625,7 +1736,7 @@ def test_submit_local_gate_failure_retains_refine_backup(hive, fakebd, monkeypat
     assert _git("branch", "--list", backup, cwd=hive.main).stdout.strip()
 
 
-def test_submit_ghpr_gate_pushes(hive, fakebd, monkeypatch):
+def test_submit_ghpr_gate_pushes(hive, fakebd, fakegh, monkeypatch):
     monkeypatch.setattr(config, "review_gate", lambda cfg, entry: "gh:pr")
     fakebd.seed("mr-5", title="t")
     work.claim(bead="mr-5", as_="", hive="myrepo")
@@ -1823,6 +1934,7 @@ def _submit_in_process(bead, results, fakebd, active_retry=None):
     results.put((bead, rc, output.getvalue()))
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("slots", [1, 2])
 def test_concurrent_submit_processes_share_host_capacity_and_coalesce_retry(
     hive, fakebd, monkeypatch, slots
@@ -4012,19 +4124,17 @@ def _land_two_bead_molecule(hive, fakebd, epic="mr-1"):
         work.merge(bead=bid, hive="myrepo", rm=False, molecule=False)
 
 
-def _start_and_land_children(hive, fakebd, epic="mr-epic", count=6, dispatcher="disp/lead"):
-    """Assemble a real epic seat whose reviewed child topology exceeds the leaf limit."""
+def _start_epic(hive, fakebd, epic, dispatcher):
     fakebd.seed(epic, title="epic", issue_type="epic")
     fakebd.states[epic] = {"kickoff": "approved"}
     work.start(epic=epic, as_=dispatcher, hive="myrepo")
+
+
+def _start_and_land_children(hive, fakebd, epic="mr-epic", count=6, dispatcher="disp/lead"):
+    """Assemble a real epic seat whose reviewed child topology exceeds the leaf limit."""
+    _start_epic(hive, fakebd, epic, dispatcher)
     for index in range(1, count + 1):
-        bid = f"{epic}.{index}"
-        fakebd.seed(bid, title=f"child {index}", parent=epic)
-        work.claim(bead=bid, as_="dev/child", hive="myrepo")
-        _commit(_wt_of(hive, bid), f"feat: {bid}", fname=f"child-{index}.txt")
-        work.submit(bead=bid, as_="dev/child", hive="myrepo")
-        fakebd.resolve_review(bid)
-        work.merge(bead=bid, hive="myrepo", rm=False, molecule=False)
+        _land_epic_child(hive, fakebd, epic, index)
     return worktree.locate(config.load(), "myrepo", epic, kind="epic")[2]
 
 
@@ -4039,11 +4149,172 @@ def _land_epic_child(hive, fakebd, epic, index):
     return child
 
 
+# ---- session templates for the landed-molecule setups (bh-gb56v) ------------
+#
+# Landing a molecule through real claims, submits and merges is the setup of the topology tests,
+# not their subject, and it is identical across them. `_from_template` runs a chain of setup
+# steps once per worker on a fixed live root, snapshots the universe (the test's `tmp_path` hive
+# and its BH_HOME) after every step, and restores a byte-identical copy for each later test
+# together with the FakeBd state and the output the steps printed. Git stays real throughout.
+
+#: The epic the templated topology tests share, so one landed molecule serves all of them.
+_TEMPLATE_EPIC = "mr-epic"
+
+
+def _rebase_path(value: str, moves: dict[Path, Path]) -> str:
+    """Move every path-list component of ``value`` under an old root onto its new root."""
+    parts = value.split(os.pathsep)
+    for index, part in enumerate(parts):
+        for old, new in moves.items():
+            if part == str(old) or part.startswith(f"{old}/"):
+                parts[index] = str(new) + part[len(str(old)) :]
+    return os.pathsep.join(parts)
+
+
+def _enter_live(hive, moves: dict[Path, Path]) -> None:
+    """Point the test's environment and its `hive` handle at the live universe."""
+    for name, value in list(os.environ.items()):
+        moved = _rebase_path(value, moves)
+        if moved != value:
+            hive.monkeypatch.setenv(name, moved)
+    for attr in ("main", "wts", "remote", "cfg_path", "root"):
+        setattr(hive, attr, Path(_rebase_path(str(getattr(hive, attr)), moves)))
+    config_store.clear_load_cache()
+
+
+def _from_template(hive, fakebd, steps):
+    """Bring the hive to the state after ``steps`` from this worker's templates; return the last
+    step's result. ``steps`` is a sequence of ``(label, step)`` with ``step(hive, fakebd)``.
+
+    The snapshot after step *k* is keyed by the pristine universe's digest plus the first *k*
+    labels, so a longer chain resumes from a shorter one. Call it only as a test's first action:
+    FakeBd must be untouched (enforced) and the universe's files are part of the key, but
+    monkeypatches made before the call are not, so a test that patches setup behaviour must run
+    its setup for real.
+    """
+    if vars(fakebd) != vars(FakeBd()):
+        raise AssertionError("templated setup needs an untouched FakeBd")
+    templates = hive.templates
+    bh_home = Path(os.environ["BH_HOME"])
+    moves = {hive.root: templates.live / "root", bh_home: templates.live / "bh-home"}
+    normalize = {str(old).encode(): f"<{new.name}>".encode() for old, new in moves.items()}
+    flavor = (
+        tree_digest(hive.root, normalize=normalize),
+        tree_digest(bh_home, exclude={"host.yaml"}, normalize=normalize),
+    )
+    labels = [label for label, _step in steps]
+    keys = [(flavor, *labels[: index + 1]) for index in range(len(steps))]
+    done = max((index + 1 for index, key in enumerate(keys) if key in templates), default=0)
+
+    if done:
+        payload = templates.restore(keys[done - 1])
+        _enter_live(hive, moves)
+    else:
+        live = templates.reset_live()
+        copy_tree(hive.root, moves[hive.root])
+        copy_tree(bh_home, moves[bh_home])
+        _enter_live(hive, moves)
+        _git("remote", "set-url", "origin", str(hive.remote), cwd=hive.main)
+        stale = {str(old).encode(): b"<stale>" for old in moves}
+        assert tree_digest(live, normalize=stale) == tree_digest(live), "unrelocated path"
+        payload = {"fakebd": copy.deepcopy(vars(fakebd)), "out": "", "err": "", "result": None}
+
+    for index in range(done, len(steps)):
+        vars(fakebd).update(copy.deepcopy(payload["fakebd"]))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            result = steps[index][1](hive, fakebd)
+        payload = {
+            "fakebd": copy.deepcopy(vars(fakebd)),
+            "out": payload["out"] + out.getvalue(),
+            "err": payload["err"] + err.getvalue(),
+            "result": result,
+        }
+        templates.capture(keys[index], payload)
+    if done < len(steps):
+        payload = templates.restore(keys[-1])  # the building test also runs on a fresh copy
+
+    vars(fakebd).clear()
+    vars(fakebd).update(payload["fakebd"])
+    sys.stdout.write(payload["out"])
+    sys.stderr.write(payload["err"])
+    return payload["result"]
+
+
+def _restored_landed_children(hive, fakebd, epic=_TEMPLATE_EPIC, count=6, dispatcher="disp/lead"):
+    """`_start_and_land_children` from this worker's templates, one snapshot per landed child."""
+    steps = [
+        (("start", epic, dispatcher), lambda h, f: _start_epic(h, f, epic, dispatcher)),
+        *[
+            (("child", epic, index), lambda h, f, i=index: _land_epic_child(h, f, epic, i))
+            for index in range(1, count + 1)
+        ],
+    ]
+    _from_template(hive, fakebd, steps)
+    return worktree.locate(config.load(), "myrepo", epic, kind="epic")[2]
+
+
+def _restored_two_bead_molecule(hive, fakebd, epic="mr-1"):
+    """`_land_two_bead_molecule` from this worker's templates."""
+    _from_template(
+        hive,
+        fakebd,
+        [(("two-bead", epic), lambda h, f: _land_two_bead_molecule(h, f, epic))],
+    )
+
+
+def test_tree_template_restores_a_byte_identical_tree_with_working_git_paths(tmp_path):
+    """A restore replaces whatever the previous test left with the captured bytes, and the
+    absolute paths Git recorded for a linked worktree still resolve on the fixed live root."""
+    templates = TreeTemplates(tmp_path / "templates")
+    live = templates.reset_live()
+    repo, linked = live / "repo", live / "linked"
+    repo.mkdir()
+    _git("init", "-q", "-b", "main", cwd=repo)
+    _git("config", "user.email", "human@example.com", cwd=repo)
+    _git("config", "user.name", "human", cwd=repo)
+    _commit(repo, "chore: init")
+    _git("worktree", "add", "-q", "-b", "side", str(linked), cwd=repo)
+    captured = tree_digest(live)
+    templates.capture("repo", {"beads": ["mr-1"]})
+
+    _commit(linked, "feat: a later test's write", fname="later.txt")
+    (live / "stray.txt").write_text("left behind")
+    payload = templates.restore("repo")
+
+    assert tree_digest(live) == captured
+    assert not (live / "stray.txt").exists()
+    assert _git("log", "-1", "--format=%s", "side", cwd=repo).stdout.strip() == "chore: init"
+    assert str(linked) in _git("worktree", "list", "--porcelain", cwd=repo).stdout
+    assert _git("status", "--porcelain", cwd=linked).stdout == ""
+    payload["beads"].append("mr-2")  # a test's payload is its own copy
+    assert templates.restore("repo") == {"beads": ["mr-1"]}
+
+
+def test_tree_template_refuses_a_snapshot_a_test_wrote_into(tmp_path):
+    """Writing into a snapshot instead of the live root fails the next restore, so the write
+    cannot leak into every later test that restores the same template."""
+    from harness.tree_templates import SnapshotMutated
+
+    templates = TreeTemplates(tmp_path / "templates")
+    (templates.reset_live() / "README").write_text("template\n")
+    templates.capture("readme")
+    (templates.root / "snapshot-0" / "README").write_text("mutated\n")
+
+    with pytest.raises(SnapshotMutated, match="changed after capture"):
+        templates.restore("readme")
+
+
+def test_templated_setup_refuses_a_fakebd_the_test_already_used(hive, fakebd):
+    """Template keys cover the universe's files, not FakeBd; a used FakeBd must build for real."""
+    fakebd.seed("mr-1", title="seeded before setup")
+
+    with pytest.raises(AssertionError, match="untouched FakeBd"):
+        _restored_two_bead_molecule(hive, fakebd)
+
+
 def _open_epic_with_refresh(hive, fakebd, epic):
-    fakebd.seed(epic, title="epic", issue_type="epic")
-    fakebd.states[epic] = {"kickoff": "approved"}
-    work.start(epic=epic, as_="disp/lead", hive="myrepo")
-    _land_epic_child(hive, fakebd, epic, 1)
+    _restored_landed_children(hive, fakebd, epic, count=1)
     _commit(hive.main, "fix: integration advanced", fname="main-advance.txt")
     child = f"{epic}.2"
     fakebd.seed(child, title="child 2", parent=epic)
@@ -4119,7 +4390,7 @@ def _wrap_reviewed_epic_over_advanced_root(
     The accepted form checks out the root first and merges the reviewed epic as parent two.  The
     reverse form preserves the historical bad wrapper as an explicit malformed control.
     """
-    seat = _start_and_land_children(hive, fakebd, epic=epic, count=count)
+    seat = _restored_landed_children(hive, fakebd, epic=epic, count=count)
     branch = f"wt/bead/epic/{epic}"
     if direct_noise:
         _commit(seat, "chore: unreviewed epic noise", fname="noise.txt")
@@ -4193,7 +4464,7 @@ def _append_reviewed_suffix_behind_unsafe_wrapper(
 
 def test_epic_finish_accepts_proven_container_refresh_topology(hive, fakebd, capsys):
     """A normal lifecycle refresh crosses the moving merge-base without becoming child work."""
-    epic = "mr-safe-refresh"
+    epic = _TEMPLATE_EPIC
     branch, refresh, child, _seat = _open_epic_with_refresh(hive, fakebd, epic)
     assert _git("log", "-1", "--format=%s", refresh, cwd=hive.main).stdout.strip() == (
         f"chore(merge): refresh {branch} from main"
@@ -4304,7 +4575,7 @@ def test_epic_history_rejects_malformed_container_refresh(
     hive, fakebd, capsys, malformation, expected
 ):
     """Every refresh allowance is structural; malformed real-Git bubbles fail directly."""
-    epic = f"mr-refresh-{malformation}"
+    epic = _TEMPLATE_EPIC
     branch, refresh, child, seat = _open_epic_with_refresh(hive, fakebd, epic)
     malformed = _malformed_container_refresh(hive, branch, refresh, malformation)
     _git("update-ref", f"refs/heads/{branch}", malformed, cwd=hive.main)
@@ -4344,7 +4615,7 @@ def test_epic_submit_accepts_root_first_wrapper_and_recurses_into_reviewed_topol
     reviewed two-child epic.  The audit must recurse into that reviewed side and account its two
     child bubbles plus the explicit wrapper, while the ordinary configured leaf limit stays ten.
     """
-    epic = "mr-composed"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_over_advanced_root(hive, fakebd, epic=epic)
 
     capsys.readouterr()
@@ -4374,7 +4645,7 @@ def test_epic_submit_accepts_oldest_root_first_wrapper_followed_by_reviewed_chil
     Both the wrapper's reviewed side and the newer outer suffix remain independently
     attributable: four child commits, four child bubbles, and the one wrapper.
     """
-    epic = "mr-composed-suffix"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_over_advanced_root(hive, fakebd, epic=epic)
     _land_reviewed_suffix_children(hive, fakebd, epic=epic, start=3)
 
@@ -4400,7 +4671,7 @@ def test_epic_submit_accepts_oldest_root_first_wrapper_followed_by_reviewed_chil
 def test_root_first_wrapper_rejects_noncanonical_outer_placement(
     hive, fakebd, capsys, malformation
 ):
-    epic = f"mr-{malformation}-compose"
+    epic = _TEMPLATE_EPIC
     seat = _wrap_reviewed_epic_over_advanced_root(hive, fakebd, epic=epic)
     branch = f"wt/bead/epic/{epic}"
     wrapper = _git("rev-parse", branch, cwd=hive.main).stdout.strip()
@@ -4465,7 +4736,7 @@ def test_root_first_wrapper_rejects_noncanonical_outer_placement(
 
 @pytest.mark.parametrize("malformation", ["direct-noise", "missing-linkage", "unaccounted-merge"])
 def test_root_first_wrapper_rejects_unreviewed_outer_suffix(hive, fakebd, capsys, malformation):
-    epic = f"mr-{malformation}-suffix"
+    epic = _TEMPLATE_EPIC
     seat = _wrap_reviewed_epic_over_advanced_root(hive, fakebd, epic=epic)
     branch = f"wt/bead/epic/{epic}"
 
@@ -4505,7 +4776,7 @@ def test_root_first_wrapper_rejects_unreviewed_outer_suffix(hive, fakebd, capsys
 
 
 def test_root_first_wrapper_rejects_duplicate_child_attribution_in_suffix(hive, fakebd, capsys):
-    epic = "mr-duplicate-attribution"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_over_advanced_root(hive, fakebd, epic=epic)
     branch = f"wt/bead/epic/{epic}"
     tip = _git("rev-parse", branch, cwd=hive.main).stdout.strip()
@@ -4536,7 +4807,7 @@ def test_root_first_wrapper_rejects_duplicate_child_attribution_in_suffix(hive, 
 
 
 def test_epic_submit_rejects_noncanonical_composition_subject(hive, fakebd, capsys):
-    epic = "mr-wrong-subject-compose"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_over_advanced_root(
         hive,
         fakebd,
@@ -4553,7 +4824,7 @@ def test_epic_submit_rejects_noncanonical_composition_subject(hive, fakebd, caps
 
 
 def test_epic_submit_rejects_wrong_epic_composition_wrapper(hive, fakebd, capsys):
-    epic = "mr-wrong-epic-compose"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_over_advanced_root(
         hive,
         fakebd,
@@ -4579,7 +4850,7 @@ def _wrap_reviewed_epic_with_reversed_parents(
 ):
     """Build and prove the reviewed-tip-first parent pair for a canonical-looking wrapper."""
     root = "mr-root"
-    seat = _start_and_land_children(hive, fakebd, epic=epic, count=2)
+    seat = _restored_landed_children(hive, fakebd, epic=epic, count=2)
     branch = f"wt/bead/epic/{epic}"
     reviewed_tip = _git("rev-parse", branch, cwd=hive.main).stdout.strip()
 
@@ -4608,7 +4879,7 @@ def test_epic_submit_rejects_canonical_composition_wrapper_with_reversed_parents
     hive, fakebd, capsys
 ):
     """A canonical subject cannot disguise a reviewed-tip-first wrapper."""
-    epic = "mr-reverse-compose"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_with_reversed_parents(
         hive,
         fakebd,
@@ -4629,7 +4900,7 @@ def test_epic_submit_rejects_buried_canonical_reversal_after_reviewed_suffixes(
     hive, fakebd, capsys
 ):
     """Reviewed provenance remains visible alongside the exact reversed-boundary diagnostic."""
-    epic = "mr-buried-reverse-compose"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_with_reversed_parents(
         hive,
         fakebd,
@@ -4725,7 +4996,7 @@ def test_buried_reversed_wrapper_reports_identity_before_parent_order(
 def test_buried_reversed_wrapper_rejects_invalid_reviewed_suffix(
     hive, fakebd, capsys, malformation
 ):
-    epic = f"mr-buried-reverse-{malformation}"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_with_reversed_parents(
         hive,
         fakebd,
@@ -4773,7 +5044,7 @@ def test_buried_reversed_wrapper_rejects_invalid_reviewed_suffix(
 
 
 def test_buried_reversed_wrapper_rejects_malformed_parent_count(hive, fakebd, capsys):
-    epic = "mr-buried-reverse-parent-count"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_with_reversed_parents(
         hive,
         fakebd,
@@ -4862,7 +5133,7 @@ def test_reversed_composition_wrapper_reports_identity_before_parent_order(
 
 def test_root_first_wrapper_rejects_wrong_authoritative_parent_identity(hive, fakebd, capsys):
     """The epic token cannot make a wrapper for a different bd parent trustworthy."""
-    epic = "mr-wrong-parent-compose"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_over_advanced_root(
         hive,
         fakebd,
@@ -4882,7 +5153,7 @@ def test_root_first_wrapper_rejects_wrong_authoritative_parent_identity(hive, fa
 def test_root_first_wrapper_never_hides_unaccounted_review_history(
     hive, fakebd, capsys, malformation
 ):
-    epic = "mr-unaccounted-compose"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_over_advanced_root(
         hive,
         fakebd,
@@ -4940,7 +5211,7 @@ def test_root_first_wrapper_rejects_an_empty_reviewed_side(hive, fakebd, capsys)
 
 def test_root_first_wrapper_requires_a_proven_landed_child_integration(hive, fakebd, capsys):
     """A non-empty second-parent range made only of direct noise is not reviewed topology."""
-    epic = "mr-no-child-compose"
+    epic = _TEMPLATE_EPIC
     _wrap_reviewed_epic_over_advanced_root(
         hive,
         fakebd,
@@ -5066,8 +5337,8 @@ def test_epic_submit_and_finish_accept_reviewed_topology_over_leaf_limit(hive, f
     """Six one-commit children produce twelve commits over base. The ordinary leaf maximum is
     still ten, but every commit is accounted for by a reviewed child plus its no-ff bubble, so
     epic submit and the merge-time preflight both accept the graph without rewriting it."""
-    epic = "mr-assembled"
-    _start_and_land_children(hive, fakebd, epic, count=6)
+    epic = _TEMPLATE_EPIC
+    _restored_landed_children(hive, fakebd, epic, count=6)
     branch = f"wt/bead/epic/{epic}"
     assert worktree.history(registry.resolve_hive(config.load(), "myrepo"), branch, "main")[0] == 12
 
@@ -5101,8 +5372,8 @@ def test_epic_submit_and_finish_accept_reviewed_topology_over_leaf_limit(hive, f
 def test_epic_submit_rejects_unaccounted_direct_commit(hive, fakebd, capsys):
     """A conventional-looking checkpoint committed directly on the epic spine is not child
     provenance. A larger numeric allowance must never turn that noise into accepted history."""
-    epic = "mr-noisy-epic"
-    seat = _start_and_land_children(hive, fakebd, epic, count=1)
+    epic = _TEMPLATE_EPIC
+    seat = _restored_landed_children(hive, fakebd, epic, count=1)
     _commit(seat, "chore: direct epic checkpoint", fname="direct.txt")
 
     with pytest.raises(typer.Exit):
@@ -5116,8 +5387,8 @@ def test_epic_submit_rejects_unaccounted_direct_commit(hive, fakebd, capsys):
 def test_epic_finish_rechecks_and_rejects_missing_child_linkage(hive, fakebd, capsys):
     """Finish independently re-runs the topology guard. Removing the durable linkage from an
     otherwise plausible child bubble makes the range unverifiable and leaves main untouched."""
-    epic = "mr-unlinked-epic"
-    _start_and_land_children(hive, fakebd, epic, count=1)
+    epic = _TEMPLATE_EPIC
+    _restored_landed_children(hive, fakebd, epic, count=1)
     fakebd.beads[f"{epic}.1"]["metadata"].pop("git.commits")
     main_before = _git("rev-parse", "main", cwd=hive.main).stdout.strip()
 
@@ -5136,7 +5407,7 @@ def test_epic_finish_rechecks_and_rejects_missing_child_linkage(hive, fakebd, ca
 
 
 def test_finish_one_shot_override_cannot_bypass_clean_target_guard(hive, fakebd):
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
     fakebd.beads["mr-1"]["issue_type"] = "epic"
     dirty = hive.main / "README.md"
     dirty.write_text(dirty.read_text() + "\nuncommitted\n")
@@ -5156,8 +5427,8 @@ def test_finish_one_shot_override_cannot_bypass_clean_target_guard(hive, fakebd)
 
 
 def test_finish_lands_reviewed_molecule_with_unattended_orca_scratch(hive, fakebd):
-    epic = "mr-scratch-finish"
-    _start_and_land_children(hive, fakebd, epic=epic, count=1)
+    epic = _TEMPLATE_EPIC
+    _restored_landed_children(hive, fakebd, epic=epic, count=1)
     work.submit(bead=epic, as_="disp/lead", hive="myrepo")
     fakebd.resolve_review(epic)
     screenshot = hive.main / ".orca" / "drops" / "Screenshot 2026-08-10.png"
@@ -5175,8 +5446,8 @@ def test_finish_lands_reviewed_molecule_with_unattended_orca_scratch(hive, fakeb
 
 
 def test_finish_refuses_colliding_untracked_file_without_bouncing_review(hive, fakebd, capsys):
-    epic = "mr-colliding-finish"
-    _start_and_land_children(hive, fakebd, epic=epic, count=1)
+    epic = _TEMPLATE_EPIC
+    _restored_landed_children(hive, fakebd, epic=epic, count=1)
     work.submit(bead=epic, as_="disp/lead", hive="myrepo")
     fakebd.resolve_review(epic)
     review_before = fakebd.states[epic]["review"]
@@ -5197,8 +5468,8 @@ def test_finish_refuses_colliding_untracked_file_without_bouncing_review(hive, f
 def test_epic_submit_rejects_landed_direct_child_without_integration(hive, fakebd, capsys):
     """A child disposition alone is not reviewed topology. Every landed direct work child must
     be attributable to exactly one lifecycle bubble in the assembled epic range."""
-    epic = "mr-missing-child-bubble"
-    _start_and_land_children(hive, fakebd, epic, count=1)
+    epic = _TEMPLATE_EPIC
+    _restored_landed_children(hive, fakebd, epic, count=1)
     missing = f"{epic}.2"
     fakebd.seed(
         missing,
@@ -5220,7 +5491,7 @@ def test_merge_molecule_closes_swarm_bead(hive, fakebd):
     """Landing a molecule closes the swarm orchestration bead created at kickoff (bh-7tno) —
     otherwise every landed molecule leaves one permanent open type:molecule bead behind. A
     swarm over a DIFFERENT epic stays untouched."""
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
     fakebd.seed("mr-swarm", title="Swarm: mr-1", issue_type="molecule")
     fakebd.swarms = [
         {"id": "mr-swarm", "epic_id": "mr-1", "status": "active"},
@@ -5235,7 +5506,7 @@ def test_merge_molecule_closes_swarm_bead(hive, fakebd):
 
 
 def test_merge_molecule_lands_as_one_bubble(hive, fakebd):
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
     main_before = _git("rev-parse", "main", cwd=hive.main).stdout.strip()
 
     work.merge(bead="mr-1", hive="myrepo", molecule=True)
@@ -5329,6 +5600,8 @@ def test_merge_pr_landing_pushes_creates_pr_gate_and_leaves_open(hive, fakebd, f
     )
     assert fakebd.states["mr-20"]["landing"] == "pr-pending"
     assert fakebd.did("set-state", "mr-20", "landing=pr-pending")
+    # …and the gate waits on THIS PR, so bd's gh:pr checker can resolve it (bh-srb1r)
+    assert fakebd.did("gate", "create", "--blocks", "mr-20", "--await-id", "7")
     assert fakebd.beads["mr-20"]["status"] != "closed"
     assert _git("rev-parse", "main", cwd=hive.main).stdout.strip() == main_before
 
@@ -5408,7 +5681,7 @@ def test_merge_local_landing_never_touches_gh(hive, fakebd, monkeypatch):
     assert fakebd.beads["mr-22"]["close_reason"] == "merged"
 
 
-def test_submit_pushes_to_configured_remote(hive, fakebd, monkeypatch):
+def test_submit_pushes_to_configured_remote(hive, fakebd, fakegh, monkeypatch):
     """work.push_remote is honored at submit's out-of-process publish (the old origin hardcode)."""
     hive.cfg_path.write_text(
         CONFIG_YAML.replace(
@@ -5602,6 +5875,91 @@ def test_mark_landed_noop_when_already_landed(hive, fakebd):
 
     assert fakebd.beads["mr-43"]["close_reason"] == "molecule landed"  # untouched
     assert not fakebd.did("close", "mr-43")
+
+
+def _close_calls(fakebd, bead):
+    return [(actor, args) for actor, args in fakebd.calls if args[:2] == ["close", bead]]
+
+
+def test_land_closes_when_the_assignee_seat_is_not_the_actor(hive, fakebd, fakegh):
+    """bh-ikygx (#87): land is a dispatcher/merger step, so the dev seat that did the work is
+    never the acting identity; bd's assignee guard must not strand the bead open."""
+    _pr_pending(hive, fakebd, "mr-31")
+    fakebd.beads["mr-31"]["assignee"] = "dev/other"
+    fakebd.close_actor_guard.add("mr-31")
+    fakegh.prs = [
+        {"number": 7, "url": fakegh.create_url, "state": "MERGED", "mergedAt": "2026-07-17T00:00Z"}
+    ]
+
+    work.land(bead="mr-31", hive="myrepo")
+
+    assert fakebd.beads["mr-31"]["status"] == "closed"
+    assert fakebd.beads["mr-31"]["close_reason"] == "merged"
+    assert _close_calls(fakebd, "mr-31")[0][0] == "dev/other"
+    assert not any("--force" in args for _a, args in _close_calls(fakebd, "mr-31"))
+
+
+def test_land_failure_names_mark_landed_not_bd_force(hive, fakebd, fakegh, capsys):
+    _pr_pending(hive, fakebd, "mr-32")
+    fakebd.close_always_fails.add("mr-32")
+    fakegh.prs = [
+        {"number": 7, "url": fakegh.create_url, "state": "MERGED", "mergedAt": "2026-07-17T00:00Z"}
+    ]
+
+    with pytest.raises(typer.Exit):
+        work.land(bead="mr-32", hive="myrepo")
+
+    err = capsys.readouterr().err
+    assert "worktree mark-landed mr-32" in err
+    assert "--force" not in err and "close it manually" not in err
+
+
+def test_mark_landed_by_another_seat_closes_and_records_the_actor(hive, fakebd):
+    fakebd.seed("mr-44", title="t", assignee="dev/other")
+    fakebd.close_actor_guard.add("mr-44")
+
+    worktree.mark_landed("myrepo", "mr-44", "disp/boss")
+
+    assert fakebd.beads["mr-44"]["status"] == "closed"
+    assert fakebd.beads["mr-44"]["close_reason"] == "merged"
+    assert _close_calls(fakebd, "mr-44")[-1][0] == "disp/boss"
+
+
+def test_mark_landed_honours_as_for_the_unassigned_case(hive, fakebd):
+    fakebd.seed("mr-45", title="t")
+
+    worktree.mark_landed("myrepo", "mr-45", "merge/m1")
+
+    assert _close_calls(fakebd, "mr-45")[0][0] == "merge/m1"
+
+
+def test_mark_landed_refuses_a_different_dev_seat(hive, fakebd, capsys):
+    fakebd.seed("mr-46", title="t", assignee="dev/other")
+
+    with pytest.raises(typer.Exit):
+        worktree.mark_landed("myrepo", "mr-46", "dev/intruder")
+
+    assert fakebd.beads["mr-46"].get("status") != "closed"
+    assert "--force" not in capsys.readouterr().err
+
+
+def test_mark_landed_dev_seat_refusal_names_bh_dev_not_a_nonexistent_as_flag(hive, fakebd, capsys):
+    fakebd.seed("mr-48", title="t", assignee="dev/other")
+
+    with pytest.raises(typer.Exit):
+        worktree.mark_landed("myrepo", "mr-48", "dev/intruder")
+
+    err = capsys.readouterr().err
+    assert "BH_DEV=disp/<name>" in err
+    assert "--as" not in err
+
+
+def test_claim_still_refuses_another_actors_bead(hive, fakebd):
+    fakebd.seed("mr-47", title="t")
+    work.claim(bead="mr-47", as_="dev/one", hive="myrepo")
+
+    with pytest.raises(typer.Exit):
+        work.claim(bead="mr-47", as_="dev/two", hive="myrepo")
 
 
 # ---- worktree mark-abandoned: authoritative terminal disposition -----------
@@ -6059,10 +6417,72 @@ def test_dispatch_gate_passes_wellformed_and_resolves_parent(hive, fakebd, monke
     assert fakebd.did("update", "mr-1.1", "--claim")
 
 
+# ---- intake-hold: a bound external report is never claimed or assigned (bh-eo8br) --------------
+
+
+def _hold(fakebd, bead, *, status="open", reason="intake-hold: external report, never work"):
+    fakebd.gates.append(
+        {
+            "id": f"g{len(fakebd.gates)}",
+            "status": status,
+            "description": f"Ad-hoc gate blocking {bead}\n\nReason: {reason}",
+            "await_type": "human",
+        }
+    )
+    return fakebd.gates[-1]["id"]
+
+
+def test_claim_refuses_a_held_external_report_and_takes_nothing(hive, fakebd, capsys):
+    fakebd.seed("mr-7", title="imported report")
+    gate = _hold(fakebd, "mr-7")
+
+    with pytest.raises(typer.Exit):
+        work.claim(bead="mr-7", as_="dev/dev", hive="myrepo")
+
+    err = capsys.readouterr().err
+    assert "mr-7 is an external report held by" in err and gate in err
+    assert "never work" in err and "cannot be claimed" in err
+    assert not fakebd.did("update", "mr-7", "--claim")  # no lease, no worktree
+
+
+def test_assign_refuses_a_held_external_report_too(hive, fakebd, capsys):
+    fakebd.seed("mr-7", title="imported report")
+    _hold(fakebd, "mr-7")
+
+    with pytest.raises(typer.Exit):
+        work.assign(bead="mr-7", to="dev/dev", as_="disp/lead", hive="myrepo")
+
+    assert "cannot be claimed" in capsys.readouterr().err
+    assert not fakebd.did("assign", "mr-7", "dev/dev")
+
+
+def test_the_hold_refusal_names_only_the_held_bead_and_ignores_other_gates(hive, fakebd):
+    """A review gate, a resolved hold and a hold on a sibling do not stop a claim."""
+    fakebd.seed("mr-7", title="ordinary work")
+    fakebd.seed("mr-8", title="held report")
+    _hold(fakebd, "mr-7", reason="bh:review abc1234")
+    _hold(fakebd, "mr-7", status="closed")  # resolved: the report was closed through the store
+    _hold(fakebd, "mr-8")
+    _hold(fakebd, "mr-70")  # the match is anchored: mr-70's hold is not mr-7's
+
+    work.claim(bead="mr-7", as_="dev/dev", hive="myrepo")
+
+    assert fakebd.did("update", "mr-7", "--claim")
+
+
+def test_a_hive_with_no_hold_pays_one_gate_read_and_claims_as_before(hive, fakebd):
+    fakebd.seed("mr-7", title="ordinary work")
+
+    work.claim(bead="mr-7", as_="dev/dev", hive="myrepo")
+
+    assert fakebd.did("update", "mr-7", "--claim")
+    assert fakebd.did("gate", "list")
+
+
 def test_finish_lands_molecule_like_merge_molecule(hive, fakebd):
     """finish <epic> is the epic-only alias of `merge --molecule`: lands the assembled molecule as
     one bubble and closes the epic."""
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
     fakebd.beads["mr-1"]["issue_type"] = "epic"  # finish guards issue_type == epic
     work.finish(epic="mr-1", hive="myrepo")
     assert (
@@ -6074,7 +6494,7 @@ def test_finish_lands_molecule_like_merge_molecule(hive, fakebd):
 
 
 def test_finish_one_shot_override_is_molecule_phase_and_exact_container(hive, fakebd, capsys):
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
     fakebd.beads["mr-1"]["issue_type"] = "epic"
     branch = "wt/bead/epic/mr-1"
     sha = worktree._branch_sha(config.managed_repos(config.load())[0], branch)
@@ -6105,27 +6525,25 @@ def test_finish_rejects_non_epic(hive, fakebd):
         work.finish(epic="mr-5", hive="myrepo")
 
 
-def test_validation_mode_gates_molecule_clean_checkouts(hive, fakebd, monkeypatch):
+@pytest.mark.parametrize(("mode", "expected"), [("relaxed", 1), ("loose", 0), ("conservative", 2)])
+def test_validation_mode_gates_molecule_clean_checkouts(hive, fakebd, monkeypatch, mode, expected):
     """relaxed runs exactly the assembled-mol pre-land check (1 clean_checkout); loose skips even
     that (0); conservative adds the post-land re-test (2). Asserts mode gating at the molecule
     boundary without depending on validate outcome (config validate_cmd is `true`). Molecule lands
-    in every mode."""
-    seen = []
+    in every mode. Each mode lands its own copy of the worker's templated molecule (bh-gb56v)."""
+    epic = "mr-1"
+    _restored_two_bead_molecule(hive, fakebd, epic)  # setup ran its own validations
+    seen = []  # count only the molecule-land boundary
     real_cc = worktree.clean_checkout
     monkeypatch.setattr(
         worktree,
         "clean_checkout",
         lambda entry, branch, cmd, **kw: seen.append(branch) or real_cc(entry, branch, cmd, **kw),
     )
-
-    for mode, expected in (("relaxed", 1), ("loose", 0), ("conservative", 2)):
-        epic = f"mr-{mode}"
-        _land_two_bead_molecule(hive, fakebd, epic)  # setup runs its own validations
-        monkeypatch.setattr(config, "validation_mode", lambda cfg, entry, m=mode: m)
-        seen.clear()  # count only the molecule-land boundary
-        work.merge(bead=epic, hive="myrepo", molecule=True)
-        assert len(seen) == expected, f"{mode}: {seen}"
-        assert fakebd.beads[epic]["status"] == "closed"
+    monkeypatch.setattr(config, "validation_mode", lambda cfg, entry, m=mode: m)
+    work.merge(bead=epic, hive="myrepo", molecule=True)
+    assert len(seen) == expected, f"{mode}: {seen}"
+    assert fakebd.beads[epic]["status"] == "closed"
 
 
 def test_validation_mode_per_point_entrypoint(hive, fakebd, monkeypatch):
@@ -6160,7 +6578,7 @@ def test_merge_molecule_revalidates_and_rolls_back_when_main_went_stale_red(hive
     hive.cfg_path.write_text(
         CONFIG_YAML.replace('validate_cmd: "true"', 'validate_cmd: "test ! -f main_advance.txt"')
     )
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
 
     # a concurrent commit lands directly on main AFTER the molecule forked → stale. (The bead
     # merges parked the clone on wt/bead/epic/mr-1, so check out main first or it poisons the mol.)
@@ -6186,7 +6604,7 @@ def test_merge_molecule_does_not_rewrite_shared_main_on_postland_red(hive, fakeb
     hive.cfg_path.write_text(
         CONFIG_YAML.replace('validate_cmd: "true"', 'validate_cmd: "test ! -f main_advance.txt"')
     )
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
 
     # main moves AND becomes shared (pushed → has an upstream). Check out main first: the bead
     # merges parked the clone on wt/bead/epic/mr-1.
@@ -6429,7 +6847,7 @@ def test_merge_molecule_lands_and_auto_closes_adopted_origin_report(hive, fakebd
     """Regression: an adopted origin report linked child-of the epic is
     PROVENANCE, not molecule work. It must NOT gate the land while still open, and it auto-closes
     WITH the molecule — so a report->promote->adopt->file->finish loop can actually land."""
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
     # An open origin report hangs off the epic as an adopted-provenance child (still open on land).
     fakebd.seed("mr-1.rpt", title="origin report", parent="mr-1", labels=["intake:promoted"])
     assert fakebd.beads["mr-1.rpt"]["status"] == "open"
@@ -6445,6 +6863,102 @@ def test_merge_molecule_lands_and_auto_closes_adopted_origin_report(hive, fakebd
     # the origin report auto-closed on land (rides the epic to completion — the jf5k/jey0 intent)
     assert fakebd.beads["mr-1.rpt"]["status"] == "closed"
     assert fakebd.did("close", "mr-1.rpt", "--reason", "adopted epic mr-1 landed")
+
+
+# ---- bh-l1m3p: origin: is provenance; binding + intake: disposition carry the role -------------
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ["intake:accepted", "origin:report"],  # accepted in place: the report IS the work
+        ["origin:backfill", "source:planning"],  # backfill D1: provenance, work
+    ],
+)
+def test_merge_molecule_refuses_open_work_child_whatever_its_origin(hive, fakebd, capsys, labels):
+    """An OPEN work child blocks the land even when it carries an `origin:` label: before
+    bh-l1m3p the completeness guard read `origin:` as "adopted report" and let the molecule land
+    without that work, then plain-closed it as provenance."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.seed("mr-1.acc", title="accepted report", parent="mr-1", labels=labels)
+    main_before = _git("rev-parse", "main", cwd=hive.main).stdout.strip()
+    capsys.readouterr()
+
+    with pytest.raises(typer.Exit):
+        work.merge(bead="mr-1", hive="myrepo", molecule=True)
+
+    assert "open child issue(s): mr-1.acc" in capsys.readouterr().err
+    assert _git("rev-parse", "main", cwd=hive.main).stdout.strip() == main_before
+    assert fakebd.beads["mr-1.acc"]["status"] == "open"
+    assert fakebd.beads["mr-1"]["status"] != "closed"
+
+
+def test_merge_molecule_open_tracking_report_child_does_not_gate_the_land(hive, fakebd):
+    """A bound report that tracks separate work (`accept --work`: intake:accepted + binding) is a
+    report, not work, even hung child-of the epic: it never gates the land and is never
+    plain-closed by it (bh-p28yo)."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.seed(
+        "mr-1.trk",
+        title="tracking report",
+        parent="mr-1",
+        labels=["intake:accepted", "origin:github"],
+        metadata={"intake.source": "{}"},
+    )
+
+    work.merge(bead="mr-1", hive="myrepo", molecule=True)
+
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+    assert fakebd.beads["mr-1.trk"]["status"] == "open"
+
+
+@pytest.mark.parametrize(
+    ("labels", "valid"),
+    [
+        (["intake:accepted", "origin:report"], True),  # bh-c5nhv: accepted in place is a child
+        (["origin:backfill", "source:planning"], True),  # backfill D1
+        (["intake:promoted", "origin:report"], False),  # adopted report: never a work child
+    ],
+)
+def test_epic_history_policy_classifies_child_by_role_not_origin(
+    hive, fakebd, capsys, labels, valid
+):
+    """bh-c5nhv: a merged child that is an intake report accepted in place (it keeps
+    `origin:report`) is a direct work child, so its bead bubble is accounted for. Only a report
+    role (here `intake:promoted`) drops it, and then the bubble names a non-child."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.beads["mr-1.1"]["labels"] = [*fakebd.beads["mr-1.1"].get("labels", []), *labels]
+    capsys.readouterr()
+
+    work.show(bead="mr-1", view=["log"], json_out=True, hive="myrepo")
+
+    policy = json.loads(capsys.readouterr().out)["history_policy"]
+    assert policy["valid"] is valid, policy["errors"]
+    if not valid:
+        assert any("names non-child mr-1.1" in error for error in policy["errors"])
+
+
+def test_merge_molecule_never_plain_closes_a_bound_adopted_report(hive, fakebd, capsys):
+    """bh-p28yo: a BOUND report (intake.source) hanging child-of the epic is not closed by the
+    landing's plain `bd close` (that would skip the held close, reply and issue close); an
+    unbound sibling still is. The bound report stays open and the operator is warned."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.seed("mr-1.rpt", title="native", parent="mr-1", labels=["intake:promoted"])
+    fakebd.seed(
+        "mr-1.bnd",
+        title="bound",
+        parent="mr-1",
+        labels=["intake:promoted"],
+        metadata={"intake.source": "{}"},
+    )
+
+    work.merge(bead="mr-1", hive="myrepo", molecule=True)
+
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+    assert fakebd.beads["mr-1.rpt"]["status"] == "closed"
+    assert fakebd.beads["mr-1.bnd"]["status"] == "open"
+    assert not fakebd.did("close", "mr-1.bnd", "--reason", "adopted epic mr-1 landed")
+    assert "mr-1.bnd is bound to an external issue" in capsys.readouterr().err
 
 
 # ---- resume ----------------------------------------------------------------
@@ -6544,6 +7058,103 @@ def test_assign_warns_but_proceeds_on_push_failure(hive, fakebd, capsys):
     err = capsys.readouterr().err
     assert "state push failed" in err
     assert "connection refused" in err
+
+
+def _background_state_push(hive, monkeypatch):
+    """Opt the hive into `work.state_push: background` and record spawns instead of forking."""
+    from beadhive import state_push
+
+    hive.cfg_path.write_text(CONFIG_YAML.replace("work:\n", "work:\n  state_push: background\n", 1))
+    spawned = []
+
+    def spawn(main, actor, message, **_kwargs):
+        spawned.append((Path(main), actor, message))
+        return hive.root / "state-push.log"
+
+    monkeypatch.setattr(state_push, "spawn", spawn)
+    return spawned
+
+
+def test_assign_hands_the_state_push_to_a_background_child_when_configured(
+    hive, fakebd, monkeypatch, capsys
+):
+    """`work.state_push: background` (bh-ez4hp4): assign never runs `bd dolt push` inline (its
+    pre-push fsck is minutes on a large store); it starts the coalescing child and moves on."""
+    spawned = _background_state_push(hive, monkeypatch)
+    fakebd.seed("mr-35", title="t")
+
+    work.assign(bead="mr-35", to="dev/carol", as_="disp/lead", hive="myrepo")
+
+    assert fakebd.beads["mr-35"]["assignee"] == "dev/carol"
+    assert fakebd.did("dolt", "commit", "assign mr-35 -> dev/carol")  # committed inline
+    assert not fakebd.did("dolt", "push")
+    assert spawned == [(hive.main, "disp/lead", "assign mr-35 -> dev/carol")]
+    assert "push continues in the background" in capsys.readouterr().out
+
+
+def test_assign_pushes_inline_when_the_background_child_cannot_start(
+    hive, fakebd, monkeypatch, capsys
+):
+    """A spawn failure never fails a verb whose mutation already landed: warn, push inline."""
+    from beadhive import state_push
+
+    _background_state_push(hive, monkeypatch)
+
+    def broken(*_a, **_k):
+        raise FileNotFoundError(2, "No such file or directory", "/proc/bh-nope/logs")
+
+    monkeypatch.setattr(state_push, "spawn", broken)
+    fakebd.seed("mr-38", title="t")
+
+    work.assign(bead="mr-38", to="dev/carol", as_="disp/lead", hive="myrepo")
+
+    assert fakebd.beads["mr-38"]["assignee"] == "dev/carol"
+    assert fakebd.did("dolt", "push")
+    assert "background state push could not start" in capsys.readouterr().err
+
+
+def test_submit_pushes_inline_when_the_background_child_cannot_start(
+    hive, fakebd, monkeypatch, capsys
+):
+    from beadhive import state_push
+
+    fakebd.seed("mr-39", title="t")
+    work.claim(bead="mr-39", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-39"), "feat: x")
+    _background_state_push(hive, monkeypatch)
+    monkeypatch.setattr(state_push, "spawn", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+
+    work.submit(bead="mr-39", hive="myrepo")
+
+    assert fakebd.states["mr-39"]["review"] == "pending"
+    assert fakebd.did("dolt", "push")
+    assert "background state push could not start" in capsys.readouterr().err
+
+
+def test_submit_hands_the_state_push_to_a_background_child_when_configured(
+    hive, fakebd, monkeypatch
+):
+    fakebd.seed("mr-36", title="t")
+    work.claim(bead="mr-36", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-36"), "feat: x")
+    spawned = _background_state_push(hive, monkeypatch)
+
+    work.submit(bead="mr-36", hive="myrepo")
+
+    assert fakebd.states["mr-36"]["review"] == "pending"
+    assert not fakebd.did("dolt", "push")
+    assert [message.split(" @ ")[0] for _main, _actor, message in spawned] == ["submit mr-36"]
+
+
+def test_assign_pushes_inline_by_default(hive, fakebd, monkeypatch):
+    from beadhive import state_push
+
+    monkeypatch.setattr(state_push, "spawn", lambda *a: pytest.fail("sync must not spawn"))
+    fakebd.seed("mr-37", title="t")
+
+    work.assign(bead="mr-37", to="dev/carol", as_="disp/lead", hive="myrepo")
+
+    assert fakebd.did("dolt", "push")
 
 
 def test_submit_warns_but_proceeds_on_push_failure(hive, fakebd, capsys):
@@ -7515,7 +8126,7 @@ def test_merge_group_refuses_a_stray_positional_instead_of_dropping_it(hive, fak
 
 def test_review_molecule_aggregates_intent_and_change(hive, fakebd, capsys):
     """Molecule review: epic brief + every child's acceptance + the container change vs main."""
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
     fakebd.beads["mr-1"]["title"] = "the epic"
     fakebd.beads["mr-1.1"]["acceptance_criteria"] = "accept one"
     fakebd.beads["mr-1.2"]["acceptance_criteria"] = "accept two"
@@ -8102,7 +8713,7 @@ def test_merge_molecule_records_the_landing_bubble_onto_the_epic(hive, fakebd):
     """The --molecule path: each child bead already recorded its own merge-commit sha when it
     landed onto the container (single-bead `_merge_bead`); the final molecule land additionally
     records the OUTER `--no-ff` bubble sha onto the epic itself, not onto the children again."""
-    _land_two_bead_molecule(hive, fakebd, "mr-1")
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
     for bid in ("mr-1.1", "mr-1.2"):
         assert len(_linkage(fakebd, bid)) == 2  # each child's own branch + child-merge commit
 
@@ -8140,10 +8751,24 @@ class _StubLocalLoop:
         return []
 
 
+def _seat_programs(directory: Path, names) -> Path:
+    """Executable stand-ins for seat programs, so `bh work loop`'s pre-claim check finds them
+    (bh-hywm7). Never run: the loop under test is a stub."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        program = directory / name
+        program.write_text("#!/bin/sh\nexit 99\n")
+        program.chmod(0o755)
+    return directory
+
+
 @pytest.fixture
-def stub_localloop(monkeypatch):
+def stub_localloop(monkeypatch, tmp_path):
     from beadhive import localloop
 
+    roles = set(localloop.ROLE_FOR_ACTION.values())
+    seats = _seat_programs(tmp_path / "seat-bin", [f"bh-{role}" for role in roles])
+    monkeypatch.setenv("PATH", f"{seats}{os.pathsep}{os.environ.get('PATH', '')}")
     _StubLocalLoop.instances = []
     monkeypatch.setattr(localloop, "LocalLoop", _StubLocalLoop)
     return _StubLocalLoop
@@ -8171,17 +8796,20 @@ def test_loop_without_dry_run_passes_through_the_requested_pass_count(hive, fake
     assert loop.run_calls == [{"max_passes": 3}]
 
 
-def test_loop_seat_binary_overrides_the_configured_role_binary(hive, fakebd, stub_localloop):
+def test_loop_seat_binary_overrides_the_configured_role_binary(
+    hive, fakebd, stub_localloop, tmp_path
+):
+    seat = _seat_programs(tmp_path / "harness", ["stub_seat.py"]) / "stub_seat.py"
     work.loop(
         epic="mr-1",
         as_="",
         hive="myrepo",
         passes=1,
         as_json=True,
-        seat_binary="/path/to/stub_seat.py",
+        seat_binary=str(seat),
     )
 
-    assert stub_localloop.instances[-1].kwargs["seat_command"] == "/path/to/stub_seat.py"
+    assert stub_localloop.instances[-1].kwargs["seat_command"] == str(seat)
 
 
 def test_loop_without_seat_binary_keeps_the_configured_role_binary(hive, fakebd, stub_localloop):
@@ -8191,7 +8819,7 @@ def test_loop_without_seat_binary_keeps_the_configured_role_binary(hive, fakebd,
 
 
 def test_baml_required_loop_consumes_descriptor_and_injects_qualified_contexts(
-    hive, fakebd, stub_localloop, monkeypatch
+    hive, fakebd, stub_localloop, monkeypatch, tmp_path
 ):
     from beadhive import localloop, role_execution, source_descriptors
 
@@ -8211,11 +8839,15 @@ def test_baml_required_loop_consumes_descriptor_and_injects_qualified_contexts(
         ),
     )
 
+    qualified = _seat_programs(
+        tmp_path / "qualified", [f"bh-{role}-codex" for role in localloop.ROLE_FOR_ACTION.values()]
+    )
+
     def plan(role, harness, *_args, **_kwargs):
         provider = "codex"
         return SimpleNamespace(
             artifact=SimpleNamespace(
-                binary=Path(f"/qualified/bh-{role}-{provider}"),
+                binary=qualified / f"bh-{role}-{provider}",
                 provider=provider,
                 manifest_digest="sha256:" + "a" * 64,
             )
@@ -8237,7 +8869,7 @@ def test_baml_required_loop_consumes_descriptor_and_injects_qualified_contexts(
     factory = stub_localloop.instances[-1].kwargs["launch_context"]
     for role in set(localloop.ROLE_FOR_ACTION.values()):
         context = factory(role)
-        assert context.command == f"/qualified/bh-{role}-codex"
+        assert context.command == str(qualified / f"bh-{role}-codex")
         assert context.hive == "github/myorg/myrepo"
         assert context.run_identity("mr-1.2").bead == "mr-1.2"
 
@@ -8279,3 +8911,247 @@ def test_baml_required_loop_refuses_invalid_artifact_before_loop_or_claim(
 
     assert stub_localloop.instances == []
     assert not fakebd.did("update", "--claim")
+
+
+def test_loop_refuses_a_missing_seat_program_before_the_loop_or_any_claim(
+    hive, fakebd, stub_localloop, monkeypatch, tmp_path, capsys
+):
+    """GitHub issue 39 (bh-hywm7): the default `bh-{role}` with no such program on PATH. The
+    loop is never built, so no pass runs: no claim, no reclaim, no worktree, no bead write."""
+    monkeypatch.setenv("PATH", f"{tmp_path / 'no-seats'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    with pytest.raises(typer.Exit) as exited:
+        work.loop(epic="mr-1", as_="", hive="myrepo", passes=1, as_json=True)
+
+    assert exited.value.exit_code == 1
+    assert stub_localloop.instances == []
+    assert not fakebd.did("update", "--claim")
+    err = capsys.readouterr().err
+    for role in ("dispatcher", "developer", "merger", "reviewer"):
+        assert f"✗ seat_program_missing: the {role} seat program 'bh-{role}'" in err
+    assert "work.dispatch.seat_command" in err and "beadhive/baml-harness" in err
+
+
+@pytest.fixture
+def dispatch_sink(tmp_path, monkeypatch):
+    """`BH_DISPATCH_LOG_SINK` as `bh host dispatch` sets it for a loop child, with the file
+    handler `impl_loop` adds removed again afterwards."""
+    import logging
+
+    sink = tmp_path / "dispatch.jsonl"
+    monkeypatch.setenv("BH_DISPATCH_LOG_SINK", str(sink))
+    root = logging.getLogger()
+    before = list(root.handlers)
+    yield sink
+    for handler in [h for h in root.handlers if h not in before]:
+        root.removeHandler(handler)
+        handler.close()
+
+
+def test_a_startup_seat_refusal_reaches_the_dispatch_sink_without_the_template(
+    hive, fakebd, stub_localloop, monkeypatch, tmp_path, capsys, dispatch_sink
+):
+    """`bh host dispatch` discards a loop child's stderr: the refusal must be in the sink. The
+    template (here a `--seat-binary` with a fake credential) appears in neither."""
+    secret = "FAKESECRET-loop-7a1"
+    monkeypatch.setenv("PATH", f"{tmp_path / 'no-seats'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    with pytest.raises(typer.Exit):
+        work.loop(
+            epic="mr-1",
+            as_="",
+            hive="myrepo",
+            passes=1,
+            as_json=True,
+            seat_binary=f"bh-missing-seat --api-key {secret}",
+        )
+
+    records = [json.loads(line) for line in dispatch_sink.read_text().splitlines()]
+    refused = [r for r in records if r.get("event") == "seat_launch_refused"]
+    assert sorted(r["role"] for r in refused) == ["developer", "dispatcher", "merger", "reviewer"]
+    assert all(r["stage"] == "startup" and r["epic"] == "mr-1" for r in refused)
+    assert "'bh-missing-seat'" in refused[0]["reason"]
+    assert secret not in dispatch_sink.read_text()
+    assert secret not in capsys.readouterr().err
+
+
+def test_a_dry_run_loop_warns_about_a_missing_seat_program_and_goes_on(
+    hive, fakebd, stub_localloop, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("PATH", f"{tmp_path / 'no-seats'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    work.loop(epic="mr-1", as_="", hive="myrepo", passes=1, as_json=True, dry_run=True)
+
+    assert stub_localloop.instances[-1].run_calls == [{"max_passes": 1}]
+    assert "⚠ seat_program_missing: the developer seat program 'bh-developer'" in (
+        capsys.readouterr().err
+    )
+
+
+# ---- bh-3d3jb: phase profiles and the work.gate.model switch (attest-keys ADR 3.2/3.3) -----
+
+
+def _enable_gate(hive, gate: str, drift_check: str | None = '"true"'):
+    """Add a `work.gate` flow mapping (and optionally `work.attest.drift_check`) to the catalog
+    `_enable_test_attest_catalog` wrote."""
+    drift = f"    drift_check: {drift_check}\n" if drift_check is not None else ""
+    text = hive.cfg_path.read_text().replace(
+        "  attest:\n", f"  gate: {gate}\n  attest:\n{drift}", 1
+    )
+    hive.cfg_path.write_text(text)
+    config_store.clear_load_cache()
+
+
+_FAST_CHECK = "{model: keys, profiles: {check: fast}, subsets: {fast: [alpha]}}"
+
+
+def _phase_spy(monkeypatch) -> list:
+    """Record (phase, main_gate, legacy_cmd) for every selective run, then run it for real."""
+    seen: list = []
+    real = selective_validation.run
+
+    def spy(*args, **kwargs):
+        seen.append((kwargs.get("phase"), kwargs.get("main_gate", False), kwargs.get("legacy_cmd")))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(selective_validation, "run", spy)
+    return seen
+
+
+def test_keys_model_check_fast_profile_runs_only_the_subset(hive, fakebd, tmp_path, capsys):
+    log = tmp_path / "attest.log"
+    _enable_test_attest_catalog(hive, log)
+    _enable_gate(hive, _FAST_CHECK)
+    fakebd.seed("mr-301", title="t")
+    work.claim(bead="mr-301", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-301"), "feat: the change")
+    capsys.readouterr()
+
+    work.check(bead="mr-301", hive="myrepo")
+
+    assert log.read_text().splitlines() == ["alpha"]
+    out = capsys.readouterr().out
+    assert "alpha: ran green" in out
+    assert "beta: not required by check" in out
+    assert "paused: DISABLED" in out
+
+
+def test_keys_model_submit_without_a_profile_still_runs_every_key(hive, fakebd, tmp_path):
+    """Only `check` names a subset; `submit` falls back to `default`, itself `all`."""
+    log = tmp_path / "attest.log"
+    _enable_test_attest_catalog(hive, log)
+    _enable_gate(hive, _FAST_CHECK)
+    fakebd.seed("mr-302", title="t")
+    work.claim(bead="mr-302", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-302"), "feat: the change")
+
+    work.check(bead="mr-302", hive="myrepo")
+    work.submit(bead="mr-302", hive="myrepo")
+
+    assert log.read_text().splitlines() == ["alpha", "beta"]  # alpha reused, beta ran
+
+
+def test_legacy_model_ignores_profiles_and_runs_every_key(hive, fakebd, tmp_path, capsys):
+    log = tmp_path / "attest.log"
+    _enable_test_attest_catalog(hive, log)
+    _enable_gate(hive, "{profiles: {check: fast}, subsets: {fast: [alpha]}}", drift_check=None)
+    fakebd.seed("mr-303", title="t")
+    work.claim(bead="mr-303", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-303"), "feat: the change")
+    capsys.readouterr()
+
+    work.check(bead="mr-303", hive="myrepo")
+
+    assert log.read_text().splitlines() == ["alpha", "beta"]
+    assert "not required by" not in capsys.readouterr().out
+
+
+def test_keys_model_drift_runs_the_legacy_command_and_records_no_key_proof(
+    hive, fakebd, tmp_path, capsys
+):
+    log = tmp_path / "attest.log"
+    _enable_test_attest_catalog(hive, log)
+    _enable_gate(hive, _FAST_CHECK, drift_check='"false"')
+    legacy = json.dumps(f"sh -c 'echo legacy >> {log}'")
+    hive.cfg_path.write_text(
+        hive.cfg_path.read_text().replace('  validate_cmd: "true"\n', f"  validate_cmd: {legacy}\n")
+    )
+    config_store.clear_load_cache()
+    fakebd.seed("mr-304", title="t")
+    work.claim(bead="mr-304", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-304"), "feat: the change")
+    capsys.readouterr()
+
+    work.check(bead="mr-304", hive="myrepo")
+
+    assert log.read_text().splitlines() == ["legacy"]
+    captured = capsys.readouterr()
+    assert "attest catalog drift" in captured.out + captured.err
+    cfg = config.load()
+    entry, _main, target, _branch = worktree.locate(cfg, "myrepo", "mr-304")
+    sha = worktree.head_full_sha(target)
+    keys = selective_validation.attest_keys(selective_validation.config.attest_config(cfg, entry))
+    for key in keys:
+        verdict = validation_ledger.key_verdict(entry, sha, key, cfg=cfg)
+        assert verdict.state == validation_ledger.KeyVerdictState.ABSENT
+
+
+def test_single_bead_call_sites_pass_their_phase(hive, fakebd, tmp_path, monkeypatch):
+    _enable_test_attest_catalog(hive, tmp_path / "attest.log")
+    seen = _phase_spy(monkeypatch)
+    fakebd.seed("mr-305", title="t")
+    work.claim(bead="mr-305", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-305"), "feat: the change")
+
+    work.check(bead="mr-305", hive="myrepo")
+    work.submit(bead="mr-305", hive="myrepo")
+    work.review(bead="mr-305", run_validate=True, demo=False, view=["log"], hive="myrepo")
+    fakebd.resolve_review("mr-305")
+    work.merge(bead="mr-305", hive="myrepo", rm=False, molecule=False)
+
+    assert [(phase, main_gate) for phase, main_gate, _cmd in seen] == [
+        ("check", False),
+        ("submit", False),
+        ("review", False),
+        ("merge", True),  # onto the integration branch: merge-main resolves first, as today
+    ]
+    assert all(cmd == "true" for _phase, _main, cmd in seen)  # each site's legacy command
+
+
+def test_batch_and_molecule_call_sites_pass_their_phase(hive, fakebd, tmp_path, monkeypatch):
+    _enable_test_attest_catalog(hive, tmp_path / "attest.log")
+    seen = _phase_spy(monkeypatch)
+    fakebd.seed("mr-1", title="epic", issue_type="epic")
+    _claim_and_commit_batch(hive, fakebd)
+
+    work.submit(bead="", group="mr-1.1,mr-1.2", hive="myrepo")
+    fakebd.resolve_review("mr-1.1")
+    work.merge(bead="", group="mr-1.1,mr-1.2", hive="myrepo")
+    work.finish(epic="mr-1", hive="myrepo")
+
+    assert [(phase, main_gate) for phase, main_gate, _cmd in seen] == [
+        ("submit", False),
+        ("merge", False),
+        ("molecule", False),
+    ]
+
+
+def test_keys_model_merge_main_profile_wins_onto_main(hive, fakebd, tmp_path, capsys):
+    log = tmp_path / "attest.log"
+    _enable_test_attest_catalog(hive, log)
+    _enable_gate(
+        hive,
+        "{model: keys, profiles: {merge: [alpha], merge-main: [beta], submit: [alpha]}}",
+    )
+    fakebd.seed("mr-306", title="t")
+    work.claim(bead="mr-306", as_="", hive="myrepo")
+    _commit(_wt(hive, "mr-306"), "feat: the change")
+    work.submit(bead="mr-306", hive="myrepo")
+    fakebd.resolve_review("mr-306")
+    capsys.readouterr()
+
+    work.merge(bead="mr-306", hive="myrepo", rm=False, molecule=False)
+
+    out = capsys.readouterr().out
+    assert "alpha: not required by merge" in out
+    assert "beta: " in out and "beta: not required" not in out

@@ -404,7 +404,7 @@ Read-only surfaces:
 - `bh hq authority status` reports `mode` and its source, plus `expires_at`, `expires_in_s`,
   `expires_in`, `revision`, `config_bound` and `expiring_soon`. It works on a runtime host and
   with `BH_HQ_OPERATOR_SETTINGS`, on the SQL and Git backends, and still reports once the
-  authority has expired.
+  authority has expired. It also reports [whether the head is signed](#authority-signed).
 - `bh hq authority check` (floor from `--min-remaining` or `BH_HQ_AUTHORITY_MIN_REMAINING`)
   exits non-zero, with the exact rebind command, when an expiring authority is expired, not
   bound to the latest config head, or has less than the floor left. It exits 0 when healthy. In
@@ -418,6 +418,36 @@ Read-only surfaces:
 - `bh doctor` reports the mode, and an `HQ authority expiry` section: WARN inside the lead time,
   FAIL when expired or config-unbound.
 
+#### Is the head signed? {#authority-signed}
+
+`bh hq authority status` reports on the head it prints in `revision`. Run it before and after a
+signed publication:
+
+| Field | Meaning |
+|---|---|
+| `signed` | `true` only when this command **verified** the head's operator signature against this host's pinned operator key. A signature that is merely present is `false`. |
+| `signature_status` | `verified` (the only `signed: true` value), or why not (below). |
+| `signer_fingerprint` | The `SHA256:...` fingerprint of the key that made the signature, or `null` unless `verified`. |
+
+| `signature_status` when `signed` is `false` | Meaning |
+|---|---|
+| `unsigned` | The head carries the key-less `unsigned:trusted` marker. |
+| `invalid` | A signature is present and does not verify under the pinned key: another key signed it, or the signed record differs. |
+| `no_pinned_key` | This host pins no usable operator key, so nothing was checked. Set `hq.api.operator_public_key` (`hq.route: api`) or `hq.sql.runtime_operator_public_key` (SQL). |
+| `unavailable` | The check could not be completed, for example a failed read or a head that moved on the api route. Run `status` again. |
+| `unsupported_backend` | A Git HQ, where `status` has no head-signature check. It does not mean the head is unsigned. |
+
+- The check does not depend on the authority mode. A trusted host reports `signed: false` for the
+  unsigned head that key-less publication leaves, and verifies a signed head as any host does.
+- An Ed25519 signature does not name its signer, so the fingerprint is known only when the
+  signature verifies. For any other signer it is `null`; the pinned key's fingerprint is never
+  shown in its place.
+- On the SQL route the signature is read from the committed row at `revision`. On `hq.route: api`
+  it is verified from `GET /authority`, and the verdict counts only if that read still has the
+  head and state `status` printed.
+- A host in `signed` mode still refuses to read an unsigned or wrongly signed authority: `status`
+  then exits non-zero and prints no JSON. Treat that as not signed.
+
 ### Rebind {#authority-rebind}
 
 `bh hq authority rebind [--expected-revision N] --operator-key <key> --confirm` re-signs the
@@ -427,6 +457,186 @@ non-expiring one, and as the step that moves a fleet back to signed. `bh hq auth
 a **deprecated alias** that prints a deprecation line. `rebind` is a value of the existing
 `action` argument of the `hq.authority` operation, so the operation catalog and wire contract
 are unchanged.
+
+**Re-binding a frame grant (`--frame`, SQL HQ, `bh-2chzr`).** A plain rebind keeps every frame
+grant's `config_revision`, so it never re-admits a frame to a changed hive policy. A grant whose
+revision differs from the hive's signed `frame_policy.config_revision` cannot take that hive's
+lease: adopt refuses with "signed frame policy is not bound to this frame's active grant", the
+receiver and the placement director refuse it too, and `bh host eligible --hive <prefix>`
+reports it as the failing predicate `hive_policy_bound` (with both revisions and the repair).
+The repair is
+
+```sh
+bh hq authority rebind --frame <frame> --expected-revision <R> --operator-key <key> --confirm
+```
+
+which rebinds as above and also sets that frame's active and candidate grant `config_revision`
+to the revision the current config's `managed_repos[].frame_policy` entries carry. It refuses,
+publishing nothing, when no hive has a frame policy or when hives carry different revisions
+(align them in `fleet.yaml` first). Only the revision changes: holder, instance, key, epoch and
+audience stay, so the frame keeps its incarnation and replay floor. A signed-liveness frame's
+next heartbeat carries the new revision; until it lands (one beat interval) its older beats no
+longer verify. In trusted mode `--operator-key` may be omitted; signed mode still requires it.
+Git HQ refuses `--frame`: re-grant the frame with `bh hq authority grant`.
+
+**The frame's principal (`bh-vjfwrc`, `bh-fkuzyn`).** A frame's SQL principal
+(`frame_<hash>`) is **minted once, when its incarnation is admitted and registered**, as a hash
+over the grant's authority fields at that moment (`sql_principal`, `config_revision` included),
+and is **persisted in `hq_principal_registry`**. It is not a function of the current grant: a
+`--frame` rebind moves the grant's `config_revision`, so the name the grant *derives* changes,
+but the incarnation keeps the principal it was registered under. Readers resolve it from the
+registry by the incarnation key (frame, holder, instance, epoch, signer). What the operator has
+to do depends on the hq-service release:
+
+- **hq-service v0.1.9 and later (`bh-hq-2n6v`, "mint once").** `GET /eligibility/{frame}`
+  returns the registered principal, and its `route` names the registry row's carrier, signer
+  fingerprint and `instance_ref`. bh 0.44.2 and later (`bh-fkuzyn`) takes the frame's session
+  principal from that response, after checking it against the verified grant: the served grant
+  is the signed one (frame and holder), the epoch is the grant's, the route's signer is the
+  granted key and its instance is the grant's instance (a mismatch is `identity_mismatch`; a
+  null route is `unprovisioned_principal`, as before). A route without `instance_ref` (v0.1.7,
+  v0.1.8) is not registry-bound, so there the served principal must still be the derived one,
+  exactly as before. bh derives a principal with
+  `sql_principal` only to name a NEW incarnation (`register_incarnation`, `bh host join`). A
+  frame rebind's plan lists `summary.principals_kept` (`[{slot, epoch, principal}]`, each routed
+  slot's registered principal) and no `routes_carried`; it writes no registry or live row.
+  bh therefore neither refuses the rebind nor asks for a Gateway edit: **the frame's Gateway
+  binding (`hq-authn.json`) stays valid.** The plan and the apply print what was kept, and when
+  the rebound grant derives another name than the kept one they remind you that a frame still
+  on bh older than 0.44.2 re-derives its principal and is refused `unprovisioned_principal`
+  until it is upgraded. A route an older hq-service left under its first principal (a v0.1.7
+  rebind) is found there without a repair rebind.
+- **hq-service v0.1.8 (`bh-hq-c9s`, Option B).** The rebind carries the frame's registry route
+  and its liveness rows to the newly derived principal in the same commit as the authority, and
+  lists them in the plan's `summary.routes_carried`. If it cannot (a legacy signed-inbox route,
+  the new principal already registered, or a service account without `UPDATE` on
+  `hq_principal_registry`), it refuses `rebind_would_orphan_route` and writes nothing; bh prints
+  the reason and what to do. Re-running the frame rebind on such a service also repairs a frame
+  an older hq-service already orphaned. **Upgrade note:** v0.1.8's operator publication account
+  needs `UPDATE` on `hq_principal_registry` in the runtime database; v0.1.9 needs none. The
+  principal changes, so **re-point the frame's Gateway binding (`hq-authn.json`) to
+  `principal_after`** after the apply; the apply prints `principal_before` / `principal_after`
+  in its JSON and this instruction on stderr, so it is seen without `--plan` too. A frame on bh
+  0.44.2 or later follows the carried name through eligibility as well.
+- **Older hq-service (no `principals_kept`, no `routes_carried`).** bh refuses a frame rebind
+  that renames, or may rename, any granted slot's principal before anything is signed, instead
+  of orphaning the frame: upgrade hq-service (to v0.1.9) first. Each slot is judged by its own
+  revision (a candidate behind an already-rebound active is read from the current authority;
+  when that read fails the slot counts as changing). bh cannot see the registry, so such a
+  service is refused even for a slot with no route to orphan, such as a candidate not yet
+  admitted; that over-refusal is deliberate and safe.
+- **Direct-SQL route (`bh-hdx4c7`).** The direct-SQL frame never derived its principal after
+  admission and `bh-fkuzyn` leaves it as it is: the derived name is used once, at admission, to
+  name the frame's account (`'<principal>'@'<frame address>'`), its `hq_principal_registry` row
+  and its `frame_<principal>_<epoch>_session` / `_evidence` tables. After that the frame logs in
+  as that account, its registry row is found by the authenticated account (`route_at`) and
+  matched to the grant by holder, instance, epoch and key, and the director's failover reads the
+  registry the same way, which is the registry read hq-service v0.1.9 does too. The SQL route's
+  frame rebind publishes the authority and never touches the registry. But an SQL operator host
+  cannot tell which hq-service (if any) fronts the same registry, nor which bh its api frames
+  run, and hq-service v0.1.8 and frames on bh older than 0.44.2 key a frame by the derived name.
+  So the SQL route still refuses a frame rebind that changes a granted slot's derived principal
+  (`rebind_changes_derived_principal`, bh's own code; nothing published), naming both principals.
+  Where the fleet runs hq-service, rebind the frame from an `hq.route: api` operator host instead
+  (above): on v0.1.9 nothing else is needed, on v0.1.8 re-point its Gateway binding.
+  **SQL-only fleets:** if no frame of this HQ is served through hq-service, assert that for the
+  one invocation with `BH_HQ_REBIND_SQL_ONLY_FLEET=1 bh hq authority rebind --frame <frame>
+  ...`. The rebind then publishes and only the grant's `config_revision` moves: the frame keeps
+  its provisioned account, grants, registry row and session/evidence tables, needs no new
+  credential, and keeps renewing its session row and stays eligible. The provisioned name then
+  differs from the derived one, so **a frame rebound this way can move to `hq.route: api` only
+  against hq-service v0.1.9 or later** (with bh 0.44.2 or later on the frame), which finds it by
+  incarnation; v0.1.8 would look it up by the derived name. The opt-in is an environment
+  variable, not a flag, so the published wire catalog is unchanged in a patch release.
+  Re-running the rebind is safe, including on a grant an earlier rebind already moved: a rebind
+  that changes no derived principal publishes without the opt-in and leaves the frame's route
+  alone. `bh hq authority release-upgrade check` names the incarnation's registered principal
+  (and its tables), not the derived one. When more than one registry row matches the incarnation
+  (only possible on a hand-edited registry missing its UNIQUE `incarnation` key), `check` keeps
+  the derived principal and adds `ambiguous_registered_principals` listing the candidates. A
+  rebind that moves the derived principal prints a stderr reminder that the frame keeps its
+  provisioned principal.
+
+`bh host eligible --hive`'s `hive_policy_bound` repair carries this as `repair_caveat`, and the
+fleet-config publish fence notice prints it as its `caution:` line.
+
+**Deploy order for "mint once" (`bh-fkuzyn`, hq-service `bh-hq-2n6v`).**
+
+1. Deploy **hq-service v0.1.9** (every replica that serves operator applies together; do not run
+   v0.1.8 and v0.1.9 apply replicas side by side, since v0.1.8 carries a rebound frame's route
+   to the re-derived name and v0.1.9 keeps it; reads are safe on either).
+2. Install **this bh (0.44.2 or later) on every frame and operator host**. A bh 0.44.1 or older
+   frame re-derives its principal from its current grant, so after a principal-changing rebind
+   it calls under a name nothing routes (`unprovisioned_principal`). A bh 0.44.1 or older
+   operator host refuses such a rebind against v0.1.9 (its plan has no `routes_carried`) and
+   tells you to upgrade hq-service to v0.1.8, which is wrong for v0.1.9: upgrade bh instead, and
+   do not work around that refusal while any frame runs 0.44.1 or older.
+3. Only then apply **principal-changing frame rebinds** (`bh hq authority rebind --frame`). No
+   Gateway binding edit follows.
+
+**Previewing a rebind (`--plan`, `hq.route: api`, `bh-hb75g`).** `bh hq authority rebind
+--plan [--frame <frame>] [--duration ...]` prints hq-service's rebind plan and writes nothing; it
+needs no `--confirm` and no `--operator-key`. The JSON shows the authority head the plan was made
+at (`revision`), the `next_revision`, `config_moved` and a `summary` with `config_head_before` /
+`config_head_after` and, with `--frame`, the grant's `config_revision_before` /
+`config_revision_after` and either `principals_kept` (hq-service v0.1.9, `bh-hq-2n6v`) or
+`routes_carried` (v0.1.8, `bh-hq-c9s`). With `--frame` it also shows `principal_before` /
+`principal_after` (the kept principal on v0.1.9, else computed by bh), per-slot
+`principal_slots`, `principal_changes`, `carries_routes`, `keeps_principals`, `principals_kept`,
+`derived_moves` (kept slots whose rebound grant derives another name) and either
+`gateway_binding` (the Gateway re-point a v0.1.8 rename needs) or `apply_refused` (the refusal
+the apply would meet: an hq-service that neither keeps principals nor carries routes, one that
+would carry a route to another principal than bh derives, or a kept principal of another
+epoch); the same sentences are printed to stderr. The SQL and Git routes publish a rebind
+in one step and refuse `--plan`.
+
+### Publishing a host manifest on `hq.route: api` {#publish-manifest}
+
+On `api`, a manifest `bh host init` publishes (`PUT /manifests`) is committed to the fleet config
+but not served: the config hq-service serves is the one the authority pins, and a signed fleet
+refuses the `PUT` outright. `bh hq authority publish-manifest` is the operator operation that
+commits the manifest AND rebinds the authority onto the config head that commit makes, in one
+signed plan/apply (hq-service v0.1.3 `POST /manifests/{host_id}/publish/{plan,apply}`,
+`bh-hb75g`). There is no separate rebind step.
+
+```sh
+bh hq authority publish-manifest --manifest HOST_ID.yaml --plan
+bh hq authority publish-manifest --manifest HOST_ID.yaml --confirm [--operator-key <key>]
+```
+
+- `--manifest` is the file `bh host init` leaves on the frame (`<hq>/hosts/HOST_ID.yaml`; it
+  prints the path). Without it, `--frame HOST_ID` reads that path under this host's HQ
+  directory. `--frame` with `--manifest` must name the manifest's own `host_id`.
+- `--plan` writes nothing and needs no key or `--confirm`. It prints `host_id`, `path`,
+  `manifest_sha256` (the document the service will write), `config_head` (the head now),
+  `config_head_after` (the head the publication makes, which the signed record binds),
+  `config_published` (`false` when the config already holds this exact manifest, e.g. after the
+  frame's `PUT`: only the rebind runs) and `signature_needed`.
+- `--confirm` plans again, signs the plan's `signing_input` with `--operator-key` (the same
+  signer as `rebind`) and applies. A signed fleet requires the key. In a trusted fleet the key
+  keeps the authority operator-signed (below); omit it only in a key-less trusted fleet. The
+  answer has `outcome` (`accepted`, or `replayed` for a publication already applied), the new
+  authority `revision` and `config_head`.
+- **Not atomic, safe to repeat.** hq-service commits the config, then the authority. If the
+  apply's outcome is unknown or it fails transiently, bh sends the same apply again (twice):
+  that completes a publication that stopped between the two commits. If it still fails, run the
+  command again: the new plan sees the committed manifest and only rebinds.
+- Refusals name hq-service's code and what to do: `stale_revision`, `plan_expired`,
+  `plan_mismatch` and `committed_unreadable` mean run it again (a fresh plan);
+  `operator_apply_disabled` means the service runs without `-operator-apply`;
+  `operator_signature_required` / `operator_signature_invalid` mean a missing or wrong
+  `--operator-key` (the refusal says why the signature is required: a signed fleet, an
+  operator-signed authority, or `can_sign`); `working_set_dirty` needs an HQ administrator; a
+  404 means the service is older than v0.1.3.
+- The SQL and Git routes refuse it: there `bh host init` publishes and `bh hq authority rebind`
+  moves the authority.
+
+**Keeping a trusted fleet signed (`bh-j7pdz`, hq-service v0.1.4).** With `--operator-key`,
+`publish-manifest`, `rebind` and `release-policy` send `can_sign: true` in the plan request (the
+plan then answers `signature_needed: true`) and always sign the apply, so the authority stays
+operator-signed and every host in the default signed authority mode keeps reading it. hq-service
+v0.1.4 refuses any unsigned publication over an operator-signed authority. Against an older
+service that refuses `can_sign` as an unknown field, bh plans again without it and still signs.
 
 ### Fleet-config edits and the bound head {#config-edit-tolerance}
 
@@ -473,8 +683,12 @@ beadyard identity, nor rewrite history, without an operator rebind.
 A released `bh` builds its control plane from the running host's `host.yaml`. An operator host
 whose `host.yaml` has no `hq.sql.authority_writer` binds it from a file instead, with
 `BH_HQ_OPERATOR_SETTINGS=<file>` (or `--operator-settings <file>`, which wins over the env var)
-on `bh hq authority rebind|grant|observe|bind-beadyard|status|check|mode|mode-trusted|mode-signed|join`
-and `bh host release-upgrade plan|apply|check`. The file is JSON or YAML:
+on `bh hq authority rebind|grant|observe|bind-beadyard|status|check|mode|mode-trusted|mode-signed|join`,
+`bh host release-upgrade plan|apply|check` and, from wire 2.9.0 (`bh-siluj`), the frame lifecycle
+verbs `bh host admit|cordon|drain|park|resume|quarantine|frame-retire|emergency-admit|emergency-revoke
+plan|apply|check`. This is what lets an operator host that is also a frame (its own `host.yaml`
+binds `hq.sql.runtime`, which the authority writer refuses) run them: the file's plane replaces
+the host's, and `hq.authority_mode` follows the same file. The file is JSON or YAML:
 
 ```json
 {
@@ -539,7 +753,8 @@ learn on every verified authority or config read (eligibility, receiver). A host
 unsigned record before it has learned anything (a frame joining after the fleet went trusted)
 walks back to the newest operator-signed authority (SQL, up to 64 commits) or config commit (Git)
 and learns that one's default. Git frames otherwise learn on their next config-carrier read: run
-`bh hq authority mode` on the frame.
+`bh hq authority mode` on the frame. On `hq.route: api` a host pinned `trusted` also learns it
+from an unsigned authority ([below](#trusted-fleet-api-hosts)).
 
 **Open admission.** In a trusted fleet
 `bh hq authority join [--frame <host_id> --public-key <key.pub>] --confirm` admits a frame
@@ -554,6 +769,37 @@ profile's admission rule also decides: `join` admits under `open` and `trusted` 
 trusted fleet that names no profile, as 0.24.0 did), and is refused under `verified`,
 `attested` or `hq.admission_policy: manual` ([Admission](#trust-profile-admission)).
 
+**Publishing the registration on its own.** `bh hq publish-registration [--dry-run]` runs
+only that publication (the join first in a trusted fleet), for the frame whose beadyard-bound
+`bh host adopt` was refused `bound_registration_required`. It needs this host's identity, its
+config and, on Git and SQL HQ, its committed `bh host init` manifest. It runs no
+`git workspace update`, bead sync or adopt, and no hive store can block it: in a trusted fleet
+the join's advisory writer-placement report reads the hives, and a hive it cannot read is
+skipped. `--dry-run` prints the ordered plan and
+writes nothing. `bh host provision --push` publishes the same registration, but only as a final
+step after the whole provision.
+
+*On `hq.route: api`* the join is split between two seats: the operator registers the
+incarnation (`POST /incarnations`) and the frame admits itself (`POST /admissions/{frame}`).
+`join --frame <host_id>` naming a host other than this one is the operator's half alone; it
+registers and reports `registered: true, admitted: false`. Otherwise each half the caller's
+`hq.api` credential is not bound for is skipped, whether hq-service refuses it
+(`caller_not_bound`) or the Gateway does (v0.1.1+, a bare 403 `principal is not bound to this
+route` or `the caller is not bound as …`). Any other refusal, or a credential bound for neither
+half, fails the join (bh-garne).
+
+*Signed admission on `hq.route: api`* (`bh-j7pdz`, hq-service v0.1.4). Over an operator-signed
+authority hq-service refuses the frame's unsigned admission (`operator_signature_required`). The
+frame's `join` then plans it (`POST /admissions/{frame}` with `"plan": true`) and writes the
+hand-off file `$BH_HOME/state/hq-admission-<host_id>.json` (`--record <file>` names another),
+reporting `admitted: false, signature_needed: true` and the command to run next. The operator
+reviews and signs that file with `bh hq authority sign-admission --record <file> --operator-key
+<key> --confirm` (without `--confirm` it only reviews). The review reads the current authority
+and refuses a plan that is stale, expired, or changes anything but this frame's grant. The
+frame's next `join` applies the signed plan. All three steps fit in the plan's 15-minute window.
+The admission route is frame-bound at the Gateway (`hqOwnFrame`), so the operator never calls
+it and the frame never holds the operator key (UPGRADING bead-frame-03, J10a-J10c).
+
 *Limit.* Open admission is an authority step only. A new SQL frame still needs its DB account,
 inbox and session tables provisioned (`hq_open_admission.request` computes the record that
 authority needs); that is infrastructure the operator or director provisions, not something
@@ -562,6 +808,54 @@ authority needs); that is infrastructure the operator or director provisions, no
 **Pinned signed frames.** A frame pinned `hq.authority_mode: signed` in a trusted fleet refuses
 to work, fail closed, with a message naming both fixes (unpin to `inherit`, or the operator runs
 `mode-signed`); `bh doctor` shows the same line.
+
+### Trusted fleets and `hq.route: api` hosts {#trusted-fleet-api-hosts}
+
+A key-less `publish-manifest`, `rebind` or `release-policy` in a trusted fleet leaves the
+authority hq-service serves **unsigned**. Which hosts can read it depends only on the host's own
+authority mode (`bh-tat5i`, `bh-obx3g`):
+
+- **A host in signed mode** (the default, or `inherit` before it has learned a trusted fleet)
+  refuses every api read of that authority, fail closed, with `authority_signature` and a
+  message that names `hq.authority_mode: trusted` and this section. It learns nothing from the
+  unsigned record: no fleet default is recorded and `bh hq authority join` refuses with the same
+  message. This is the refusal even when the host sets no `hq.api.operator_public_key`
+  (`bh-2lov5r`); a **signed** authority read without that key is still refused as unverified.
+  A signed host never accepts an unsigned authority; there is no setting that changes that.
+- **A host pinned `hq.authority_mode: trusted`** (or `BH_HQ_AUTHORITY_MODE=trusted`) accepts it
+  and, from the config that authority binds, adopts the committed fleet default
+  `hq.default_authority_mode: trusted`. Its first `bh hq authority join` (or
+  `bh hq publish-registration`, `bh host provision --push`) reads the config first, so open
+  admission works with no hand-written `hq-fleet-authority-mode.json`. The record is stored with
+  `via: api-trusted-pin` and counts only while the pin holds: unpin the host to `inherit` or
+  `signed` and it reads as `signed` again, so a host that does not trust unsigned records itself
+  never follows a trusted fleet it learned this way.
+
+To bring a host into a key-less trusted fleet, pin it trusted before its first api read:
+
+```sh
+bh config set hq.authority_mode trusted --scope host
+```
+
+To keep signed-mode hosts working instead, keep the authority operator-signed: pass
+`--operator-key` to every `publish-manifest`, `rebind` and `release-policy` (see
+[Keeping a trusted fleet signed](#publish-manifest)), or re-sign it with
+`bh hq authority rebind --operator-key <key> --confirm`.
+
+### Admission public keys {#admission-public-keys}
+
+Operator and candidate runtime keys are one OpenSSH public-key line:
+`ssh-ed25519 <base64> [comment]`. The comment is optional and free-form, and it may contain
+spaces, such as the `Jane Doe's MacBook Pro` that `ssh-keygen -C` writes. The fingerprint
+ignores the comment, as `ssh-keygen -lf` does, so SQL and Git HQ agree on the same key. The
+stored record keeps the line verbatim. `authorized_keys` options before the key type, other
+key types, and text spanning several lines are refused (bh-k1jwq).
+
+A SQL candidate grant validates both keys before it reads or writes the authority. The refusal
+names the key and the defect, for example `SQL candidate grant: operator public key
+(runtime_operator_public_key) invalid: key type is not ssh-ed25519`. It never echoes key
+material or the comment. `SQL candidate grant unavailable` therefore no longer stands in for a
+malformed key.
 
 ### Switching runbook {#authority-switching}
 
@@ -843,7 +1137,7 @@ config nor HQ. Later layers (frame-ref merge conflicts, trust-profile overrides)
 ## Partial degradation: reclaim space before restoring HQ {#hq-partial-degradation}
 
 When memory or tmpfs pressure makes HQ SQL unavailable, HQ-backed commands fail with
-`SqlConfigError: verified HQ config connection unavailable` — including `bh worktree rm` and
+`SqlConfigUnavailable: verified HQ config connection unavailable` — including `bh worktree rm` and
 `bh worktree prune`, the very commands that would free the space. (Since bh-ofszz a SQL-HQ host
 with the elected-tenure cache first serves its cached snapshot within tenure, retries a
 transient reader failure with bounded backoff, and names the reader endpoint and the attempts
@@ -860,12 +1154,49 @@ and removes only clean, unlocked, unused, provably landed worktrees; everything 
 reported. Once HQ is back, finish with the full classifier (`bh worktree prune`). Details:
 [WORKTREES.md](WORKTREES.md#partial-degradation-bh-worktree-local-reclaim-first-line-procedure).
 
+### Transient config-read outages: retry, then the cached snapshot {#config-read-retry}
+
+On `dolt-server` HQ every `bh` command reads and verifies the committed config snapshot. A read
+that cannot reach the reader, or that fails mid-read, is retried up to 3 times in total. The
+waits are 0.25 s and then 0.5 s, and a retry never runs past the caller's deadline. A
+verification refusal (rollback, fork, schema, identity or digest) is never retried. If every
+attempt fails, the error names the reader endpoint and the outcome, but never the account
+(bh-kjxe9):
+
+```text
+SqlConfigUnavailable: verified HQ config connection unavailable (reader 10.10.10.120:3308; failed 3 of 3 attempts)
+```
+
+Each verified read also leaves an owner-only (`0600`) copy of the snapshot next to the config
+restore floor (`<hq.sql.floor_path>.snapshot`). A command whose config reads only feed
+hive-local work may then fall back to that copy, but only when all of the following hold:
+
+- the command is the `bh bd` passthrough, such as `bh bd update` or `bh bd close`;
+- the frame's authority mode is **trusted**. Signed mode always fails closed, and its error ends
+  `no cached fallback in signed authority mode`;
+- the copy was verified within `hq.sql.cache_ttl` seconds (default 30, at most 300);
+- the local restore floor still names the copy's exact head. Once any reader has verified a
+  newer head, the copy is refused, so the fallback can never serve a revision below the floor;
+- the copy is still owner-only and its document digest matches.
+
+A fallback prints one warning per command, naming the reader, the snapshot head and the
+snapshot's age. Later reads in the same command reuse the copy and do not retry HQ again. When
+the fallback is refused, the error says why, for example
+`no cached fallback: cached snapshot older than hq.sql.cache_ttl (30s)`. Authority-sensitive
+reads (`bh work` verbs, placement, publication, grants, and fleet-config transactions) never use
+the copy.
+
 ## See also
 
 - [HUB](HUB.md) — the derived per-host cross-hive aggregate, and its contract.
 - [CONFIGURATION — Fleet + host config](CONFIGURATION.md#fleet-host) — how `fleet.yaml` merges
   with a host's own config, the override allowlist, `--scope`, and the flat-config migration.
 - [CONTROL-PLANE](CONTROL-PLANE.md) — `bh hub intake`, the fleet-wide untriaged-intake inbox.
+- [HQ lifecycle port](design/hq-lifecycle-port.md) — every place bh opens the HQ SQL server,
+  and the port (liveness, admission, reads, operator publication) that maps each one onto an
+  hq.lifecycle.v0 route for the hq-service adapter (ADR 0005), with the routes still missing.
+- [Session renew and evidence cutover runbook](design/hq-service-session-cutover-runbook.md) — the
+  beadhive side of hq-service Cutover steps 5-6: flags, ordering, verification, rollback.
 
 ## Signed-mode inbox retention
 
@@ -947,6 +1278,27 @@ signed proposal, and 0.22.8 let a frame resolve it from its own proposals at the
   the dead frame's claims, and a frame that does not read the cause reclaims nothing.
 - Lease expiry (the tenure) is a failover hint, never a write gate. An HQ outage blocks handoff,
   never writes.
+- A past `expires_at` therefore does not free a hive under signed or session liveness, and
+  `bh host adopt` does not treat it as expired (`bh-rlzab`). Its refusal says so and names what
+  does: authenticated stale liveness evidence older than `host.lease.evict_after_s`, a
+  quarantined or retired holder, a release, a director `place`, or `--force`. On Git HQ (no
+  signed liveness) expiry is still real and a past lease is adopted without `--force`.
+- `--force` re-reads placement before it compares the expectation (`bh-lnd5t`), so a forced
+  adopt reaches the takeover path (logged `host_lease_forced_takeover`) instead of failing as
+  "placement moved since it was read". It still loses when the fresh placement is already at
+  or past the adopt's epoch (a real concurrent adopt), and the CAS still loses to any change
+  after the re-read.
+- **`--force` cannot help on `hq.route: api`.** hq-service decides every hive-lease request
+  unforced and refuses a forced one, so bh refuses `--force` there before either remote is
+  touched. The recovery on `api` is to retire or quarantine the dead holder
+  (`bh host frame-retire` / `bh host quarantine`, plan then apply) and adopt again without
+  `--force`: a retired or quarantined holder's lease is taken unforced.
+- A **session-only** frame (session rows, no signed inbox) cannot publish its own hive-lease
+  proposal, so `bh host lease release` on it refuses and names the director verb instead:
+  `bh hq placement release <prefix> --expected-revision <R> --confirm` from a host whose
+  operator settings carry `placement_writer`.
+  Nothing in `bh setup` or `bh doctor` provisions that account: create it first, see
+  [Provision the director account](design/hq-placement-runbook.md#provision-the-director-account).
 
 The operator drives it with the hidden `bh hq placement show|seed|place|release|check|policy`
 verb, documented only in the [placement runbook](design/hq-placement-runbook.md). It binds the
@@ -989,6 +1341,14 @@ the predicates `authenticated_fresh_heartbeat`, `conformance_pass`, `release_mat
 `current_hive_lease_holder`. A claim records the admitted `renewed_at`, `measured_at` and
 evidence digest. On a switched frame `BH_FRAME_HEARTBEAT` is logged as ignored.
 
+`bh host list` on a SQL-route host judges every **other** frame that renews through hq-service
+by hq-service's own liveness row (`hq_live_incarnations`, read for the frame's one registry
+route AS OF the verified authority head) against `hq_live_liveness_policy`: fresh while
+`renewed_at` is younger than `session_ttl_s`, with `LAST_SEEN` set from it and the age basis
+`hq-service-liveness-row`. The read uses the `SELECT ON <runtime>.*` every runtime account
+already holds ([privileges](#runtime-sql-privileges)) and is display only: it never admits a
+write. A frame with no such row stays `authority-unavailable`, with that reason.
+
 Provision with `beadhive.hq_sql_session_provision` as the server-local operator:
 `provision_liveness_schema` once, then `provision_incarnation` per incarnation. It refuses
 unless the ignore rule is committed first, creates `'<principal>'@'<frame address>'` with
@@ -1001,6 +1361,191 @@ so 0.22.x readers and the receiver keep working, and the sender dual-writes sign
 An incarnation provisioned without an inbox is registered under its session table name, which
 0.22.x readers refuse: provision session-only incarnations only once no 0.22.x reader remains.
 
+### Runtime SQL privileges {#runtime-sql-privileges}
+
+Every account that reads the signed authority also checks its durable restore floor. When
+session provisioning commits a trigger pair at the same authority sequence, that check
+re-verifies the commit. It reads `dolt_ignore`, `hq_liveness_policy`, `dolt_schemas` history
+and `dolt_commit_ancestors`, and runs the two-argument `DOLT_DIFF_SUMMARY`. Dolt 2.3.5
+authorizes that diff only with `SELECT` on **every** table of the runtime database. This
+includes unrelated tables and incarnation tables that are provisioned later. Per-table
+grants are therefore never enough.
+
+The supported grants (bh-aprgo) are listed below. `<runtime>` is the runtime database and
+`<config>` is the config database.
+
+| Account | Grants |
+|---|---|
+| Authority writer (remote operator, `hq.sql.authority_writer`) | `SELECT ON <runtime>.*`; `UPDATE ON <runtime>.hq_authority`; `INSERT ON <runtime>.hq_principal_registry`; `INSERT ON <runtime>.hq_live_floors`; `EXECUTE ON PROCEDURE <runtime>.dolt_add` and `<runtime>.dolt_commit`; `SELECT` on `<config>.hq_config_meta`, `hq_config_documents`, `hq_config_publications` |
+| Observer, director | `SELECT ON <runtime>.*`, plus their existing table-level writes and config reads |
+| Frame | `SELECT ON <runtime>.*`; `SELECT, UPDATE` on its own `frame_<principal>_<epoch>_session` / `_evidence`; its inbox `SELECT, INSERT` while it has one; config reads |
+| Release catalog writer (`hq.sql.release_catalog`, bh-vfrem.4) | `SELECT ON <runtime>.*`; `INSERT ON <runtime>.hq_release_catalog`; `EXECUTE ON PROCEDURE <runtime>.dolt_add` and `<runtime>.dolt_commit`. No `UPDATE`, `DELETE`, `TRIGGER`, `CREATE` or `mysql` access, and no grant option (`check_grants(role="catalog")`) |
+| Server-local provisioning/apply binding | The authority writer's grants, plus `CREATE`, `TRIGGER`, `INSERT`, `SELECT ON <runtime>.* WITH GRANT OPTION`; `UPDATE ON <runtime>.* WITH GRANT OPTION`; `SELECT ON <config>.* WITH GRANT OPTION`; `CREATE USER ON *.*`; `SELECT ON mysql.*` |
+
+`SELECT ON <runtime>.*` is read-only. It grants no write, and every frame write right is still
+limited to the frame's own rows (`check_provisioning`).
+
+The provisioning binding's `UPDATE ON <runtime>.* WITH GRANT OPTION` exists only so it can
+delegate `SELECT, UPDATE` on each new frame's session and evidence tables. Those tables are
+created during provisioning, so no per-table grant can be prepared for them, and Dolt refuses
+the delegation without it. That refusal comes after the tables, triggers and account exist
+(bh-t759y). Keep this binding server-local, like its DDL and `CREATE USER` rights.
+
+Do not grant `TRIGGER` or `mysql` access to a remote operator or a frame. Re-validating a
+provisioned session route needs both: `information_schema.triggers` lists a trigger only to a
+holder of `TRIGGER`, and the account/grant checks read `mysql.user`. So `provision` and a
+session-route `apply` run with the server-local binding's `--operator-settings`. The remote
+binding still runs `prepare-config`, `plan` and `check` ([release-upgrade runbook](design/frame-release-upgrade-runbook.md#session-only-provisioning-on-0243)).
+
+**Preflight.** `bh host release-upgrade prepare-config` and `plan` print a `preflight` object
+for a session route. It names, per action, each missing capability and the grant that
+satisfies it. It never names an account, host or secret. Reads are probed directly. Privileges
+that cannot be probed without writing are read from the account's own rows in
+`information_schema.user_privileges` and `schema_privileges`. `prepare-config --confirm`
+refuses before the canonical release changes if the binding could not verify the floor after
+provisioning. `provision` and `apply` refuse before writing if the binding lacks their
+capabilities. A floor that meets the gap reports
+`HQ runtime restore-floor verification denied: ... needs SELECT ON <runtime>.*`. That message
+means a missing privilege, not a rollback. The floor still refuses, and no restore floor is
+edited.
+
+**Existing fleets.** As the server-local administrator, grant `SELECT ON <runtime>.*` to the
+authority writer, observer, director and each existing frame account before the first session
+provisioning. Since bh-aprgo, `provision` grants it to the new frame account itself.
+Also grant the server-local provisioning binding `UPDATE ON <runtime>.* WITH GRANT OPTION`
+if it predates 0.25.4. Without it, `provision` before 0.25.4 passed preflight and then failed
+with "session provisioning unavailable", leaving the next epoch's tables, triggers and an
+account with no table grants. Keep those objects. After the grant, the same reviewed `plan` and
+`provision` resume them
+([release-upgrade runbook](design/frame-release-upgrade-runbook.md#session-only-provisioning-on-0243)).
+
+### Restore floors across provisioning {#restore-floor-recovery}
+
+Every authority reader keeps a restore floor: the authority sequence and runtime head it last
+verified. A head with a lower sequence is a rollback, and a head that does not descend from the
+floor is a fork. Both are refused. Session provisioning commits to the runtime database without
+publishing authority, so it creates a descendant with the **same** sequence. A reader accepts
+such a head only if every first-parent commit since its floor is reviewed provisioning
+(bh-lso8w):
+
+- **The one-time liveness schema.** `provision_liveness_schema` adds exactly the `frame_*` row
+  to `dolt_ignore` and creates `hq_liveness_policy` with one singleton row whose TTLs are in
+  bounds. Before bh-lso8w a floor taken before this commit refused every later head as
+  `amended authority`. It now stays connected. The same holds when a native operator run
+  commits the ignore rule, the policy and the first stamp triggers together.
+- **Stamp-trigger pairs.** After the liveness schema exists, a commit may only add canonical
+  `frame_<principal>_<epoch>_session_stamp` / `_evidence_stamp` pairs for an unregistered,
+  unauthorized incarnation. Its epoch is either an existing frame's next epoch or, for a new
+  frame's first incarnation, **epoch 0** (bh-a0wem). A frame has no authority entry until it
+  is first admitted, and its triggers are committed before that cutover. Epoch 0 is accepted
+  only for a principal that no current or archived authority record names. Before bh-a0wem
+  this commit fenced every reader, and the native operator read that republishing needs.
+- **Release catalog rows.** A commit whose only diff is rows added to `hq_release_catalog`, or
+  the one-time creation of that empty table ([release catalog](#release-catalog)). An edited or
+  deleted catalog row refuses like any other change.
+
+Any other same-sequence change still refuses. This includes editing an existing policy or
+ignore rule, ignoring another table, touching the authority or registry, adding unrelated
+tables, merges, and an edit later reverted. The refusal names where the history went wrong. It
+gives no row contents:
+
+```text
+HQ runtime rollback or amended authority detected: head 3f0c9e1a2b4d keeps the authority
+sequence of restore floor 9a1b2c3d4e5f and descends from it, but commit 3f0c9e1a2b4d changes
+tables outside reviewed session provisioning (hq_liveness_policy); tables changed since the
+floor: dolt_ignore, hq_liveness_policy. Only reviewed session provisioning may share an
+authority sequence; see docs/HQ.md#restore-floor-recovery
+```
+
+Rollback and fork refusals name both heads and both sequences in the same way.
+
+**Re-provisioning a frame at the same sequence.** Stamp-trigger provisioning is additive only.
+It never removes or rewrites another incarnation's triggers. A frame re-joined with changed
+authority fields (for example `config_revision` or `instance_ref`) at the same epoch gets a new
+SQL principal, and its provisioning may only add that principal's pair. On 2026-11-11 a
+re-provisioning commit also swapped out the earlier, never-admitted incarnation's triggers. That
+head kept the restore floor's sequence, so every frame refused it and the fleet was fenced until
+the authority was republished (bh-14h9r). Since then `provision_incarnation` checks the pending
+`dolt_schemas` change before it writes and again before it commits. If any existing fragment would
+be removed or rewritten (for example, triggers dropped with their tables), it refuses with nothing
+committed, names the fragments, and points here. Either restore them and retry (re-create any
+dropped incarnation table, then `CALL DOLT_CHECKOUT('dolt_schemas')`), or, if retiring them is
+intended, commit the change and publish the authority again as in step 3 below.
+
+**Recovering natively.** The floor is never edited by hand: it is the reader's proof against
+replay.
+
+1. Read the message. *Below restore floor sequence* or *does not descend* is a real rollback
+   or fork. Stop and investigate the HQ server before anything else.
+2. For a same-sequence refusal, the named commit and table list show what changed. Inspect it
+   on the server with `SELECT * FROM DOLT_DIFF_SUMMARY('<floor>','<head>')` and
+   `dolt_log`. If the change is reviewed provisioning that this `bh` predates, upgrade the
+   reader. No other action is needed.
+3. If the change is intended but is not provisioning (for example a corrected TTL in
+   `hq_liveness_policy`), the operator publishes the authority again from the server-local
+   binding. That raises the sequence above every floor. Readers then accept the new head
+   because it descends from their floor.
+4. If the change is not intended, revert it with a new commit, then publish again as in
+   step 3. A revert alone is still refused, because every commit since the floor is checked.
+
+**Keep the binding in step with the fleet's release floor (bh-jc6zo).** Steps 3 and 4 run the
+`bh` installed beside the server-local operator binding, and that `bh` must read the current
+authority state before it can republish. A binding older than the `bh` that wrote that state
+cannot validate it. It refuses, naming its own version and what the state carries (a newer
+runtime schema, authority carrier or envelope field), instead of the generic "unavailable":
+
+```text
+HQ authority version mismatch: the authority state was written by a newer bh than this
+binding's bh 0.35.0 (it carries authority carrier beadhive/git-authority/v3; this bh
+understands beadhive/git-authority/v1 and beadhive/git-authority/v2); upgrade the server-local
+operator binding to at least the fleet release floor and retry
+```
+
+Upgrade the binding to at least the fleet release floor, then retry. Upgrade it together with
+the fleet, before any recovery needs it.
+
+### The signed release catalog {#release-catalog}
+
+`hq_release_catalog` (bh-vfrem.4, [ADR](design/frame-release-range-adr.md) sections 2 and 3) binds
+each admitted `bh` version to the measured digest the release workflow signed for it. It is a
+**committed**, append-only table in the runtime database; a revocation is a `revoked` tombstone
+row, never an edit. It is opt-in: nothing reads it until a frame has a release policy, and an HQ
+without the table behaves exactly as before.
+
+- **Provision** once, server-local: `bh hq release-catalog provision` (the administrative
+  operator settings file; idempotent) runs `provision_release_catalog`, which creates the empty
+  table and commits it (a clean working tree is required). Frames provisioned afterwards get
+  `SELECT` on it from the provisioning plan; a frame provisioned earlier reads it through its database-wide
+  `SELECT`, and `check_provisioning` reports a frame that can do neither. Create the writer with
+  `catalog_account_statements` (TLS-required, host-pinned) and bind it as `hq.sql.release_catalog`
+  in the operator settings file. It is a different credential from the authority writer and holds
+  no operator key.
+- **Verbs** (hidden while ranges are dormant); all but `provision` are bound by that credential:
+  `bh hq release-catalog import <version>` fetches the wheel and its Sigstore bundle,
+  verifies the bundle, recomputes the measured digest from the wheel and appends the row (the
+  bundle comes from GitHub's attestation API keyed by the wheel's sha256, the wheel from PyPI;
+  there is no release asset);
+  `verify [<version>|--all]` re-checks stored bundles with no fetch; `revoke <version> --reason
+  "..."` appends a tombstone. A PyPI yank never revokes. `--bundle`/`--wheel` import local files (air-gapped)
+  and `--trusted-root` verifies offline against a pinned `trusted_root.json`.
+- **Verification is an optional extra**: `uv tool install 'beadhive[release-verify]'` (sigstore,
+  Apache-2.0). Core, frames and every other command import without it.
+- **Identity policy**: issuer `https://token.actions.githubusercontent.com`; SAN
+  `https://github.com/beadhive/beadhive/.github/workflows/release.yml@refs/tags/v<version>`; a
+  `refs/tags/v*` ref only; the certificate's source digest equal to the predicate's `commit`;
+  the repository name **and** numeric ID. The subject must be the wheel being imported and the
+  predicate digest must equal the digest recomputed from it.
+- **Rules**: one active digest per version (a second one is refused until the first is
+  revoked); a revoked digest cannot be re-activated.
+- **Restore floor**: a same-sequence commit whose only diff is rows **added** to
+  `hq_release_catalog` (or the one-time creation of the empty table) is reviewed and advances
+  every reader's floor. An edited or deleted row, or any other change in the same commit, refuses
+  with the usual `amended authority` message. The check is row level (`DOLT_DIFF`); the summary
+  alone cannot tell an append from an edit.
+- **Auto-import**: `hq.release_catalog.auto_import` (default `false`) runs a host-daemon timer
+  that imports each PyPI release newer than the newest catalogued one, with the same
+  verification. It does nothing until the first entry was imported by hand.
+
 ### Soak check: sender stall (Φ3, O4) {#sender-stall-soak}
 
 The Φ3 soak (O4) must show that a session sender which stalls for longer than `session_ttl_s`
@@ -1010,19 +1555,22 @@ after the stall also outlasts `failover_after`, by both server staleness and its
 window. A stall that ends before then leaves a fresh session and no placement change. Time
 decides when to reassign a hive, never who may write: the hive's `bh_writer` decides that.
 
-The M10 suite carries the check as
+The check is
 `test_sender_stall_longer_than_the_ttl_is_stale_but_fails_over_only_past_failover_after` in
-`tests/test_fence_composed_int.py`. It runs on a private scratch Dolt server: two stalls,
-one shorter and one longer than `failover_after` (four TTLs). The gate runs it with a 2 s TTL.
-For the soak, scale it to the production timer and repeat it while the full gate loads the
-host:
+`tests/test_sender_stall_protocol.py`: two stalls, one shorter and one longer than
+`failover_after` (four TTLs). Since bh-utvyj it runs on the HQ storage port's in-memory fake,
+whose injected clock is at once the sender's cadence, the store clock that stamps renewals and
+measures ages, and the director's window, so it needs no server and no waiting. The SQL those
+steps map onto (the one-`UPDATE` renewal and the eligibility statement) is proven on a real
+server by `tests/test_hq_sql_session_int.py`. The gate runs it with a 2 s TTL. For the soak,
+scale it to the production timer:
 
 ```sh
 BH_M10_SESSION_TTL_S=60 uv run pytest -p no:cacheprovider -s \
-  tests/test_fence_composed_int.py -k sender_stall
+  tests/test_sender_stall_protocol.py
 ```
 
 Each run prints one `BH_M10` JSON line with the TTL, `failover_after` and the measured
 `due_after_stall_s`. The soak passes when every run is green and the due time stays just
-above `failover_after`. `BH_M10_SEEDS=0,1,…` widens the suite's fixed-seed product schedule
-in the same way.
+above `failover_after`. `BH_M10_SEEDS=0,1,…` widens the fixed-seed product schedule of the
+M10 suite (`tests/test_fence_composed_int.py`) in the same way.

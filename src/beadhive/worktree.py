@@ -60,7 +60,7 @@ from . import (
     wt_status,  # noqa: F401 - compatibility patch seam
 )  # noqa: F401 - compatibility patch seams retained on the facade
 from .config_consumer_ports import work_settings as config
-from .identity import workspace_identity
+from .identity import resolve_actor, workspace_identity
 from .modules.worktrees import (
     BATCH_BRANCH_PREFIX as _BATCH_BRANCH_PREFIX,
 )
@@ -248,8 +248,14 @@ def _bead_id_from_branch(branch: str) -> str | None:
 
 def wt_dir(entry, leaf: str) -> Path:
     """<root>/<provider>/<org>/<repo>/<leaf> — mirrors registry.hive_dir under the shadow root."""
-    root = config.worktrees_root()
-    return root / str(entry["provider"]) / str(entry["org"]) / str(entry["repo"]) / leaf
+    rel = Path(*registry.entry_triplet(entry), leaf)
+    roots = config.worktrees_roots()
+    # An EXISTING worktree is found in whichever root holds it (the primary first); a new one is
+    # always created under the primary root (bh-uwlsw: macOS keeps old $TMPDIR worktrees reachable).
+    for root in roots:
+        if (root / rel).exists():
+            return root / rel
+    return roots[0] / rel
 
 
 def _resolve_entry(cfg, hive):
@@ -268,19 +274,20 @@ def _resolve_entry(cfg, hive):
 
 def _entry_for_path(cfg, path: Path):
     """Reverse a worktree path back to its hive entry via the triplet segments under root."""
-    root = config.worktrees_root()
-    try:
-        rel = path.resolve().relative_to(root.resolve())
-    except (ValueError, OSError):
-        typer.echo(f"✗ {path} is not under the managed worktree root {root}", err=True)
-        raise typer.Exit(1) from None
-    parts = rel.parts
+    root = config.root_containing(path)
+    if root is None:
+        typer.echo(
+            f"✗ {path} is not under the managed worktree root {config.worktrees_root()}",
+            err=True,
+        )
+        raise typer.Exit(1)
+    parts = path.resolve().relative_to(root).parts
     if len(parts) < 4:
         typer.echo(f"✗ {path} is not a <provider>/<org>/<repo>/<leaf> worktree", err=True)
         raise typer.Exit(1)
     provider, org, repo = parts[0], parts[1], parts[2]
     for e in cfg.get("managed_repos", []) or []:
-        if (str(e["provider"]), str(e["org"]), str(e["repo"])) == (provider, org, repo):
+        if registry.entry_matches_triplet(e, provider, org, repo):
             return e
     return {"provider": provider, "org": org, "repo": repo, "prefix": repo}
 
@@ -547,6 +554,21 @@ def _selected_worktree_manager(cfg):
     except ValueError as exc:  # config.ConfigError — refuse loudly, never fall back to native
         typer.echo(f"✗ {exc}", err=True)
         raise typer.Exit(1) from None
+    # An out-of-process owner, selected by plugin_kernel.capability_owners behind both plugin
+    # gates (bh-icjn2i), replaces native. With no owner named this is a cheap config read and the
+    # native path below is untouched; a named owner that cannot be used refuses, never falls back.
+    kernel_section = cfg.get("plugin_kernel") if hasattr(cfg, "get") else None
+    if hasattr(kernel_section, "get") and kernel_section.get("capability_owners"):
+        from .kernel.plugins.process_policy import ProcessSelectionError
+        from .modules.worktrees.process_manager import process_worktree_manager
+
+        try:
+            process_port = process_worktree_manager(cfg)
+        except ProcessSelectionError as exc:
+            typer.echo(f"✗ {exc}", err=True)
+            raise typer.Exit(1) from None
+        if process_port is not None:
+            return process_port
     # Native is a built-in default, not a discovered plugin: compose the one-entry discovery
     # result that selects it and obtain the port through the declared worktree.manager slot with
     # bind_application_port, mirroring how compose_application() binds the built-in
@@ -805,9 +827,9 @@ def cwd_identity(cfg=None, cwd=None):
       - neither → ``(None, '')``.
     """
     here = Path(cwd) if cwd else Path.cwd()
-    root = config.worktrees_root(cfg)
+    root = config.root_containing(here, cfg)
     try:
-        parts = here.resolve().relative_to(root.resolve()).parts
+        parts = here.resolve().relative_to(root).parts if root else ()
     except (ValueError, OSError):
         parts = ()
     if len(parts) >= 4:
@@ -825,14 +847,16 @@ def cwd_worktree_dir(cfg=None, cwd=None) -> Path | None:
     can be located even when ``cwd`` is nested below the worktree root. ``None`` for the main clone
     (under $GIT_WORKSPACE, not the shadow root) and anywhere outside the shadow root."""
     here = Path(cwd) if cwd else Path.cwd()
-    root = config.worktrees_root(cfg)
+    root = config.root_containing(here, cfg)
+    if root is None:
+        return None
     try:
-        parts = here.resolve().relative_to(root.resolve()).parts
+        parts = here.resolve().relative_to(root).parts
     except (ValueError, OSError):
         return None
     if len(parts) < 4:
         return None
-    return root.resolve().joinpath(*parts[:4])
+    return root.joinpath(*parts[:4])
 
 
 def _commits_behind(main: Path, branch: str, base: str) -> int:
@@ -911,9 +935,7 @@ def _refuse_if_codex_unreachable(cfg, entry, main: Path, target: Path) -> None:
     # provisioning from a Codex session, so load those existing helpers lazily at that boundary.
     hive = importlib.import_module(".hive", package=__package__)
 
-    cur = hive.codex_grant_is_current(
-        cfg, main, str(entry["provider"]), str(entry["org"]), str(entry["repo"])
-    )
+    cur = hive.codex_grant_is_current(cfg, main, *registry.entry_triplet(entry))
     if cur is True:
         return
     # A project-local sandbox table shadows the ambient global table, including when its
@@ -924,12 +946,33 @@ def _refuse_if_codex_unreachable(cfg, entry, main: Path, target: Path) -> None:
     typer.echo(
         f"✗ worktree root {target} is outside Codex's default sandbox (cwd + $TMPDIR) — "
         "this session cannot write there.\n"
-        "  Fix one: set worktrees.ephemeral: true (OS temp, always reachable) · "
-        "move worktrees.path under $TMPDIR · "
+        "  Fix one: install the grant with `bh hive init --codex` · "
+        "move worktrees.path under $TMPDIR (macOS purges it) · "
         f"relaunch codex with --add-dir {wt_root}",
         err=True,
     )
     raise typer.Exit(1)
+
+
+def _warn_legacy_temp_root(cfg) -> None:
+    """Loud notice on claim/ensure while macOS still has worktrees under the purged $TMPDIR."""
+    message = config.legacy_temp_warning(cfg)
+    if message:
+        typer.echo(f"⚠ {message}", err=True)
+
+
+def _repair_if_gutted(main: Path, target: Path, branch: str) -> None:
+    """Re-attach path: a dir that lost its ``.git`` file (macOS $TMPDIR purge, bh-uwlsw) is
+    repaired when provably safe, else refused with the reason — never silently reused."""
+    from . import worktree_repair
+
+    if not worktree_repair.is_gutted(target):
+        return
+    result = worktree_repair.repair_gutted(main, target, branch)
+    if not result.ok:
+        typer.echo(f"✗ {result.reason}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"✓ {result.reason}", err=True)
 
 
 def ensure(cfg, hive, bead="", branch="", base_bead="", kind=""):
@@ -952,7 +995,9 @@ def ensure(cfg, hive, bead="", branch="", base_bead="", kind=""):
         typer.echo(f"✗ no clone for hive at {main} — clone it first", err=True)
         raise typer.Exit(1)
     _refuse_if_codex_unreachable(cfg, entry, main, target)
+    _warn_legacy_temp_root(cfg)
     if target.exists():
+        _repair_if_gutted(main, target, br)
         if bead:  # only a single-bead child branch tracks a refreshable container tip
             _repoint_if_stale(cfg, entry, main, br, target, base_bead or bead)
         warn_init_rules_drift(cfg, entry, target)
@@ -1062,9 +1107,9 @@ def refresh_container(entry, branch: str, upstream: str) -> None:
     typer.echo(f"✓ refreshed container {branch} from {upstream} ({behind} commit(s))")
 
 
-def history(entry, branch, base):
+def history(entry, branch, base, first_parent=False):
     """Compatibility facade for ``worktree_git.impl_history``."""
-    return _worktree_git.impl_history(entry, branch, base)
+    return _worktree_git.impl_history(entry, branch, base, first_parent=first_parent)
 
 
 def signature_status(entry, branch, base) -> list[tuple[str, str, str]]:
@@ -1216,6 +1261,7 @@ def clean_checkout(
     phase="validation",
     observed_active_run_id=None,
     permit=None,
+    shared=None,
 ) -> int:
     """Compatibility facade for ``worktree_verify.impl_clean_checkout``."""
     return _worktree_verify.impl_clean_checkout(
@@ -1228,6 +1274,7 @@ def clean_checkout(
         phase=phase,
         observed_active_run_id=observed_active_run_id,
         permit=permit,
+        **({"shared": shared} if shared else {}),
     )
 
 
@@ -1529,7 +1576,7 @@ _LANDED_REASONS = ("merged", "molecule landed")  # the close_reasons is_landed t
 _ABANDONED_REASONS = frozenset({"pivot", "superseded", "obsolete"})
 
 
-def mark_landed(hive: str, ref: str) -> None:
+def mark_landed(hive: str, ref: str, as_: str = "") -> None:
     """Operator escape hatch (bh-v0wu): assert an OUT-OF-BAND landing by stamping the
     authoritative close_reason (`merged`) on the bead, so `prune`'s landed detection reclassifies
     the seat LANDED when no git/gh signal exists to find (hand-squashed from a laptop, landed on
@@ -1538,7 +1585,11 @@ def mark_landed(hive: str, ref: str) -> None:
     ``ref`` is a bead id or its ``wt/bead/<type>/<id>`` branch. An open bead is closed with
     reason ``merged``; one already closed with a landed reason is a no-op; one closed for
     another reason is reopened + reclosed so the close_reason becomes authoritative (bd has no
-    close-reason edit). This ASSERTS a landing — prefer `work land` when a PR exists to check."""
+    close-reason edit). This ASSERTS a landing — prefer `work land` when a PR exists to check.
+
+    The close is attributed to the acting identity (``as_`` > config profile > ``$BH_DEV`` > git).
+    Landing is a dispatcher/merger/operator step, so bd's assignee-vs-actor guard is bypassed
+    for any such actor; a developer seat (`dev/<name>`) may only close a bead assigned to it."""
     cfg = config.load()
     bead = (_bead_id_from_branch(ref) or "") if ref.startswith(WT_PREFIX) else ref
     if not bead:
@@ -1549,6 +1600,16 @@ def mark_landed(hive: str, ref: str) -> None:
     if data is None:
         typer.echo(f"✗ no such bead: {bead}", err=True)
         raise typer.Exit(1)
+    actor = resolve_actor(as_, config.work_identity(cfg, entry)["name"] or "")
+    assignee = str(data.get("assignee") or "").strip()
+    if actor.startswith("dev/") and assignee and assignee != actor:
+        typer.echo(
+            f"✗ {bead} is assigned to {assignee!r}; a developer seat may not mark another seat's "
+            f"bead landed — re-run as a dispatcher/merger seat or the operator "
+            f"(`BH_DEV=disp/<name> {config.BINARY_ALIAS} worktree mark-landed {bead}`)",
+            err=True,
+        )
+        raise typer.Exit(1)
     if str(data.get("status")) == "closed":
         reason = str(data.get("close_reason") or "")
         if reason in _LANDED_REASONS:
@@ -1557,11 +1618,17 @@ def mark_landed(hive: str, ref: str) -> None:
         if bd.routes(main).issue_reopen(bead).returncode != 0:
             typer.echo(f"✗ cannot reopen {bead} to restamp its close_reason", err=True)
             raise typer.Exit(1)
-    if bd.routes(main).issue_close(bead, reason="merged").returncode != 0:
+    routes = bd.routes(main)
+    res = routes.issue_close(bead, reason="merged", actor=actor)
+    if res.returncode != 0 and assignee and assignee != actor:
+        # bd's assignee-vs-actor guard: landing is not the assignee's act, so keep the acting
+        # identity on the close and bypass the guard (the seat rule above is the real check).
+        res = routes.issue_close(bead, reason="merged", actor=actor, force=True)
+    if res.returncode != 0:
         typer.echo(f"✗ failed to close {bead} with close_reason 'merged'", err=True)
         raise typer.Exit(1)
     typer.echo(
-        f"✓ marked {bead} landed (close_reason: merged) — "
+        f"✓ marked {bead} landed as {actor} (close_reason: merged) — "
         f"`{config.BINARY_ALIAS} worktree prune` can now reap {branch}"
     )
 

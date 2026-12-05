@@ -61,7 +61,7 @@
       "id": "urn:beadhive:wire-catalog:cli-projections:1",
       "kind": "catalog",
       "path": "artifacts/cli-projections-v1.json",
-      "sha256": "sha256:140e71d268076660f878798c5925ed8c3161b420b420e413f13c99db9a86c655",
+      "sha256": "sha256:ef7648e565ebc1b964a5cb7c0d7aa36e12590c28b5dfd9b59cca3a09656abfc4",
       "source_owner": "beadhive.transport_inventory.document",
       "version": 2
     },
@@ -74,7 +74,7 @@
       "id": "urn:beadhive:wire-schema:config:1",
       "kind": "json-schema",
       "path": "artifacts/config-v1.schema.json",
-      "sha256": "sha256:d6bdf0a20a7b9649c71b38a7017249cef8f78133b6cf2c6fc995e376212d2025",
+      "sha256": "sha256:ea65e82904f103d0c92515ec8a6233fdc5a38e1370ba28bef104cb033f03ac43",
       "source_owner": "beadhive.modules.config.application.schema_artifacts.generate_config_json_schema",
       "version": 2
     },
@@ -152,8 +152,21 @@
       "id": "urn:beadhive:wire-catalog:operations:1",
       "kind": "catalog",
       "path": "artifacts/operation-catalog-v1.json",
-      "sha256": "sha256:41a55beb5b9ea07270d90a03cb109e613c56bbfb96c6382f3482a05b53a4553c",
+      "sha256": "sha256:7bb4105ad902fff5e4c829ac9e7774bcdefed14c5f3923b1e9d4b7a92974e9bc",
       "source_owner": "beadhive.kernel.operations.document",
+      "version": 2
+    },
+    {
+      "compatibility_policy": "json-schema-additive-v1",
+      "examples": [
+        "plugin-config-beadlog-xtdb-v1-valid"
+      ],
+      "family": "plugin-fragment",
+      "id": "urn:beadhive:wire-schema:plugin-config:beadlog-xtdb:1",
+      "kind": "json-schema",
+      "path": "artifacts/plugin-config-beadlog-xtdb-v1.schema.json",
+      "sha256": "sha256:9a8a49e5b5f03c47398e6651184f1bc314718b10b927194688f8e985756e08ea",
+      "source_owner": "beadhive.modules.config.application.schema_artifacts.plugin_fragment_artifacts",
       "version": 2
     },
     {
@@ -218,6 +231,19 @@
       "kind": "json-schema",
       "path": "artifacts/plugin-config-repowise-v1.schema.json",
       "sha256": "sha256:5bd7769fd5e7cb56948e5886d60a77d7399fbf9c027b8c819367ec547f3d0b8f",
+      "source_owner": "beadhive.modules.config.application.schema_artifacts.plugin_fragment_artifacts",
+      "version": 2
+    },
+    {
+      "compatibility_policy": "json-schema-additive-v1",
+      "examples": [
+        "plugin-config-tracker-github-v1-valid"
+      ],
+      "family": "plugin-fragment",
+      "id": "urn:beadhive:wire-schema:plugin-config:tracker-github:1",
+      "kind": "json-schema",
+      "path": "artifacts/plugin-config-tracker-github-v1.schema.json",
+      "sha256": "sha256:f6c00d83e1cefe0e8e671c9e6c1731d58bafdcb327d3fa3b654515658888527f",
       "source_owner": "beadhive.modules.config.application.schema_artifacts.plugin_fragment_artifacts",
       "version": 2
     },

@@ -106,6 +106,31 @@ class HostLeaseRejected(HostLeaseError):
     caller learns it won."""
 
 
+def held_refusal(prefix: str, lease: HostLease, *, at: float | None = None) -> str:
+    """The operator-facing refusal for adopting `prefix` while `lease` names another host.
+
+    When the lease's recorded expiry has passed but expiry is only a failover hint here
+    (signed or session liveness: :attr:`HostLease.advisory_expiry`), the plain "wait for it to
+    expire" advice is wrong and reads like a bug (bh-rlzab). Say instead why the past expiry
+    does not free the hive (writer-partitioning ADR §4: time triggers reassignment, it never
+    ends a tenure) and what does."""
+    head = f"{prefix} is held by another host — host lease: {lease.describe()}.\n"
+    force = "force a takeover (dangerous: `--force` is how split-brain happens — ADR Limitation 3)."
+    if not lease.hint_elapsed(at):
+        return head + f"  Wait for it to expire, have that host release it, or {force}"
+    return head + (
+        "  Its recorded expiry has passed, but on this HQ expiry is only a failover hint "
+        "(signed/session liveness; writer-partitioning ADR §4: time triggers reassignment, it "
+        "never ends a tenure), so a past expiry does not free the hive and waiting will not "
+        "help.\n"
+        "  Adopt takes it without --force only when the holder is provably gone: authenticated "
+        "stale liveness evidence older than host.lease.evict_after_s, or a quarantined or "
+        f"retired holder (`bh host quarantine` / `bh host frame-retire`). Otherwise have that "
+        f"host release it, have the director place this frame (`bh hq placement place {prefix} "
+        f"--frame <frame> --expected-revision <R>`), or {force}"
+    )
+
+
 def ttl_for_role(role: str | Iterable[str], base_ttl: float = DEFAULT_TTL) -> float:
     """The lease TTL a host in `role` should take, from the configured `base_ttl`
     (``host.lease.ttl``) scaled by :data:`ROLE_TTL_SCALE`.
@@ -146,6 +171,15 @@ def ttl_for_role(role: str | Iterable[str], base_ttl: float = DEFAULT_TTL) -> fl
     return base_ttl * ROLE_TTL_SCALE.get(role, 1.0)
 
 
+#: Planes whose hive lease and manifests are central HQ's (the SQL plane, or the hq-service
+#: plane of an ``hq.route: api`` host, bh-h9dn1), not a Git HQ clone's.
+_CENTRAL_BACKENDS = frozenset({"sql", "api"})
+
+
+def _central(plane) -> bool:
+    return getattr(plane, "config_backend", None) in _CENTRAL_BACKENDS
+
+
 def _frame_plane(cwd):
     from . import host, hosts
     from .hq_control_plane import control_plane
@@ -174,16 +208,14 @@ def _frame_plane(cwd):
         return control_plane(cwd) if raw.frame_id else None
 
     plane = control_plane(cwd)
-    if selected_sql and getattr(plane, "config_backend", None) != "sql":
+    if selected_sql and not _central(plane):
         raise HostLeaseRejected("AUTHORITY_NOT_READY: SQL control-plane binding unavailable")
     try:
         manifest = plane.load_host_manifest(identity)
     except FileNotFoundError as exc:
-        if getattr(plane, "config_backend", None) == "sql" and not plane.verified_manifest_absence(
-            exc
-        ):
+        if _central(plane) and not plane.verified_manifest_absence(exc):
             raise
-        if getattr(plane, "config_backend", None) == "sql":
+        if _central(plane):
             raise HostLeaseRejected(
                 "AUTHORITY_NOT_READY: SQL host has no committed host manifest"
             ) from None
@@ -194,7 +226,7 @@ def _frame_plane(cwd):
         raise HostLeaseRejected("enrolled frame has no committed frame binding")
     if manifest.frame_id:
         return plane
-    if getattr(plane, "config_backend", None) == "sql":
+    if _central(plane):
         raise HostLeaseRejected("AUTHORITY_NOT_READY: SQL host has no bound runtime frame")
     return None
 
@@ -251,6 +283,52 @@ def _cas_or_reject(
     return LeaseOutcome(lease=lease, sha=result.sha, previous=previous)
 
 
+def refuse_local_only(prefix: str, host_id: str) -> None:
+    """Only a local-only hive's owning host may adopt (or take over) its lease (bh-sj2bf R5).
+
+    A forced takeover is refused as well, with no override: the hive's data does not exist on
+    any other host, so a takeover could only lead to a fresh mint."""
+    from . import frame_eligibility
+
+    refusal = frame_eligibility.local_only_lease_refusal(prefix, host_id)
+    if refusal:
+        raise HostLeaseRejected(refusal)
+
+
+#: The HQ planes that never take a forced hive-lease request (bh-lnd5t). hq-service decides
+#: every request unforced (``lease/decide.go`` refuses ``force != false``) and
+#: :meth:`~beadhive.hq_control_plane.ApiControlPlane.publish_hive_lease` refuses ``force=True``,
+#: so a ``--force`` on such a host can only fail late, after the epoch fence may have moved.
+FORCELESS_BACKENDS = frozenset({"api"})
+
+
+def force_unsupported_refusal(prefix: str) -> str:
+    """Why ``bh host lease adopt <prefix> --force`` cannot help on an ``hq.route: api`` host,
+    and the recovery that does work there."""
+    return (
+        f"{prefix}: --force cannot take over a host lease on hq.route api — hq-service decides "
+        "every hive-lease request unforced and refuses a forced one, so a forced takeover is "
+        "not possible on this route. Nothing was changed.\n"
+        "  If the holder is dead or a retired incarnation: retire or quarantine it "
+        "(`bh host frame-retire plan <frame>` / `bh host quarantine plan <frame>`, then the "
+        "verb's `apply`), and re-run `bh host lease adopt "
+        f"{prefix}` WITHOUT --force: adopt takes a retired or quarantined holder's lease "
+        "unforced.\n"
+        f"  If the holder is alive: run `bh host lease release {prefix}` on it, or run the "
+        "write there."
+    )
+
+
+def refuse_unsupported_force(prefix: str, *, cwd: Path) -> None:
+    """Refuse ``force`` up front on an HQ plane that never takes a forced request (bh-lnd5t).
+
+    Called before anything is read or written, so the refusal is early and names the recovery
+    instead of surfacing as the plane's late, generic "requires bound unforced operation"."""
+    plane = _frame_plane(cwd)
+    if getattr(plane, "config_backend", None) in FORCELESS_BACKENDS:
+        raise HostLeaseRejected(force_unsupported_refusal(prefix))
+
+
 def adopt(
     remote: str,
     prefix: str,
@@ -287,26 +365,51 @@ def adopt(
     is :func:`takeover`'s, and it needs `force`. `force=True` here is exactly that escape
     hatch (see :func:`takeover`, which is the spelling call sites should use).
 
+    `force` is decided BEFORE `expected` (bh-lnd5t): a forced adopt whose expectation is stale
+    re-reads placement and CASes against that fresh record, so it reaches the takeover branch
+    instead of failing exactly like the unforced call. It still loses when the fresh record is
+    already at or past `epoch` (a real concurrent adopt), and the CAS still loses to any change
+    after the re-read. On a plane that takes no forced request (``hq.route: api``,
+    :data:`FORCELESS_BACKENDS`) `force` is refused before anything is read.
+
     Raises :class:`beadhive.gitref.RemoteUnreachable` when HQ cannot be read — adopting needs
     the remote by construction (Limitation 1), and guessing offline is the one thing this
     design must never do."""
     from . import frame_eligibility
 
     frame_eligibility.require_eligible(host_id, {"prefix": prefix}, hq_dir=cwd, at=at)
+    refuse_local_only(prefix, host_id)
+    if force:
+        refuse_unsupported_force(prefix, cwd=cwd)
     sha, current = _read(remote, prefix, cwd=cwd)
     if expected is not None and sha != expected:
-        raise HostLeaseRejected(
-            f"host-lease adopt for {prefix} lost: placement moved since it was read "
-            f"(now {current.describe() if current is not None else 'absent'}). Re-read and "
-            f"decide again; this is NOT retried with the same expectation."
+        if not force or (epoch is not None and current is not None and current.epoch >= epoch):
+            raise HostLeaseRejected(
+                f"host-lease adopt for {prefix} lost: placement moved since it was read "
+                f"(now {current.describe() if current is not None else 'absent'}). Re-read and "
+                f"decide again; this is NOT retried with the same expectation."
+            )
+        # --force is the dead-host escape hatch (bh-lnd5t): the caller's expectation is stale,
+        # so take it from THIS fresh read instead of failing like the unforced call. Still
+        # fail-closed where it matters: a placement that moved to this adopt's epoch or past
+        # it is a real concurrent adopt and lost above, and the CAS below expects the fresh
+        # sha, so any change after this read still loses.
+        log.get_logger(__name__).warning(
+            "host_lease_forced_reread",
+            hive_prefix=prefix,
+            stale_expectation=expected,
+            fresh_expectation=sha,
+            holder=current.host_id if current is not None else "",
+            holder_epoch=current.epoch if current is not None else 0,
+            epoch=epoch,
+            reason=(
+                "FORCED adopt over a stale placement expectation — re-read placement and "
+                "CAS against the fresh record (the epoch still has to advance past it)"
+            ),
         )
     if current is not None and not current.is_expired(at) and current.host_id != host_id:
         if not force and not frame_eligibility.evictable(current.host_id, hq_dir=cwd, at=at):
-            raise HostLeaseRejected(
-                f"{prefix} is held by another host — host lease: {current.describe()}.\n"
-                f"  Wait for it to expire, have that host release it, or force a takeover "
-                f"(dangerous: `--force` is how split-brain happens — Limitation 3)."
-            )
+            raise HostLeaseRejected(held_refusal(prefix, current, at=at))
         log.get_logger(__name__).warning(
             "host_lease_forced_takeover",
             hive_prefix=prefix,

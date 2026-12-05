@@ -1,0 +1,32 @@
+[project]
+name = "beadhive-tracker-github"
+version = "0.1.0"
+description = "GitHub issue tracker adapter plugin for Beadhive (tracker.adapter v1)"
+requires-python = ">=3.11"
+# A PLUGIN package (it carries plugin.json): root resolves it lazily, by name, only after
+# manifest selection (docs/design/tracker-adapter-plugin-adr.md section 1). The root wheel VENDORS
+# this import package (bh-lrs9v), so this distribution is never published on its own: the public
+# `beadhive[github]` extra carries only githubkit, which is this distribution's own dependency,
+# never the root's base one, and is imported only lazily under beadhive_tracker_github/adapter/
+# (the `github` dependency group is the editable dev/CI spelling).
+# The transitive `hishel` needs the osv-scanner.toml licence override (bh-h8kab), and is capped
+# below 2: hishel 2.0.0 fails githubkit's import, which allows it (bh-coqtn).
+dependencies = ["beadhive", "beadlog-sources", "githubkit>=0.16.1,<1", "hishel<2"]
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.uv.sources]
+beadhive = { workspace = true }
+beadlog-sources = { workspace = true }
+
+# The `github` source reader (docs/design/backfill-history-pipeline-adr.md D6) lives here because
+# this plugin owns GitHub auth and transport; it registers itself, so beadlog-sources never depends
+# on this plugin (its built-in reader table stays the libraries' own).
+[project.entry-points."beadlog.readers"]
+github = "beadhive_tracker_github.reader:GitHubReader"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/beadhive_tracker_github"]

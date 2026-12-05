@@ -28,3 +28,15 @@ jq = "1.8.2"
 # different syntax and picking the wrong one fails at runtime, as flake.nix already records.
 # Pinned to the version docker/write-manifest.sh records for the image, so dev and image agree.
 yq = "4.53.3"
+# The Rust workspace's tools (ADR Decision 10, amended A4; bh-k0z8wb E12). Rust itself is NOT
+# pinned here: rust-toolchain.toml is the one pin and rustup reads it on every cargo call, so a
+# second pin here could disagree with it. The formatting nightly is rustup's too
+# (rustfmt-nightly.toml). scripts/rust-env.sh resolves both tools below through `mise which`
+# (cargo-deny AHEAD of PATH so the pin wins; sccache only when PATH has none), so a bh verify
+# checkout finds them without an activated shell. `just rust-deny` runs the resolved cargo-deny
+# directly, never through `cargo deny`.
+sccache = "0.17.0"                             # shared compiler cache; same pin as beadhive-app
+# Bare `cargo-deny` is not in the mise registry; the aqua backend is. beadhive-app installs
+# 0.20.2 with `cargo install` (its setup-macos recipe); this repo takes the release bh-k0z8wb
+# measured.
+"aqua:EmbarkStudios/cargo-deny" = "0.22.2"

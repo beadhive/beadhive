@@ -19,6 +19,14 @@ Two provenance facets carry through to the filed epic (see ``ws/state.py``):
     report) and it rides the epic to completion. A ``blocks`` edge is not usable here: bd forbids
     blocking dependencies between an epic and a task, so ``parent-child`` is the sanctioned link.
 
+A BOUND report (one imported from an external issue, carrying its ``intake.source`` document; see
+``docs/design/external-intake-module-adr.md``, D-c) is different: it is held for life and is never
+work, and a second bead carrying its URL would make every later import of that issue refuse. So it
+is NOT folded into ``adopts`` and carries no provenance onto the epic: the frame lists it under
+``tracks``, ``ws plan file`` links it ``tracks`` (report to epic, non-blocking) instead of
+child-of, no ``external_ref`` is copied, and only its id and title seed the epic text (the issue
+body is untrusted public text and is read on the report, not copied into dispatchable work).
+
 This module is Typer-free and bd-free — pure spec shaping over already-read bead JSON. ``plan.py``
 owns the CLI verb plus every bd read/write (the ``plan.run`` test seam), so the two planes share
 one subprocess seam and the shaping logic stays trivially unit-testable.
@@ -26,7 +34,8 @@ one subprocess seam and the shaping logic stays trivially unit-testable.
 
 from __future__ import annotations
 
-from . import state
+from .adapters.intake import SOURCE_KEY
+from .modules.intake import INTAKE_DIM
 
 # Native system-of-record provenance fields carried from an origin report onto the filed epic.
 PROVENANCE_FIELDS = ("source_system", "external_ref")
@@ -47,15 +56,24 @@ def _seed_title(beads: list[dict]) -> str:
     return f"Adopt: {first}{suffix}"
 
 
+def is_bound_report(bead: dict) -> bool:
+    """True for a report imported from an external issue: the bead row carries the module's
+    ``intake.source`` document. Such a report is tracked by the epic, never adopted (D-c)."""
+    metadata = bead.get("metadata")
+    return isinstance(metadata, dict) and SOURCE_KEY in metadata
+
+
 def _seed_description(beads: list[dict]) -> str:
-    """Seed the epic description from the report text(s) so the planner opens with the full ask."""
+    """Seed the epic description from the report text(s) so the planner opens with the full ask.
+
+    A bound report contributes its id and title only: its body is untrusted public text."""
     lines = ["Adopted from promoted intake report(s):", ""]
     for bead in beads:
         bid = str(bead.get("id") or "?")
         title = str(bead.get("title") or "").strip()
         lines.append(f"- {bid}: {title}".rstrip())
         body = str(bead.get("description") or "").strip()
-        if body:
+        if body and not is_bound_report(bead):
             lines.append(f"  {body}")
     return "\n".join(lines)
 
@@ -65,6 +83,8 @@ def _provenance(beads: list[dict]) -> tuple[str, str]:
     of the FIRST report that carries either (a GitHub-sourced report keeps its ``gh-<n>`` trace).
     ``('', '')`` when no report carries native provenance (a born-native cross-hive report)."""
     for bead in beads:
+        if is_bound_report(bead):  # D-c: a bound report's external_ref stays on the report
+            continue
         source_system = str(bead.get("source_system") or "").strip()
         external_ref = str(bead.get("external_ref") or "").strip()
         if source_system or external_ref:
@@ -84,8 +104,11 @@ def frame_from_beads(beads: list[dict]) -> dict:
     epic: dict = {
         "title": _seed_title(beads),
         "description": _seed_description(beads),
-        "adopts": [str(b.get("id")) for b in beads if b.get("id")],
+        "adopts": [str(b.get("id")) for b in beads if b.get("id") and not is_bound_report(b)],
     }
+    tracked = [str(b.get("id")) for b in beads if b.get("id") and is_bound_report(b)]
+    if tracked:
+        epic["tracks"] = tracked
     source_system, external_ref = _provenance(beads)
     if source_system:
         epic["source_system"] = source_system
@@ -102,6 +125,12 @@ def adopts_of(epic: dict) -> list[str]:
     return [str(x) for x in (epic.get("adopts") or []) if str(x).strip()]
 
 
+def tracks_of(epic: dict) -> list[str]:
+    """The BOUND report id(s) an epic tracks (``[]`` when none): linked ``tracks``, report to epic,
+    and left open and held; never adopted as children (D-c)."""
+    return [str(x) for x in (epic.get("tracks") or []) if str(x).strip()]
+
+
 def provenance_of(epic: dict) -> tuple[str, str]:
     """The ``(source_system, external_ref)`` provenance declared on an epic (``''`` when unset)."""
     return (
@@ -110,14 +139,26 @@ def provenance_of(epic: dict) -> tuple[str, str]:
     )
 
 
+# Mirrors ``beadhive_core.planning.DEFAULT_EPIC_PRIORITY`` (src/beadhive never imports the core
+# package eagerly); tests pin both to P2 via the filed `bd create` and the import record.
+DEFAULT_EPIC_PRIORITY = 2
+
+
 def epic_import_record(epic: dict, labels: list[str]) -> dict:
     """A ``bd import`` JSONL record that BIRTHS the epic carrying native provenance.
 
     ``source_system`` can only be set when a bead is created, so a provenance-carrying epic is
-    imported rather than ``bd create``-d. Carries title/type + description/design + the identity
-    triplet labels + the native ``source_system`` / ``external_ref`` pair.
+    imported rather than ``bd create``-d. Carries title/type + priority + description/design + the
+    identity triplet labels + the native ``source_system`` / ``external_ref`` pair. The priority
+    is the epic's declared one (``0`` honored) or :data:`DEFAULT_EPIC_PRIORITY` when omitted —
+    ``bd import`` would otherwise store the unset zero value, i.e. P0.
     """
-    record: dict = {"title": str(epic.get("title") or ""), "issue_type": "epic"}
+    priority = epic.get("priority")
+    record: dict = {
+        "title": str(epic.get("title") or ""),
+        "issue_type": "epic",
+        "priority": int(priority) if priority not in (None, "") else DEFAULT_EPIC_PRIORITY,
+    }
     for key in ("description", "design"):
         val = str(epic.get(key) or "").strip()
         if val:
@@ -132,12 +173,53 @@ def epic_import_record(epic: dict, labels: list[str]) -> dict:
     return record
 
 
-# ---- read-side: distinguish an origin report from a work sibling -------------
+# ---- read-side: the role of an epic child (bh-l1m3p) ---------------------------
+#
+# `origin:` is PROVENANCE only (the channel a bead came in through, any value, including
+# `origin:backfill`); it never decides whether an epic child is work. The role is carried by the
+# markers the intake flow already writes: the binding (a bound report is never work, D-a) and the
+# `intake:` disposition. See docs/design/origin-provenance-report-role-adr.md.
+
+#: A bound report: imported from an external issue, it tracks separate work (D-a).
+ROLE_TRACKING = "tracking"
+#: A promoted report the planner's adopt path linked child-of the epic as provenance.
+ROLE_ADOPTED = "adopted"
+#: A report triage fielded away from work (`intake:rejected` / `intake:rerouted`).
+ROLE_DECLINED = "declined"
+#: A report nobody triaged (`intake:untriaged` / `intake:needs-info`): provenance or work is
+#: ambiguous, so it stays out of the work set (legacy hand assembly) and `plan verify` flags it.
+ROLE_UNFIELDED = "unfielded"
+
+_INTAKE_ROLES = {
+    "promoted": ROLE_ADOPTED,
+    "rejected": ROLE_DECLINED,
+    "rerouted": ROLE_DECLINED,
+    "untriaged": ROLE_UNFIELDED,
+    "needs-info": ROLE_UNFIELDED,
+}
 
 
-def is_origin_report(labels) -> bool:
-    """True for an ADOPTED origin report linked under an epic — a promoted intake bead
-    (``intake:promoted``) or one carrying an ``origin:`` channel label. Used to keep origin reports
-    OUT of the molecule's work-sibling set (they carry no acceptance and demand no kickoff gate)
-    while still surfacing them in ``ws plan show``."""
-    return state.is_promoted(labels) or state.origin_of(labels) is not None
+def _intake_value(labels) -> str:
+    prefix = f"{INTAKE_DIM}:"
+    for label in labels or []:
+        if str(label).startswith(prefix):
+            return str(label)[len(prefix) :]
+    return ""
+
+
+def report_role(bead: dict) -> str | None:
+    """The report role of an epic child, or ``None`` when it is WORK.
+
+    A bound report wins over its ``intake:`` value (an accepted bound report tracks separate work
+    and is never the work itself). Otherwise the ``intake:`` disposition decides: ``accepted``
+    (accept in place) or no ``intake:`` value at all is work, whatever ``origin:`` it carries."""
+    if is_bound_report(bead):
+        return ROLE_TRACKING
+    return _INTAKE_ROLES.get(_intake_value(bead.get("labels")))
+
+
+def is_report_child(bead: dict) -> bool:
+    """True for an epic child that is a report rather than molecule work: it is held OUT of the
+    work-sibling set (no acceptance, no kickoff gate), of history policy and of the completeness
+    guard, and it rides the epic to completion. ``origin:`` alone never makes a child a report."""
+    return report_role(bead) is not None

@@ -206,8 +206,9 @@ exactly where it left off:
    (`docs/design/multi-host-model-adr.md` Amendment 1; `bh-ytbb.13`), not part of the git/Dolt
    state steps 1–4 cover. Skip it and the new host either waits out the old lease's TTL before
    it may adopt, or takes it early with `bh host lease adopt <hive> --force` (a forced takeover —
-   dangerous, logged loudly). `bh host list --lease-hive <hive>` shows a hive's current
-   held/expiring/free state and holder from either host.
+   dangerous, logged loudly; Git and SQL HQ only — on `hq.route: api` retire or quarantine the
+   old holder and adopt without `--force`, see [HQ](HQ.md)). `bh host list --lease-hive <hive>`
+   shows a hive's current held/expiring/free state and holder from either host.
 
 `bh doctor`'s Fleet Health section reports an `unpushed branches` and a separate `unpushed dolt
 state` count — both should read zero once step 3 completes. Check them before walking away from

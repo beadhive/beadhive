@@ -1,3 +1,5 @@
+import hashlib
+import json
 import subprocess
 from io import StringIO
 from types import SimpleNamespace
@@ -8,6 +10,17 @@ from ruamel.yaml import YAML
 from beadhive import heartbeat_report as report
 from beadhive import release_measurement
 from beadhive.hq_framelease_contracts import HeartbeatError
+from beadhive.hq_sql_runtime_schema import inbox_table
+
+
+@pytest.fixture(autouse=True)
+def _local_failure_log(monkeypatch, tmp_path_factory):
+    """Keep the local failure log out of the real bh home and the retry delay at zero."""
+    home = tmp_path_factory.mktemp("bh-home")
+    monkeypatch.setattr(report, "bh_home", lambda: home)
+    monkeypatch.setenv(report.RETRY_DELAY_ENV, "0")
+    monkeypatch.setenv(report.RETRIES_ENV, "0")
+    return home
 
 
 @pytest.fixture
@@ -34,6 +47,8 @@ def plane(monkeypatch):
         instance_ref="instance-a",
         signer_fingerprint="SHA256:fingerprint",
         epoch=2,
+        principal="factory_p",
+        inbox_table=inbox_table("factory_p", 2),
     )
     record = {
         "authority": {"audience": yard, "beadyard_id": yard, "config_revision": "rev"},
@@ -44,8 +59,21 @@ def plane(monkeypatch):
         documents=[SimpleNamespace(path="hosts/host-a.yaml", content=stream.getvalue())]
     )
     composite = ("head", {}, route, "candidate", record, snapshot, {}, (8,), None)
+    catalog_calls = []
+    catalog_rows = {}
+
+    def read_row(head, catalog, measured):
+        catalog_calls.append((head, catalog, dict(measured)))
+        return catalog_rows.get(measured["digest"])
+
     plane = SimpleNamespace(
-        _runtime_authority=lambda: SimpleNamespace(read_frame_composite=lambda: composite)
+        _runtime_authority=lambda: SimpleNamespace(
+            read_frame_composite=lambda: composite, read_release_catalog_row=read_row
+        ),
+        record=record,
+        catalog_calls=catalog_calls,
+        catalog_rows=catalog_rows,
+        manifest_content=stream,
     )
     monkeypatch.setattr(report.host, "host_id", lambda: "host-a")
     monkeypatch.setattr(
@@ -92,6 +120,19 @@ def test_install_drift_refuses_generation_and_send(plane, monkeypatch):
     plane.heartbeat = lambda *args, **kwargs: pytest.fail("must never publish drift")
     with pytest.raises(HeartbeatError, match="operator upgrade required"):
         report.send(plane)
+
+
+def test_non_admitted_release_refusal_points_at_the_rotation_runbook(plane, monkeypatch):
+    """bh-6ogc3: generation from a release the grant does not admit refuses, and says where
+    the rotation procedure lives instead of leaving the operator to retry."""
+    monkeypatch.setattr(
+        report, "installed_release", lambda: {"id": "0.21.2", "digest": "sha256:" + "b" * 64}
+    )
+    with pytest.raises(HeartbeatError) as refused:
+        report.generate(plane, free_sessions=0)
+    assert "docs/design/frame-release-upgrade-runbook.md" in str(refused.value)
+    assert "Active frame release rotation" in str(refused.value)
+    assert report.refusal_category(refused.value) == "release"
 
 
 def test_no_hives_is_not_conformant(plane, monkeypatch):
@@ -526,3 +567,216 @@ def test_mixed_version_0_22_reader_accepts_new_sender_beats(plane, cache, tmp_pa
         reread = HeartbeatLease.model_validate_json(row[3])
         assert reread == lease
         assert reader_conformance_pass(reread) is expected
+
+
+_NEW = {"id": "0.21.4", "digest": "sha256:" + "b" * 64}
+
+
+def _row(version, digest, **over):
+    row = {
+        "catalog": "beadhive",
+        "version": version,
+        "status": "active",
+        "algorithm": release_measurement.ALGORITHM,
+        "active_digests": 1,
+        "measured_digest": digest,
+    }
+    return {**row, **over}
+
+
+def _policy(plane, monkeypatch, spec=">=0.21.0,==0.21.*", installed=_NEW):
+    plane.record["desired"]["release_policy"] = {
+        "format": 1,
+        "spec": spec,
+        "catalog": "beadhive",
+    }
+    plane.catalog_rows[installed["digest"]] = _row(installed["id"], installed["digest"])
+    monkeypatch.setattr(report, "installed_release", lambda: dict(installed))
+
+
+def test_exact_pin_never_reads_the_catalog_and_reports_the_grant_release(plane):
+    lease = report.generate(plane)
+    assert plane.catalog_calls == []
+    assert lease.release.model_dump() == plane.record["desired"]["release"]
+
+
+def test_policy_in_range_install_beats_with_the_measured_release(plane, monkeypatch):
+    _policy(plane, monkeypatch)
+    lease = report.generate(plane)
+    assert lease.release.model_dump() == _NEW
+    assert lease.conformance.status == "conformant"
+    # Read AS OF the verified head of the composite, for the measured digest.
+    assert plane.catalog_calls[0] == ("head", "beadhive", _NEW)
+
+
+def test_policy_out_of_range_refuses_naming_version_and_spec(plane, monkeypatch):
+    _policy(plane, monkeypatch, spec=">=0.22.0,==0.22.*")
+    with pytest.raises(HeartbeatError) as caught:
+        report.generate(plane)
+    text = str(caught.value)
+    assert "0.21.4" in text and ">=0.22.0,==0.22.*" in text
+    assert report.refusal_category(caught.value) == "release"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        None,
+        _row("0.21.4", _NEW["digest"], status="revoked"),
+        _row("0.21.4", _NEW["digest"], active_digests=2),
+        _row("0.21.5", _NEW["digest"]),
+    ],
+)
+def test_policy_refuses_an_uncatalogued_or_unusable_row(plane, monkeypatch, row):
+    _policy(plane, monkeypatch)
+    plane.catalog_rows[_NEW["digest"]] = row
+    with pytest.raises(HeartbeatError):
+        report.generate(plane)
+
+
+def _set_manifest_release(plane, value):
+    manifest = YAML(typ="safe").load(plane.manifest_content.getvalue())
+    manifest["release"] = dict(value)
+    out = StringIO()
+    YAML().dump(manifest, out)
+    plane._runtime_authority().read_frame_composite()[5].documents[0].content = out.getvalue()
+
+
+def test_policy_manifest_is_the_reference_and_is_not_rewritten(plane, monkeypatch):
+    _policy(plane, monkeypatch)  # manifest == grant reference, measured is a newer in-range one
+    assert report.generate(plane).release.model_dump() == _NEW
+
+
+def test_policy_manifest_other_than_the_reference_must_be_admitted(plane, monkeypatch):
+    _policy(plane, monkeypatch)
+    older = {"id": "0.21.2", "digest": "sha256:" + "c" * 64}
+    _set_manifest_release(plane, older)
+    with pytest.raises(HeartbeatError):  # not catalogued
+        report.generate(plane)
+    plane.catalog_rows[older["digest"]] = _row("0.21.2", older["digest"])
+    assert report.generate(plane).release.model_dump() == _NEW
+    _set_manifest_release(plane, {"id": "0.20.9", "digest": "sha256:" + "d" * 64})
+    plane.catalog_rows["sha256:" + "d" * 64] = _row("0.20.9", "sha256:" + "d" * 64)
+    with pytest.raises(HeartbeatError):  # catalogued but outside the range
+        report.generate(plane)
+
+
+def test_exact_pin_manifest_must_equal_the_grant(plane):
+    _set_manifest_release(plane, {"id": "0.21.2", "digest": "sha256:" + "c" * 64})
+    with pytest.raises(HeartbeatError):
+        report.generate(plane)
+
+
+def _hives_ready(monkeypatch, entries, caps, ready_prefixes):
+    monkeypatch.setattr(report, "config_valid", lambda: True)
+    seen = []
+
+    def ready(entry):
+        seen.append(entry["prefix"])
+        return entry["prefix"] in ready_prefixes
+
+    monkeypatch.setattr(report, "hive_ready", ready)
+    checks = {c["id"]: c for c in report.measure_conformance({"managed_repos": entries}, caps)}
+    return checks["hives-ready"], seen
+
+
+_ARM = {"prefix": "arm", "frame_policy": {"requires": {"arch": "arm64"}}}
+_X86 = {"prefix": "x86", "frame_policy": {"requires": {"arch": "x86_64"}}}
+
+
+def test_hives_ready_skips_hive_whose_frame_policy_excludes_this_frame(monkeypatch):
+    caps = {"arch": "x86_64", "harnesses": [], "max_sessions": 1}
+    check, seen = _hives_ready(monkeypatch, [_ARM, _X86], caps, {"x86"})
+    assert check["status"] == "pass"
+    assert seen == ["x86"]
+    assert "skipped" in check["evidence"] and "arm" in check["evidence"]
+
+
+def test_hives_ready_still_requires_hive_whose_frame_policy_matches(monkeypatch):
+    caps = {"arch": "arm64", "harnesses": [], "max_sessions": 1}
+    check, seen = _hives_ready(monkeypatch, [_ARM], caps, set())
+    assert check["status"] == "fail"
+    assert seen == ["arm"]
+
+
+def test_hives_ready_requires_all_when_caps_unknown(monkeypatch):
+    check, seen = _hives_ready(monkeypatch, [_ARM], None, set())
+    assert check["status"] == "fail" and seen == ["arm"]
+
+
+def test_failure_log_names_hive_and_subcheck_and_stays_out_of_evidence(
+    monkeypatch, tmp_path, _local_failure_log
+):
+    _stub_hive(monkeypatch, tmp_path, ping=_ping(124, "secret-token"))
+    assert report.hive_ready({"prefix": "bh"}) is False
+    line = (_local_failure_log / report.FAILURE_LOG_RELATIVE_PATH).read_text()
+    assert "hive=bh" in line and "subcheck=database_ping" in line and "exit_124" in line
+    assert "secret-token" not in line
+    monkeypatch.setattr(report, "hive_ready", lambda _e: False)
+    checks = report.measure_conformance(cfg={"hives": []}, caps=None, host_id=None)
+    assert all("secret" not in c["evidence"] and "bh" not in c["evidence"] for c in checks)
+
+
+def test_failure_log_names_probe_readiness_subcheck(monkeypatch, tmp_path, _local_failure_log):
+    _stub_hive(monkeypatch, tmp_path, ready=False, ping=_ping())
+    report.hive_ready({"prefix": "xy"})
+    line = (_local_failure_log / report.FAILURE_LOG_RELATIVE_PATH).read_text()
+    assert "hive=xy" in line and "subcheck=probe_readiness" in line
+
+
+def test_settled_ready_survives_one_transient_failure(monkeypatch):
+    results = iter([False, True])
+    sleeps = []
+    monkeypatch.setattr(report, "hive_ready", lambda _e: next(results))
+    monkeypatch.setenv(report.RETRY_DELAY_ENV, "7")
+    monkeypatch.setenv(report.RETRIES_ENV, "2")
+    assert report.hive_ready_settled({}, sleep=sleeps.append) is True
+    assert sleeps == [7.0]
+
+
+def test_settled_ready_reports_failure_after_bounded_attempts(monkeypatch):
+    attempts = []
+    sleeps = []
+    monkeypatch.setattr(report, "hive_ready", lambda _e: attempts.append(1) or False)
+    monkeypatch.setenv(report.RETRIES_ENV, "3")
+    assert report.hive_ready_settled({}, sleep=sleeps.append) is False
+    assert len(attempts) == 4 and len(sleeps) == 3
+
+
+def test_settled_ready_defaults_are_conservative(monkeypatch):
+    monkeypatch.delenv(report.RETRY_DELAY_ENV)
+    monkeypatch.delenv(report.RETRIES_ENV)
+    attempts = []
+    sleeps = []
+    monkeypatch.setattr(report, "hive_ready", lambda _e: attempts.append(1) or False)
+    assert report.hive_ready_settled({}, sleep=sleeps.append) is False
+    assert len(attempts) == 3 and sleeps == [30.0, 30.0]
+
+
+# ---- the evidence report is the report the beat digested (bh-osom7) -----------------------
+
+
+def test_lease_report_is_byte_equal_to_the_beat_digest(plane, cache):
+    from beadhive import heartbeat_conformance as hc
+
+    hc.refresh(report.measure_conformance, path=cache, clock=lambda: 1_800_000_000.0)
+    lease = report.generate(plane, cached=True, now=1_800_000_060.0)
+    rebuilt = report.lease_report(lease)
+    assert set(rebuilt) == {"method", "checks", "free_sessions"}
+    assert report.report_digest(rebuilt) == lease.report_digest
+    # the digest the service recomputes over the posted canonical bytes
+    posted = json.dumps(rebuilt, sort_keys=True, separators=(",", ":")).encode()
+    assert "sha256:" + hashlib.sha256(posted).hexdigest() == lease.report_digest
+
+
+def test_nonconformant_beat_reports_zero_free_sessions_in_the_rebuilt_report(plane, cache):
+    lease = report.generate(plane, cached=True, now=1_800_000_000.0)  # no cache: nonconformant
+    assert lease.conformance.status == "non-conformant"
+    assert report.lease_report(lease)["free_sessions"] == 0
+
+
+def test_lease_report_refuses_a_lease_whose_report_does_not_rebuild(plane, cache):
+    lease = report.generate(plane, cached=True, now=1_800_000_000.0)
+    forged = lease.model_copy(update={"report_digest": "sha256:" + "0" * 64})
+    with pytest.raises(HeartbeatError):
+        report.lease_report(forged)

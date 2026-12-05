@@ -6,7 +6,6 @@ import ast
 import importlib
 import json
 import os
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -16,6 +15,7 @@ import pytest
 from beadhive import operation_catalog
 from beadhive.kernel import operations
 from beadhive.transport_inventory import document, registration_drift, validate_registration_drift
+from harness.shared_build import build_count, build_once
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "beadhive"
@@ -34,8 +34,10 @@ def _module_path(module: str) -> Path:
 
 def test_installed_transport_entrypoints_are_thin_bootstrap_modules() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    # `beadlog` is the vendored BeadHive-free library's own CLI (bh-7br2h), not a transport root.
     assert project["project"]["scripts"] == {
-        script: target for script, target in (spec for spec in ROOTS.values())
+        **{script: target for script, target in (spec for spec in ROOTS.values())},
+        "beadlog": "beadlog_sources.cli:main",
     }
 
     for _surface, (_script, target) in ROOTS.items():
@@ -82,8 +84,11 @@ def test_daemon_entrypoint_preserves_flagless_start_and_rejects_unknown_flags(
 
 def test_production_code_never_depends_back_on_bootstrap() -> None:
     offenders: list[str] = []
+    # `python -m beadhive` is itself a process root, the one the Rust `bh` runs (ADR A12): it may
+    # name bootstrap, and nothing else (below), so nothing can depend on it in turn.
+    main = SOURCE / "__main__.py"
     for path in SOURCE.rglob("*.py"):
-        if "bootstrap" in path.relative_to(SOURCE).parts:
+        if "bootstrap" in path.relative_to(SOURCE).parts or path == main:
             continue
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
@@ -96,6 +101,14 @@ def test_production_code_never_depends_back_on_bootstrap() -> None:
             if any(name.startswith("beadhive.bootstrap") for name in names):
                 offenders.append(path.relative_to(ROOT).as_posix())
     assert offenders == []
+
+    main_imports = {
+        node.module
+        for node in ast.walk(ast.parse(main.read_text(), filename=str(main)))
+        if isinstance(node, ast.ImportFrom) and node.module != "__future__"
+    }
+    assert main_imports == {"beadhive.bootstrap", "beadhive.bootstrap.cli"}
+    assert not any(isinstance(n, ast.Import) for n in ast.walk(ast.parse(main.read_text())))
 
 
 def test_kernel_operation_catalog_is_the_compatibility_identity() -> None:
@@ -139,19 +152,40 @@ def test_checked_inventory_names_every_installed_composition_root() -> None:
             assert "tests/test_transport_inventory.py" in row["test_closure"]
 
 
-def test_live_composition_evidence_is_current_and_closes_every_root() -> None:
-    result = subprocess.run(
-        ["uv", "run", "python", "scripts/render_transport_composition_evidence.py", "--check"],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    sys.path.insert(0, str(ROOT / "scripts"))
-    from scripts import render_transport_composition_evidence as composition_evidence
+COMPOSITION_BUILD = "transport-composition-evidence"
 
-    evidence = json.loads(composition_evidence.render())
+
+def _render_under_failing_git(fake_bin: Path) -> str:
+    fake_git = fake_bin / "git"
+    fake_git.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+    fake_git.chmod(0o755)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        from scripts import render_transport_composition_evidence as composition_evidence_script
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+            return composition_evidence_script.render()
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
+
+
+@pytest.fixture(scope="session")
+def composition_evidence(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    """Render the live evidence once per RUN, in-process, with a failing ``git`` first on PATH.
+
+    Rendering succeeding under the failing ``git`` proves the evidence needs no unreachable git
+    object; ``render()`` is the same live semantic validation ``--check`` performs. The render is
+    shared across xdist workers through ``build_once``; each test gets a private parsed copy.
+    """
+    fake_bin = tmp_path_factory.mktemp("failing-git")
+    return json.loads(
+        build_once(tmp_path_factory, COMPOSITION_BUILD, lambda: _render_under_failing_git(fake_bin))
+    )
+
+
+def test_live_composition_evidence_is_current_and_closes_every_root(composition_evidence) -> None:
+    evidence = composition_evidence
     assert evidence["format_version"] == 1
     assert evidence["validation_cadence"] == "strict"
     assert evidence["artifact_drift_gate"] == "just transport-artifact-check"
@@ -175,20 +209,13 @@ def test_live_composition_evidence_is_current_and_closes_every_root() -> None:
     assert all(not row["current_shape"]["cycle_member"] for row in evidence["roots"])
 
 
-def test_live_composition_evidence_does_not_require_an_unreachable_git_object(tmp_path) -> None:
-    fake_git = tmp_path / "git"
-    fake_git.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
-    fake_git.chmod(0o755)
-    result = subprocess.run(
-        [sys.executable, "scripts/render_transport_composition_evidence.py", "--check"],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
-    )
-
-    assert result.returncode == 0, result.stderr
+def test_live_composition_evidence_does_not_require_an_unreachable_git_object(
+    composition_evidence, tmp_path_factory
+) -> None:
+    # The shared render ran with a failing ``git`` first on PATH and still succeeded, and it was
+    # built exactly once for the whole run.
+    assert composition_evidence["roots"]
+    assert build_count(tmp_path_factory, COMPOSITION_BUILD) == 1
 
 
 @pytest.mark.parametrize("surface", ROOTS)

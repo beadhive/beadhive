@@ -5,7 +5,14 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from beadhive_bd_cli import CliRoutes, public_snapshot_argv
+import pytest
+
+from beadhive_bd_cli import (
+    CliRoutes,
+    github_pull_only_argv,
+    github_repull_argv,
+    public_snapshot_argv,
+)
 
 
 class RecordingBd:
@@ -231,6 +238,7 @@ def test_named_gate_dependency_and_coordination_routes() -> None:
     routes.merge_slot_check()
     routes.merge_slot_acquire("merge/a|pid=1")
     routes.merge_slot_release()
+    routes.gate_create("bh-1", "gh:pr", "bh:review abc", await_id="42")
 
     assert [call[1] for call in bd.calls] == [
         ["gate", "create", "--blocks", "bh-1", "--type", "human", "--reason", "review abc"],
@@ -241,6 +249,8 @@ def test_named_gate_dependency_and_coordination_routes() -> None:
         ["merge-slot", "check", "--json"],
         ["merge-slot", "acquire", "--holder", "merge/a|pid=1"],
         ["merge-slot", "release"],
+        ["gate", "create", "--blocks", "bh-1", "--type", "gh:pr", "--reason", "bh:review abc"]
+        + ["--await-id", "42"],
     ]
     assert bd.calls[0] == (
         "run",
@@ -327,6 +337,32 @@ def test_public_snapshot_route_is_narrow_and_shared_with_the_root_contract() -> 
     assert bd.calls[-1][1] == public_snapshot_argv(output)
 
 
+def test_github_pull_only_route_never_pushes() -> None:
+    bd = RecordingBd()
+    routes = CliRoutes(bd, "/store")
+    routes.github_pull_only()
+    routes.github_pull_only(dry_run=True)
+    assert github_pull_only_argv() == ["github", "sync", "--pull-only", "--prefer-github"]
+    assert bd.calls == [
+        ("run", github_pull_only_argv(), "/store", "", True, None),
+        ("run", [*github_pull_only_argv(), "--dry-run"], "/store", "", True, None),
+    ]
+    for call in bd.calls:
+        argv = call[1]
+        assert "push" not in argv and "--push-only" not in argv and "--issues" not in argv
+
+
+def test_github_repull_route_is_pull_only_and_names_numbers_only() -> None:
+    bd = RecordingBd()
+    CliRoutes(bd, "/store").github_repull([7, 2, 7])
+    argv = ["github", "sync", "--pull-only", "--prefer-github", "--issues=2,7"]
+    assert github_repull_argv([7, 2, 7]) == argv
+    assert bd.calls == [("run", argv, "/store", "", True, None)]
+    for bad in ([], [0], [-3, 4]):
+        with pytest.raises(ValueError):
+            github_repull_argv(bad)
+
+
 def test_database_ping_route_owns_its_argv_and_timeout() -> None:
     class Timed(RecordingBd):
         def run(self, args, cwd, actor="", capture=False, text_input=None, **kwargs):
@@ -352,4 +388,119 @@ def test_hive_config_and_captured_label_routes_own_their_argv() -> None:
         ["config", "set", "bh.pairing.enabled", "true"],
         ["config", "unset", "bh.pairing.enabled"],
         ["label", "remove", "bh-1", "claim-frame:f1"],
+    ]
+
+
+def test_intake_report_routes_own_their_argv_and_carry_documents_on_stdin() -> None:
+    """The routes the intake report store needs (external-intake-module-adr.md section 1): the
+    URL filter, the metadata-key filter, the held close, the whole-document metadata write and a
+    report created with its binding. Documents travel on stdin, never argv."""
+    bd = RecordingBd()
+    routes = CliRoutes(bd, "/hive")
+
+    routes.issue_list(external_ref="https://t.example/i/7", all_=True, limit=0)
+    routes.issue_list(has_metadata_key="intake.outbox", all_=True, limit=0)
+    routes.issue_list(label="intake:untriaged", status="open", label_first=True)
+    routes.issue_close_held("bh-1", reason="rejected", actor="dev/a", capture=True)
+    routes.issue_set_metadata_document("bh-1", "intake.thread", {"seq": 2, "t": "é"}, actor="x/a")
+    routes.create_report("T", "bug", "org:o", external_ref="https://t.example/i/7")
+    routes.create_report("T", "bug", "org:o", metadata={"intake.source": {"schema": 1}})
+    routes.dependency_add("bh-1", "bh-2", "tracks", actor="dev/a")
+    routes.dependency_remove("bh-1", "bh-2", actor="dev/a")
+
+    assert [call[1] for call in bd.calls] == [
+        ["list", "--all", "--limit", "0", "--external-ref", "https://t.example/i/7"],
+        ["list", "--all", "--limit", "0", "--has-metadata-key", "intake.outbox"],
+        ["list", "--label", "intake:untriaged", "--status", "open"],
+        ["close", "bh-1", "--reason", "rejected", "--force"],
+        ["update", "bh-1", "--metadata", "@/dev/stdin"],
+        [
+            "--json",
+            "create",
+            "T",
+            "--type",
+            "bug",
+            "-l",
+            "org:o",
+            "--external-ref",
+            "https://t.example/i/7",
+        ],
+        ["--json", "create", "T", "--type", "bug", "-l", "org:o", "--metadata", "@/dev/stdin"],
+        ["dep", "add", "bh-1", "bh-2", "-t", "tracks"],
+        ["dep", "remove", "bh-1", "bh-2"],
+    ]
+    document_write = bd.calls[4]
+    assert document_write[3:] == ("x/a", True, '{"intake.thread": {"seq": 2, "t": "\\u00e9"}}')
+    created_with_metadata = bd.calls[6]
+    assert created_with_metadata[5] == '{"intake.source": {"schema": 1}}'
+    assert bd.calls[7][3] == "dev/a" and bd.calls[8][3] == "dev/a"
+
+
+def test_backfill_loader_routes_batch_one_bead_and_carry_documents_on_stdin() -> None:
+    """The routes the bd BeadLog loader writes through (bh-b8aur): one bulk export, one batched
+    update per bead (field flags as single tokens so a value may begin with ``-``), metadata on
+    stdin, the separate unset, the permanent delete and an authored comment."""
+    bd = RecordingBd()
+    routes = CliRoutes(bd, "/hive")
+
+    routes.issue_export_jsonl(all_=True)
+    routes.issue_export_jsonl(output=Path("/tmp/pre.jsonl"), all_=True)
+    routes.issue_apply_changes(
+        "bh-1",
+        fields={"title": "-T", "acceptance": "A"},
+        add_labels=["x:1"],
+        remove_labels=["y:2"],
+        status="in_progress",
+        metadata={"bdlg": {"created": {"event_id": "sha256:0"}}},
+        force=True,
+        actor="dev/a",
+    )
+    routes.issue_apply_changes("bh-1", fields={"notes": ""})
+    routes.issue_unset_metadata("bh-1", ["team", "x.y"], actor="dev/a")
+    routes.issue_delete("bh-1", actor="dev/a")
+    routes.comment_add_authored("bh-1", "hello", author="dev/b", actor="dev/a")
+    routes.dependency_add("bh-1", "bh-2", "blocks", actor="dev/a", capture=True)
+    routes.dependency_remove("bh-1", "bh-2", actor="dev/a", capture=True)
+
+    assert [call[1] for call in bd.calls] == [
+        ["export", "--all"],
+        ["export", "-o", "/tmp/pre.jsonl", "--all"],
+        [
+            "update",
+            "bh-1",
+            "--title=-T",
+            "--acceptance=A",
+            "--add-label",
+            "x:1",
+            "--remove-label",
+            "y:2",
+            "--status",
+            "in_progress",
+            "--force",
+            "--metadata",
+            "@/dev/stdin",
+        ],
+        ["update", "bh-1", "--notes="],
+        ["update", "bh-1", "--unset-metadata", "team", "--unset-metadata", "x.y"],
+        ["delete", "bh-1", "--force"],
+        ["comments", "add", "bh-1", "hello", "--author", "dev/b"],
+        ["dep", "add", "bh-1", "bh-2", "-t", "blocks"],
+        ["dep", "remove", "bh-1", "bh-2"],
+    ]
+    assert bd.calls[2][3:] == (
+        "dev/a",
+        True,
+        '{"bdlg": {"created": {"event_id": "sha256:0"}}}',
+    )
+    assert all(call[4] is True for call in bd.calls)
+
+
+def test_working_set_routes_own_their_argv() -> None:
+    bd = RecordingBd()
+    routes = CliRoutes(bd, "/store")
+    routes.working_set_diff()
+    routes.dolt_commit("bh: pulled", actor="dev/x")
+    assert bd.calls == [
+        ("run", ["diff", "HEAD", "WORKING", "--json"], "/store", "", True, None),
+        ("run", ["dolt", "commit", "-m", "bh: pulled"], "/store", "dev/x", True, None),
     ]
