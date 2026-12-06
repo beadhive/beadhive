@@ -14,17 +14,34 @@ Both sides are **opt-in per frame**, and every default below is configurable.
 
 **Write policies (`bh-sxhnq`).** The
 [trust profiles and capabilities ADR](design/hq-trust-profiles-and-capabilities-adr.md)
-(2026-10-09, amended 2026-10-10) names this path the `forward` write policy and makes it the
-default for the `trusted`, `verified` and `attested` profiles, all using the per-frame pinned
-accounts described here; under them `bh doctor` flags a `host.forward.endpoints` login that is
+(accepted) names this path the `forward` write policy and makes it the default for the
+`trusted`, `verified` and `attested` profiles, all using the per-frame pinned accounts described
+here; under them `bh doctor` flags a `host.forward.endpoints` login that is
 a shared, root or operator login or that does not require TLS pinned to the primary's address.
 A hive whose policy is not `forward` never forwards: under `open` (the `open` profile's
 default) the forward marker and `host.forward` are ignored, `bh hive forward point` refuses
 naming the profile, and replicas write their own data and publish it only to
 `refs/dolt/frame/<id>`; under an explicit `fenced` override only the writer frame writes. See
-[Write policies](HQ.md#write-policies). A daemon-run batch auto-push and auto-pull
-(`hive.sync.*`) is still proposed. The forwarding fixes `bh-hy2hp` and `bh-0tjiq` are the
-`forward` policy's prerequisites.
+[Write policies](HQ.md#write-policies).
+
+**The `open` profile never forwards.** Under `open` a non-primary write lands on the replica's own
+data and is published only to `refs/dolt/frame/<id>`; the hive's writer merges it into `main`
+without `--strategy`. Every such write prints one **readiness warning** per command: it names the
+hive, the frame ref and the writer frame, and says that under the `trusted` profile and above the
+write would be forwarded to that writer. Each warning is also counted as an event, and
+`bh doctor` reports the count per hive over `hive.readiness_window` (default 7 days);
+`hive.readiness_warning: off` silences the console line, the event is counted either way, and
+the warning is never a refusal. A frame ref that **conflicts** with `main` (including a double
+claim, two frames claiming one bead) is held unmerged while the other refs merge. That
+**frame-ref conflict report** appears in `bh doctor`'s `# Write policy` section (a warning while
+the ref is held) and in the `write_policy` layer of `bh hq why <hive>`, which names each held ref
+without refusing; `bh hive frames status <hive>` shows the recorded rows, and the operator picks
+a side per bead with `bh hive frames resolve` ([Merging frame refs](HQ.md#write-policies)).
+
+The forwarding fixes the `forward` policy needs landed with `bh-7yuny` (absorbing `bh-hy2hp` and
+`bh-0tjiq`, see [Operator and planner hosts](#operator-and-planner-hosts)). The daemon's batch
+auto-push and auto-pull (`hive.sync.*`, `bh-midl0`) are described in [HQ](HQ.md#hive-sync) and
+[CONFIGURATION](CONFIGURATION.md).
 
 ## The primary's side
 
@@ -168,8 +185,13 @@ through this path (`bh-7yuny`, absorbing `bh-hy2hp` and `bh-0tjiq`):
   whether it may write: on a forwarder the replica's `bh_writer` names the primary, so that
   question always answered no and refused every forwarded claim. A forwarded checkout is decided
   by its marker: `forwarding` allows (the write is granted, guarded and marked on the primary at
-  its epoch), `refused` fails closed with the recorded reason. No runtime frame, frame eligibility
-  or operator key is consulted on this frame. Claim fencing tokens are minted and checked against
+  its epoch), `refused` fails closed with the recorded reason. No runtime frame, hive lease or
+  operator key is needed on this frame. A forwarding frame's own eligibility still applies
+  (`bh-sfp9o.6`): the write is refused when this frame is not eligible for the capability it
+  asks for, narrowed exactly as on every other path (`author` to its row; `claim`, `execute` and
+  `publish` keep every predicate with no trust profile). The hive lease is never asked, because a
+  forwarder never holds it, and a host with no frame enrollment has no eligibility decision to
+  fail. Claim fencing tokens are minted and checked against
   the primary's epoch from the marker. `bh bd dolt push|sync` and the break-glass forms are
   refused in a forwarded checkout: the primary owns and publishes the store.
 - **A pulled replica gets its identity on demand.** `bh_local_ident` is `dolt_ignore`'d, so a

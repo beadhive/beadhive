@@ -261,8 +261,8 @@ freshness.
 A host's manifest (`hosts/<host_id>.yaml`) declares what it may do as a set of **roles**, each a
 bundle of capabilities ([trust profiles ADR section 1](design/hq-trust-profiles-and-capabilities-adr.md#1-capabilities-and-composable-roles),
 `bh-t1xwp`). `host.role` names one role; `host.roles` lists several. A manifest with only
-`host.role` reads as the one-element set, so existing manifests need no migration and serialise
-exactly as before (no `roles` key, no grant list).
+`host.role` reads as the one-element set, so moving from `host.role` to `host.roles` needs no
+migration: existing manifests serialise exactly as before (no `roles` key, no grant list).
 
 | Role | Capabilities | Placement tenure (`failover_after`) |
 |---|---|---|
@@ -287,8 +287,10 @@ roles: [operator, executor]
 
 - **Union, then ceiling.** The host's effective capabilities are the union of its bundles;
   `viewer` adds nothing to a set. The fleet trust profile's capability ceiling then removes
-  capabilities from every host regardless of its roles. Until the profile table lands
-  (`bh-bc2rj`) the ceiling removes nothing.
+  capabilities from every host regardless of its roles. Under `open` and `trusted` the ceiling
+  removes nothing; under `verified` (the default) and `attested` it removes `admin` and `place`
+  from every host without the operator binding (`$BH_HQ_OPERATOR_SETTINGS`), so placement goes
+  through the director CAS ([HQ trust profiles](HQ.md#trust-profiles)).
 - **Tenure follows the highest-tenure role.** A set containing `executor` uses the executor
   `failover_after` row and lease TTL, else `transient`'s. The `hq_live_failover_policy` rows keep
   their `executor` / `transient` scope. A set of never-placed roles is never placed, and

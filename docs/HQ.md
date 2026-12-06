@@ -932,7 +932,7 @@ most.
 | `verified` (default) | `signed` mode | operator-granted | director CAS only | `forward` | `min(hq.tenure, failover_after)` | one refresh interval | `admin` without the operator key; self-placement |
 | `attested` | `signed` mode, finite `--duration` | granted plus three fresh heartbeats | director CAS, failover loop on | `forward`; `author` needs a fresh heartbeat | heartbeat TTL, no offline grace | immediate | `admin` without the operator key; self-placement |
 
-What ships with the key, and what is still to come:
+What ships with the key:
 
 - **Default.** With `hq.trust_profile` absent the fleet runs `verified`, which is exactly
   0.24.0. A fleet that set `hq.default_authority_mode: trusted` keeps that authority mode: an
@@ -955,8 +955,39 @@ What ships with the key, and what is still to come:
   requirement on `author` under `attested`. `bh host eligible` reports the result per
   capability.
 - **Live now, too:** the off-primary write policy (`bh-sxhnq`, [below](#write-policies)).
-- **Resolved but not yet enforced.** Self-placement (`bh-vl0r3`) and the tenure cache
-  (`bh-ofszz`) read their knob from the resolved profile when they land.
+- **Self-placement and the tenure cache** (`bh-vl0r3`, `bh-ofszz`) read their knob from the
+  resolved profile; see [Self-placement](#self-placement) and [Elected-tenure cache](#tenure-cache).
+- **Capability narrowing.** `author` is narrowed to its row (identity, admission, cordon, plus
+  the implied authority, role and local-only owner checks) under every profile and with none, so
+  an operator or planner host files beads with no new key. `claim` is narrowed only under a
+  profile that grants it, `open` and `trusted`; with no profile, and under `verified` and
+  `attested`, it keeps main's full frame-eligibility checks. `execute` and `publish` consult
+  every predicate under every profile. Every capability honours the local-only owner predicate:
+  a local-only hive's beads are written only by its owning host. `bh host eligible` reports the
+  decision per capability.
+
+#### The six dimensions {#trust-profile-dimensions}
+
+Read the table one column at a time when choosing a profile. The first five rows are the knobs a
+profile sets (an unsigned override can only tighten them); revocation latency follows from them;
+the capability ceiling applies after a host's roles are unioned
+([Host roles](FRAME-FLEET-MEMBERSHIP.md#host-roles)). Tenure and revocation latency describe the
+[elected-tenure cache](#tenure-cache), which is on once a host has learned a profile; a fleet
+that names none keeps one HQ read per command.
+
+| Dimension | `open` | `trusted` | `verified` (default) | `attested` |
+|---|---|---|---|---|
+| **Authority**: are authority rows signed, and who can administer | unsigned; any host with HQ write access holds `admin`; `bh doctor` prints the lab posture | unsigned, content honoured; `admin` follows roles | signed, non-expiring | signed, finite `--duration` |
+| **Admission**: how a host becomes `admitted_active` | registration alone (`hq.admission_policy: open`) | `bh hq authority join` | operator grant | grant plus three fresh authenticated heartbeats |
+| **Placement**: who may make a frame a hive's writer | self-place on a hive with no live writer; no director fallback | self-place on a hive with no live writer, else the director | director CAS only | director CAS, failover loop on |
+| **Off-primary writes** | `open`: replica data to `refs/dolt/frame/<id>`, never forwards | `forward` | `forward` | `forward` only; `author` needs a fresh heartbeat |
+| **Tenure**: how long the cache works without a refresh | `hq.tenure` ceiling, default 24 h | the hive's `failover_after` | `min(hq.tenure, failover_after)` | heartbeat TTL, no offline grace |
+| **Revocation latency**: cordon, retire or quarantine reaching a frame | next successful refresh | one `hq.tenure_refresh` interval | one `hq.tenure_refresh` interval | immediate (fresh authoritative reread) |
+| **Capability ceiling** removes | nothing | nothing | `admin` and `place` without the operator binding (no self-placement) | `admin` and `place` without the operator binding (no self-placement) |
+
+When tenure lapses, `publish` and `place` refuse in every profile; `author` and `claim` continue
+only under `open` and `trusted`. Full reasoning: the
+[trust profiles ADR section 2](design/hq-trust-profiles-and-capabilities-adr.md#2-trust-profiles).
 
 #### Admission {#trust-profile-admission}
 
@@ -1010,7 +1041,7 @@ What a host that is not a hive's writer may do with bead writes (`bh-sxhnq`; ADR
 | Policy | Off the primary | Mechanism |
 |---|---|---|
 | `fenced` | nothing | only the writer frame (or the lease holder on a legacy hive) writes |
-| `forward` | every write | bh's bd points at the primary's hive server through a per-frame, address-pinned TLS login ([forward write path](FORWARD-WRITE-PATH.md)); the primary's guard decides |
+| `forward` | every write | bh's bd points at the primary's hive server through a per-frame, address-pinned TLS login ([forward write path](FORWARD-WRITE-PATH.md)); the primary's guard decides, after this frame's own eligibility for the capability (never the hive lease) |
 | `open` | comments, labels, notes, status, dependencies, claims, close | never forwards: the write lands on the replica's own data and is published only to `refs/dolt/frame/<id>`; the writer merges it |
 
 **Resolution.** The trust profile supplies the default: `open` for `open`, `forward` for
@@ -1024,16 +1055,24 @@ forwarder configured on this host (no forward marker, no `host.forward` endpoint
 **`open` never forwards.** A hive's forward marker and `host.forward` are ignored for it, and
 `bh hive forward point` refuses, naming the profile. On a host that is not the writer:
 
-- `author` and `claim` verbs pass the guard (frame eligibility still applies); `publish`
-  (`submit`, `merge`, a direct `dolt push`) and `execute` stay with the writer.
+- `author` and `claim` writes pass the guard on this frame's own replica; `publish` (`submit`,
+  `merge`, a direct `dolt push`) and `execute` stay with the writer. This frame's eligibility for
+  the capability still applies (`bh-sfp9o.6`): a cordoned or unadmitted frame is refused, naming
+  the failed predicate, and `claim` keeps every predicate unless the profile narrows it. The
+  `bh bd` passthrough asks that eligibility only, never the hive lease, so a non-writer authors
+  and claims on its own replica there. `bh work`'s own open allow and its in-process claim
+  recheck still ask the hive lease as well, so on a frame that does not hold it those verbs are
+  refused (`current_hive_lease_holder`) for now.
 - bh runs bd against the replica's own data. On a cut-over hive the replica's node-local
   `bh_local_ident` is switched to `role = 'branch'`, which the in-data guard accepts on its own
   `main`, and back to `replica` when the hive leaves `open`.
 - Only the operations above run. Child create (`<epic>.N`) is refused until
   [gastownhall/beads#4796](https://github.com/gastownhall/beads/issues/4796) gives
   frame-scoped child ids, because two replicas would allocate the same id and the merge would
-  silently drop one bead; no profile or override lifts this. Top-level create is refused until
-  the `bh-xwy5x` decision confirms that hash ids merge cleanly.
+  silently drop one bead; no profile or override lifts this. Top-level create is refused too:
+  the `bh-xwy5x` decision found that bd's hash ids merge cleanly across replicas (GO, with
+  conditions, [decision record](design/bh-xwy5x-open-top-level-create-decision.md)), but the
+  engine's refusal has not been lifted yet, and its message still points at `bh-xwy5x`.
 - A managed state push (`bh hive sync remotes --push`, the work verbs' pushes) commits and publishes
   the replica's `main` only to `refs/dolt/frame/<id>`, through a Dolt remote `frame-<id>` on
   the same Git remote with its own data ref. The hive's `main` is never pushed; the writer
@@ -1106,10 +1145,66 @@ revision it read and runs the fence bump, with no director credential and no exp
 A live writer is refused, naming the holder, when its tenure ends and when failover would fire;
 under `trusted` the refusal also prints the director command, `bh hq placement place`, and under
 `open` there is no director fallback. Under `verified` and `attested` the adopt refuses
-self-placement and prints the director command. Details:
+self-placement and prints the director command. A fleet that names no profile (and sets no
+`hq.placement_mode`) keeps the adopt's pre-profile behaviour. Details:
 [placement runbook, section 8](design/hq-placement-runbook.md#8-self-placement-under-the-trust-profiles).
 
-The rest of the design (roles, tenure cache, write policies, batch sync) is in
+### Elected-tenure cache {#tenure-cache}
+
+The host daemon keeps a verified snapshot of the HQ configuration and the per-capability
+`author` / `claim` decisions for the hives this host is placed on, and refreshes them every
+`hq.tenure_refresh` (default a quarter of the shorter of `failover_after` and the tenure) and
+after each successful heartbeat; a command never refreshes synchronously. A command reads the
+cache instead of HQ, keeps working while HQ is unreachable until the tenure lapses (one warning
+per hour), and after the lapse continues only `author` / `claim` under `open` and `trusted`. With
+no current record (fresh host, daemon down) it reads HQ once and seeds it. The placement CAS,
+state pushes, authority writes and fleet-config publications always read HQ.
+
+**When it is on.** The cache is off for a host that has never learned a trust profile, so a
+fleet that names none keeps one HQ read per command, with its bounded retry and hive-local
+degrade. It turns on once this host has learned an explicit `hq.trust_profile`, or with
+`hq.tenure_cache: true`; `hq.tenure_cache: false` turns it off. `BH_HQ_TENURE_CACHE=on` or `=off`
+outranks the key. It is never used on `hq.route: api` (the cache keys on the SQL reader binding,
+and an api host reads through hq-service). See `hq.tenure_cache`, `hq.tenure` and
+`hq.tenure_refresh` in [CONFIGURATION](CONFIGURATION.md).
+
+### Batch bead sync {#hive-sync}
+
+`hive.sync.*` (`bh-midl0`; fleet default, per-hive override) gives the host daemon a sync loop.
+With the defaults nothing changes:
+
+- `auto_commit: batch` keeps bh's local bd writes in the working set until the next flush (bh
+  runs bd with `BD_DOLT_AUTO_COMMIT=batch`; no tracked `.beads/config.yaml` is rewritten).
+- `auto_push.enabled` pushes on `auto_push.interval` (default `5m`) while anything is pending,
+  and at once after `auto_push.max_pending` commits (default 50), backing off within
+  `auto_push.retry_backoff` (default `30s..10m`). Only the writer pushes `main`; a replica under
+  `open` publishes only its `refs/dolt/frame/<id>`, and any other non-writer records a
+  `skipped` outcome.
+- `auto_pull.enabled` pulls on `auto_pull.interval` (default `15m`); on the writer under `open`
+  it runs the [frame-ref merge](#write-policies) instead.
+- `durable_verbs` (default `[submit, finish]`) push synchronously: `submit` and `finish` always
+  do (partitioning ADR condition 18), and `close` may be added. `bh work close --await-sync`
+  waits for the daemon's flush that publishes the close.
+
+A failed background push never blocks a verb. Every outcome is typed and kept in
+`$BH_HOME/state/hive-sync.json`; `bh doctor` shows pending commits, the last push, the last error
+and the next retry per hive. All keys: [CONFIGURATION](CONFIGURATION.md). The intervals are
+provisional until the push-cadence spike `bh-infra-b7at` reports.
+
+### Migrating to trust profiles {#trust-profile-migration}
+
+- **`host.role` to `host.roles`.** No migration: a manifest with only `host.role` reads as a
+  one-element set. Record several roles with `bh host init --role operator,executor`
+  ([Host roles](FRAME-FLEET-MEMBERSHIP.md#host-roles)).
+- **`hq.default_authority_mode` to the profile column.** The authority mode is now the first
+  column of the trust profile, and nothing needs rewriting. A fleet that names no profile runs
+  `verified` with its own mode: `signed`, or `trusted` (with 0.24.0's join auto-admit) where it
+  set `hq.default_authority_mode: trusted`. An explicit `hq.default_authority_mode` keeps
+  overriding the profile's authority column. Name a profile with
+  `bh hq authority profile-<name> --confirm` to adopt its admission, placement, write-policy and
+  tenure knobs together.
+
+The design record, accepted, is
 [HQ trust profiles, composable host capabilities, elected tenure and batch bead sync](design/hq-trust-profiles-and-capabilities-adr.md).
 
 ## `bh hq why` — which layer refused a write {#hq-why}
@@ -1139,7 +1234,7 @@ config nor HQ. Later layers (frame-ref merge conflicts, trust-profile overrides)
 When memory or tmpfs pressure makes HQ SQL unavailable, HQ-backed commands fail with
 `SqlConfigUnavailable: verified HQ config connection unavailable` — including `bh worktree rm` and
 `bh worktree prune`, the very commands that would free the space. (Since bh-ofszz a SQL-HQ host
-with the elected-tenure cache first serves its cached snapshot within tenure, retries a
+with the elected-tenure cache on first serves its cached snapshot within tenure, retries a
 transient reader failure with bounded backoff, and names the reader endpoint and the attempts
 when it does fail; see `hq.tenure_cache` in [CONFIGURATION](CONFIGURATION.md).) The **first-line procedure**
 is the HQ-independent, fail-closed reclaimer:
@@ -1300,12 +1395,14 @@ signed proposal, and 0.22.8 let a frame resolve it from its own proposals at the
   Nothing in `bh setup` or `bh doctor` provisions that account: create it first, see
   [Provision the director account](design/hq-placement-runbook.md#provision-the-director-account).
 
-The operator drives it with the hidden `bh hq placement show|seed|place|release|check|policy`
-verb, documented only in the [placement runbook](design/hq-placement-runbook.md). It binds the
-director credential in an operator settings file (`hq.sql.placement_writer`), never in a frame's
-`host.yaml`; name the file with the `BH_HQ_OPERATOR_SETTINGS` environment variable or, from 0.23.0,
-`--operator-settings`. Git HQ is unchanged: placement stays the `refs/bh/lease/<prefix>`
-CAS.
+The operator drives it with the `bh hq placement show|seed|place|release|check|policy` verb,
+listed in `bh hq --help` and the [CLI reference](CLI.md) since `bh-vl0r3`. The step-by-step
+procedure stays in the [placement runbook](design/hq-placement-runbook.md); under the `open` and
+`trusted` profiles a frame can instead place itself ([Self-placement](#self-placement)). It
+binds the director credential in an operator settings file (`hq.sql.placement_writer`), never in
+a frame's `host.yaml`; name the file with the `BH_HQ_OPERATOR_SETTINGS` environment variable or,
+from 0.23.0, `--operator-settings`. Git HQ is unchanged: placement stays the
+`refs/bh/lease/<prefix>` CAS.
 
 **Unattended failover** is a host-daemon loop, off by default
 (`host.daemon.failover.enabled`). It fails a hive over only when

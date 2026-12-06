@@ -134,7 +134,7 @@ boundaries.
 | `hq.placement_mode` | HOST override of the profile's placement knob: `director` or `self`. Unsigned, so it may only require more trust than the profile; a loosening value is refused (named in `bh doctor`) and the profile's value stays. Unset by default. |
 | `hq.tenure` | HOST override of the profile's tenure knob, in seconds. Under `open` it is the tenure ceiling (default 24 h) and may only shorten it; under the other profiles it adds a bound below the hive's `failover_after` or heartbeat TTL. Unset by default. |
 | `hq.tenure_refresh` | HOST: seconds between the host daemon's refreshes of the elected-tenure cache (the verified HQ config snapshot and the per-capability `author` / `claim` decisions, `$BH_HOME/state/hq-tenure-cache.json`). Unset: a quarter of the shorter of `failover_after` and the tenure; never longer than the tenure. Outside `attested` it is the revocation latency: a cordon published at HQ is learned at the next refresh. The daemon also refreshes after each successful heartbeat. |
-| `hq.tenure_cache` | HOST: `true` (default; SQL HQ only) makes ordinary commands read the elected-tenure cache instead of HQ, so a command makes no HQ connection while the record is current, keeps working while HQ is unreachable until the tenure lapses (one warning per hour), and after the lapse continues only `author` / `claim` under `open` and `trusted`. A command with no current record (fresh host, daemon down) reads HQ once and seeds it. The placement CAS, state pushes, authority writes and fleet-config publications always read HQ. `false` (or `BH_HQ_TENURE_CACHE=off`) restores one HQ read per command. |
+| `hq.tenure_cache` | HOST: whether ordinary commands read the elected-tenure cache instead of HQ (SQL route only). On, a command makes no HQ connection while the record is current, keeps working while HQ is unreachable until the tenure lapses (one warning per hour), and after the lapse continues only `author` / `claim` under `open` and `trusted`; a command with no current record (fresh host, daemon down) reads HQ once and seeds it. The placement CAS, state pushes, authority writes and fleet-config publications always read HQ. Unset (default), the cache is on only once this host has learned an explicit `hq.trust_profile`, and off for a fleet that names none, which keeps one HQ read per command with its bounded retry and hive-local degrade. `true` turns it on without a profile; `false` turns it off. `BH_HQ_TENURE_CACHE=off` or `=on` outranks the key. It is never used on `hq.route: api`, whatever the key or the variable says ([Elected-tenure cache](HQ.md#tenure-cache)). |
 | `hive.write_policy` | FLEET default of the off-primary write policy: `fenced`, `forward` or `open` ([Write policies](HQ.md#write-policies)); `managed_repos[].hive.write_policy` overrides it per hive. Unset, the trust profile supplies it (`open` for `open`, `forward` for `trusted`, `verified` and `attested`), and `forward` reads as `fenced` for a hive with no forwarder configured on the host. The fleet layer is honoured as-is when the fleet runs `trusted` authority; under `signed` authority it may only require more trust than the profile (`open` < `forward` < `fenced`). A host may also set it in `host.yaml`; that host override may only require more trust again, and a loosening value is refused. |
 | `hive.readiness_warning` | FLEET default, per-hive override `managed_repos[].hive.readiness_warning`: `on` (default) or `off`. The one console warning per command that a non-primary write under `open` prints. Never a refusal; the event is counted either way. |
 | `hive.readiness_window` | FLEET: ISO-8601 duration over which `bh doctor` counts readiness warnings per hive (default `P7D`). Events are kept in `$BH_HOME/state/write-policy-readiness.jsonl`. |
@@ -237,20 +237,30 @@ Settings `schema_version: 1`, SQL storage metadata v3, signed Git carrier v2, fr
 domain/API versions and the versioned `docs/schemas/wire` snapshots are separate contracts;
 an added config key does not itself require a wire-schema bump.
 
-### Proposed keys (not shipped) {#hq-proposed-keys}
+### Trust-profile keys {#hq-trust-profile-keys}
 
 The [trust profiles and capabilities ADR](design/hq-trust-profiles-and-capabilities-adr.md)
-(2026-10-09, status proposed) names keys that do not exist yet and are listed here only so the
-table above is not read as the whole intended surface: the `hive.sync.*` batch auto-commit,
-auto-push and auto-pull settings. Setting any of them is a schema error.
-`hq.trust_profile`, `hq.placement_mode`, `hive.write_policy` and `hq.tenure` have shipped
-(`bh-bc2rj`, table above), as have `hq.tenure_refresh` and `hq.tenure_cache` (`bh-ofszz`),
-`hive.adopt_existing` (`bh-m2irb`) and the write policy's fleet default, per-hive override and
-readiness keys (`bh-sxhnq`). `host.roles`, a
-set composed from `viewer`, `planner`, `operator`, `transient`, `executor`, `director` with
-`host.role` as a one-element alias, has shipped as a field of the host manifest
-(`hosts/<host_id>.yaml`, `bh host init --role operator,executor`), not of `config.yaml`; see
+(accepted): every key it names has shipped and is in the table above: `hq.trust_profile`,
+`hq.admission_policy`, `hq.placement_mode`, `hq.tenure`, `hq.tenure_refresh`, `hq.tenure_cache`,
+`hive.write_policy`, `hive.readiness_warning`, `hive.readiness_window`, `hive.adopt_existing`
+and the `hive.sync.*` family. `bh config schema --json` and the generated
+[`config-v1`](../src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json) artifact
+carry them. `host.roles` is a field of the host manifest (`hosts/<host_id>.yaml`,
+`bh host init --role operator,executor`), not of `config.yaml`; see
 [Host roles](FRAME-FLEET-MEMBERSHIP.md#host-roles).
+
+**Migration.**
+
+- `host.role` -> `host.roles`: no migration is required. A manifest with only `host.role` reads
+  as the one-element set and serialises exactly as before; record several with a comma-separated
+  `bh host init --role` ([Host roles](FRAME-FLEET-MEMBERSHIP.md#host-roles)).
+- `hq.default_authority_mode` -> the profile's authority column: nothing to rewrite. An
+  explicit `hq.default_authority_mode` keeps overriding that column, and a fleet that set
+  `hq.default_authority_mode: trusted` and names no profile keeps 0.24.0's behaviour (the
+  `verified` profile with `trusted` authority and join auto-admit). To adopt a profile's
+  admission, placement, write-policy and tenure knobs together, publish it with
+  `bh hq authority profile-<name> --confirm`; `mode-trusted` / `mode-signed` still set the
+  authority mode alone. See [Migrating to trust profiles](HQ.md#trust-profile-migration).
 
 ## `config.yaml` schema
 
