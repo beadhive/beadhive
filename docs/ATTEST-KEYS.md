@@ -205,13 +205,13 @@ attestation without interpreting key evidence as aggregate proof.
 | `docs` | `just attest-docs` | `attest:docs` | Markdown lint |
 | `unit` | `just attest-unit` | `attest:unit` | Ruff and licence policy |
 | `stateful` | `just attest-stateful` | `attest:stateful` | Native stateful suite (hermetic fence) |
-| `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts` |
+| `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts`; also runs the module-inventory drift check |
 | `integration` | `just attest-integration` | `attest:integration` | Landing integration tests |
 | `architecture-contracts` | `just attest-architecture-contracts` | `attest:architecture-contracts` | Architecture, transport, wire, and proof contracts |
-| `packages` | `just attest-packages` | `attest:packages` | Ruff and sandboxed tests for every other `packages/*` distribution |
+| `packages` | `just attest-packages` | `attest:packages` | Ruff and sandboxed tests for every other `packages/*` distribution; also runs the module-inventory drift check |
 | `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and sandboxed tests for `packages/beadhive-bd-cli` only |
 | `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and sandboxed tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
-| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, cargo-deny |
+| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, cargo-deny; also runs the module-inventory drift check |
 | `demos` | `just attest-demos` | `attest:demos` | Local-loop and live-ingress operator demos |
 
 The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Decision 10 of

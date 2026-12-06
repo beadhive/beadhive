@@ -1,6 +1,6 @@
 # Rust front end ADR — a native `bh` over an exact-version Python payload, the catalog as the contract
 
-**Status:** **ACCEPTED, with amendments A1–A13; A14 proposed** (verdict: GO with conditions). The acceptance
+**Status:** **ACCEPTED, with amendments A1–A14** (verdict: GO with conditions). The acceptance
 is the operator's approval of the review gate of decision bead `bh-4ac0he`. **Approving that gate
 is the acceptance**; there is no separate sign-off, and this record takes effect on the date the
 gate is approved, as recorded on the bead. Until then this text is the recommendation, and if
@@ -1056,7 +1056,7 @@ decisions they change carry an "amended, A*n*" note in place.
   | Where | Lines | Shape |
   |---|---|---|
   | 17 uv packages under `packages/` | about 92k, of which 31k is the generated beads OpenAPI client | Bounded. Root imports each one through 1 to 12 public module paths and never imports a private (`_`-prefixed) module. `beadhive-core` and `beadhive-bd-cli` are a port and its adapter, which root loads by module name. Every package is classed as a library or a plugin. |
-  | Root `modules/`, `kernel/`, `adapters/`, `integrations/`, `bootstrap/` | about 54k | Laid out per the modular-dependency ADR. Its import checker (`scripts/check_import_boundaries.py`) enforces the allowed-direction table, with 84 ledgered exceptions. |
+  | Root `modules/`, `kernel/`, `adapters/`, `integrations/`, `bootstrap/` | about 54k | Laid out per the modular-dependency ADR. Its import checker (`scripts/check_import_boundaries.py`) enforces the allowed-direction table, with 84 ledger entries (76 exceptions and 8 facades). |
   | Flat root `src/beadhive/*.py` | about 216k, in 413 files | Not yet bounded. It holds most hot paths: `guard`, `work_*`, `hq_*`, `host_*` and `cli`. |
 
   The boundaries that exist are good. The work they do not cover is the flat root, which is
