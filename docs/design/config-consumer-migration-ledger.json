@@ -16,7 +16,7 @@
     "successor_contracts": "beadhive.modules.config.contracts"
   },
   "current": {
-    "config_patch_point_count": 389,
+    "config_patch_point_count": 392,
     "config_patch_points": [
       {
         "facade_target": "beadhive.config.save_fleet",
@@ -1064,63 +1064,84 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "indirect-adapter",
-        "line": 190,
+        "line": 192,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "indirect-adapter",
-        "line": 230,
+        "line": 232,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "indirect-adapter",
-        "line": 231,
+        "line": 233,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load_host"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "indirect-adapter",
-        "line": 281,
+        "line": 283,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "indirect-adapter",
-        "line": 282,
+        "line": 284,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load_host"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "indirect-adapter",
-        "line": 299,
+        "line": 301,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "indirect-adapter",
-        "line": 397,
+        "line": 400,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "indirect-adapter",
-        "line": 442,
+        "line": 445,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "indirect-adapter",
-        "line": 443,
+        "line": 446,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load_host"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 507,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 635,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load_host",
+        "kind": "indirect-adapter",
+        "line": 636,
         "path": "tests/test_host_daemon_runtime.py",
         "target": "beadhive.host_daemon.config.load_host"
       },

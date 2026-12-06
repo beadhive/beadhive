@@ -528,7 +528,8 @@ supervised as a child and counted in `switch.json` instead.
 `last_exec` and `backoff_until` (timestamps). It is `crash_looping` while the history is about
 `current`'s release under the record's nonce, has at least `launcher.burst_threshold` quick
 exits, and the launcher is waiting or the latest run is younger than the window. `status` only
-reads the file.
+reads the file, and so does the daemon, which raises the `crash-looping` alert from the same rule
+([Runtime alerts](#runtime-alerts)).
 
 `start-history.json` (format 1, schema `start-history-v1.schema.json`) is replaced whole through
 `start-history.json.new` (temporary, flush, rename, directory flush), only by the launcher's start
@@ -592,6 +593,15 @@ is rolled back; an inconclusive look at a `held` switch writes nothing. **An HQ 
 length, longer than the 30 s config snapshot included, therefore ends `held` at `gate_s`, never
 `rolled-back`.** No release is blamed for something HQ did.
 
+**The elected-tenure cache changes how the daemon starts during an outage, not the gate.** On a
+SQL-HQ host with the [elected-tenure cache](HQ.md#tenure-cache) on (`hq.tenure_cache`), a daemon
+that starts while HQ is unreachable can load its config from the cached record (within tenure,
+the cache's offline rule), so it reaches ready and reports `ready`, not `load-inconclusive`
+(below). The gate still has no pass: a non-frame host runs no conformance job, so there is no run
+of `to` and it holds at `gate_s` as above; on a frame the beat leg stays inconclusive. Whether a
+frame's gate should treat a cache-served outage differently is tracked on `bh-nnh6f9`; nothing
+here changes the gate's rule.
+
 **Blind spot: a broken HQ client.** A release whose own HQ client is broken (it cannot reach or
 talk to a healthy HQ) looks exactly like an HQ outage from inside the daemon. It is held at
 `gate_s` (a frame stays parked), never rolled back automatically; the operator decides with
@@ -615,7 +625,11 @@ for the new child and hide that child's ready timeout. The report changes neithe
 
 Outside a switch, a daemon that cannot load its config fails startup, as before. During an
 unconfirmed switch whose `to` it runs, a **load** failure (HQ or SQL unreachable, a transport
-error, file I/O: the failures `bh config validate` reports as 75) does not end it. The daemon:
+error, file I/O: the failures `bh config validate` reports as 75) does not end it. An HQ outage
+is only a load failure when the config load actually fails: with the elected-tenure cache on, a
+load the cache serves from its record within tenure succeeds, and the daemon starts as ready
+([above](#the-health-gate)); the hold applies with the cache off, on `hq.route: api`, with no
+current record, or once the cache can no longer serve. The daemon:
 
 - runs on the **HOST layer only**: `host.daemon` from the host config file (`$BH_CONFIG`, else
   `$BH_HOME/config.yaml`), with no fleet layer and no HQ. Its listener, TLS and network admission
@@ -642,6 +656,41 @@ full daemon starts. One gap remains: while the full daemon's other components st
 first refresh, the next one comes a refresh period later. So **`ready_timeout_s` must exceed the
 full daemon's startup time** (its components' startup plus a refresh period); the default 120 s
 leaves ample room.
+
+### Runtime alerts
+
+The daemon raises an **alert** for a condition the operator must act on. An alert changes
+nothing: no switch state (the gate's only writes stay `bh-host-launch` subcommands), no pointer,
+nothing under `$BH_HOME` but the daemon's own control record. Each alert is logged once when it is
+raised, at error or warning level (the daemon's log is its operator notification path), and once
+when it clears. The alerts:
+
+| Code | Severity | Raised when | Clears when |
+| --- | --- | --- | --- |
+| `held-max` | error | The switch has been `held` (reason `gate-timeout` or `rollback-refused`) for more than `held_max` seconds (`runtime.json`, read at each look), measured from `held_since`. The health gate raises it, so the daemon that runs `to` does. | The switch is confirmed, rolled back or replaced (another nonce). |
+| `crash-looping` | error | The start history says the daemon of `current`'s release is crash-looping outside a switch ([above](#crash-loop-backoff-outside-a-switch); the same rule as `status`'s `crash_loop`). Read at start and at every control-record refresh. | A reading says it is not (the run outlasted `launcher.burst_window_s`). |
+| `sync-loop-unavailable` | warning | `hive.sync` auto-push or auto-pull is on for a registered hive (or that cannot be told), but the sync loop could not be built. | The daemon restarts and builds it. |
+| `tenure-loop-unavailable` | warning | The loaded config turns the elected-tenure cache on for a SQL-HQ host (or that cannot be told), but its refresher could not be built. | The daemon restarts and builds it. |
+
+`held-max` is raised **once per held episode**: an episode is one `nonce` and `held_since`, so a
+`gate-timeout` that becomes `rollback-refused` (the launcher carries `held_since` over) stays the
+same episode, with its reason updated and nothing raised again (a restarted daemon starts with
+no alerts, so it raises an ongoing episode once more). A loop that cannot be built is
+logged whether or not it was configured; the daemon decides `hive.sync` from the config it
+already loaded, with no second load.
+
+**Where they show.** `/health` carries an additive `runtime` member: `alerts` (each `code`,
+`severity` and `since`, never the wording, which names releases) and `crashLoop` (`history`,
+`crashLooping`, `quickExits`, `backoffUntil`; `crashLooping` is `null`, unknown, when the history
+or the pointers cannot be read, and an unknown never fails health). The control record carries the
+same under `runtime` (`alerts` with their `message`, and `crash_loop`), beside its authenticated
+fields: advisory and outside the record's HMAC, so a reader of another release still verifies
+it. A change of alerts is written to the record at once. `bh host runtime status` shows a `held`
+switch's `held` (`since`, `reason`, `for_s`, `held_max`, `past_held_max`) and, past `held_max`, an
+`ALERT` line; it computes this from the record and `runtime.json` itself, with the same rule.
+
+The daemon **only reads** `start-history.json`, never writes it: a file that does not match the
+schema is reported as `unreadable` (the launcher rewrites it at its next start).
 
 ### The config freeze
 
@@ -772,7 +821,7 @@ invoking account's `$BH_HOME` and needs no `sudo`.
 | Verb | Does |
 | --- | --- |
 | `stage <v> [--extra E]... [--wheel W]` | Python. Builds and seals `releases/<v>` (below). |
-| `status [--json]` | Reads the state through the Python reader; a record that needs a repair is repaired by `bh-host-launch reconcile` first. Then runs `bh-host-launch status`. |
+| `status [--json]` | Reads the state through the Python reader; a record that needs a repair is repaired by `bh-host-launch reconcile` first. Then runs `bh-host-launch status`, which also shows how long a `held` switch has been held and the `held_max` alert ([Runtime alerts](#runtime-alerts)). |
 | `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). |
 | `launcher-restore [--json]` | Python. Puts `launcher/bh-host-launch.previous` back ([above](#launcher-restore)); exit 0 restored, 1 refused. |
 | `adopt [--allow-unverified-launcher] [--wheel W] [--json]` | Python. Moves the host onto the pointer ([Adoption](#adoption)); exit 0 adopted (or repaired), 1 refused. |
@@ -844,7 +893,7 @@ ignored. Values are read when used, and the switch copies `gate_s` into `switch.
 | `gate_s` | integer, at least 1 | `600` | Seconds a pending switch may stay inconclusive before it is `held`. |
 | `ready_timeout_s` | integer, at least 1 | `120` | Seconds an attempt has to report ready, and the liveness window after. |
 | `max_failures` | integer, at least 1 | `3` | Unplanned exits of an unconfirmed release before the launcher rolls back. |
-| `held_max` | integer, at least 1 | `3600` | Seconds `held` may last before the daemon raises an alert. Alert only; nothing changes. |
+| `held_max` | integer, at least 1 | `3600` | Seconds `held` may last before the daemon raises the `held-max` alert ([Runtime alerts](#runtime-alerts)). Alert only; nothing changes. |
 | `frame_evidence.in_process` | boolean | `false` | Run beat, renew and conformance inside the daemon. |
 | `rollout.pull` | boolean | `false` | Pull and stage a rollout target from HQ. |
 | `rollout.max_unavailable` | integer, at least 1 | `1` | Frames the rollout loop takes out of service at a time. |
@@ -879,7 +928,11 @@ with a fake monotonic and wall clock and no sleeps.
 The gate, the ready report, the load-inconclusive hold, the control-record refresh and the freeze
 are held by `tests/test_host_runtime_gate.py`, `tests/test_host_daemon_runtime.py` and
 `tests/test_host_runtime_freeze.py` (an injected clock and runner, a mock HQ, no sleeps), and the
-`ready` writer by the Rust `ready_*` tests and `tests/runtime.rs`.
+`ready` writer by the Rust `ready_*` tests and `tests/runtime.rs`. The runtime alerts (`held-max`
+per episode, `crash-looping` from the start history and its examples, the loops that cannot be
+built, `/health` and the control record) are held by `tests/test_host_runtime_gate.py` and
+`tests/test_host_runtime_alerts.py`, and `status`'s `held` by the Rust `status_reports_held_*` and
+`human_status_reports_held_*` tests, all with an injected clock.
 
 `tests/test_host_runtime_spec.py` validates every example against its schema (valid pass, invalid
 fail), checks the documented defaults against the schema's, and checks this page names every

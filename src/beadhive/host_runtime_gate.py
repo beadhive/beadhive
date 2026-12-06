@@ -30,6 +30,11 @@ A release whose **own HQ client is broken** looks exactly like an HQ outage from
 (and the operator alerted by the hold), never rolled back automatically. That is the accepted
 blind spot of not blaming a release for HQ.
 
+**``held_max``** (bh-7r6859.4). At each look at a ``held`` switch (either reason) the gate
+raises the ``held-max`` runtime alert once the switch has been held for more than ``held_max``
+seconds from ``held_since`` (:mod:`beadhive.host_runtime_alerts`), once per held episode, and
+clears it when the switch is confirmed, rolled back or replaced. The alert changes nothing.
+
 Nothing here sleeps for real in tests: the wall clock, the sleeper and the subprocess runner are
 injected.
 """
@@ -43,7 +48,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -51,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from . import heartbeat_conformance as hc
+from . import host_runtime_alerts as alerts_mod
 from . import host_runtime_reader as reader
 from . import host_runtime_verbs as verbs
 
@@ -116,6 +122,21 @@ def launched_attempt(environ: Mapping[str, str] | None = None) -> tuple[str, int
     if not nonce or not attempt.isdigit():
         return None
     return nonce, int(attempt)
+
+
+def take_launched_attempt(
+    environ: MutableMapping[str, str] | None = None,
+) -> tuple[str, int] | None:
+    """:func:`launched_attempt`, then remove both variables from *environ* (``os.environ``).
+
+    The daemon calls it once, at the start of ``serve``, and keeps the answer: no subprocess
+    it runs (``bh-host-launch``, a config check, a hive sync) inherits this attempt's identity.
+    """
+    env = os.environ if environ is None else environ
+    found = launched_attempt(env)
+    env.pop(ATTEMPT_NONCE_ENV, None)
+    env.pop(ATTEMPT_ENV, None)
+    return found
 
 
 def load_failure_types() -> tuple[type[BaseException], ...]:
@@ -430,6 +451,8 @@ class GateRunner:
         poll_s: float = GATE_POLL_S,
         classify: Callable[[Path], reader.Classification] | None = None,
         attempt: tuple[str, int] | None = None,
+        alerts: alerts_mod.RuntimeAlerts | None = None,
+        held_max: Callable[[], int] | None = None,
     ) -> None:
         self.home = context.home
         self.record = context.record
@@ -447,6 +470,11 @@ class GateRunner:
         #: The launcher's attempt this daemon runs (:func:`launched_attempt`); ``None``: it
         #: reports nothing.
         self.attempt = attempt
+        #: Where the ``held-max`` alert is raised (``None``: nowhere), and ``runtime.json``'s
+        #: ``held_max``, read at each look at a ``held`` switch.
+        self.alerts = alerts
+        self._held_max = held_max or (lambda: reader.read_runtime(self.home).held_max)
+        self._report_tasks: set[asyncio.Task[Any]] = set()
         self._report_lock = threading.Lock()
         self.reported: str | None = context.record.attempt_ready
         self.baseline: hc.CachedConformance | None = None
@@ -510,15 +538,34 @@ class GateRunner:
         except RuntimeError:
             self.report_now()
             return
-        loop.create_task(asyncio.to_thread(self.report_now))
+        # Keep a reference until it is done: the loop holds tasks only weakly.
+        task = loop.create_task(asyncio.to_thread(self.report_now))
+        self._report_tasks.add(task)
+        task.add_done_callback(self._report_tasks.discard)
+
+    def _watch_held(self, rec: reader.SwitchRecord | None) -> None:
+        """Raise ``held-max`` once *rec* has been ``held`` past ``held_max`` (once per held
+        episode: the registry keys it on the nonce and ``held_since``); clear it otherwise.
+        It changes nothing: the operator confirms or rolls back."""
+        if self.alerts is None:
+            return
+        alert = None
+        if rec is not None and rec.state == "held":
+            alert = alerts_mod.held_max_alert(rec, now=self.wall(), held_max=self._held_max())
+        if alert is None:
+            self.alerts.clear(alerts_mod.HELD_MAX)
+        else:
+            self.alerts.raise_alert(alert)
 
     def tick(self) -> Decision:
         """One look of the gate (blocking: it reads files and runs ``bh-host-launch``)."""
         rec = self._current()
         if rec is None:
             self.done = True
+            self._watch_held(None)  # confirmed, rolled back or replaced: the episode is over
             return Decision("none", detail="the switch is no longer this daemon's to judge")
         self.record = rec
+        self._watch_held(rec)
         self._report(rec)
         latest = hc.read(self.conformance_path)
         if self.baseline is None:
@@ -550,6 +597,8 @@ class GateRunner:
             )
         self.decisions.append(decision)
         self._act(rec, decision)
+        if self.done:  # this look confirmed or rolled back: the held episode is over
+            self._watch_held(None)
         return decision
 
     def _act(self, rec: reader.SwitchRecord, decision: Decision) -> None:

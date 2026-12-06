@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from beadhive import heartbeat_conformance as hc
+from beadhive import host_runtime_alerts as alerts_mod
 from beadhive import host_runtime_gate as gate
 from beadhive import host_runtime_reader as reader
 from beadhive.heartbeat_report import AdmissionRefused
@@ -736,3 +737,136 @@ def test_the_gate_writes_through_the_real_bh_host_launch(tmp_path: Path) -> None
     assert rec["attempt"]["ready"] == "ready"
     assert os.readlink(home / "previous") == "releases/1.0.0"
     assert not exits
+
+
+# ---------------------------------------------------------------- held past held_max (bh-7r6859.4)
+
+HELD_SINCE = "2026-12-04T19:50:00Z"
+H0 = gate.parse_timestamp(HELD_SINCE)
+
+
+def _alerting(
+    home: Path, launch: FakeLaunch, clock: Clock, *, held_max: int = 3600, ready: bool = False
+) -> tuple[gate.GateRunner, alerts_mod.RuntimeAlerts]:
+    alerts = alerts_mod.RuntimeAlerts()
+    runner = gate.GateRunner(
+        gate.SwitchContext(home, reader.classify(home).record),
+        launch=gate.Launch(home, runner=launch),
+        is_ready=lambda: ready,
+        wall=clock,
+        attempt=(NONCE, 1),
+        alerts=alerts,
+        held_max=lambda: held_max,
+    )
+    return runner, alerts
+
+
+@pytest.mark.parametrize("reason", ["gate-timeout", "rollback-refused"])
+def test_held_past_held_max_raises_one_alert_per_episode_and_changes_nothing(
+    tmp_path: Path, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    home = _home(tmp_path, state="held", reason=reason, held_since=HELD_SINCE)
+    launch = FakeLaunch(home)
+    clock = Clock(H0 + 3600)
+    runner, alerts = _alerting(home, launch, clock)
+    before = (home / "switch.json").read_bytes()
+    runner.tick()  # held exactly held_max: not more than it yet
+    assert alerts.active() == () and alerts.raised == []
+    with caplog.at_level("ERROR", logger="beadhive.host_runtime_alerts"):
+        for step in range(5):  # every further look sees the same episode
+            clock.now = H0 + 3601 + step * gate.GATE_POLL_S
+            runner.tick()
+    (alert,) = alerts.active()
+    assert alert.code == alerts_mod.HELD_MAX and alert.severity == "error"
+    assert alert.since == HELD_SINCE and reason in alert.message
+    assert len(alerts.raised) == 1
+    assert [r.message for r in caplog.records].count(
+        f"runtime alert held-max: {alert.message}"
+    ) == 1
+    # The alert never changes the switch: no write, no bh-host-launch call but the ready report.
+    assert (home / "switch.json").read_bytes() == before
+    assert set(launch.subcommands()) <= {"ready"}
+
+
+def test_under_held_max_there_is_no_alert(tmp_path: Path) -> None:
+    home = _home(tmp_path, state="held", reason="gate-timeout", held_since=HELD_SINCE)
+    runner, alerts = _alerting(home, FakeLaunch(home), Clock(H0 + 99), held_max=100)
+    runner.tick()
+    assert alerts.active() == () and alerts.raised == []
+
+
+def test_held_since_carried_into_rollback_refused_is_the_same_episode(tmp_path: Path) -> None:
+    home = _home(tmp_path, state="held", reason="gate-timeout", held_since=HELD_SINCE)
+    clock = Clock(H0 + 200)
+    runner, alerts = _alerting(home, FakeLaunch(home), clock, held_max=100)
+    runner.tick()
+    assert len(alerts.raised) == 1
+    # The launcher's rollback was refused: rollback-refused keeps the original held_since.
+    _write(home, _record(state="held", reason="rollback-refused", held_since=HELD_SINCE))
+    clock.now = H0 + 300
+    runner.tick()
+    (alert,) = alerts.active()
+    assert alert.since == HELD_SINCE and "rollback-refused" in alert.message
+    assert len(alerts.raised) == 1  # updated, not raised again
+
+
+@pytest.mark.parametrize("ending", ["confirm", "rollback", "new switch"])
+def test_confirm_rollback_or_a_new_switch_clears_it(tmp_path: Path, ending: str) -> None:
+    home = _home(tmp_path, state="held", reason="gate-timeout", held_since=HELD_SINCE)
+    clock = Clock(H0 + 200)
+    runner, alerts = _alerting(home, FakeLaunch(home), clock, held_max=100)
+    runner.tick()
+    assert [a.code for a in alerts.active()] == [alerts_mod.HELD_MAX]
+    if ending == "confirm":
+        _write(home, _record(state="confirmed"))
+    elif ending == "rollback":
+        _write(home, _record(state="rolled-back", reason="operator-rollback"))
+    else:
+        _write(home, _record(nonce="f" * 32, attempt={"n": 0, "ready": None}))
+    runner.tick()
+    assert alerts.active() == () and runner.done
+
+
+def test_the_gates_own_confirm_clears_it(tmp_path: Path) -> None:
+    home = _home(tmp_path, state="held", reason="gate-timeout", held_since=HELD_SINCE)
+    clock = Clock(H0 + 200)
+    runner, alerts = _alerting(home, FakeLaunch(home), clock, held_max=100, ready=True)
+    runner.tick()  # no conformance run of `to` yet: still held, alerted
+    assert [a.code for a in alerts.active()] == [alerts_mod.HELD_MAX]
+    _conformance(home, "2.0.0", T0 + 30)
+    runner.tick()  # evidence passes: confirmed through bh-host-launch
+    assert _read(home)["state"] == "confirmed"
+    assert alerts.active() == () and len(alerts.raised) == 1
+
+
+def test_a_new_held_episode_raises_again(tmp_path: Path) -> None:
+    alerts = alerts_mod.RuntimeAlerts()
+    first = _rec(state="held", reason="gate-timeout", held_since=HELD_SINCE)
+    second = _rec(nonce="f" * 32, state="held", reason="gate-timeout", held_since=HELD_SINCE)
+    for rec in (first, first, second):
+        alert = alerts_mod.held_max_alert(rec, now=H0 + 200, held_max=100)
+        assert alert is not None
+        alerts.raise_alert(alert)
+    assert len(alerts.raised) == 2
+
+
+def test_take_launched_attempt_reads_once_and_removes_both_variables() -> None:
+    env = {gate.ATTEMPT_NONCE_ENV: NONCE, gate.ATTEMPT_ENV: "3", "OTHER": "x"}
+    assert gate.take_launched_attempt(env) == (NONCE, 3)
+    assert env == {"OTHER": "x"}  # no subprocess inherits the attempt
+    assert gate.take_launched_attempt(env) is None
+
+
+def test_on_ready_keeps_a_reference_to_its_report_task(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    launch = FakeLaunch(home)
+    runner, _ = _runner(home, launch)
+
+    async def main() -> None:
+        runner.on_ready()
+        (task,) = runner._report_tasks
+        await task
+        assert runner._report_tasks == set()
+
+    asyncio.run(main())
+    assert launch.subcommands() == ["ready"]

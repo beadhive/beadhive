@@ -100,7 +100,7 @@
       "id": "urn:beadhive:wire-contract:host-openapi:1",
       "kind": "openapi",
       "path": "artifacts/host-openapi-v1.json",
-      "sha256": "sha256:106e82d8c4722bda8503febfb7ff355b6bca3b82f1c23cf609f1ea40799fb0b3",
+      "sha256": "sha256:643b9857292fbdddfc32c943b019145a5fc84704108f4d02dcd499dfd65cec66",
       "source_owner": "beadhive.daemon_openapi.generate_openapi_document",
       "version": 2
     },
