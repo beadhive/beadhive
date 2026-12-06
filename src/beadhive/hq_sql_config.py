@@ -128,9 +128,10 @@ class SqlConfigError(ValueError):
 class SqlConfigUnavailable(SqlConfigError):
     """The verified config reader could not be reached or answered (transient, bh-kjxe9).
 
-    Only this subclass is retried and only it may degrade to a cached verified snapshot.
-    Verification refusals (rollback, fork, schema, identity, digest) stay plain
-    :class:`SqlConfigError` and fail closed at once.
+    Only this subclass is retried and only it may degrade to a cached verified snapshot (the
+    bounded-age hive-local copy, or the elected-tenure cache of :mod:`beadhive.hq_tenure_cache`
+    where it is on). Verification refusals (rollback, fork, schema, identity, digest) stay
+    plain :class:`SqlConfigError` and fail closed at once.
     """
 
 

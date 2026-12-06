@@ -451,6 +451,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("localloop.py", "_default_instructions", ".beads")
     | _owned("mcp.py", "hq_intake_resource", ".beads")
     | _owned("onboard.py", "_act_bd_init", ".beads")
+    | _owned("onboard.py", "_bootstrap_adopted", ".beads")
     | _owned("onboard.py", "_push_access_applies", ".beads")
     | _owned("onboard.py", "_local_only_reason", ".beads")
     | _owned("onboard.py", "_stamp_clone_identity", ".beads")
@@ -468,6 +469,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # The StoreTarget seam names each store's beads directory (bh-lniwf.3); it creates nothing.
     | _owned("store_target.py", "resolve_store", ".beads")
     | _owned("store_locator.py", "embedded_store_dir", ".beads")
+    | _owned("store_identity.py", "_local_store_present", ".beads")
     | _owned("store_locator.py", "has_direct_server_database", ".dolt")
     # Harnesses/plugins own these exact configuration and agent-install callsites.
     | _owned("config_paths.py", "plugin_root", ".claude-plugin")

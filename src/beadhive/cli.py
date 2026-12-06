@@ -105,11 +105,15 @@ hq_app = typer.Typer(
 )
 setup_app = typer.Typer(no_args_is_help=True, help="Post-install dependency check + cached gate.")
 hq_app.command("authority")(otel.trace_verb("hq.authority")(hq_authority_cli.authority_cmd))
-# Hidden operator/director placement verb (bh-16347.5): documented only in
-# docs/design/hq-placement-runbook.md while 0.23.0 is dormant, like `bh hive fence`.
-hq_app.command("placement", hidden=True)(
-    otel.trace_verb("hq.placement")(hq_placement_cli.placement_cmd)
-)
+# Operator/director placement verb (bh-16347.5; documented since bh-vl0r3): the director CAS
+# that verified/attested fleets place through, and the director fallback a trusted fleet's
+# self-placement refusal prints. Runbook: docs/design/hq-placement-runbook.md.
+hq_app.command(
+    "placement",
+    help="director placement: show, seed, place, release, check or policy for a hive's "
+    "placement row (the director CAS; dry run unless --confirm). Runbook: "
+    "docs/design/hq-placement-runbook.md.",
+)(otel.trace_verb("hq.placement")(hq_placement_cli.placement_cmd))
 # Hidden signed release catalog (bh-vfrem.4): import/verify/revoke, behind beadhive[release-verify].
 hq_app.command("release-catalog", hidden=True)(
     otel.trace_verb("hq.release-catalog")(hq_release_catalog_cli.release_catalog_cmd)
@@ -1083,6 +1087,41 @@ def hq_status(
     from . import hq
 
     hq.status(as_json=as_json)
+
+
+@hq_app.command(
+    "why",
+    help="read-only: walk the layers that decide a write on <hive> from this host (config, "
+    "forward, capability predicates, hive lease, writer fence) and print the first that refuses "
+    "with the one command that fixes it. Exits 1 when a layer refuses.",
+)
+def hq_why_cmd(
+    hive: str = typer.Argument(..., help="the hive (prefix, name or triplet)"),
+    capability: str = typer.Option(
+        "publish",
+        "--capability",
+        "-c",
+        help="the write capability to explain: author, claim, execute or publish",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit the decision as JSON"),
+):
+    # Lazy: `bh hq why --help` must not load config or reach HQ (bh-o01m6).
+    from . import capabilities, hq_why
+
+    if capability not in capabilities.WRITE_CAPABILITIES:
+        typer.echo(
+            f"✗ --capability must be one of {', '.join(capabilities.WRITE_CAPABILITIES)} "
+            f"(got {capability!r})",
+            err=True,
+        )
+        raise typer.Exit(2)
+    report = hq_why.walk(hq_why.WhyContext(hive, capability))
+    if as_json:
+        jsonout.emit(report.as_dict())
+    else:
+        typer.echo(hq_why.render(report))
+    if not report.allowed:
+        raise typer.Exit(1)
 
 
 @hq_app.command(
@@ -3114,6 +3153,60 @@ def hive_forward_cmd(
     )
 
 
+# ---- hive frames: merge open-policy frame refs into main (bh-sfp9o.5) ----------------------
+# Trust-profiles ADR section 4, "Merging frame refs"; documented in docs/HQ.md (write policies).
+
+
+@hive_app.command("frames", hidden=True)
+def hive_frames_cmd(
+    action: str = typer.Argument(..., metavar="ACTION", help="status | merge | resolve"),
+    hive_id: str = typer.Argument(..., metavar="HIVE_ID", help="the hive to act on"),
+    frame: str = typer.Option(
+        "", "--frame", help="merge: only this frame's ref; resolve: the frame whose ref conflicts"
+    ),
+    bead: str = typer.Option(
+        "", "--bead", help="resolve: the recorded conflicting bead (or <table>:<key> row)"
+    ),
+    take: str = typer.Option(
+        "", "--take", help="resolve: main (keep main's rows) | frame (take the frame's rows)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit the outcomes as JSON"),
+):
+    """OPERATOR verb — the writer merges open-policy frame refs (refs/dolt/frame/<id>).
+
+    status: read-only — the recorded merge outcome per frame ref.
+
+    merge: on the writer, merge every published frame ref (or --frame) into local main without
+    --strategy. A conflicting ref is held unmerged and its rows recorded; the others merge.
+
+    resolve: on the writer, take main's or the frame's side for one recorded conflicting
+    --bead of --frame; the merge completes once every recorded bead has a side. Refused
+    without --take."""
+    from . import hive_frames_cli
+
+    if action not in hive_frames_cli.ACTIONS:
+        typer.echo(
+            f"✗ unknown action {action!r} (expected one of {', '.join(hive_frames_cli.ACTIONS)})",
+            err=True,
+        )
+        raise typer.Exit(2)
+    if (bead or take) and action != "resolve":
+        typer.echo("✗ --bead / --take apply to resolve only", err=True)
+        raise typer.Exit(2)
+    cfg = config.load()
+    entry = registry.resolve_hive(cfg, hive_id)
+    hive_frames_cli.run(
+        action,
+        cfg=cfg,
+        entry=entry,
+        hive_dir=registry.hive_dir(entry),
+        frame=frame,
+        bead=bead,
+        take=take,
+        as_json=as_json,
+    )
+
+
 # ---- hive hook: git-hook entrypoints for an external dispatcher (bh-smcj) -----
 
 hive_hook_app = typer.Typer(
@@ -3430,7 +3523,7 @@ def hive_policy(
     if action == "get":
         typer.echo(_policy_value_text(policy_mod.read(main).get(key)))
         return
-    guard.guard_primary(hive_id, cfg=cfg, verb=f"hive policy {action}")
+    guard.guard_capability("author", hive_id, cfg=cfg, verb=f"hive policy {action}")
     actor = identity.resolve_actor("", "")
     try:
         if action == "set":

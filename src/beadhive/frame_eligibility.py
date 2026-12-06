@@ -46,6 +46,12 @@ def heartbeat_mode() -> str:
     return raw
 
 
+#: The write capabilities that keep every frame-eligibility predicate when no trust profile is
+#: learned (the default ``verified``): ``claim``, as on main (bh-sfp9o.6). The resolved profile
+#: supplies its own set (:meth:`beadhive.trust_profiles.ResolvedProfile.full_intake`).
+FULL_INTAKE_DEFAULT: frozenset[str] = frozenset({"claim"})
+
+
 @dataclass(frozen=True)
 class EligibilityFacts:
     observation: VerifiedObservation
@@ -57,6 +63,33 @@ class EligibilityFacts:
     # BH_HQ_AUTHORITY_ENFORCE=false (UNSUPPORTED, dev-only, bh-6pqul): authority-derived
     # predicates are satisfied-with-warning; identity and heartbeat predicates are not.
     authority_waived: bool = False
+    # The fleet trust profile's capability ceiling (trust-profiles ADR section 2, bh-bc2rj):
+    # capabilities removed from the frame's role-set union. ``None`` removes nothing.
+    ceiling: object = None
+    # Capabilities the profile grants regardless of roles (``open``: ``admin`` with HQ write
+    # access), applied before the ceiling.
+    grants: frozenset[str] = frozenset()
+    # Extra frame predicates per capability (``attested``: ``author`` needs a fresh heartbeat).
+    capability_adds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Write capabilities that keep every predicate under the profile (main's full checks).
+    # The default (no profile, ``verified``) keeps ``claim`` there; ``open`` and ``trusted``
+    # narrow it (bh-sfp9o.6, ADR section 10 rollout step 1).
+    full_intake: frozenset[str] = FULL_INTAKE_DEFAULT
+    # The admission rule's attestation (bh-sfp9o.4): fresh authenticated heartbeats a grant
+    # needs before ``admitted_active`` holds (``attested``: three; else none), and the streak
+    # the observed beat carries (:func:`beadhive.hq_admission.attested_beats`).
+    attestation_required: int = 0
+    attested_beats: int = 0
+
+    @property
+    def attested(self) -> bool:
+        return self.attested_beats >= self.attestation_required
+
+
+def _admitted_active(desired: dict, facts: EligibilityFacts) -> bool:
+    """``admitted_active``: the record is declared and ACTIVE and, under ``attested``, its grant
+    has counted its fresh authenticated heartbeats."""
+    return desired.get("state") == "active" and desired.get("declared") is True and facts.attested
 
 
 # Predicates whose failure ``BH_HQ_AUTHORITY_ENFORCE=false`` waives. Each is either wholly
@@ -82,6 +115,16 @@ class EligibilityDecision:
     # The admitted session/evidence stamps on a data-switched frame (bh-owqdg); recorded in the
     # claim record at claim time. Empty on every other carrier. Not part of ``as_dict``.
     admission: tuple[tuple[str, object], ...] = ()
+    # The frame's effective capability set (role-set union, then ceiling; bh-t1xwp). When set,
+    # :meth:`for_capability` decides ``executor_role`` as membership of the asked capability.
+    # ``None`` on a decision built without a frame role set. Not part of ``as_dict``.
+    granted: frozenset[str] | None = None
+    # The trust profile's extra predicates per capability (bh-bc2rj), consulted by
+    # :meth:`for_capability`. Not part of ``as_dict``.
+    capability_adds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Capabilities :meth:`for_capability` does not narrow: they keep the full decision, as
+    # main decides every write (bh-sfp9o.6). Not part of ``as_dict``.
+    full_intake: frozenset[str] = FULL_INTAKE_DEFAULT
 
     @property
     def allowed(self):
@@ -101,6 +144,83 @@ class EligibilityDecision:
             payload["enforcement"] = "disabled"
             payload["waived"] = list(self.waived)
         return payload
+
+    def for_capability(self, capability: str | None) -> EligibilityDecision:
+        """This decision narrowed to the predicates `capability` consults (bh-b3ebg).
+
+        ``None`` keeps every predicate (full intake). Only the fourteen known frame predicates
+        a capability does not consult are dropped; any other predicate in the decision (a
+        lease-holder check, an adapter's refusal) is kept, and a short-circuit decision that
+        did not evaluate all fourteen (authority unavailable, a foreign beadyard pin) is
+        returned whole, so narrowing can never turn a refusal into an allow.
+
+        The one predicate narrowing re-decides is ``executor_role``: with the frame's effective
+        capability set recorded (:attr:`granted`, bh-t1xwp) it becomes "`capability` is in the
+        set", so a ``planner`` that cannot ``execute`` still holds ``author``, and an
+        ``operator`` holds ``author`` but not ``claim``.
+
+        A capability in :attr:`full_intake` consults every predicate, main's full checks, with
+        only ``executor_role`` re-decided as above (for every real role bundle that is main's
+        answer: a role holding ``claim`` holds ``execute``). With no trust profile
+        (``verified``) that is ``claim``; ``author`` is narrowed under every profile (ADR
+        section 10, rollout step 1), and ``claim`` only where the profile lets it go on without
+        fresh execution state (``open``, ``trusted``)."""
+        if capability is None:
+            return self
+        from . import capabilities
+
+        known = set(capabilities.FRAME_PREDICATES)
+        consulted = (
+            known
+            if capability in self.full_intake
+            else set(capabilities.frame_predicates(capability, adds=self.capability_adds))
+        )
+        if not known <= {name for name, _ in self.predicates}:
+            return self
+        keep = tuple(
+            (
+                name,
+                capability in self.granted
+                if name == ROLE_PREDICATE and self.granted is not None
+                else value,
+            )
+            for name, value in self.predicates
+            if name not in known or name in consulted
+        )
+        return EligibilityDecision(
+            keep,
+            tuple(name for name in self.waived if name not in known or name in consulted),
+            self.enforcement_disabled,
+            self.admission,
+            self.granted,
+            self.capability_adds,
+            self.full_intake,
+        )
+
+
+#: The role predicate: set membership of the asked capability in the frame's effective set.
+ROLE_PREDICATE = "executor_role"
+
+
+def granted_capabilities(frame, facts: EligibilityFacts) -> frozenset[str]:
+    """`frame`'s effective capability set: its role-set union, then the profile's ceiling
+    (trust-profiles ADR section 1, bh-t1xwp)."""
+    from . import host_roles
+
+    ceiling = facts.ceiling if facts.ceiling is not None else host_roles.NO_CEILING
+    roles = getattr(frame, "roles", None) or frame.role
+    effective = host_roles.effective_capabilities(roles, host_roles.NO_CEILING) | facts.grants
+    return effective - frozenset(ceiling(effective))
+
+
+def _role_holds(granted: frozenset[str]) -> bool:
+    """``executor_role`` for full intake, which asks for ``execute``; a narrowed decision
+    re-asks for its own capability (:meth:`EligibilityDecision.for_capability`). A legacy
+    ``viewer`` holds nothing, ``executor`` / ``transient`` hold ``execute``: the pre-bh-t1xwp
+    answer."""
+    from .capabilities import EXECUTE
+
+    return EXECUTE in granted
 
 
 def _waive_authority(frame, facts, caps, predicates):
@@ -229,13 +349,11 @@ def _eligible_session(frame, hive, facts) -> EligibilityDecision:
     if trusted_emergency:
         audit("eligibility-use-attempt", record, prefix=hive.get("prefix"))
     release = frame.release.model_dump() if frame.release is not None else None
+    granted = granted_capabilities(frame, facts)
     decision = EligibilityDecision(
         (
             ("authority_available", facts.available),
-            (
-                "admitted_active",
-                desired.get("state") == "active" and desired.get("declared") is True,
-            ),
+            ("admitted_active", _admitted_active(desired, facts)),
             ("not_cordoned", desired.get("cordoned") is False),
             (
                 "reviewed_admission_or_emergency",
@@ -267,7 +385,7 @@ def _eligible_session(frame, hive, facts) -> EligibilityDecision:
             ("capabilities_match_admission", bool(caps) and caps == desired.get("caps")),
             ("hive_requirements", _hive_compatible(hive, caps)),
             ("local_only_owner", _local_only_owner(hive, frame)),
-            ("executor_role", frame.role != "viewer"),
+            (ROLE_PREDICATE, _role_holds(granted)),
             (
                 "available_capacity",
                 type(caps.get("max_sessions")) is int and caps["max_sessions"] > 0,
@@ -275,12 +393,21 @@ def _eligible_session(frame, hive, facts) -> EligibilityDecision:
             ("dispatch_enabled", facts.dispatch_enabled is True),
         ),
         admission=tuple(sorted(beat.stamps().items())),
+        granted=granted,
+        capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
     if not facts.authority_waived:
         return decision
     predicates, waived_authority = _waive_authority(frame, facts, caps, decision.predicates)
     return EligibilityDecision(
-        predicates, waived_authority, enforcement_disabled=True, admission=decision.admission
+        predicates,
+        waived_authority,
+        enforcement_disabled=True,
+        admission=decision.admission,
+        granted=granted,
+        capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
 
 
@@ -325,6 +452,7 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
     age = beat.age_seconds
     caps = frame.capabilities.model_dump() if frame.capabilities else {}
     compatible = _hive_compatible(hive, caps)
+    granted = granted_capabilities(frame, facts)
     fresh = (
         beat.verified
         and beat.fresh
@@ -377,10 +505,7 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
     decision = EligibilityDecision(
         (
             ("authority_available", facts.available),
-            (
-                "admitted_active",
-                desired.get("state") == "active" and desired.get("declared") is True,
-            ),
+            ("admitted_active", _admitted_active(desired, facts)),
             ("not_cordoned", desired.get("cordoned") is False),
             (
                 "reviewed_admission_or_emergency",
@@ -415,18 +540,28 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
             ("capabilities_match_admission", bool(caps) and caps == desired.get("caps")),
             ("hive_requirements", compatible),
             ("local_only_owner", _local_only_owner(hive, frame)),
-            ("executor_role", frame.role != "viewer"),
+            (ROLE_PREDICATE, _role_holds(granted)),
             (
                 "available_capacity",
                 type(caps.get("max_sessions")) is int and caps["max_sessions"] > 0,
             ),
             ("dispatch_enabled", facts.dispatch_enabled is True),
-        )
+        ),
+        granted=granted,
+        capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
     if not facts.authority_waived:
         return decision
     predicates, waived_authority = _waive_authority(frame, facts, caps, decision.predicates)
-    return EligibilityDecision(predicates, waived_authority, enforcement_disabled=True)
+    return EligibilityDecision(
+        predicates,
+        waived_authority,
+        enforcement_disabled=True,
+        granted=granted,
+        capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
+    )
 
 
 def _heartbeat_advisory(observation, frame) -> bool:
@@ -469,8 +604,16 @@ def load_facts(frame, *, hq_dir, cfg=None, at=None, prefix=None):
             _revision, desired, observation = plane.read_eligibility(frame, now=at, prefix=prefix)
         else:
             _revision, desired, observation = plane.read_eligibility(frame, now=at)
+        # Resolved after the read: the read is what learns the fleet's trust profile.
         return EligibilityFacts(
-            observation, desired, enabled, True, at, _heartbeat_advisory(observation, frame), waived
+            observation,
+            desired,
+            enabled,
+            True,
+            at,
+            _heartbeat_advisory(observation, frame),
+            waived,
+            **_profile_facts(settings, observation=observation),
         )
     except AuthorityEnforcementError:
         raise
@@ -481,7 +624,27 @@ def load_facts(frame, *, hq_dir, cfg=None, at=None, prefix=None):
             enabled,
             False,
             authority_waived=waived,
+            **_profile_facts(settings),
         )
+
+
+def _profile_facts(settings, *, observation=None) -> dict:
+    """The fleet trust profile's ceiling, grants and per-capability predicates for
+    :class:`EligibilityFacts` (trust-profiles ADR section 2, bh-bc2rj), and, under an admission
+    rule that attests (``attested``), the fresh-heartbeat streak this read's observation carries
+    (bh-sfp9o.4; stateless, :func:`beadhive.hq_admission.attested_beats`)."""
+    from . import hq_admission, hq_authority_enforce, hq_trust_profile, trust_profiles
+
+    try:
+        profile = hq_authority_enforce.trust_profile(settings)
+    except Exception:  # noqa: BLE001 - any doubt resolves the default profile's policy
+        profile = trust_profiles.resolve(None)
+    policy = hq_trust_profile.capability_policy(profile, settings)
+    required = hq_admission.rule(profile).attestation_beats
+    if not required:
+        return policy
+    count = hq_admission.attested_beats(observation) if observation is not None else 0
+    return {**policy, "attestation_required": required, "attested_beats": count}
 
 
 def decision_for(host_id, hive=None, *, hq_dir=None, cfg=None, at=None):
@@ -583,30 +746,73 @@ def _catalog_entry(prefix):
         raise EligibilityError("frame ineligible: hive_catalog_available") from None
 
 
-def require_eligible(host_id, hive=None, **kwargs):
-    # A bare ``{"prefix": ...}`` is decided against its catalog entry, with ONE decision and so
-    # one authority read (bh-a6cm3). This used to take a full decision against the bare prefix
-    # first, only to learn whether the host is a legacy one (None), and then discard it for a
-    # second decision against the entry with the same frame, prefix, clock and authority.
-    # Resolving the catalog first is equivalent: decision_for returns None for a legacy host
-    # whatever the hive. Only when the catalog cannot be resolved does the original order run,
-    # so a legacy host still never consults it and a bound frame raises exactly as before.
-    if hive and set(hive) == {"prefix"}:
-        try:
-            entry = _catalog_entry(hive["prefix"])
-        except Exception:  # noqa: BLE001 - re-raised below, in the original order
-            decision = decision_for(host_id, hive, **kwargs)
-            if decision is None:
-                return None
-            entry = _catalog_entry(hive["prefix"])
-        hive = entry
-    decision = decision_for(host_id, hive, **kwargs)
+def require_eligible(host_id, hive=None, *, capability=None, **kwargs):
+    """The decision for `host_id`, raising :class:`EligibilityError` when it refuses.
+
+    `capability` (a :mod:`beadhive.capabilities` name) narrows the decision to the predicates
+    that capability consults; ``None`` evaluates every predicate.
+
+    With a capability, the elected-tenure cache (:mod:`beadhive.hq_tenure_cache`, bh-ofszz)
+    answers first: the host daemon's current ``author`` / ``claim`` decision for the hive is
+    used without an HQ read (never under ``attested``, whose boundary rereads HQ every time),
+    and a live read that finds HQ unreachable falls back to the cached decision under the
+    profile's tenure and lapse rules."""
+    decision = _tenure_decision(host_id, hive, capability, kwargs, offline=False)
+    if decision is None:
+        # A bare ``{"prefix": ...}`` is decided against its catalog entry, with ONE decision and
+        # so one authority read (bh-a6cm3). This used to take a full decision against the bare
+        # prefix first, only to learn whether the host is a legacy one (None), and then discard
+        # it for a second decision against the entry with the same frame, prefix, clock and
+        # authority. Resolving the catalog first is equivalent: decision_for returns None for a
+        # legacy host whatever the hive. Only when the catalog cannot be resolved does the
+        # original order run, so a legacy host still never consults it and a bound frame raises
+        # exactly as before.
+        if hive and set(hive) == {"prefix"}:
+            try:
+                entry = _catalog_entry(hive["prefix"])
+            except Exception:  # noqa: BLE001 - re-raised below, in the original order
+                decision = decision_for(host_id, hive, **kwargs)
+                if decision is None:
+                    return None
+                entry = _catalog_entry(hive["prefix"])
+            hive = entry
+        decision = decision_for(host_id, hive, **kwargs)
+        if decision is not None:
+            decision = decision.for_capability(capability)
+        if decision is not None and not decision.allowed:
+            from .hq_tenure_cache import authority_unavailable
+
+            if authority_unavailable(decision):
+                decision = _tenure_decision(host_id, hive, capability, kwargs, offline=True) or (
+                    decision
+                )
     if decision is not None and not decision.allowed:
         raise EligibilityError(f"frame {host_id} ineligible: {decision.reason}")
     return decision
 
 
-def require_local(hive="", *, cfg=None, hive_dir=None):
+def _tenure_decision(host_id, hive, capability, kwargs, *, offline):
+    """The elected-tenure cache's decision for `capability` on `hive`, or ``None`` (read
+    live). Only for this host's own capability-narrowed read: an explicit clock or HQ
+    directory (a test, a recovery read) always reads live."""
+    prefix = hive.get("prefix") if isinstance(hive, dict) else None
+    if capability is None or not prefix or kwargs.get("at") is not None or kwargs.get("hq_dir"):
+        return None
+    from . import config, hq_tenure_cache
+
+    try:
+        host_cfg = config.load_host()
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+    sql = (host_cfg.get("hq") or {}).get("sql") or {}
+    if sql.get("enabled") is not True:
+        return None
+    read = hq_tenure_cache.offline_decision if offline else hq_tenure_cache.cached_decision
+    predicates = read(host_id, str(prefix), capability, host_cfg)
+    return None if predicates is None else EligibilityDecision(predicates)
+
+
+def require_local(hive="", *, cfg=None, hive_dir=None, capability=None):
     from . import config, host, registry
 
     try:
@@ -620,7 +826,7 @@ def require_local(hive="", *, cfg=None, hive_dir=None):
         entry = registry.entry_for_dir(settings, directory)
     except (ValueError, KeyError, FileNotFoundError, RuntimeError):
         pass
-    decision = require_eligible(identity, entry or {}, cfg=settings)
+    decision = require_eligible(identity, entry or {}, cfg=settings, capability=capability)
     if decision is not None and entry is None:
         raise EligibilityError("frame ineligible: hive_catalog_available")
     return decision
@@ -822,21 +1028,27 @@ def admitted_primary(hive="", *, hive_dir=None, after: int):
     return held[2]
 
 
-def require_intake(hive="", *, cfg=None, hive_dir=None):
+def require_intake(hive="", *, cfg=None, hive_dir=None, capability=None):
+    """Refuse unless this frame may write `hive` now: its eligibility, then the hive lease.
+
+    `capability` narrows eligibility to the predicates that capability consults
+    (:func:`beadhive.capabilities.frame_predicates`); ``None`` evaluates all of them. Write
+    verbs reach this only through :func:`beadhive.guard.require_capability`. The lease holder
+    check is the fenced write policy and applies to every capability."""
     from .hq_authority_expiry import warn_if_expiring
 
     warn_if_expiring()
     _ADMISSION.clear()
     _PRIMARY.calls = call = intake_calls() + 1
     _PRIMARY.value = None
-    decision = require_local(hive, cfg=cfg, hive_dir=hive_dir)
+    decision = require_local(hive, cfg=cfg, hive_dir=hive_dir, capability=capability)
     if decision is not None:
         primary = authoritative_primary(hive, cfg=cfg, hive_dir=hive_dir)
         _prefix, identity, lease = primary
         if lease is None or not lease.held_by(identity):
             raise EligibilityError("frame ineligible: current_hive_lease_holder")
         # Ownership reads cannot mask a concurrent admission or receipt revocation.
-        decision = require_local(hive, cfg=cfg, hive_dir=hive_dir)
+        decision = require_local(hive, cfg=cfg, hive_dir=hive_dir, capability=capability)
         if decision is not None and decision.admission:
             _ADMISSION.update(decision.admission)
             _ADMISSION["admitted_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -845,18 +1057,21 @@ def require_intake(hive="", *, cfg=None, hive_dir=None):
 
 
 class GuardedClaimSession:
-    """Recheck immediately at each API write, after candidate reads/negotiation."""
+    """Recheck immediately at each API write, after candidate reads/negotiation.
 
-    def __init__(self, session, main):
-        self.session, self.main = session, main
+    `capability` is the one the verb that opened the session asked for: ``bh work next``
+    claims as part of dispatch, so it rechecks ``execute``."""
+
+    def __init__(self, session, main, capability="execute"):
+        self.session, self.main, self.capability = session, main, capability
 
     def __getattr__(self, name):
         return getattr(self.session, name)
 
     def claim_issue(self, *args, **kwargs):
-        require_intake(hive_dir=self.main)
+        require_intake(hive_dir=self.main, capability=self.capability)
         return self.session.claim_issue(*args, **kwargs)
 
     def claim_next(self, *args, **kwargs):
-        require_intake(hive_dir=self.main)
+        require_intake(hive_dir=self.main, capability=self.capability)
         return self.session.claim_next(*args, **kwargs)

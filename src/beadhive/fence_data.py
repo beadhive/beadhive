@@ -95,6 +95,7 @@ __all__ = [
     "InstallReport",
     "SqlFailed",
     "engine_for",
+    "ensure_replica_ident",
     "node_for",
     "register",
     "reset_probe_cache",
@@ -795,6 +796,7 @@ def reset_probe_cache() -> None:
     """Forget every memoised probe (tests; a long-lived process after an operator cutover)."""
     _probes.clear()
     _seen_cut_over.clear()
+    _ident_checked.clear()
 
 
 def _fingerprint(store: Path) -> tuple | None:
@@ -851,6 +853,124 @@ def resolve_cut_over(prefix: str, hive_dir: Path) -> FenceNode | None:
         _seen_cut_over.add(key)
         return node
     _seen_cut_over.discard(key)
+    return None
+
+
+#: Checkouts whose replica identity this process already settled (provisioned, present, or a
+#: legacy hive with nothing to provision): checked once, so a verb's later writes pay nothing.
+_ident_checked: set[str] = set()
+
+
+def _this_frame() -> str:
+    from . import host  # lazy: host identity is only needed when a replica lacks its row
+
+    try:
+        return host.host_id()
+    except FileNotFoundError:
+        return ""
+
+
+def ensure_replica_ident(
+    hive_dir: Path, *, frame: str | None = None, role: str = "replica"
+) -> str | None:
+    """Provision a pulled replica's node-local ``bh_local_ident`` on demand (bh-7yuny,
+    bh-0tjiq). ``None`` when the checkout may go ahead; otherwise an actionable refusal.
+
+    The identity table is ``dolt_ignore``'d (``bh_local_%``), so a replica that pulled a
+    cut-over hive never receives it, and every guarded write then fails inside the guard
+    trigger with ``Error 1146: table not found: bh_local_ident``. Cutover's C6 provisioned it
+    only through the hidden ``bh hive fence cutover`` verb, which needs this host's HQ clone and
+    runtime context; an operator-only host has neither. Here it needs only the hive's own data
+    and this host's frame id (``host.yaml``, or ``frame``).
+
+    The row names this host as a ``replica``, which keeps the guard's verdict exact: the trigger
+    now refuses the write BY NAME ("not the bh_writer") instead of by a missing table. It never
+    makes a replica writable. A frame the data already names as ``bh_writer`` is refused rather
+    than provisioned: a writer's identity comes from its cutover or adopt, never on demand.
+
+    `role` is ``branch`` for a non-primary replica writing under the ``open`` write policy
+    (bh-sxhnq): the guard then accepts its writes to its OWN ``main``, which bh publishes only to
+    ``refs/dolt/frame/<id>`` (:mod:`beadhive.write_policy_publish`). A present row of this
+    frame with the other role is switched — so a replica whose hive leaves ``open`` is refused
+    by name again on its next write — but a row naming the writer is never touched.
+
+    Legacy hives (no ``bh_writer`` in the local data) and stores bh cannot open answer ``None``
+    with nothing written. Each checkout is settled once per process and role
+    (:func:`reset_probe_cache` forgets it)."""
+    if role not in fence_schema.ROLES:
+        raise ValueError(f"unknown guard role {role!r} (expected one of {fence_schema.ROLES})")
+    key = f"{Path(hive_dir).absolute()}\0{role}"
+    if key in _ident_checked:
+        return None
+    node = resolve_cut_over("", Path(hive_dir))
+    if node is None:
+        _ident_checked.add(key)
+        return None
+    try:
+        present = node.ident()
+        writer = node.writer() if present is None or present[1] != role else None
+    except FenceError:
+        # The identity table is there but unreadable in this shape (an older or foreign table),
+        # or the store cannot be read at all: not this probe's call to make. bd runs and its own
+        # guard and errors decide; a missing table is the only thing provisioned here.
+        present, writer = ("", role), None
+    if present is not None and present[1] == role:
+        _ident_checked.add(key)
+        return None
+    if present is not None:
+        return _switch_role(node, key, present, role, writer)
+    try:
+        me = _this_frame() if frame is None else frame
+        if not me:
+            return (
+                f"{hive_dir}: this replica has no {LOCAL_IDENT_TABLE} and this host has no frame "
+                f"identity to provision it with — run `bh config init` (it mints host.yaml)"
+            )
+        if writer is not None and writer.frame == me:
+            return (
+                f"{hive_dir}: the hive's data names this frame ({me}) as bh_writer at epoch "
+                f"{writer.epoch}, but its {LOCAL_IDENT_TABLE} is missing. A writer's identity "
+                "comes from its cutover or adopt, never on demand: re-run `bh hive fence "
+                "cutover` or `bh host adopt` on this frame"
+            )
+        node.provision_ident(me, role)
+    except FenceError as exc:
+        return f"cannot provision this replica's {LOCAL_IDENT_TABLE}: {exc}"
+    _ident_checked.add(key)
+    log.get_logger(__name__).info(
+        "replica_ident_provisioned",
+        store=str(node.engine.store),
+        frame=me,
+        role=role,
+        writer=writer.frame if writer is not None else "",
+    )
+    return None
+
+
+def _switch_role(node: FenceNode, key: str, present, role: str, writer) -> str | None:
+    """Switch this frame's present ``bh_local_ident`` row to `role` (``replica`` <-> ``branch``).
+    Never for the writer's own row, and never for a row naming another frame."""
+    me = _this_frame()
+    frame = present[0]
+    if writer is not None and writer.frame == frame:
+        _ident_checked.add(key)
+        return None  # the writer writes main as itself; its role is not this policy's to change
+    if not me or frame != me:
+        if role == "replica":
+            _ident_checked.add(key)
+            return None  # as before: a present row is bd's guard's to judge, never widened here
+        return (
+            f"this replica's {LOCAL_IDENT_TABLE} names {frame!r}, not this frame "
+            f"({me or 'no frame identity'}): refusing to change its guard role"
+        )
+    try:
+        node.provision_ident(me, role)
+    except FenceError as exc:
+        return f"cannot set this replica's {LOCAL_IDENT_TABLE} role to {role}: {exc}"
+    _ident_checked.add(key)
+    log.get_logger(__name__).info(
+        "replica_ident_role_switched", store=str(node.engine.store), frame=me, role=role
+    )
     return None
 
 
