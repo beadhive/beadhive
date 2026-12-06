@@ -4071,11 +4071,10 @@ VALIDATE_EXIT_INTERNAL = 70
 
 
 def _load_failure_types() -> tuple[type[BaseException], ...]:
-    from .hq_control_plane import ControlPlaneError
-    from .hq_port import HqError
-    from .hq_sql_config import SqlConfigError
+    # One list with the host daemon's load-inconclusive (host runtime ADR Decision 5).
+    from .host_runtime_gate import load_failure_types
 
-    return (HqError, ControlPlaneError, SqlConfigError, OSError)
+    return load_failure_types()
 
 
 def _load_config_or_exit():

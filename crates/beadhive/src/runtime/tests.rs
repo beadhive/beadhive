@@ -1014,6 +1014,99 @@ fn hold_enters_held_once_and_keeps_held_since() {
     ));
 }
 
+#[test]
+fn ready_writes_only_for_the_open_attempt_of_the_same_switch() {
+    let _guard = guard();
+    let f = fx("ready");
+    f.two();
+    f.link("current", "2.0.0");
+    f.record("pending", None, 2);
+    let entropy = Counter::default();
+    let c = ctx(&f, &NoFaults, &entropy);
+    let before = f.raw();
+    // A stale nonce, an attempt that is not the open one: nothing written.
+    let stale = "ffffffffffffffffffffffffffffffff";
+    assert!(matches!(
+        c.ready(stale, 2, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        c.ready(NONCE, 1, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        c.ready(NONCE, 3, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(c.ready(NONCE, 0, "ready"), Err(Error::Refused(_))));
+    assert!(matches!(c.ready(NONCE, 2, "up"), Err(Error::Refused(_))));
+    assert_eq!(f.raw(), before);
+    // The right nonce and attempt: load-inconclusive, then ready; state and nonce stay,
+    // so the launcher never reads the report as a transition.
+    let out = c.ready(NONCE, 2, "load-inconclusive").unwrap();
+    assert_eq!(out.action, "ready");
+    assert_eq!(f.rec().attempt.ready.as_deref(), Some("load-inconclusive"));
+    c.ready(NONCE, 2, "ready").unwrap();
+    let rec = f.rec();
+    assert_eq!(rec.attempt.ready.as_deref(), Some("ready"));
+    assert_eq!(
+        (rec.state, rec.nonce.as_str(), rec.attempt.n),
+        (State::Pending, NONCE, 2)
+    );
+    let same = f.raw();
+    assert_eq!(c.ready(NONCE, 2, "ready").unwrap().action, "none");
+    assert_eq!(f.raw(), same);
+    // Held (either reason) still takes the report; a settled switch does not.
+    f.record("held", Some("gate-timeout"), 2);
+    c.ready(NONCE, 2, "ready").unwrap();
+    f.record("confirmed", None, 2);
+    let settled = f.raw();
+    assert!(matches!(
+        c.ready(NONCE, 2, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(f.raw(), settled);
+    // `current` is `from` under an unconfirmed record: a repair row, refused.
+    f.record("pending", None, 2);
+    f.link("current", "1.0.0");
+    assert!(matches!(c.ready(NONCE, 2, "ready"), Err(Error::Refused(_))));
+    // No record, an unreadable one.
+    fs::remove_file(f.h().switch_json()).unwrap();
+    assert!(matches!(
+        c.ready(NONCE, 2, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    fs::write(f.h().switch_json(), "{").unwrap();
+    assert!(matches!(c.ready(NONCE, 2, "ready"), Err(Error::Refused(_))));
+}
+
+#[test]
+fn a_ready_report_and_a_new_attempt_cannot_both_win() {
+    let _guard = guard();
+    // The launcher opened attempt 3 after the daemon of attempt 2 read the record: the
+    // late report of attempt 2 is refused and attempt 3's `ready: null` stands.
+    let f = fx("ready-cas");
+    f.two();
+    f.link("current", "2.0.0");
+    f.record("pending", None, 3);
+    let entropy = Counter::default();
+    let c = ctx(&f, &NoFaults, &entropy);
+    assert!(matches!(
+        c.ready(NONCE, 2, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(f.rec().attempt.ready, None);
+    // The writer holds switch.lock: while another writer holds it, nothing is written
+    // until it is released, and then the compare runs on what that writer left.
+    let lock = c.lock().unwrap();
+    assert!(try_exclusive_existing(&f.h().switch_lock())
+        .unwrap()
+        .is_none());
+    drop(lock);
+    c.ready(NONCE, 3, "ready").unwrap();
+    assert_eq!(f.rec().attempt.ready.as_deref(), Some("ready"));
+}
+
 // ---- frames
 // ------------------------------------------------------------------------------
 

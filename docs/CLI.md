@@ -141,7 +141,9 @@ bh host runtime status|switch <version>|confirm|rollback|prune
                               thin wrappers over $BH_HOME/launcher/bh-host-launch: the
                               release pointer's own --json and exit codes pass through
                               (0 done, 1 refused, 3 conflict, 4 rollback refused, 5 frame
-                              host, 74 file error)
+                              host, 74 file error). The host daemon's health gate confirms,
+                              holds or rolls back an unconfirmed switch on its own through
+                              the same subcommands (HOST-RUNTIME.md#the-health-gate)
 bh host runtime launcher-restore [--json]
                               put launcher/bh-host-launch.previous back as the launcher and
                               record the switch's nonce in launcher/promoted (Python, for a
@@ -163,7 +165,9 @@ bh setup check|show           post-install dependency gate (`check --json` for t
 bh setup guide [--wizard]     export the bundled setup Guide to ~/.beadhive/guides/setup/
                               and hand it to your harness — or walk it here
 bh setup toolchain            install the pinned toolchain (bd/dolt/gh/git-workspace) via nix
-bh config path|show|init|get|set|unset   config management (CONFIGURATION.md)
+bh config path|show|init|get|set|unset   config management (CONFIGURATION.md); host-scope
+                              set/unset refuse while a release switch is pending or held
+                              (HOST-RUNTIME.md#the-config-freeze)
 bh mcp serve|install          FastMCP server (MCP.md)
 bh plugin git-workspace|orca|observaloop …   external-tool integrations (INTEGRATIONS.md)
 

@@ -349,6 +349,11 @@ def _set_in(api, dotted: str, raw: str, as_json: bool, cfg, *, persist: bool, sc
                     "fleet-wide truth comes from the HQ, not this host)",
                 )
             )
+    if persist and scope != api.SCOPE_FLEET:
+        frozen = api._host_runtime_freeze(cfg)
+        if frozen is not None:
+            problems.append(api._problem("error", frozen))
+            return {"ok": False, "problems": problems, "old": old, "new": None}
     if persist:
         try:
             api.save_fleet(cfg) if scope == api.SCOPE_FLEET else api.save(cfg)
@@ -475,6 +480,15 @@ def _unset_in(api, dotted: str, cfg, *, persist: bool, scope: str) -> dict:
         if chain[ancestor]:
             break
         del chain[ancestor - 1][parts[ancestor - 1]]
+    if persist and scope != api.SCOPE_FLEET:
+        frozen = api._host_runtime_freeze(cfg)
+        if frozen is not None:
+            return {
+                "ok": False,
+                "problems": [api._problem("error", frozen)],
+                "old": old,
+                "new": None,
+            }
     if persist:
         try:
             api.save_fleet(cfg) if scope == api.SCOPE_FLEET else api.save(cfg)

@@ -133,6 +133,8 @@ struct Spawned {
     at: Duration,
     /// `switch.lock` could be taken by another open file description at that moment.
     lock_free: bool,
+    /// The attempt passed to the child (nonce, n), if any.
+    attempt: Option<(String, u64)>,
 }
 
 struct FakeSpawner {
@@ -153,11 +155,17 @@ fn lock_is_free(home: &Path) -> bool {
 }
 
 impl Spawner for FakeSpawner {
-    fn spawn(&self, program: &Path, _args: &[OsString]) -> io::Result<Box<dyn Child>> {
+    fn spawn(
+        &self,
+        program: &Path,
+        _args: &[OsString],
+        attempt: Option<(&str, u64)>,
+    ) -> io::Result<Box<dyn Child>> {
         self.spawned.borrow_mut().push(Spawned {
             program: program.to_path_buf(),
             at: self.clock.now(),
             lock_free: lock_is_free(&self.home),
+            attempt: attempt.map(|(nonce, n)| (nonce.to_string(), n)),
         });
         let spec = self
             .specs
@@ -399,6 +407,12 @@ fn rule_3_opens_an_attempt_and_runs_to_as_a_child_with_the_lock_released() {
     let spawned = h.spawner.spawned.borrow();
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned.first().unwrap().program, h.daemon("2.0.0"));
+    // The child is told which attempt of which switch it runs (BH_HOST_LAUNCH_NONCE and
+    // BH_HOST_LAUNCH_ATTEMPT), so it reports ready only for that attempt.
+    assert_eq!(
+        spawned.first().unwrap().attempt,
+        Some((super::tests::NONCE.to_string(), 1))
+    );
     assert!(
         spawned.first().unwrap().lock_free,
         "switch.lock must be released before the spawn"
@@ -453,7 +467,12 @@ fn planned_exits_are_never_counted() {
 struct NoSpawn;
 
 impl Spawner for NoSpawn {
-    fn spawn(&self, _: &Path, _: &[OsString]) -> io::Result<Box<dyn Child>> {
+    fn spawn(
+        &self,
+        _: &Path,
+        _: &[OsString],
+        _: Option<(&str, u64)>,
+    ) -> io::Result<Box<dyn Child>> {
         Err(io::Error::from(io::ErrorKind::NotFound))
     }
 }
@@ -676,6 +695,30 @@ fn the_poll_and_the_grace_come_from_runtime_json() {
 }
 
 #[test]
+fn a_daemon_that_exits_non_zero_after_its_own_rollback_is_not_counted() {
+    let _guard = guard();
+    // The gate rolled back (the record is `rolled-back`, `current` is `from`), then the
+    // daemon exited 75 for a restart: not counted, and the launcher ends with 75, a
+    // non-zero status, so the supervisor starts it again (onto `from`).
+    let h = H::switched("gate-rollback", "pending", None, 0);
+    h.script(&[exits(20, 75)]);
+    let home = h.f.home.clone();
+    h.clock.at(10, move || {
+        edit(&home, |r| {
+            r.attempt.ready = Some("ready".into());
+            r.state = State::RolledBack;
+            r.reason = Some("hq-refused".into());
+        });
+        let current = home.join("current");
+        fs::remove_file(&current).unwrap();
+        std::os::unix::fs::symlink("releases/1.0.0", &current).unwrap();
+    });
+    assert_eq!(h.launch(), End::Exit(Outcome::Exited(75)));
+    let rec = h.f.rec();
+    assert_eq!((rec.state, rec.failures), (State::RolledBack, 0));
+}
+
+#[test]
 fn nothing_is_counted_once_the_switch_leaves_unconfirmed() {
     let _guard = guard();
     let h = H::switched("confirmed-mid", "pending", None, 0);
@@ -766,6 +809,8 @@ fn rollback_refused_runs_to_with_capped_backoff_and_no_further_rollback() {
     assert!(spawned
         .iter()
         .all(|s| s.program == h.daemon("2.0.0") && s.lock_free));
+    // No attempt is open in the hold: the child gets none to report for.
+    assert!(spawned.iter().all(|s| s.attempt.is_none()));
 }
 
 #[test]

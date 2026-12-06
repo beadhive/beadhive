@@ -80,6 +80,12 @@ pub mod reason {
     pub const STARTUP_HANG: &str = "startup-hang";
 }
 
+/// `attempt.ready`: the open attempt's daemon reached ready.
+pub const READY: &str = "ready";
+/// `attempt.ready`: the open attempt's daemon is up but could not load its config during
+/// the switch (host runtime ADR Decision 5); its ready timeout is not counted.
+pub const LOAD_INCONCLUSIVE: &str = "load-inconclusive";
+
 /// The open attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attempt {
@@ -245,7 +251,7 @@ impl SwitchRecord {
         let n = integer(attempt, "n", 0).map_err(|e| format!("attempt: {e}"))?;
         let ready = match attempt.get("ready") {
             Some(Value::Null) => None,
-            Some(Value::String(s)) if s == "ready" || s == "load-inconclusive" => Some(s.clone()),
+            Some(Value::String(s)) if s == READY || s == LOAD_INCONCLUSIVE => Some(s.clone()),
             Some(_) => return Err("`attempt.ready` is not null, ready or load-inconclusive".into()),
             None => return Err("`attempt.ready` is missing".to_string()),
         };
