@@ -222,18 +222,17 @@ def carried_extras(home: Path) -> list[str]:
     return sorted({str(e) for e in extras if isinstance(e, str)})
 
 
-def carried_allow_unverified_launcher(home: Path, *, frame: bool) -> bool:
+def carried_allow_unverified_launcher(home: Path, *, frame: Callable[[], bool]) -> bool:
     """Whether ``current``'s seal carries ``allow_unverified_launcher: true`` and this is a
     non-frame host (ADR Decision 1 amendment 2026-12-06; never on a frame, where the rule
     ignores the flag anyway)."""
-    if frame:
-        return False
     try:
         named = reader.read_pointer(home / "current").release
     except OSError:
         return False
     seal = read_seal(home, named) if named else None
-    return (seal or {}).get("allow_unverified_launcher") is True
+    # The host config is read only when there is something to carry.
+    return (seal or {}).get("allow_unverified_launcher") is True and not frame()
 
 
 def check_extras(extras: Sequence[str]) -> list[str]:
@@ -453,7 +452,7 @@ def stage(
                 f"(twice the size of release {previous})"
             )
     wanted_extras = check_extras([*carried_extras(home), *extras])
-    carry_allow = carried_allow_unverified_launcher(home, frame=seams.frame())
+    carry_allow = carried_allow_unverified_launcher(home, frame=seams.frame)
 
     with install_lock(releases, version):
         if read_seal(home, version) is not None:

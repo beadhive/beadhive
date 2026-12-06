@@ -516,13 +516,29 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
 _RECORD_TEMPORARY = re.compile(rf"{re.escape(RECORD_NAME)}\.[a-z0-9_]{{8}}")
 
 
+def _is_record_shaped(path: Path) -> bool:
+    """Whether *path* reads as a complete adoption record (a copy someone made by hand)."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(record, dict)
+        and record.get("format") == RECORD_FORMAT
+        and isinstance(record.get("links"), list)
+        and isinstance(record.get("unit"), dict | None)
+    )
+
+
 def _is_record_temporary(entry: Path) -> bool:
-    """A regular file shaped exactly like the record's own ``mkstemp`` temporaries, so a
-    hand-made ``adopt.json.bak`` (possibly the only copy of a lost record) never matches."""
+    """A regular file shaped exactly like the record's own ``mkstemp`` temporaries and not a
+    complete record, so a hand-made ``adopt.json.bak`` or ``adopt.json.20261206`` (possibly the
+    only copy of a lost record) never matches."""
     return (
         _RECORD_TEMPORARY.fullmatch(entry.name) is not None
         and entry.is_file()
         and not entry.is_symlink()
+        and not _is_record_shaped(entry)
     )
 
 
@@ -634,7 +650,8 @@ def unit_warnings(home: Path) -> list[str]:
         return []
     path = Path(str(unit["path"]))
     fix = "run `bh host runtime adopt` to repair it"
-    if _current_allows_unverified_launcher(home):
+    # adopt refuses the flag on a frame, so advise it only on a non-frame host.
+    if _current_allows_unverified_launcher(home) and not _frame():
         fix = "run `bh host runtime adopt --allow-unverified-launcher` to repair it"
     try:
         data = path.read_bytes()
