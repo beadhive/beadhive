@@ -1673,3 +1673,34 @@ fn the_burst_keys_fall_back_to_their_defaults_with_a_warning_naming_them() {
     ));
     assert_eq!((s.launcher_burst_window_s, s.warnings.len()), (9, 0));
 }
+
+#[test]
+fn status_reports_held_for_and_past_held_max_without_changing_anything() {
+    // held_since 2026-12-04T19:50:00Z; held_max 100 s.
+    let since = 1_796_413_800;
+    let h = H::switched("status-held", "held", Some("gate-timeout"), 1);
+    h.settings(r#"{"held_max": 100}"#);
+    let before = fs::read_to_string(h.f.h().switch_json()).unwrap();
+    let v = h.status_at(since + 100);
+    assert_eq!(
+        v.pointer("/held/since"),
+        Some(&"2026-12-04T19:50:00Z".into())
+    );
+    assert_eq!(v.pointer("/held/reason"), Some(&"gate-timeout".into()));
+    assert_eq!(v.pointer("/held/for_s"), Some(&100.into()));
+    assert_eq!(v.pointer("/held/held_max"), Some(&100.into()));
+    assert_eq!(v.pointer("/held/past_held_max"), Some(&false.into()));
+    let v = h.status_at(since + 101);
+    assert_eq!(v.pointer("/held/past_held_max"), Some(&true.into()));
+    // A wall clock that stepped back counts as no time.
+    let v = h.status_at(since - 5);
+    assert_eq!(v.pointer("/held/for_s"), Some(&0.into()));
+    // status only reads.
+    assert_eq!(fs::read_to_string(h.f.h().switch_json()).unwrap(), before);
+    // Not held: no `held`.
+    let h = H::switched("status-pending", "pending", None, 1);
+    assert_eq!(
+        h.status_at(since).pointer("/held"),
+        Some(&serde_json::Value::Null)
+    );
+}

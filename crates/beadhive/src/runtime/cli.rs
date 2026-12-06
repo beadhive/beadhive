@@ -377,6 +377,25 @@ fn human_status(v: &Value) -> String {
         ),
         record_line(v),
     ];
+    if let Some(held) = v.pointer("/held").filter(|h| h.is_object()) {
+        let held_max = held
+            .get("held_max")
+            .map(Value::to_string)
+            .unwrap_or_default();
+        lines.push(format!(
+            "held      for {}s since {} (held_max {held_max}s)",
+            held.get("for_s").map(Value::to_string).unwrap_or_default(),
+            held.get("since")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ));
+        if held.get("past_held_max").and_then(Value::as_bool) == Some(true) {
+            lines.push(format!(
+                "ALERT     held past held_max ({held_max}s): nothing changes until the operator \
+                 acts; bh host runtime confirm, or bh host runtime rollback"
+            ));
+        }
+    }
     let row = s("/reconcile/row");
     if flag(v, "/reconcile/inconsistent") {
         lines.push(format!(
@@ -519,6 +538,35 @@ mod tests {
             text.contains("start-history.json is not a JSON object"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn human_status_reports_held_for_and_the_held_max_alert() {
+        let held = |for_s: u64, past: bool| {
+            json!({
+                "record_status": "absent",
+                "held": {
+                    "since": "2026-12-04T19:50:00Z",
+                    "reason": "gate-timeout",
+                    "for_s": for_s,
+                    "held_max": 3600,
+                    "past_held_max": past,
+                },
+            })
+        };
+        let text = human_status(&held(600, false));
+        assert!(
+            text.contains("held      for 600s since 2026-12-04T19:50:00Z (held_max 3600s)"),
+            "{text}"
+        );
+        assert!(!text.contains("ALERT"), "{text}");
+        let text = human_status(&held(3601, true));
+        assert!(
+            text.contains("ALERT     held past held_max (3600s): nothing changes until the operator acts; bh host runtime confirm, or bh host runtime rollback"),
+            "{text}"
+        );
+        let text = human_status(&json!({"record_status": "absent", "held": null}));
+        assert!(!text.contains("held "), "{text}");
     }
 
     #[test]
