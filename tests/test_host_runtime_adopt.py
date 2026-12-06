@@ -971,3 +971,32 @@ def test_systemd_program_strips_exec_prefixes_and_bare_names_are_not_missing(hos
     record = json.loads((host.home / "adopt" / "adopt.json").read_text())
     Path(record["unit"]["backup"]).write_text("[Service]\nExecStart=-bh-host-daemon\n")
     assert host_runtime_adopt.missing_for_unadopt(host.home, record) == []
+
+
+def test_a_lost_record_never_deletes_the_unit_backup(host):
+    host.legacy()
+    _adopt(host)
+    record = host.home / "adopt" / "adopt.json"
+    backup = json.loads(record.read_text())["unit"]["backup"]
+    record.unlink()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="units"):
+        host_runtime_adopt.unadopt(host.home, host.seams())
+
+    assert Path(backup).is_file()
+
+
+def test_a_record_less_adopt_dir_of_temporaries_is_removed(host):
+    leftover = host.home / "adopt"
+    leftover.mkdir()
+    (leftover / "adopt.json.abc123").write_text("{")
+    assert host_runtime_adopt.unadopt(host.home, host.seams()).action == "not-adopted"
+    assert not leftover.exists()
+
+
+def test_cli_unadopt_refuses_a_record_less_adopt_dir_with_units(host, monkeypatch):
+    (host.home / "adopt" / "units").mkdir(parents=True)
+    (host.home / "adopt" / "units" / "x.service").write_text("[Service]\n")
+    result = CliRunner().invoke(host_cli.app, ["runtime", "unadopt"])
+    assert result.exit_code == 1 and "units" in result.output
+    assert (host.home / "adopt" / "units" / "x.service").exists()

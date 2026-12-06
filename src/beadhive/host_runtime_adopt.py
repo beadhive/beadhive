@@ -512,12 +512,25 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
 
 
 def not_adopted(home: Path) -> Result:
-    """``unadopt`` on a host with no adoption record: nothing to restore. An ``adopt/`` left by
-    an adopt interrupted before its first record landed holds at most a temporary (the record
-    is written before anything else), so it is removed."""
+    """``unadopt`` on a host with no adoption record: nothing to restore.
+
+    An ``adopt/`` left by an adopt interrupted before its first record landed holds at most
+    ``adopt.json.*`` temporaries (the record is written before anything else), so only such an
+    ``adopt/`` is removed. Anything else in it (``units/``, the only copy of the pre-adopt unit
+    when the record itself was lost) is kept, and unadopt refuses naming it."""
     leftover = home / RECORD_DIR
-    if leftover.is_dir() and not leftover.is_symlink():
-        shutil.rmtree(leftover)
+    if leftover.is_symlink() or not leftover.is_dir():
+        return Result("not-adopted", notes=["this host has not adopted the release pointer"])
+    names = sorted(entry.name for entry in leftover.iterdir())
+    kept = [name for name in names if not name.startswith(f"{RECORD_NAME}.")]
+    if kept:
+        raise AdoptRefused(
+            f"{record_path(home)} is missing but {leftover} still holds "
+            + ", ".join(kept)
+            + "; it may be the only copy of the pre-adopt unit, so nothing was removed. "
+            "Restore the record, or recover the unit from it by hand"
+        )
+    shutil.rmtree(leftover)
     return Result("not-adopted", notes=["this host has not adopted the release pointer"])
 
 

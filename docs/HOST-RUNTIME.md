@@ -736,7 +736,10 @@ unit backup that is missing always refuses. Then it restores the daemon unit fro
 every link back (the link adopt made is removed and its `.pre-adopt` renamed over it), removes
 `<bin>` if adopt created it and it is empty, restarts the restored unit once more (systemd
 `try-restart`, launchd `kickstart -k`) so a program it reaches through a restored link runs the
-pre-adopt install, and deletes `adopt/`. It never renders a plain unit.
+pre-adopt install, and deletes `adopt/`. With no `adopt.json`, it removes `adopt/` only when it
+holds nothing but `adopt.json.*` temporaries (an adopt interrupted before its first record
+landed); anything else there, such as `units/` after the record was lost, is kept and unadopt
+refuses, naming it. It never renders a plain unit.
 A link or unit a human changed since adopt is left as it is and reported. It keeps `current`,
 `releases/` and `launcher/`; `adopt` re-adopts. The restored unit is left enabled and running,
 whatever its enabled or running state was before adopt (not recorded). When the launcher itself
