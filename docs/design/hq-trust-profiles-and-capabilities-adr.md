@@ -531,9 +531,10 @@ This section records the operator's 2026-12-05 planning decisions (epic `bh-vx6q
 accepted invariant in section 7, "no profile or cache can make two frames write one hive", is
 about the hive's Dolt `main`: the `bh_writer.epoch`, the triggers and the placement CAS still
 pick the one writer that moves it and merges frame refs into it. Under `open`, a non-writer frame
-already writes its own replica (as `role = 'branch'`, see `docs/HQ.md`) and publishes only to
-`refs/dolt/frame/<id>` (section 4). With `shared`, it also runs `check`, `submit`, `merge` and
-`finish` and pushes code to the git integration branch.
+already writes its own replica (as `role = 'branch'`, see
+[Write policies](../HQ.md#write-policies)) and publishes only to `refs/dolt/frame/<id>`
+(section 4). With `shared`, it also runs `check`, `submit`, `merge` and `finish` and pushes code
+to the git integration branch.
 
 **Status.** Everything under "Decisions" and "Shared integration" is decided and **not yet
 implemented**. Later beads of `bh-vx6qni` deliver it. "What the code does today" lists what the
@@ -569,7 +570,12 @@ receipts, and crates.io publication.
 - **Capabilities.** Under `open` plus `shared`, the set a non-writer frame holds grows from
   {`author`, `claim`} to {`author`, `claim`, `execute`, `publish`}. Every such command prints the
   readiness warning (section 4), which names the accepted merge risk once per command. The
-  writer keeps merging frame data refs.
+  writer keeps merging frame data refs. Section 1 defines `publish` as `execute` plus the
+  `bh_writer` predicate (`src/beadhive/capabilities.py`, `PUBLISH`). Under `shared`, `publish`
+  off the writer covers only the git verbs `submit`, `merge` and `finish`, and the git CAS on
+  the integration branch serializes them in place of that `bh_writer` predicate. `push_state`
+  still publishes only to `refs/dolt/frame/<id>`, and the in-data fence on Dolt `main` is
+  untouched.
 - **`work.integration.max_retries`** (default 3) bounds the push retries below.
 
 ### Shared integration
@@ -587,7 +593,8 @@ Landing in shared mode (`merge` and `finish`):
 6. A textual conflict bounces the bead to its author with the conflicting paths.
 7. Never force-push and never rewrite a pushed tip.
 8. Write bead state that asserts the land (close, merged) only after the push lands, the same
-   ordering as condition 18 of the [partitioning ADR](hive-writer-partitioning-adr.md).
+   ordering as condition 18 of the
+   [partitioning ADR](hive-writer-partitioning-adr.md#binding-conditions).
 
 Worktrees in shared mode (claim, assign, resume, container refresh) fork from a freshly fetched
 `origin/<integration_branch>`. `just bump` and `just release` fetch first and refuse if
@@ -617,10 +624,13 @@ report in the last bullet. On the base of this bead:
   `create` operation and points at `bh-xwy5x` (`src/beadhive/write_policy.py`; asserted in
   `tests/test_write_policy.py`, `test_open_refuses_top_level_create_pointing_at_the_decision`).
   `bh-xwy5x` is a GO decision only.
-- `bh work claim` under `open` is still lease-gated: `bh work`'s own open allow
-  (`guard._open_allows`) asks `frame_eligibility.require_intake`, which includes the hive lease.
-  Only the `bh bd` passthrough is eligibility-only (`frame_eligibility.require_local`).
-- Landing code still merges onto the local integration branch.
+- On a bound frame, `bh work claim` under `open` is still lease-gated: `bh work`'s own open
+  allow (`guard._open_allows`) asks `frame_eligibility.require_intake`, which includes the hive
+  lease. On an unbound legacy host `require_intake` returns `None`. Only the `bh bd`
+  passthrough is eligibility-only (`frame_eligibility.require_local`).
+- With `work.landing: local` (the default), landing code still merges onto the local
+  integration branch. With `work.landing: pr` it pushes the bead branch for a pull request and
+  never pushes the integration branch (`src/beadhive/work_merge.py`, `impl__open_landing_pr`).
 - Double claims are already reported: the frame-ref merge (`src/beadhive/frame_merge.py`,
   `bh-sfp9o.5`) reports them naming both holders. The claim-time warning is not implemented.
 - The "hold `main` unpushed until a release" rule is operator practice, not enforced in code.
