@@ -302,9 +302,9 @@ def test_every_projection_declares_granularity_progress_and_interactivity() -> N
     # `work validation reindex` (bh-0qazu), then `work delivery sweep` (bh-qwv0t),
     # then `backfill decide` and `backfill view decisions` (bh-2sicb), then
     # `host release-check` (bh-vw6x2), then `hq publish-registration` (bh-8nla1l), then the
-    # six `host runtime` verbs (bh-vukgy5), then `host runtime launcher-restore` (bh-luz16s),
-    # then `host runtime adopt` and `unadopt` (bh-2x5kma), then `work close`, `hq why` and
-    # `hive frames` (bh-sfp9o, wire 2.42.0)
+    # six `host runtime` verbs (bh-vukgy5), then `work close`, `hq why` and `hive frames`
+    # (bh-sfp9o, wire 2.42.0), then `host runtime launcher-restore` (bh-luz16s) and
+    # `host runtime adopt` and `unadopt` (bh-2x5kma, wire 2.43.0)
     assert len(cli) == 323
     assert {
         "hq beadyard",

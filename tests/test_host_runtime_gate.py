@@ -32,7 +32,7 @@ T0 = gate.parse_timestamp(STARTED)
 SEAL = {
     "format": 1,
     "version": "VERSION",
-    "wire_release": "2.41.0",
+    "wire_release": "2.43.0",
     "measured_digest": "1" * 64,
     "artifact_sha256": "2" * 64,
     "target": "x86_64-unknown-linux-gnu",
