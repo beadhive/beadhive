@@ -242,20 +242,28 @@ def test_normal_consumers_use_committed_revision_cas_and_never_fall_back(tmp_pat
                     config.save_fleet(stale)
             assert config.fleet_snapshot().commit_revision == winner.commit_revision
             assert config.load()["delimiter"] == "/"
+            # A host with the elected-tenure cache on seeds it from this verified read
+            # (bh-ofszz; the cache is off by default with no trust profile, bh-sfp9o.6).
+            with monkeypatch.context() as cached:
+                cached.setenv("BH_HQ_TENURE_CACHE", "on")
+                config._config_store.clear_load_cache()
+                assert config.load()["delimiter"] == "/"
 
             stale_hq = host_home / "hq"
             stale_hq.mkdir()
             (stale_hq / "fleet.yaml").write_text("delimiter: stale-git\n")
             server.terminate()
             server.wait(timeout=10)
-            # Without the elected-tenure cache (bh-ofszz) an unreachable HQ is an error...
-            with monkeypatch.context() as uncached:
-                uncached.setenv("BH_HQ_TENURE_CACHE", "off")
-                with pytest.raises((SqlConfigError, SqlTransportError)):
-                    config.load()
-            # ...and with it a command serves the verified HQ revision it cached, never the
+            # Without the elected-tenure cache (bh-ofszz; off by default with no trust profile
+            # learned, bh-sfp9o.6) an unreachable HQ is an error...
+            with pytest.raises((SqlConfigError, SqlTransportError)):
+                config.load()
+            # ...and with it on a command serves the verified HQ revision it cached, never the
             # stale Git copy beside it.
-            assert config.load()["delimiter"] == "/"
+            with monkeypatch.context() as cached:
+                cached.setenv("BH_HQ_TENURE_CACHE", "on")
+                config._config_store.clear_load_cache()
+                assert config.load()["delimiter"] == "/"
             unavailable = frame_eligibility.decision_for(
                 "fixture-unenrolled", hq_dir=host_home / "hq"
             )

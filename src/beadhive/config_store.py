@@ -329,7 +329,10 @@ def _effective_sql_snapshot(api, host=None, *, hive_local=False):
 
     host = host if host is not None else api.load_host()
     if not hq_tenure_cache.enabled(host):
-        return _sql_attachment(api, host, hive_local=hive_local)[1]
+        # main's exact call shapes: the flag is passed only when set
+        if hive_local:
+            return _sql_attachment(api, host, hive_local=True)[1]
+        return _sql_attachment(api, host)[1]
     try:
         return hq_tenure_cache.read_snapshot(host, lambda: _sql_attachment(api, host)[1])
     except SqlConfigUnavailable:
@@ -371,7 +374,9 @@ def load_fleet(api):
     snapshot = _effective_sql_snapshot(api, host, hive_local=_hive_local_reads.get())
     # Like `_load_sql`'s derivation memo: a byte-identical committed fleet.yaml is parsed and
     # validated once per process (bh-ofszz); each caller gets its own copy to edit.
-    document = next((item for item in snapshot.documents if item.path == "fleet.yaml"), None)
+    document = next(
+        (item for item in getattr(snapshot, "documents", ()) if item.path == "fleet.yaml"), None
+    )
     key = (
         hashlib.sha256(document.content.encode("utf-8")).hexdigest()
         if document is not None and isinstance(document.content, str)

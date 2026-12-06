@@ -407,9 +407,16 @@ def status(now: float | None = None) -> dict:
 
 def _heartbeat_succeeded() -> None:
     """Tell the host daemon a heartbeat landed: it refreshes the elected-tenure cache on each
-    successful heartbeat as well as on its timer (bh-ofszz). Best-effort."""
-    from .hq_tenure_cache import mark_heartbeat
+    successful heartbeat as well as on its timer (bh-ofszz). Best-effort, and only where the
+    cache is on (bh-sfp9o.6), so a host without it writes nothing new."""
+    from .config_consumer_ports import daemon_settings
+    from .hq_tenure_cache import enabled, mark_heartbeat
 
+    try:
+        if not enabled(daemon_settings.load_host()):
+            return
+    except Exception:  # noqa: BLE001 - an unreadable HOST document: no cache to refresh
+        return
     mark_heartbeat()
 
 

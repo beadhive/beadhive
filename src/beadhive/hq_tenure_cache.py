@@ -66,7 +66,8 @@ WARNED = "hq-tenure-warned.json"
 SCHEMA = 1
 #: One warning per hour while HQ is unreachable.
 WARN_INTERVAL_S = 3600.0
-#: ``BH_HQ_TENURE_CACHE=off`` (or ``hq.tenure_cache: false``) restores the per-process read.
+#: ``BH_HQ_TENURE_CACHE=off`` (or ``hq.tenure_cache: false``) restores the per-process read;
+#: ``=on`` (or ``hq.tenure_cache: true``) turns the cache on for a fleet with no trust profile.
 ENV = "BH_HQ_TENURE_CACHE"
 #: A live read that finds the reader unreachable is retried this many times in all.
 RETRY_ATTEMPTS = 3
@@ -205,12 +206,13 @@ def current_policy(host_cfg: Mapping, *, profile=None) -> TenurePolicy:
 def enabled(host_cfg: Mapping) -> bool:
     """Whether the cache is on for this host.
 
-    ``BH_HQ_TENURE_CACHE=off`` turns it off, and so does ``hq.route: api`` (the cache keys on
-    the SQL reader binding; an api host reads through hq-service). Otherwise an explicit
-    ``hq.tenure_cache`` decides. Unset, it is on once this host has learned an explicit
-    ``hq.trust_profile`` (:func:`beadhive.hq_trust_profile.learned`) and off for a fleet that
-    never set one, so a default (``verified``, no profile) fleet keeps main's per-process read
-    with its bounded retry and hive-local degrade (bh-kjxe9) unchanged (bh-sfp9o.6)."""
+    ``BH_HQ_TENURE_CACHE=off`` turns it off and ``=on`` turns it on, except on ``hq.route:
+    api`` (the cache keys on the SQL reader binding; an api host reads through hq-service).
+    Otherwise an explicit ``hq.tenure_cache`` decides. Unset, it is on once this host has
+    learned an explicit ``hq.trust_profile`` (:func:`beadhive.hq_trust_profile.learned`) and
+    off for a fleet that never set one, so a default (``verified``, no profile) fleet keeps
+    main's per-process read with its bounded retry and hive-local degrade (bh-kjxe9) unchanged
+    (bh-sfp9o.6)."""
     raw = os.environ.get(ENV, "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return False
@@ -221,6 +223,8 @@ def enabled(host_cfg: Mapping) -> bool:
             return False
     except HqRouteError:
         return False
+    if raw in ("1", "on", "true", "yes"):
+        return True
     explicit = _section(host_cfg, "hq").get("tenure_cache")
     if isinstance(explicit, bool):
         return explicit
