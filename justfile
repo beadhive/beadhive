@@ -368,6 +368,7 @@ architecture-structural-check:
         "uv run python scripts/check_test_wall_clock.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
         "uv run python scripts/render_transport_inventory.py --check" \
+        "uv run python scripts/render_module_inventory.py --check" \
         "uv run python -m beadhive.daemon_openapi --check" \
         "uv run python -m beadhive.gateway_contract --check" \
         "uv run python scripts/render_telemetry_schema.py --check" \

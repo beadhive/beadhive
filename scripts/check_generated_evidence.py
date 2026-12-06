@@ -204,6 +204,12 @@ CHECKS: tuple[Check, ...] = (
         _command("scripts/render_transport_inventory.py", "--check"),
     ),
     Check(
+        "module inventory",
+        "docs/design/module-inventory-v1.json",
+        "uv run python scripts/render_module_inventory.py",
+        _command("scripts/render_module_inventory.py", "--check"),
+    ),
+    Check(
         "daemon OpenAPI",
         "checked daemon OpenAPI document",
         "uv run python -m beadhive.daemon_openapi --write",
