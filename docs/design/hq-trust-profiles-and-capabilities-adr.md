@@ -6,6 +6,8 @@ assembled; design session 2026-10-09; see [Landing](#landing)) · **Date:** 2026
 and the capability ceiling per profile, `open` never forwards and warns, frame-ref merges without
 `--strategy`, and open question 1 narrowed.
 **Amended:** 2026-10-11 by `bh-xwy5x`: open question 1 answered (GO with conditions; section 9).
+**Amended:** 2026-12-05 by `bh-x9vnw6` (epic `bh-vx6qni`): shared integration for `open` hives, decided
+and not yet implemented ([amendment](#amendment-2026-12-05-shared-integration-for-open-hives)).
 **Accepted:** by `bh-qj2x0`: the status moves to accepted, the beads that landed each part are
 named ([Landing](#landing)), and the open questions record a decision where the shipped code makes
 one (section 9). Where the shipped behaviour differs from the original proposal, the text says so
@@ -527,10 +529,11 @@ Settled in `bh-sfp9o.6` so that a fleet that names no profile behaves as `main` 
 This section records the operator's 2026-12-05 planning decisions (epic `bh-vx6qni`, molecule
 "multi-writer open mode"). It adds to the accepted text above and rewrites none of it. The
 accepted invariant in section 7, "no profile or cache can make two frames write one hive", is
-about the bead data: the `bh_writer.epoch`, the triggers and the placement CAS still pick one
-writer for a hive's Dolt data. What `open` plus shared integration allows is stated below: several
-frames may run `check`, `submit`, `merge` and `finish` and push code to the integration branch,
-while the writer's only remaining job is merging frame data refs.
+about the hive's Dolt `main`: the `bh_writer.epoch`, the triggers and the placement CAS still
+pick the one writer that moves it and merges frame refs into it. Under `open`, a non-writer frame
+already writes its own replica (as `role = 'branch'`, see `docs/HQ.md`) and publishes only to
+`refs/dolt/frame/<id>` (section 4). With `shared`, it also runs `check`, `submit`, `merge` and
+`finish` and pushes code to the git integration branch.
 
 **Status.** Everything under "Decisions" and "Shared integration" is decided and **not yet
 implemented**. Later beads of `bh-vx6qni` deliver it. "What the code does today" lists what the
@@ -575,21 +578,22 @@ Landing in shared mode (`merge` and `finish`):
 
 1. Take the local merge slot (the bd merge slot stays a local mutex).
 2. Fetch `origin/<integration_branch>`.
-3. Merge `--no-ff` onto the fetched tip, run the configured validation (unchanged), and
-   secret-scan the new commits.
+3. Merge `--no-ff` onto the fetched tip, run the configured validation (relaxed, conservative or
+   loose, unchanged), and secret-scan the new commits.
 4. Push with `--force-with-lease=<branch>:<fetched sha>`. The git CAS on the branch is what
    serializes frames.
-5. On a lost race, refetch, re-merge, revalidate if the target moved, and retry up to
-   `work.integration.max_retries`.
+5. On a lost race, refetch, re-merge, revalidate if the target moved (the existing staleness
+   backstop), and retry up to `work.integration.max_retries`.
 6. A textual conflict bounces the bead to its author with the conflicting paths.
 7. Never force-push and never rewrite a pushed tip.
-8. Write bead state that asserts the land (close, merged) only after the push lands.
+8. Write bead state that asserts the land (close, merged) only after the push lands, the same
+   ordering as condition 18 of the [partitioning ADR](hive-writer-partitioning-adr.md).
 
 Worktrees in shared mode (claim, assign, resume, container refresh) fork from a freshly fetched
 `origin/<integration_branch>`. `just bump` and `just release` fetch first and refuse if
 `origin/main` has moved past the local tip. At claim, the bead's modules (its `path:` and
 `component:` labels mapped through the inventory) are compared with other frames' in-progress
-claims; an overlap prints a warning and refuses nothing.
+claims after a hive-data pull; an overlap prints a warning and refuses nothing.
 
 ### The risk the operator accepted
 
@@ -602,11 +606,12 @@ they land, and the warnings and reports make them visible.
 
 ### What the code does today
 
-As of this amendment, none of the shared behaviour exists. On the base of this bead:
+As of this amendment, the shared behaviour is not implemented, apart from the double-claim
+report in the last bullet. On the base of this bead:
 
 - `OPEN_CAPABILITIES = frozenset({"author", "claim"})` (`src/beadhive/guard.py`).
   `_open_allows` returns false for any other capability, so `execute` and `publish` stay with the
-  writer, and `bh doctor`/`bh hq why` read the same set
+  writer, and `bh hq why` reads the same set
   (`src/beadhive/hq_why_layer_write_policy.py`). There is no `work.integration.mode` key.
 - Top-level create under `open` is still **refused**: `write_policy.open_refusal` refuses the
   `create` operation and points at `bh-xwy5x` (`src/beadhive/write_policy.py`; asserted in
@@ -615,5 +620,7 @@ As of this amendment, none of the shared behaviour exists. On the base of this b
 - `bh work claim` under `open` is still lease-gated: `bh work`'s own open allow
   (`guard._open_allows`) asks `frame_eligibility.require_intake`, which includes the hive lease.
   Only the `bh bd` passthrough is eligibility-only (`frame_eligibility.require_local`).
-- Landing code still merges onto the local integration branch, and the hold-until-release rule
-  still governs `main`.
+- Landing code still merges onto the local integration branch.
+- Double claims are already reported: the frame-ref merge (`src/beadhive/frame_merge.py`,
+  `bh-sfp9o.5`) reports them naming both holders. The claim-time warning is not implemented.
+- The "hold `main` unpushed until a release" rule is operator practice, not enforced in code.

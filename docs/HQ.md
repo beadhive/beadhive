@@ -1063,6 +1063,9 @@ forwarder configured on this host (no forward marker, no `host.forward` endpoint
   and claims on its own replica there. `bh work`'s own open allow and its in-process claim
   recheck still ask the hive lease as well, so on a frame that does not hold it those verbs are
   refused (`current_hive_lease_holder`) for now.
+  Opt-in shared integration for `open` hives (`work.integration.mode: shared`, which would let a
+  non-writer frame also `execute` and `publish`) is decided but not yet implemented; see the
+  [2026-12-05 amendment](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives).
 - bh runs bd against the replica's own data. On a cut-over hive the replica's node-local
   `bh_local_ident` is switched to `role = 'branch'`, which the in-data guard accepts on its own
   `main`, and back to `replica` when the hive leaves `open`.
@@ -1073,9 +1076,6 @@ forwarder configured on this host (no forward marker, no `host.forward` endpoint
   the `bh-xwy5x` decision found that bd's hash ids merge cleanly across replicas (GO, with
   conditions, [decision record](design/bh-xwy5x-open-top-level-create-decision.md)), but the
   engine's refusal has not been lifted yet, and its message still points at `bh-xwy5x`.
-- Opt-in shared integration for `open` hives (`work.integration.mode: shared`, which would let a
-  non-writer frame also `execute` and `publish`) is decided but not yet implemented; see the
-  [2026-12-05 amendment](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives).
 - A managed state push (`bh hive sync remotes --push`, the work verbs' pushes) commits and publishes
   the replica's `main` only to `refs/dolt/frame/<id>`, through a Dolt remote `frame-<id>` on
   the same Git remote with its own data ref. The hive's `main` is never pushed; the writer
