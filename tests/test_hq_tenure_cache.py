@@ -75,6 +75,8 @@ def _isolated(monkeypatch):
 
 
 def _host(tmp_path, **hq) -> dict:
+    # `tenure_cache: true` explicitly: since bh-sfp9o.6 the cache is off for a fleet with no
+    # learned trust profile (main's per-process read), and these tests exercise it on.
     return {
         "host": {"frame_id": FRAME, "roles": ["executor"]},
         "hq": {
@@ -83,9 +85,29 @@ def _host(tmp_path, **hq) -> dict:
                 "reader": {"host": "hq.example.test", "port": 3308},
                 "floor_path": str(tmp_path / "floor.json"),
             },
+            "tenure_cache": True,
             **hq,
         },
     }
+
+
+def test_the_cache_is_off_until_a_profile_is_learned_or_it_is_set(tmp_path, monkeypatch):
+    """bh-sfp9o.6: a fleet that never set ``hq.trust_profile`` keeps main's per-process read
+    (bh-931we, with bh-kjxe9's retry and hive-local degrade). The cache turns on when the host
+    learns an explicit profile, or when ``hq.tenure_cache`` / ``BH_HQ_TENURE_CACHE`` turns it on;
+    an ``hq.route: api`` host never uses it."""
+    unset = _host(tmp_path)
+    del unset["hq"]["tenure_cache"]
+    assert not hq_tenure_cache.enabled(unset)
+    assert hq_tenure_cache.enabled(_host(tmp_path))
+    assert not hq_tenure_cache.enabled(_host(tmp_path, tenure_cache=False))
+    monkeypatch.setenv(hq_tenure_cache.ENV, "on")
+    assert hq_tenure_cache.enabled(unset)
+    assert not hq_tenure_cache.enabled(_host(tmp_path, route="api"))
+    monkeypatch.delenv(hq_tenure_cache.ENV)
+    _learn(TRUSTED)
+    assert hq_tenure_cache.enabled(unset)
+    assert not hq_tenure_cache.enabled(_host(tmp_path, route="api"))
 
 
 def _floor(host: dict, head: str, sequence: int = 1) -> None:
@@ -530,7 +552,12 @@ def test_build_refresher_needs_sql_hq_and_the_cache_on(tmp_path, monkeypatch):
         config, "load_host", lambda: {"hq": {"sql": {"enabled": True}, "tenure_cache": False}}
     )
     assert hq_tenure_refresh.build_refresher() is None
+    # Unset, the cache is off until a profile is learned (bh-sfp9o.6); set, it is on.
     monkeypatch.setattr(config, "load_host", lambda: {"hq": {"sql": {"enabled": True}}})
+    assert hq_tenure_refresh.build_refresher() is None
+    monkeypatch.setattr(
+        config, "load_host", lambda: {"hq": {"sql": {"enabled": True}, "tenure_cache": True}}
+    )
     assert isinstance(hq_tenure_refresh.build_refresher(), TenureRefresher)
 
 
@@ -560,6 +587,13 @@ def test_the_heartbeat_sender_marks_a_landed_beat(monkeypatch):
     from beadhive import heartbeat_report, heartbeat_sender
 
     monkeypatch.setattr(heartbeat_report, "send_cached_beat", lambda free_sessions: "digest")
+    # The marker is written only where the cache is on (bh-sfp9o.6).
+    monkeypatch.setattr(config, "load_host", lambda: {"hq": {"sql": {"enabled": True}}})
+    assert heartbeat_sender._beat(0) == "digest"
+    assert hq_tenure_cache.last_heartbeat() is None
+    monkeypatch.setattr(
+        config, "load_host", lambda: {"hq": {"sql": {"enabled": True}, "tenure_cache": True}}
+    )
     assert heartbeat_sender._beat(0) == "digest"
     assert hq_tenure_cache.last_heartbeat() is not None
 
@@ -594,12 +628,26 @@ def test_author_reads_the_daemon_decision_with_no_hq_read(tmp_path, monkeypatch)
     _record_with_decisions(host, clock)
     reads = _wire_boundary(monkeypatch, host, [CORDONED])
     clock.advance(10)
+    frame_eligibility.require_eligible(FRAME, HIVE, capability=AUTHOR)
+    assert reads == []  # served by the cache; the live verdict (cordoned) was never read
+    # verified keeps main's full checks for claim (bh-sfp9o.6): it reads live, as execute does
+    for capability in (CLAIM, EXECUTE):
+        with pytest.raises(EligibilityError, match="not_cordoned"):
+            frame_eligibility.require_eligible(FRAME, HIVE, capability=capability)
+    assert reads == [FRAME, FRAME]
+
+
+def test_claim_reads_the_daemon_decision_under_a_profile_that_narrows_it(tmp_path, monkeypatch):
+    host = _host(tmp_path)
+    clock = Clock()
+    monkeypatch.setattr(hq_tenure_cache, "clock", clock)
+    _learn(TRUSTED)
+    _record_with_decisions(host, clock)
+    reads = _wire_boundary(monkeypatch, host, [CORDONED])
+    clock.advance(10)
     for capability in (AUTHOR, CLAIM):
         frame_eligibility.require_eligible(FRAME, HIVE, capability=capability)
-    assert reads == []  # served by the cache; the live verdict (cordoned) was never read
-    with pytest.raises(EligibilityError, match="not_cordoned"):
-        frame_eligibility.require_eligible(FRAME, HIVE, capability=EXECUTE)
-    assert reads == [FRAME]  # execute keeps its live read
+    assert reads == []
 
 
 def test_attested_keeps_the_fresh_reread_so_a_cordon_lands_on_the_next_command(
@@ -676,9 +724,10 @@ def _sql_home(tmp_path, monkeypatch):
         "generation": "fixture-generation",
         "initial_revision": "a" * 32,
     }
-    host.write_text(json.dumps({"hq": {"sql": binding}}))
+    # The cache on explicitly (no trust profile is learned here; bh-sfp9o.6).
+    host.write_text(json.dumps({"hq": {"sql": binding, "tenure_cache": True}}))
     config_store.clear_load_cache()
-    return {"hq": {"sql": binding}}
+    return {"hq": {"sql": binding, "tenure_cache": True}}
 
 
 def test_eleven_effective_loads_cost_one_hq_read(tmp_path, monkeypatch):
@@ -797,6 +846,10 @@ def test_the_daemon_builds_no_tenure_loop_without_sql_hq(monkeypatch):
     monkeypatch.setattr(config, "load_host", lambda: {"hq": {"sql": {"enabled": False}}})
     assert host_daemon._tenure_loop() is None
     monkeypatch.setattr(config, "load_host", lambda: {"hq": {"sql": {"enabled": True}}})
+    assert host_daemon._tenure_loop() is None  # no profile learned, cache unset (bh-sfp9o.6)
+    monkeypatch.setattr(
+        config, "load_host", lambda: {"hq": {"sql": {"enabled": True}, "tenure_cache": True}}
+    )
     assert isinstance(host_daemon._tenure_loop(), hq_tenure_refresh.TenureLoop)
 
 

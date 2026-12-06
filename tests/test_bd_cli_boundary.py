@@ -34,10 +34,22 @@ DIRECT_BD_ADMIN_SCOPES = {
         # configured backup mirror.  ``--all`` is backup policy, not an application route.
         "backup_export",
     },
+    "hive_local_only.py": {
+        # bh-sj2bf `bh hive replicate`: restore the beads remote onboard's push guard unset
+        # (`bd config set sync.remote`), the inverse of onboard's own admin `config unset`.
+        "restore_beads_remote",
+        # ... and its rollback when a later publish/verify step fails (`config unset sync.remote`)
+        "_unset_beads_remote",
+    },
     "hq.py": {
         # HQ bootstrap/backup administration and its diagnostic version probe.
         "_bd",
         "_bd_version",
+    },
+    "store_bootstrap.py": {
+        # Store bootstrap administration (bh-lniwf.4): the injectable runner that mints or clones
+        # one partitioned store with `bd init`; process-cwd-pinned like onboard's own mint.
+        "_default_runner",
     },
     "storage_migrate.py": {
         # One-shot storage administration needs status/config probes plus a deliberately unusual
@@ -73,9 +85,14 @@ RAW_BD_INFRASTRUCTURE_SCOPES = {
         # routing through the bd adapter would close that cycle. Scoped to the one runner.
         "_bd",
     },
-    "cli.py": {
-        # Passthrough command-name vocabulary, not a spawned argv; keeping it scoped prevents a
-        # new literal ``bd`` process command elsewhere in the CLI from inheriting an exemption.
+    # The runtime conformance kit (bh-m4vd5) drives a REAL scratch bd store with the standard
+    # library only, so a third-party package can run it without beadhive's own bd routes (the
+    # code under test).
+    "runtime/conformance/bdhive.py": {"__init__", "bd"},
+    "cli_root.py": {
+        # Passthrough command-name vocabulary of the root callback (moved from cli.py, bh-lwz8a),
+        # not a spawned argv; keeping it scoped prevents a new literal ``bd`` process command
+        # elsewhere in the CLI root from inheriting an exemption.
         "_resolve_hive_routing_mode",
     },
 }
@@ -227,9 +244,9 @@ def test_bd_callable_and_assignment_aliases_cannot_hide_inline_routes() -> None:
 
 def test_cli_raw_bd_literal_exception_is_function_scoped() -> None:
     source = 'def application():\n    command = ["bd", "ready"]\n'
-    assert _raw_bd_argv(source, "cli.py") == ["cli.py:2"]
+    assert _raw_bd_argv(source, "cli_root.py") == ["cli_root.py:2"]
     vocabulary = 'def _resolve_hive_routing_mode():\n    names = ("bd", "git")\n'
-    assert _raw_bd_argv(vocabulary, "cli.py") == []
+    assert _raw_bd_argv(vocabulary, "cli_root.py") == []
 
 
 def test_generic_package_forwarders_cannot_hide_arbitrary_routes() -> None:

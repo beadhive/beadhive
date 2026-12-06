@@ -157,6 +157,10 @@ _OFFICIAL_V1_ARTIFACT_IDENTITIES = (
     ("urn:beadhive:wire-catalog:mcp-projections:1", "artifacts/mcp-projections-v1.json"),
     ("urn:beadhive:wire-catalog:operations:1", "artifacts/operation-catalog-v1.json"),
     (
+        "urn:beadhive:wire-schema:plugin-config:beadlog-xtdb:1",
+        "artifacts/plugin-config-beadlog-xtdb-v1.schema.json",
+    ),
+    (
         "urn:beadhive:wire-schema:plugin-config:herdr:1",
         "artifacts/plugin-config-herdr-v1.schema.json",
     ),
@@ -175,6 +179,10 @@ _OFFICIAL_V1_ARTIFACT_IDENTITIES = (
     (
         "urn:beadhive:wire-schema:plugin-config:repowise:1",
         "artifacts/plugin-config-repowise-v1.schema.json",
+    ),
+    (
+        "urn:beadhive:wire-schema:plugin-config:tracker-github:1",
+        "artifacts/plugin-config-tracker-github-v1.schema.json",
     ),
     (
         "urn:beadhive:wire-schema:plugin-manifest:1",
@@ -905,6 +913,16 @@ def _scan_release_tree(root_descriptor: int) -> tuple[dict[Path, str], list[str]
     return entries, errors
 
 
+# Exact payload bytes already proven canonical in this process (bh-cxjk7). Whether a payload is
+# canonical is a function of its bytes alone: it parses, and re-encoding the parsed value gives the
+# same bytes back. Re-encoding uses the pure-Python JSON encoder (``indent`` disables the C one),
+# and every release snapshot read re-checks every file, so the same release costs that again on
+# each read. Only a pass is recorded, keyed by the complete bytes, so a payload that differs by
+# one byte is checked again and a non-canonical payload is refused on every read. The set lives
+# in this module object and never outlives or leaves the process.
+_CANONICAL_PAYLOADS: set[bytes] = set()
+
+
 def _canonical_payload(payload: bytes | None, label: str) -> tuple[object | None, list[str]]:
     errors: list[str] = []
     if payload is None:
@@ -913,8 +931,12 @@ def _canonical_payload(payload: bytes | None, label: str) -> tuple[object | None
         value = json.loads(payload)
     except json.JSONDecodeError as exc:
         return None, [f"{label}: cannot read JSON: {exc}"]
+    if payload in _CANONICAL_PAYLOADS:
+        return value, errors
     if payload != _canonical_bytes(value):
         errors.append(f"{label}: canonical JSON bytes drifted")
+    else:
+        _CANONICAL_PAYLOADS.add(payload)
     return value, errors
 
 
@@ -1261,9 +1283,13 @@ def _release_from_snapshot(snapshot: _ReleaseSnapshot) -> dict[str, Any]:
     artifacts = []
     for row in inventory["artifacts"]:
         relative = _safe_relative_path(row["path"])
+        # Each document was parsed from exactly these bytes, so parsing them again is an
+        # independent copy of it, made by the C parser instead of a much slower ``deepcopy``.
+        document = json.loads(snapshot.files[relative])
+        assert document == snapshot.documents[relative]
         artifacts.append(
             {key: deepcopy(value) for key, value in row.items() if key != "sha256"}
-            | {"document": deepcopy(snapshot.documents[relative])}
+            | {"document": document}
         )
     return {
         "format_version": inventory["format_version"],
@@ -1421,6 +1447,8 @@ def _same_json(left: object, right: object) -> bool:
 def _numeric_fraction(value: object) -> Fraction | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
+    if type(value) is int:
+        return Fraction(value)  # the same value as Fraction(str(value)), without the parse
     try:
         return Fraction(str(value))
     except (ValueError, ZeroDivisionError):

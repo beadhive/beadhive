@@ -6,12 +6,19 @@ not list are not evaluated for it. Before this registry every write verb evaluat
 frame-eligibility predicates, so an operator or planner host with a stale heartbeat, a rotated
 release or no dispatch capacity could not file a bead (bh-b3ebg, bh-bd09o).
 
+Which capabilities are narrowed to their row depends on the fleet trust profile (ADR section
+10, rollout step 1; bh-sfp9o.6). ``author`` is narrowed under every profile and with none, so an
+operator host files and edits beads on every hive with no new key. ``claim`` is narrowed only
+under ``open`` and ``trusted``; with no profile (the default ``verified``), and under
+``verified`` and ``attested``, it consults every frame predicate, main's full checks
+(:meth:`beadhive.trust_profiles.ResolvedProfile.full_intake`).
+
 This module is pure data: it imports nothing from bh and decides nothing on its own. The guard
 (:func:`beadhive.guard.guard_capability` / :func:`beadhive.guard.require_capability`) asks
 :func:`frame_predicates` which predicates to consult and :mod:`beadhive.frame_eligibility`
 filters its decision to them.
 
-Three predicates the eligibility code evaluates are not named in the ADR's table. They are
+Four predicates the eligibility code evaluates are not named in the ADR's table. They are
 consulted *implicitly* (:data:`IMPLIED`), never dropped, so no capability is weaker than the
 table says:
 
@@ -23,6 +30,9 @@ table says:
   membership: the asked capability is in the frame's effective set (the union of its role
   bundles, then the trust profile's ceiling), so a ``viewer`` is read-only and a ``planner``
   holds ``author`` alone.
+* ``local_only_owner`` — every capability: a local-only hive's beads are written only by its
+  owning host (bh-sj2bf, which landed on main after the ADR; bh-sfp9o.6 keeps it on every
+  capability, as main applies it to every write).
 
 Predicates in a row that are not frame-eligibility predicates (``writer_reachable``,
 ``bh_writer``, ``placement_rights``, ``hq_write_access``) are decided by another layer — the
@@ -41,7 +51,7 @@ PUBLISH = "publish"
 PLACE = "place"
 ADMIN = "admin"
 
-#: The fourteen frame-eligibility predicates, in :func:`beadhive.frame_eligibility.eligible`'s
+#: The fifteen frame-eligibility predicates, in :func:`beadhive.frame_eligibility.eligible`'s
 #: order. Any other predicate name in a decision is unknown here and is never filtered away.
 FRAME_PREDICATES: tuple[str, ...] = (
     "authority_available",
@@ -55,6 +65,7 @@ FRAME_PREDICATES: tuple[str, ...] = (
     "conformance_pass",
     "capabilities_match_admission",
     "hive_requirements",
+    "local_only_owner",
     "executor_role",
     "available_capacity",
     "dispatch_enabled",
@@ -155,6 +166,7 @@ IMPLIED: dict[str, str] = {
     "authority_available": "every capability",
     "reviewed_admission_or_emergency": "with admitted_active",
     "executor_role": "every capability, as membership of the frame's effective set",
+    "local_only_owner": "every capability: a local-only hive is written by its owner only",
 }
 
 
@@ -195,6 +207,7 @@ def frame_predicates(name: str, *, adds=()) -> tuple[str, ...]:
             consulted.update(predicates)
     consulted.add("authority_available")
     consulted.add("executor_role")
+    consulted.add("local_only_owner")
     if "admitted_active" in consulted:
         consulted.add("reviewed_admission_or_emergency")
     return tuple(name for name in FRAME_PREDICATES if name in consulted)

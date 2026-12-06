@@ -183,6 +183,21 @@ def test_push_state_commits_then_pushes_matching_report_shape(monkeypatch):
     assert result.returncode == 0  # the push result, per report.py's original contract
 
 
+def test_push_state_without_commit_only_pushes_and_commit_state_only_commits(monkeypatch):
+    """`work.state_push: background` (bh-ez4hp4) commits inline and pushes in a child."""
+    calls = []
+    monkeypatch.setattr(bd, "_run", lambda cmd, **k: calls.append(cmd) or Completed(0, "", ""))
+    eng = engine.BdEngine()
+
+    eng.commit_state("/hive", actor="dev/a", message="assign mr-1 -> dev/b")
+    eng.push_state("/hive", actor="dev/a", message="assign mr-1 -> dev/b", commit=False)
+
+    assert calls == [
+        ["bd", "-C", "/hive", "--actor", "dev/a", "dolt", "commit", "-m", "assign mr-1 -> dev/b"],
+        ["bd", "-C", "/hive", "--actor", "dev/a", "dolt", "push"],
+    ]
+
+
 def test_push_state_returns_push_failure_even_if_commit_is_a_noop(monkeypatch):
     """Matches report.py's original: commit's result is never checked (an empty commit isn't a
     failure); only push's exit code is."""
@@ -773,8 +788,178 @@ def test_bd_run_routes_through_get_engine(monkeypatch):
                 "env": None,
                 "hive_aware": True,
                 "no_work_markers": (),
-                "forward": None,
             },
         )
     ]
     assert res.stdout == "faked"
+
+
+# bh-h67tf: the bd passthrough sizes long store transfers instead of cutting them at 120s.
+
+
+@pytest.mark.parametrize(
+    "args, long",
+    [
+        (["dolt", "push"], True),
+        (["dolt", "pull"], True),
+        (["dolt", "clone", "x"], True),
+        (["bootstrap"], True),
+        (["backup", "sync"], True),
+        (["backup", "restore", "p"], True),
+        (["list", "--json"], False),
+        (["dolt", "commit"], False),
+        (["backup", "status"], False),
+    ],
+)
+def test_transfer_timeout_per_command_class(args, long, monkeypatch):
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 3 * 1024**3)
+    info = engine.transfer_timeout(args, "/hive", env={})
+    if long:
+        assert info.seconds == engine.FSCK_TIMEOUT + 180 + engine.TRANSFER_MARGIN
+        assert info.seconds > engine.STATE_TIMEOUT
+    else:
+        assert info.seconds == engine.STATE_TIMEOUT
+        assert not info.raise_hint
+
+
+def test_transfer_timeout_default_cap_does_not_shrink(monkeypatch):
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 100 * 1024**3)
+    info = engine.transfer_timeout(["dolt", "push"], "/hive", env={})
+    assert info.seconds == engine.MAX_FSCK_TIMEOUT + engine.TRANSFER_MARGIN
+
+
+def test_transfer_timeout_cap_from_env(monkeypatch):
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 100 * 1024**3)
+    by_env = engine.transfer_timeout(["dolt", "push"], "/h", env={engine.CAP_ENV: "30m"})
+    assert by_env.seconds == 1800 + engine.TRANSFER_MARGIN
+    assert engine.CAP_ENV in by_env.source
+
+
+@pytest.mark.parametrize("value, fsck", [("30m", 1800), ("900", 900), ("1h30m", 5400)])
+def test_transfer_timeout_honours_beads_fsck_timeout(value, fsck, monkeypatch):
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 0)
+    info = engine.transfer_timeout(["dolt", "push"], "/h", env={"BEADS_FSCK_TIMEOUT": value})
+    assert info.seconds == fsck + engine.TRANSFER_MARGIN
+    assert "BEADS_FSCK_TIMEOUT" in info.source
+
+
+def test_transfer_timeout_cwd_none_default_path_resolves_process_cwd(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(store_locator, "database_dir", lambda cwd: seen.append(cwd) or tmp_path)
+    info = engine.transfer_timeout(["dolt", "push"], None, env={})
+    assert seen == [tmp_path]
+    assert info.seconds == engine.FSCK_TIMEOUT + engine.TRANSFER_MARGIN
+
+
+def test_transfer_timeout_unresolvable_store_falls_back_to_cap(monkeypatch):
+    def boom(_cwd):
+        raise TypeError("unresolvable")
+
+    monkeypatch.setattr(store_locator, "database_dir", boom)
+    info = engine.transfer_timeout(["dolt", "push"], None, env={})
+    assert info.seconds == engine.MAX_FSCK_TIMEOUT + engine.TRANSFER_MARGIN
+
+
+def test_transfer_timeout_ignores_garbage_fsck_value(monkeypatch):
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 0)
+    info = engine.transfer_timeout(["dolt", "push"], "/h", env={"BEADS_FSCK_TIMEOUT": "soon"})
+    assert info.seconds == engine.FSCK_TIMEOUT + engine.TRANSFER_MARGIN
+
+
+def test_passthrough_timeout_message_names_source_and_supported_path(monkeypatch):
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 0)
+
+    def boom(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(bd, "_run", boom)
+    info = engine.transfer_timeout(["dolt", "push"], "/h", env={})
+    res = engine.BdEngine().invoke(
+        ["dolt", "push"], cwd="/h", capture=True, timeout=info.seconds, timeout_info=info
+    )
+    assert res.returncode == 124
+    assert "timed out after 360s" in res.stderr
+    assert info.source in res.stderr
+    assert "BEADS_FSCK_TIMEOUT" in res.stderr and "BH_STATE_TIMEOUT_CAP" in res.stderr
+    assert "bh hive sync remotes <hive> --push" in res.stderr
+
+
+def test_short_command_timeout_message_unchanged(monkeypatch):
+    def boom(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(bd, "_run", boom)
+    res = engine.BdEngine().invoke(["list"], cwd="/h", capture=True)
+    assert res.stderr == "bd list timed out after 120s"
+
+
+def test_bd_run_one_passes_sized_timeout_only_for_long_transfers(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        bd, "run", lambda args, cwd, **k: seen.append((list(args), k)) or Completed(0, "", "")
+    )
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 0)
+    monkeypatch.setattr(bd.guard, "bd_write_refusal", lambda *a, **k: "")
+    monkeypatch.setattr(bd, "wisp_cleanup_refusal", lambda *a, **k: "")
+    monkeypatch.delenv("BEADS_FSCK_TIMEOUT", raising=False)
+    monkeypatch.delenv("BH_STATE_TIMEOUT_CAP", raising=False)
+
+    bd._run_one(["dolt", "push"], "/hive", {})
+    bd._run_one(["list"], "/hive", {})
+
+    assert seen[0][1]["timeout"] == engine.FSCK_TIMEOUT + engine.TRANSFER_MARGIN
+    assert "timeout" not in seen[1][1]
+
+
+def _run_one_env(monkeypatch, args, *, fsck=None):
+    seen = []
+    monkeypatch.setattr(bd, "run", lambda a, cwd, **k: seen.append(k) or Completed(0, "", ""))
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 2 * 1024**3)
+    monkeypatch.setattr(bd.guard, "bd_write_refusal", lambda *a, **k: "")
+    monkeypatch.setattr(bd, "wisp_cleanup_refusal", lambda *a, **k: "")
+    monkeypatch.delenv("BH_STATE_TIMEOUT_CAP", raising=False)
+    if fsck is None:
+        monkeypatch.delenv("BEADS_FSCK_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("BEADS_FSCK_TIMEOUT", fsck)
+    bd._run_one(args, "/hive", {})
+    return seen[0]
+
+
+@pytest.mark.parametrize("args", [["dolt", "push"], ["dolt", "pull"], ["dolt", "clone", "u"]])
+def test_passthrough_child_env_carries_computed_fsck_allowance(args, monkeypatch):
+    kw = _run_one_env(monkeypatch, args)
+    fsck = engine.FSCK_TIMEOUT + 120
+    assert kw["env"]["BEADS_FSCK_TIMEOUT"] == str(fsck)
+    assert kw["timeout"] == fsck + engine.TRANSFER_MARGIN
+
+
+def test_passthrough_child_env_keeps_explicit_fsck_value(monkeypatch):
+    kw = _run_one_env(monkeypatch, ["dolt", "push"], fsck="30m")
+    assert kw["env"]["BEADS_FSCK_TIMEOUT"] == "30m"
+    assert kw["timeout"] == 1800 + engine.TRANSFER_MARGIN
+
+
+def test_passthrough_short_verb_env_unchanged(monkeypatch):
+    kw = _run_one_env(monkeypatch, ["list"])
+    assert "env" not in kw and "timeout" not in kw
+
+
+def test_pull_state_child_env_carries_fsck_allowance(monkeypatch):
+    kwargs = []
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 0)
+    monkeypatch.delenv("BEADS_FSCK_TIMEOUT", raising=False)
+    monkeypatch.setattr(bd, "_run", lambda cmd, **k: kwargs.append(k) or Completed(0, "", ""))
+    engine.BdEngine().pull_state("/hive")
+    pulls = [k for k in kwargs if k.get("env")]
+    assert pulls and pulls[-1]["env"]["BEADS_FSCK_TIMEOUT"] == str(engine.FSCK_TIMEOUT)
+
+
+def test_clone_remote_child_env_carries_fsck_allowance(tmp_path, monkeypatch):
+    kwargs = []
+    monkeypatch.setattr(engine, "_state_store_bytes", lambda _cwd: 0)
+    monkeypatch.delenv("BEADS_FSCK_TIMEOUT", raising=False)
+    monkeypatch.setattr(bd, "_run", lambda cmd, **k: kwargs.append(k) or Completed(0, "", ""))
+    engine.BdEngine().clone_remote(tmp_path, "file:///srv/r")
+    assert kwargs and kwargs[-1]["env"]["BEADS_FSCK_TIMEOUT"] == str(engine.FSCK_TIMEOUT)

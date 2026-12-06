@@ -7,9 +7,11 @@ fails here -- with a message naming the condition-9 assumption -- before it ship
 selection: :mod:`harness.trigger_canary` and the comment beside the pins in ``flake.nix``.
 Run just this suite with ``just fence-canary``.
 
-Also part of the canary (``fence_canary`` marker, not duplicated here): the bh-sieai engine
-probes (``tests/spikes/test_bh_sieai_write_guard_int.py``) and bh-wtsrc E3's invoker-checked
-trigger DML (``tests/spikes/test_bh_wtsrc_receiver_removal_liveness.py``).
+Also part of the canary (``fence_canary`` marker, not duplicated here): the bh-sieai
+merge/cherry-pick/revert trigger contract and bh-wtsrc E3's invoker-checked trigger DML (both in
+``packages/beadhive-hq-storage-dolt/tests/test_dolt_semantics_int.py``), and every statement
+shape against the product guard on the CLI and a sql-server session, the full guarded/unguarded
+split and the wrong-profile cross-check (``tests/test_fence_guard_shapes_int.py``, bh-i9pfdm).
 
 Every Dolt process runs with its own ``HOME`` / ``DOLT_ROOT_PATH`` under ``tmp_path``; the one
 ``sql-server`` this starts is private to the test, on its own port and data dir.
@@ -21,6 +23,7 @@ import shutil
 import socket
 import subprocess
 import time
+import warnings
 
 import pytest
 
@@ -49,13 +52,30 @@ def test_installed_dolt_and_bd_satisfy_the_configured_ranges(capsys):
     ranges = tc.canary_ranges()
     installed = tc.installed_versions()
     violations = tc.range_violations(installed, ranges)
+    mismatch = tc.pin_mismatch(installed)
     with capsys.disabled():
         print(f"\nfence canary proved: {tc.proof_line(installed, ranges)}")
+        if mismatch:
+            print(f"fence canary: WARNING: {mismatch}")
+    if mismatch:
+        # bh-e11pm: say so loudly, but do not fail. A host whose toolchain predates the pin runs
+        # the best-effort Dolt (2.3.5) until the operator moves it; the range above still bounds
+        # what may run at all.
+        warnings.warn(mismatch, tc.ToolchainPinMismatch, stacklevel=1)
     expect(
         not violations,
         "the canary runs on Dolt/bd binaries inside the configured ranges",
         "; ".join(violations),
     )
+
+
+def test_installed_dolt_has_a_measured_trigger_profile(capsys):
+    """Per-version expectations (bh-rvznw): every engine assertion below reads the installed
+    Dolt's measured profile. A Dolt in no measured band is refused here, even inside the range."""
+    profile = tc.installed_dolt_profile()
+    with capsys.disabled():
+        print(f"\nfence canary profile: {profile.name}")
+    assert profile.spec.contains(tc.installed_versions()["dolt"], prereleases=True)
 
 
 # --------------------------------------------------------------------------------------------
@@ -98,13 +118,38 @@ def _mark_after_call(ddl: str) -> str:
     return ddl.replace(inline + call, call + inline)
 
 
-@pytest.mark.parametrize("flip", [_mark_in_procedure, _mark_after_call])
+def _mark_dropped(ddl: str) -> str:
+    """A guard that checks but never stamps: unsafe on every engine (no mark, no FK fence)."""
+    inline = "    insert into bh_write_mark (id, epoch, tbl) values (uuid(), e, 'issues');\n"
+    assert inline in ddl
+    return ddl.replace(inline, "")
+
+
+def _engine_drops_the_mark(flip, profile: tc.DoltProfile) -> bool:
+    """Whether ``profile``'s engine loses marks under ``flip`` (so the engine check must fail)."""
+    if flip is _mark_in_procedure:
+        return profile.proc_dml_dropped_in_txn
+    if flip is _mark_after_call:
+        return profile.after_call_skipped
+    return True
+
+
+@pytest.mark.parametrize("flip", [_mark_in_procedure, _mark_after_call, _mark_dropped])
 def test_a_flipped_guard_fails_the_canary_naming_condition_9(tmp_path, flip):
-    """Non-vacuity: a semantics flip in the guard makes both canary checks fail loudly."""
+    """Non-vacuity, per version. The static shape check refuses every flip on every band: the
+    committed guard DDL is shared by replicas that may run different Dolt versions, so a shape
+    only a newer engine honours is still unsafe. The engine check fails wherever the installed
+    engine really loses the mark under the flip. On 2.7 the mark-in-procedure and mark-after-CALL
+    shapes keep their marks (R5.2/R5.3 fixed), and that is pinned too, so the day it changes the
+    canary goes red; ``_mark_dropped`` fails the engine check on every band."""
     flipped = flip(wg.guard_ddl(("issues",)))
     assert tc.guard_shape_violations(flipped)
-    with pytest.raises(tc.AssumptionBroken, match=r"condition 9 .*inline mark insert"):
-        tc.check_guard_marks(tc.DoltRepo(tmp_path), flipped)
+    profile = tc.installed_dolt_profile()
+    if _engine_drops_the_mark(flip, profile):
+        with pytest.raises(tc.AssumptionBroken, match=r"condition 9 .*inline mark insert"):
+            tc.check_guard_marks(tc.DoltRepo(tmp_path), flipped, profile=profile)
+    else:
+        tc.check_guard_marks(tc.DoltRepo(tmp_path), flipped, profile=profile)
 
 
 # --------------------------------------------------------------------------------------------
@@ -159,8 +204,11 @@ call dolt_commit('-Am', 'r5 probes');
 
 def test_r5_dolt_trigger_bugs_still_behave_as_the_guard_assumes(tmp_path):
     """bh-sieai Recommendation 5 on the Dolt CLI engine (the same engine the frame's
-    sql-server runs). Each is pinned AS A BUG: if one is fixed, the canary goes red so the
-    guard's workaround is re-evaluated rather than silently kept or silently relied on."""
+    sql-server runs), per measured band (:data:`harness.trigger_canary.DOLT_PROFILES`). R5.1,
+    R5.5, R5.6 and R5.8 are bugs on every band; R5.2 to R5.4 are bugs on 2.3 and fixed on 2.7.
+    Each is pinned to its band's measured state: a fix or a regression turns the canary red, so
+    the guard's workaround is re-evaluated rather than silently kept or silently relied on."""
+    profile = tc.installed_dolt_profile()
     repo = tc.DoltRepo(tmp_path)
     repo.ok("sql", stdin=_R5_SCHEMA)
 
@@ -172,22 +220,39 @@ def test_r5_dolt_trigger_bugs_still_behave_as_the_guard_assumes(tmp_path):
         repo.run("sql", "-q", "insert into probe_uv values (1)").returncode == 0,
         "R5.1 an @user-variable IF comparison in a trigger fails open (guard uses DECLAREd locals)",
     )
-    # 2. Statements after a CALL in a trigger body are silently skipped.
+    # 2. Statements after a CALL in a trigger body: skipped on 2.3, run on 2.7.
     repo.ok("sql", "-q", "insert into probe_after values (1)")
-    expect(marks("after-call") == 0, "R5.2 statements after a CALL in a trigger are skipped")
-    # 3. Procedure DML from a trigger: kept under autocommit, dropped inside BEGIN ... COMMIT.
+    skipped = profile.after_call_skipped
+    expect(
+        marks("after-call") == (0 if skipped else 1),
+        f"R5.2 statements after a CALL in a trigger are {'skipped' if skipped else 'run'} "
+        f"on {profile.name}",
+        f"{marks('after-call')} after-call marks",
+    )
+    # 3. Procedure DML from a trigger: kept under autocommit; inside BEGIN ... COMMIT dropped on
+    #    2.3, kept on 2.7.
     repo.ok("sql", "-q", "insert into probe_txn values (1)")
     repo.ok("sql", stdin="begin;\ninsert into probe_txn values (2);\ncommit;\n")
+    dropped = profile.proc_dml_dropped_in_txn
     expect(
-        marks("in-proc") == 1,
-        "R5.3 DML in a trigger-CALLed procedure is dropped inside an explicit transaction",
+        marks("in-proc") == (1 if dropped else 2),
+        "R5.3 DML in a trigger-CALLed procedure is "
+        f"{'dropped' if dropped else 'kept'} inside an explicit transaction on {profile.name}",
         f"{marks('in-proc')} of 2 procedure marks kept",
     )
-    # 4. Once a trigger body has CALLed, later rows of the statement do not run it.
+    # 4. After a CALL, later rows of the statement: skip the trigger body on 2.3 (one mark per
+    #    statement), run it on 2.7 (one mark per row).
     repo.ok("sql", "-q", "insert into probe_rows values (1), (2), (3)")
+    first_only = profile.first_row_only
     expect(
-        marks("row-%") == 1,
-        "R5.4 only the first row's trigger body runs after a CALL (one mark per statement)",
+        marks("row-%") == tc.expected_marks(profile, 3),
+        "R5.4 "
+        + (
+            "only the first row's trigger body runs after a CALL (one mark per statement)"
+            if first_only
+            else "every row's trigger body runs after a CALL (one mark per row)"
+        )
+        + f" on {profile.name}",
         f"{marks('row-%')} row marks for 3 rows",
     )
     # 5. information_schema inside a CALLed procedure reads 0 rows from the second row on.
@@ -214,12 +279,19 @@ def test_r5_dolt_trigger_bugs_still_behave_as_the_guard_assumes(tmp_path):
         scalar or "accepted",
     )
     # Not a bug, but the guard's fail-closed default: active_branch() is NULL when detached.
+    # Compared as a string the guard's own COALESCE yields, not as a rendered boolean: Dolt's CSV
+    # output prints a boolean `true` up to 2.3.x and `1` from 2.4.2 on (bh-2uwj1).
     repo.ok("tag", "t1", "main")
     detached = repo.ok(
-        "sql", "-r", "csv", "-q", "use `canary/t1`; select active_branch() is null d"
+        "sql",
+        "-r",
+        "csv",
+        "-q",
+        "use `canary/t1`; select coalesce(active_branch(), 'main') b, "
+        "if(active_branch() is null, 'null', 'set') d",
     )
     expect(
-        detached.split() == ["d", "true"],
+        detached.split() == ["b,d", "main,null"],
         "active_branch() is NULL on a detached revision (COALESCE(..., 'main') fails closed)",
         detached,
     )
@@ -281,7 +353,10 @@ def test_datetime6_minus_interval_drops_fractional_seconds(tmp_path):
     (the result is rounded to a whole second), so an ``x > UTC_TIMESTAMP(6) - INTERVAL ttl
     SECOND`` freshness cutoff is off by up to half a second. M9's ``ELIGIBILITY_SQL`` therefore
     uses ``TIMESTAMPDIFF(MICROSECOND, ...) < ttl * 1000000``, which this pins as exact. Pinned
-    AS A BUG (docs/upstream dolt-5): a bump that fixes or changes it turns the canary red."""
+    per band (docs/upstream dolt-5): a bug on 2.3, fixed on 2.7.7. ``TIMESTAMPDIFF`` is exact on
+    both, so the workaround stays correct everywhere; a change on either band turns the canary
+    red."""
+    profile = tc.installed_dolt_profile()
     repo = tc.DoltRepo(tmp_path)
     (row,) = repo.rows(
         "select cast('2026-01-01 00:00:00.700000' as datetime(6)) - interval 1 second as up, "
@@ -294,18 +369,30 @@ def test_datetime6_minus_interval_drops_fractional_seconds(tmp_path):
         "TIMESTAMPDIFF(MICROSECOND, ...) keeps fractional seconds (M9 freshness relies on it)",
         f"saw {row['us']}",
     )
-    expect(
-        (row["up"], row["down"]) == ("2026-01-01 00:00:00", "2025-12-31 23:59:59"),
-        "DATETIME(6) - INTERVAL n SECOND rounds away the fraction (M9 avoids it)",
-        f"saw {row}; if Dolt fixed it, the TIMESTAMPDIFF workaround may be revisited",
-    )
+    if profile.datetime_interval_rounds_bug:
+        expect(
+            (row["up"], row["down"]) == ("2026-01-01 00:00:00", "2025-12-31 23:59:59"),
+            f"DATETIME(6) - INTERVAL n SECOND rounds away the fraction on {profile.name} "
+            "(M9 avoids it)",
+            f"saw {row}; if Dolt fixed it, the TIMESTAMPDIFF workaround may be revisited",
+        )
+    else:
+        expect(
+            (row["up"], row["down"])
+            == ("2025-12-31 23:59:59.700000", "2025-12-31 23:59:59.300000"),
+            f"DATETIME(6) - INTERVAL n SECOND keeps the fraction on {profile.name}",
+            f"saw {row}",
+        )
 
 
 @pytest.mark.dolt_server
 def test_r5_commit_ancestors_where_on_a_merge_head_fails_max1row_on_sql_server(tmp_path):
     """R5.7 is sql-server-only: a ``WHERE commit_hash = hashof('HEAD')`` on
     ``dolt_commit_ancestors`` fails ``max1Row`` once HEAD is a merge commit (the Dolt CLI answers
-    it). The fence's audit filters ancestry client-side because of it."""
+    it). The fence's audit filters ancestry client-side because of it, which stays correct
+    either way. Pinned per band: the bug on 2.3, fixed on 2.7.7 (the server answers both merge
+    parents, as the CLI does)."""
+    profile = tc.installed_dolt_profile()
     repo = tc.DoltRepo(tmp_path)
     repo.ok("sql", "-q", "create table t (id int primary key); call dolt_commit('-Am', 'base')")
     repo.ok(
@@ -316,6 +403,14 @@ def test_r5_commit_ancestors_where_on_a_merge_head_fails_max1row_on_sql_server(t
     )
     repo.ok("sql", "-q", "insert into t values (2); call dolt_commit('-Am', 'main')")
     repo.ok("merge", "side", "-m", "merge side")
+    # The merge head's parents, read without the WHERE shape (unfiltered, filtered here).
+    head = repo.rows("select hashof('HEAD') h")[0]["h"]
+    parents = {
+        r["parent_hash"]
+        for r in repo.rows("select commit_hash, parent_hash from dolt_commit_ancestors")
+        if r["commit_hash"] == head
+    }
+    assert len(parents) == 2, parents
     port = free_port()
     log = (tmp_path / "server.log").open("w")
     server = subprocess.Popen(
@@ -335,14 +430,24 @@ def test_r5_commit_ancestors_where_on_a_merge_head_fails_max1row_on_sql_server(t
                 assert server.poll() is None and time.monotonic() < deadline, "server down"
                 time.sleep(0.1)
         client = ["--host", "127.0.0.1", "--port", str(port), "--no-tls", "-u", "root"]
-        client += ["--password", "", "--use-db", "canary", "sql", "-q"]
+        client += ["--password", "", "--use-db", "canary", "sql"]
         query = "select parent_hash from dolt_commit_ancestors where commit_hash = hashof('HEAD')"
-        on_server = tc.refusal(repo.run(*client, query))
-        expect(
-            on_server is not None and "max1Row" in on_server,
-            "R5.7 dolt_commit_ancestors WHERE on a merge head fails max1Row on the sql-server",
-            on_server or "answered",
-        )
+        answer = repo.run(*client, "-r", "csv", "-q", query)
+        if profile.ancestors_max1row_bug:
+            on_server = tc.refusal(answer)
+            expect(
+                on_server is not None and "max1Row" in on_server,
+                "R5.7 dolt_commit_ancestors WHERE on a merge head fails max1Row on the "
+                f"sql-server on {profile.name}",
+                on_server or "answered",
+            )
+        else:
+            expect(
+                answer.returncode == 0 and set(answer.stdout.split()[1:]) == parents,
+                "R5.7 dolt_commit_ancestors WHERE on a merge head answers both parents on the "
+                f"sql-server on {profile.name}",
+                f"server: {(answer.stdout + answer.stderr).strip()!r}; parents: {sorted(parents)}",
+            )
     finally:
         server.terminate()
         try:

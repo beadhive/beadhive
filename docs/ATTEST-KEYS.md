@@ -17,6 +17,189 @@ in the optional `just check-all-pants` profile (whether Pants stays is bh-ahm6x)
 graphs. The live native profile uses the path backend and keeps the catalog active; uncertainty
 falls back to the complete key set.
 
+`just check-all-native` is generated from the keys: it discovers every `attest-*` recipe with
+`just --summary --unsorted` and runs `just attest-<key>` for each in declaration order, so it has
+no leaf list to edit. `just check-native` runs the keys named by the justfile `fast_keys` variable
+(a named key subset). Adding a key needs only its `attest-<key>` recipe, a `KEY_RECIPES` entry in
+`scripts/check_attest_catalog.py`, a row in the table below and the HQ catalog entry;
+`just check-attest-catalog` names whichever piece is missing and enforces that each leaf is owned
+by exactly one key and that the keys' leaves are the complete native gate.
+
+### Gate model and phase profiles
+
+`work.gate.model` selects the gate model: `legacy` (the default) or `keys`. Under `legacy` every
+selective boundary runs every active key and nothing below applies; post-land, union and push-main
+run their `work.validate.<phase>` command strings. Under `keys`, every boundary is evaluated per
+key, not as a command string. The selective call sites (`check`, `submit`, `review`, batch
+`submit`/`merge`, bead `merge`, `molecule` pre-land, `release attest --if-needed`), the post-land
+re-validation of the integration tip (`postland`), the union-conflict re-validation (`union`) and
+the push-main miss path all pass their lifecycle phase to the same evaluator, which:
+
+1. runs the runtime catalog drift check (below). On drift it runs that phase's legacy command
+   instead of any key and records no key proof;
+2. evaluates only the keys of the phase's profile and reports every other active key as
+   `not required by <phase>`.
+
+The `work.validate.<phase>` strings are therefore only fallbacks under `keys`: they run on drift,
+and for a hive with no catalog. A push-main miss (no exact-tree aggregate verdict, no attested
+green tree) runs only the keys that are absent for the pushed tree, then re-asks the one
+`attested_green` predicate; any doubt runs the full gate command as before (this miss path needs
+`work.gate.push.accept_attested_green`, below). `bh release attest --if-needed` requires the keys
+selected by the project's `release` profile.
+
+`work.gate.profiles` maps a phase (`check`, `submit`, `review`, `merge`, `merge-main`, `molecule`,
+`postland`, `union`, `release`, `push-main`) or `default` to `all`, a `work.gate.subsets` name, or
+an explicit key list. Every phase is configurable and an unlisted phase uses `default`,
+which requires every active key when unset. A `merge-main` profile wins for a merge onto the
+integration branch, else `merge`. Projects define and name their own subsets and choose the
+strictness and policy at each boundary. There are no prescribed strictness levels or fixed
+profile names; `all` is the built-in wildcard for every active key.
+
+As advisory defaults, projects can start with all keys at publication boundaries, use smaller
+subsets for frequent feedback, and increase coverage where their risk and evidence justify it.
+These are policy choices, not validator restrictions. Unknown phases, subset names or key names
+are rejected. At run time, a profile that cannot be resolved, or that names a key outside the
+catalog, requires every active key. Profile proof covers only that phase's required keys; it
+never creates green evidence for omitted keys.
+Release preflight, preview and await also consult the release profile. A narrower release
+profile does not record a full-gate command verdict, so it cannot satisfy a broader push profile.
+
+```yaml
+work:
+  gate:
+    model: keys
+    profiles: {check: fast}
+    subsets: {fast: [docs, unit]}
+  attest:
+    drift_check: "uv run python scripts/check_attest_catalog.py --live-catalog -"
+```
+
+### Runtime catalog drift check
+
+The catalog lives only in HQ (`work.attest.keys`); there is no repo catalog file. `just
+check-attest-catalog` catches drift at lint time. For runtime, a hive may opt in with
+`work.attest.drift_check`, an opaque command bh runs at the evaluated revision's checkout with the
+live catalog (`[{name, cmd, enabled}]`) as JSON on stdin. Exit 0 means no drift. Any other exit, a
+timeout (`work.attest.drift_check_timeout_seconds`, default 60) or an unset command under
+`work.gate.model: keys` is drift, and `selective_validation.catalog_ok` returns False. A clean
+result is cached by (tree, catalog digest, drift-check command hash), so an HQ catalog edit forces
+a re-check. Unset
+(the default) changes nothing. This repository's command is
+`uv run python scripts/check_attest_catalog.py --live-catalog -`, which compares the live keys
+and `just attest-<name>` commands against the justfile recipes, `KEY_RECIPES` and the table below.
+
+### Accepting per-key proof at the push hook
+
+`work.gate.push.accept_attested_green` (default `false`; per hive or global) lets the
+`push-main` pre-push hook accept the exact pushed tree when
+`selective_validation.attested_green(..., "push-main")` holds: every active key is current or
+carried at that tree, none is red, the catalog has not drifted and `work.always_run` passes. The
+hook then exits 0 and prints each key's state. An absent or red key, drift, or any error falls
+through to the existing path unchanged: the aggregate `work.validate.push-main` lookup, then the
+full gate in `scripts/main-push-gate.sh`. With the flag off, nothing here runs and the hook behaves
+as before. The hook file holds no logic; the decision lives in `prepush.check_push_main`.
+
+### HQ is the single catalog source
+
+The key catalog (`work.attest.keys`) lives only in HQ, per hive. There is no repo manifest and no
+second copy to keep in step: `bh` reads the live catalog at run time. The only repo-side artifacts
+are the `attest-<key>` justfile recipes and the drift guard, which compares them with the live
+catalog (next section). `work.gate.subsets` and `work.gate.profiles` name keys from that catalog;
+`bh config validate` rejects an unknown key or subset name when a catalog is in effect.
+
+### Gate settings reference
+
+Every field defaults to today's behaviour, so a hive that sets none of them is unchanged. All of
+them resolve per hive over the global value; `bh config validate` checks them.
+
+| Field | Default | Rollback |
+|---|---|---|
+| `work.gate.model` | `legacy` | Set `legacy`. Restores command strings at post-land, union and push and the aggregate-only push lookup. No ledger migration is needed. |
+| `work.gate.profiles.<phase>` | unset: every phase uses `default`, which is `all` when unset | Remove the entry. Every phase is configurable; profile names and strictness belong to the project. Profiles are read only under `model: keys`. |
+| `work.gate.subsets.<name>` | none | Remove the subset (and any profile naming it). |
+| `work.gate.carry.high_water` | unset: on under `keys`, off under `legacy` | Set `false` to restore single-hop carry sourcing. |
+| `work.gate.carry.max_roots` | `3` | Set `0` to disable the ledger scan for extra roots (the base's own root is still tried). |
+| `work.gate.push.accept_attested_green` | `false` | Set `false`. The push hook goes back to the aggregate lookup and the full gate. |
+| `work.attest.drift_check` | unset | Unset it. Under `model: keys` an unset command counts as drift (the phase's legacy command runs, no key proof is recorded), so set it before switching to `keys`. |
+| `work.attest.drift_check_timeout_seconds` | `60` (must be greater than 0) | Remove the override. A timeout counts as drift. |
+
+The fastest whole-model rollback is one setting, `work.gate.model: legacy`. The narrower switches
+above revert one feature each; `work.attest.impact.backend: native-full` (see
+[Operation and rollback](#operation-and-rollback)) invalidates every key on every change.
+
+### Fleet example: the approved bh profiles
+
+This is a dated snapshot (2026-10-14, before the `rust` key) of hive bh's operator-selected
+policy, after the configurable-profile fix (0.25.1), published at HQ revision `i0tfpfh7u0qj46cktgmtn3dat8jp5sol`.
+`fast` and `inner` are this hive's subset names, not prescribed profiles.
+Wall times were measured at `2e60e00f`.
+
+| Key | What it runs | Wall time |
+|---|---|---|
+| `docs` | `lint-md` | 17 s |
+| `unit` | `lint`, `license-check` | 10 s |
+| `architecture-contracts` | `architecture-structural-check` | 65 s |
+| `packages` | `packages-check`, `beads-client-check` | 46 s |
+| `bd-cli` | `bd-cli-check` | 47 s |
+| `hq-storage` | `hq-storage-check` | 27 s |
+| `root-composition` | `root-composition-native`, `root-workspace-check` | 214 s |
+| `demos` | `demo-local-loop`, `demo-live-ingress` | 184 s |
+| `stateful` | `stateful-native` (about 10.5k tests) | 596 s |
+| `integration` | `require-bd`, `test-integration-land` (Dolt) | 467 to 612 s |
+
+```yaml
+work:
+  gate:
+    model: keys
+    subsets:
+      fast: [docs, unit, architecture-contracts, packages, bd-cli, hq-storage]   # about 3.5 min worst case
+      inner: [docs, unit, architecture-contracts, packages, bd-cli, hq-storage, root-composition, stateful]   # no Dolt lanes
+    profiles:
+      check: fast        # local loop; the developer adds targeted tests
+      review: fast       # reviewer re-check; usually reused from submit
+      submit: inner      # catches stateful and composition reds before review
+      merge: inner       # bead into a container
+      union: inner       # plus selector filtering on the delta
+      merge-main: inner  # bh chooses eight keys for land
+      molecule: inner
+      postland: inner    # matches bh's land policy
+      release: all       # bh chooses every key for release
+      push-main: all     # push adds missing integration and demo evidence
+    push:
+      accept_attested_green: true
+```
+
+Each profile is still filtered by the path selectors and satisfied by exact-tree reuse or carry, so
+an unaffected key never re-runs. Under the legacy model every selective boundary ran all ten keys
+(carry-forward was off; only exact-tree reuse applied).
+
+Rationale: the integration and demo keys (Dolt and live, 3 to 10 minutes, the most load-sensitive)
+leave the inner loop and run at push or release in this policy. Push reuses the eight land keys
+and adds only missing integration and demo evidence; qualifying carry can avoid either command.
+The subsets, attested-green acceptance and slots engine were unchanged by this publication.
+`stateful` stays at submit because every red in the 2026-10-12 overnight sample was a stateful
+red; revisit that with bh-kdbfr (the `check-native` scope). Other projects choose their own key
+sets, names and phase policies based on their workflow and acceptable risk.
+
+Note that the justfile `fast_keys` variable is separate: it is the subset `just check-native`
+runs, not the HQ `fast` subset above.
+
+### Policy: plain selective submit and merge is the default
+
+Plain `bh work submit` and `bh work merge` (selective, key-based) are the default for every bead.
+`bh work submit --override-validation` and a hive's `work.validation_bypass` are audited
+exceptions, not routine tools: use them only for a broken gate or an incident, with a reason, and
+see [Emergency validation bypass](WORK.md#emergency-validation-bypass) for the audit trail. A
+bypass is never a green key proof. Do not reach for either to skip a slow or red key; fix the key,
+narrow the profile, or carry.
+
+### Model predicate status
+
+`attested_green` requires `work.gate.model: keys`, including when every key has green evidence.
+Under `legacy`, `release attest --if-needed` uses the full gate's exact-tree aggregate proof
+through `clean_checkout(reuse=True)`. Rolling back the model therefore preserves release
+attestation without interpreting key evidence as aggregate proof.
+
 | Key | Opaque command | Pants selector | Covers |
 |---|---|---|---|
 | `docs` | `just attest-docs` | `attest:docs` | Markdown lint |
@@ -27,7 +210,25 @@ falls back to the complete key set.
 | `architecture-contracts` | `just attest-architecture-contracts` | `attest:architecture-contracts` | Architecture, transport, wire, and proof contracts |
 | `packages` | `just attest-packages` | `attest:packages` | Ruff and sandboxed tests for every other `packages/*` distribution |
 | `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and sandboxed tests for `packages/beadhive-bd-cli` only |
+| `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and sandboxed tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
+| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, cargo-deny |
 | `demos` | `just attest-demos` | `attest:demos` | Local-loop and live-ingress operator demos |
+
+The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Decision 10 of
+`docs/design/rust-front-end-python-payload-adr.md`). The workspace is the root `Cargo.toml` with
+its members under `crates/` (bh-3aosny). With no root `Cargo.toml` the recipe prints
+`no Cargo workspace` and exits 0, so it is safe on a tree that predates the workspace; a `crates/`
+directory or `Cargo.lock` without a root `Cargo.toml` fails instead. With a root manifest it
+runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rust-lint`, `rust-test`
+and `rust-deny`, each sourcing `scripts/rust-env.sh`. That helper finds cargo on `PATH` or in
+rustup's proxy directory and cargo-deny on `PATH` or through `mise which`, and wires sccache
+lazily: `CARGO_INCREMENTAL=0` only when a wrapper resolves, otherwise it stays unset.
+`CARGO_BUILD_JOBS` follows the broker grant (`BH_GRANT_CPUS`) first, then an inherited value,
+else 4 (the key reserves 2 to 4 CPUs, 2048 MB). On a memory-backed checkout root it moves
+`CARGO_TARGET_DIR` to disk. The key was published at HQ revision
+`lfi1ntem0og0des68hv0pf7ilobt56il`, with `rust` added to the `fast` and `inner` subsets, when its
+recipe landed on main with M1.0 (bh-wln2rd). An active key without its recipe, or a recipe without
+its catalog entry, trips the drift check.
 
 `packages` owns the template, Beads client, core, plugins, and worktrees distributions. The
 template in `packages/_template` gives each package recursive source, resource, and test
@@ -47,6 +248,14 @@ Its targets carry `attest:bd-cli` rather than `attest:packages`, and `just bd-cl
 `just packages-check` — is its whole-package recipe, called by `just attest-bd-cli`. The native
 `bd-cli` selector also includes `beadhive-core`, `beadhive-beads-client`, `pyproject.toml`, and
 `uv.lock`, because its proof depends on those package APIs and the resolved dependency graph.
+
+The two HQ storage packages (`beadhive-hq-storage`, `beadhive-hq-storage-dolt`, bh-wnhkn) share
+one dedicated `hq-storage` key rather than `packages`: they move together with the port contract
+and would otherwise invalidate every other distribution's proof. Their targets carry
+`attest:hq-storage`, and `just hq-storage-check` is the whole-key recipe called by
+`just attest-hq-storage`. The key's native selector must include both package directories plus
+`pyproject.toml`, `uv.lock`, `justfile` and `scripts/*`, like the other package keys. The wheel
+vendors both import packages and the `hq-storage` dependency group installs them for dev/CI.
 
 Both native package keys select `justfile` and `scripts/*`. Those paths cover the recipe bodies,
 the hermetic fence, watchdog, pytest report wrapper, and package test-path discovery instead of
@@ -220,8 +429,30 @@ Every backend follows the same rules:
    without a selector does too.
 6. A command that reads Git metadata or other state outside the graph never carries.
 
-Only a current green verdict can be a carry source. Carries do not chain, do not refresh the
+Only a current green verdict can be a carry source. Carries do not chain (see
+[high-water source discovery](design/attest-keys-single-gate-model-adr.md#35-high-water-source-discovery-for-carries-the-chaining-fix),
+which adds candidates without changing the rule), do not refresh the
 source verdict's age, and never transfer red or unknown results.
+
+### High-water carry roots
+
+When a base tree only holds a *carry* of a key, the next transition can still carry the key, from
+the run that earned it (attest-keys ADR, section 3.5). With `work.gate.carry.high_water` on (unset
+follows `work.gate.model`, so it is on only under `keys`), the evaluator tries these roots in order
+for each unaffected key with no run on the base:
+
+1. the `source_tree` / `source_run_id` of a valid carried record on the base;
+2. the newest `work.gate.carry.max_roots` (default 3) distinct trees holding a green run of the
+   same command.
+
+A root must still read as a current, fresh, qualifying green run of the same command, and its
+recorded commit must resolve locally to that exact tree; otherwise it is skipped. Each distinct
+root is resolved once, **root to head directly**, and the key carries only when that receipt has
+no fallback, no unowned path, no global input and lists the key unaffected. The carried record
+keeps the root's `source_tree`, `source_run_id` and `at`, so TTL still runs from the root run.
+A base whose own verdict is current (green, red or unknown) is never routed around. The evaluator
+prints the root tree and the receipt digest for every such carry. `high_water: false` restores
+single-hop sourcing.
 
 ## Operation and rollback
 
@@ -262,10 +493,11 @@ The fallback and bypass contracts remain unchanged:
   invoke key selection and creates no green key proof.
 - Disabled or policy-skipped keys create no proof. A red, unknown, or interrupted key also
   cannot satisfy a later boundary.
-- A successful configured full gate expands into key proof only at the documented full-gate
-  phases (`molecule`, `merge-main`, `push-main`, and `postland`) and only when the command is the
-  exact configured partition. Ordinary submit and merge commands prove only keys they ran or
-  safely carried from qualifying evidence.
+- Under `work.gate.model: legacy` (or on drift fallback) a successful configured full gate
+  expands into key proof only at the documented full-gate phases (`molecule`, `merge-main`,
+  `push-main`, and `postland`) and only when the command is the exact configured partition.
+  Ordinary submit and merge commands prove only keys they ran or safely carried from qualifying
+  evidence.
 
 For a one-off diagnostic, request the consumer's `--full` mode where exposed. To roll back a
 hive, set `work.attest.impact.backend: native-full` (or remove the impact block). This retains
@@ -289,23 +521,78 @@ catalog order. Ordering is a scheduling hint only; it never changes which keys r
 results combine.
 
 `work.validate.precheck` names an optional cheap command that runs before the first key
-whenever at least one key must execute. This repository uses it for
-`just generated-evidence-check` (`scripts/check_generated_evidence.py`, about 20 s), which checks
-that checked-in generated evidence is current: the config dependency ledger, structural metrics,
-module evidence counts, native impact owners, closure certification, and transport artifacts.
-On drift it names the artifact and the generator to re-run. A red precheck blocks the boundary.
-Unset, nothing extra runs.
+whenever at least one key must execute. This repository's command is
+`just generated-evidence-check` (`scripts/check_generated_evidence.py`). On the factory host it
+took 33 to 38 s as a command and 40 to 46 s inside `bh`, including checkout setup (measured for
+bh-c23lc). A green verdict is reused for the same tree, so a `submit` right after a green `check`
+paid about 5 s. It checks that checked-in generated evidence is current (the config
+dependency ledger, structural metrics, module evidence counts, native impact owners, operation
+catalog, transport inventory, daemon OpenAPI and gateway contract) and runs the config evidence
+tests themselves. On a red result it names the artifact and the fix. A red precheck blocks the
+boundary. Unset, nothing extra runs.
 
-```yaml
-work:
-  validate:
-    precheck: just generated-evidence-check
+The tests are part of it because currency is not enough. Besides the generated files, they pin
+literal values that no generator writes: the config patch point count, the line numbers of some
+patches, and the ceiling on production config importers. A correctly regenerated tree can still
+fail them.
+
+#### Where to set it
+
+`work.validate.precheck` is fleet-owned, so a host config that sets it is refused. Set it on
+the hive's own entry:
+
+```sh
+bh config set hives.bh.work.validate.precheck "just generated-evidence-check"
 ```
+
+Do not set the global `work.validate.precheck`. A hive's own `work.validate` map replaces the
+global map instead of merging with it, so the global key never reaches a hive that has one (as
+`bh` does), and it does reach every hive that has none, including hives with no such recipe.
+
+The command runs in the checkout under validation, so it takes effect at the next selective
+boundary of every branch of the hive, including work already in progress. A branch cut before
+the recipe existed fails its precheck until it is refreshed from the integration branch. To roll
+back, set the hive's value to an empty string, which reads as unset:
+
+```sh
+bh config set hives.bh.work.validate.precheck ""
+```
+
+`bh config unset` does not resolve `hives.<id>` paths and reports the key as not set.
+
+#### On a red precheck
+
+1. Run every generator the report names and commit the result.
+2. If `config evidence assertions` is still red, read the failing assertion. Update a pinned
+   count or line number in the named test as a reviewed change. Do not raise the production
+   config importer ceiling to make a new importer fit; use `beadhive.config_consumer_ports`.
+3. Run `just generated-evidence-check` until it is green, commit, and validate again.
+
+Developers and dispatchers can run that recipe by hand before `bh work check` or
+`bh work submit`.
+
+#### Fail-fast
 
 Fail-fast is opt-in per process: `BH_VALIDATION_FAIL_FAST=1` stops launching further keys after
 the first blocking result (a red precheck, a red key, or a required key's UNKNOWN). Keys not
 started are reported as `not run — fail-fast after <key>` and stay unproven, so the boundary
-still fails. Without the variable every key runs and reports, as before.
+still fails. Without the variable every key runs and reports, as before. A red precheck alone
+therefore still runs every pending key; the early exit needs the variable.
+
+A developer seat sets it on the validation command itself:
+
+```sh
+BH_VALIDATION_FAIL_FAST=1 bh work check <id>
+BH_VALIDATION_FAIL_FAST=1 bh work submit <id>
+```
+
+The cost is that one red result reports fewer failures: the keys after it do not run, so a second
+independent failure shows up only on a later run. Leave the variable unset when you want every
+failure from one run, for example when diagnosing a broad change, or at landing and release
+boundaries.
+
+`scripts/hermetic.sh` and the root `conftest.py` remove the variable, so a seat's choice never
+changes how a test or demo behaves.
 
 ## Docs-only timing example
 

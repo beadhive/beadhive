@@ -514,7 +514,9 @@ def test_submit_still_pushes_state_synchronously():
     from beadhive import work_submission
 
     source = inspect.getsource(work_submission)
-    assert 'api._push_state(cfg, main, actor, f"submit {bead} @ {sha}")' in source
+    # main's submit passes the hive entry (bh-ez4hp4): only an operator's explicit
+    # `work.state_push: background` hands the push to a detached child; unset, it is inline.
+    assert 'api._push_state(cfg, main, actor, f"submit {bead} @ {sha}", entry=entry)' in source
 
 
 def _close_world(monkeypatch, tmp_path, *, sync=None):

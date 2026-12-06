@@ -8,6 +8,7 @@ enabled (otherwise the line is N/A, never probed).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import NamedTuple
 
@@ -15,6 +16,7 @@ import typer
 
 from . import (
     config,
+    config_leak_guard,
     daemon_supervisor,
     dolt_health,
     gitworkspace_plugin,
@@ -56,7 +58,7 @@ def _repo_root(cwd=None) -> Path:
     return Path(res.stdout.strip()) if res.returncode == 0 else Path.cwd()
 
 
-def _has_bundled_skill(cfg=None, entry=None) -> bool:
+def _has_bundled_skill(cfg=None, entry=None, root: Path = Path()) -> bool:
     """True when role skills are available: plugin installed (plugin mode) OR local skills/ dir.
 
     In plugin mode: accepts the agf plugin install as equivalent to a local skills copy.
@@ -66,14 +68,14 @@ def _has_bundled_skill(cfg=None, entry=None) -> bool:
         if _is_plugin_installed(plugin):
             return True
         # Local override (.claude/agents/<seat>.md) also OK even in plugin mode.
-    dst = Path("skills")
+    dst = root / "skills"
     if not dst.is_dir():
         return False
     names = {p.name for p in config.skills_src().iterdir() if p.is_dir()}
     return any((dst / n).is_dir() for n in names)
 
 
-def _has_bundled_agent(cfg=None, entry=None) -> bool:
+def _has_bundled_agent(cfg=None, entry=None, root: Path = Path()) -> bool:
     """True when seat agents are available: plugin installed (plugin mode) OR local .claude/agents/.
 
     In plugin mode: accepts the agf plugin install as equivalent to local agent files.
@@ -83,7 +85,7 @@ def _has_bundled_agent(cfg=None, entry=None) -> bool:
         plugin = config.claude_plugin_name(cfg, entry)
         if _is_plugin_installed(plugin):
             return True
-    dst = Path(".claude") / "agents"
+    dst = root / ".claude" / "agents"
     if not dst.is_dir():
         return False
     names = {p.name for p in config.agents_src().iterdir() if p.suffix == ".md"}
@@ -92,6 +94,53 @@ def _has_bundled_agent(cfg=None, entry=None) -> bool:
 
 def _required(label: str, ok: bool, ok_detail: str, miss_detail: str) -> Check:
     return Check(label, True, "ok" if ok else "missing", ok_detail if ok else miss_detail)
+
+
+def _runtime_check(cfg, entry) -> Check:
+    """Required: the hive's `work.runtime` must resolve. Config load checks the name's syntax
+    only, so an unregistered name (no installed `beadhive.runtimes` entry point) surfaces here,
+    with the registered names and what to install."""
+    from .modules.config.domain.runtime_names import validate_runtime_name
+
+    name = config.work_runtime(cfg, entry)
+    try:
+        validate_runtime_name(name)
+    except ValueError as exc:
+        return Check("work.runtime", True, "missing", str(exc))
+    return Check("work.runtime", True, "ok", name)
+
+
+def _seat_program_check(cfg, entry) -> Check | None:
+    """Optional: under `work.runtime: local`, does the program each loop-spawned role execs
+    resolve on this shell's PATH (bh-hywm7)? `bh work loop` refuses before any claim when one
+    does not; this line says so ahead of time. A warning, never a failure: a hive that never runs
+    the loop needs no seat program.
+
+    Quiet (no line) for every other runtime and for a hive whose loop is delegated
+    (`work.dispatch.loop: gc`): those start seats on their own host and environment, which this
+    check cannot see, so it does not guess. A program relative to the bead worktree is `na`:
+    it can only be judged at launch. Never runs the program."""
+    from . import dispatch_loop_owner, localloop, seat_program
+
+    if config.work_runtime(cfg, entry) != "local" or dispatch_loop_owner.hive_delegated(cfg, entry):
+        return None
+    command = config.dispatch_seat_command(cfg, entry)
+    roles = sorted(set(localloop.ROLE_FOR_ACTION.values()))
+    results = {role: seat_program.check(command, role) for role in roles}
+    refused = [role for role, res in results.items() if res.refuses]
+    if refused:
+        # Never the template itself: its arguments may carry credentials (bh-hywm7).
+        first = refused[0]
+        text = seat_program.refusal_text(results[first], role=first)
+        others = ", ".join(f"{r} ({results[r].shown or 'no program'})" for r in refused[1:])
+        also = f" Also refused: {others}." if others else ""
+        return Check("seat programs", False, "warn", f"{text}{also}")
+    unknown = [role for role, res in results.items() if res.state == seat_program.UNKNOWN]
+    if unknown:
+        res = results[unknown[0]]
+        return Check("seat programs", False, "na", f"{res.shown!r} not checked: {res.detail}")
+    found = sorted({results[role].path for role in roles})
+    return Check("seat programs", False, "ok", f"every role resolves: {', '.join(found)}")
 
 
 def _otel_sdk_check(cfg) -> Check:
@@ -158,6 +207,43 @@ def _plugin_checks(cfg, entry) -> list[Check]:
         state, detail = port.probe(cfg, entry) or ("off", "unknown")
         checks.append(Check(port.plugin_id, False, state, detail))
     return checks
+
+
+def _tracker_adapter_checks(cfg, entry) -> list[Check]:
+    """One INFORMATIONAL line per store of this hive that binds a tracker adapter (T2 of the
+    tracker.adapter ADR, rules R6/R9/R12). Never required: a new required check would drop
+    frames out of conformance, so the line can only be ok / na / off / warn. A hive that binds
+    nothing gets no line at all, and the composition is not even built for it. Offline: no
+    network, no package import, no credential read."""
+    if entry is None:
+        return []
+    from .bootstrap.tracker_readiness import READY_LABEL, has_binding, tracker_store_rows
+
+    if not has_binding([entry]):
+        return []
+    rows = tracker_store_rows(
+        [entry], plugins=cfg.get("plugins"), plugin_kernel=cfg.get("plugin_kernel")
+    )
+    return [
+        Check(READY_LABEL, False, row.check_state(), f"{row.scope}: {row.detail}") for row in rows
+    ]
+
+
+def _link_coverage_check(cfg, entry, root: Path | None = None) -> list[Check]:
+    """One INFORMATIONAL line with the cached link-coverage ratios (``docs/BACKFILL.md``
+    "Coverage"). Opt-in: nothing, and the cache is not even opened, unless
+    ``backfill.coverage.enabled``. Never required, so a low or missing figure is a ``warn`` /
+    ``off`` line and can never fail readiness. One small file read: no bd export, no git log."""
+    from . import backfill_coverage  # lazy: only an enabled check pays for the import
+
+    try:
+        advisory = backfill_coverage.advisory_for(cfg, entry, root or Path.cwd(), config.home())
+    except Exception as exc:  # noqa: BLE001 - advisory: an unreadable config never fails readiness
+        return [Check("link coverage", False, "warn", f"unavailable: {exc}")]
+    if advisory is None:
+        return []
+    state = {"ok": "ok", "warn": "warn", "never": "off", "stale": "warn"}[advisory.state.value]
+    return [Check("link coverage", False, state, advisory.summary())]
 
 
 def _build_verify_checks(cfg, entry, root: Path) -> list[Check]:
@@ -242,10 +328,11 @@ def _codex_sandbox_check(cfg, root: Path, provider: str, org: str, repo: str) ->
     (see hive.py's comment above `_CODEX_MARK_START`) — a hive with a stale per-hive grant is
     NOT rescued by an otherwise-valid global one, so `cur is False` still reports off rather than
     falling through to the global check."""
-    if config.worktrees_ephemeral(cfg):
-        return Check(
-            "codex sandbox", False, "na", "ephemeral worktrees (OS temp) — always reachable"
-        )
+    # Keyed off the EFFECTIVE root, not worktrees.ephemeral: the macOS ephemeral default is the
+    # disk root, outside $TMPDIR (bh-uwlsw). A legacy in-use $TMPDIR root is covered by the OS
+    # temp dir, so checking the primary root is sufficient.
+    if not config.worktrees_root_needs_grant(cfg):
+        return Check("codex sandbox", False, "na", "worktree root under OS temp — always reachable")
     wt_root = config.worktrees_root(cfg)
     if config.codex_default_sandbox_covers(wt_root):
         return Check("codex sandbox", False, "ok", f"{wt_root} is under cwd/$TMPDIR")
@@ -274,7 +361,7 @@ def _codex_sandbox_check(cfg, root: Path, provider: str, org: str, repo: str) ->
         False,
         "off",
         f"{wt_root} is outside Codex's default sandbox (cwd + $TMPDIR) — "
-        "set worktrees.ephemeral: true, move worktrees.path under $TMPDIR, "
+        "move worktrees.path under $TMPDIR (not advisable on macOS, which purges it), "
         f"launch codex with --add-dir {wt_root}, or "
         f"`{config.BINARY_ALIAS} hive init --codex`",
     )
@@ -333,6 +420,40 @@ def _validate_cmd_check(cfg, entry, root: Path) -> Check:
     return Check("validate_cmd", False, "ok", detail)
 
 
+def _internal_store_check(entry, root: Path) -> Check | None:
+    """Required: a server-mode hive's internal database must EXIST (bh-ky918).
+
+    A furnished hive tracks `.beads/` scaffolding, so `.beads/` present proves nothing: on a new
+    host the database may never have been cloned, and every bd verb then fails with
+    `database not found`. Pure filesystem probe of the shared server's data directory (never
+    starts a server); None (not applicable) for embedded/unknown mode, a missing `.beads/`
+    (already reported by `beads initialized`) or a remote bd server whose data dir is not local.
+    The remediation is re-running onboarding, never `bd bootstrap`: with no local store bd's
+    tip plans a clone of the code origin's refs/dolt/data, a stale or public corpus.
+
+    Also None unless the hive entry declares an HQ `dolt_remote` descriptor (bh-8stik): the same
+    gate as onboard's `_internal_store_missing`. Without one there is nothing to clone from, so a
+    personal/zero-footprint hive whose database lives elsewhere must not fail `hives-ready`."""
+    if not (entry or {}).get("dolt_remote"):
+        return None
+    if not (root / ".beads").is_dir() or store_locator.dolt_mode(root) != "server":
+        return None
+    if os.environ.get("BEADS_DOLT_SERVER_HOST", "") not in {"", "127.0.0.1", "localhost", "::1"}:
+        return None
+    prefix = str((entry or {}).get("prefix") or "")
+    database = store_locator.server_database(root, prefix)
+    if not database or store_locator.has_direct_server_database(database):
+        return None
+    return Check(
+        "internal store",
+        True,
+        "missing",
+        f"database {database!r} not found on the shared Dolt server — re-run "
+        f"`{config.BINARY_ALIAS} hive onboard` to clone it from the HQ remote "
+        "(do NOT run `bd bootstrap`: it targets the code origin's refs/dolt/data)",
+    )
+
+
 def _dolt_server_check(root: Path) -> Check:
     """Store-engine liveness (bh-areg.3): embedded mode has no liveness question at all (the
     engine is in-process) — ``na`` there, matching observaloop's disabled-integration
@@ -359,6 +480,17 @@ def _dolt_server_check(root: Path) -> Check:
         f"{probe.detail} — bd verbs will hard-fail until it's back; start it with "
         "`bd dolt start` (bh does not auto-start it or fall back to embedded)",
     )
+
+
+def _tracked_sync_remote_check(entry, root: Path) -> Check:
+    """Required: a tracked ``.beads/config.yaml`` ``sync.remote`` on a hive with a non-Git
+    internal remote publishes a private store address into code history (bh-j75nl). Silent
+    (``na``) for every hive that cannot leak: untracked config, no ``sync.remote``, or a Git
+    remote."""
+    finding = config_leak_guard.leak_finding(entry, root)
+    if finding is None:
+        return Check("tracked sync.remote", False, "na", "none exposed")
+    return Check("tracked sync.remote", True, "missing", finding)
 
 
 def _host_daemon_check(cfg) -> Check:
@@ -396,6 +528,10 @@ def _schema_version_check(entry, root: Path) -> Check:
     del root  # unused — see docstring: this check must not touch the hive's own checkout/store
     if entry is None:
         return Check("bd schema version", False, "na", "hive not registered")
+    try:
+        provider, org, repo = registry.entry_triplet(entry)
+    except registry.FleetEntryError as exc:
+        return Check("bd schema version", False, "warn", f"malformed fleet entry — {exc}")
     hq_dir = config.hq_dir()
     if not (hq_dir / ".beads").is_dir():
         return Check("bd schema version", False, "na", "no Factory HQ — `bh hq init`")
@@ -403,7 +539,7 @@ def _schema_version_check(entry, root: Path) -> Check:
     if local.version is None:
         return Check("bd schema version", False, "na", "bd unavailable — can't judge")
 
-    record = hive_schema.try_load(hq_dir, entry["provider"], entry["org"], entry["repo"])
+    record = hive_schema.try_load(hq_dir, provider, org, repo)
     if record is None:
         return Check(
             "bd schema version",
@@ -470,11 +606,14 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.append(
         _required(
             "beads initialized",
-            Path(".beads").is_dir(),
+            (root / ".beads").is_dir(),
             ".beads/",
             f"missing — `{config.BINARY_ALIAS} hive init`",
         )
     )
+    store_check = _internal_store_check(entry, root)
+    if store_check is not None:
+        checks.append(store_check)
     # Escalation parent: every host needs a kind=hq hive so `bh escalate` always has a
     # target — 'escalation parent: none' is on track to become invalid config (bh-ufne).
     hq_entry = registry.hive_of_kind(cfg, registry.HQ_KIND)
@@ -486,10 +625,11 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
             f"no kind=hq hive — `{config.BINARY_ALIAS} hq init`",
         )
     )
+    checks.append(_runtime_check(cfg, entry))
     # Declared footprint: tracked furniture is required only on furnished hives;
     # zero-footprint hives (the default) are green without any repo files.
     furnished = registry.furnish_of(entry) == "full" if entry is not None else False
-    settings_ok = Path(".claude/settings.json").exists()
+    settings_ok = (root / ".claude/settings.json").exists()
     if furnished:
         checks.append(
             _required(
@@ -512,8 +652,8 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
         )
     plugin_mode = config.claude_source(cfg, entry) == "plugin"
     plugin_name = config.claude_plugin_name(cfg, entry)
-    skills_ok = _has_bundled_skill(cfg, entry)
-    agents_ok = _has_bundled_agent(cfg, entry)
+    skills_ok = _has_bundled_skill(cfg, entry, root)
+    agents_ok = _has_bundled_agent(cfg, entry, root)
     skills_ok_detail = (
         f"agf plugin '{plugin_name}' installed" if (plugin_mode and skills_ok) else "skills/"
     )
@@ -552,12 +692,18 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     # ---- Optional: integrations that could be set up ----
     checks.append(_validate_cmd_check(cfg, entry, root))
     checks.append(_dolt_server_check(root))
+    checks.append(_tracked_sync_remote_check(entry, root))
     checks.append(_host_daemon_check(cfg))
     checks.append(_schema_version_check(entry, root))
+    seat_programs = _seat_program_check(cfg, entry)
+    if seat_programs is not None:
+        checks.append(seat_programs)
     checks.append(_otel_sdk_check(cfg))
     checks.extend(_observaloop_checks(cfg, entry))
     checks.append(_git_workspace_check(cfg, entry))
     checks.extend(_plugin_checks(cfg, entry))
+    checks.extend(_tracker_adapter_checks(cfg, entry))
+    checks.extend(_link_coverage_check(cfg, entry, root))
     checks.extend(_build_verify_checks(cfg, entry, root))
     checks.append(_grant_check(cfg, root, provider, org, repo))
     checks.append(_codex_sandbox_check(cfg, root, provider, org, repo))

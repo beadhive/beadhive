@@ -749,6 +749,26 @@ def _ensure_export_exclude(base=None) -> bool:
     return True
 
 
+#: bd's own ignore pattern for its root gate lock (`.beads.gate.lock`), from the block `bd init`
+#: appends to the root .gitignore; `bd bootstrap` writes no ignore rules at all.
+_GATE_LOCK_PATTERN = "*.gate.lock*"
+
+
+def _ensure_gate_lock_exclude(base=None) -> bool:
+    """Exclude bd's root gate lock through `.git/info/exclude` (zero-footprint), for a store
+    that `bd bootstrap` cloned rather than `bd init` minted. Returns True when written."""
+    base = _base(base)
+    probe = run(["git", "check-ignore", "-q", ".beads.gate.lock"], cwd=str(base), check=False)
+    if getattr(probe, "returncode", 1) == 0:
+        return False
+    exclude = base / ".git/info/exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude.read_text() if exclude.exists() else ""
+    sep = "" if not existing or existing.endswith("\n") else "\n"
+    exclude.write_text(existing + sep + f"# Beads gate lock (bd)\n{_GATE_LOCK_PATTERN}\n")
+    return True
+
+
 def _untrack_export_jsonl(base=None) -> bool:
     """Stage removal of tracked JSONL exports in a Dolt-backed furnished hive.
 
@@ -854,6 +874,22 @@ def _ensure_bd_backup_gitignored(base=None) -> bool:
     return True
 
 
+def _tracked_beads_files(base: Path) -> bool:
+    res = run(["git", "ls-files", "--", ".beads"], cwd=str(base), check=False, capture=True)
+    return res.returncode == 0 and bool((res.stdout or "").strip())
+
+
+def restore_tracked_beads(base=None) -> None:
+    """Put every TRACKED `.beads/` file back to its committed bytes (untracked files stay).
+
+    For the one caller that cloned a store under a furnished hive's checked-out scaffolding
+    (bh-ky918): bd re-serialises tracked `metadata.json` and the clone hint touches
+    `config.yaml`, and the committed copies stay authoritative."""
+    base = _base(base)
+    if _tracked_beads_files(base):
+        run(["git", "checkout", "--", ".beads"], cwd=str(base), check=False, capture=True)
+
+
 def cleanup_failed_bd_init(base=None) -> None:
     """Undo whatever a FAILED, fresh `bd init`/`bd bootstrap` left behind, so a retry starts
     genuinely clean instead of tripping over wreckage (bh-areg.7's own review finding: a
@@ -882,6 +918,12 @@ def cleanup_failed_bd_init(base=None) -> None:
     and a block appended to one that already existed)."""
     base = _base(base)
     beads_dir = base / ".beads"
+    if _tracked_beads_files(base):
+        # A furnished hive's checkout TRACKS `.beads/` scaffolding (bh-ky918): the precondition
+        # above does not hold for those files, so restore them and drop only untracked debris.
+        restore_tracked_beads(base)
+        run(["git", "clean", "-fdq", "--", ".beads"], cwd=str(base), check=False, capture=True)
+        return
     if beads_dir.exists():
         shutil.rmtree(beads_dir, ignore_errors=True)
     _relocate_bd_gitignore(base)
@@ -913,6 +955,34 @@ def _head_is_unpushed_scaffold(base: Path) -> bool:
     return on_remote.returncode == 0 and not (on_remote.stdout or "").strip()
 
 
+def _live_scaffold_paths(base: Path) -> list[str]:
+    """Scaffold paths that exist and are not gitignored (a deliberately ignored path is never
+    force-added or reported)."""
+    return [
+        p
+        for p in _SCAFFOLD_PATHS
+        if (base / p).exists()
+        and run(["git", "check-ignore", "-q", p], cwd=str(base), check=False).returncode != 0
+    ]
+
+
+def _scaffold_drift(base=None) -> str:
+    """Read-only: comma-joined scaffold paths with uncommitted changes (empty = clean).
+
+    Same path filter as `_commit_scaffolding` (existing, not gitignored) but never stages."""
+    base = _base(base)
+    paths = _live_scaffold_paths(base)
+    if not paths:
+        return ""
+    st = run(
+        ["git", "status", "--porcelain", "--", *paths], cwd=str(base), check=False, capture=True
+    )
+    changed = sorted(
+        {ln[3:].split("/")[0].strip('"') for ln in (st.stdout or "").splitlines() if ln[3:]}
+    )
+    return ", ".join(changed)
+
+
 def _commit_scaffolding(base=None) -> bool:
     """Stage + commit the onboarding artifacts (furnished-hive convention).
 
@@ -924,12 +994,7 @@ def _commit_scaffolding(base=None) -> bool:
     history) commits under a distinct subject.
     Returns True when a commit was created/amended (False = tree already clean)."""
     base = _base(base)
-    paths = [
-        p
-        for p in _SCAFFOLD_PATHS
-        if (base / p).exists()
-        and run(["git", "check-ignore", "-q", p], cwd=str(base), check=False).returncode != 0
-    ]
+    paths = _live_scaffold_paths(base)
     if not paths:
         return False
     _git_locked_run(["git", "add", "--", *paths], base)
@@ -954,10 +1019,11 @@ def _commit_scaffolding(base=None) -> bool:
 
 
 def _install_sandbox_grant(cfg, provider: str, org: str, repo: str, base=None) -> None:
-    # Ephemeral worktrees live in the (already sandbox-writable) OS temp dir — no grant to
-    # write. Grants are a persistent-mode (ephemeral=false) feature.
-    if config.worktrees_ephemeral(cfg):
-        typer.echo("✓ --claude: ephemeral worktrees (OS temp) — no sandbox grant needed")
+    # A root under the (already sandbox-writable) OS temp dir needs no grant. Keyed off where the
+    # EFFECTIVE root resolves, not worktrees.ephemeral: the macOS ephemeral default is the disk
+    # root (bh-uwlsw). A legacy in-use $TMPDIR root is covered by the OS temp dir itself.
+    if not config.worktrees_root_needs_grant(cfg):
+        typer.echo("✓ --claude: worktree root under OS temp — no sandbox grant needed")
         return
     base = _base(base)
     (base / ".claude").mkdir(exist_ok=True)
@@ -1006,10 +1072,9 @@ def grant_is_current(cfg, clone: Path, provider: str, org: str, repo: str):
 
 
 def _install_global_sandbox_grant(cfg) -> None:
-    # Ephemeral worktrees live in the (already sandbox-writable) OS temp dir — no grant to
-    # write. Mirrors _install_sandbox_grant.
-    if config.worktrees_ephemeral(cfg):
-        typer.echo("✓ --claude --global: ephemeral worktrees (OS temp) — no sandbox grant needed")
+    # Root under the OS temp dir needs no grant (see _install_sandbox_grant).
+    if not config.worktrees_root_needs_grant(cfg):
+        typer.echo("✓ --claude --global: worktree root under OS temp — no sandbox grant needed")
         return
     home = config.claude_home()
     home.mkdir(parents=True, exist_ok=True)
@@ -1171,10 +1236,9 @@ def _write_codex_grant_block(f: Path, value: str, replace_fn, label: str) -> boo
 
 
 def _install_codex_sandbox_grant(cfg, provider: str, org: str, repo: str, base=None) -> None:
-    # Ephemeral worktrees live in the (already sandbox-writable) OS temp dir — no grant to
-    # write. Grants are a persistent-mode (ephemeral=false) feature. Mirrors _install_sandbox_grant.
-    if config.worktrees_ephemeral(cfg):
-        typer.echo("✓ --codex: ephemeral worktrees (OS temp) — no sandbox grant needed")
+    # Root under the OS temp dir needs no grant (see _install_sandbox_grant).
+    if not config.worktrees_root_needs_grant(cfg):
+        typer.echo("✓ --codex: worktree root under OS temp — no sandbox grant needed")
         return
     base = _base(base)
     subtree = _sandbox_subtree(cfg, provider, org, repo)
@@ -1223,8 +1287,8 @@ def codex_grant_is_current(cfg, clone: Path, provider: str, org: str, repo: str)
 
 
 def _install_global_codex_sandbox_grant(cfg) -> None:
-    if config.worktrees_ephemeral(cfg):
-        typer.echo("✓ --codex --global: ephemeral worktrees (OS temp) — no sandbox grant needed")
+    if not config.worktrees_root_needs_grant(cfg):
+        typer.echo("✓ --codex --global: worktree root under OS temp — no sandbox grant needed")
         return
     root = _global_sandbox_root(cfg)
     f = config.codex_home() / "config.toml"
@@ -1318,6 +1382,20 @@ def _adopt_store_identity(cfg, provider: str, org: str, repo: str):
     return found
 
 
+def _tripletful(entries) -> list:
+    """`entries` minus provider/org/repo-less ones, each dropped with a stderr warning (bh-n2gj1).
+    For READ-ONLY reports only (`available`, `status`); a destructive verb must refuse instead."""
+    kept = []
+    for e in entries or []:
+        try:
+            registry.entry_triplet(e)
+        except registry.FleetEntryError as exc:
+            typer.echo(f"warning: skipping malformed fleet entry: {exc}", err=True)
+            continue
+        kept.append(e)
+    return kept
+
+
 def _restore_cmd(entry) -> str:
     """The `bh hive add` invocation that re-registers `entry`.
 
@@ -1327,7 +1405,7 @@ def _restore_cmd(entry) -> str:
     exists turns the gate into something useful rather than merely obstructive."""
     parts = [
         f"{config.BINARY_ALIAS} hive add",
-        f"{entry['provider']}/{entry['org']}/{entry['repo']}",
+        registry.hive_key(entry),
     ]
     if entry.get("prefix"):
         parts.append(f"--prefix {entry['prefix']}")
@@ -1352,7 +1430,7 @@ def rm(hive_id, *, dry_run: bool = False, confirm: bool = False) -> None:
     below used to print on the line before the mutation, announcing the consequence at the
     moment the operator could no longer prevent it."""
     entry = registry.resolve_hive(config.load(), hive_id)
-    provider, org, repo = str(entry["provider"]), str(entry["org"]), str(entry["repo"])
+    provider, org, repo = registry.entry_triplet(entry)  # FleetEntryError: refuse (bh-n2gj1)
     typer.echo(f"  FLEET-WIDE: unregistering {org}/{repo} — EVERY host loses this hive")
     typer.echo(f"  restore with: {_restore_cmd(entry)}")
     if dry_run:
@@ -1429,6 +1507,8 @@ def execute_onboard(
     dry_run=False,
     skip_check="",
     hub_sync=None,
+    local_only=False,
+    allow_unknown_readers=False,
 ):
     """Execute end-to-end onboarding and return its structured semantic plan.
 
@@ -1462,6 +1542,8 @@ def execute_onboard(
         kind=kind,
         prefix=prefix,
         hub_sync=hub_sync,
+        local_only=local_only,
+        allow_unknown_readers=allow_unknown_readers,
     )
     ctx.steps = _ob.build_steps(ctx)
     skips = [item.strip() for item in skip_check.split(",") if item.strip()]
@@ -1488,6 +1570,8 @@ def onboard(
     skip_check="",
     hub_sync=None,
     as_json=False,
+    local_only=False,
+    allow_unknown_readers=False,
 ):
     """Compatibility presentation facade around :func:`execute_onboard`."""
     from . import jsonout
@@ -1520,6 +1604,8 @@ def onboard(
                 dry_run=dry_run,
                 skip_check=skip_check,
                 hub_sync=hub_sync,
+                local_only=local_only,
+                allow_unknown_readers=allow_unknown_readers,
             )
             target = Path(plan.target)
             ctx = type("OnboardIdentity", (), {"hive": plan.hive})()
@@ -1572,7 +1658,7 @@ def available(cfg=None) -> dict:
     from . import gitworkspace
 
     cfg = cfg if cfg is not None else config.load()
-    registered = {f"{e['provider']}/{e['org']}/{e['repo']}" for e in cfg.get("managed_repos", [])}
+    registered = {registry.hive_key(e) for e in _tripletful(cfg.get("managed_repos", []))}
     tracked = {f"{group}/{org}/{repo}" for (group, org, repo) in gitworkspace.tracked_repos(cfg)}
     return {
         "candidates": sorted(tracked - registered),
@@ -1624,8 +1710,22 @@ def ls(
             typer.echo("# No registered hives.")
             return
         typer.echo(f"# Registered hives ({len(rows)})")
+    notes = {} if show_available else _local_only_notes(config.load())
     for row in rows:
-        typer.echo(f"  {row}")
+        note = notes.get(row)
+        typer.echo(f"  {row}  {note}" if note else f"  {row}")
+
+
+def _local_only_notes(cfg) -> dict[str, str]:
+    """``provider/org/repo`` -> ``local-only (owner <label>)`` for every local-only hive
+    (bh-sj2bf): text only — the JSON contracts carry no local_only property in this version."""
+    notes = {}
+    for e in _tripletful(cfg.get("managed_repos", []) or []):
+        marker = registry.local_only_of(e)
+        if marker is not None:
+            owner = registry.host_label(marker["owner_host"])
+            notes[registry.hive_key(e)] = f"local-only (owner {owner})"
+    return notes
 
 
 def status_payload(cfg=None) -> dict:
@@ -1639,14 +1739,14 @@ def status_payload(cfg=None) -> dict:
     cfg = cfg if cfg is not None else config.load()
     hives = [
         {
-            "provider": str(e["provider"]),
+            "provider": registry.entry_triplet(e)[0],
             "org": str(e["org"]),
             "repo": str(e["repo"]),
             "prefix": str(e["prefix"]),
             "kind": str(e.get("kind", "")),
             **({"upstream": str(e["upstream"])} if e.get("upstream") else {}),
         }
-        for e in cfg.get("managed_repos", [])
+        for e in _tripletful(cfg.get("managed_repos", []))
     ]
     return {
         "candidates": available(cfg)["candidates"],
@@ -1664,7 +1764,7 @@ def status(hive_id: str = "", as_json: bool = False) -> None:
     payload = status_payload(cfg)
     if hive_id:
         entry = registry.resolve_hive(cfg, hive_id)
-        key = f"{entry['provider']}/{entry['org']}/{entry['repo']}"
+        key = registry.hive_key(entry)
         payload = {
             **payload,
             "hives": [
@@ -1675,11 +1775,14 @@ def status(hive_id: str = "", as_json: bool = False) -> None:
         typer.echo(json.dumps(payload, indent=2, default=str))
         return
     hives = payload["hives"]
+    notes = _local_only_notes(cfg)
     typer.echo(f"# Registered hives ({len(hives)})")
     for h in hives:
         extra = h["kind"]
         if h.get("upstream"):
             extra += f", fork of {h['upstream']}"
+        if note := notes.get(f"{h['provider']}/{h['org']}/{h['repo']}"):
+            extra += f", {note}"
         typer.echo(f"  {h['prefix']:<12} {h['provider']}/{h['org']}/{h['repo']} ({extra})")
     typer.echo(f"\n# Prefix collisions ({len(payload['collisions'])})")
     for col in payload["collisions"]:
@@ -1709,6 +1812,8 @@ def init(
     dry_run=False,
     skip_check="",
     cwd=None,
+    local_only=False,
+    allow_unknown_readers=False,
 ):
     """Onboard the current (already-local) repo as a hive — a thin wrapper that builds the
     onboarding ``Ctx`` and calls ``onboard.run_onboard`` (no clone, no hub sync).
@@ -1749,5 +1854,7 @@ def init(
         kind=kind,
         prefix=prefix,
         hub_sync=False,
+        local_only=local_only,
+        allow_unknown_readers=allow_unknown_readers,
     )
     _run_onboard(ctx, dry_run, skip_check)

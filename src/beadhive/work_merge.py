@@ -96,15 +96,18 @@ def impl__pr_merge_gates(api, bead, main):
     ]
 
 
-def impl__ensure_pr_gate(api, main, bead, ref):
+def impl__ensure_pr_gate(api, main, bead, ref, await_id=""):
     """Idempotently open the bd `gh:pr` gate that blocks `bead` until its landing PR merges —
     bd's own gate check/discover watcher machinery can resolve it, and `work land` resolves any
-    survivor at close. Reuses an already-open pr-merge gate on re-runs (submit's reuse rule)."""
+    survivor at close. Reuses an already-open pr-merge gate on re-runs (submit's reuse rule).
+    `await_id` (the PR number) is what bd's gh:pr checker waits on (bh-srb1r)."""
     gates = api._pr_merge_gates(bead, main)
     if gates:
         api.typer.echo(f"• gh:pr gate {gates[0].get('id')} already open for {bead} — reusing it")
         return
-    g = api.bd_cli.routes(main).gate_create(bead, "gh:pr", f"pr-merge {ref}")
+    g = api.bd_cli.routes(main).gate_create(
+        bead, "gh:pr", f"pr-merge {ref}", await_id=str(await_id or "")
+    )
     if g.returncode != 0:
         opened = [
             gg
@@ -156,7 +159,7 @@ def impl__open_landing_pr(api, cfg, entry, main, bead, data, branch, base):
             raise api.typer.Exit(1)
         pr = api.ghpr.pr_from_url(out)
     ref = api._pr_ref(pr)
-    api._ensure_pr_gate(main, bead, ref)
+    api._ensure_pr_gate(main, bead, ref, await_id=str(pr.get("number") or ""))
     if (
         api.bd_cli.routes(main).issue_set_state(bead, "landing=pr-pending", reason=ref).returncode
         != 0
@@ -172,9 +175,11 @@ def impl__open_landing_pr(api, cfg, entry, main, bead, data, branch, base):
 
 
 def impl__guard_molecule_children(api, epic, main):
-    """Guard the molecule is complete — every child closed, except an adopted origin report,
-    linked child-of the epic as PROVENANCE, not molecule work — it carries no acceptance and never
-    gets worked/closed on its own, so it must never gate the land. Returns the origin-report
+    """Guard the molecule is complete — every child closed, except a REPORT child (an adopted origin
+    report linked child-of the epic as PROVENANCE, not molecule work) — it carries no acceptance
+    and never gets worked/closed on its own, so it must never gate the land. The role is
+    `adopt.is_report_child` (binding + `intake:` disposition), never an `origin:` label: an OPEN
+    accepted-in-place report child is work and blocks the land (bh-l1m3p). Returns the origin-report
     children (the intended jf5k/jey0 behavior: the report rides the epic to completion) for the
     caller to auto-close once the epic lands. Children come from `bd.children`, which trusts the
     parent EDGE — bd's own `--parent` matches by dotted-id PREFIX, so a bead detached from this
@@ -183,12 +188,11 @@ def impl__guard_molecule_children(api, epic, main):
     if not isinstance(children, list):
         api.typer.echo(f"✗ cannot list children of {epic} — refusing to land", err=True)
         raise api.typer.Exit(1)
-    origin_reports = [c for c in children if api.adopt.is_origin_report(c.get("labels"))]
+    origin_reports = [c for c in children if api.adopt.is_report_child(c)]
     open_kids = [
         str(c.get("id"))
         for c in children
-        if str(c.get("status", "")) != "closed"
-        and (not api.adopt.is_origin_report(c.get("labels")))
+        if str(c.get("status", "")) != "closed" and not api.adopt.is_report_child(c)
     ]
     if open_kids:
         api.typer.echo(
@@ -326,14 +330,18 @@ def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override
         )
     elif api.selective_validation.configured(cfg, entry):
         base = api.config.integration_branch(cfg, entry)
+        from .validation_key_runner import CheckoutKeyRunner
+
         rc = api.selective_validation.run(
             entry,
             cfg,
             base_rev=base,
             head_rev=mol_branch,
+            phase="molecule",
+            legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, mol_branch)),
-            runner=lambda key_cmd: api.worktree.clean_checkout(
-                entry, mol_branch, key_cmd, cfg=cfg, reuse=True, phase="molecule"
+            runner=CheckoutKeyRunner(
+                api.worktree, entry, mol_branch, cfg=cfg, reuse=True, phase="molecule"
             ),
         )
     else:
@@ -371,14 +379,35 @@ def impl__postland_revalidate_molecule(
     is byte-identical to the molecule's, which the pre-land run just proved — and the `stale` arm
     above is exactly the case where the base MOVED, so that tree is new and the lookup misses."""
     if mode == "conservative" or (mode != "loose" and stale):
-        vrc = api.worktree.clean_checkout(
-            entry,
-            base,
-            api.config.validate_cmd(cfg, entry, "postland"),
-            cfg=cfg,
-            reuse=True,
-            phase="postland",
-        )
+        command = api.config.validate_cmd(cfg, entry, "postland")
+        if api.selective_validation.configured(cfg, entry) and (
+            api.config.gate_model(cfg, entry) == "keys"
+        ):
+            # Key model: exact-tree reuse (unmoved base) and carry from the validated pre-land
+            # molecule tree (moved base) via the evaluator; legacy never takes this branch.
+            from .validation_key_runner import CheckoutKeyRunner
+
+            vrc = api.selective_validation.run(
+                entry,
+                cfg,
+                base_rev=mol_branch,
+                head_rev=base,
+                phase="postland",
+                legacy_cmd=command,
+                repo_path=str(api.worktree.clone_for_branch(entry, base)),
+                runner=CheckoutKeyRunner(
+                    api.worktree, entry, base, cfg=cfg, reuse=True, phase="postland"
+                ),
+            )
+        else:
+            vrc = api.worktree.clean_checkout(
+                entry,
+                base,
+                command,
+                cfg=cfg,
+                reuse=True,
+                phase="postland",
+            )
         if not getattr(vrc, "bypassed", False):
             api.otel.count_validation(vrc == 0, {"bh.work.phase": "postland"})
         if vrc != 0:
@@ -407,13 +436,37 @@ def impl__postland_revalidate_molecule(
         )
 
 
+def _plain_closeable_reports(api, reports):
+    """Ids of still-open origin reports an epic landing may close with a plain bead close.
+
+    A BOUND report (it carries the intake ``intake.source`` document, i.e. it was imported from an
+    external issue) is never one of them (bh-p28yo): its close is the intake close path's (the
+    held close, the reply, the issue close, the completion record), and a plain `bd close` would
+    skip all of it. The planner never adopts a bound report child-of an epic (it links `tracks`),
+    so this only fires on a hand-made or legacy child-of edge; the report stays open and is warned
+    about so it can be closed through `bh work` intake."""
+    ids = []
+    for r in reports:
+        if str(r.get("status", "")) == "closed":
+            continue
+        if api.adopt.is_bound_report(r):
+            api.typer.echo(
+                f"⚠ origin report {r.get('id')} is bound to an external issue — not closed by the "
+                "epic landing; close it through the intake close path",
+                err=True,
+            )
+            continue
+        ids.append(str(r.get("id")))
+    return ids
+
+
 def impl__close_molecule_origin_reports(api, origin_reports, epic, main):
     """Auto-close any adopted origin report now that its epic has landed: the report is
     provenance that rides the epic to completion, so it closes WITH the molecule rather than
     lingering open forever. Best-effort — a close failure only warns, never unwinds a completed
     land. Batched into ONE `bd close` for every still-open report (`bd close` accepts multiple
     ids) instead of a subprocess-per-report loop."""
-    ids = [str(r.get("id")) for r in origin_reports if str(r.get("status", "")) != "closed"]
+    ids = _plain_closeable_reports(api, origin_reports)
     if not ids:
         return
     if (
@@ -441,6 +494,18 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
     ):
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
         closed = api.work_logic.close_merged(epic, main, "molecule landed", data=epic_data)
+        if closed:
+            _milestone_merged(
+                api,
+                cfg,
+                entry,
+                main,
+                base,
+                api.config.integration_branch(cfg, entry),
+                [epic],
+                hive,
+                molecule=epic,
+            )
         api._close_molecule_origin_reports(origin_reports, epic, main)
         api._close_swarm_bead(epic, main)
         api._teardown_coordinator_seat(cfg, hive, epic)
@@ -606,6 +671,8 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "no_ff"})
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
         closed = api.work_logic.close_merged(epic, main, "molecule landed", data=epic_data)
+        if closed:
+            _milestone_merged(api, cfg, entry, main, base, integration, [epic], hive, molecule=epic)
         api._close_molecule_origin_reports(origin_reports, epic, main)
         api._close_swarm_bead(epic, main)
         api._teardown_coordinator_seat(cfg, hive, epic)
@@ -620,11 +687,13 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
         assignee = str(epic_data.get("assignee") or "").strip()
         api.typer.echo(
             f"✗ landed molecule {epic} ({mol_branch} --no-ff → {base}) but FAILED to "
-            f"close {epic}{f' (assignee {assignee!r})' if assignee else ''} — close it manually",
+            f"close {epic}{f' (assignee {assignee!r})' if assignee else ''} — run "
+            f"`{api.config.BINARY_ALIAS} worktree mark-landed {epic}`",
             err=True,
         )
         raise api.typer.Exit(1)
     _reap_backups_after_land(api, cfg, entry, main, [epic], base)
+    _post_merge_backfill(api, cfg, entry, main, base, integration, [epic], pre)
     api.typer.echo(f"✓ landed molecule {epic} ({mol_branch} --no-ff → {base}); closed {epic}")
     _durable_push(api, cfg, main, f"finish {epic}")
 
@@ -681,8 +750,12 @@ def impl_land(api, bead, hive):
     ref = api._pr_ref(pr)
     api._resolve_land_pr_merge_gates(bead, main, ref)
     reason = "molecule landed" if api._is_epic(data) else "merged"
-    if api.bd_cli.routes(main).issue_close(bead, reason=reason).returncode != 0:
-        api.typer.echo(f"✗ PR merged but failed to close {bead} — close it manually", err=True)
+    if not api.work_logic.close_merged(bead, main, reason, data=data):
+        api.typer.echo(
+            f"✗ PR merged but failed to close {bead} — run "
+            f"`{api.config.BINARY_ALIAS} worktree mark-landed {bead}`",
+            err=True,
+        )
         raise api.typer.Exit(1)
     api._clear_review_label(bead, data, main)
     if api._is_epic(data):
@@ -712,11 +785,12 @@ def impl__prune_landed_hive(api, entry):
 
 def impl__guard_land_pr_pending(api, bead, main):
     """Refuse `land` on a bead that isn't `pr-pending` — it only completes a `work.landing: pr`
-    landing opened by `merge`/`finish`."""
+    landing opened by `merge`/`finish`, or the review PR a `gh:pr` submit opened (both record
+    `landing=pr-pending`)."""
     if api.bd.state(bead, "landing", main) != "pr-pending":
         api.typer.echo(
-            f"✗ {bead} is not pr-pending — `land` completes a `work.landing: pr` landing "
-            "opened by merge/finish",
+            f"✗ {bead} is not pr-pending — `land` completes a PR opened by merge/finish "
+            "(`work.landing: pr`) or by a `gh:pr` submit",
             err=True,
         )
         raise api.typer.Exit(1)
@@ -735,10 +809,13 @@ def impl__resolve_merged_land_pr(api, entry, branch):
 
 
 def impl__resolve_land_pr_merge_gates(api, bead, main, ref):
-    """Resolve any still-open pr-merge gate — bd's own gh:pr gate watcher may already have (both
-    orders are fine); a resolve failure only warns, the merge already happened on GitHub. `bd
-    gate resolve` only ever takes ONE gate id, so this stays a per-gate spawn (not batchable)."""
-    for g in api._pr_merge_gates(bead, main):
+    """Resolve any still-open pr-merge gate, and any still-open `gh:pr` REVIEW gate a submit
+    opened on the same PR (bh-srb1r) — bd's own gh:pr gate watcher may already have (both orders
+    are fine); a resolve failure only warns, the merge already happened on GitHub. `bd gate
+    resolve` only ever takes ONE gate id, so this stays a per-gate spawn (not batchable)."""
+    open_review, _resolved = api.work_logic.review_gates(bead, main)
+    pr_review = [g for g in open_review if str(g.get("await_type") or "") == "gh:pr"]
+    for g in [*api._pr_merge_gates(bead, main), *pr_review]:
         gid = str(g.get("id") or "")
         if api.bd_cli.routes(main).gate_resolve(gid, reason=f"{ref} merged").returncode != 0:
             api.typer.echo(f"⚠ failed to resolve gh:pr gate {gid} — resolve it manually", err=True)
@@ -754,11 +831,14 @@ def impl__close_land_origin_reports(api, bead, main):
     detached bead invisible to the guard yet still CLOSED by the land, which is worse than fixing
     neither."""
     children = api.bd.children(bead, main)
-    ids = [
-        str(r.get("id"))
-        for r in (children if isinstance(children, list) else [])
-        if api.adopt.is_origin_report(r.get("labels")) and str(r.get("status", "")) != "closed"
-    ]
+    ids = _plain_closeable_reports(
+        api,
+        [
+            r
+            for r in (children if isinstance(children, list) else [])
+            if api.adopt.is_report_child(r)
+        ],
+    )
     if not ids:
         return
     if (
@@ -783,6 +863,8 @@ def impl_merge(api, bead, hive, rm, molecule, group, override_validation="", ove
     once, merge it `--no-ff` into the members' molecule as ONE bubble (per-bead commits preserved
     inside, so it stays bisectable), then close every member — release the slot either way."""
     from .hq_authority_expiry import warn_if_expiring
+
+    api._refuse_public("merge", bead, group)  # bh-lniwf.5: never a public projection id
 
     warn_if_expiring()
     cfg = api.config.load()
@@ -973,7 +1055,7 @@ def impl__guard_bead_clean_history(
     Returns True when the branch is ALREADY LANDED, so the caller reconciles bookkeeping instead
     of merging (bh-lvqs); False on the ordinary path. A genuinely empty branch — no commits over
     base and NOT an ancestor of it — still takes the self-refine bounce unchanged."""
-    count, subjects = api.worktree.history(entry, branch, base)
+    count, subjects = api.worktree.history(entry, branch, base, first_parent=True)
     if count == 0 and bead and _landing_attributed(api, entry, base, bead, bead_data, branch):
         return True
     if count == 0 and api.already_landed(entry, branch, base):
@@ -1037,13 +1119,18 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
         _pair_container_or_exit(api, cfg, entry, main, bead, base)
         closed = api.work_logic.close_merged(bead, main, "merged", data=fresh)
         api._clear_review_label(bead, fresh, main)
+        if closed:
+            _milestone_merged(
+                api, cfg, entry, main, base, api.config.integration_branch(cfg, entry), [bead], hive
+            )
     if rm:
         api.worktree.reclaim_merged(hive, bead)
     if not closed:
         assignee = str(bead_data.get("assignee") or "").strip()
         api.typer.echo(
             f"✗ {bead} is ALREADY MERGED ({branch} → {base}) but could not be closed"
-            f"{f' (assignee {assignee!r})' if assignee else ''} — close it manually; "
+            f"{f' (assignee {assignee!r})' if assignee else ''} — run "
+            f"`{api.config.BINARY_ALIAS} worktree mark-landed {bead}`; "
             "the code is on the integration branch, do NOT re-implement it",
             err=True,
         )
@@ -1069,6 +1156,34 @@ def impl__guard_signed_history(api, entry, branch, base, cfg):
     if not ok:
         api.typer.echo(f"✗ {msg}", err=True)
         raise api.typer.Exit(1)
+
+
+def _union_key_validator(api, cfg, entry):
+    """Under `work.gate.model: keys` (with a catalog) a callable `(base_rev, head_rev, base)` that
+    runs the evaluator for phase `union`; otherwise None, so the union tier keeps running the
+    `validate.union` command string exactly as before."""
+    if not (
+        api.selective_validation.configured(cfg, entry)
+        and api.config.gate_model(cfg, entry) == "keys"
+    ):
+        return None
+    command = api.config.validate_cmd(cfg, entry, "union")
+
+    def validate(base_rev, head_rev, base):
+        from .validation_key_runner import CheckoutKeyRunner
+
+        return api.selective_validation.run(
+            entry,
+            cfg,
+            base_rev=base_rev,
+            head_rev=head_rev,
+            phase="union",
+            legacy_cmd=command,
+            repo_path=str(api.worktree.clone_for_branch(entry, base)),
+            runner=CheckoutKeyRunner(api.worktree, entry, base, cfg=cfg, reuse=True, phase="union"),
+        )
+
+    return validate
 
 
 def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, slot_attrs):
@@ -1097,6 +1212,7 @@ def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, sl
             message=f"chore(merge): bead {bead}",
             union_globs=tuple(api.config.union_globs(cfg, entry)),
             validate_cmd=api.config.validate_cmd(cfg, entry, "union"),
+            union_validate=_union_key_validator(api, cfg, entry),
         )
     except api.worktree.MergePreconditionError as exc:
         api.typer.echo(f"✗ workspace precondition failed — nothing landed: {exc}", err=True)
@@ -1182,14 +1298,19 @@ def impl__postland_revalidate_bead(
             phase="merge",
         )
     elif api.selective_validation.configured(cfg, entry):
+        from .validation_key_runner import CheckoutKeyRunner
+
         vrc = api.selective_validation.run(
             entry,
             cfg,
             base_rev=pre,
             head_rev=base,
+            phase="merge",
+            main_gate=on_main,
+            legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, base)),
-            runner=lambda key_cmd: api.worktree.clean_checkout(
-                entry, base, key_cmd, cfg=cfg, reuse=True, bead=bead, phase="merge"
+            runner=CheckoutKeyRunner(
+                api.worktree, entry, base, cfg=cfg, reuse=True, bead=bead, phase="merge"
             ),
         )
     else:
@@ -1387,8 +1508,10 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
             raise
         if closed:
             _reap_accepted_safety_refs(api, entry, branch, boundary="merge close")
+            _milestone_merged(api, cfg, entry, main, base, integration, [bead], hive)
     if closed:
         _reap_backups_after_land(api, cfg, entry, main, [bead], base)
+        _post_merge_backfill(api, cfg, entry, main, base, integration, [bead], base_before)
     api.otel.record_merge_duration(
         api.time.perf_counter() - started, {"bh.merge.kind": "bead", "bh.merge.how": how}
     )
@@ -1410,7 +1533,8 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         assignee = str(bead_data.get("assignee") or "").strip()
         api.typer.echo(
             f"✗ merged {bead} ({branch} --no-ff → {base}){note} but FAILED to close it"
-            f"{f' (assignee {assignee!r})' if assignee else ''} — close it manually",
+            f"{f' (assignee {assignee!r})' if assignee else ''} — run "
+            f"`{api.config.BINARY_ALIAS} worktree mark-landed {bead}`",
             err=True,
         )
         raise api.typer.Exit(1)
@@ -1422,6 +1546,69 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         )
         raise api.typer.Exit(postland_rc)
     api.typer.echo(f"✓ merged {bead} ({branch} --no-ff → {base}){note} and closed it")
+
+
+def _milestone_merged(api, cfg, entry, main, base, integration, beads, hive, *, molecule=""):
+    """The merge milestone (I10): record ``delivery:merged`` on the reports that track the work
+    just closed on ``base``. Only a land on the canonical integration branch counts: a merge into
+    a container is not on main yet, and the molecule's own land triggers its children.
+
+    Never fails the merge: ``work_intake.on_work_merged`` is a no-op unless
+    ``intake.external.enabled`` and turns every failure into a warning."""
+    if base != integration:
+        return
+    members = (lambda: api._molecule_members(molecule, main)) if molecule else None
+    api.work_intake.on_work_merged(cfg, entry, main, base, beads, hive, members)
+
+
+def post_merge_backfill(cfg, entry, main, base, integration, beads, since, *, home, echo):
+    """Continuous backfill (``backfill.continuous``): append the just-landed beads' commits and
+    lifecycle timeline through the incremental passes (``docs/BACKFILL.md``).
+
+    Runs AFTER the merge slot is released, only for a land on the canonical integration branch (a
+    land into a container is not on main yet), and **never fails the merge**: it is a no-op
+    unless the hive enabled it, and any problem, an unexpected exception included, becomes a
+    warning through ``echo``. ``since`` is the integration tip before the land (where this
+    merge's commits start). Shared by the bead, molecule and group merges."""
+    if base != integration:
+        return
+    from .backfill_effective import continuous_may_run  # light: no engine import
+
+    if not continuous_may_run(cfg):
+        return  # off by default (host block and every hive overlay): no import, no bd/git call
+    try:
+        # lazy: only a hive that enabled it pays for the imports
+        from . import backfill_cli, backfill_continuous
+
+        if not backfill_continuous.settings(cfg, entry).enabled:
+            return  # this hive neither enabled it nor overlays it on
+
+        backfill_continuous.on_work_merged(
+            cfg,
+            entry,
+            main,
+            base,
+            list(beads),
+            seams=backfill_cli,
+            home=home(),
+            since=since or None,
+        )
+    except Exception as exc:  # noqa: BLE001 - the merge has landed; this is bookkeeping
+        echo(f"⚠ continuous backfill did not run (the merge is unaffected): {exc}")
+
+
+def _post_merge_backfill(api, cfg, entry, main, base, integration, beads, since):
+    post_merge_backfill(
+        cfg,
+        entry,
+        main,
+        base,
+        integration,
+        beads,
+        since,
+        home=lambda: api.config.home(),  # noqa: PLW0108 - read inside the hook's try
+        echo=lambda line: api.typer.echo(line, err=True),
+    )
 
 
 def _reap_accepted_safety_refs(api, entry, branch, *, boundary):

@@ -7,8 +7,9 @@ import json
 import os
 import tempfile
 import threading
+import time
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -19,10 +20,7 @@ from pathlib import Path
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
-from .hq_document_validation import (
-    DocumentValidationError,
-    validate_settings_mapping,
-)
+from . import config_publish_signal
 from .modules.config.adapters.yaml_store import RoundTripYamlStore, round_trip_yaml
 from .modules.config.application.resolution import deep_merge
 from .modules.config.domain.ports import ConfigScope, FleetConfigDocument
@@ -51,6 +49,73 @@ _fleet_transaction: ContextVar[_FleetTransaction | None] = ContextVar(
     "fleet_transaction", default=None
 )
 _fleet_read_host: ContextVar[Mapping | None] = ContextVar("fleet_read_host", default=None)
+#: Set for a command whose config reads only feed hive-local work (the ``bh bd`` passthrough);
+#: only then may an ordinary SQL fleet read degrade to the cached verified snapshot (bh-kjxe9).
+_hive_local_reads: ContextVar[bool] = ContextVar("hive_local_reads", default=False)
+
+
+#: The per-invocation effective-config memo (``bh-pc9rf``): OPT-IN, entered by a one-shot CLI
+#: verb (``cli_entrypoint.main`` before the command tree is imported, and ``cli._root``) and
+#: never by a long-lived service. On a SQL-HQ host every ``load`` re-qualifies the committed
+#: fleet snapshot (about 1.3 s); one ``bh work outbox show`` used to pay it 7 times. Inside the
+#: scope the first successful load is reused while the HOST / Git-fleet file signatures still
+#: match and it is younger than :data:`PROCESS_LOAD_TTL_SECONDS` (the backstop for a SQL fleet
+#: change made by another process); an in-process write clears it (:func:`clear_load_cache`),
+#: and leaving the outermost scope drops it, so nothing outlives the invocation or a test.
+PROCESS_LOAD_TTL_SECONDS = 30.0
+
+#: Injectable monotonic clock so the TTL is tested with a fake, never with sleeps.
+_clock: Callable[[], float] = time.monotonic
+_process_depth = 0
+_process_entry: tuple[tuple, float, str] | None = None  # (key, loaded at, effective JSON)
+#: The validated HOST document of the same scope, keyed by the file's signature (bh-25fvb): an
+#: intake host check read and re-validated it about 10 times (0.6 s). Handed out as a copy.
+_process_host: tuple[tuple, object] | None = None
+
+
+@contextmanager
+def process_load_memo() -> Iterator[None]:
+    """Opt this invocation into one effective-config load (see :data:`PROCESS_LOAD_TTL_SECONDS`).
+    Re-entrant; the memo is dropped when the outermost scope ends."""
+    global _process_depth, _process_entry, _process_host
+    with _load_cache_lock:
+        _process_depth += 1
+    try:
+        yield
+    finally:
+        with _load_cache_lock:
+            _process_depth -= 1
+            if _process_depth <= 0:
+                _process_depth, _process_entry, _process_host = 0, None, None
+
+
+def _memoized(key: tuple | None) -> str | None:
+    if key is None:
+        return None
+    with _load_cache_lock:
+        entry = _process_entry if _process_depth > 0 else None
+    if entry is None or entry[0] != key or _clock() - entry[1] >= PROCESS_LOAD_TTL_SECONDS:
+        return None
+    return entry[2]
+
+
+def _memoize(key: tuple | None, loaded_at: float, payload: str) -> None:
+    global _process_entry
+    if key is None:
+        return
+    with _load_cache_lock:
+        if _process_depth > 0:
+            _process_entry = (key, loaded_at, payload)
+
+
+@contextmanager
+def hive_local_reads():
+    """Mark the enclosed config reads as hive-local (see :data:`_hive_local_reads`)."""
+    token = _hive_local_reads.set(True)
+    try:
+        yield
+    finally:
+        _hive_local_reads.reset(token)
 
 
 def fleet_transaction_active() -> bool:
@@ -91,6 +156,11 @@ def load_path(api, path: Path, *, missing_ok: bool = False):
 
 
 def _validate_settings(api, document, *, scope: str) -> None:
+    # Imported on first validation, not with this module: the process entry point enters
+    # ``process_load_memo`` before any command tree is composed, and the validator's JSON Schema
+    # and contract graph belong to the config read itself, not to that startup (bh-bpi6ws).
+    from .hq_document_validation import DocumentValidationError, validate_settings_mapping
+
     # Preserve the canonical layer-qualified invalid/future version diagnostic
     # before the value-free raw-shape gate rejects the same document.
     api._assert_mutable_schema_version(document, scope)
@@ -130,12 +200,35 @@ def load_raw_for_diagnostics(api):
 
 
 def load_host(api):
+    """The validated HOST document. Inside :func:`process_load_memo` a document already read and
+    validated is reused (a copy) while the file's signature still matches; outside it, and for
+    any other file, it is read afresh."""
+    signature = None
+    if hasattr(api, "config_path"):
+        try:
+            signature = _file_signature(api.config_path())
+        except OSError:
+            signature = None
+    with _load_cache_lock:
+        entry = _process_host if _process_depth > 0 else None
+    if signature is not None and entry is not None and entry[0] == signature:
+        return deepcopy(entry[1])
     try:
         document = load_host_raw_for_repair(api)
     except YAMLError:
         raise api.ConfigError("host configuration YAML syntax invalid") from None
     _validate_settings(api, document, scope="host")
+    _remember_host(signature, document)
     return document
+
+
+def _remember_host(signature: tuple | None, document) -> None:
+    global _process_host
+    if signature is None or signature[1:] == (None,):
+        return
+    with _load_cache_lock:
+        if _process_depth > 0:
+            _process_host = (signature, deepcopy(document))
 
 
 def load_fleet_raw_for_repair(api):
@@ -146,11 +239,20 @@ def load_fleet_raw_for_repair(api):
 
 
 def _validated_selection(api, host) -> tuple[bool, str]:
-    """Validate the HOST selector and pin the selected backend plus HQ identity."""
+    """Validate the HOST selector and pin the selected backend plus HQ identity.
+
+    The central (non-Git) HQ is selected by ``hq.sql.enabled`` on a ``route: sql`` host, or by
+    ``hq.route: api`` alone (bh-e437a): an api host reads committed config through the
+    hq-service port and carries no ``hq.sql`` binding."""
     from .beadyard_identity import parse_id
-    from .modules.config.contracts import HqSqlConfig
+    from .hq_port import HqRouteError, configured_route
+    from .modules.config.contracts import HqApiConfig, HqSqlConfig
 
     error_type = getattr(api, "ConfigError", ValueError)
+    try:
+        route = configured_route(host)
+    except HqRouteError as exc:
+        raise error_type(str(exc)) from None
     try:
         hq = host.get("hq", {})
         sql = HqSqlConfig.model_validate(hq.get("sql", {}))
@@ -159,13 +261,16 @@ def _validated_selection(api, host) -> tuple[bool, str]:
         beadyard_id = hq.get("beadyard_id")
         if beadyard_id is not None:
             beadyard_id = parse_id(beadyard_id)
+        if route == "api":
+            binding = {
+                "route": route,
+                "api": HqApiConfig.model_validate(hq.get("api", {})).model_dump(mode="json"),
+            }
+        else:
+            binding = {"sql": sql.model_dump(mode="json")} if selected else {}
         fingerprint = hashlib.sha256(
             json.dumps(
-                {
-                    "mode": mode,
-                    "beadyard_id": beadyard_id,
-                    **({"sql": sql.model_dump(mode="json")} if selected else {}),
-                },
+                {"mode": mode, "beadyard_id": beadyard_id, **binding},
                 sort_keys=True,
                 separators=(",", ":"),
             ).encode()
@@ -174,13 +279,18 @@ def _validated_selection(api, host) -> tuple[bool, str]:
         # Minimal facade collaborators also call this port; never leak Pydantic's
         # rejected values, even when they do not expose the public ConfigError.
         raise error_type("invalid SQL HOST bootstrap") from None
+    if route == "api":
+        if mode not in ("git", "dolt-server", "api"):
+            raise error_type("unsupported HQ configuration mode")
+        return True, fingerprint
     if mode not in ("git", "dolt-server") or (not selected and mode != "git"):
         raise error_type("unsupported HQ configuration mode")
     return selected, fingerprint
 
 
 def sql_selected(api, host=None) -> bool:
-    """The HOST switch alone selects SQL; a mutation pins its original binding."""
+    """The HOST switch alone selects the central HQ (``hq.sql.enabled``, or ``hq.route: api``);
+    a mutation pins its original binding."""
     if host is None:
         try:
             host = api.load_host()
@@ -195,22 +305,40 @@ def sql_selected(api, host=None) -> bool:
     return selected
 
 
-def _sql_attachment(api, host=None):
+def _sql_attachment(api, host=None, *, hive_local=False):
     from .hq_control_plane import attach_fleet_config
 
     host = host if host is not None else api.load_host()
-    return attach_fleet_config(bootstrap=host.get("hq") or {})
+    # Pass the flag only when set, so the ordinary read keeps its exact original call shape.
+    extra = {"hive_local": True} if hive_local else {}
+    return attach_fleet_config(bootstrap=host.get("hq") or {}, **extra)
 
 
-def _effective_sql_snapshot(api, host=None):
+def _effective_sql_snapshot(api, host=None, *, hive_local=False):
     """The committed snapshot an ordinary effective read uses: the elected-tenure cache
     (:mod:`beadhive.hq_tenure_cache`, bh-ofszz), refreshed by the host daemon, falling back to
     one live per-process read that seeds it. Mutations, seeds, backend switches and readbacks
-    keep calling :func:`_sql_attachment` directly: nothing that publishes reads the cache."""
-    from .hq_tenure_cache import read_snapshot
+    keep calling :func:`_sql_attachment` directly: nothing that publishes reads the cache.
+
+    With the cache off (:func:`beadhive.hq_tenure_cache.enabled`: no trust profile learned and
+    no ``hq.tenure_cache`` set) this is exactly the live read, `hive_local` included. With it on,
+    a hive-local read the cache cannot serve still gets the bounded-age degraded snapshot
+    (bh-kjxe9); that snapshot never seeds the cache."""
+    from . import hq_tenure_cache
+    from .hq_sql_config import SqlConfigUnavailable
 
     host = host if host is not None else api.load_host()
-    return read_snapshot(host, lambda: _sql_attachment(api, host)[1])
+    if not hq_tenure_cache.enabled(host):
+        # main's exact call shapes: the flag is passed only when set
+        if hive_local:
+            return _sql_attachment(api, host, hive_local=True)[1]
+        return _sql_attachment(api, host)[1]
+    try:
+        return hq_tenure_cache.read_snapshot(host, lambda: _sql_attachment(api, host)[1])
+    except SqlConfigUnavailable:
+        if not hive_local:
+            raise
+        return _sql_attachment(api, host, hive_local=True)[1]
 
 
 def _fleet_document(api, snapshot):
@@ -241,10 +369,14 @@ def load_fleet(api):
     active = _fleet_transaction.get()
     if active is not None:
         return _fleet_document(api, active.snapshot)
-    snapshot = _effective_sql_snapshot(api, host)
+    # Only an ordinary read outside any transaction, inside a hive-local command, may degrade
+    # to main's bounded-age cached verified snapshot (bh-kjxe9).
+    snapshot = _effective_sql_snapshot(api, host, hive_local=_hive_local_reads.get())
     # Like `_load_sql`'s derivation memo: a byte-identical committed fleet.yaml is parsed and
     # validated once per process (bh-ofszz); each caller gets its own copy to edit.
-    document = next((item for item in snapshot.documents if item.path == "fleet.yaml"), None)
+    document = next(
+        (item for item in getattr(snapshot, "documents", ()) if item.path == "fleet.yaml"), None
+    )
     key = (
         hashlib.sha256(document.content.encode("utf-8")).hexdigest()
         if document is not None and isinstance(document.content, str)
@@ -343,14 +475,19 @@ def _file_signature(path: Path) -> tuple:
 
 def clear_load_cache() -> None:
     """Invalidate the process-local effective-config memo after an in-process write."""
+    global _process_entry, _process_host
     with _load_cache_lock:
         _load_cache.clear()
+        _process_entry = _process_host = None
     with _sql_effective_lock:
         _sql_effective.clear()
         _sql_fleet.clear()
     from .hq_tenure_cache import reset
 
     reset()  # the tenure cache's per-process memo (its on-disk record is the daemon's)
+
+
+config_publish_signal.subscribe(clear_load_cache)  # a direct store publish (bh-pc9rf)
 
 
 def leaf_paths(node, prefix: str = ""):
@@ -444,6 +581,29 @@ def _load_sql(api, host) -> str:
     return payload
 
 
+def _layer_key(api) -> tuple | None:
+    """The file signatures of the fleet and HOST layers (the filesystem memo's key)."""
+    if not (hasattr(api, "fleet_path") and hasattr(api, "config_path")):
+        return None
+    try:
+        return (_file_signature(api.fleet_path()), _file_signature(api.config_path()))
+    except OSError:
+        # An unreadable optional local fleet path cannot prevent the HOST
+        # selector from choosing the authenticated SQL service.
+        return None
+
+
+def remembered_effective(api) -> dict | None:
+    """The effective config this invocation already loaded (:func:`process_load_memo`), while it
+    is still the one :func:`load` would reuse; ``None`` outside the scope or with nothing fresh.
+    For diagnostics that would otherwise re-read a layer the load just qualified (bh-25fvb)."""
+    if _fleet_transaction.get() is not None:
+        return None
+    key = _layer_key(api)
+    remembered = _memoized((key, _hive_local_reads.get()) if key is not None else None)
+    return json.loads(remembered) if remembered is not None else None
+
+
 def load(api):
     """Load an isolated effective config; memoize unchanged filesystem layers only.
 
@@ -458,14 +618,14 @@ def load(api):
         return json.loads(_load_sql(api, prepared) if selected else json.dumps(prepared))
     # Filesystem memoization applies only to Git. An authenticated SQL read
     # must requalify its finite validity and committed revision on every call.
-    key = None
-    if hasattr(api, "fleet_path") and hasattr(api, "config_path"):
-        try:
-            key = (_file_signature(api.fleet_path()), _file_signature(api.config_path()))
-        except OSError:
-            # An unreadable optional local fleet path cannot prevent the HOST
-            # selector from choosing the authenticated SQL service.
-            pass
+    key = _layer_key(api)
+    # The invocation memo is keyed like the filesystem memo plus the hive-local read mode (a
+    # hive-local read may be served a degraded snapshot no other read may reuse).
+    invocation_key = (key, _hive_local_reads.get()) if key is not None else None
+    loaded_at = _clock()
+    remembered = _memoized(invocation_key)
+    if remembered is not None:
+        return json.loads(remembered)
     with _load_cache_lock:
         payload = _load_cache.get(key) if key is not None else None
         if payload is None:
@@ -477,7 +637,8 @@ def load(api):
                 _load_cache[key] = payload
     if payload is None:
         # No global effective-cache mutex is held during broker/SQL I/O.
-        return json.loads(_load_sql(api, prepared))
+        payload = _load_sql(api, prepared)
+    _memoize(invocation_key, loaded_at, payload)
     return json.loads(payload)
 
 
@@ -793,10 +954,12 @@ def reject_fleet_overrides(api, host) -> None:
     if not violations:
         return
     keys = "\n".join(f"  - {key}" for key in violations)
+    fixes = "\n".join(f"    {api.BINARY_ALIAS} config unset {key}" for key in violations)
     raise api.ConfigError(
         f"host config {api.config_path()} overrides fleet-only key(s):\n{keys}\n"
         f"  these are fleet-wide truth and belong in {api.fleet_path()} — remove them from "
-        "the host config, or add the key to "
+        f"the host config:\n{fixes}\n"
+        "  (re-running `config set hq.route api` also strips them), or add the key to "
         "config_partition.FLEET_HOST_OVERRIDE_ALLOWLIST if a per-host override is genuinely "
         "intended."
     )

@@ -12,6 +12,7 @@ import pytest
 from ruamel.yaml import YAML
 
 from beadhive import config, frame_eligibility, gitworkspace, hq_control_plane, metadata, registry
+from beadhive.hq_document_validation import FLEET_JSON_PATH, canonical_fleet_json
 from beadhive.hq_sql_config import SqlConfigError, SqlFleetConfigRevisionStore, _digest
 from beadhive.hq_sql_transport import SqlTransportError
 from beadhive.modules.config.domain.ports import FleetConfigDocument
@@ -175,6 +176,16 @@ def test_normal_consumers_use_committed_revision_cas_and_never_fall_back(tmp_pat
                 (*first.documents, *workspace), expected_revision=first.commit_revision
             )
 
+            def assert_fleet_then_workspace(snapshot):
+                # Every SQL publish commits fleet.json, the canonical projection of fleet.yaml,
+                # right after it (bh-vrqne); the workspace documents follow untouched.
+                fleet, projection, *rest = snapshot.documents
+                assert fleet.path == "fleet.yaml"
+                assert projection == FleetConfigDocument(
+                    FLEET_JSON_PATH, canonical_fleet_json(fleet.content)
+                )
+                assert tuple(rest) == workspace
+
             host_home = tmp_path / "host"
             host_home.mkdir()
             host_data = {
@@ -210,14 +221,14 @@ def test_normal_consumers_use_committed_revision_cas_and_never_fall_back(tmp_pat
             assert config.set_value("delimiter", "/", scope=config.SCOPE_FLEET)["ok"]
             after = config.fleet_snapshot()
             assert after.commit_revision != before.commit_revision
-            assert after.documents[1:] == workspace
+            assert_fleet_then_workspace(after)
             assert config.load()["delimiter"] == "/"
 
             registry.register("github", "fixture", "repo", "fx", "prototype")
             registered = config.fleet_snapshot()
             assert registered.commit_revision != after.commit_revision
             assert config.load()["managed_repos"][0]["prefix"] == "fx"
-            assert registered.documents[1:] == workspace
+            assert_fleet_then_workspace(registered)
             assert not (host_home / "hq").exists()
 
             with config._write_transaction(config.SCOPE_FLEET):
@@ -231,20 +242,28 @@ def test_normal_consumers_use_committed_revision_cas_and_never_fall_back(tmp_pat
                     config.save_fleet(stale)
             assert config.fleet_snapshot().commit_revision == winner.commit_revision
             assert config.load()["delimiter"] == "/"
+            # A host with the elected-tenure cache on seeds it from this verified read
+            # (bh-ofszz; the cache is off by default with no trust profile, bh-sfp9o.6).
+            with monkeypatch.context() as cached:
+                cached.setenv("BH_HQ_TENURE_CACHE", "on")
+                config._config_store.clear_load_cache()
+                assert config.load()["delimiter"] == "/"
 
             stale_hq = host_home / "hq"
             stale_hq.mkdir()
             (stale_hq / "fleet.yaml").write_text("delimiter: stale-git\n")
             server.terminate()
             server.wait(timeout=10)
-            # Without the elected-tenure cache (bh-ofszz) an unreachable HQ is an error...
-            with monkeypatch.context() as uncached:
-                uncached.setenv("BH_HQ_TENURE_CACHE", "off")
-                with pytest.raises((SqlConfigError, SqlTransportError)):
-                    config.load()
-            # ...and with it a command serves the verified HQ revision it cached, never the
+            # Without the elected-tenure cache (bh-ofszz; off by default with no trust profile
+            # learned, bh-sfp9o.6) an unreachable HQ is an error...
+            with pytest.raises((SqlConfigError, SqlTransportError)):
+                config.load()
+            # ...and with it on a command serves the verified HQ revision it cached, never the
             # stale Git copy beside it.
-            assert config.load()["delimiter"] == "/"
+            with monkeypatch.context() as cached:
+                cached.setenv("BH_HQ_TENURE_CACHE", "on")
+                config._config_store.clear_load_cache()
+                assert config.load()["delimiter"] == "/"
             unavailable = frame_eligibility.decision_for(
                 "fixture-unenrolled", hq_dir=host_home / "hq"
             )

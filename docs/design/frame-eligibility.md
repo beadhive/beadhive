@@ -41,15 +41,19 @@ renewal. No other module calls `guard_primary` or `require_intake`.
 | Capability | Verbs | Frame predicates consulted |
 |---|---|---|
 | `author` | `bh bd` create/update/comments/dep/label/close, `bh plan file`, `bh plan approve`, `bh hive policy set/unset` | identity (`current_frame_incarnation`, `beadyard_binding`), `admitted_active`, `not_cordoned` |
-| `claim` | `bh work claim`, `assign`, `start`, `resume` and group claims, `bh bd update --claim` | as `author` |
+| `claim` | `bh work claim`, `assign`, `start`, `resume` and group claims, `bh bd update --claim` | as `author` under the `open` and `trusted` trust profiles; all fourteen with no profile and under `verified` / `attested` |
 | `execute` | `bh work next`, `bh work loop` and the dispatch lease keeper | all fourteen |
 | `publish` | `bh work submit`, `bh work merge` / `finish`, `bh bd dolt push/sync` | all fourteen |
 
 `authority_available` and `executor_role` are consulted for every capability, and
 `reviewed_admission_or_emergency` wherever `admitted_active` is. So a frame whose heartbeat is
 stale, whose release or conformance drifted, or whose capacity or dispatch is off can still
-author and claim while `execute` and `publish` refuse. A decision that short-circuited before
-evaluating every predicate (authority unavailable, a foreign beadyard pin) is never narrowed.
+author while `execute` and `publish` refuse. `claim` follows the trust-profiles ADR's rollout
+step 1 (`bh-sfp9o.6`): with no `hq.trust_profile` (the default `verified`), and under
+`verified` and `attested`, it keeps every predicate, as every write did before capabilities;
+only `open` and `trusted` narrow it to `author`'s predicates plus the writer layer. A decision
+that short-circuited before evaluating every predicate (authority unavailable, a foreign
+beadyard pin) is never narrowed.
 Where the write may land is the hive's write policy (`bh-sxhnq`, [HQ](../HQ.md#write-policies)):
 under `fenced` every capability still needs the hive's writer (`bh_writer` on a cut-over hive,
 the hive lease otherwise); under `forward` a forwarded checkout is decided by its marker; under

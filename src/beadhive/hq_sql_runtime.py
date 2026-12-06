@@ -9,11 +9,19 @@ supplies liveness *evidence* (never authority).  Each row is a heartbeat envelop
 the frame signed with its granted key; only rows that verify against the committed
 grant and bind to its exact incarnation are considered, and the newest signed
 ``renewTime`` wins.  See :func:`newest_signed_heartbeat`.
+
+Storage (bh-xnn5p): every statement is the HQ storage port's Dolt adapter's
+(:class:`beadhive_hq_storage_dolt.HqRuntimeStatements`, composed by
+:func:`beadhive.hq_storage_composition.runtime_statements`). The ``AS OF`` history, ancestry
+and schema-diff reads that verify the signed authority are Dolt-only (hq-storage-port-adr
+section 4), so this module keeps its own connection, transaction and deadline and holds no SQL;
+every method that takes a ``cursor`` also takes that statement surface.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import json
 import os
 import re
@@ -24,11 +32,19 @@ from pathlib import Path
 
 from . import hq_authority_enforce
 from . import hq_authority_guard as guard
+from .dolt_server_version import refuse_unsupported_dolt_version
 from .hq_hive_policy import project_hive_policies, validate_sql_hive_policies
 from .hq_sql_deadline import flock_until
 from .hq_sql_runtime_schema import inbox_table, routed_table_valid, routed_to_inbox
-from .hq_sql_signatures import SqlSignatureError, canonical, verify_authority, verify_heartbeat
+from .hq_sql_signatures import (
+    SqlSignatureError,
+    authority_signature_report,
+    canonical,
+    verify_authority,
+    verify_heartbeat,
+)
 from .hq_sql_transport import FnoxBroker, SqlTransportError, connect
+from .hq_storage_composition import runtime_statements
 
 #: A signed ``renewTime`` up to this far ahead of the reader's clock still counts (its age
 #: clamps to zero); anything further ahead is skipped. Same window the receiver applies.
@@ -47,6 +63,97 @@ class SqlRuntimeDeadline(SqlRuntimeError):
 
 class SqlRuntimeUnavailable(SqlRuntimeError):
     """A connection/credential/transport failure with budget still remaining."""
+
+
+class SqlRuntimeCapabilityMissing(SqlRuntimeError):
+    """This account lacks a read privilege the restore-floor verification needs (bh-aprgo).
+
+    Fail-closed like every floor refusal; the message names the grant, never the account."""
+
+
+class SqlRuntimeFloorRefusal(SqlRuntimeError):
+    """A restore floor refused the head: rollback, fork or amended authority (bh-a0wem).
+
+    The message names heads, sequences, the reason and changed tables, never row contents or
+    credentials, and points at :data:`FLOOR_RECOVERY_DOC`, so callers may show it verbatim."""
+
+
+class SqlRuntimeVersionMismatch(SqlRuntimeError):
+    """The authority state was written by a newer ``bh`` than the one reading it (bh-jc6zo).
+
+    Raised when the stored schema, carrier domain or envelope fields are newer than this
+    release understands. The text names this ``bh`` and what the state carries, never row
+    contents, and tells the operator to upgrade the binding; callers may show it verbatim."""
+
+
+def _running_version() -> str:
+    try:
+        return importlib.metadata.version("beadhive")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def version_mismatch(detail: str) -> SqlRuntimeVersionMismatch:
+    return SqlRuntimeVersionMismatch(
+        f"HQ authority version mismatch: the authority state was written by a newer bh than "
+        f"this binding's bh {_running_version()} ({detail}); upgrade the server-local operator "
+        f"binding to at least the fleet release floor and retry; see {FLOOR_RECOVERY_DOC}"
+    )
+
+
+def check_state_compatible(state) -> None:
+    """Refuse state this ``bh`` predates with a version-mismatch reason, before validation
+    would reject it with the generic "invalid authority envelope"."""
+    if not isinstance(state, dict):
+        return
+    domain = state.get("domain")
+    if isinstance(domain, str) and domain not in (guard.DOMAIN, guard.DOMAIN_V2):
+        prefix, _, number = domain.rpartition("/v")
+        if prefix == guard.DOMAIN.rpartition("/v")[0] and number.isdigit():
+            raise version_mismatch(
+                f"it carries authority carrier {domain}; this bh understands "
+                f"{guard.DOMAIN} and {guard.DOMAIN_V2}"
+            )
+    known = {"domain", "generation", "revision", "issued_at", "expires_at", "frames"}
+    if (extra := set(state) - known) and known <= set(state):
+        raise version_mismatch(
+            f"it carries authority fields this bh does not know: {sorted(extra)}"
+        )
+
+
+class _ProvisioningRefusal(SqlRuntimeError):
+    """One same-sequence transition is not reviewed provisioning; ``str`` is the reason."""
+
+
+#: The message every same-sequence refusal starts with (tests and operators match on it).
+AMENDED_REFUSAL = "HQ runtime rollback or amended authority detected"
+#: Where an operator finds the recovery procedure for a refused restore floor (bh-lso8w).
+FLOOR_RECOVERY_DOC = "docs/HQ.md#restore-floor-recovery"
+#: ``DOLT_DIFF_SUMMARY`` rows a same-sequence transition may show. Stamp triggers live in
+#: ``dolt_schemas``; the one-time liveness schema adds the ``frame_*`` ignore rule and creates
+#: ``hq_liveness_policy`` (bh-lso8w). Anything else, including a later policy edit, refuses.
+_SCHEMA_CHANGES = frozenset(
+    {
+        ("dolt_schemas", "dolt_schemas", "modified", 1, 0),
+        ("", "dolt_schemas", "added", 1, 1),
+    }
+)
+_IGNORE_CHANGES = frozenset(
+    {
+        ("dolt_ignore", "dolt_ignore", "modified", 1, 0),
+        ("", "dolt_ignore", "added", 1, 1),
+    }
+)
+_POLICY_ADDED = ("", "hq_liveness_policy", "added", 1, 1)
+#: The release catalog (bh-vfrem.4). A same-sequence commit whose ONLY diff is one of these is
+#: reviewed: rows appended to the existing table (``DOLT_DIFF_SUMMARY`` cannot tell an append
+#: from an edit or a delete, so the row-level diff must be all ``added``), or the one-time
+#: creation of the empty table with exactly the reviewed columns (``data_change`` is 0 for an
+#: empty table; a pre-filled one shows 1 and refuses). Mixed with any other change, or with an
+#: edited or deleted row, it refuses like any other unreviewed change.
+_CATALOG_ROWS = ("hq_release_catalog", "hq_release_catalog", "modified", 1, 0)
+_CATALOG_CREATED = ("", "hq_release_catalog", "added", 0, 1)
+_POLICY_COLUMNS = ["singleton_id", "session_ttl_s", "evidence_ttl_s"]
 
 
 class SessionOnlyIncarnation(SqlRuntimeError):
@@ -246,6 +353,27 @@ def _ascii(value):
     raise SqlRuntimeError("runtime authority encoding invalid")
 
 
+class _DeadlineCursor:
+    """A cursor whose every statement is refused before and after it once ``deadline`` (a
+    ``time.monotonic()`` instant) has passed."""
+
+    def __init__(self, cursor, deadline):
+        self._cursor, self._deadline = cursor, deadline
+
+    def _check(self):
+        if time.monotonic() >= self._deadline:
+            raise SqlRuntimeError("HQ runtime operation deadline exceeded")
+
+    def execute(self, sql, params=None):
+        self._check()
+        result = self._cursor.execute(sql, params)
+        self._check()
+        return result
+
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
+
 class SqlRuntimeAuthority:
     """One authenticated committed authority read with a durable HOST restore floor."""
 
@@ -271,6 +399,55 @@ class SqlRuntimeAuthority:
             if time.monotonic() >= deadline or "deadline" in str(exc):
                 raise SqlRuntimeDeadline("HQ runtime operation deadline exceeded") from None
             raise SqlRuntimeUnavailable("verified HQ runtime connection unavailable") from None
+
+    def read_release_catalog_row(self, head: str, catalog: str, measured: dict, *, deadline=None):
+        """The catalog row :func:`beadhive.release_policy.admits` judges for a signed beat's
+        measured release (bh-vfrem.6), read ``AS OF head``: the runtime head the composite
+        already verified, so a dirty working set is never visible. The same pinned-identity
+        check as the composite guards the connection. ``None`` when the digest is unknown."""
+        from .release_policy import catalog_row_for
+
+        def read(sql):
+            rows = sql.release_catalog_rows(head, catalog, measured.get("digest", ""))
+            return catalog_row_for(rows, catalog, measured)
+
+        return self._catalog_read(read, deadline=deadline)
+
+    def read_release_catalog_listing(self, head: str, catalog: str, *, deadline=None) -> list[dict]:
+        """Every row of ``catalog`` ``AS OF head`` as column mappings. ``bh host
+        release-check`` uses it only to find which release a bare version or digest names; the
+        verdict is still judged on :meth:`read_release_catalog_row`."""
+
+        def read(sql):
+            rows, columns = sql.catalog_at(head)
+            listed = [dict(zip(columns, row, strict=True)) for row in rows]
+            return [row for row in listed if row["catalog"] == catalog]
+
+        return self._catalog_read(read, deadline=deadline)
+
+    def _catalog_read(self, read, *, deadline=None):
+        binding = self.settings["runtime"]
+        connection, deadline = self._open(deadline=deadline)
+        try:
+            with connection.cursor() as cursor:
+                sql = runtime_statements(cursor)
+                user, database, branch, version = sql.identity()
+                if (
+                    not user.startswith(binding["user"] + "@")
+                    or database != binding["database"]
+                    or branch != "main"
+                ):
+                    raise SqlRuntimeError("release catalog endpoint identity mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "release catalog endpoint identity mismatch"
+                )
+                return read(sql)
+        except SqlRuntimeError:
+            raise
+        except Exception:
+            raise SqlRuntimeError("release catalog unavailable") from None
+        finally:
+            connection.close()
 
     def _check_floor(self, cursor, backend, generation, sequence, head, *, deadline=None):
         settings = self.settings
@@ -303,13 +480,19 @@ class SqlRuntimeAuthority:
             else:
                 previous_sequence, previous_head = 1, settings["runtime_initial_revision"]
             if sequence < previous_sequence:
-                raise SqlRuntimeError("HQ runtime rollback or amended authority detected")
+                raise SqlRuntimeFloorRefusal(
+                    f"{AMENDED_REFUSAL}: authority sequence {sequence} at head {head[:12]} is "
+                    f"below restore floor sequence {previous_sequence} at {previous_head[:12]}; "
+                    f"see {FLOOR_RECOVERY_DOC}"
+                )
             if head != previous_head:
-                cursor.execute("SELECT HAS_ANCESTOR(%s,%s)", (head, previous_head))
-                if cursor.fetchone()[0] != 1:
-                    raise SqlRuntimeError("HQ runtime history fork detected")
+                if runtime_statements(cursor).has_ancestor(head, previous_head) != 1:
+                    raise SqlRuntimeFloorRefusal(
+                        f"HQ runtime history fork detected: head {head[:12]} does not descend "
+                        f"from restore floor {previous_head[:12]}; see {FLOOR_RECOVERY_DOC}"
+                    )
                 if sequence == previous_sequence:
-                    self._check_provisioning_descendant(cursor, previous_head, head)
+                    self._verify_provisioning_descendant(cursor, previous_head, head)
             body = json.dumps(
                 {"backend": backend, "generation": generation, "sequence": sequence, "head": head},
                 sort_keys=True,
@@ -330,23 +513,59 @@ class SqlRuntimeAuthority:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def _check_provisioning_descendant(self, cursor, previous_head, head):
-        """Accept only immutable, additive session/evidence timestamp-trigger pairs.
+    def _verify_provisioning_descendant(self, cursor, previous_head, head):
+        """:meth:`_check_provisioning_descendant`, naming a missing read privilege (bh-aprgo).
 
-        Incarnation rows are ignored by Dolt; their triggers are committed separately
-        before the reviewed authority cutover. Neither the authority, registry, policy,
-        ignore rules nor existing schema may change at the same authority sequence.
-        Additions cannot target an existing registered or authorized incarnation;
-        canonical unused pairs are inert structure, not an authorization proof.
-        Commit messages and working-table contents supply no part of this proof.
+        A denied read still refuses the floor; it only stops masquerading as an outage."""
+        from .hq_sql_capabilities import denied
+
+        try:
+            self._check_provisioning_descendant(cursor, previous_head, head)
+        except SqlRuntimeError:
+            raise
+        except Exception as error:
+            if not denied(error):
+                raise
+            try:
+                database = runtime_statements(cursor).session_identity()[1]
+            except Exception:  # noqa: BLE001 - only the message's database name is lost
+                database = None
+            database = database or "<runtime database>"
+            raise SqlRuntimeCapabilityMissing(
+                "HQ runtime restore-floor verification denied: verifying a provisioning commit "
+                f"needs SELECT ON `{database}`.* (two-argument DOLT_DIFF_SUMMARY checks every "
+                "table, including incarnation tables provisioned later; dolt_ignore and "
+                "hq_liveness_policy history are read too). This is a privilege gap, not "
+                "evidence of rollback; see docs/HQ.md#runtime-sql-privileges"
+            ) from None
+
+    def _check_provisioning_descendant(self, cursor, previous_head, head):
+        """Accept only reviewed session provisioning at an unchanged authority sequence.
+
+        Two kinds of first-parent transition qualify. The one-time liveness schema
+        (:func:`beadhive.hq_sql_session_provision.provision_liveness_schema`) adds exactly the
+        ``frame_*`` ignore rule and creates ``hq_liveness_policy`` with one valid row, so a
+        floor taken before an HQ was first provisioned for session rows stays connected
+        (bh-lso8w). After it, a transition may only add immutable session/evidence
+        timestamp-trigger pairs. Incarnation rows are ignored by Dolt; their triggers are
+        committed separately before the reviewed authority cutover. A pair's epoch is either
+        an existing frame's next epoch (``epoch_floor + 1``) or, for a new frame's first
+        incarnation, epoch 0 (bh-a0wem). Neither the authority, registry, an existing policy
+        or ignore rule, nor existing schema may change at the same authority sequence.
+        Additions cannot target an existing registered or authorized incarnation; canonical
+        unused pairs are inert structure, not an authorization proof. Commit messages and
+        working-table contents supply no part of this proof.
+
+        A refusal names the offending commit, the reason and the tables changed since the
+        floor, never row contents, so an operator can recover natively
+        (:data:`FLOOR_RECOVERY_DOC`).
         """
         from .hq_framelease_contracts import ObservationAuthority
-        from .hq_sql_session import _POLICY_SQL, _policy
         from .hq_sql_signatures import sql_principal
 
-        refusal = "HQ runtime rollback or amended authority detected"
+        sql = runtime_statements(cursor)
         _backend, _generation, _sequence, _crossref, state, _policies = self._signed_authority_at(
-            cursor, previous_head
+            sql, previous_head
         )
         epochs = {entry["epoch_floor"] + 1 for entry in state["frames"].values()}
         reserved = set()
@@ -357,76 +576,173 @@ class SqlRuntimeAuthority:
             ):
                 authority = ObservationAuthority(**existing["authority"])
                 reserved.add((sql_principal(authority), authority.epoch))
-        cursor.execute(
-            "SELECT pattern,ignored FROM dolt_ignore AS OF %s WHERE pattern='frame_*'",
-            (previous_head,),
-        )
-        if [tuple(row) for row in cursor.fetchall()] != [("frame_*", 1)]:
-            raise SqlRuntimeError(refusal)
-        cursor.execute(_POLICY_SQL + " AS OF %s", (previous_head,))
-        _policy(cursor.fetchall())
+        # ``reserved`` holds the names the grants DERIVE now. After a frame rebind on the
+        # direct-SQL route (``BH_HQ_REBIND_SQL_ONLY_FLEET``, bh-hdx4c7) a frame's provisioned
+        # principal differs from its derived one and so is not in it; it stays protected
+        # because it is registered, and :meth:`_check_provisioning_commit` refuses any registered
+        # incarnation (``registered_at``) whatever the grant derives.
+        # A new frame has no entry until its first admission, which treats the missing floor
+        # as -1 and grants epoch 0, while its triggers are committed before that cutover
+        # (bh-a0wem). A principal hashes one incarnation's authority, so it cannot be tied to
+        # a frame before the record exists: epoch 0 is allowed only for a principal that no
+        # current or archived record names. The registry check below still refuses a
+        # registered one.
+        known = frozenset(principal for principal, _epoch in reserved)
         # Check every first-parent transition, so an unsafe edit followed by its
         # reversal cannot hide behind a safe endpoint diff. Merges and an excessive
         # unobserved provisioning history refuse rather than widen the exception.
+        tip = head
         for _ in range(64):
-            cursor.execute(
-                "SELECT parent_hash,parent_index FROM dolt_commit_ancestors "
-                "WHERE CONCAT(commit_hash,'')=%s",
-                (head,),
-            )
-            parents = cursor.fetchall()
+            parents = sql.first_parents(head)
             if len(parents) != 1 or parents[0][1] != 0 or not parents[0][0]:
-                raise SqlRuntimeError(refusal)
+                raise self._amended(
+                    sql, previous_head, tip, f"commit {head[:12]} is a merge or has no parent"
+                )
             parent = parents[0][0]
-            SqlRuntimeAuthority._check_provisioning_commit(
-                cursor, parent, head, epochs=epochs, reserved=reserved
-            )
+            try:
+                SqlRuntimeAuthority._check_provisioning_commit(
+                    sql, parent, head, epochs=epochs, reserved=reserved, known=known
+                )
+            except _ProvisioningRefusal as refusal:
+                raise self._amended(
+                    sql, previous_head, tip, f"commit {head[:12]} {refusal}"
+                ) from None
             if parent == previous_head:
                 return
             head = parent
-        raise SqlRuntimeError(refusal)
+        raise self._amended(
+            sql, previous_head, tip, "more than 64 same-sequence commits follow the floor"
+        )
 
     @staticmethod
-    def _check_provisioning_commit(cursor, previous_head, head, *, epochs, reserved):
+    def _amended(sql, floor, head, reason) -> SqlRuntimeFloorRefusal:
+        """The refusal for a same-sequence descendant, with native recovery diagnostics."""
+        try:
+            changed = sorted({row[1] or row[0] for row in sql.diff_summary(floor, head)})
+            since = ", ".join(changed) or "nothing"
+        except Exception:  # noqa: BLE001 - the diagnostic is optional, the refusal is not
+            since = "unavailable"
+        return SqlRuntimeFloorRefusal(
+            f"{AMENDED_REFUSAL}: head {head[:12]} keeps the authority sequence of restore floor "
+            f"{floor[:12]} and descends from it, but {reason}; tables changed since the floor: "
+            f"{since}. Only reviewed session provisioning may share an authority sequence; "
+            f"see {FLOOR_RECOVERY_DOC}"
+        )
+
+    @staticmethod
+    def _check_liveness_schema(sql, previous_head, head):
+        """The one-time liveness schema: exactly the ``frame_*`` rule and one policy row."""
+        before = sorted(tuple(row) for row in sql.ignore_all_at(previous_head))
+        after = sorted(tuple(row) for row in sql.ignore_all_at(head))
+        if any(row[0] == "frame_*" for row in before):
+            raise _ProvisioningRefusal("re-adds the frame_* ignore rule or liveness policy")
+        if after != sorted([*before, ("frame_*", 1)]):
+            raise _ProvisioningRefusal("changes dolt_ignore beyond adding the frame_* rule")
+        rows, columns = sql.policy_table_at(head)
+        if columns != _POLICY_COLUMNS or len(rows) != 1 or rows[0][0] != 1:
+            raise _ProvisioningRefusal("creates a liveness policy that is not one singleton row")
+        from .hq_sql_session import SessionError, _policy
+
+        try:
+            _policy([tuple(rows[0][1:])])
+        except SessionError:
+            raise _ProvisioningRefusal("creates a liveness policy outside its TTL bounds") from None
+
+    @staticmethod
+    def _check_catalog_append(sql, previous_head, head):
+        """Only appended rows: any edited or deleted catalog row refuses (bh-vfrem.4)."""
+        kinds = {row[0] for row in sql.catalog_diff_types(previous_head, head)}
+        if kinds != {"added"}:
+            raise _ProvisioningRefusal(
+                "edits or deletes hq_release_catalog rows (the catalog is append-only)"
+            )
+
+    @staticmethod
+    def _check_catalog_created(sql, head):
+        """The one-time creation: an empty table with exactly the reviewed columns."""
+        from beadhive_hq_storage_dolt import CATALOG_COLUMNS
+
+        rows, columns = sql.catalog_at(head)
+        if rows or columns != list(CATALOG_COLUMNS):
+            raise _ProvisioningRefusal(
+                "creates hq_release_catalog with rows or with columns other than the reviewed ones"
+            )
+
+    @staticmethod
+    def _liveness_committed(sql, revision) -> bool:
+        """Whether `revision` already has the ``frame_*`` rule and a valid liveness policy."""
+        from .hq_sql_session import SessionError, _policy
+
+        if [tuple(row) for row in sql.ignore_rows_at(revision)] != [("frame_*", 1)]:
+            return False
+        try:
+            _policy(sql.liveness_policy(at=revision))
+        except SessionError:
+            return False
+        return True
+
+    @staticmethod
+    def _check_provisioning_commit(cursor, previous_head, head, *, epochs, reserved, known):
         from .hq_sql_session import evidence_ddl, session_ddl
 
-        refusal = "HQ runtime rollback or amended authority detected"
-        cursor.execute(
-            "SELECT from_table_name,to_table_name,diff_type,data_change,schema_change "
-            "FROM DOLT_DIFF_SUMMARY(%s,%s)",
-            (previous_head, head),
-        )
-        changes = cursor.fetchall()
-        if len(changes) != 1 or tuple(changes[0]) not in (
-            ("dolt_schemas", "dolt_schemas", "modified", 1, 0),
-            ("", "dolt_schemas", "added", 1, 1),
-        ):
-            raise SqlRuntimeError(refusal)
+        sql = runtime_statements(cursor)
+        changes = {tuple(row) for row in sql.diff_summary(previous_head, head)}
+        if changes == {_CATALOG_ROWS}:
+            SqlRuntimeAuthority._check_catalog_append(sql, previous_head, head)
+            return
+        if changes == {_CATALOG_CREATED}:
+            SqlRuntimeAuthority._check_catalog_created(sql, head)
+            return
+        schema = changes & _SCHEMA_CHANGES
+        ignore = changes & _IGNORE_CHANGES
+        policy = changes & {_POLICY_ADDED}
+        unexpected = changes - schema - ignore - policy
+        if unexpected or not changes or len(schema) > 1 or len(ignore) > 1:
+            names = sorted({row[1] or row[0] for row in unexpected or changes})
+            raise _ProvisioningRefusal(
+                "changes tables outside reviewed session provisioning ("
+                + (", ".join(names) or "no tables")
+                + ")"
+            )
+        if ignore or policy:
+            if not (ignore and policy):
+                raise _ProvisioningRefusal(
+                    "edits the frame_* ignore rule or liveness policy outside the one-time "
+                    "liveness schema provisioning"
+                )
+            SqlRuntimeAuthority._check_liveness_schema(sql, previous_head, head)
+        elif not SqlRuntimeAuthority._liveness_committed(sql, previous_head):
+            raise _ProvisioningRefusal(
+                "adds stamp triggers before the frame_* ignore rule and liveness policy are "
+                "committed"
+            )
+        if not schema:
+            return
+        refusal = "adds schema that is not a canonical session/evidence stamp-trigger pair"
         snapshots = []
         for revision in (previous_head, head):
-            cursor.execute("SELECT * FROM dolt_schemas AS OF %s", (revision,))
-            rows = cursor.fetchall()
-            if len(rows) > 4096 or [column[0] for column in cursor.description] != [
+            rows, columns = sql.schemas_at(revision)
+            if len(rows) > 4096 or columns != [
                 "type",
                 "name",
                 "fragment",
                 "extra",
                 "sql_mode",
             ]:
-                raise SqlRuntimeError(refusal)
+                raise _ProvisioningRefusal(refusal)
             snapshots.append({(row[0], row[1]): tuple(row[2:]) for row in rows})
         before, after = snapshots
         if any(after.get(key) != fragment for key, fragment in before.items()):
-            raise SqlRuntimeError(refusal)
+            raise _ProvisioningRefusal("rewrites or removes an existing schema fragment")
         added = {key: fragment for key, fragment in after.items() if key not in before}
         if not added or len(added) > 128:
-            raise SqlRuntimeError(refusal)
+            raise _ProvisioningRefusal(refusal)
         incarnations = set()
         for (kind, name), (fragment, extra, sql_mode) in added.items():
             try:
                 metadata = json.loads(extra)
             except (ValueError, TypeError):
-                raise SqlRuntimeError(refusal) from None
+                raise _ProvisioningRefusal(refusal) from None
             if (
                 not isinstance(metadata, dict)
                 or set(metadata) != {"CreatedAt"}
@@ -436,41 +752,38 @@ class SqlRuntimeAuthority:
                 or len(sql_mode) > 256
                 or not re.fullmatch(r"[A-Z_,]*", sql_mode)
             ):
-                raise SqlRuntimeError(refusal)
+                raise _ProvisioningRefusal(refusal)
             match = re.fullmatch(
                 r"frame_([a-z][a-z0-9_]{0,30})_([0-9]{1,10})_(session|evidence)_stamp", name
             )
             if kind != "trigger" or match is None:
-                raise SqlRuntimeError(refusal)
+                raise _ProvisioningRefusal(refusal)
             principal, epoch_text, route = match.groups()
             epoch = int(epoch_text)
             if (
-                epoch not in epochs
+                (epoch not in epochs and (epoch != 0 or principal in known))
                 or not re.fullmatch(r"frame_[0-9a-f]{20}", principal)
                 or (principal, epoch) in reserved
             ):
-                raise SqlRuntimeError(refusal)
+                raise _ProvisioningRefusal(
+                    "adds stamp triggers for an incarnation that is not an unauthorized next or "
+                    "first (epoch 0) epoch"
+                )
             expected = (session_ddl if route == "session" else evidence_ddl)(principal, epoch)[1]
             if fragment != expected:
-                raise SqlRuntimeError(refusal)
+                raise _ProvisioningRefusal(refusal)
             incarnations.add((principal, epoch))
         for principal, epoch in incarnations:
             if not all(
                 ("trigger", f"frame_{principal}_{epoch}_{route}_stamp") in added
                 for route in ("session", "evidence")
             ):
-                raise SqlRuntimeError(refusal)
+                raise _ProvisioningRefusal("adds an incomplete session/evidence trigger pair")
         # At most 128 added rows form at most 64 complete pairs. Read only these
         # targets from the protected parent registry, whose contents cannot change
         # in a verified transition. Historical registry size is not a trust limit.
-        pairs = sorted(incarnations)
-        conditions = " OR ".join("(principal=%s AND epoch=%s)" for _ in pairs)
-        cursor.execute(
-            "SELECT principal,epoch FROM hq_principal_registry AS OF %s WHERE " + conditions,
-            (previous_head, *(value for pair in pairs for value in pair)),
-        )
-        if cursor.fetchall():
-            raise SqlRuntimeError(refusal)
+        if sql.registered_at(previous_head, sorted(incarnations)):
+            raise _ProvisioningRefusal("adds stamp triggers for an already registered incarnation")
 
     #: How far back fleet-default discovery walks for the newest operator-signed authority.
     DISCOVERY_DEPTH = 64
@@ -486,23 +799,23 @@ class SqlRuntimeAuthority:
         learns nothing (the caller then refuses as before).
         """
         try:
+            sql = runtime_statements(cursor)
             for depth in range(1, self.DISCOVERY_DEPTH + 1):
                 revision = f"{head}~{depth}"
-                cursor.execute("SELECT operator_signature FROM hq_authority AS OF %s", (revision,))
-                row = cursor.fetchone()
+                row = sql.authority_signature_at(revision)
                 if row is None:
                     return
                 if hq_authority_enforce.unsigned_signature(row[0]):
                     continue
                 backend, generation, _sequence, crossref, _state, _policies = (
-                    self._signed_authority_at(cursor, revision, verify=True)
+                    self._signed_authority_at(sql, revision, verify=True)
                 )
                 if (
                     backend != self.settings["runtime_backend_identity"]
                     or generation != self.settings["runtime_generation"]
                 ):
                     return
-                snapshot = self._committed_config_at(cursor, crossref)
+                snapshot = self._committed_config_at(sql, crossref)
                 hq_authority_enforce.observe_fleet_default(
                     snapshot, authorised=True, via="sql-discovery"
                 )
@@ -521,11 +834,12 @@ class SqlRuntimeAuthority:
             or self.settings.get("authority_writer")
         )["database"]
         store = SqlFleetConfigRevisionStore(self.settings, broker=self.broker, clock=self.clock)
-        cursor.execute(f"USE `{config_database}`")
+        sql = runtime_statements(cursor)
+        sql.use(config_database)
         try:
-            snapshot = store.committed_snapshot_at(cursor, crossref[2])
+            snapshot = store.committed_snapshot_at(sql, crossref[2])
         finally:
-            cursor.execute(f"USE `{runtime_database}`")
+            sql.use(runtime_database)
         if (snapshot.backend_identity, snapshot.generation) != tuple(crossref[:2]):
             raise SqlRuntimeError("HQ config and authority publications are not bound")
         return snapshot
@@ -541,14 +855,8 @@ class SqlRuntimeAuthority:
         (:data:`beadhive.hq_authority_enforce.UNSIGNED_SIGNATURE`); signed mode rejects that
         marker fail-closed with an actionable message.
         """
-        cursor.execute(
-            "SELECT singleton_id,schema_version,backend_identity,generation,revision,"
-            "config_backend,config_generation,config_head,state_json,state_sha256,"
-            "hive_policies_json,hive_policies_sha256,"
-            "operator_signature FROM hq_authority AS OF %s",
-            (head,),
-        )
-        rows = cursor.fetchall()
+        sql = runtime_statements(cursor)
+        rows = sql.authority_at(head)
         if len(rows) != 1:
             raise SqlRuntimeError("protected HQ runtime authority missing or duplicated")
         (
@@ -566,6 +874,8 @@ class SqlRuntimeAuthority:
             policy_digest,
             signature,
         ) = rows[0]
+        if singleton == 1 and type(schema) is int and schema > 1:
+            raise version_mismatch(f"it carries runtime schema {schema}; this bh understands 1")
         if singleton != 1 or schema != 1 or not config_head:
             raise SqlRuntimeError("protected HQ runtime metadata invalid")
         if isinstance(encoded, memoryview):
@@ -606,7 +916,7 @@ class SqlRuntimeAuthority:
             if hq_authority_enforce.unsigned_signature(signature) and (
                 hq_authority_enforce.discoverable()
             ):
-                self._discover_fleet_default(cursor, head)
+                self._discover_fleet_default(sql, head)
             verify = hq_authority_enforce.enforced()
         if verify:
             if hq_authority_enforce.unsigned_signature(signature):
@@ -639,12 +949,11 @@ class SqlRuntimeAuthority:
         if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-v]{32}", revision):
             return None
         try:
-            if revision != head:
-                cursor.execute("SELECT HAS_ANCESTOR(%s,%s)", (head, revision))
-                if cursor.fetchone()[0] != 1:
-                    return None
+            sql = runtime_statements(cursor)
+            if revision != head and sql.has_ancestor(head, revision) != 1:
+                return None
             backend, generation, _sequence, _crossref, _state, policies = self._signed_authority_at(
-                cursor, revision
+                sql, revision
             )
         except (SqlSignatureError, SqlRuntimeError, ValueError, TypeError, KeyError):
             return None
@@ -666,13 +975,15 @@ class SqlRuntimeAuthority:
             hq_authority_enforce.require_fleet_compatible()
         except hq_authority_enforce.AuthorityModeConflict as exc:
             raise SqlRuntimeError(str(exc)) from None
+        sql = runtime_statements(cursor)
         backend, generation, sequence, crossref, state, policies = self._signed_authority_at(
-            cursor, head
+            sql, head
         )
         # Resolved after the read: discovery may just have learned a trusted fleet default.
         trusted = hq_authority_enforce.trusted()
         allow_expired = allow_expired or trusted
         config_head = crossref[2]
+        check_state_compatible(state)
         guard.validate_state(state)
         validate_sql_hive_policies(
             policies, config_head=config_head, now=self.clock(), require_fresh=False
@@ -690,7 +1001,7 @@ class SqlRuntimeAuthority:
             and not allow_expired
         ):
             raise SqlRuntimeError("protected HQ runtime authority expired or inconsistent")
-        self._check_floor(cursor, backend, generation, sequence, head, deadline=deadline)
+        self._check_floor(sql, backend, generation, sequence, head, deadline=deadline)
         return state, crossref, policies
 
     def load_config_at(self, cursor, crossref, *, policies=None, valid_until=None, deadline=None):
@@ -755,13 +1066,14 @@ class SqlRuntimeAuthority:
             or self.settings.get("authority_writer")
         )["database"]
         store = SqlFleetConfigRevisionStore(self.settings, broker=self.broker, clock=self.clock)
-        cursor.execute(f"USE `{config_database}`")
+        sql = runtime_statements(cursor)
+        sql.use(config_database)
         try:
             return store.tolerated_bound_at(
-                cursor, crossref, current, policies, valid_until=valid_until, now=self.clock()
+                sql, crossref, current, policies, valid_until=valid_until, now=self.clock()
             )
         finally:
-            cursor.execute(f"USE `{runtime_database}`")
+            sql.use(runtime_database)
 
     def load_latest_config_at(self, cursor, *, deadline=None):
         """Operator-only refresh may read the new config head before authority catches up."""
@@ -798,13 +1110,13 @@ class SqlRuntimeAuthority:
         ):
             raise SqlRuntimeError("HQ config/runtime database separation invalid")
         store = SqlFleetConfigRevisionStore(self.settings, broker=self.broker, clock=self.clock)
-        cursor.execute(f"USE `{config_database}`")
+        sql = runtime_statements(cursor)
+        sql.use(config_database)
         try:
-            cursor.execute("SELECT DOLT_HASHOF('HEAD')")
-            config_head = cursor.fetchone()[0]
-            snapshot = store._snapshot(cursor, config_head, deadline=deadline)
+            config_head = sql.head()
+            snapshot = store._snapshot(sql, config_head, deadline=deadline)
         finally:
-            cursor.execute(f"USE `{runtime_database}`")
+            sql.use(runtime_database)
         return snapshot
 
     def fresh_config_head_fence(self, expected_head: str, *, deadline: float) -> None:
@@ -841,20 +1153,19 @@ class SqlRuntimeAuthority:
             connection = connect(observer, self.broker, deadline=deadline)
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        "SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()"
-                    )
-                    user, database, branch, version = cursor.fetchone()
+                    sql = runtime_statements(cursor)
+                    user, database, branch, version = sql.identity()
                     if (
                         not user.startswith(observer["user"] + "@")
                         or database != observer["database"]
                         or branch != "main"
-                        or version != "2.3.5"
                     ):
                         raise SqlRuntimeError("fresh config fence observer mismatch")
-                    cursor.execute(f"USE `{config['database']}`")
-                    cursor.execute("SELECT DOLT_HASHOF('HEAD')")
-                    if cursor.fetchone()[0] != expected_head or time.monotonic() >= deadline:
+                    refuse_unsupported_dolt_version(
+                        version, SqlRuntimeError, "fresh config fence observer mismatch"
+                    )
+                    sql.use(config["database"])
+                    if sql.head() != expected_head or time.monotonic() >= deadline:
                         raise SqlRuntimeError("fresh config head differs from protected projection")
             finally:
                 connection.close()
@@ -878,19 +1189,18 @@ class SqlRuntimeAuthority:
             connection = connect(observer, self.broker, deadline=deadline)
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        "SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()"
-                    )
-                    user, database, branch, version = cursor.fetchone()
+                    sql = runtime_statements(cursor)
+                    user, database, branch, version = sql.identity()
                     if (
                         not user.startswith(observer["user"] + "@")
                         or database != observer["database"]
                         or branch != "main"
-                        or version != "2.3.5"
                     ):
                         raise SqlRuntimeError("fresh runtime observer endpoint mismatch")
-                    cursor.execute("SELECT DOLT_HASHOF('HEAD')")
-                    if cursor.fetchone()[0] != expected_head or time.monotonic() >= deadline:
+                    refuse_unsupported_dolt_version(
+                        version, SqlRuntimeError, "fresh runtime observer endpoint mismatch"
+                    )
+                    if sql.head() != expected_head or time.monotonic() >= deadline:
                         raise SqlRuntimeError("fresh authority head changed before acceptance")
             finally:
                 connection.close()
@@ -910,25 +1220,20 @@ class SqlRuntimeAuthority:
             connection = connect(binding, self.broker, deadline=deadline)
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        "SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()"
-                    )
-                    user, database, branch, version = cursor.fetchone()
+                    sql = runtime_statements(cursor)
+                    user, database, branch, version = sql.identity()
                     if (
                         not user.startswith(route.principal + "@")
                         or database != binding["database"]
                         or branch != "main"
-                        or version != "2.3.5"
                     ):
                         raise SqlRuntimeError("fresh public observation principal mismatch")
-                    cursor.execute(
-                        "SELECT sequence,digest,accepted_until,lease_json,envelope_json,"
-                        "signer_fingerprint "
-                        "FROM hq_live_public_observations WHERE frame_id=%s "
-                        "AND holder_identity=%s AND epoch=%s",
-                        (route.frame_id, route.holder_identity, route.epoch),
+                    refuse_unsupported_dolt_version(
+                        version, SqlRuntimeError, "fresh public observation principal mismatch"
                     )
-                    current = cursor.fetchone()
+                    current = sql.public_observation(
+                        route.frame_id, route.holder_identity, route.epoch
+                    )
                     if current != expected or time.monotonic() >= deadline:
                         raise SqlRuntimeError("accepted observer receipt changed during read")
             finally:
@@ -946,23 +1251,18 @@ class SqlRuntimeAuthority:
             connection = connect(binding, self.broker, deadline=deadline)
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        "SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()"
-                    )
-                    user, database, branch, version = cursor.fetchone()
+                    sql = runtime_statements(cursor)
+                    user, database, branch, version = sql.identity()
                     if (
                         not user.startswith(binding["user"] + "@")
                         or database != binding["database"]
                         or branch != "main"
-                        or version != "2.3.5"
                     ):
                         raise SqlRuntimeError("fresh hive lease principal mismatch")
-                    cursor.execute(
-                        "SELECT revision,lease_json,request_id,request_sha256 "
-                        "FROM hq_live_hive_leases WHERE prefix=%s",
-                        (prefix,),
+                    refuse_unsupported_dolt_version(
+                        version, SqlRuntimeError, "fresh hive lease principal mismatch"
                     )
-                    if cursor.fetchone() != expected or time.monotonic() >= deadline:
+                    if sql.hive_lease(prefix) != expected or time.monotonic() >= deadline:
                         raise SqlRuntimeError("protected hive lease changed during read")
             finally:
                 connection.close()
@@ -1019,29 +1319,24 @@ class SqlRuntimeAuthority:
         try:
             binding = self.settings["runtime"]
             with connection.cursor() as cursor:
-                cursor.execute("SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()")
-                user, database, branch, version = cursor.fetchone()
+                sql = runtime_statements(cursor)
+                user, database, branch, version = sql.identity()
                 if (
                     not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or version != "2.3.5"
                 ):
                     raise SqlRuntimeError("frame composite endpoint identity mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "frame composite endpoint identity mismatch"
+                )
                 principal = user.split("@", 1)[0]
-                cursor.execute("START TRANSACTION")
-                cursor.execute("SELECT DOLT_HASHOF('HEAD')")
-                head = cursor.fetchone()[0]
+                sql.begin()
+                head = sql.head()
                 state, crossref, policies = self.verified_state_at(
-                    cursor, head, deadline=deadline, allow_expired=not enforce
+                    sql, head, deadline=deadline, allow_expired=not enforce
                 )
-                cursor.execute(
-                    "SELECT principal,frame_id,holder_identity,instance_ref,epoch,"
-                    "inbox_table,signer_fingerprint FROM hq_principal_registry AS OF %s "
-                    "WHERE principal=%s",
-                    (head, principal),
-                )
-                rows = cursor.fetchall()
+                rows = sql.route_at(head, principal)
                 if len(rows) != 1:
                     raise SqlRuntimeError("frame composite principal not provisioned")
                 route = PrincipalBinding(*rows[0])
@@ -1065,7 +1360,7 @@ class SqlRuntimeAuthority:
                 slot, record = matches[0]
                 if enforce:
                     snapshot, config_head = self.bound_config_at(
-                        cursor,
+                        sql,
                         crossref,
                         policies=policies,
                         valid_until=state["expires_at"],
@@ -1079,7 +1374,7 @@ class SqlRuntimeAuthority:
                             "frame composite policy differs from canonical catalog"
                         )
                 else:
-                    snapshot = self.load_latest_config_at(cursor, deadline=deadline)
+                    snapshot = self.load_latest_config_at(sql, deadline=deadline)
                     config_head = snapshot.commit_revision
                 session = None
                 if session_liveness:
@@ -1089,7 +1384,7 @@ class SqlRuntimeAuthority:
                     ):
                         raise SqlRuntimeError("invalid hive lease prefix")
                     session = self._session_observation(
-                        cursor, head, route, slot, record, prefix=session_prefix
+                        sql, head, route, slot, record, prefix=session_prefix
                     )
                 has_inbox = routed_to_inbox(route.inbox_table, principal, route.epoch)
                 if session is not None or signed and not has_inbox:
@@ -1100,38 +1395,23 @@ class SqlRuntimeAuthority:
                 elif signed:
                     # Signed liveness: this frame's own inbox (route-derived identifier,
                     # never sender-named), verified at read time. No receiver projection.
-                    cursor.execute(
-                        f"SELECT payload FROM {route.inbox_table} WHERE kind='heartbeat'"
-                    )
                     observation = newest_signed_heartbeat(
-                        cursor.fetchall(), route, record, now=self.clock()
+                        sql.inbox_heartbeats(route.inbox_table), route, record, now=self.clock()
                     )
                 else:
-                    cursor.execute(
-                        "SELECT sequence,digest,accepted_until,lease_json,envelope_json,"
-                        "signer_fingerprint "
-                        "FROM hq_live_public_observations WHERE frame_id=%s "
-                        "AND holder_identity=%s AND epoch=%s",
-                        (route.frame_id, route.holder_identity, route.epoch),
+                    observation = sql.public_observation(
+                        route.frame_id, route.holder_identity, route.epoch
                     )
-                    observation = cursor.fetchone()
                 if observation is not None and observation[5] != route.signer_fingerprint:
                     raise SqlRuntimeError("public observation signer differs from grant")
                 lease_row = None
                 if prefix is not None:
                     if not isinstance(prefix, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", prefix):
                         raise SqlRuntimeError("invalid hive lease prefix")
-                    cursor.execute(
-                        "SELECT revision,lease_json,request_id,request_sha256 "
-                        "FROM hq_live_hive_leases WHERE prefix=%s",
-                        (prefix,),
-                    )
-                    lease_row = cursor.fetchone()
+                    lease_row = sql.hive_lease(prefix)
                 evidence = None
                 if prefix is not None and hive_lease_epoch is not None:
-                    evidence = self._hive_lease_evidence(
-                        cursor, head, route, prefix, hive_lease_epoch
-                    )
+                    evidence = self._hive_lease_evidence(sql, head, route, prefix, hive_lease_epoch)
                 if time.monotonic() >= deadline:
                     raise SqlRuntimeError("frame composite deadline exceeded")
             connection.rollback()
@@ -1153,6 +1433,88 @@ class SqlRuntimeAuthority:
         finally:
             connection.close()
 
+    def read_peer_liveness(
+        self, frame: str, holder_identity: str, instance_ref: str, *, deadline=None, enforce=None
+    ):
+        """Another frame's hq-service liveness, AS OF the verified authority head (bh-gq3um).
+
+        Returns ``None`` when the grant's registry route is this host's OWN principal: the
+        caller then keeps the full eligibility composite for itself. Otherwise
+        ``(route, slot, record, row, policy)``: the frame's one current (active or candidate,
+        not retired) grant for ``holder_identity`` and ``instance_ref``, its one registry route
+        (holder, instance, epoch and key all match, as ``SqlRuntimeOperator.attested_releases``
+        finds it), and hq-service's ``hq_live_incarnations`` and ``hq_live_liveness_policy``
+        rows for that route (each ``None`` when absent).
+
+        Read-only, through the frame's existing ``SELECT ON <runtime>.*``; the same identity
+        pin, restore floor and head fence as :meth:`read_frame_composite`."""
+        if enforce is None:
+            enforce = hq_authority_enforce.enforced()
+        connection, deadline = self._open(deadline=deadline)
+        try:
+            binding = self.settings["runtime"]
+            with connection.cursor() as cursor:
+                sql = runtime_statements(cursor)
+                user, database, branch, version = sql.identity()
+                if (
+                    not user.startswith(binding["user"] + "@")
+                    or database != binding["database"]
+                    or branch != "main"
+                ):
+                    raise SqlRuntimeError("peer liveness endpoint identity mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "peer liveness endpoint identity mismatch"
+                )
+                own = user.split("@", 1)[0]
+                sql.begin()
+                head = sql.head()
+                state, _crossref, _policies = self.verified_state_at(
+                    sql, head, deadline=deadline, allow_expired=not enforce
+                )
+                entry = (state.get("frames") or {}).get(frame) or {}
+                matches = [
+                    (slot, entry[slot])
+                    for slot in ("active", "candidate")
+                    if entry.get(slot) is not None
+                    and entry[slot]["authority"]["holder_identity"] == holder_identity
+                    and entry[slot]["authority"]["instance_ref"] == instance_ref
+                ]
+                if len(matches) != 1 or matches[0][1]["state"] == "retired":
+                    raise SqlRuntimeError("peer frame has no current grant for this manifest")
+                slot, record = matches[0]
+                authority = record["authority"]
+                routes = [
+                    PrincipalBinding(*row)
+                    for row in sql.routes_for_frame_at(head, frame)
+                    if row[2] == authority["holder_identity"]
+                    and row[3] == authority["instance_ref"]
+                    and row[4] == authority["epoch"]
+                    and row[6] == authority["key_fingerprint"]
+                ]
+                if len(routes) != 1:
+                    raise SqlRuntimeError("peer frame registry route unavailable")
+                route = routes[0]
+                if route.principal == own:
+                    connection.rollback()
+                    return None
+                live, policy = None, None
+                present = sql.tables_present(("hq_live_incarnations", "hq_live_liveness_policy"))
+                if "hq_live_incarnations" in present:
+                    live = sql.live_incarnation(route.principal, route.epoch)
+                if "hq_live_liveness_policy" in present:
+                    policy = sql.live_liveness_policy()
+                if time.monotonic() >= deadline:
+                    raise SqlRuntimeError("peer liveness deadline exceeded")
+            connection.rollback()
+            self.fresh_runtime_head_fence(head, deadline=deadline)
+            return route, slot, record, live, policy
+        except SqlRuntimeError:
+            raise
+        except Exception:
+            raise SqlRuntimeError("peer frame liveness unavailable") from None
+        finally:
+            connection.close()
+
     @staticmethod
     def _session_observation(cursor, head, route, slot, record, *, prefix=None):
         """The data switch: ``None`` unless this incarnation's session tables exist, else the
@@ -1160,6 +1522,7 @@ class SqlRuntimeAuthority:
         from .hq_sql_session import SessionError, incarnation_switch, read_eligibility
 
         try:
+            cursor = runtime_statements(cursor)
             if incarnation_switch(cursor, route.principal, route.epoch) is None:
                 return None
             desired = record.get("desired", {})
@@ -1172,6 +1535,8 @@ class SqlRuntimeAuthority:
                 desired_profile=str(desired.get("profile", "")),
                 prefix=prefix,
                 candidate=slot == "candidate",
+                desired_release=desired.get("release"),
+                release_policy=desired.get("release_policy"),
             )
         except SessionError as exc:
             raise SqlRuntimeError(f"session liveness unavailable: {exc}") from None
@@ -1187,12 +1552,9 @@ class SqlRuntimeAuthority:
             raise SqlRuntimeError("invalid hive lease fence epoch")
         if not routed_to_inbox(route.inbox_table, route.principal, route.epoch):
             return HiveLeaseEvidence((), {}, None)
-        cursor.execute(
-            f"SELECT request_id,payload,payload_sha256 FROM {route.inbox_table} "
-            "WHERE kind='hive_lease'"
-        )
+        sql = runtime_statements(cursor)
         rows, revisions = [], set()
-        for request_id, payload, payload_sha in cursor.fetchall():
+        for request_id, payload, payload_sha in sql.inbox_proposals(route.inbox_table):
             body = _payload_bytes(payload)
             if body is None or len(body) > _MAX_HEARTBEAT_BYTES:
                 continue
@@ -1209,19 +1571,13 @@ class SqlRuntimeAuthority:
         if len(revisions) > MAX_PROPOSAL_REVISIONS:
             raise SqlRuntimeError("too many signed hive lease proposals at one fence epoch")
         policies_at = {
-            revision: self.signed_policies_at(cursor, head, revision)
-            for revision in sorted(revisions)
+            revision: self.signed_policies_at(sql, head, revision) for revision in sorted(revisions)
         }
         # The receiver's protected acceptance witness for this incarnation's registration,
         # through the frame's own grants (its inbox and the public results table): a result
         # binds the exact payload digest, so a rewritten inbox row cannot borrow it.
-        cursor.execute(
-            f"SELECT r.signer_fingerprint FROM {route.inbox_table} AS i "
-            "JOIN hq_live_results AS r ON r.request_id=i.request_id "
-            "AND r.request_sha256=i.payload_sha256 "
-            "WHERE i.kind='registration' AND r.status='accepted' AND r.principal=%s "
-            "AND r.frame_id=%s AND r.holder_identity=%s AND r.instance_ref=%s AND r.epoch=%s "
-            "AND r.signer_fingerprint=%s LIMIT 1",
+        registration = sql.registration_witness(
+            route.inbox_table,
             (
                 route.principal,
                 route.frame_id,
@@ -1231,39 +1587,58 @@ class SqlRuntimeAuthority:
                 route.signer_fingerprint,
             ),
         )
-        registration = cursor.fetchone()
         return HiveLeaseEvidence(
             tuple(rows), policies_at, registration[0] if registration else None
         )
+
+    def _require_runtime_identity(self, sql):
+        binding = self.settings["runtime"]
+        principal, database, branch, version = sql.identity()
+        if (
+            not principal.startswith(binding["user"] + "@")
+            or database != binding["database"]
+            or branch != "main"
+        ):
+            raise SqlRuntimeError("HQ runtime principal, database, branch or version mismatch")
+        refuse_unsupported_dolt_version(
+            version, SqlRuntimeError, "HQ runtime principal, database, branch or version mismatch"
+        )
+
+    def signature_report_at(self, cursor, revision):
+        """The signature verdict of the authority row AS OF `revision`, in either authority
+        mode (:func:`beadhive.hq_sql_signatures.authority_signature_report`): the check is
+        :meth:`_signed_authority_at` with ``verify=True``, never the mode's waiver of it."""
+        sql = runtime_statements(cursor)
+        row = sql.authority_signature_at(revision)
+        return authority_signature_report(
+            row[0] if row else None,
+            public_key=self.settings.get("runtime_operator_public_key"),
+            verify=lambda: self._signed_authority_at(sql, revision, verify=True),
+        )
+
+    def head_signature(self, revision, *, deadline=None):
+        """:meth:`signature_report_at` on this frame's own read connection."""
+        connection, deadline = self._open(deadline=deadline)
+        try:
+            with connection.cursor() as cursor:
+                timed = runtime_statements(_DeadlineCursor(cursor, deadline))
+                self._require_runtime_identity(timed)
+                timed.begin()
+                report = self.signature_report_at(timed, revision)
+            connection.rollback()
+            return report
+        finally:
+            connection.close()
 
     def load_state(self, *, deadline=None, allow_expired=False):
         """Return (authority commit, validated state, exact config cross-reference)."""
         connection, deadline = self._open(deadline=deadline)
         try:
-            binding = self.settings["runtime"]
             with connection.cursor() as cursor:
-
-                def execute(sql, params=None):
-                    if time.monotonic() >= deadline:
-                        raise SqlRuntimeError("HQ runtime operation deadline exceeded")
-                    cursor.execute(sql, params)
-                    if time.monotonic() >= deadline:
-                        raise SqlRuntimeError("HQ runtime operation deadline exceeded")
-
-                execute("SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()")
-                principal, database, branch, version = cursor.fetchone()
-                if (
-                    not principal.startswith(binding["user"] + "@")
-                    or database != binding["database"]
-                    or branch != "main"
-                    or version != "2.3.5"
-                ):
-                    raise SqlRuntimeError(
-                        "HQ runtime principal, database, branch or version mismatch"
-                    )
-                execute("START TRANSACTION")
-                execute("SELECT DOLT_HASHOF('HEAD')")
-                head = cursor.fetchone()[0]
+                timed = runtime_statements(_DeadlineCursor(cursor, deadline))
+                self._require_runtime_identity(timed)
+                timed.begin()
+                head = timed.head()
                 state, crossref, policies = self.verified_state_at(
                     cursor, head, deadline=deadline, allow_expired=allow_expired
                 )
@@ -1278,36 +1653,36 @@ class SqlRuntimeAuthority:
         finally:
             connection.close()
 
-    def load_frame_binding(self, *, expected_head: str, deadline=None) -> PrincipalBinding:
-        """Resolve a frame's table from the *authenticated* principal and committed registry."""
+    def load_frame_binding(self, *, expected_head: str | None, deadline=None) -> PrincipalBinding:
+        """Resolve a frame's table from the *authenticated* principal and committed registry.
+
+        ``expected_head=None`` reads the route at the current head without pinning it: only for
+        a routing question asked before any authority read (the beat's session-only probe,
+        bh-t8qw0), never for a write that must be fenced to the authority it verified.
+        """
         connection, deadline = self._open(deadline=deadline)
         try:
             binding = self.settings["runtime"]
             with connection.cursor() as cursor:
                 if time.monotonic() >= deadline:
                     raise SqlRuntimeError("HQ runtime operation deadline exceeded")
-                cursor.execute("SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()")
-                principal, database, branch, version = cursor.fetchone()
+                sql = runtime_statements(cursor)
+                principal, database, branch, version = sql.identity()
                 if (
                     not principal.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or version != "2.3.5"
                 ):
                     raise SqlRuntimeError("HQ frame principal or runtime endpoint mismatch")
-                principal_name = principal.split("@", 1)[0]
-                cursor.execute("START TRANSACTION")
-                cursor.execute("SELECT DOLT_HASHOF('HEAD')")
-                head = cursor.fetchone()[0]
-                if head != expected_head:
-                    raise SqlRuntimeError("HQ authority changed during frame binding")
-                cursor.execute(
-                    "SELECT principal,frame_id,holder_identity,instance_ref,epoch,"
-                    "inbox_table,signer_fingerprint FROM hq_principal_registry AS OF %s "
-                    "WHERE principal=%s",
-                    (head, principal_name),
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "HQ frame principal or runtime endpoint mismatch"
                 )
-                rows = cursor.fetchall()
+                principal_name = principal.split("@", 1)[0]
+                sql.begin()
+                head = sql.head()
+                if expected_head is not None and head != expected_head:
+                    raise SqlRuntimeError("HQ authority changed during frame binding")
+                rows = sql.route_at(head, principal_name)
                 if len(rows) != 1:
                     raise SqlRuntimeError("authenticated frame principal is not provisioned")
                 selected = PrincipalBinding(*rows[0])
@@ -1355,28 +1730,26 @@ class SqlRuntimeAuthority:
         crossed_commit = False
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()")
-                principal, database, branch, version = cursor.fetchone()
+                sql = runtime_statements(cursor)
+                principal, database, branch, version = sql.identity()
                 expected = self.settings["runtime"]
                 if (
                     principal.split("@", 1)[0] != binding.principal
                     or not principal.startswith(expected["user"] + "@")
                     or database != expected["database"]
                     or branch != "main"
-                    or version != "2.3.5"
                 ):
                     raise SqlRuntimeError("frame inbox principal or endpoint mismatch")
-                cursor.execute("START TRANSACTION")
-                cursor.execute("SELECT DOLT_HASHOF('HEAD')")
-                if cursor.fetchone()[0] != expected_head:
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "frame inbox principal or endpoint mismatch"
+                )
+                sql.begin()
+                if sql.head() != expected_head:
                     raise SqlRuntimeError("HQ authority changed before evidence publication")
                 if time.monotonic() >= deadline:
                     raise SqlRuntimeError("HQ runtime operation deadline exceeded")
-                cursor.execute(
-                    f"INSERT INTO {binding.inbox_table} "
-                    "(request_id,kind,payload,payload_sha256,created_at) "
-                    "VALUES (%s,%s,%s,%s,%s)",
-                    (request_id, kind, body, digest, self.clock()),
+                sql.insert_inbox(
+                    binding.inbox_table, (request_id, kind, body, digest, self.clock())
                 )
                 crossed_commit = True
                 connection.commit()
@@ -1412,24 +1785,20 @@ class SqlRuntimeAuthority:
         connection, deadline = self._open(deadline=deadline)
         try:
             with connection.cursor() as cursor:
-                cursor.execute("SELECT CURRENT_USER(),DATABASE(),ACTIVE_BRANCH(),DOLT_VERSION()")
-                user, database, branch, version = cursor.fetchone()
+                sql = runtime_statements(cursor)
+                user, database, branch, version = sql.identity()
                 binding = self.settings["runtime"]
                 if (
                     user.split("@", 1)[0] != principal.principal
                     or not user.startswith(binding["user"] + "@")
                     or database != binding["database"]
                     or branch != "main"
-                    or version != "2.3.5"
                 ):
                     raise SqlRuntimeError("public result principal or endpoint mismatch")
-                cursor.execute(
-                    "SELECT request_sha256,principal,frame_id,holder_identity,instance_ref,"
-                    "epoch,audience,signer_fingerprint,expected_revision,result_revision,status "
-                    "FROM hq_live_results WHERE request_id=%s",
-                    (request_id,),
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "public result principal or endpoint mismatch"
                 )
-                row = cursor.fetchone()
+                row = sql.result(request_id)
                 if row is None:
                     if time.monotonic() >= deadline:
                         raise SqlRuntimeDeadline("public result deadline exceeded")

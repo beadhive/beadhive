@@ -38,7 +38,7 @@ def _candidate(tmp_path: Path, *, metadata: object, flake_version: str = "1.3.0"
 
 
 def test_current_release_candidate_is_channel_eligible() -> None:
-    assert POLICY.check(ROOT) == "1.3.0"
+    assert POLICY.check(ROOT) == "1.3.4"
 
 
 @pytest.mark.parametrize("version", ["1.2.99", "1.3.0-rc.1", "dev", ""])

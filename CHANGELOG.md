@@ -13,6 +13,1021 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.44.4 (2026-12-04)
+
+### Fix
+
+- **hq**: refuse an unsigned api authority with the trusted-pin text even without an operator key
+- **hq**: judge session-evidence freshness by server time in the SQL reader guard
+
+## v0.44.3 (2026-12-04)
+
+### Fix
+
+- **hq**: let a host pinned trusted learn a key-less trusted fleet on the api route
+- **hq**: name the trusted pin when a signed api host refuses an unsigned authority
+- **hq**: show other frames fresh in host list from hq-service liveness
+- **hq**: attest a service-route frame's release and require fresh session evidence
+- **heartbeat**: point a non-admitted release refusal at the rotation runbook
+
+## v0.44.2 (2026-12-04)
+
+### Fix
+
+- **hq**: take a frame's principal from hq-service and honour principals_kept on rebind
+
+## v0.44.1 (2026-12-03)
+
+### Fix
+
+- **hq**: fleet config publish names the consequence and exact rebind commands
+
+## v0.44.0 (2026-12-03)
+
+### Feat
+
+- **release**: repack dist archives into Homebrew bottles
+- **release**: the standalone installer installs bh to ~/.beadhive/bin
+- **release**: build, attest, verify and publish every artifact family, with a rehearsal mode
+- **release**: release-assets.py checks the release's exact artifact set and auditwheel's tag
+- **release**: platform-wheel.py refuses a macOS tag older than the binary's minimum
+- **dist**: platform wheels repacked from the pure wheel with the Rust bh, and `just wheels`
+- **dist**: python -m entry points for every command the shim runs
+- **dist**: the shim runs the payload by module, and finds its own environment in the wheel channel
+- **release**: bh release learns the Cargo workspace and the artifact set
+- **setup**: detect a duplicate bh on PATH in setup check and doctor
+- **dist**: tested spawn-and-wait with kill-only signal forwarding and a loop guard that survives spawn
+- **dist**: acquire uv for the payload from a hash-pinned first-run download
+- **dist**: install and check the payload per version with a stamp, four refusals and a first-run lock
+- **dist**: the beadhive crate, a multicall bh binary that forwards to the Python payload
+- **dist**: add the Cargo workspace with Decision 10 conventions
+- **catalog**: ship the wire release in the wheel so the payload can report it
+
+### Fix
+
+- **release**: the checksum-list check skips dist's trailing empty line and wants exactly 3 archives
+- **release**: an exact checksum list, source-ref verification and no curl-piped rustup
+- **hq**: the release catalog imports the pure wheel when PyPI lists platform wheels
+- **release**: the bump receipt requires server.json to name the new version
+- **dist**: compile the wheel test helper Env::python on Unix only
+- **dist**: the wheel channel needs a RECORD that owns the shim, and runs the owner's Python minor
+- **release**: recognise the real bump file set and a Cargo-only preview
+- **doctor**: report a non-warning duplicate bh in the Install section
+- **setup**: make the duplicate-bh scan read-only and crash-proof
+- **release**: sync mode no longer compares the previous HEAD tag
+- **dist**: hold stdin while waiting for a signalled probe, start the forwarder before the child
+- **dist**: make the payload install crash-safe and hold its lock through uv
+- **dist**: drop the shim loop guard at payload startup and classify payload/
+- **dist**: make the shim tests ETXTBSY-proof and name the shim in the loop refusal
+- **dist**: stop the shim exec'ing itself, skip non-executables and tighten build checks
+- **build**: run cargo-deny directly in rust-deny and correct the mise pin comments
+- **validation**: prefer the mise-pinned cargo-deny and address review nits
+- **validation**: make the rust recipes find their toolchain and honour the grant first
+- **catalog**: leave editable builds unstamped and clean up the staging dir
+
+### Refactor
+
+- **dist**: make uv a prerequisite and put the self-download behind uv-download
+
+### Perf
+
+- **dist**: a G1 quiet-host case for warm shim overhead in both channels
+
+## v0.43.0 (2026-12-02)
+
+### BREAKING CHANGE
+
+- Intel macOS is no longer supported.
+
+### Feat
+
+- **plugins**: a stdlib-only beadhive-plugin-sdk package for bh-plugin/1 plugins
+- **plugins**: the Python host side of bh-plugin/1, off by default (bh-icjn2i)
+- **plugins**: record bh-plugin/1 conformance fixtures and settle its three open rules
+- **setup**: drop Intel macOS support — setup check and the setup guide refuse it
+- **plugins**: publish the bh-plugin/1 contract in wire release 2.39.0
+
+### Fix
+
+- **validation**: make attest-rust fail when it cannot run and honour the grant
+- **plugins**: a provider's own wire error is a typed error, never invalid params
+- **plugins**: classify SDK failures by whether the provider ran, and fence stdin
+- **plugins**: match the home-stop rule to its docs and stop a 120 s test (bh-icjn2i)
+- **plugins**: walk the whole plugin path for symlinks, secure-path style (bh-icjn2i)
+- **plugins**: malformed errors, overflow uid and link holders in the process host (bh-icjn2i)
+- **plugins**: close the remaining review gaps in the process host (bh-icjn2i)
+- **plugins**: harden the process host after review (bh-icjn2i)
+- **plugins**: make bh-plugin/1 full duplex, coalesce credit and refuse an unnamed bytes path
+- **setup**: ignore a stale unsupported-platform cache and point back to setup check
+- **setup**: tell Rosetta users the real remedy and surface the platform at the gate
+- **plugins**: refuse port signatures and defaults the payload generator cannot publish
+
+### Perf
+
+- **plugins**: compose the bh plugin groups only for bh plugin, not for every command
+- **cli**: cache the work leaf inventory per process
+- **cli**: run every bh work leaf on a work-only command tree
+- **config**: import the HQ document validator on first validation
+
+## v0.42.6 (2026-12-01)
+
+### Fix
+
+- **deps**: raise the mcp floor to 1.27.2 and make the dependency guard fail closed
+- **deps**: declare the five transitively-resolved modules and guard against recurrence
+- **work**: commit inline and start the background push child safely
+
+### Perf
+
+- **validation**: parse each run manifest once per selective validation
+- **work**: let assign and submit push bead state in the background
+
+## v0.42.5 (2026-11-30)
+
+### Fix
+
+- **hq**: test the plane's kept-principal record and tighten the review wording (bh-witi14)
+- **hq**: report ambiguous registry rows and remind that a SQL-only rebind keeps the provisioned principal (bh-witi14)
+
+## v0.42.4 (2026-11-30)
+
+### Fix
+
+- **hq**: allow a SQL-route frame rebind in an SQL-only fleet; keep the provisioned principal
+
+## v0.42.3 (2026-11-30)
+
+### Fix
+
+- **hq**: judge each rebound slot by its own revision and report the rename on apply
+- **hq**: refuse a frame rebind that would orphan the frame's route, show both principals
+
+## v0.42.2 (2026-11-30)
+
+### Fix
+
+- **host**: say so when git workspace update was held for archive candidates
+- **host**: publish a registration on its own; provision lists and refuses archive candidates
+
+## v0.42.1 (2026-11-29)
+
+### Feat
+
+- **hq**: accept Dolt 2.7.7 at the HQ SQL identity checks, keep 2.3.5
+
+### Fix
+
+- **hq**: name the refused Dolt server version at every identity check (bh-arwla)
+
+## v0.42.0 (2026-11-29)
+
+### Feat
+
+- **runtime**: optional Gas City runtime package, tmux sessions host loop seats (bh-1kvun)
+- **config**: checked host and per-hive settings for third-party plugins (bh-ztn8n)
+- **runtime**: a seat manager that outside runtimes launch to run a loop-scheduled seat
+- **hq**: publish the signed registration on hq.route api (bh-igd1m)
+- **guard**: name the writer's incarnation state and its recovery in the fence refusal
+- **fleet**: name the writer placements an incarnation change leaves behind
+- **hq**: report whether the head is signed in authority status
+- **host**: add read-only `bh host release-check` to ask before switching a frame
+
+### Fix
+
+- **runtime**: end a started Gas City turn only once its process is gone
+- **runtime**: end Gas City turns whose seat manager never starts
+- **toolchain**: stop advising bd from HEAD
+- **test**: keep plugin-settings and runtime tests independent of installed workspace plugins
+- **runtime**: refuse a missing seat program before claiming a bead (bh-hywm7)
+- **runtime**: a broken conformance hive invalidates the run
+- **runtime**: conformance kit fails a runtime that never records a result
+- **toolchain**: point Dolt template and advice at 2.3.5 (bh-ya8hk)
+- **hq**: allow-listed read errors and a truthful hq publish step (bh-igd1m review)
+- **fleet**: never print a placement read failure's raw message
+- **guard**: bound the refusal's HQ status read and say what it reads
+- **guard**: parse bd's real global flags so none can hide a write
+- **guard**: apply the writer fence on every bd write path through bh
+- **lease**: let --force reach the takeover path; refuse it up front on hq.route api
+- **hq**: show proposed_spec and current_spec in release-policy plans
+- **heartbeat**: print the real session failure and refusal code, secret-free
+
+### Refactor
+
+- **localloop**: share the seat launch plan and its journal records
+- **hq**: one supported-Dolt-version check for HQ SQL identity fences (bh-bwo53)
+- **cli**: register bh bd from one module both trees can import
+- **fleet**: keep writer_placement free of bh imports
+- **heartbeat**: name the beat's release admission rules so they can be shared
+
+### Perf
+
+- **config**: restore recording provenance layers in one pass
+- **hq**: hash a shared server/client interpreter once per policy check
+- **config**: validate an empty settings layer once per process
+- **config**: record provenance layers in one pass
+- **config**: reuse env settings while the environment is unchanged
+- **contracts**: skip repeated canonical checks of identical payloads
+- **wire**: reuse a catalog validation pass for identical bytes
+- **contracts**: read gateway declarations once per inventory build
+- **cli**: give bh bd a fast startup path without the full command tree
+- **wire**: reuse a passed check_schema for byte-identical schema content
+
+## v0.41.0 (2026-11-26)
+
+### Feat
+
+- **runtime**: add LocalRuntime.run_for read accessor for a handle's run
+- **runtime**: conformance-kit loop probe over BeadHive's real loop
+- **runtime**: persist adoptable runtime handles and adopt live sessions on restart
+- **runtime**: LocalLoop drives every seat through runtime.schedule/observe
+- **runtime**: work.runtime syntax-only at load; beadhive.runtimes entry points (bh-igvro, bh-a68gk)
+- **dispatch**: work.dispatch.loop bh|gc with delegated status and owner-naming refusals
+- **runtime**: beadhive.runtime.conformance contract kit for third-party runtimes
+- **runtime**: bead-metadata outcome sink for non-child seat sessions
+- **runtime**: call on_gate_resolved from the loop's gate pass with a GateResolution
+- **runtime**: name-keyed work.runtime registry mirroring claim_authority
+- **config**: hq.path key relocates HQ and its adjacent state out of BH_HOME
+
+### Fix
+
+- **demos**: port both operator demos to the runtime seam
+- **config**: report the work.runtime syntax message at load, quiet the runtime load log
+- **bd**: accept dev builds at the claim floor via one shared version rule
+- **runtime**: refuse to adopt a handle whose claim lease has expired
+- **runtime**: keep the cap's failed answer; never write a harvested cause twice
+- **runtime**: conformance kit runs without pytest (lazy suite import)
+- **hq**: read an unheld empty api hive lease as no lease
+- **runtime**: write a terminated-by-signal outcome record in the bead sink
+- **doctor**: render delegated (loop: gc) dispatch state instead of healthy
+- **runtime**: exclude the kit-only sink round trip from the conformance verdict
+- **dispatch**: fail closed when releasing a gc-owned claim fails
+- **dispatch**: skip dispatch-owner:gc members on the atomic and epic next routes
+- **runtime**: keep the runtime name registry and gate watcher boundary-clean
+- **registry**: suppress hub prune on malformed fleet entries and surface skips
+- **registry**: adopt entry_triplet at the remaining raw fleet-entry index sites
+- **dispatch**: fail clean on a triplet-less entry for enable/disable/logs/runs --hive
+- **dispatch**: render an error row for single-hive status on a triplet-less entry
+- **dispatch**: render an error row for triplet-less fleet entries
+- **config**: read hq.path without a layered load; refresh config ledgers
+- **host**: print status/stop/start recovery ladder when beads start is refused
+- **claim**: refuse an old bd cleanly instead of a raw BdTooOldError traceback
+- **claim**: conform to bd atomic --claim; drop not-a-CAS assumptions
+
+### Refactor
+
+- **runtime**: move the protocol surface to a leaf module, breaking the localloop cycle
+- **runtime**: LocalRuntime reaches loop launch and harvest parity
+- **registry**: entry_triplet at the registry core and mutating fleet-entry sites
+- **registry**: adopt entry_triplet at the remaining raw fleet-entry index sites
+- **runtime**: make beadhive.runtime a package
+
+## v0.40.5 (2026-11-24)
+
+### Feat
+
+- **hq**: signed admission and can_sign operator plans for hq-service v0.1.4
+
+## v0.40.4 (2026-11-24)
+
+### Fix
+
+- **hq**: skip the Gateway wrong-kind 403 on the route=api join's other seat's half
+
+## v0.40.3 (2026-11-23)
+
+### Fix
+
+- **hq**: publish a route=api host manifest with its rebind in one signed operator step
+- **config**: strip fleet-only host keys when hq.route switches to api
+- **host**: withdraw an unserved manifest on route=api and report publish status in host init
+
+## v0.40.2 (2026-11-23)
+
+### Fix
+
+- **hq**: stop reporting a false history fork when the floor is >64 commits behind
+
+## v0.40.1 (2026-11-23)
+
+### Fix
+
+- **hq**: present mTLS client cert via one SSLContext in adapter_from_config
+
+## v0.40.0 (2026-11-21)
+
+### Feat
+
+- **host**: host init publishes frame_id, instance_ref, release and capabilities so a route=api frame can join (bh-6se58.3)
+- **hq**: SQL plane retirement guard - HQ SQL openers warn on route=api
+- **hq**: route operator rebind, release-policy and release-catalog import/verify through hq-service on route=api (bh-lejfy)
+- **hq**: hive-lease claim, renew, release and packup through the port on route=api (bh-h9dn1)
+- **hq**: api eligibility, config and hive-lease reads bound to the signed authority (bh-h9dn1)
+- **hq**: join and provisioning through the HQ port on route=api (bh-obhfx)
+- **hq**: frame liveness on route=api with no SQL frame runtime (bh-65s71)
+- **hq**: control_plane() and attach_fleet_config honor hq.route; api-backed plane for route=api (bh-e437a)
+- **hq**: verify authority signature and restore floor on route=api reads
+
+### Fix
+
+- **host**: require beadyard_id on every api route resolution (bh-wyofx)
+- **test**: build the frame-bridge wheel against the real uv cache (bh-bj5yy)
+- **hq**: re-sync the api adapter and plane shapes with hq-service v0.1.0 (bh-21vpt)
+
+## v0.39.0 (2026-11-19)
+
+### Feat
+
+- **hq-service**: order renew before evidence and add a default-off session dual-write flag (bh-a3369)
+- **hq-service**: route session renew and conformance evidence through the HQ port behind hq.session_via_port (bh-osom7)
+- **hq-service**: wire the frame beat source and signing key into the api adapter (bh-1bsvh)
+- **hq-service**: post session evidence in the shape hq-service accepts (bh-xtznm)
+- **hq-config**: publish canonical fleet.json beside fleet.yaml in the SQL config store (bh-vrqne)
+- **hq-service**: send a frame-signed canonical FrameLease on session renew (bh-nqr4b)
+- **hq**: send the provisional D3 admission intent from the hq-service adapter (bh-exm7k)
+- **wire**: publish wire 2.33.0 for local-only hives and allow their parameters in the compat gate (bh-sj2bf)
+- **doctor**: report registered hives that are unpublished and not local-only (bh-sj2bf)
+- **host**: bh host retire refuses while the host owns local-only hives (bh-sj2bf)
+- **hive**: local-only onboard, bh hive replicate and bh hive repair --local-only (bh-sj2bf)
+- **hive**: MIN_LOCAL_ONLY_READER rollout floor for local_only writers (bh-sj2bf)
+- **lease**: only a local-only hive's owner may lease or claim it (bh-sj2bf)
+- **heartbeat**: hives-ready skips local-only hives owned by another host (bh-sj2bf)
+- **config**: managed_repos[].local_only marker and registry helpers (bh-sj2bf)
+- **hq-port**: register_incarnation takes a per-call login_secret callable (bh-l3ne7)
+- **onboard**: tri-state push-access probe; refuse when access cannot be confirmed (bh-9eua2)
+- **hq**: private history read, stateless read_result, deadlines on config publication (bh-ygm4s)
+- **hq**: SQL adapter behind the HQ lifecycle port, registered as the default route (bh-v3dyp)
+- **onboard**: bootstrap a replica on a busy executor without stopping other bd servers (bh-pjhwe)
+- **hq**: add the hq-service adapter over the Gateway hq plane and hq.route selection
+
+### Fix
+
+- **hq-service**: own a monotonic renew seq locally and resend unanswered beats byte for byte (bh-1bsvh)
+- **worktrees**: keep macOS default root out of purged $TMPDIR and repair gutted worktrees (bh-uwlsw)
+- **heartbeat**: remeasure a failed hive before publishing hives-ready and log failures locally (bh-7akxs)
+- **hive-ready**: resolve .beads and claude settings against the probed repo root (bh-9grrq)
+- **hive**: local-only review fixes - retire decorator, tri-state origin probe, replicate rollback and recovery, fail-closed legacy guards (bh-sj2bf)
+- **onboard**: bootstrap furnished hives with tracked dolt.shared-server on a busy executor (bh-jktzj)
+- **hq**: map receiver, placement, probe, schema, signature and enforcement errors in the SQL adapter (bh-kmnww)
+- **hq**: report 5xx on non-idempotent hq-service writes as outcome-unknown (bh-y5qnx)
+- **hq**: refuse a signer-returned unsigned marker on an enforced host (bh-v3dyp)
+- **hq**: refuse with a version-mismatch reason when the binding predates the authority state
+- **hq**: refusals surface the underlying validation error
+
+### Refactor
+
+- **hq**: grant rules as a pure function and a typed AdmissionRequest on the HQ port (bh-exm7k)
+
+## v0.38.0 (2026-11-14)
+
+### Feat
+
+- **wire**: publish wire 2.32.0 for the backfill decide --select parameters and allow them in the compat gate (bh-espkv)
+- **backfill**: document decide --select and backfill.decisions.select_max (#162)
+- **backfill**: bh backfill decide --select records one decision for many units (#162)
+- **backfill**: the merge fallback never releases an operator decision (#154)
+- **backfill**: hidden-commit reporting, opt-in merge fallback and commit-based merge identity (#154)
+- **backfill**: doc attachment cap, rename guard, candidate ranking and opt-in own-add tier (#157)
+- **backfill**: merge-unit titles, merge types, merge_types and branch-sync noise (#154)
+- **backfill**: git reader exclude_revs boundary, tag scope and filters, explicit since_date (#159)
+
+## v0.37.1 (2026-11-14)
+
+### Fix
+
+- **backfill**: stamp a configurable priority (default 2) on every bead a create-mode apply makes (bh-ohzms)
+- **backfill**: write edge targets before the beads that reference them in an apply (bh-dvb8s)
+
+## v0.37.0 (2026-11-13)
+
+### Feat
+
+- **backfill**: append in_progress and close transitions to open backfilled beads (bh-1vkff.3)
+- **backfill**: per-unit operator decisions recorded in the bead store and honoured by re-runs (bh-2sicb)
+- **backfill**: per-hive backfill config via backfill.hives.<prefix>
+- **backfill**: take a created doc bead's status from the doc (bh-f4t6r)
+- **backfill**: exclude patterns for the docs and planning readers (bh-pieo5)
+
+### Fix
+
+- **backfill**: a docs-only propose run skips units with no evidence moment (bh-uysl1)
+- **backfill**: collapse roadmap names that resolve to one file (bh-29lke)
+- **backfill**: report and revive the beads a failed create apply retires
+- **backfill**: use default_factory for Mapping field defaults so bh loads on Python 3.11
+
+## v0.36.0 (2026-11-12)
+
+### Feat
+
+- **backfill**: run the created-bead gap fill after bh backfill history apply
+- **backfill**: build the history pipeline on HistoryPass and backfill_create
+- **backfill**: HistoryPass takes the B5 runtime (judge, prior, cost preview)
+- **backfill**: bh backfill history / collate / view with history config models
+- **backfill**: timeline gapfill scoped to beads created by a backfill run
+- **backfill**: create mode needs no new_threshold; document converged-run reporting
+- **backfill**: create-mode options for a hive (origin:backfill, identity triplet, explicit prefix)
+- **backfill**: history pass collates and projects units, with opt-in create mode
+- **beadlog-sources**: align projector source labels with the existing corpus
+- **beadlog-sources**: project collation units to proposed BeadLog events
+- **beadlog-sources**: planning reader with PlanningFormat port, GSD and roadmap adapters
+- **beadlog-sources**: normalize doc status, date, owner and supersedes
+- **tracker-github**: snapshot fetch and github source reader
+- **backfill**: LedgerDirectory adapters for bd routes and the hive registry
+- **beadlog-sources**: HTML DocFormat adapter and HTML layout presets
+- **beadlog-sources**: docs reader with DocFormat port and markdown adapter
+- **beadlog-sources**: git reader for commits, merges and tags as change and release-marker artifacts
+- **backfill**: read the B5 collation verdict shape in backfill verdicts
+- **backfill**: bh backfill verdicts reviews recorded judge verdicts
+- **backfill**: bh backfill judge setup (extra, secret-store key, probe)
+- **beadlog-sources**: collate B5 identifies units against the baseline
+- **beadlog-sources**: collate B6 derives unit status, dates and status conflicts
+- **beadlog-sources**: collate B4 attaches design records to work units
+- **beadlog-sources**: record effective collate options in bdlg.collation/1
+- **beadlog-sources**: collate B3 clusters artifacts into work units and area epics
+- **beadlog-sources**: collate B1+B2 indexes and reference resolution
+- **beadlog-sources**: LedgerDirectory port for cross-ledger bead-id resolution
+- **beadlog-sources**: SourceReader port, beadlog.readers registry with built-in fallback
+- **beadlog-sources**: Artifact/Ref evidence model and bdlg.evidence/1 corpus (bh-ed0t3)
+
+### Fix
+
+- **beadlog-sources**: B5 treats a unit with no baseline candidate as NEW (derived)
+- **impact**: map the create-mode root test to the backfill libraries
+- **intake**: key the epic-child report role on binding and intake disposition, not origin:
+- **beadlog-sources**: keep roadmap plan-item keys stable across incidental edits
+- **beadlog-sources**: keep "superseded by" out of supersedes
+- **backfill**: register the ledger adapter tests for beadlog-sources impact
+- **backfill**: make judge setup install opt-in via --install
+- **beadlog-sources**: B5 verdicts mint no labels
+- **beadlog-sources**: make the B6 clock conflict rules opt-in
+- **hq**: keep session provisioning additive at an unchanged authority sequence
+- **onboard**: publish the bead database before registering the hive fleet-wide
+- **conformance**: skip hives whose frame_policy excludes this frame in hives-ready
+- **beadlog-sources**: version-stable evidence ids and day-precision declared dates (bh-ed0t3)
+- **beadlog-sources**: require an explicit id_prefix for minted ids; drop modal_prefix
+
+### Refactor
+
+- **beadlog-sources**: read the docs strategy's back-ref lines through the shared docs parser
+- **beadlog-sources**: read the git-commits strategy's history through the git reader
+- **beadlog-sources**: read the planning strategy's GSD tree through the reader's adapter
+- **beadlog-sources**: use shared tokens and record token_mode in git reader
+- **beadlog-sources**: share bead-token recognition and record token_mode
+
+## v0.35.11 (2026-11-11)
+
+### Fix
+
+- **intake**: add work delivery sweep to find and clear a stray delivery value
+- **doctor**: report closed-report end states and stray deliveries in intake_reports
+- **intake**: scan closed reports for an open issue and an abandoned completion notice
+- **work**: epic landing never plain-closes a bound adopted report
+
+## v0.35.10 (2026-11-11)
+
+### Fix
+
+- **intake**: backfill-close recovers tracked reports closed locally while their issue is open
+- **intake**: completion drafts the milestone reply with an issue close before a bound report closes
+- **intake**: triage apply drafts the reply of a tracked or new proposal
+- **intake**: labels sync includes closed reports whose issue is still open
+
+## v0.35.9 (2026-11-10)
+
+### Fix
+
+- **validation**: self-heal a lost verdict pointer from its completed-green run manifest (#89)
+- **work**: open or adopt the PR at a gh:pr submit and gate on its number
+- **bd-cli**: pass --await-id through the gate_create route
+- **work**: count only first-parent commits over base in the submit history guard
+- **work**: land and mark-landed close a bead whatever its assignee seat
+- **escalate**: title from the first line, full message as the description, bd errors intact
+
+## v0.35.8 (2026-11-10)
+
+### Fix
+
+- **config**: regenerate the config schema, contract inventory and structural metrics for the pace keys
+- **intake**: wire the write pacer per send command, the two pace keys and the SIGINT stop at the composition roots
+- **intake**: pace every outbox write request through a host ledger and stop the batch on a rate limit, the hour, an interrupt or an error
+- **tracker-github**: give the adapter's transport a write gate and a wait observer for the host's pacer
+- **cli**: configure logging in the root callback so the intake fast path renders every record
+- **cli**: run the outbox, thread and labels verbs without importing the full command tree
+- **hq**: make the authority-expiry recheck interval configurable
+- **intake**: report measured per-phase timings in the batch verbs' --json
+- **intake**: take each report's binding from the outbox listing in send-approved
+- **tracker-github**: read the org issue-field definitions once per command
+- **tracker-github**: reuse one HTTP client per command for the outbox sends
+
+### Refactor
+
+- **cli**: move the root callback into cli_root and the intake handlers into work_intake_cli
+
+## v0.35.7 (2026-11-10)
+
+### Fix
+
+- **deps**: allow typer 0.29 (typer>=0.12,<0.30)
+- **cli**: parse duration flags with typer's public parser=
+
+## v0.35.6 (2026-11-10)
+
+### Fix
+
+- **deps**: cap typer below 0.29
+
+## v0.35.5 (2026-11-10)
+
+### Fix
+
+- **run**: opt-in per-invocation GitHub token cache, default off
+- **intake**: one store read per hold and one hold per report in the batches
+- **config**: drop two repeated reads from every one-shot command
+- **intake**: one host evaluation per intake lock hold
+- **hq**: memoize the pure parts of a frame-eligibility read
+- **kernel**: parse the CLI declaration tables once per catalog build
+- **intake**: draft a reopen only through the explicit bh work outbox reopen verb
+- **intake**: send an issue.reopen before the reply that explains a corrected close
+- **tracker**: add the issue.reopen write operation and IssueReopener to the port and GitHub adapter
+- **intake**: a duplicate-of writes no delivery and rejected reports get no milestones
+
+## v0.35.4 (2026-11-09)
+
+### Fix
+
+- **beads-client**: accept any bd >=1.3.0,<2 instead of exactly 1.3.0
+
+## v0.35.3 (2026-11-06)
+
+### Fix
+
+- **intake**: outbox-id index, one-listing scans and a one-process send-approved batch
+- **run**: read gh auth token first and probe gh auth status only on failure
+- **config**: load the effective config once per one-shot invocation
+- **work**: show and send the issue type and field changes in labels sync, review and outbox
+- **intake**: project the issue type and Priority field beside the bh: labels
+- **tracker-github**: set an issue's type and field values behind their own switches
+- **tracker**: add the issue.type and issue.fields operations to the port
+- **intake**: resolve every #N a reply mentions at triage check and relate bound reports
+- **intake**: close a duplicate-of report as duplicate of its canonical's issue
+- **tracker**: close a duplicate as duplicate of its canonical issue
+- **work**: add bh work outbox backfill-close and the close kind to outbox approve and send
+- **intake**: close the issue after the reply and labels for fixed, reject and duplicate outcomes
+- **tracker-github**: close an issue with its reason behind write.issue_close.enabled
+- **tracker**: add the issue.close write operation and IssueCloser to the port
+
+## v0.35.2 (2026-11-06)
+
+### Fix
+
+- **packaging**: cap hishel<2 in beadhive[github]
+
+## v0.35.1 (2026-11-05)
+
+### Fix
+
+- **intake**: wake a needs-info round only on reporter comments after its read
+- **intake**: finish half-done triage applies, read-aware needs-info and report owners in checks
+
+## v0.35.0 (2026-11-05)
+
+### Feat
+
+- **work**: publish bh work labels and triage in wire 2.22.0 and update the count and digest tests
+- **work**: add the bh work labels and bh work triage verb groups
+- **intake**: opt-in label refresh on disposition, link and milestone transitions
+- **intake**: propose, review and apply-reviewed over stored proposals
+- **intake**: LabelProjection service with fresh-label sync, define and batch-digest approval
+- **intake**: review packets with full threads, global index and correction metrics
+- **intake**: duplicate clusters and cluster-aware review batches
+- **tracker-github**: labels.read and labels.define with a 204-aware write seam
+- **config**: tracker-github labels flags and the intake.external.labels projection section
+- **intake**: deterministic pre-apply proposal checks and a RepoFacts port (ancestry, computed fix version, changed paths)
+- **intake**: proposal store on the report store port (CLI and API stores, memory store, conformance cases)
+- **testing**: MemoryTracker and MemoryWorld support labels.read and labels.define, with conformance cases
+- **intake**: registry-derived label catalog and desired-state projection
+- **intake**: labels outbox record type with its own supersede group
+- **tracker**: add labels.read and labels.define operations, LabelDefinition and repo-scoped write grants to the port
+- **intake**: intake.proposal document with review verdicts, status machine and fail-closed codec
+
+### Fix
+
+- **tracker-github**: implement LabelPruner.delete_labels and bind it in the root narrowing view
+- **test**: configure an owned prefix in the label-flags parse test
+
+## v0.34.0 (2026-11-04)
+
+### Feat
+
+- **work**: add bh work investigate in wire 2.21.0 and list both links in thread show
+- **intake**: add an investigates relation for reproduction work that never fires delivery milestones
+- **work**: draft the started milestone from the claim hook and add delivery notices in wire 2.21.0
+- **intake**: draft started, blocked and deprioritised milestones, drafts only
+- **tracker**: define the port's one marker join and post through it from the GitHub adapter
+- **work**: add bh work needs-info and wake behind default-off switches in wire 2.21.0
+- **intake**: add intake:needs-info with wake-on-reply, and catch late links up on merged work
+- **work**: add bh work thread show, ingest and considered, and cut wire 2.21.0
+- **intake**: wire the outbox sender from the tracker plugin binding
+- **tracker**: add the optional MarkerCodec port protocol and pass it through the bound adapter
+
+### Fix
+
+- **intake**: render, leak-check and digest the outbox comment over the posted bytes
+
+## v0.33.1 (2026-11-04)
+
+### Fix
+
+- **doctor**: sweep intake holds on the bd CLI so doctor never needs the Beads service
+- **intake**: serve the report store from the Beads service under work.beads.route
+- **beads**: pass the list filters and include_dependents through BeadsSession
+- **run**: resolve the effective config once per bh process for the child-env GIT_WORKSPACE fill
+- **tracker-github**: cap timeout_seconds at 300 and refuse larger values at config load, set and the transport
+- **packaging**: vendor the github and xtdb plugin packages into the root wheel so their extras resolve from PyPI
+- **intake**: check an existing report's hold with one targeted read, not a scan of every gate
+
+## v0.33.0 (2026-11-03)
+
+### Feat
+
+- **backfill**: --since-cursor on the published backfill timeline verb
+- **backfill**: beadhive-beadlog-xtdb plugin and the beadlog.store capability, wire 2.20.0
+- **backfill**: incremental cursors and opt-in continuous backfill after merges
+- **backfill**: advisory coverage check in bh doctor and bh hive ready
+- **backfill**: hive apply passes for the commits, docs and planning strategies
+- **backfill**: bh backfill coverage with cached link-coverage state, wire 2.19.0
+- **backfill**: XTDB BeadLog loader with monotone initial load, incremental mode and loss report
+- **backfill**: XTDB as-of reader exports store state and history as BeadLog events
+- **backfill**: beadlog-xtdb library with connection, layout (b) rows, transit and type discipline
+- **beadlog**: add the erase-logical loader capability and its conformance rule
+- **backfill**: planning source strategy in beadlog-sources
+- **backfill**: docs source strategy in beadlog-sources
+- **backfill**: git-commits source strategy in beadlog-sources
+- **backfill**: run the gap fill from export --history when configured
+- **backfill**: opt-in bounded dolt_history gap fill for pre-events-table beads
+- **config**: add the default-off backfill.timeline.gapfill section
+- **backfill**: bh backfill timeline and export --history, wire 2.18.0
+- **backfill**: lifecycle timeline pass proposing metadata.lifecycle keys
+- **backfill**: neutral bd events-table to BeadLog history events
+- **backfill**: first-parent land parser and run-journal reader
+- **backfill**: bd events-table and commit-date readers in beadlog-sources
+- **backfill**: bh backfill command group and wire 2.17.0
+- **backfill**: root bd StoreLoader with loss reporting over the neutral bd reader
+- **beadlog-sources**: neutral bd baseline strategy re-emitting stored BeadLog ids
+- **backfill**: generic plan/apply/audit engine lifted from complexity_backfill
+- **beadlog-sources**: reconcile, judgment engines and the standalone beadlog CLI
+- **config**: add the default-off backfill.judge section
+- **beadlog**: loader-conformance kit and in-memory reference store
+- **beadlog**: reproducible .bdlg archive writer and streaming untrusted-input reader
+- **backfill**: scaffold beadlog, beadlog-sources and beadhive-backfill packages; BeadLog domain with merge and diff
+
+### Fix
+
+- **sync**: opt-in overlap re-pull so an edit bd's last_sync skips still lands
+- **sync**: reproduce bd's end-of-sync GitHub checkpoint skip against real bd
+- **sync**: report and optionally commit the rows a tracker pull leaves uncommitted
+- **ci**: derive installed-parity vendored packages from the wheel list
+- **backfill**: a same-second commit must strictly win the git.commits fold
+- **plan**: carry the epic's priority when filing; default an omitted one to P2
+
+### Refactor
+
+- **scripts**: turn the commit-linkage scripts into deprecation shims over git-commits
+- **backfill**: port the complexity backfill onto the engine as pass #1
+
+## v0.32.0 (2026-10-30)
+
+### Feat
+
+- **tracker-github**: make the 30-second request timeout configurable via plugins.tracker-github.timeout_seconds
+- **tracker-github**: add bh plugin tracker-github status and doctor commands
+- **intake**: add intake.external.outbox.labels_enabled, the default-off labels.change gate
+- **intake**: build the process TrackerAdapters from the tracker-github plugin and run.github_token_source
+- **work**: register the external-intake verbs and cut wire 2.16.0
+- **work**: trigger the merge milestone from merge and finish, and add the release body
+- **intake**: draft merge and release milestones through the outbox machine
+- **config**: add the default-off intake milestone, completion-policy and outbox switches
+- **intake**: add the opt-in discovery timer to the host daemon
+- **intake**: compose discover in the root with the unregistered verb body
+- **config**: add the default-off intake.external.discovery section
+- **intake**: discover external issues through the import upsert with a checkpoint
+- **plan**: track a bound report from the adopted epic instead of adopting it
+- **intake**: compose link and accept --work/--new-work in the root
+- **intake**: link many reports to one work bead with delivery:pending
+- **intake**: send and reconcile labels.change on owned labels behind its own gate and grant
+- **intake**: compose import in the root with a file lock and render the result
+- **config**: add the host-owned, default-off intake.external section
+- **intake**: import an external issue as an untriaged held report
+- **intake**: compose the outbox sender with the flock IntakeLock in the root, off by default
+- **intake**: add the supervised comment.create sender behind IntakePort
+- **intake**: store the intake.outbox document with the seq re-check
+- **work**: refuse to claim a held report and sweep holds in bh doctor
+- **intake**: hold bound reports for life with a held create, held close and hold sweep
+- **intake**: implement the Sanitizer port over the shared credential scrub
+- **intake**: add the outbox domain with DraftKey, the O1 to O19 machine and the leak check
+- **intake**: register the delivery and notified report dimensions
+- **guard**: classify the intake-hold gate and let no seat approve it
+- **intake**: store intake.thread in BdReportStore with the seq re-check
+- **intake**: add the tracker-neutral thread model and ThreadService
+- **intake**: add BdReportStore over bd and pass the ReportStore contract
+- **bd-cli**: add the report routes the intake store needs
+- **testing**: add MemoryReportStore and the ReportStore contract cases
+- **intake**: add the modules/intake skeleton and move the intake vocabulary behind the state facade
+
+### Fix
+
+- **tracker-github**: settle IssueKey.url owner/repo case in one place
+- **tracker-github**: resolve the credential before comment.create spends its WriteGrant
+- **operator**: count only blocks, conditional-blocks and waits-for edges as blockers
+
+### Refactor
+
+- **intake**: run bh report and bh escalate through IntakePort
+
+## v0.31.0 (2026-10-27)
+
+### Feat
+
+- **tracker-github**: add the comment.create writer and share one write seam with labels.change
+- **tracker-github**: add the labels.change writer for owned labels behind a single-use grant
+- **config**: refuse write.labels.enabled with empty owned_prefixes at load
+- **tracker-github**: add the GitHub adapter read path over githubkit
+- **tracker-github**: add the beadhive-tracker-github package skeleton and beadhive[github] extra
+- **tracker**: add informational tracker-adapter readiness rows to hive ready and doctor
+- **tracker**: list bound stores with their derived project in tracker status
+- **tracker**: compose the tracker.adapter category with R6-R13 refusals and a status renderer
+- **config**: tracker-adapter binding schema, plugins and plugin_kernel (bh-w22e8)
+- **testing**: add the beadhive.testing.tracker conformance kit
+- **tracker**: add the tracker adapter port contracts and paging helpers
+- **plugins**: add shared credentials module and one provenance-returning GitHub token chain
+
+### Fix
+
+- **hq**: surface restore-floor refusals on the operator authority read (bh-a0wem)
+- **hq**: accept a new frame's epoch-0 stamp provisioning at the restore floor (bh-a0wem)
+
+### Refactor
+
+- **plugins**: one shared host and kernel version constant for discovery (P5)
+
+## v0.30.0 (2026-10-24)
+
+### Feat
+
+- **attest**: carry parent verdicts through a content-judged version-only bump (bh-d21ng)
+
+### Fix
+
+- **attest**: accept the server.json launch pin moving with the version (bh-d21ng)
+
+## v0.29.6 (2026-10-24)
+
+### Fix
+
+- **hive-ready**: internal store check is n/a without an HQ dolt_remote descriptor (bh-8stik)
+
+## v0.29.5 (2026-10-24)
+
+### Fix
+
+- **onboard**: clone the internal store when tracked .beads/ has no database (bh-ky918)
+
+## v0.29.4 (2026-10-23)
+
+### Fix
+
+- **remote**: flag a tracked sync.remote only for an object-store address
+
+## v0.29.3 (2026-10-23)
+
+### Fix
+
+- **remote**: scrub bd's nested sync: remote: form as well as the flat key
+- **onboard**: make footprint repair report-only when re-onboarding a furnished hive
+- **remote**: keep bd's sync.remote write out of tracked config and git history
+
+## v0.29.2 (2026-10-22)
+
+### Fix
+
+- **fleet**: read release-policy reader versions from the session or signed-beat carrier
+
+## v0.29.1 (2026-10-22)
+
+### Fix
+
+- **fleet**: keep a hive lease across rotations past the bounded upgrade archive
+
+## v0.29.0 (2026-10-22)
+
+### Feat
+
+- **hq**: add release-catalog provision verb and cover verify_dsse
+- **fleet**: heartbeat reports the measured release and refuses only outside the policy
+- **fleet**: range-aware release eligibility on the session and signed-beat carriers
+- **fleet**: optional release_policy in frame grants with a reviewed policy publication
+- **hq**: import, verify and revoke signed release catalog entries behind beadhive[release-verify]
+- **hq**: add the append-only release catalog table, its INSERT-only grants and a floor exception
+- **release**: sign a version-to-measured-digest manifest in the release workflow
+
+### Fix
+
+- **release**: keep the attestation bundle in GitHub's attestation service
+
+## v0.28.4 (2026-10-21)
+
+### Fix
+
+- **hive**: repair descriptor reads and forwarded remote inspection
+
+## v0.28.3 (2026-10-20)
+
+### Fix
+
+- **engine**: hand bd its fsck allowance on passthrough, pull and clone
+- **engine**: resolve cwd=None and tolerate unresolvable store when sizing transfer timeout
+
+## v0.28.2 (2026-10-20)
+
+### Feat
+
+- **release**: choose the bump version by cz flags or a checked exact successor
+- **fingerprint**: split committed and working scopes so a clone matches its source
+- **dolt**: opt-in s3_checksums profile key for Garage multipart reads
+
+## v0.28.1 (2026-10-20)
+
+### Fix
+
+- **engine**: size the bd passthrough timeout for long store transfers
+- **backup**: restore server-mode scratch over the Dolt SQL client and drop the partial database on any failure
+- **fingerprint**: canonicalise cell values and add Dolt-native hashes so server and embedded reads agree
+
+## v0.28.0 (2026-10-20)
+
+### Feat
+
+- **backup**: attest native backups by isolated restore and add snapshot, list, verify and restore verbs
+- **hive**: add snapshot, fingerprint, lock and phase-ledger migration primitives
+- **engine**: read, probe, replace and restore Dolt remote and backup registrations
+
+## v0.27.0 (2026-10-19)
+
+### Feat
+
+- **dolt**: deliver fnox credentials to a service-managed shared Dolt server
+- **hive**: sync tracker stores with hive remote sync, with a guarded force-with-lease replace
+- **dolt**: inject configured remote credentials into the shared sql-server (bh-pphik)
+
+### Fix
+
+- **onboard**: seed the HQ remote with bd init --remote so the code origin's corpus is never read
+
+## v0.26.0 (2026-10-18)
+
+### Feat
+
+- **store**: publish a public projection store to its Git Dolt ref explicitly
+- **dolt**: promote the S3-compatible remote provider to implemented
+- **daemon**: make the readiness timeout configurable and report a timeout as unknown
+- **hive**: project GitHub Issues into the public store, pull-only
+- **onboard**: one ordered bootstrap for HQ remotes and partitioned stores
+- **config**: nest dolt-remote-descriptor/v1 per store
+- **hive**: prove HQ-configured Dolt remotes end to end and publish the runbook
+- **onboard**: apply HQ remote policy before Git-origin bootstrap auto-detection
+- **hive**: reconcile one hive's Dolt remote from HQ config with dry-run and drift reporting
+- **dolt-remote**: resolve S3 capabilities and host credentials without exposing secrets
+- **engine**: add scheme-neutral Dolt remote lifecycle operations
+- **config**: add fleet-scoped per-hive Dolt remote descriptors
+- **hive**: make hub, safety, doctor and publishing store-scope aware
+- **work**: route operational workflows exclusively to the internal store
+- **hive**: bootstrap managed internal stores before probing origin Dolt refs
+- **hive**: introduce an explicit StoreTarget resolution and execution seam
+- **config**: add per-repository internal and public store descriptors
+- **hive**: declare bd routing explicit at onboard and report drift
+
+### Fix
+
+- **onboard**: keep partitioned HQ-remote bootstraps private and zero-footprint
+- **config**: accept git+file:// Dolt remote URLs with an absolute path
+- **sync**: honor pull-only contribution policy in bulk hive sync
+- **daemon**: refuse a temporary verifier path and name a missing one with its recipe
+- **units**: carry HOME and WorkingDirectory and keep operator values on reinstall
+- **heartbeat**: skip a session-only beat before any other check can refuse
+- **onboard**: declare bd .beads ownership for the HQ clone helpers
+- **store**: scope detached-store bd calls to the store root, not the checkout
+
+## v0.25.4 (2026-10-16)
+
+### Fix
+
+- **hq**: require and name the provisioner's UPDATE delegation for frame tables
+
+## v0.25.3 (2026-10-16)
+
+### Fix
+
+- **control-plane**: read the hive-policy binding on the session route and name unreadable bindings
+- **hq**: keep restore floors connected across the liveness schema commit
+- **cli**: retry a transient HQ config read and let bh bd use the cached snapshot
+- **hq**: accept OpenSSH key comments with spaces in SQL admission
+- **fleet**: migrate a reviewed legacy inbox to session rows at the next epoch
+- **hq**: name missing session inspection instead of masking apply refusals
+- **hq**: document runtime read grants and name restore-floor privilege gaps
+- **fleet**: cancel an unapplied release preparation back to the admitted release
+- **control-plane**: honour operator settings in the frame lifecycle verbs
+- **control-plane**: surface and repair a frame grant left on an old config revision
+- **control-plane**: explain held past-expiry leases and session-only release refusals
+
+## v0.25.2 (2026-10-15)
+
+### Fix
+
+- **validation**: cap hive broker cpu at the host CPU count and ignore undefined pools
+- **validation**: resolve work.validation_broker per hive, host-capped budget
+
+### Perf
+
+- **validation**: give integration its full grant first, with Dolt slots from the grant
+
+## v0.25.1 (2026-10-14)
+
+### Fix
+
+- **validation**: honor project profiles at every gate boundary
+
+## v0.25.0 (2026-10-14)
+
+### Feat
+
+- **hq-storage**: give the in-memory fence peers on one remote and admitted local writes
+- **hq-storage**: give PlacementStore an ABSENT expectation and a lookup
+- **hq-storage-dolt**: map root's runtime tables and own the runtime statements
+- **hq-storage**: add the AtomicRecords multi-record compare-and-set to the port, fake and contract
+- **hq-storage**: map the HQ config publication onto the committed hq_config tables
+- **hq-storage**: encode the receiver placement carrier and cause in the Dolt adapter
+- **hq**: Dolt adapter for the HQ storage port passing the shared contract suite
+- **hq**: HQ storage port, in-memory fake with injected clock, and the shared contract suite
+
+### Fix
+
+- **validation**: require the keys model for attested green
+- **validation**: fail when the attest catalog key set drifts from the justfile recipes
+- **just**: keep the -n bound on its own continuation line in root-composition-native
+- **test**: forward the atomic write on the placement Counting double
+- **test**: bin slot-holding work first and spread slot-free work over every chunk
+- **demo**: vendor the HQ storage packages into the isolated parity install
+- **test**: answer the dolt_schemas trigger read in the placement CLI grant double
+- **just**: run the full fake-vs-Dolt machine serially with -n 0
+- **test**: register root tests for the hq-storage packages in PACKAGE_TESTS
+- **test**: restore bh's logging pipeline after every stateful test
+- **test**: bind the real monotonic clock in schedule telemetry
+- **hq-storage**: commit_bump answers Unknown once the bump may have committed
+- **hq-storage-dolt**: publish returns Unknown when the post-commit parent readback fails
+- **test**: stop Dolt's detached send-metrics racing the cluster rewind restore
+- **test**: skip exiting empty-argv processes in the rewind guard process print
+- **test**: run the child pytest runs in test_pytest_with_report from the repo root
+- **test**: run the stale-takeover HQ on one lagged plane timeline instead of rewinding the clock
+- **test**: drop wall-clock allowlist entries for retired fence spikes and move the spike-merge measurement out of the generated report
+
+### Refactor
+
+- **hq**: fail closed when a Dolt capability cursor reports no result set
+- **validation**: keep the broker engine selector out of keys
+- **scripts**: read capability closeout objects through one batched git reader
+- **scripts**: read capability map objects through one batched git reader and parse each source once
+- **validation**: add SlotsEngine, today's host slots behind the broker port
+- **validation**: add the beadhive-validation-broker library with the broker port, job model and in-memory fake
+- **mcp**: build the operation catalog and MCP registry once per process
+- **wire**: run the wire-schema gate in-process through its Reader seam
+- **validation**: retire the closure-certification selective_ci machinery
+- **validation**: post-land and union merges run the evaluator under the key gate model
+- **validation**: on a push-main miss under model keys, run only the absent keys
+- **validation**: release attest asks attested_green for the release phase
+- **validation**: pass the lifecycle phase through the selective call sites
+- **validation**: add work.gate model, profiles and subsets with config validation
+- **adopt**: drive the port PlacementStore and drop PlacementAuthority
+- **fence**: put fence_audit, fence_orphan, fence_cutover and hive_forward behind the Dolt-only capabilities
+- **hq**: migrate runtime, receiver, operator and session onto the HQ storage port
+- **fence**: typed HiveFence bump with a grown ReclaimSet replaces FenceData.commit_bump(SQL)
+- **hq**: migrate hq_sql_config publication and recovery onto the HQ storage port
+- **hq**: migrate hq_sql_placement onto the HQ storage port
+
+### Perf
+
+- **validation**: run a gate's pending attest keys side by side through the local broker
+- **validation**: configure execution roots and set each run up inside its one root
+- **validation-broker**: place each key run on exactly one bounded execution root
+- **validation**: select the broker engine from work.validation_broker, slots by default
+- **validation-broker**: local in-process engine with reservation admission and group-aware packing
+- **hq**: skip the back-to-back duplicate closing read of an unqualified hive lease read
+- **hq**: decide require_eligible against the catalog entry with one authority read
+- **hq**: take a Git eligibility read's constituents from its opening authority read
+- **test**: skip importing test files a -m selection fully deselects
+- **test**: pack the root-composition lane with worksteal like the other Dolt lanes
+- **test**: pack worksteal chunks on the stateful lane
+- **test**: cut pooled fence-cluster rewind from ~6.9 s to ~0.8 s per test
+- **test**: pack worksteal chunks by predicted work and Dolt-slot need
+
 ## v0.24.4 (2026-10-11)
 
 ### Fix

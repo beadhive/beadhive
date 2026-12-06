@@ -23,8 +23,7 @@
 #
 # Linux bottle availability verified 2026-08-04 against the formulae.brew.sh API — mise, dolt
 # and osv-scanner all publish x86_64_linux AND arm64_linux bottles, so none of them fall back to
-# a source build there. `beads` is a HEAD pin (below), which is a source build on every platform
-# by construction.
+# a source build there. `beads` publishes both Linux bottles too (checked 2026-11-28).
 
 brew "mise"      # tool-version manager — provides everything in .mise.toml
 # DOCKER RUNTIME IS A PREREQUISITE, NOT A DEPENDENCY — nothing here installs one. On Linux the
@@ -39,30 +38,23 @@ brew "mise"      # tool-version manager — provides everything in .mise.toml
 # (llvm 2.6G, mesa 397M, the X11 stack, QEMU's deps — on a headless server, for a VM that would
 # never run). `if OS.mac?` would fix Linux and leave macOS installing a runtime it may already
 # have; deleting the line fixes both and costs the file its last conditional.
-brew "dolt"      # Dolt CLI — backups, diagnostics, SQL shell (not in mise registry)
+# Dolt CLI — backups, diagnostics, SQL shell (not in mise registry). This line PINS NOTHING:
+# compare `dolt version` with docs/DOLT.md#supported-dolt-version.
+brew "dolt"
 # the `bd` issue tracker (homebrew-core; not in mise registry).
 #
-# HEAD, NOT stable — deliberate, and load-bearing. `bd dolt pull` hangs indefinitely
-# (upstream #4770: quadratic git cat-file) on any build embedding dolt < v2.2.0. Every
-# tagged bd release through v1.1.2 (2026-07-26) pins the SAME dolt commit,
-# 1bf533220ab0 dated 2026-06-05 — 168 commits behind v2.2.0 (2026-07-15), so v1.1.2
-# structurally cannot contain the fix despite shipping after it. Verified by decoding
-# go.mod at each tag, not inferred from release notes.
+# Homebrew's stable RELEASE, never a HEAD build (bh-zl3br). A HEAD build follows upstream's main
+# branch, so nothing fixes which Dolt it needs or which schema it writes. HEAD was used while no
+# tagged release carried the `bd dolt pull` hang fix (beads#4770); the 1.3.x releases carry it.
 #
-# Drop `args: ["HEAD"]` when EITHER: a tagged release pins dolt >= v2.2.0 (see bh-bmsg
-# for the evidence + re-check log), OR bh-00cq lands — running bd against an external
-# `dolt sql-server` decouples the dolt version from bd's release cadence entirely, since
-# bd issues fetch/pull as `CALL DOLT_FETCH(...)` over the connection, so the SERVER's dolt
-# does the work. Note the migration caveat in bh-bmsg: reverting to stable is NOT a clean
-# rollback once the store has migrated.
+# THIS LINE PINS NOTHING. bh needs a bd 1.3.x release (1.3.0 or newer). Homebrew's stable was
+# 1.3.4 and the formula had no versioned variant on 2026-11-28, but stable will move and
+# `brew bundle` may upgrade it, so check `bd version` afterwards. The formula also depends on
+# the unpinned `dolt` formula. The pinned bd and Dolt come from the flake (INSTALL.md).
 #
-# LINUX: the HEAD build works there — verified 2026-08-04 against the formula's own metadata.
-# Its head url is a plain git clone of gastownhall/beads, build dep `go`, runtime deps `dolt`
-# and `icu4c@78`, and NO macOS requirement, so Linuxbrew builds it the same way. Note this is a
-# CLONE build, so it never hits the module-path trap that bites `go install
-# github.com/gastownhall/beads/...` (go.mod still declares github.com/steveyegge/beads after
-# the org transfer — see bh-q160.4, which builds bd that other way for the image).
-brew "beads", args: ["HEAD"]
+# A host that already has the HEAD build: read the bh-zl3br note in docs/UPGRADING.md before
+# changing it. A store it migrated may not open on a release.
+brew "beads"
 
 # supply-chain scanner (license gate + CVE signal — `just license-check` / `just cve-report`).
 # Not in mise's registry; homebrew-core carries it.

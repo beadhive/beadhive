@@ -42,6 +42,11 @@ class DiagnosticCode(StrEnum):
     BUILD_OWNERSHIP = "build-ownership"
     BUILD_PROVEN_MANIFEST = "build-proven-manifest"
     BUILD_ATTEST_TAGS = "build-attest-tags"
+    # The ``tracker.adapter`` category (tracker-adapter-plugin-adr.md, status and doctor).
+    TRACKER_PACKAGE = "tracker-package"
+    TRACKER_CONFIG = "tracker-config"
+    TRACKER_CREDENTIAL = "tracker-credential"
+    TRACKER_CAPABILITY = "tracker-capability"
 
 
 @dataclass(frozen=True, order=True)
@@ -137,6 +142,19 @@ class CredentialRequirement:
 
 
 @dataclass(frozen=True)
+class PluginRuntime:
+    """How an out-of-process plugin is started (``plugin-manifest-v1`` ``runtime``, wire 2.39.0).
+
+    ``protocol`` names the plugin protocol major (``bh-plugin/1``); ``executable`` is a basename
+    resolved inside the plugin's own install directory, never an argv or a shell command.
+    Discovery records it and never starts the plugin.
+    """
+
+    protocol: str
+    executable: str
+
+
+@dataclass(frozen=True)
 class PluginManifest:
     """Validated manifest data used by discovery and composition.
 
@@ -157,6 +175,8 @@ class PluginManifest:
     executables: tuple[ExecutableRequirement, ...]
     credentials: tuple[CredentialRequirement, ...]
     configuration_namespace: str
+    #: ``None`` for a plugin loaded in process (every manifest before wire 2.39.0).
+    runtime: PluginRuntime | None = None
 
 
 @dataclass(frozen=True, order=True)
@@ -356,6 +376,7 @@ __all__ = [
     "PluginDiagnostic",
     "PluginKernelConfig",
     "PluginManifest",
+    "PluginRuntime",
     "PortT",
     "ProviderBinding",
     "ProviderKey",

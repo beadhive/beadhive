@@ -5,19 +5,42 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import sys
 import zipfile
+from copy import deepcopy
+from functools import cache
 from pathlib import Path
 
 import pytest
 
+import beadhive.contract_release_evidence as contract_release_evidence
 from beadhive.contract_release import RELEASE_VERSION, build_release, load_release, release_root
 from beadhive.contract_release_evidence import (
     RELEASE_NOTES_PATH,
     build_compatibility_report,
+    main,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@cache
+def _cached_release() -> dict:
+    """Build the contract release once per pytest worker process."""
+    return build_release()
+
+
+@cache
+def _cached_report() -> dict:
+    """Build the compatibility report once per pytest worker process."""
+    return build_compatibility_report()
+
+
+@pytest.fixture(autouse=True)
+def _reuse_cached_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let every report build reuse the worker's release instead of rebuilding it."""
+    monkeypatch.setattr(
+        contract_release_evidence, "build_release", lambda: deepcopy(_cached_release())
+    )
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -69,9 +92,9 @@ def _published_rows() -> list[tuple[str, dict[str, object]]]:
 
 
 def test_compatibility_report_accounts_for_every_published_and_candidate_artifact() -> None:
-    report = build_compatibility_report()
+    report = deepcopy(_cached_report())
     published = _published_rows()
-    candidate = build_release()["artifacts"]
+    candidate = deepcopy(_cached_release())["artifacts"]
 
     assert report["format_version"] == 1
     assert report["release_version"] == "2.0.0"
@@ -79,7 +102,7 @@ def test_compatibility_report_accounts_for_every_published_and_candidate_artifac
     # Only supported (>= 1.5.0) releases are observed; deprecated history is never compared.
     assert "1.5.0" in {version for version, _row in published}
     assert all(tuple(map(int, version.split("."))) >= (1, 5, 0) for version, _row in published)
-    assert report["summary"]["candidate_artifacts"] == len(candidate) == 23
+    assert report["summary"]["candidate_artifacts"] == len(candidate) == 25
     assert len(report["historical_comparisons"]) == len(published)
     assert len(report["candidate_artifacts"]) == len(candidate)
     assert {
@@ -100,8 +123,23 @@ def test_compatibility_report_accounts_for_every_published_and_candidate_artifac
     }
 
 
+def _releases_publishing_hq_placement_hidden() -> set[str]:
+    """Wire releases whose published catalog carries ``hq.placement`` with a hidden CLI."""
+    wire = ROOT / "docs" / "schemas" / "wire"
+    hidden = set()
+    for release in json.loads((wire / "index.json").read_text())["releases"]:
+        catalog = (wire / release["manifest"]).parent / "operation-catalog-v1.json"
+        if not catalog.is_file():
+            continue
+        for operation in json.loads(catalog.read_text()).get("operations", []):
+            cli = operation.get("surfaces", {}).get("cli", {})
+            if operation.get("name") == "hq.placement" and cli.get("declared_hidden") is True:
+                hidden.add(release["version"])
+    return hidden
+
+
 def test_report_classifies_each_nonidentical_comparison_with_policy_evidence() -> None:
-    report = build_compatibility_report()
+    report = deepcopy(_cached_report())
     comparisons = report["historical_comparisons"]
 
     for row in comparisons:
@@ -127,10 +165,13 @@ def test_report_classifies_each_nonidentical_comparison_with_policy_evidence() -
         if row["artifact_id"] == "urn:beadhive:wire-catalog:operations:1"
         and row["classification"] == "policy-divergence-retained"
     ]
-    # 2.5.0 through 2.8.0 published hq.placement hidden; bh-vl0r3 made it a documented verb
-    # (operator decision 2026-10-10: a documentation change, not a wire break — the wire gate
-    # exempts exactly that flip). The release-evidence report retains it as a divergence.
-    unhidden = {"2.5.0", "2.6.0", "2.7.0", "2.8.0"}
+    # Every release from 2.5.0 to main's 2.40.0 published hq.placement hidden; bh-vl0r3 made it
+    # a documented verb (operator decision 2026-10-10: a documentation change, not a wire break —
+    # the wire gate exempts exactly that flip). The release-evidence report retains it as a
+    # divergence. Read from the published catalogs: main cut 2.9.0-2.40.0 after the container's
+    # literal {2.5.0..2.8.0} was written (bh-sfp9o.6).
+    unhidden = _releases_publishing_hq_placement_hidden()
+    assert {"2.5.0", "2.40.0"} <= unhidden
     assert {row["historical_release"] for row in catalog_divergences} == {
         "1.5.0",
         "1.6.0",
@@ -158,34 +199,21 @@ def test_report_classifies_each_nonidentical_comparison_with_policy_evidence() -
 
 
 def test_compatibility_report_is_canonical_and_current() -> None:
-    report = build_compatibility_report()
+    report = deepcopy(_cached_report())
     canonical = (json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
     assert json.loads(canonical) == report
 
 
-def test_report_generator_check_is_read_only_and_deterministic(tmp_path: Path) -> None:
-    script = ROOT / "scripts" / "generate_contract_release_evidence.py"
+def test_report_generator_check_is_read_only_and_deterministic(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     first = tmp_path / "first.json"
     second = tmp_path / "second.json"
 
     for target in (first, second):
-        result = subprocess.run(
-            [sys.executable, str(script), "--write", "--output", str(target)],
-            cwd=ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, result.stderr or result.stdout
-    checked = subprocess.run(
-        [sys.executable, str(script), "--check"],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert checked.returncode == 0, checked.stderr or checked.stdout
+        assert main(["--write", "--output", str(target)]) == 0
+    assert main(["--check"]) == 0
+    assert capsys.readouterr().err == ""
     assert first.read_bytes() == second.read_bytes()
 
 
@@ -275,7 +303,7 @@ def test_wheel_contains_the_exact_checksum_verified_release(tmp_path: Path) -> N
 
 
 def test_installed_release_matches_cli_mcp_and_api_runtime_projections() -> None:
-    candidate = build_release()
+    candidate = deepcopy(_cached_release())
     installed = load_release(release_root())
     expected_owners = {
         "cli": "beadhive.transport_inventory.document",

@@ -112,6 +112,7 @@ def test_enrolled_frame_requires_host_local_beadyard_pin(candidate, tmp_path, mo
         "conformance_pass",
         "capabilities_match_admission",
         "hive_requirements",
+        "local_only_owner",
         "executor_role",
         "dispatch_enabled",
     ],
@@ -136,6 +137,8 @@ def test_each_predicate_explains_failure(candidate, predicate):
         facts = replace(facts, desired={**facts.desired, "caps": {}})
     elif predicate == "hive_requirements":
         hive = {"requires": {"isolation": "container"}}
+    elif predicate == "local_only_owner":
+        hive = {"prefix": "tl", "local_only": {"owner_host": "elsewhere", "reason": "opt-in"}}
     elif predicate == "executor_role":
         frame = frame.model_copy(update={"role": "viewer"})
     else:
@@ -314,6 +317,9 @@ def test_invalid_eviction_threshold_denies(tmp_path, threshold):
 
 
 def test_cli_uses_same_explanations(candidate, tmp_path, monkeypatch):
+    import json
+
+    from beadhive import host_cli, process_versions
     from beadhive.cli import app
 
     frame, facts = candidate
@@ -324,9 +330,18 @@ def test_cli_uses_same_explanations(candidate, tmp_path, monkeypatch):
     monkeypatch.setattr(
         policy, "load_facts", lambda *a, **kw: replace(facts, dispatch_enabled=False)
     )
+    # bh-3n5p1h: for this host it also names a unit on an older release than the CLI.
+    monkeypatch.setattr(host_cli, "_this_host_id", lambda: "host")
+    stale = process_versions.Finding("unit", "dev.beadhive.heartbeat.plist", "0.42.5", "via x")
+    monkeypatch.setattr(process_versions, "stale", lambda **_kwargs: [stale])
+    monkeypatch.setattr(process_versions, "installed_version", lambda: "0.44.3")
+    named = "dev.beadhive.heartbeat.plist runs 0.42.5, older than the installed CLI 0.44.3"
     for suffix in [[], ["--json"]]:
         result = CliRunner().invoke(app, ["host", "eligible", "host", *suffix])
         assert result.exit_code == 1 and "dispatch_enabled" in result.output
+        assert named in result.output
+    (line,) = json.loads(result.stdout)["stale_processes"]
+    assert named in line
 
 
 @pytest.mark.parametrize(
@@ -965,3 +980,32 @@ def test_emergency_commands_are_privileged_and_not_projected_to_mcp():
     assert all(operation.privilege == "privileged" for operation in selected)
     assert all(operation.constraints["hq_write"] for operation in selected)
     assert all(operation.surfaces.get("mcp") is None for operation in selected)
+
+
+def test_bare_prefix_takes_one_decision_against_its_catalog_entry(monkeypatch):
+    """bh-a6cm3: ``{"prefix"}`` is decided once, against the resolved catalog entry; an
+    unresolved catalog still refuses a bound frame and never a legacy host."""
+    from beadhive import registry
+
+    calls = []
+    allowed = policy.EligibilityDecision((("fixture", True),))
+
+    def decide(host_id, hive=None, **_kwargs):
+        calls.append(hive)
+        return None if host_id == "legacy" else allowed
+
+    def missing(_cfg, prefix):
+        raise KeyError(prefix)
+
+    entry = {"prefix": "bh", "requires": {"isolation": "kvm"}}
+    monkeypatch.setattr(policy, "decision_for", decide)
+    monkeypatch.setattr(registry, "resolve_hive", lambda _cfg, _prefix: entry)
+    assert policy.require_eligible("host", {"prefix": "bh"}) is allowed
+    assert policy.require_eligible("legacy", {"prefix": "bh"}) is None
+    assert calls == [entry, entry]
+    calls.clear()
+    monkeypatch.setattr(registry, "resolve_hive", missing)
+    with pytest.raises(policy.EligibilityError, match="hive_catalog_available"):
+        policy.require_eligible("host", {"prefix": "bh"})
+    assert policy.require_eligible("legacy", {"prefix": "bh"}) is None
+    assert calls == [{"prefix": "bh"}, {"prefix": "bh"}]

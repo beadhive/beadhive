@@ -839,6 +839,9 @@ def test_bead_violations_scopes_to_a_single_bead(cfg_path):
     assert validate.bead_violations(cfg, "ag-infra-1", ["origin:factory-seed"]) == []
     # the backfill historical-reconstruction origin is a registered closed value (bh-vfx9)
     assert validate.bead_violations(cfg, "ag-infra-1", ["origin:backfill"]) == []
+    # a bound report waiting for its reporter is a registered intake value (bh-61xkc)
+    assert validate.bead_violations(cfg, "ag-infra-1", ["intake:needs-info"]) == []
+    assert validate.bead_violations(cfg, "ag-infra-1", ["intake:waiting"]) != []
     # a bad closed value is still caught, scoped to this bead
     bad = validate.bead_violations(cfg, "ag-infra-1", ["origin:carrier-pigeon"])
     assert any("bad-origin" in p for p in bad)
@@ -851,8 +854,16 @@ def test_state_dimensions_are_closed_regardless_of_config(cfg_path):
     """The built-in intake/outbound/publish/origin state dims are code-owned — present in the
     closed set even though the fixture config never declares them."""
     closed = registry.closed_dimensions(config.load())
-    # `untriaged` plus the terminal values a triage disposition transitions to
-    assert closed["intake"] == {"untriaged", "accepted", "rejected", "rerouted", "promoted"}
+    # `untriaged`, the terminal values a triage disposition transitions to, and `needs-info`
+    # (a bound report waiting for its reporter, bh-61xkc)
+    assert closed["intake"] == {
+        "untriaged",
+        "accepted",
+        "rejected",
+        "rerouted",
+        "promoted",
+        "needs-info",
+    }
     assert closed["outbound"] == {"pending"}
     assert closed["publish"] == {"approved"}
     # `factory-seed` is the HQ factory channel; `backfill` the historical-reconstruction one
@@ -1337,3 +1348,49 @@ def test_register_preserves_comments_and_flow(cfg_path):
     # reloads and parses
     cfg = config.load()
     assert any(str(e["repo"]) == "newthing" for e in cfg["managed_repos"])
+
+
+_DELIVERY_VALUES = ("pending", "merged", "released", "reverted")
+_NOTIFIED_VALUES = (
+    "replied",
+    "merged",
+    "released",
+    "corrected",
+    "started",  # the progress milestones (bh-dev42)
+    "blocked",
+    "deprioritised",
+)
+
+
+def test_validate_accepts_every_delivery_and_notified_value(cfg_path, monkeypatch):
+    """`bh label validate` accepts the report dimensions the intake module registers."""
+    cfg = config.load()
+    labels = [f"delivery:{v}" for v in _DELIVERY_VALUES] + [
+        f"notified:{v}" for v in _NOTIFIED_VALUES
+    ]
+    for label in labels:
+        _issues(monkeypatch, [{"id": "ag-infra-1", "labels": [label]}])
+        assert validate._issue_checks(cfg)[0] == [], label
+
+
+def test_validate_refuses_unknown_delivery_and_notified_values(cfg_path, monkeypatch):
+    cfg = config.load()
+    for label, dimension in (
+        ("delivery:shipped", "bad-delivery"),
+        ("delivery:", "bad-delivery"),
+        # the other dimension's values do not leak across: `replied` is notified-only
+        ("delivery:replied", "bad-delivery"),
+        ("notified:pending", "bad-notified"),
+        ("notified:whenever", "bad-notified"),
+    ):
+        _issues(monkeypatch, [{"id": "ag-infra-1", "labels": [label]}])
+        assert any(dimension in p for p in validate._issue_checks(cfg)[0]), label
+
+
+def test_report_dimensions_are_closed_fleet_wide_and_listed_as_allowed(cfg_path):
+    closed = registry.closed_dimensions(config.load())
+    assert closed["delivery"] == set(_DELIVERY_VALUES)
+    assert closed["notified"] == set(_NOTIFIED_VALUES)
+    # they are new names: the contributor's single-valued `outbound`/`publish` and the code-owned
+    # `release` dimension are neither reused nor widened.
+    assert closed["outbound"] == {"pending"} and closed["publish"] == {"approved"}

@@ -30,7 +30,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import worktree
 from .config_consumer_ports import plugin_settings as config
 
 # The bh-owned overlay locations inside a worktree.  The canonical path is checked first;
@@ -117,6 +116,12 @@ def load_worktree_env(cfg=None) -> None:
     shape through the heal so a stale overlay is regenerated in place rather than honoured forever.
     The check is a substring test on an already-read file — no extra I/O, no import."""
     try:
+        # This runs on every command's startup and the worktree module's import tree costs about
+        # 0.25 s: outside the shadow root there is no overlay, so skip it there (bh-lwz8a).
+        if config.root_containing(Path.cwd(), cfg) is None:
+            return
+        from . import worktree
+
         wt_dir = worktree.cwd_worktree_dir(cfg)
         if wt_dir is None:
             return  # main clone or outside the shadow root — no per-worktree overlay
@@ -237,6 +242,10 @@ def _entry_for(cfg, wt_dir: Path) -> dict:
     ``config.observaloop_profile_name`` to name the hive profile."""
     provider, org, repo = wt_dir.parts[-4:-1]
     for e in config.managed_repos(cfg):
+        # Env derivation must never crash a command: a triplet-less entry is skipped and the
+        # synthesized entry below is used instead (bh-s5721).
+        if not all(e.get(k) for k in ("provider", "org", "repo")):
+            continue
         if (str(e["provider"]), str(e["org"]), str(e["repo"])) == (provider, org, repo):
             return e
     return {"provider": provider, "org": org, "repo": repo, "prefix": repo}

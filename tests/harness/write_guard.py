@@ -15,7 +15,8 @@ The guard is committed SQL objects plus one node-local row:
         CALL bh_guard_check();         -- LAST: SIGNALs (and so rolls back) on refusal
       END IF;
 
-Why this shape (each point is pinned by ``tests/spikes/test_bh_sieai_write_guard_int.py``):
+Why this shape (each point is pinned by ``tests/test_fence_trigger_canary_int.py`` and
+``packages/beadhive-hq-storage-dolt/tests/test_dolt_semantics_int.py``):
 
 * **The identity check goes through a procedure.** Dolt resolves every table a trigger body names
   when it plans the triggering statement, even inside an ``IF`` branch that will not run. A
@@ -30,7 +31,11 @@ Why this shape (each point is pinned by ``tests/spikes/test_bh_sieai_write_guard
   the statement's later rows do not run (one mark per multi-row statement, not per row). SIGNAL
   from the procedure still aborts the whole statement in every case, so a refusal also discards
   the inline mark, and the first row's check stands for the statement (identity and writer are
-  the same for every row).
+  the same for every row). Dolt 2.7.7 fixed all three (``bh-rvznw``): the same shape there runs
+  every row's body, so it leaves one mark per row and checks every row; refusal and its
+  rollback are unchanged. The shape is kept for every version because replicas of one hive
+  share these committed triggers whatever Dolt each runs (the canary asserts each measured
+  version, ``harness.trigger_canary.DOLT_PROFILES``).
 * **No existence check via ``information_schema`` inside the procedure.** It reads 0 rows for
   the later rows of a multi-row statement, which turned a writer's multi-row UPDATE (bd's own
   migration 0059) into a refusal.
@@ -40,7 +45,8 @@ Why this shape (each point is pinned by ``tests/spikes/test_bh_sieai_write_guard
 * **No scalar subquery inside ``INSERT ... VALUES``** (Dolt "unable to find field with index N");
   values come from ``SELECT ... INTO`` locals.
 * **``active_branch()`` is NULL on a detached revision** (``db/<hash>``, ``db/<tag>``); those are
-  read-only anyway, and ``COALESCE(..., 'main')`` makes an unknown branch fail closed.
+  read-only anyway, and ``COALESCE(..., 'main')`` makes an unknown branch fail closed. Still so
+  on 2.7.7; only Dolt's CSV rendering of the boolean changed (``true`` to ``1``, from 2.4.2).
 """
 
 from __future__ import annotations

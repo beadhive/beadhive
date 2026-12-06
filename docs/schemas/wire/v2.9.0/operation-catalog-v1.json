@@ -3316,102 +3316,6 @@
         "secret_material": false
       },
       "kind": "action",
-      "name": "hive.frames",
-      "parameters": [
-        {
-          "name": "action",
-          "privilege": "inherited",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "hive_id",
-          "privilege": "inherited",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "frame",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "bead",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "take",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "as_json",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "boolean"
-          }
-        }
-      ],
-      "privilege": "ordinary-mutation",
-      "result_schema": "urn:beadhive:wire-schema:json-value:1",
-      "surfaces": {
-        "cli": {
-          "aliases": [],
-          "declared_hidden": true,
-          "effective_hidden": true,
-          "granularity": {
-            "mode": "fine",
-            "reason": null
-          },
-          "interactivity": {
-            "guard_conditions": [],
-            "guard_parameters": [],
-            "mode": "none",
-            "prompt_seams": [],
-            "reason": null
-          },
-          "parameter_map": {},
-          "parameters": [
-            "action",
-            "hive_id",
-            "frame",
-            "bead",
-            "take",
-            "as_json"
-          ],
-          "path": "hive frames",
-          "progress": {
-            "mode": "structured",
-            "notification_uris": [],
-            "reason": "--json carries machine-readable status/result data instead of a separate progress channel"
-          }
-        }
-      }
-    },
-    {
-      "alias_of": null,
-      "constraints": {
-        "hq_write": false,
-        "interactive": false,
-        "override_parameters": [],
-        "secret_material": false
-      },
-      "kind": "action",
       "name": "hive.hook.install",
       "parameters": [
         {
@@ -5356,6 +5260,14 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -5386,7 +5298,8 @@
             "operator_key",
             "confirm",
             "supersede",
-            "deadline"
+            "deadline",
+            "operator_settings"
           ],
           "path": "host admit",
           "progress": {
@@ -5839,6 +5752,14 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -5869,7 +5790,8 @@
             "operator_key",
             "confirm",
             "supersede",
-            "deadline"
+            "deadline",
+            "operator_settings"
           ],
           "path": "host cordon",
           "progress": {
@@ -6730,6 +6652,14 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -6760,7 +6690,8 @@
             "operator_key",
             "confirm",
             "supersede",
-            "deadline"
+            "deadline",
+            "operator_settings"
           ],
           "path": "host drain",
           "progress": {
@@ -6938,6 +6869,14 @@
           "schema": {
             "type": "boolean"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "privileged",
@@ -6970,7 +6909,8 @@
             "expected_host_id",
             "expected_release",
             "operator_key",
-            "confirm"
+            "confirm",
+            "operator_settings"
           ],
           "path": "host emergency-admit",
           "progress": {
@@ -7063,6 +7003,14 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "privileged",
@@ -7093,7 +7041,8 @@
             "operator_key",
             "confirm",
             "supersede",
-            "deadline"
+            "deadline",
+            "operator_settings"
           ],
           "path": "host emergency-revoke",
           "progress": {
@@ -7186,6 +7135,14 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -7216,7 +7173,8 @@
             "operator_key",
             "confirm",
             "supersede",
-            "deadline"
+            "deadline",
+            "operator_settings"
           ],
           "path": "host frame-retire",
           "progress": {
@@ -7888,6 +7846,14 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -7918,7 +7884,8 @@
             "operator_key",
             "confirm",
             "supersede",
-            "deadline"
+            "deadline",
+            "operator_settings"
           ],
           "path": "host park",
           "progress": {
@@ -8117,6 +8084,14 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -8147,7 +8122,8 @@
             "operator_key",
             "confirm",
             "supersede",
-            "deadline"
+            "deadline",
+            "operator_settings"
           ],
           "path": "host quarantine",
           "progress": {
@@ -8444,6 +8420,14 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "operator_settings",
+          "privilege": "inherited",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
         }
       ],
       "privilege": "ordinary-mutation",
@@ -8474,7 +8458,8 @@
             "operator_key",
             "confirm",
             "supersede",
-            "deadline"
+            "deadline",
+            "operator_settings"
           ],
           "path": "host resume",
           "progress": {
@@ -9625,8 +9610,8 @@
       "surfaces": {
         "cli": {
           "aliases": [],
-          "declared_hidden": false,
-          "effective_hidden": false,
+          "declared_hidden": true,
+          "effective_hidden": true,
           "granularity": {
             "mode": "fine",
             "reason": null
@@ -9901,75 +9886,6 @@
             "as_json"
           ],
           "path": "hq status",
-          "progress": {
-            "mode": "structured",
-            "notification_uris": [],
-            "reason": "--json carries machine-readable status/result data instead of a separate progress channel"
-          }
-        }
-      }
-    },
-    {
-      "alias_of": null,
-      "constraints": {
-        "hq_write": true,
-        "interactive": false,
-        "override_parameters": [],
-        "secret_material": false
-      },
-      "kind": "action",
-      "name": "hq.why",
-      "parameters": [
-        {
-          "name": "hive",
-          "privilege": "inherited",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "capability",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "as_json",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "boolean"
-          }
-        }
-      ],
-      "privilege": "privileged",
-      "result_schema": "urn:beadhive:wire-schema:json-value:1",
-      "surfaces": {
-        "cli": {
-          "aliases": [],
-          "declared_hidden": false,
-          "effective_hidden": false,
-          "granularity": {
-            "mode": "fine",
-            "reason": null
-          },
-          "interactivity": {
-            "guard_conditions": [],
-            "guard_parameters": [],
-            "mode": "none",
-            "prompt_seams": [],
-            "reason": null
-          },
-          "parameter_map": {},
-          "parameters": [
-            "hive",
-            "capability",
-            "as_json"
-          ],
-          "path": "hq why",
           "progress": {
             "mode": "structured",
             "notification_uris": [],
@@ -15618,102 +15534,6 @@
             "mode": "structured",
             "notification_uris": [],
             "reason": "--json carries machine-readable status/result data instead of a separate progress channel"
-          }
-        }
-      }
-    },
-    {
-      "alias_of": null,
-      "constraints": {
-        "hq_write": false,
-        "interactive": false,
-        "override_parameters": [],
-        "secret_material": false
-      },
-      "kind": "action",
-      "name": "work.close",
-      "parameters": [
-        {
-          "name": "bead",
-          "privilege": "inherited",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "reason",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "await_sync",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "boolean"
-          }
-        },
-        {
-          "name": "await_timeout",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "integer"
-          }
-        },
-        {
-          "name": "as_",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "hive",
-          "privilege": "inherited",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "privilege": "ordinary-mutation",
-      "result_schema": "urn:beadhive:wire-schema:json-value:1",
-      "surfaces": {
-        "cli": {
-          "aliases": [],
-          "declared_hidden": false,
-          "effective_hidden": false,
-          "granularity": {
-            "mode": "fine",
-            "reason": null
-          },
-          "interactivity": {
-            "guard_conditions": [],
-            "guard_parameters": [],
-            "mode": "none",
-            "prompt_seams": [],
-            "reason": null
-          },
-          "parameter_map": {},
-          "parameters": [
-            "bead",
-            "reason",
-            "await_sync",
-            "await_timeout",
-            "as_",
-            "hive"
-          ],
-          "path": "work close",
-          "progress": {
-            "mode": "stdout",
-            "notification_uris": [],
-            "reason": "CLI reports human-oriented progress on stdout/stderr"
           }
         }
       }

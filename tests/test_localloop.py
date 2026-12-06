@@ -36,6 +36,7 @@ from beadhive import (
     config,
     localloop,
     run_journal,
+    runtime_handle,
     seatrun,
     state,
     work_next,
@@ -43,6 +44,8 @@ from beadhive import (
 from beadhive import bd as bd_mod
 from beadhive.complexity import ComplexityTier
 from beadhive.model_routing import ModelBlockedVerdict, ModelSelection
+from beadhive.runtime import GateResolution, RoleOutcome
+from harness.readiness import ReadyFifo, wait_pid_gone
 
 STUB_SEAT = Path(__file__).parent / "fixtures" / "stub_seat.py"
 
@@ -176,16 +179,16 @@ async def test_real_beadhive_cancel_result_isolated_from_source_publisher_failur
         writer=run_journal.WRITER_LOCAL_LOOP,
         activity_publisher=publisher,
     )
-    child_env = tmp_path / "beadhive-child-env.json"
+    child_env = ReadyFifo(tmp_path / "beadhive-child-env.fifo")
     seat = await localloop.spawn_seat(
         [
             sys.executable,
             "-c",
             (
                 "import json,os,pathlib,time; "
-                f"pathlib.Path({str(child_env)!r}).write_text(json.dumps("
+                f"pathlib.Path({str(child_env.path)!r}).write_text(json.dumps("
                 "sorted(k for k in os.environ if k.startswith('BH_ACTIVITY_PUBLISH_') "
-                "and k.endswith('_TOKEN')))); time.sleep(60)"
+                "and k.endswith('_TOKEN'))) + '\\n'); time.sleep(60)"
             ),
         ],
         bead_id="bh-q0lol.11",
@@ -196,15 +199,7 @@ async def test_real_beadhive_cancel_result_isolated_from_source_publisher_failur
         cwd=tmp_path,
         journal=journal,
     )
-    child_tokens = None
-    for _ in range(100):
-        try:
-            child_tokens = json.loads(child_env.read_text())
-        except (FileNotFoundError, json.JSONDecodeError):
-            pass
-        else:
-            break
-        await asyncio.sleep(0.01)
+    child_tokens = json.loads((await child_env.await_lines())[0])
 
     result = await localloop.cancel(
         seat,
@@ -226,31 +221,34 @@ async def _finish(seat) -> None:
     EOF on stdout and `returncode` becoming non-None are separate events: the pipe closes when
     the process execs out, the return code appears when the child watcher reaps it a moment
     later. A test that harvested on EOF alone would flake, and `_harvest` is right to skip a run
-    that has not been reaped yet — it will take it on the next pass.
+    that has not been reaped yet — it will take it on the next pass. (The pumps belong to the
+    runtime's private loop, so this waits on the return code alone; the harvest collects them.)
     """
-    await seat.collect()
     assert await seat.wait_exit(10), "the seat should have exited"
 
 
-async def _await_seat_ready(seat, *, startup: float = 1.0) -> None:
-    """Give a freshly spawned seat time to install its signal handlers before signalling it.
+def _seat(loop, bead: str):
+    """The live process behind *bead*'s in-flight entry. The loop itself holds only the
+    runtime's handle (bh-03rvd); these process-supervision tests reach through to the default
+    :class:`localloop.LocalRuntime`'s run map to assert on the real process group."""
+    assert loop.in_flight[bead].handle.bead_id == bead
+    return loop.runtime._runs[bead]
 
-    Not a fudge: a process cannot catch SIGTERM before its interpreter has started, and a signal
-    that arrives first kills it outright (exit -15, no envelope). The real seat binary has the
-    same startup window — it is why `work.dispatch.envelope_grace` is generous and why the
-    scheduler holds the pipe rather than assuming a prompt reply.
+
+def _outcome(cls) -> RoleOutcome:
+    return RoleOutcome.from_classification(cls)
+
+
+def _ready_fifo(tmp_path: Path, monkeypatch) -> ReadyFifo:
+    """Make every stub seat spawned by this test announce, on a fifo, that its hang loop is armed.
+
+    A process cannot catch SIGTERM before its interpreter has started, and a signal that arrives
+    first kills it outright (exit -15, no envelope). Blocking on the stub's own readiness line
+    replaces a startup-window sleep with an explicit handshake.
     """
-    while seat.age() < startup and not seat.finished:
-        await asyncio.sleep(0.05)
-
-
-async def _await_file(path: Path, timeout: float = 10.0) -> str:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if path.is_file() and path.read_text().strip():
-            return path.read_text().strip()
-        await asyncio.sleep(0.02)
-    raise AssertionError(f"{path} never appeared")
+    fifo = ReadyFifo(tmp_path / "stub-ready.fifo")
+    monkeypatch.setenv("STUB_READY_FIFO", str(fifo.path))
+    return fifo
 
 
 #: A parent that forks a grandchild which OUTLIVES it, then exits cleanly on SIGTERM without
@@ -275,6 +273,7 @@ while True:
 # ---- HARD REQUIREMENT 1: process-group termination -------------------------------------------
 
 
+@pytest.mark.integration
 @async_test
 async def test_naive_terminate_leaks_a_grandchild(tmp_path):
     """The measured failure mode, reproduced: `proc.terminate()` signals the DIRECT CHILD only.
@@ -284,9 +283,9 @@ async def test_naive_terminate_leaks_a_grandchild(tmp_path):
     """
     script = tmp_path / "orphan.py"
     script.write_text(_ORPHAN_MAKER)
-    pidfile = tmp_path / "grandchild.pid"
-    seat = await _spawn([sys.executable, str(script), str(pidfile)])
-    grandchild = int(await _await_file(pidfile))
+    pidfile = ReadyFifo(tmp_path / "grandchild.pid")
+    seat = await _spawn([sys.executable, str(script), str(pidfile.path)])
+    grandchild = await pidfile.await_pid()
 
     seat.proc.terminate()  # the naive path the ADR sketch implied
     assert await seat.wait_exit(10), "the direct child must have died — only the grandchild leaks"
@@ -300,14 +299,15 @@ async def test_naive_terminate_leaks_a_grandchild(tmp_path):
     assert not _pid_alive(grandchild)
 
 
+@pytest.mark.integration
 @async_test
 async def test_cancel_reaps_the_whole_process_group(tmp_path):
     """The fix: SIGTERM the child, then `os.killpg` the group — no PPID-1 orphan survives."""
     script = tmp_path / "orphan.py"
     script.write_text(_ORPHAN_MAKER)
-    pidfile = tmp_path / "grandchild.pid"
-    seat = await _spawn([sys.executable, str(script), str(pidfile)])
-    grandchild = int(await _await_file(pidfile))
+    pidfile = ReadyFifo(tmp_path / "grandchild.pid")
+    seat = await _spawn([sys.executable, str(script), str(pidfile.path)])
+    grandchild = await pidfile.await_pid()
     assert seat.pgid == seat.pid, "start_new_session=True must make the child its own group leader"
 
     result = await localloop.cancel(
@@ -344,11 +344,12 @@ def test_send_signal_refuses_sigint():
 
 
 @async_test
-async def test_cancel_never_sends_sigint(tmp_path):
+async def test_cancel_never_sends_sigint(tmp_path, monkeypatch):
     """Every signal the ladder sends is recorded on the seat; SIGINT appears in none of them."""
+    ready = _ready_fifo(tmp_path, monkeypatch)
     inst = _instructions(tmp_path, "hang", "STUB_HANG=true")
     seat = await _spawn(_stub_argv(tmp_path, inst))
-    await _await_seat_ready(seat)
+    await ready.await_lines()
     result = await localloop.cancel(
         seat, rungs=(localloop.RUNG_SIGNAL,), envelope_grace=5.0, terminate_grace=5.0
     )
@@ -361,13 +362,14 @@ async def test_cancel_never_sends_sigint(tmp_path):
 
 
 @async_test
-async def test_signal_rung_yields_a_priced_envelope_not_zero_bytes(tmp_path):
+async def test_signal_rung_yields_a_priced_envelope_not_zero_bytes(tmp_path, monkeypatch):
     """Signal the child while the reader is still alive and the envelope arrives (bh-a7so.7 §4,
     correcting bh-a7so.2's "a killed run emits zero bytes"). A cancelled run must be
     attributable: session id, cost, and a machine-readable terminal_reason."""
+    ready = _ready_fifo(tmp_path, monkeypatch)
     inst = _instructions(tmp_path, "hang", "STUB_HANG=true")
     seat = await _spawn(_stub_argv(tmp_path, inst, session="sess-kill"))
-    await _await_seat_ready(seat)
+    await ready.await_lines()
     result = await localloop.cancel(
         seat, rungs=(localloop.RUNG_SIGNAL,), envelope_grace=5.0, terminate_grace=5.0
     )
@@ -474,11 +476,12 @@ def test_admit_is_the_seam_a_caps_module_plugs_into():
 class FakeBd:
     """Records `bd` invocations and answers the handful of reads the loop performs."""
 
-    def __init__(self, *, epic_status="in_progress", children=(), events=None, ready=()):
+    def __init__(self, *, epic_status="in_progress", children=(), events=None, ready=(), gates=()):
         self.epic_status = epic_status
         self.children = [dict(c) for c in children]
         self.events = {k: list(v) for k, v in (events or {}).items()}
         self.ready = list(ready)
+        self.gates = [dict(g) for g in gates]
         self.calls: list[list[str]] = []
         self.list_args: list[list[str]] = []
 
@@ -492,6 +495,8 @@ class FakeBd:
 
     def _dispatch(self, args):
         sub = args[0] if args else ""
+        if sub == "gate" and args[1:2] == ["list"]:
+            return _CP(0, json.dumps(self.gates))
         if sub == "gate":
             return _CP(0, json.dumps({"checked": 0, "resolved": 0, "escalated": 0, "errors": 0}))
         if sub == "reclaim":
@@ -554,7 +559,7 @@ def test_a_done_run_writes_nothing_write_on_failure_not_on_attempt():
     """Event beads are permanent and this hive has no compaction tier, so a successful dispatch
     must add no rows at all. Only bounces, stalls and escalations are recorded."""
     done = seatrun.classify_run(0, json.dumps({"outcome": {"status": "done"}, "session_id": "s"}))
-    assert localloop.LocalLoop._cause_for(done) == ""
+    assert localloop.LocalLoop._cause_for(_outcome(done)) == ""
 
 
 @pytest.mark.parametrize(
@@ -563,11 +568,12 @@ def test_a_done_run_writes_nothing_write_on_failure_not_on_attempt():
 )
 def test_a_judgment_result_records_its_cause(status, cause):
     cls = seatrun.classify_run(0, json.dumps({"outcome": {"status": status}, "session_id": "s"}))
-    assert localloop.LocalLoop._cause_for(cls) == cause
+    assert localloop.LocalLoop._cause_for(_outcome(cls)) == cause
 
 
 def test_an_unparseable_run_records_failure():
-    assert localloop.LocalLoop._cause_for(seatrun.classify_run(1, "")) == localloop.CAUSE_FAILED
+    failed = _outcome(seatrun.classify_run(1, ""))
+    assert localloop.LocalLoop._cause_for(failed) == localloop.CAUSE_FAILED
 
 
 def test_a_bead_mismatch_is_a_failure_even_when_the_status_says_done():
@@ -576,7 +582,7 @@ def test_a_bead_mismatch_is_a_failure_even_when_the_status_says_done():
         json.dumps({"outcome": {"status": "done", "bead_id": "other"}, "session_id": "s"}),
         bead="b1",
     )
-    assert localloop.LocalLoop._cause_for(cls) == localloop.CAUSE_MISMATCH
+    assert localloop.LocalLoop._cause_for(_outcome(cls)) == localloop.CAUSE_MISMATCH
 
 
 # ---- the pass ----------------------------------------------------------------------------------
@@ -651,9 +657,9 @@ async def test_the_loop_never_spawns_two_processes_for_one_bead(tmp_path, fakebd
     )
     report = localloop.PassReport()
     await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
-    first = loop.in_flight["b1"].pid
+    first = _seat(loop, "b1").pid
     await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
-    assert loop.in_flight["b1"].pid == first
+    assert _seat(loop, "b1").pid == first
     assert report.dispatched == ("b1",)
     await loop.shutdown()
 
@@ -681,7 +687,7 @@ async def test_a_finished_run_is_harvested_and_its_group_reaped(tmp_path, fakebd
     loop = _loop(tmp_path, caps=localloop.Caps(max_concurrency=1))
     report = localloop.PassReport()
     await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
-    seat = loop.in_flight["b1"]
+    seat = _seat(loop, "b1")
     await _finish(seat)
 
     harvest = localloop.PassReport()
@@ -690,6 +696,7 @@ async def test_a_finished_run_is_harvested_and_its_group_reaped(tmp_path, fakebd
     assert "b1" not in loop.in_flight
     assert localloop.group_alive(seat.pgid) is False
     assert fake.written_states() == [], "a done run writes nothing"
+    await loop.shutdown()
 
 
 @async_test
@@ -704,7 +711,7 @@ async def test_a_failed_run_writes_its_cause_to_the_bead(tmp_path, fakebd):
     )
     report = localloop.PassReport()
     await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
-    await _finish(loop.in_flight["b1"])
+    await _finish(_seat(loop, "b1"))
     harvest = localloop.PassReport()
     await loop._harvest(harvest)
 
@@ -713,12 +720,16 @@ async def test_a_failed_run_writes_its_cause_to_the_bead(tmp_path, fakebd):
     assert fake.written_states() == [("b1", "dispatch=run_blocked")]
     reason = [c for c in fake.calls if c[0] == "set-state"][0]
     assert "needs a call" in " ".join(reason), "the seat's own summary is the recorded cause"
+    await loop.shutdown()
 
 
 @async_test
-async def test_the_wall_time_cap_cancels_through_the_ladder_and_prices_the_run(tmp_path, fakebd):
+async def test_the_wall_time_cap_cancels_through_the_ladder_and_prices_the_run(
+    tmp_path, fakebd, monkeypatch
+):
     """A capped-out run is cancelled, not merely abandoned — and it still comes back attributable
     because the cap goes through the same ladder as any other cancel."""
+    ready = _ready_fifo(tmp_path, monkeypatch)
     fake = fakebd(FakeBd(children=[_child("b1", status="in_progress")]))
     loop = _loop(
         tmp_path,
@@ -727,8 +738,8 @@ async def test_the_wall_time_cap_cancels_through_the_ladder_and_prices_the_run(t
     )
     report = localloop.PassReport()
     await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
-    seat = loop.in_flight["b1"]
-    await asyncio.sleep(0.05)
+    seat = _seat(loop, "b1")
+    await ready.await_lines()
 
     capped = localloop.PassReport()
     await loop._enforce_wall_time(capped)
@@ -738,6 +749,7 @@ async def test_the_wall_time_cap_cancels_through_the_ladder_and_prices_the_run(t
     assert ("b1", "dispatch=run_cancelled") in fake.written_states()
     # the claim is released NOW, not left to age out over the 5-minute lease TTL
     assert any(c[:2] == ["update", "b1"] and "--status" in c for c in fake.calls)
+    await loop.shutdown()
 
 
 @async_test
@@ -760,10 +772,11 @@ async def test_a_cancelled_run_releases_its_claim_without_waiting_out_the_ttl(tm
 
 
 @async_test
-async def test_siblings_are_notified_by_the_loop_not_by_the_child(tmp_path, fakebd):
+async def test_siblings_are_notified_by_the_loop_not_by_the_child(tmp_path, fakebd, monkeypatch):
     """The child has no topology (one bead, one worktree, by design) and no outbound channel to
     a sibling. The loop holds the in-flight map, so it writes to their stdin pipes directly
     (bh-a7so.7 §14)."""
+    ready = _ready_fifo(tmp_path, monkeypatch)
     fakebd(FakeBd(children=[_child("b1"), _child("b2")]))
     loop = _loop(
         tmp_path,
@@ -774,13 +787,13 @@ async def test_siblings_are_notified_by_the_loop_not_by_the_child(tmp_path, fake
     await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
     await loop._spawn_for("b2", action="dispatch", role="developer", report=report)
 
-    await _await_seat_ready(loop.in_flight["b2"])
+    await ready.await_lines(2)  # both seats armed
     notified = await loop.notify_siblings("b1", "sibling b1 was cancelled")
     assert notified == ("b2",)
     # the stub treats any non-control line as the cooperative wrap-up, so b2 winds down cleanly.
     # Generous timeout on purpose: this test spawns two real interpreters and the suite runs
     # under `-n auto`, so a tight bound would measure machine load rather than the behavior.
-    sibling = loop.in_flight["b2"]
+    sibling = _seat(loop, "b2")
     assert await sibling.wait_exit(60), "the notified sibling should have wrapped up and exited"
     assert sibling.proc.returncode == 0
     await loop.shutdown()
@@ -1345,7 +1358,7 @@ async def test_shutdown_terminates_children_through_the_group_and_unclaims(tmp_p
     report = localloop.PassReport()
     await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
     await loop._spawn_for("b2", action="dispatch", role="developer", report=report)
-    pgids = [s.pgid for s in loop.in_flight.values()]
+    pgids = [_seat(loop, b).pgid for b in loop.in_flight]
 
     await loop.shutdown()
 
@@ -1395,6 +1408,68 @@ def test_local_runtime_reschedules_a_finished_run_with_a_new_identity(tmp_path):
         assert second.session_id == "s2", "a finished run is eligible to be scheduled again"
 
 
+def test_local_runtime_observe_answers_only_for_the_session_it_holds(tmp_path):
+    """A handle from an EARLIER turn of the same bead must not read the current run's state
+    (bh-fwm82, carried from the bh-lhxy8 review): observe checks the session id exactly as
+    cancel / notify do, so an adopted or stale handle can never report a newer session."""
+    finished = _instructions(tmp_path, "finished", "STUB_STATUS=done")
+    hanging = _instructions(tmp_path, "hanging", "STUB_HANG=true")
+    with localloop.LocalRuntime(seat_command=f"{sys.executable} {STUB_SEAT}") as rt:
+        first = rt.schedule(
+            "b1", "developer", workspace=str(tmp_path), instructions=str(finished), session_id="s1"
+        )
+        assert rt._submit(rt._runs["b1"].wait_exit(15)), "control the completion boundary"
+        assert rt.observe(first).status == "done"
+        second = rt.schedule(
+            "b1", "developer", workspace=str(tmp_path), instructions=str(hanging), session_id="s2"
+        )
+
+        stale = rt.observe(first)
+        assert stale.status == "failed"
+        assert stale.summary == "no run for session s1 of b1"
+        assert rt.observe(second).status == "running", "the current turn still answers"
+        assert rt.cancel(first) is None and rt.notify(first, "hi") is False
+
+
+@async_test
+async def test_a_local_runtime_loop_writes_no_runtime_handle_metadata(tmp_path, fakebd):
+    """LocalRuntime is not adoptable, so the loop persists no handle for it (bh-fwm82, ADR
+    Decision 4): no `bd update --metadata` / `--unset-metadata` on schedule, harvest, the
+    wall-time cap, or shutdown — the default path is unchanged."""
+    fake = fakebd(FakeBd(children=[_child("b1", status="in_progress"), _child("b2")]))
+    clock = [1000.0]
+    loop = _loop(
+        tmp_path,
+        caps=localloop.Caps(max_concurrency=3, max_run_seconds=60.0),
+        clock=lambda: clock[0],
+        instructions=lambda a, b, r: str(
+            _instructions(tmp_path, b, "STUB_STATUS=done" if b == "b1" else "STUB_HANG=true")
+        ),
+    )
+    assert localloop.LocalRuntime.adoptable is False
+    report = localloop.PassReport()
+    await loop._spawn_for("b1", action="dispatch", role="developer", report=report)
+    await loop._spawn_for("b2", action="dispatch", role="developer", report=report)
+    await loop._spawn_for("b3", action="dispatch", role="developer", report=report)
+    await _finish(_seat(loop, "b1"))
+    await loop._harvest(localloop.PassReport())
+    await loop._spawn_for("b1", action="resume", role="developer", report=report)
+    await _finish(_seat(loop, "b1"))
+    await loop._harvest(localloop.PassReport())
+    clock[0] += 61.0
+    capped = localloop.PassReport()
+    await loop._enforce_wall_time(capped)
+    assert [b for b, _ in capped.cancelled] == ["b2", "b3"]
+    await loop.shutdown()
+
+    assert report.dispatched == ("b1", "b2", "b3", "b1")
+    metadata_writes = [
+        c for c in fake.calls if any(a in ("--metadata", "--unset-metadata") for a in c)
+    ]
+    assert metadata_writes == []
+    assert not any(runtime_handle.METADATA_KEY in json.dumps(c) for c in fake.calls)
+
+
 @pytest.mark.parametrize(
     ("harness", "canonical_model", "argv_model"),
     [
@@ -1424,12 +1499,8 @@ def test_local_runtime_translates_canonical_model_only_at_launch_and_reports_rou
         assert seat.routing["selected_model"] == canonical_model
         assert "launch_model" not in seat.routing
 
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            outcome = rt.observe(handle)
-            if outcome.status != "running":
-                break
-            time.sleep(0.05)
+        assert rt._submit(seat.wait_exit(30)), "the routed seat never exited"
+        outcome = rt.observe(handle)
         assert outcome.status == "done"
         assert outcome.routing["complexity"] == "COMPLEX"
         assert outcome.routing["selected_model"] == canonical_model
@@ -1560,7 +1631,7 @@ async def test_poll_loop_launches_shared_decision_for_leaf_and_nested_dispatcher
     report = localloop.PassReport()
     await loop._spawn_for("b1", action="dispatch", role=role, report=report)
 
-    seat = loop.in_flight["b1"]
+    seat = _seat(loop, "b1")
     model_index = seat.argv.index("--model")
     assert seat.argv[model_index + 1] == "claude-sonnet-4-5"
     assert report.as_dict()["routing"]["b1"]["selected_model"] == decision.selected_model
@@ -1615,14 +1686,12 @@ async def test_resume_reuses_original_launch_identity_without_refresh_or_double_
     await loop._spawn_for("b1", action="dispatch", role="developer", report=first)
     assert len(calls) == 1
 
-    deadline = time.monotonic() + 15
-    while not loop.in_flight["b1"].finished and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
+    assert await _seat(loop, "b1").wait_exit(30), "the first run never exited"
     await loop._harvest(localloop.PassReport())
     resumed = localloop.PassReport()
     await loop._spawn_for("b1", action="resume", role="developer", report=resumed)
     assert len(calls) == 1
-    seat = loop.in_flight["b1"]
+    seat = _seat(loop, "b1")
     assert seat.argv[seat.argv.index("--model") + 1] == "claude-sonnet-4-5"
     await loop.shutdown()
 
@@ -1641,7 +1710,9 @@ def test_local_runtime_rejects_a_bad_workspace_with_a_typed_error(tmp_path):
 
 def test_local_runtime_gate_hook_is_a_documented_noop():
     """Every tier gets asked; a poll loop that will notice anyway may legitimately do nothing."""
-    localloop.LocalRuntime().on_gate_resolved("gate-1")
+    localloop.LocalRuntime().on_gate_resolved(
+        GateResolution(gate_id="gate-1", bead_id="b1", verdict="approved")
+    )
 
 
 # ---- argv shape --------------------------------------------------------------------------------
@@ -2108,9 +2179,8 @@ time.sleep(60)
     assert parent == pgid
 
     try:
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and (_pid_alive(parent) or _pid_alive(same_group)):
-            time.sleep(0.02)
+        wait_pid_gone(parent, 30.0)
+        wait_pid_gone(same_group, 30.0)
         assert not _pid_alive(parent), "the direct bd child was not reaped"
         assert not _pid_alive(same_group), "a same-process-group bd descendant survived SIGKILL"
     finally:
@@ -2402,7 +2472,9 @@ def test_every_cause_the_loop_can_write_is_a_registered_dispatch_value():
     # …and the classifier's own outputs, which is where a new RunOutcome would leak in.
     for outcome in seatrun.RunOutcome:
         cause = localloop.LocalLoop._cause_for(
-            seatrun.Classification(outcome=outcome, detail="", seat_run=None, envelope=None)
+            _outcome(
+                seatrun.Classification(outcome=outcome, detail="", seat_run=None, envelope=None)
+            )
         )
         assert cause == "" or cause in registered
 
@@ -2611,3 +2683,361 @@ async def test_spawn_sets_baml_profile_dir_and_keeps_the_env(tmp_path, monkeypat
     assert seen["BAML_PROFILE_DIR"] == str(tmp_path / "bhhome" / "baml-profiles" / "sess-baml")
     assert seen["BH_CANARY"] == "inherited", "the inherited environment must not be dropped"
     assert Path(seen["BAML_PROFILE_DIR"]).is_dir(), "the profile dir is created before the spawn"
+
+
+# ---- on_gate_resolved from the gate_check pass (bh-6z2cj) ------------------------------------
+
+
+def _review_gate(gate_id, bead, close_reason, *, closed_at="2999-01-01T00:00:00Z", status="closed"):
+    return {
+        "id": gate_id,
+        "status": status,
+        "description": f"Ad-hoc gate blocking {bead}\n\nReason: bh:review abc1234",
+        "close_reason": close_reason,
+        "closed_at": closed_at,
+    }
+
+
+@pytest.mark.parametrize(
+    ("close_reason", "verdict", "feedback_ref"),
+    [
+        ("approved by rev/one", "approved", None),
+        ("changes requested by rev/one: tighten it", "changes_requested", "g-1"),
+    ],
+)
+@async_test
+async def test_a_resolved_review_gate_reaches_the_runtime_once_per_pass(
+    tmp_path, fakebd, close_reason, verdict, feedback_ref
+):
+    fakebd(FakeBd(children=[], gates=[_review_gate("g-1", "b1", close_reason)]))
+    seen = []
+    loop = _loop(tmp_path, on_gate_resolved=seen.append)
+
+    first = await loop.run_pass()
+    second = await loop.run_pass()
+
+    assert seen == [
+        GateResolution(gate_id="g-1", bead_id="b1", verdict=verdict, feedback_ref=feedback_ref)
+    ]
+    assert first.gate_notified == 1
+    assert second.gate_notified == 0, "delivered once, not re-announced every pass"
+
+
+@async_test
+async def test_a_raising_hook_is_logged_not_fatal_and_is_retried(tmp_path, fakebd):
+    fakebd(FakeBd(children=[], gates=[_review_gate("g-1", "b1", "approved by rev/one")]))
+    calls = []
+
+    def hook(resolution):
+        calls.append(resolution)
+        if len(calls) == 1:
+            raise RuntimeError("hook exploded")
+
+    loop = _loop(tmp_path, on_gate_resolved=hook)
+    first = await loop.run_pass()  # must not raise
+    assert first.number == 1 and first.gate_notified == 0
+    second = await loop.run_pass()
+    assert second.gate_notified == 1 and len(calls) == 2, "at-least-once: retried until it sticks"
+
+
+@async_test
+async def test_a_permanently_raising_hook_is_dropped_after_bounded_attempts(tmp_path, fakebd):
+    from beadhive import gate_watch
+
+    fakebd(FakeBd(children=[], gates=[_review_gate("g-1", "b1", "approved by rev/one")]))
+    calls = []
+
+    def hook(resolution):
+        calls.append(resolution)
+        raise RuntimeError("always")
+
+    loop = _loop(tmp_path, on_gate_resolved=hook)
+    for _ in range(gate_watch.MAX_ATTEMPTS + 2):
+        await loop.run_pass()
+    assert len(calls) == gate_watch.MAX_ATTEMPTS
+
+
+@async_test
+async def test_gates_closed_before_the_loop_started_or_not_review_gates_are_ignored(
+    tmp_path, fakebd
+):
+    stale = _review_gate("g-old", "b1", "approved by x", closed_at="2000-01-01T00:00:00Z")
+    human = {
+        "id": "g-h",
+        "status": "closed",
+        "description": "Ad-hoc gate blocking b2\n\nReason: review the rollout plan",
+        "closed_at": "2999-01-01T00:00:00Z",
+    }
+    still_open = _review_gate("g-open", "b3", "", status="open")
+    fakebd(FakeBd(children=[], gates=[stale, human, still_open]))
+    seen = []
+    await _loop(tmp_path, on_gate_resolved=seen.append).run_pass()
+    assert seen == []
+
+
+@async_test
+async def test_a_batch_gate_notifies_every_member(tmp_path, fakebd):
+    row = _review_gate("g-b", "b1", "approved by rev/one")
+    row["description"] = "Ad-hoc gate blocking b1\n\nReason: bh:review abc1234 batch grp: b1, b2"
+    fakebd(FakeBd(children=[], gates=[row]))
+    seen = []
+    await _loop(tmp_path, on_gate_resolved=seen.append).run_pass()
+    assert [r.bead_id for r in seen] == ["b1", "b2"]
+
+
+@async_test
+async def test_a_dry_pass_never_notifies_the_runtime(tmp_path, fakebd):
+    fakebd(FakeBd(children=[], gates=[_review_gate("g-1", "b1", "approved by rev/one")]))
+    seen = []
+    await _loop(tmp_path, dry_run=True, on_gate_resolved=seen.append).run_pass()
+    assert seen == []
+
+
+@async_test
+async def test_a_bounce_is_rescheduled_by_the_loop_not_the_runtime(tmp_path, fakebd):
+    """No runtime-initiated re-dispatch: the hook only observes. The bounced bead comes back
+    through the loop's own `resume-changes-requested` decision."""
+    bounced = _child("b1")
+    bounced["labels"] = ["review:changes-requested"]
+    fakebd(
+        FakeBd(
+            children=[bounced],
+            gates=[_review_gate("g-1", "b1", "changes requested by rev/one: redo")],
+        )
+    )
+    scheduled = []
+    loop = _loop(tmp_path, on_gate_resolved=lambda r: scheduled.append(("hook", r.bead_id)))
+    report = await loop.run_pass()
+    assert scheduled == [("hook", "b1")]
+    assert report.decision.row == "resume-changes-requested"
+    await loop.shutdown()
+
+
+# ---- work.dispatch.loop: gc (bh-njarn, ADR Decision 7) --------------------------------------
+
+
+@async_test
+async def test_a_delegated_pass_does_not_reclaim_renew_or_dispatch(tmp_path, fakebd):
+    """`work.dispatch.loop: gc`: the gate sweep stays bh's, but no reclaim, no lease touch, no
+    decide/act — the pass stops and says it is delegated."""
+    fake = fakebd(FakeBd(children=[_child("b1")]))
+    leased = []
+
+    class _Lease:
+        def renew(self, *, active):  # noqa: ARG002
+            leased.append(1)
+            return localloop.LeaseStatus(True, False, "")
+
+    claims = []
+    loop = _loop(
+        tmp_path,
+        lease=_Lease(),
+        claim=lambda: claims.append(1) or localloop.ClaimResult(claimed="b1"),
+    )
+    loop._loop_delegated = lambda: True
+    report = await loop.run_pass()
+
+    assert report.delegated and report.as_dict()["delegated"] is True
+    assert report.dispatched == () and report.decision is None
+    assert leased == [] and claims == []
+    assert not any(c and c[0] == "reclaim" for c in fake.calls)
+
+
+@async_test
+async def test_a_bh_pass_reclaims_but_excludes_gc_owned_members(tmp_path, fakebd):
+    """Unset/`bh` behavior is unchanged except that `dispatch-owner:gc` members are never
+    reclaimed by bh (the same label the stand-down predicate reads)."""
+    fake = fakebd(FakeBd(children=[]))
+    report = await _loop(tmp_path).run_pass()
+    assert not report.delegated and "delegated" not in report.as_dict()
+    reclaim_calls = [c for c in fake.calls if c and c[0] == "reclaim"]
+    assert reclaim_calls and "--exclude-label" in reclaim_calls[0]
+    assert "dispatch-owner:gc" in reclaim_calls[0]
+
+
+@async_test
+async def test_a_delegated_pass_still_delivers_resolved_gates(tmp_path, fakebd):
+    """ADR Decision 7: bh still runs the gate verbs under `loop: gc`, so the gate sweep and its
+    `on_gate_resolved` delivery (bh-6z2cj) run before the delegated early return."""
+    fakebd(FakeBd(children=[], gates=[_review_gate("g-1", "b1", "approved by rev/one")]))
+    seen = []
+    loop = _loop(tmp_path, on_gate_resolved=seen.append)
+    loop._loop_delegated = lambda: True
+    report = await loop.run_pass()
+    assert report.delegated and report.gate_notified == 1
+    assert [r.bead_id for r in seen] == ["b1"]
+
+
+def test_the_demo_reads_spawn_facts_from_the_runtime_not_the_in_flight_handle(tmp_path):
+    """bh-udk65 guard. bh-03rvd turned `in_flight` values into opaque `InFlight` handles and the
+    demo's spawn trace (`seat.pid`) broke unnoticed, because the per-bead gate never runs the
+    ~1-minute demos key. This drives the SHIPPED `spawn_facts` against a real loop and its real
+    `local` runtime, so a future reshape of either seam fails here, in the ordinary suite."""
+    demo = _demo_module()
+    workspace = tmp_path / "wt"
+    workspace.mkdir()
+    instructions = tmp_path / "done.md"
+    instructions.write_text("STUB_STATUS=done\n", encoding="utf-8")
+    loop = localloop.LocalLoop(
+        hive_dir=tmp_path,
+        epic="bh-demo",
+        actor="dev/demo",
+        seat_command=f"{sys.executable} {STUB_SEAT}",
+    )
+    try:
+        assert demo.spawn_facts(loop, "bh-demo.1") == ("?", "?", "?")
+        handle = loop.runtime.schedule(
+            "bh-demo.1",
+            "developer",
+            workspace=str(workspace),
+            instructions=str(instructions),
+            session_id="provider-demo",
+        )
+        loop.in_flight["bh-demo.1"] = localloop.InFlight(
+            handle=handle, role="developer", action="dispatch", started_at=0.0
+        )
+        seat = loop.runtime.run_for(handle)
+        assert demo.spawn_facts(loop, "bh-demo.1") == (
+            str(seat.pid),
+            str(seat.pgid),
+            seat.session_id,
+        )
+        assert seat.session_id.startswith("seat-"), "the trace shows the process-owner id"
+    finally:
+        loop.runtime.close()
+
+
+# ---- a missing seat program refuses before the claim (bh-hywm7) -------------------------------
+
+#: The `bd` verbs that change a bead: a refusal must issue none of them.
+_BEAD_WRITES = {"update", "set-state", "close", "reopen", "create", "label", "comments", "assign"}
+
+
+def _writes(fake) -> list:
+    return [c for c in fake.calls if c and c[0] in _BEAD_WRITES]
+
+
+def _missing_seat_loop(tmp_path, claims, **kw):
+    """A loop whose runtime execs `bh-{role}` with a PATH that holds no seat program."""
+    empty = tmp_path / "no-seats"
+    empty.mkdir(exist_ok=True)
+
+    def claim():
+        claims.append("claim")
+        return localloop.ClaimResult(claimed="b1", worktree=_ws(tmp_path, "b1"))
+
+    return _loop(
+        tmp_path,
+        seat_command="bh-{role}",
+        env={"PATH": str(empty)},
+        caps=localloop.Caps(max_concurrency=2),
+        claim=claim,
+        **kw,
+    )
+
+
+@async_test
+async def test_a_missing_seat_program_refuses_the_dispatch_before_any_claim(tmp_path, fakebd):
+    """GitHub issue 39: the claim came first and the spawn's FileNotFoundError second. Now the
+    pass halts before the claim verb runs, writes nothing, and says which program is missing."""
+    child = _child("b1")
+    fake = fakebd(FakeBd(children=[child]))
+    claims: list[str] = []
+    loop = _missing_seat_loop(tmp_path, claims)
+
+    report = await loop.run_pass()
+
+    assert report.decision.action == "dispatch"
+    assert claims == [], "the claim verb must not run"
+    assert _writes(fake) == [], "no bead may be written"
+    assert fake.children == [child], "status and assignee are as they were"
+    assert report.dispatched == () and loop.in_flight == {}
+    assert loop.runtime._runs == {}, "nothing was spawned"
+    assert loop.halted and report.halted
+    ((role, refusal),) = report.launch_refused
+    assert role == "developer"
+    assert "'bh-developer'" in refusal and "work.dispatch.seat_command" in refusal
+    assert report.as_dict()["launch_refused"] == [["developer", refusal]]
+    await loop.shutdown()
+
+
+@async_test
+async def test_a_missing_seat_program_refuses_a_spawn_for_an_owned_bead_without_writing(
+    tmp_path, fakebd, monkeypatch
+):
+    """`resume` / `review` / `merge` / `finish` / `start` spawn for a bead the loop already
+    drives, with no claim. The guard runs before provisioning, any cause write and the
+    runtime call, so nothing about the bead changes."""
+    fake = fakebd(FakeBd(children=[_child("b1", status="in_progress", assignee="dev/x")]))
+    claims: list[str] = []
+    loop = _missing_seat_loop(tmp_path, claims)
+    monkeypatch.setattr(
+        loop, "_provision", lambda bead: pytest.fail("provisioned past a refused launch")
+    )
+    for action, role in (("resume", "developer"), ("review", "reviewer"), ("merge", "merger")):
+        report = localloop.PassReport()
+        await loop._spawn_for("b1", action=action, role=role, report=report)
+        assert [r for r, _ in report.launch_refused] == [role]
+        assert report.causes == () and report.dispatched == ()
+    assert claims == [] and _writes(fake) == [] and loop.runtime._runs == {}
+    assert loop.halted
+    await loop.shutdown()
+
+
+@async_test
+async def test_a_seat_program_found_on_the_seats_path_dispatches_as_before(tmp_path, fakebd):
+    """No false refusal: a bare `bh-{role}` that resolves on the PATH the seat gets (not the
+    test process's) is claimed and spawned."""
+    bin_dir = tmp_path / "seats"
+    bin_dir.mkdir()
+    for role in ("developer", "dispatcher", "merger", "reviewer"):
+        wrapper = bin_dir / f"bh-{role}"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STUB_SEAT}" "$@"\n')
+        wrapper.chmod(0o755)
+    fakebd(FakeBd(children=[_child("b1")]))
+    claimed = iter([localloop.ClaimResult(claimed="b1", worktree=_ws(tmp_path, "b1"))])
+    loop = _loop(
+        tmp_path,
+        seat_command="bh-{role}",
+        env={**os.environ, "PATH": str(bin_dir)},
+        caps=localloop.Caps(max_concurrency=1),
+        claim=lambda: next(claimed, localloop.ClaimResult(reason="empty_queue")),
+    )
+    assert localloop.check_launches(loop.runtime) == ()
+
+    report = await loop.run_pass()
+
+    assert report.launch_refused == () and not loop.halted
+    assert report.dispatched == ("b1",)
+    await loop.shutdown()
+
+
+@async_test
+async def test_an_in_loop_seat_refusal_carries_no_template_into_the_report_or_the_log(
+    tmp_path, fakebd
+):
+    import logging
+
+    from beadhive import log
+
+    secret = "FAKESECRET-pass-2b9"
+    sink = tmp_path / "dispatch.jsonl"
+    root = logging.getLogger()
+    before = list(root.handlers)
+    log.add_file_sink(str(sink))
+    try:
+        fakebd(FakeBd(children=[_child("b1")]))
+        claims: list[str] = []
+        loop = _missing_seat_loop(tmp_path, claims)
+        loop.runtime.seat_command = f"API_KEY={secret} bh-{{role}} --api-key {secret}"
+        report = await loop.run_pass()
+        await loop.shutdown()
+    finally:
+        for handler in [h for h in root.handlers if h not in before]:
+            root.removeHandler(handler)
+            handler.close()
+
+    assert claims == [] and report.launch_refused
+    assert secret not in json.dumps(report.as_dict())
+    logged = sink.read_text()
+    assert "seat_launch_refused" in logged and secret not in logged

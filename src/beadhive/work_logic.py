@@ -263,7 +263,11 @@ def _landed_child(data: dict) -> bool:
 
 
 def _direct_work_children(epic: str, main) -> tuple[list[dict], list[str]]:
-    """One authoritative direct-child snapshot, excluding infrastructure/provenance rows."""
+    """One authoritative direct-child snapshot, excluding infrastructure rows and report children.
+
+    A report child is decided by its role (binding + ``intake:`` disposition), never by an
+    ``origin:`` label: an accepted-in-place report or an ``origin:backfill`` bead is work
+    (bh-l1m3p, absorbing bh-c5nhv)."""
     rows = bd.children(epic, main, ["--include-infra", "--all"])
     if not isinstance(rows, list):
         return [], [f"cannot read direct children for {epic}"]
@@ -271,7 +275,7 @@ def _direct_work_children(epic: str, main) -> tuple[list[dict], list[str]]:
         row
         for row in rows
         if str(row.get("issue_type") or "") not in ("gate", "molecule")
-        and not adopt.is_origin_report(row.get("labels"))
+        and not adopt.is_report_child(row)
     ]
     return children, []
 
@@ -1119,7 +1123,7 @@ def _resolve_stale_review_gates(main, stale: list[dict], sha: str) -> None:
         typer.echo(f"• resolved stale review gate {old_id} (superseded by resubmit {sha})")
 
 
-def ensure_review_gate(main, bead, sha, gate_type, reason="") -> bool:
+def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bool:
     """Open — or reuse / supersede — the review gate for `bead` at `sha`. Returns True iff an
     existing open gate for this EXACT sha was reused (no new gate created). Idempotent (bh-c3il):
     an open review gate carrying `sha` is reused; open gates for a DIFFERENT sha are superseded
@@ -1127,16 +1131,26 @@ def ensure_review_gate(main, bead, sha, gate_type, reason="") -> bool:
     older submits. The shared gate seam for single-bead `submit` and batch `submit_group`, so both
     open the gate identically. `reason` defaults to `bh:review <sha>`; batch submit passes a reason
     naming every member (the sha stays directly after the marker so the gate-marker regex matches).
+    `await_id` is the condition an out-of-process gate waits on — the PR number for `gh:pr`
+    (bh-srb1r): it is passed as `--await-id` so `bd gate check` can resolve the gate when the PR
+    merges, and a same-sha gate is only reused when it already waits on that same id (a gate left
+    without one by an older submit is superseded instead, so it can never strand the bead).
     Raises `typer.Exit(1)` on a bd failure, echoing the submit-context error."""
     reason = reason or f"bh:review {sha}"
     open_review, _resolved = review_gates(bead, main)
-    reuse = [g for g in open_review if sha in str(g.get("description") or "")]
-    stale = [g for g in open_review if sha not in str(g.get("description") or "")]
+
+    def _current(g) -> bool:
+        if sha not in str(g.get("description") or ""):
+            return False
+        return not await_id or str(g.get("await_id") or "") == await_id
+
+    reuse = [g for g in open_review if _current(g)]
+    stale = [g for g in open_review if not _current(g)]
     _resolve_stale_review_gates(main, stale, sha)
     if reuse:
         typer.echo(f"• review gate {reuse[0].get('id')} already open for {sha} — reusing it")
         return True
-    g = bd_cli.routes(main).gate_create(bead, gate_type, reason)
+    g = bd_cli.routes(main).gate_create(bead, gate_type, reason, await_id=await_id)
     if g.returncode != 0 and not _gate_opened_despite_dep_refusal(bead, sha, main):
         typer.echo("✗ failed to open review gate — nothing submitted", err=True)
         raise typer.Exit(1)
@@ -1148,10 +1162,11 @@ def ensure_review_gate(main, bead, sha, gate_type, reason="") -> bool:
 
 
 def _gate_kind(gate) -> str:
-    """'review' | 'security' | 'release-hold' | 'kickoff' | 'other' — classified from the same
-    description markers the verbs write: `reason: review` (submit), the `security:` marker (warden,
-    via `guard.is_security_gate`), the `release-hold:` marker (planning, via
-    `guard.is_release_hold_gate`), and `kickoff` (molecule kickoff gates)."""
+    """'review' | 'security' | 'release-hold' | 'intake-hold' | 'kickoff' | 'other' — classified
+    from the same description markers the verbs write: `reason: review` (submit), the `security:`
+    marker (warden, via `guard.is_security_gate`), the `release-hold:` marker (planning, via
+    `guard.is_release_hold_gate`), the `intake-hold:` marker (a bound report's delivery hold, via
+    `guard.is_intake_hold_gate`), and `kickoff` (molecule kickoff gates)."""
     from . import guard  # lazy: keep this typer-free module's import surface minimal
 
     desc = str(gate.get("description") or "").lower()
@@ -1161,6 +1176,8 @@ def _gate_kind(gate) -> str:
         return "security"
     if guard.is_release_hold_gate(gate):
         return "release-hold"
+    if guard.is_intake_hold_gate(gate):
+        return "intake-hold"
     if "kickoff" in desc:
         return "kickoff"
     return "other"
@@ -1213,6 +1230,11 @@ def _append_gate_line(g: dict, bead, lines: list[str]) -> None:
             f"  - release-hold gate {gid}: needs a releaser — "
             f"`{config.BINARY_ALIAS} work approve {bead} --as releaser/<name>`"
         )
+    elif kind == "intake-hold":
+        lines.append(
+            f"  - intake-hold gate {gid}: held report — no seat approves it; "
+            "only the intake module's close resolves it"
+        )
     else:
         lines.append(f"  - {kind} gate {gid}: {_gate_reason(g)}")
 
@@ -1243,6 +1265,31 @@ def _guard_open(data, bead):
     if str(data.get("status", "")) == "closed":
         typer.echo(f"✗ bead {bead} is closed", err=True)
         raise typer.Exit(1)
+
+
+def _guard_not_held_report(bead, cwd, *, verb="claimed"):
+    """Refuse a bead that carries an open `intake-hold:` gate: a bound external report is never
+    work (external-intake-module-adr.md section 7). Defence in depth behind the gate itself, which
+    keeps the bead out of `bd ready`, and behind the seat policy, which lets no seat resolve it:
+    a direct `bh work claim <report>` must still say why it will not take it. One gate read, and
+    silent for every bead without a hold (so every bead of a hive that never imported one)."""
+    from . import guard  # lazy: keep this module's import surface minimal
+
+    holds = [
+        g
+        for g in _bead_gates(bead, cwd)
+        if str(g.get("status")) == "open" and guard.is_intake_hold_gate(g)
+    ]
+    if not holds:
+        return
+    typer.echo(
+        f"✗ {bead} is an external report held by {holds[0].get('id', '?')} "
+        f"({guard.INTAKE_HOLD_GATE_MARKER}) — a report is never work and cannot be {verb}.\n"
+        f"  Triage it instead (`{config.BINARY_ALIAS} work intake`, accept or reject); "
+        "the work it asks for is a separate bead.",
+        err=True,
+    )
+    raise typer.Exit(1)
 
 
 def _guard_not_other(data, actor, bead):

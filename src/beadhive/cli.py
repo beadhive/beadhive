@@ -9,12 +9,10 @@ orchestration, registry/validation logic, and path-derived identity.
 from __future__ import annotations
 
 import contextlib
-import importlib.metadata
 import json
 import os
 import shutil
 import sys
-import time
 from pathlib import Path
 from typing import Annotated
 
@@ -22,19 +20,21 @@ import typer
 from typer.core import TyperGroup
 
 from . import (
-    alerts,
+    backfill_cli,
+    bd_passthrough_cli,
     checkpoint,
+    cli_plugin_mounts,
+    cli_root,
     complexity_backfill,
     config,
     dep_cli,
     dolt,
-    gitworkspace_plugin,
-    home_migration,
     host_cli,
     hq_authority_cli,
     hq_placement_cli,
+    hq_release_catalog_cli,
+    identity,
     jsonout,
-    log,
     otel,
     plan,
     plugins,
@@ -48,6 +48,25 @@ from . import (
 from . import bd as bd_mod
 from .adapters.cli.declarations import parent_declarations as _parent_declarations
 from .adapters.cli.tree import project_cli_tree as _project_cli_tree
+from .cli_root import (  # re-exported: the historical cli._root surface (bh-lwz8a)
+    _LONG_LIVED_VERBS,  # noqa: F401
+    _SETUP_GATE_ALLOW,  # noqa: F401
+    _SETUP_GATE_ALLOW_VERBS,  # noqa: F401
+    _announce_authority_enforcement,  # noqa: F401
+    _enforce_setup_gate,  # noqa: F401
+    _exception_group_leaves,  # noqa: F401
+    _handle_cli_error,  # noqa: F401
+    _init_telemetry_best_effort,
+    _instrument_command_entry,
+    _is_help_invocation,  # noqa: F401
+    _is_help_or_completion_invocation,  # noqa: F401
+    _migrate_hive_keys_best_effort,  # noqa: F401
+    _migrate_home_best_effort,  # noqa: F401
+    _outcome_from_exc,  # noqa: F401
+    _resolve_hive_routing_mode,  # noqa: F401
+    _root,
+    _version,  # noqa: F401
+)
 from .modules.config import contracts as config_schema
 from .plugin_runtime_catalog import PLUGIN_RUNTIME_CATALOG
 from .run import run
@@ -95,6 +114,10 @@ hq_app.command(
     "placement row (the director CAS; dry run unless --confirm). Runbook: "
     "docs/design/hq-placement-runbook.md.",
 )(otel.trace_verb("hq.placement")(hq_placement_cli.placement_cmd))
+# Hidden signed release catalog (bh-vfrem.4): import/verify/revoke, behind beadhive[release-verify].
+hq_app.command("release-catalog", hidden=True)(
+    otel.trace_verb("hq.release-catalog")(hq_release_catalog_cli.release_catalog_cmd)
+)
 harness_app = typer.Typer(
     no_args_is_help=True,
     help="Aliases onto `bh dep`, filtered to agent harnesses (bh-hsus.6).",
@@ -127,6 +150,9 @@ app.add_typer(plan.app, name="plan", rich_help_panel=PLANNING_PANEL)
 app.add_typer(release.app, name="release", rich_help_panel=INTEGRATION_PANEL)
 app.add_typer(checkpoint.app, name="checkpoint", rich_help_panel=INTEGRATION_PANEL)
 app.add_typer(alerts_app, name="alerts", rich_help_panel=FLEET_PANEL)
+app.add_typer(backfill_cli.app, name="backfill", rich_help_panel=HIVE_PANEL)
+# The flat leaf is published wire surface (backfill-platform ADR, Consequences): the same command
+# as `bh backfill complexity`, so both produce identical plans, audits and output.
 app.command(
     "backfill-complexity",
     rich_help_panel=HIVE_PANEL,
@@ -148,22 +174,24 @@ hive_app.add_typer(contrib_profile_app, name="contrib-profile")
 def _plugin_config_snapshot() -> dict:
     """Load optional-plugin policy once; a pre-setup host retains the legacy CLI inventory."""
 
-    try:
-        return config.load()
-    except FileNotFoundError:
-        return {}
+    return cli_root.strict_config_snapshot()
 
 
 # Mount each selected plugin's own Typer sub-app: `bh plugin <name> …` (e.g.
 # `bh plugin orca sync`).  The outer adapter snapshots canonical policy once; static registry
 # inventory alone cannot make a disabled command executable.
 _PLUGIN_CONFIG = _plugin_config_snapshot()
-_PLUGIN_MOUNTS = plugins.cli_mounts(_PLUGIN_CONFIG, None)
-for _mount in _PLUGIN_MOUNTS:
-    plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
-for _mount in plugins.projected_cli_mounts(_PLUGIN_CONFIG, None):
-    plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
-_MANIFEST_COMMANDS = plugins.projected_cli_commands(_PLUGIN_CONFIG, None)
+if cli_plugin_mounts.deferred():
+    # A verb that never touches a plugin group (bh-fxmuta): no plugin module is imported.
+    _PLUGIN_MOUNTS: tuple[plugins.CliMount, ...] = ()
+    _MANIFEST_COMMANDS: tuple[str, ...] = ()
+else:
+    _PLUGIN_MOUNTS = plugins.cli_mounts(_PLUGIN_CONFIG, None)
+    for _mount in _PLUGIN_MOUNTS:
+        plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
+    for _mount in plugins.projected_cli_mounts(_PLUGIN_CONFIG, None):
+        plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
+    _MANIFEST_COMMANDS = plugins.projected_cli_commands(_PLUGIN_CONFIG, None)
 _CATALOG_PARENTS = {row.path for row in _parent_declarations()}
 app._bh_manifest_commands = frozenset(_MANIFEST_COMMANDS)
 app._bh_manifest_parents = frozenset(
@@ -191,7 +219,10 @@ def _canonically_disabled_optional_plugins(cfg: dict) -> frozenset[str]:
 # no `enabled` flag to loop over, so it is not in plugins.registry() (bh-hsus.4). It is however
 # the one dep with a real `bh plugin`-shaped surface, so `bh plugin git-workspace groups`
 # mounts here explicitly instead — same `bh plugin <name>` mount point, one dep-owned exception.
-plugin_app.add_typer(gitworkspace_plugin.cli, name="git-workspace")
+if not cli_plugin_mounts.deferred():
+    from . import gitworkspace_plugin
+
+    plugin_app.add_typer(gitworkspace_plugin.cli, name="git-workspace")
 
 # Module-level singleton for the repeatable `--plugin` option — an inline `list[str]` default
 # would trip ruff B008 (mutable-literal in a default call); shared by hive init + hive onboard.
@@ -209,353 +240,12 @@ _CONTRIB_HIVE_ARG = typer.Argument(
 )
 
 
-# ---- help / shell-completion detection ----------------------------------------
-
-
-def _is_help_or_completion_invocation(ctx: typer.Context) -> bool:
-    """True when this invocation is purely informational — a `--help`/`-h` pass,
-    shell-completion, or a `--dry-run` — and must never trigger a gate or a diagnostic
-    side effect.
-
-    ``--dry-run`` belongs here for exactly the reason `--help` does, and bh-1kzc is the bug
-    that proved it: on a fresh host `bh host provision --dry-run` was REFUSED by the setup
-    gate, even though the plan it prints mutates nothing. The only route to that preview was
-    ``BH_SKIP_SETUP_CHECK=1`` — a bypass the error message itself labels debug-only. A
-    zero-mutation preview is the safest thing a new operator can run and the first thing they
-    reach for; gating it teaches them to use a debug escape hatch as routine.
-
-    ``ctx.resilient_parsing`` is Click's own signal that it's generating shell completions
-    (set while it walks the command tree without executing anything). `--help`/`-h` doesn't
-    set it: for `bh <cmd> --help`, Click invokes this group callback FIRST (to resolve the
-    subcommand), then the subcommand's own eager `--help` option short-circuits before that
-    subcommand's body runs — so by the time `--help` exits, this group callback has already
-    fired. Detected the same way `_handle_cli_error` extracts the invoked verb: scanning raw
-    ``sys.argv`` (cli.py:1831 precedent).
-    """
-    if ctx.resilient_parsing:
-        return True
-    return any(arg in ("--help", "-h", "--dry-run") for arg in sys.argv[1:])
-
-
-def _is_help_invocation(ctx: typer.Context) -> bool:
-    """True for a pure `--help`/`-h` pass or shell completion (NOT `--dry-run`): nothing on
-    that path may load runtime/HQ configuration (bh-o01m6)."""
-    if ctx.resilient_parsing:
-        return True
-    return any(arg in ("--help", "-h") for arg in sys.argv[1:])
-
-
-# ---- setup gate ---------------------------------------------------------------
-
-# Subcommands exempt from the setup-complete gate.  The gate guards every OTHER
-# verb: a fresh install that has never run `ws setup check` must still be able
-# to bootstrap (config init), diagnose itself (doctor), or run setup check itself.
-# Top-level --version/--help never reach the gate (eager callback + typer exit before
-# body); a subcommand's `--help`/`-h` and shell-completion DO reach this callback (the
-# subcommand's own eager --help short-circuits only after this group callback runs), so
-# _root skips the call entirely for those via _is_help_or_completion_invocation.
-#
-# `harness` is exempt for the same bootstrap reason (bh-pc2a.36): the image deliberately does not
-# ship the proprietary harness, so installing one is part of GETTING set up, not something to do
-# after. Gating the only verb that fixes "no harness" behind a check the user has not run yet puts
-# a step in front of the exact flow this is meant to smooth — and `harness list` is a pure read.
-# `dep` inherits that exemption because it is now where those verbs live (bh-hsus.6): `bh dep
-# install` fixes "no harness", `bh dep auth` fixes "no credential", and `bh dep list|show` are
-# pure reads that diagnose a host the gate would otherwise refuse to let anyone inspect.
-_SETUP_GATE_ALLOW: frozenset[str] = frozenset({"setup", "config", "doctor", "harness", "dep"})
-
-# Individual verbs that BOOTSTRAP THEMSELVES, exempt even though their group is gated (bh-1kzc).
-# `host provision` runs `bh setup check` as its own first step (host_provision.PLAN[0]), so
-# gating it behind that same check is a deadlock: the verb that performs the check cannot run
-# until the check has been performed. Scoped to the verb, NOT the group — `host list`,
-# `host retire` and the rest are ordinary verbs and stay gated.
-_SETUP_GATE_ALLOW_VERBS: dict[str, frozenset[str]] = {"host": frozenset({"provision"})}
-
-
-def _enforce_setup_gate(ctx: typer.Context) -> None:
-    """Gate every verb not in _SETUP_GATE_ALLOW behind a passing setup cache.
-
-    Bypass entirely when:
-    - ``BH_SKIP_SETUP_CHECK`` (or the deprecated ``WS_SKIP_SETUP_CHECK``) is truthy (debug
-      escape hatch)
-    - the invoked subcommand is in the allow-list or is None (no subcommand)
-    - the setup cache exists with ``setup == true``
-
-    Denied verbs surface a clear "run bh setup check" message on stderr and exit 1.
-
-    That message is ALSO the first-run pointer at ``bh setup guide``
-    (:data:`beadhive.setup_guide.POST_INSTALL_POINTER`, whose comment records the other two
-    channels saying the same sentence). Deliberately ONE hint, not two: this gate is the
-    only thing many users see after installing by a route that never showed them
-    ``INSTALL.md``, and "run the check" alone tells them what is wrong without telling them
-    what to do about it. Extend this string; do not add a second nudge beside it.
-    """
-    if config.skip_setup_check():
-        return
-    subcmd = ctx.invoked_subcommand
-    if subcmd is None or subcmd in _SETUP_GATE_ALLOW:
-        return
-    # Self-bootstrapping verbs inside a gated group. `ctx` only knows the top-level group here
-    # (the root callback runs before Click resolves the chain), so the verb comes from raw
-    # ``sys.argv`` — the same precedent _is_help_or_completion_invocation sets.
-    bootstrapping = _SETUP_GATE_ALLOW_VERBS.get(subcmd, frozenset())
-    if bootstrapping and any(arg in bootstrapping for arg in sys.argv[1:]):
-        return
-    from . import setup as setup_mod  # lazy: avoids import at module load
-
-    if not setup_mod.is_setup_complete():
-        from . import setup_guide  # lazy, and only on the failing path
-
-        typer.echo(
-            f"✗ `{config.BINARY_ALIAS} {subcmd}` requires setup — "
-            f"run `{config.BINARY_ALIAS} setup check` first.\n"
-            f"  {setup_guide.POST_INSTALL_POINTER}\n"
-            "  Skip with BH_SKIP_SETUP_CHECK=1 (debug bypass).",
-            err=True,
-        )
-        raise typer.Exit(1)
-
-
-# ---- root: global hive-routing flags -----------------------------------------
-
-
-def _outcome_from_exc(exc: BaseException | None) -> str:
-    """Map the active ``sys.exc_info()[1]`` inside ``ctx.call_on_close`` to ``ok`` or ``error``.
-
-    Click fires ``call_on_close`` while the exit exception is still active in ``sys.exc_info()``,
-    so we can inspect it to determine the command outcome without interfering with Click's own
-    handling.  Three distinct cases arise:
-
-    - ``None``: ``standalone_mode=False`` success path (e.g. Typer CliRunner) — the ``with``
-      block exits normally, no exception is active → ``ok``.
-    - ``Exit`` (``typer.Exit`` / ``click.Exit``): carries an ``exit_code`` attribute →
-      ``ok`` if ``exit_code == 0``, else ``error``.
-    - ``SystemExit``: direct ``sys.exit()`` call → ``ok`` if ``code in (0, None)``, else ``error``.
-    - ``Abort`` or any other exception → ``error``.
-    """
-    if exc is None:
-        return "ok"
-    if isinstance(exc, SystemExit):
-        return "error" if exc.code not in (0, None) else "ok"
-    exit_code = getattr(exc, "exit_code", None)
-    if exit_code is not None:
-        return "error" if exit_code != 0 else "ok"
-    return "error"
-
-
-def _version(value: bool):
-    if value:
-        typer.echo(importlib.metadata.version("beadhive"))
-        raise typer.Exit()
-
-
-def _migrate_home_best_effort() -> None:
-    """One-time ~/.ws -> ~/.beadhive migration: deliberately placed here, not
-    inside config.home(), so a plain config read/import (tests, MCP tools, library callers)
-    never has the side effect of moving real state on disk — only an actual `bh <command>`
-    invocation does. Best-effort: a migration failure must never block the CLI."""
-    try:
-        home_migration.migrate_home_if_needed()
-    except Exception:
-        pass
-
-
-def _migrate_hive_keys_best_effort() -> None:
-    """One-time otel.rig/git_workspace.rig_match -> otel.hive/git_workspace.hive_match
-    config-key migration (bh-41rh hard cutover): same placement rule as the home-dir
-    migration above."""
-    try:
-        config.migrate_hive_keys_if_needed()
-    except Exception:
-        pass
-
-
-def _warn_stale_schema_version_best_effort(ctx: typer.Context) -> None:
-    """Lightest schema_version staleness nudge (bh-5cgm.3): NOT a migration — never rewrites
-    the config, just warns once when it predates the current schema. Same placement rule
-    as the migrations above: a real CLI invocation only, never a bare load()/getter. Skipped
-    entirely for `--help`/`-h` and shell-completion (bh-sn9q): those are informational-only
-    passes and must never emit diagnostic noise, even to stderr."""
-    if _is_help_or_completion_invocation(ctx):
-        return
-    try:
-        config.warn_stale_schema_version_if_needed()
-    except Exception:
-        pass
-
-
-def _warn_missing_fleet_config_best_effort(ctx: typer.Context) -> None:
-    """Nudge when this host has an HQ store but no `fleet.yaml` in it (bh-e0y8.5): `config.load()`
-    degrades to host-only config, which is worth saying out loud once. Same placement rule and
-    same `--help`/completion exemption as the schema-staleness nudge above."""
-    if _is_help_or_completion_invocation(ctx):
-        return
-    try:
-        config.warn_missing_fleet_config_if_needed()
-    except Exception:
-        pass
-
-
-def _warn_literal_violations_best_effort(ctx: typer.Context) -> None:
-    """Nudge once per invocation when a persisted value sits outside its schema Literal's
-    declared range (bh-aidze) — e.g. `dolt.backend: shared-server`, which used to load, persist,
-    and render back silently as if it were in effect. Same placement rule and same
-    `--help`/completion exemption as the schema-staleness nudge above."""
-    if _is_help_or_completion_invocation(ctx):
-        return
-    try:
-        config.warn_literal_violations_if_needed()
-    except Exception:
-        pass
-
-
-def _warn_retired_orca_worktrees_best_effort(ctx: typer.Context) -> None:
-    """Say out loud, once per invocation, that ``orca.worktrees`` no longer does anything
-    (bh-055ot.1): Orca's worktree delegation is retired and the configured
-    ``worktrees.manager`` owns worktree mechanics, so a hive still setting the flag must not
-    believe Orca is creating its worktrees. Same placement rule and same `--help`/completion
-    exemption as the schema-staleness nudge above."""
-    if _is_help_or_completion_invocation(ctx):
-        return
-    try:
-        config.warn_retired_orca_worktrees_if_needed()
-    except Exception:
-        pass
-
-
-def _announce_authority_enforcement(ctx: typer.Context) -> None:
-    """``BH_HQ_AUTHORITY_ENFORCE`` (UNSUPPORTED, dev-only, bh-6pqul): print the disabled banner
-    once on stderr for every command while it is ``false``, and refuse an invalid value outright
-    rather than guessing. ``--help``/completion stay usable so the operator can still read help
-    while fixing the variable."""
-    from . import hq_authority_enforce
-
-    try:
-        hq_authority_enforce.emit_banner()
-    except hq_authority_enforce.AuthorityEnforcementError as exc:
-        if _is_help_or_completion_invocation(ctx):
-            return
-        typer.echo(f"✗ {exc}", err=True)
-        raise typer.Exit(2) from exc
-
-
-def _init_telemetry_best_effort() -> None:
-    """Eager telemetry init: this callback runs before every subcommand, so it's the one place
-    that activates OTel for a real `ws` command path (otherwise is_active() is forever False
-    and every emitter is inert). It's cheap + safe when off: init() no-ops fast on the default
-    (otel.enabled false) and never imports opentelemetry on that path. Telemetry is best-effort
-    and must never block the CLI — a missing/unreadable config (e.g. before `bh config init`)
-    degrades to telemetry-off rather than erroring. The eager `--version` path exits before
-    this body, so it stays untouched."""
-    try:
-        _cfg = config.load()
-        # Per-worktree endpoint overlay: prefer `.bh/observability/otel.env`; a flat
-        # `.bh/otel.env` remains a bounded read-only compatibility input.
-        # load it into os.environ BEFORE init so config.otel_endpoint / config.observaloop_profile
-        # pick up the hive profile's endpoint + name. The common path is a single file read with no
-        # beadhive.observaloop import (only the self-heal branch touches observaloop);
-        # best-effort, so it never blocks startup. observaloop_env imports config + worktree
-        # only — not observaloop.
-        from . import observaloop_env
-
-        observaloop_env.load_worktree_env(_cfg)
-        otel.init(_cfg)
-        plugins.configure_semantic_telemetry(otel.current_semantic_telemetry())
-    except Exception:  # best-effort telemetry; never break the CLI on init/config-load failure
-        pass
-
-
-def _instrument_command_entry(ctx: typer.Context, *, command_name: str | None = None) -> None:
-    """Instrument the command-entry seam: register a call_on_close hook that emits a counter +
-    histogram tagged with the invoked subcommand name + outcome (ok/error). Gated on
-    is_active() so the off-path (default: otel disabled) is a single bool read — zero SDK
-    import, zero allocation. The --version eager path exits before this body, so it's untouched."""
-    if not otel.is_active():
-        return
-    _start = time.monotonic()
-    _cmd = command_name if command_name is not None else ctx.invoked_subcommand or ""
-    # Open a root ws.cli {command} span so all child spans (trace_verb + subprocess) nest
-    # under it. The context manager is entered here (making the span current) and exited in
-    # call_on_close after the subcommand completes. otel.span() delegates to get_tracer(),
-    # which is already gated on _initialized, so no opentelemetry import on the off-path.
-    _cli_span_cm = otel.span(f"bh.cli {_cmd}", {"bh.cli.command": _cmd})
-    _cli_span = _cli_span_cm.__enter__()
-
-    def _record_invocation() -> None:
-        exc = sys.exc_info()[1]
-        outcome = _outcome_from_exc(exc)
-        _cli_span.set_attribute("bh.cli.outcome", outcome)
-        # Pass exc only for real errors — clean-exit control flow (Exit(0), SystemExit(0))
-        # must not mark the span ERROR.
-        if outcome == "error" and exc is not None:
-            _cli_span_cm.__exit__(type(exc), exc, exc.__traceback__)
-        else:
-            _cli_span_cm.__exit__(None, None, None)
-        otel.record_cli_invocation(_cmd, outcome, time.monotonic() - _start)
-
-    ctx.call_on_close(_record_invocation)
-
+# ---- root callback ----------------------------------------------------------
+# The root callback and its helpers live in cli_root (bh-lwz8a), shared verbatim with the
+# import-lazy intake fast path (cli_fastpath); re-exported here for the historical surface.
 
 host_cli.configure_cli_telemetry(_init_telemetry_best_effort, _instrument_command_entry)
-
-
-def _resolve_hive_routing_mode(ctx: typer.Context, all_hives: bool, hive: str) -> str:
-    """Compute the -a/--hive routing mode and reject it on any verb but `bd`/`git`.
-
-    Returns ``"all"`` / ``"hive"`` / ``"cwd"``; exits 1 with a usage message when a routing
-    flag is passed ahead of a non-passthrough subcommand.
-    """
-    mode = "all" if all_hives else "hive" if hive else "cwd"
-    if mode != "cwd" and ctx.invoked_subcommand not in ("bd", "git"):
-        typer.echo(
-            f"✗ -a/--all and --hive only apply to `{config.BINARY_ALIAS} bd` "
-            f"and `{config.BINARY_ALIAS} git`",
-            err=True,
-        )
-        raise typer.Exit(1)
-    return mode
-
-
-@app.callback()
-def _root(
-    ctx: typer.Context,
-    all_hives: bool = typer.Option(
-        False, "-a", "--all", help="route the passthrough across ALL registered hives"
-    ),
-    hive: str = typer.Option(
-        None, "--hive", help="route the passthrough to one hive (see hive_match)"
-    ),
-    version: bool = typer.Option(
-        False, "--version", "-V", callback=_version, is_eager=True, help="show version and exit"
-    ),
-):
-    """Workspace beads CLI. -a/-r route `bd`/`git` across hives (need git_workspace)."""
-    _announce_authority_enforcement(ctx)
-    # `--help` / completion is informational: it must never read runtime config — which may
-    # sit behind HQ SQL that is down during partial degradation (bh-o01m6) — so the config
-    # migrations and the config-loading telemetry init are skipped for it.
-    help_only = _is_help_invocation(ctx)
-    if not help_only:
-        _migrate_home_best_effort()
-        _migrate_hive_keys_best_effort()
-    _warn_stale_schema_version_best_effort(ctx)
-    _warn_missing_fleet_config_best_effort(ctx)
-    _warn_literal_violations_best_effort(ctx)
-    _warn_retired_orca_worktrees_best_effort(ctx)
-    # ``host daemon serve`` owns a daemon-scoped provider for its entire outer lifespan.  Defer
-    # generic CLI telemetry through the nested host/daemon callbacks so that supported entrypoint
-    # does not consume the process-global SDK first.  Every other command still initializes the
-    # ordinary short-lived CLI provider before its handler runs.
-    if ctx.invoked_subcommand != "host" and not help_only:
-        _init_telemetry_best_effort()
-        _instrument_command_entry(ctx)
-    # Same informational-only exemption as the schema-staleness nudge above (bh-sn9q): a
-    # subcommand's `--help`/`-h` or shell-completion must never be blocked by the setup gate
-    # (it would otherwise swallow the help text entirely on a fresh, ungated install).
-    if not _is_help_or_completion_invocation(ctx):
-        _enforce_setup_gate(ctx)
-    mode = _resolve_hive_routing_mode(ctx, all_hives, hive)
-    ctx.obj = (mode, hive)
+app.callback()(_root)
 
 
 # ---- workspace --------------------------------------------------------------
@@ -693,6 +383,83 @@ def _role_dispatch_dir() -> Path:
     return d
 
 
+def _refuse_bead_sink(*, bead: str, detached: bool, backend: str) -> None:
+    """``--outcome-sink bead`` needs a bead to write on and a bh process that outlives the seat
+    and holds its stdout. Refuse every other shape before any workspace is claimed."""
+    reason = ""
+    if not bead:
+        reason = "--outcome-sink bead needs --bead <id> (the record is written on that bead)"
+    elif detached:
+        reason = (
+            "--outcome-sink bead cannot detach: the foreground bh process holds the seat's "
+            "stdout and writes the record when it exits"
+        )
+    elif backend == "hitch":
+        reason = "--outcome-sink bead needs a seat binary that emits SeatRun; hitch does not"
+    if reason:
+        typer.echo(f"✗ outcome_sink_unavailable: {reason}", err=True)
+        raise typer.Exit(1)
+
+
+def _run_forwarding_stdout(argv: list[str], *, env: dict[str, str]) -> tuple[int, str]:
+    """Run ``argv`` in the foreground, forwarding its stdout live while also keeping it. stderr
+    is inherited untouched, so only the seat's stdout (the SeatRun channel) is captured."""
+    import subprocess
+
+    from .run import child_env
+
+    chunks: list[bytes] = []
+    out = getattr(sys.stdout, "buffer", None)
+    proc = subprocess.Popen(  # noqa: S603 — argv is built, never shell-interpreted
+        argv, cwd=os.getcwd(), env=child_env(env), stdout=subprocess.PIPE
+    )
+    assert proc.stdout is not None
+    for chunk in iter(lambda: proc.stdout.read1(65536), b""):
+        chunks.append(chunk)
+        if out is not None:
+            out.write(chunk)
+            out.flush()
+        else:
+            sys.stdout.write(chunk.decode("utf-8", errors="replace"))
+            sys.stdout.flush()
+    proc.stdout.close()
+    return proc.wait(), b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def _write_bead_outcome(
+    entry, bead: str, session_id: str, stdout: str, exit_code: int | None
+) -> bool:
+    """Write one finished seat run's record to ``bh.outcome.<session_id>`` on ``bead`` as the
+    workspace's stamped seat identity. ``False`` (with the reason on stderr) when bd refused."""
+    from . import identity, outcome
+
+    actor = identity.resolve_actor(cwd=os.getcwd())
+    try:
+        result = outcome.write(
+            bead,
+            session_id,
+            stdout,
+            exit_code=exit_code,
+            cwd=registry.hive_dir(entry),
+            actor=actor,
+        )
+    except outcome.OutcomeWriteError as exc:
+        typer.echo(f"✗ outcome_sink_write_failed: {exc}", err=True)
+        return False
+    if not result.written:
+        typer.echo(f"⚠ {result.key} on {bead}: {result.detail}; left unchanged", err=True)
+        return True
+    recorded = result.document.get("session_id")
+    if recorded != session_id:
+        typer.echo(
+            f"⚠ {result.key} on {bead}: the seat reported session {recorded!r}, so readers "
+            "will ignore this record",
+            err=True,
+        )
+    typer.echo(f"→ outcome: wrote {result.key} on {bead} as {actor}", err=True)
+    return True
+
+
 def _role_headless(
     seat: str,
     harness: str,
@@ -707,10 +474,17 @@ def _role_headless(
     current_seat: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    outcome_sink: str = "stdout",
+    session_id: str = "",
 ):
     """`bh role <seat> --task/-d`'s launch (bh-6t49w.6). Suitability is decided FIRST, before
     any workspace resolution, so an attached-only seat refuses immediately instead of claiming
-    a bead's worktree on the way to a launch that was never going to happen."""
+    a bead's worktree on the way to a launch that was never going to happen.
+
+    ``outcome_sink="bead"`` (gas-city-runtime-seam-adr Decision 2) additionally writes the
+    seat's SeatRun line to the bead's ``bh.outcome.<session_id>`` metadata once it exits, as the
+    seat's stamped identity; see :mod:`beadhive.outcome`. The default ``stdout`` path is
+    unchanged."""
     import subprocess
     import uuid
 
@@ -765,6 +539,9 @@ def _role_headless(
             err=True,
         )
         raise typer.Exit(1)
+    bead_sink = outcome_sink == "bead"
+    if bead_sink:
+        _refuse_bead_sink(bead=bead, detached=detached, backend=plan.backend)
 
     _apply_role_workspace(bead, hive)
     instructions = _role_instructions(seat, bead, task)
@@ -793,8 +570,14 @@ def _role_headless(
     qualified = plan.artifact
     command = str(qualified.binary) if qualified else config.dispatch_seat_command(cfg, entry)
     bundle = "" if qualified else config.dispatch_seat_bundle(cfg, entry)
+    if bead_sink and entry is None:
+        typer.echo(
+            "✗ outcome_sink_unavailable: --outcome-sink bead needs a registered hive workspace",
+            err=True,
+        )
+        raise typer.Exit(1)
     seat_process_id = f"seat-{uuid.uuid4()}"
-    provider_continuation = f"provider-{uuid.uuid4()}"
+    provider_continuation = session_id or f"provider-{uuid.uuid4()}"
     argv = list(
         localloop.seat_argv(
             command,
@@ -846,6 +629,12 @@ def _role_headless(
         ]
         launch_env = journal.child_env(launch_env)
     if not detached:
+        sink_kwargs: dict = {}
+        if bead_sink:
+            # Late-bound: the qualified path above may have re-minted provider_continuation.
+            sink_kwargs["outcome_writer"] = lambda stdout, code: _write_bead_outcome(
+                entry, bead, provider_continuation, stdout, code
+            )
         if qualified is not None:
             from . import role_process
 
@@ -859,8 +648,14 @@ def _role_headless(
                     role=seat,
                     seat_process_id=seat_process_id,
                     provider_continuation=provider_continuation,
+                    **sink_kwargs,
                 )
             )
+        if bead_sink:
+            code, stdout = _run_forwarding_stdout(argv, env=launch_env)
+            if not sink_kwargs["outcome_writer"](stdout, code):
+                raise typer.Exit(1)
+            raise typer.Exit(code)
         raise typer.Exit(run(argv, check=False, capture=False, env=launch_env).returncode)
 
     log_path = _role_dispatch_dir() / f"{stem}.role-{seat}.log"
@@ -1021,9 +816,23 @@ def role_cmd(
     ),
     model: str = typer.Option("", "--model", help="allowlisted harness model selection."),
     effort: str = typer.Option("", "--effort", help="allowlisted harness reasoning effort."),
+    outcome_sink: str = typer.Option(
+        "stdout",
+        "--outcome-sink",
+        help="where the seat's SeatRun goes: stdout (default, unchanged) or bead — also write it "
+        "to the --bead's bh.outcome.<session_id> metadata (implies a foreground headless run).",
+    ),
+    session_id: str = typer.Option(
+        "",
+        "--session-id",
+        help="session id to pass the seat (and key a bead outcome record on); minted when unset.",
+    ),
 ):
     from . import hitch_plugin
 
+    if outcome_sink not in ("stdout", "bead"):
+        typer.echo(f"✗ --outcome-sink must be stdout or bead, got {outcome_sink!r}", err=True)
+        raise typer.Exit(1)
     if not name:
         launch_only_flags = [
             flag
@@ -1034,6 +843,8 @@ def role_cmd(
                 ("--current-seat", bool(current_seat)),
                 ("--model", bool(model)),
                 ("--effort", bool(effort)),
+                ("--outcome-sink", outcome_sink != "stdout"),
+                ("--session-id", bool(session_id)),
             )
             if present
         ]
@@ -1059,7 +870,10 @@ def role_cmd(
         )
         return
 
-    if task or detached:
+    if task or detached or outcome_sink == "bead":
+        sink_kwargs: dict = {}
+        if outcome_sink != "stdout" or session_id:
+            sink_kwargs = {"outcome_sink": outcome_sink, "session_id": session_id}
         _role_headless(
             name,
             harness,
@@ -1073,8 +887,13 @@ def role_cmd(
             current_seat=current_seat or None,
             model=model or None,
             effort=effort or None,
+            **sink_kwargs,
         )
         return
+
+    if session_id:
+        typer.echo("✗ --session-id applies to a headless --task/-d launch", err=True)
+        raise typer.Exit(1)
 
     if baml_required:
         typer.echo(
@@ -1215,6 +1034,27 @@ def hq_push(
     from . import hq
 
     hq.push(dry_run=dry_run)
+
+
+@hq_app.command(
+    "publish-registration",
+    help="publish ONLY this host's current-incarnation registration to HQ — the step a "
+    "beadyard-bound `bh host adopt` refused bound_registration_required needs. Needs this "
+    "host's identity, config and (Git/SQL HQ) its `bh host init` manifest; runs no git "
+    "workspace update, bead sync or adopt. --dry-run prints the plan and writes nothing.",
+)
+def hq_publish_registration(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="print the plan; publish and write nothing"
+    ),
+):
+    from . import hq
+
+    try:
+        hq.publish_registration(dry_run=dry_run)
+    except (ValueError, OSError, hq.HostPublicationError) as exc:
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
 
 
 @hq_app.command(
@@ -1744,30 +1584,8 @@ def contrib_publish(
 # ---- bd / git (passthrough) -------------------------------------------------
 
 
-@app.command(
-    "bd",
-    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
-    add_help_option=False,
-    rich_help_panel=PASSTHROUGH_PANEL,
-    help="Passthrough to bd; `bd create` auto-applies provider/org/repo "
-    "(`create --json <path>|-` takes a whole bead as one document — no prose through the shell).",
-)
-def bd_passthrough(ctx: typer.Context):
-    if not config.bd_pass_enabled():
-        otel.count_passthrough("bd", allowed=False)
-        typer.echo(
-            f"✗ `{config.BINARY_ALIAS} bd` passthrough is disabled "
-            "(default off; passthrough.bd_enabled).\n"
-            f"  Read beads with `{config.BINARY_ALIAS} work ready|issue|list`; "
-            f"file plans with `{config.BINARY_ALIAS} plan file`;\n"
-            f"  drive beads with `{config.BINARY_ALIAS} work`. "
-            "Set BH_BD_PASS_ENABLED=1 (or BH_DEBUG=1) to override.",
-            err=True,
-        )
-        raise typer.Exit(1)
-    otel.count_passthrough("bd", allowed=True)
-    mode, target = ctx.obj or ("cwd", None)
-    bd_mod.passthrough(mode, target, ctx.args)
+# One handler and registration for this tree and the `bd` fast path (bh-zlsng).
+bd_passthrough = bd_passthrough_cli.register(app, rich_help_panel=PASSTHROUGH_PANEL)
 
 
 @app.command(
@@ -2227,6 +2045,31 @@ def _pull_push_flags(pull: bool, push: bool) -> tuple[bool, bool]:
     return pull, push
 
 
+def _backfill_after_sync(plan) -> None:
+    """The ``sync`` trigger of ``backfill.continuous``: a no-op unless the hive enabled it, and
+    it never fails the sync (a problem is a warning)."""
+    pulled = list(getattr(plan, "pulled", ()) or ())
+    if not pulled:
+        return
+    try:
+        cfg = config.load()
+        from .backfill_effective import continuous_may_run
+
+        if not continuous_may_run(cfg):
+            return  # off by default (host block and every hive overlay): nothing imported
+        from . import backfill_cli, backfill_continuous
+
+        hives = []
+        for hive_id in pulled:
+            entry = registry.resolve_hive(cfg, hive_id)
+            if entry is not None:
+                ref = str(config.integration_branch(cfg, entry))
+                hives.append((entry, Path(registry.hive_dir_for(cfg, hive_id)), ref))
+        backfill_continuous.after_sync(cfg, config.home(), backfill_cli, hives)
+    except Exception as exc:  # noqa: BLE001 - the sync has pulled; this is bookkeeping
+        typer.echo(f"⚠ continuous backfill did not run (the sync is unaffected): {exc}", err=True)
+
+
 def _run_sync_remotes(
     hive: list[str],
     all_hives: bool,
@@ -2253,6 +2096,8 @@ def _run_sync_remotes(
         remote=remote or "",
         force=force,
     )
+    if do_pull and not dry_run:
+        _backfill_after_sync(plan)
     if plan.offending:
         raise typer.Exit(1)
 
@@ -2376,6 +2221,199 @@ def sync_peers_cmd(
 hive_app.add_typer(sync_app, name="sync", rich_help_panel=HIVE_PANEL)
 
 
+def _run_hive_remote(
+    hive: list[str], all_hives: bool, reconcile: bool, dry_run: bool, as_json: bool
+) -> None:
+    import json as _json
+
+    from . import dolt_remote_reconcile
+
+    if not _hive_args_ok(hive or [], all_hives):
+        typer.echo("✗ pass one or more HIVE, or --all", err=True)
+        raise typer.Exit(1)
+    preview = dry_run or not reconcile
+    try:
+        reports = dolt_remote_reconcile.reconcile(
+            list(hive or []) or None, dry_run=preview, cfg=config.load()
+        )
+    except (KeyError, ValueError) as exc:
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
+    title = "reconcile" if reconcile or dry_run else "status"
+    if as_json:
+        payload = dolt_remote_reconcile.to_json(reports, dry_run=preview)
+        typer.echo(_json.dumps(payload, indent=2))
+    else:
+        for line in dolt_remote_reconcile.render(reports, dry_run=preview, title=title):
+            typer.echo(line)
+    if any(report.failing for report in reports):
+        raise typer.Exit(1)
+
+
+class RemoteGroup(DefaultGroup):
+    """`DefaultGroup` for `hive remote`, whose legacy form took options AFTER the hives
+    (`hive remote ac-api --reconcile --json`). A Click group stops option parsing at the first
+    positional; when the first token is not a subcommand this group instead parses exactly like
+    the plain command it used to be (interspersed options allowed)."""
+
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:
+        if not (args and args[0] in self.commands):
+            ctx.allow_interspersed_args = True
+        return super().parse_args(ctx, args)
+
+
+remote_app = typer.Typer(
+    invoke_without_command=True,
+    cls=RemoteGroup,
+    help="hive remotes: `sync` a tracker store (pull the tracker, push its Dolt replica). "
+    "Without a subcommand, `bh hive remote [HIVE]... [--reconcile]` compares each hive's "
+    "HQ-declared Dolt remote with bd's registration, exactly as before.",
+)
+
+
+# COMPATIBILITY (bh-31rf7): `hive remote` used to be a plain command taking `[HIVE]...`. It is
+# now a group so `hive remote sync` can exist, and it reuses `DefaultGroup` (see the long note at
+# `hive sync`): when the first token names a real subcommand (`sync`) Click dispatches to it;
+# any other first token (a hive id, `--all`, an option, nothing) falls through to this callback
+# with the original signature, so `bh hive remote [HIVE]... [--all] [--reconcile] [--dry-run]
+# [--json]` behaves byte-for-byte as before. The callback is catalogued as the operation
+# `hive.remote` (its path is unchanged, so wire consumers see no change); the tree adapter binds
+# it as the group default (adapters/cli/declarations.GROUP_DEFAULT_COMMANDS).
+@remote_app.callback(
+    invoke_without_command=True,
+    help="compare each hive's HQ-declared Dolt remote (managed_repos[].dolt_remote) with bd's "
+    "registration. Read-only unless --reconcile, which installs a MISSING registration "
+    "(idempotent) and never replaces, removes, pushes or pulls. Subcommand: `sync`.",
+)
+def hive_remote(
+    ctx: typer.Context,
+    hive: list[str] = _HIVE_ARG,
+    all_hives: bool = _ALL_OPT,
+    reconcile: bool = typer.Option(
+        False, "--reconcile", help="install a missing HQ-declared registration"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="with --reconcile: report the exact mutation, change nothing"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit the versioned report"),
+):
+    if ctx.invoked_subcommand is not None:
+        return
+    _run_hive_remote(hive, all_hives, reconcile, dry_run, as_json)
+
+
+@remote_app.command(
+    "sync",
+    help="sync one TRACKER store (e.g. the public GitHub-Issues store): pull from the tracker "
+    "(authoritative), then fast-forward push the store to its Git Dolt replica "
+    "(refs/dolt/data). --pull-only stops after the pull. --force-with-lease <old-sha> --confirm "
+    "is the one-time compare-and-swap REPLACEMENT of a non-fast-forward replica (review it first "
+    "with --dry-run; moves no branch or tag; there is no bare --force). Internal stores keep "
+    "`bh hive sync remotes`.",
+)
+def hive_remote_sync(
+    hive_id: str = typer.Argument(..., metavar="HIVE", help="the hive whose store to sync"),
+    store: str = typer.Option(
+        ..., "--store", help="the tracker store (its prefix, or `public`) to sync"
+    ),
+    pull_only: bool = typer.Option(
+        False, "--pull-only", help="pull from the tracker only; push nothing"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="name what would happen, write nothing"),
+    as_json: bool = typer.Option(False, "--json", help="emit the versioned report"),
+    force_with_lease: str = typer.Option(
+        "",
+        "--force-with-lease",
+        help="REPLACE the replica's refs/dolt/data iff it is still this full SHA (off by default)",
+    ),
+    confirm: bool = typer.Option(
+        False, "--confirm", help="with --force-with-lease: confirm the destructive replacement"
+    ),
+):
+    from . import github_projection, github_repull, public_publish, store_target, tracker_sync
+
+    cfg = config.load()
+    entry = registry.resolve_hive(cfg, hive_id)
+    try:
+        overlap = None if force_with_lease else github_repull.for_config(cfg, entry, config.home())
+        report = tracker_sync.sync(
+            entry,
+            store,
+            cfg=cfg,
+            pull_only=pull_only,
+            dry_run=dry_run,
+            force_with_lease=force_with_lease,
+            confirmed=confirm,
+            overlap_repull=overlap,
+        )
+    except (
+        github_repull.RepullUnavailable,
+        tracker_sync.TrackerSyncError,
+        public_publish.PublishError,
+        github_projection.ProjectionError,
+        store_target.StoreResolutionError,
+    ) as exc:
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
+    if as_json:
+        jsonout.emit(tracker_sync.payload(report))
+    else:
+        for line in tracker_sync.render(report):
+            typer.echo(line)
+    if not report.ok:
+        raise typer.Exit(1)
+
+
+hive_app.add_typer(remote_app, name="remote", rich_help_panel=HIVE_PANEL)
+
+
+@hive_app.command(
+    "project-issues",
+    help="DEPRECATED alias of `bh hive remote sync HIVE --store <tracker store> --pull-only`: "
+    "pull one hive's GitHub Issues into its configured PUBLIC bead store "
+    "(`bd github sync --pull-only`; GitHub is authoritative). Never pushes to GitHub, never "
+    "touches the internal store; refuses a hive without a pull-only github-issues public store. "
+    "Credentials stay ambient (GITHUB_TOKEN / GH_TOKEN / gh auth) and are never printed.",
+)
+def hive_project_issues(
+    hive_id: str = typer.Argument(..., metavar="HIVE", help="the hive whose issues to project"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="show what would be imported or updated, write nothing"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit the versioned report"),
+):
+    from . import github_projection, github_repull, jsonout, store_target
+
+    typer.echo(
+        "note: `bh hive project-issues` is deprecated; use "
+        "`bh hive remote sync HIVE --store <tracker store> --pull-only`",
+        err=True,
+    )
+    cfg = config.load()
+    entry = registry.resolve_hive(cfg, hive_id)
+    try:
+        report = github_projection.project(
+            entry,
+            dry_run=dry_run,
+            commit_after_pull=github_projection.commit_after_pull_enabled(cfg),
+            overlap_repull=github_repull.for_config(cfg, entry, config.home()),
+        )
+    except (
+        github_repull.RepullUnavailable,
+        github_projection.ProjectionError,
+        store_target.StoreResolutionError,
+    ) as exc:
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
+    if as_json:
+        jsonout.emit(github_projection.payload(report))
+    else:
+        for line in github_projection.render(report):
+            typer.echo(line)
+    if not report.ok:
+        raise typer.Exit(1)
+
+
 @hive_app.command(
     "sync-remote",
     hidden=True,
@@ -2410,7 +2448,9 @@ def hive_sync_remote(
     "onboard",
     help="onboard a hive end-to-end: clone it down (if --clone-url and absent), run hive init in "
     "the target, then sync this hive into the hub (fleet-wide aggregation deferred to the "
-    "background by default — see --hub-sync). Works for an already-local folder or a remote repo.",
+    "background by default — see --hub-sync). Works for an already-local folder or a remote repo. "
+    "Re-onboarding a registered furnished hive only REPORTS tracked scaffolding drift (no edit, no "
+    "commit); set BH_ONBOARD_REPAIR_FOOTPRINT=1 to apply and commit the repair.",
 )
 def hive_onboard(
     hive_id: str = typer.Argument(..., metavar="PROVIDER/ORG/REPO"),
@@ -2479,6 +2519,19 @@ def hive_onboard(
         "--json",
         help="emit the versioned onboarding result as JSON (bh progress is carried in text)",
     ),
+    local_only: bool = typer.Option(
+        False,
+        "--local-only",
+        help="register this hive local-only to this host (reason opt-in): its bead database is "
+        "never published (sync.remote is unset even with push access) and only this host may "
+        "lease or claim it; first onboard only (see docs/HIVES.md)",
+    ),
+    allow_unknown_readers: bool = typer.Option(
+        False,
+        "--allow-unknown-readers",
+        help="local-only rollout floor: waive frames whose release is unknown; a frame below "
+        "the minimum local-only reader release can never be waived",
+    ),
 ):
     from . import hive, hive_services, jsonout
     from .modules.hives import OnboardHiveRequest
@@ -2510,6 +2563,8 @@ def hive_onboard(
                 dry_run=dry_run,
                 skip_check=skip_check,
                 hub_sync=hub_sync,
+                local_only=local_only,
+                allow_unknown_readers=allow_unknown_readers,
             )
             result = hive_services.hive_lifecycle_service().onboard(request)
             _render_onboard_result(result)
@@ -2809,8 +2864,9 @@ def hive_migrate_storage(
     "(--node-id) set this HOST's node_id (~/.config/bd/config.yaml) from bh's own host "
     "identity; (--role) set the hive's beads.role (git config) from its registry kind; "
     "(--server-database) record the shared-server database name a server-mode hive already "
-    "resolves, so it stops being re-derived. Idempotent; --yes required to mutate, --dry-run "
-    "to preview.",
+    "resolves, so it stops being re-derived; (--local-only) record an existing unpublished "
+    "registration as local-only to this host (reason migrated, or external), on the host that "
+    "holds its store. Idempotent; --yes required to mutate, --dry-run to preview.",
 )
 def hive_repair_cmd(
     prefix: str = typer.Option("", "--prefix", help="target canonical prefix (no trailing hyphen)"),
@@ -2837,9 +2893,30 @@ def hive_repair_cmd(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="print the detect/preview and change nothing"
     ),
+    local_only: bool = typer.Option(
+        False,
+        "--local-only",
+        help="record an existing unpublished registration as local-only to this host "
+        "(refuses when another host holds an unexpired lease or the entry names another owner)",
+    ),
+    allow_unknown_readers: bool = typer.Option(
+        False,
+        "--allow-unknown-readers",
+        help="--local-only rollout floor: waive frames whose release is unknown; a frame below "
+        "the minimum local-only reader release can never be waived",
+    ),
 ):
-    from . import hive_repair
+    from . import hive_local_only, hive_repair
 
+    if local_only:
+        hive_local_only.repair_cli(
+            hive,
+            other_modes=[bool(prefix), node_id, role, server_database],
+            yes=yes,
+            dry_run=dry_run,
+            allow_unknown_readers=allow_unknown_readers,
+        )
+        return
     hive_repair.repair(
         hive=hive,
         prefix=prefix,
@@ -2849,6 +2926,26 @@ def hive_repair_cmd(
         yes=yes,
         dry_run=dry_run,
     )
+
+
+@hive_app.command(
+    "replicate",
+    help="publish a local-only hive's bead database and clear its local_only marker — owner "
+    "host only, needs confirmed push access; refuses an external hive or an origin that already "
+    "carries refs/dolt/data. Publish first, flip second: any failure leaves it local-only.",
+)
+def hive_replicate_cmd(
+    hive_id: str = typer.Argument(..., metavar="HIVE", help="hive prefix or provider/org/repo"),
+    already_published: bool = typer.Option(
+        False,
+        "--already-published",
+        help="origin already carries this hive's refs/dolt/data: restore the beads remote and "
+        "clear the local-only marker without publishing",
+    ),
+):
+    from . import hive_local_only
+
+    hive_local_only.replicate_cli(hive_id, already_published=already_published)
 
 
 @hive_app.command("ready", help="check whether this repo is set up for AGF (read-only).")
@@ -3278,6 +3375,11 @@ def hive_hook_push_main(
         raise typer.Exit(1)
 
     ok, detail = prepush.check_push_main(rev, hive_id=hive_id, gate_cmd=gate)
+    if not ok:
+        typer.echo(detail, err=True)
+        ok, detail = prepush.run_missing_keys(rev, hive_id=hive_id, gate_cmd=gate)
+        if not ok and not detail:
+            raise typer.Exit(1)  # legacy / not opted in: nothing more to say, the gate runs
     typer.echo(detail, err=not ok)
     raise typer.Exit(0 if ok else 1)
 
@@ -3392,7 +3494,7 @@ def hive_policy(
     hive_id: str = typer.Option("", "--hive", help="hive id (default: cwd's hive)"),
     as_json: bool = typer.Option(False, "--json", help="machine-readable list rows"),
 ):
-    from . import guard, identity
+    from . import guard
     from . import work_pairing_policy as policy_mod
     from . import worktree as wt_mod
 
@@ -3815,6 +3917,8 @@ def wt_mark_landed(
 ):
     from . import worktree
 
+    # The acting identity is the resolved seat ($BH_DEV / work.identity / git); `--as` is not on
+    # the published wire catalog and wire compat rejects a new parameter on a published verb.
     worktree.mark_landed(hive, ref)
 
 
@@ -3876,7 +3980,9 @@ def labels_allowed():
 
 @label_app.command("docs", help="regenerate ~/.beadhive/labels.md from config.")
 def labels_docs():
-    registry.docs()
+    from . import intake_services  # the projected label table (intake.external.labels)
+
+    registry.docs(sections=(intake_services.projected_label_lines,))
 
 
 # ---- dolt -------------------------------------------------------------------
@@ -4002,7 +4108,7 @@ def config_init(
     # provisioned root is a no-op (`ensure_seeded` never touches an existing workspace*.toml).
     # External mode is left untouched: its root + workspace*.toml already exist and are the
     # user's, not bh's, to write — nothing is written under the internal root in that case.
-    from . import gitworkspace, identity
+    from . import gitworkspace
 
     ws_root = Path(identity.workspace_root())
     if identity.workspace_mode(str(ws_root)) == "internal":
@@ -4130,7 +4236,7 @@ def config_validate(
             raise typer.Exit(1)
         return
 
-    problems = cv.validate_config(cfg)
+    problems = cv.validate_config(cfg) + cv.plugin_settings_problems(cfg)
     if rejection is not None:
         problems.append(config._problem("error", rejection))
     if not problems:
@@ -4185,12 +4291,69 @@ def _resolve_scope(scope: str) -> str | None:
 def config_get(
     key: str = typer.Argument(..., help="dotted.key path into the config"),
     scope: str = typer.Option("", "--scope", help=_SCOPE_HELP + " (default: merged view)"),
+    hive: str = typer.Option(
+        "",
+        "--hive",
+        help="read the value as this hive (id or registered prefix) sees it, with its "
+        "per-hive overlay applied; the layer it came from is named on stderr",
+    ),
 ):
+    if hive:
+        if scope:
+            typer.echo("✗ --hive and --scope cannot be combined", err=True)
+            raise typer.Exit(1)
+        from . import backfill_effective
+
+        try:
+            view, layer = backfill_effective.effective_view(
+                config.load(), hive, config._split_key(key)
+            )
+        except backfill_effective.BackfillHiveError as exc:
+            typer.echo(f"✗ {exc}", err=True)
+            raise typer.Exit(1) from None
+        res = config.get_value(key, cfg=view)
+        if not res["ok"]:
+            _echo_problems(res["problems"])
+            raise typer.Exit(1)
+        _echo_value(res["value"])
+        typer.echo(f"layer: {layer}", err=True)
+        return
     res = config.get_value(key, scope=_resolve_scope(scope))
     if not res["ok"]:
         _echo_problems(res["problems"])
         raise typer.Exit(1)
     _echo_value(res["value"])
+
+
+def _fleet_key_exists(key: str) -> bool:
+    """Whether the fleet document already carries ``key`` (unreadable counts as present:
+    ``set_value`` reports an unusable fleet document itself)."""
+    try:
+        return bool(config.get_value(key, scope=config.SCOPE_FLEET)["ok"])
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _fleet_reader_preflight(key: str, raw: str, as_json: bool, scope: str | None) -> None:
+    """Refuse (or warn about) any key the write makes NEW to the fleet document while a live
+    reader runs a release that would reject it (bh-3n5p1h, :mod:`beadhive.fleet_reader_guard`)."""
+    parts = config._split_key(key)
+    hive_override = scope is None and len(parts) > 2 and parts[0] == "hives"
+    if scope != config.SCOPE_FLEET and not hive_override:
+        return
+    from . import fleet_reader_guard
+
+    try:
+        value = config.coerce_value(raw, as_json)
+    except ValueError:
+        return  # set_value reports the unparseable value itself
+    # Leaf by leaf: a parent that already exists must not carry a new key past the guard.
+    refusal, warnings = fleet_reader_guard.preflight(key, value, exists=_fleet_key_exists)
+    for warning in warnings:
+        typer.echo(f"⚠ {warning}", err=True)
+    if refusal is not None:
+        typer.echo(f"✗ {refusal}", err=True)
+        raise typer.Exit(1)
 
 
 @config_app.command("set", help="set a dotted config key (bool/int coercion; --json for maps).")
@@ -4200,7 +4363,9 @@ def config_set(
     as_json: bool = typer.Option(False, "--json", help="parse value as JSON (lists/maps/literals)"),
     scope: str = typer.Option("", "--scope", help=_SCOPE_HELP + " (default: host)"),
 ):
-    res = config.set_value(key, value, as_json=as_json, scope=_resolve_scope(scope))
+    resolved = _resolve_scope(scope)
+    _fleet_reader_preflight(key, value, as_json, resolved)
+    res = config.set_value(key, value, as_json=as_json, scope=resolved)
     _echo_problems(res["problems"])
     if not res["ok"]:
         raise typer.Exit(1)
@@ -4524,6 +4689,8 @@ def alerts_show(
     as_json: bool = typer.Option(False, "--json", help="emit the normalized alert list as JSON"),
 ):
     """Print active alerts, or an explicit clean result when there are none."""
+    from . import alerts
+
     rows = alerts.active()
     if as_json:
         jsonout.emit(rows)
@@ -4615,6 +4782,86 @@ def backup_usage_cmd(
 
 
 @backup_app.command(
+    "snapshot",
+    help="take a restore-attested native snapshot of a hive: JSONL floor + native Dolt backup + "
+    "registry + manifest, restored into a scratch database and fingerprint-matched before it "
+    "reports success (bh-ksmt0.4). bd's single backup slot is always put back. --dry-run plans.",
+)
+def backup_snapshot_cmd(
+    hive: str = typer.Option("", "--hive", help="hive to snapshot (default: cwd's hive)"),
+    hq: bool = typer.Option(False, "--hq", help="snapshot the Factory HQ store"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="plan only; no writes"),
+    as_json: bool = typer.Option(False, "--json", help="emit machine-readable JSON"),
+):
+    from .backup_cli import impl_snapshot
+
+    impl_snapshot(config.load(), hive, hq, dry_run, as_json)
+
+
+@backup_app.command(
+    "list",
+    help="list backup sets (native snapshots with their verification state, plus HQ pre-push "
+    "sets). --hive narrows to one hive.",
+)
+def backup_list_cmd(
+    hive: str = typer.Option("", "--hive", help="only this hive's sets"),
+    as_json: bool = typer.Option(False, "--json", help="emit machine-readable JSON"),
+):
+    from .backup_cli import impl_list
+
+    impl_list(config.load(), hive, as_json)
+
+
+@backup_app.command(
+    "verify",
+    help="verify a snapshot set: manifest fitness, checksums, JSONL count; --restore-test also "
+    "restores the native backup into a scratch database and compares the full fingerprint.",
+)
+def backup_verify_cmd(
+    set_ref: str = typer.Argument(None, help="set directory or name (default: newest)"),
+    hive: str = typer.Option("", "--hive", help="hive the set belongs to (default: cwd's hive)"),
+    hq: bool = typer.Option(False, "--hq", help="the Factory HQ store"),
+    restore_test: bool = typer.Option(
+        False, "--restore-test", help="restore into a scratch database and compare fingerprints"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit machine-readable JSON"),
+):
+    from .backup_cli import impl_verify
+
+    impl_verify(config.load(), set_ref, hive, hq, restore_test, as_json)
+
+
+@backup_app.command(
+    "restore",
+    help="restore a verified snapshot set over a hive's LIVE database. Never implicit: --dry-run "
+    "previews; a real run needs --confirm <hive> (type the hive's name) and first takes a "
+    "pre-restore snapshot of the live store (refused if that fails). The registry is "
+    "re-applied and the result fingerprint-checked afterwards.",
+)
+def backup_restore_cmd(
+    set_ref: str = typer.Argument(None, help="set directory or name (default: newest)"),
+    hive: str = typer.Option("", "--hive", help="hive to restore (default: cwd's hive)"),
+    hq: bool = typer.Option(False, "--hq", help="the Factory HQ store"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="preview the plan; no writes"),
+    confirm: str = typer.Option(
+        "", "--confirm", help="the hive's name (provider/org/repo), required to overwrite"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit machine-readable JSON"),
+    no_pre_restore_snapshot: bool = typer.Option(
+        False,
+        "--no-pre-restore-snapshot",
+        help="restore WITHOUT a safety snapshot; accepted only when the live store is "
+        "unreadable (nothing to save)",
+    ),
+):
+    from .backup_cli import impl_restore
+
+    impl_restore(
+        config.load(), set_ref, hive, hq, dry_run, confirm, as_json, no_pre_restore_snapshot
+    )
+
+
+@backup_app.command(
     "migrate-layout",
     help="one-time relocation of pre-bh-5009a backup artifacts into $BH_HOME/backups/"
     "{hq,mirrors,migrate}/, and heal any hive left with a dangling/mis-pointed bd backup "
@@ -4633,8 +4880,12 @@ def backup_migrate_layout_cmd(
     preview = dry_run or not confirm
     result = backup_mod.migrate_layout(cfg, dry_run=preview, actor=resolve_actor("", ""))
 
+    for msg in result.skipped:
+        typer.echo(f"  ! skipped malformed fleet entry: {msg}", err=True)
     if not result.moves:
         typer.echo("nothing to relocate — every backup artifact is already in the current layout")
+        if result.skipped:
+            raise typer.Exit(1)
         return
     for m in result.moves:
         mark = "✗" if m.error else ("○" if preview else "✓")
@@ -4649,7 +4900,7 @@ def backup_migrate_layout_cmd(
     typer.echo(f"\n  {verb} {len(result.moves)} set(s), {format_bytes(result.moved_bytes)}")
     if preview:
         typer.echo("  (preview — pass --confirm to apply)")
-    elif not result.ok:
+    if not result.ok and not (preview and not result.skipped and result.moves):
         raise typer.Exit(1)
 
 
@@ -4784,86 +5035,16 @@ def backup_reclaim_cmd(
 # provisional Typer registrations in place so historical app identities remain compatible.
 CLI_PROJECTION = _project_cli_tree(
     app,
-    unavailable_optional_plugins=_canonically_disabled_optional_plugins(_PLUGIN_CONFIG),
+    unavailable_optional_plugins=(
+        cli_plugin_mounts.PLUGIN_GROUP_IDS
+        if cli_plugin_mounts.deferred()
+        else _canonically_disabled_optional_plugins(_PLUGIN_CONFIG)
+    ),
 )
 
 
-def _exception_group_leaves(exc: BaseException) -> list[BaseException]:
-    """Every LEAF exception inside *exc*, recursing through nested groups.
-
-    An `ExceptionGroup` stringifies to "unhandled errors in a TaskGroup (1 sub-exception)" —
-    which names neither the failing operation nor the error. `bh work loop` runs its passes in a
-    TaskGroup, so EVERY failure inside one reached the operator with the only useful information
-    already discarded, and `BH_DEBUG=1` printed the same two lines (bh-x2yy0). A host missing the
-    `ps` binary presented exactly that way; the cause was found only by installing procps and
-    noticing the symptom stop.
-
-    Returns `[exc]` for an ordinary exception, so callers have one shape to handle.
-    """
-    if not isinstance(exc, BaseExceptionGroup):
-        return [exc]
-    leaves: list[BaseException] = []
-    for sub in exc.exceptions:
-        leaves.extend(_exception_group_leaves(sub))
-    return leaves
-
-
-def _handle_cli_error(exc: Exception) -> None:
-    """Boundary handler for an unhandled exception escaping a CLI command.
-
-    Observes the failure across all three telemetry signals — a structlog ``cli_command_error``
-    line (always, even otel-off), the active span (record_exception + ERROR status, no-op when
-    off), and the ``ws.errors`` counter (no-op when off) — then surfaces a concise stderr line
-    instead of a bare traceback. The non-zero exit is the caller's ``SystemExit(1)``.
-
-    An ``ExceptionGroup`` is reported by its LEAVES as well as by the group (bh-x2yy0): the
-    group line alone carries no cause, and the group is what a TaskGroup — which is how the
-    local dispatch tier runs every pass — always raises. Both go to stderr and to the structured
-    record, so neither a human nor a log reader has to guess.
-
-    Only *genuine* unhandled exceptions reach here: control-flow exits (``typer.Exit`` codes,
-    validation failures → ``SystemExit``) are re-raised untouched in ``main`` and never observed
-    as errors. The dqw.2 invocation counter has already tagged this path outcome=error via
-    ``call_on_close`` inside ``app()``, so ``count_error`` is additive, not a double-count."""
-    command = next((arg for arg in sys.argv[1:] if not arg.startswith("-")), "")
-    leaves = _exception_group_leaves(exc)
-    causes = [{"error_type": type(e).__name__, "error": str(e)} for e in leaves]
-    log.get_logger(__name__).error(
-        "cli_command_error",
-        command=command,
-        error_type=type(exc).__name__,
-        error=str(exc),
-        # Absent for an ordinary exception, where the two fields above already say everything.
-        **({"causes": causes} if isinstance(exc, BaseExceptionGroup) else {}),
-    )
-    otel.record_exception(exc)
-    otel.count_error("cli", type(exc).__name__)
-    typer.echo(f"✗ {type(exc).__name__}: {exc}", err=True)
-    if isinstance(exc, BaseExceptionGroup):
-        for leaf in leaves:
-            typer.echo(f"  ↳ {type(leaf).__name__}: {leaf}", err=True)
-    if command in ("worktree", "wt") and any(
-        type(e).__name__ in ("SqlConfigError", "SqlConfigUnavailable") for e in (exc, *leaves)
-    ):
-        # Partial degradation (bh-o01m6): point at the path that works without HQ.
-        typer.echo(
-            "  ↳ HQ config is unavailable — reclaim worktree space without it: "
-            f"`{config.BINARY_ALIAS} worktree local-reclaim` (docs/WORKTREES.md)",
-            err=True,
-        )
-
-
 def main():
-    from . import fence_data
-
-    fence_data.register()  # the product in-data fence resolver, before any guard path (bh-uz46l)
-    try:
-        app()
-    except SystemExit:
-        raise  # control-flow exit (typer.Exit codes, validation failures) — preserve verbatim
-    except Exception as exc:  # genuine unhandled error: observe + clean surface + non-zero exit
-        _handle_cli_error(exc)
-        raise SystemExit(1) from exc
+    cli_root.run(app)
 
 
 if __name__ == "__main__":

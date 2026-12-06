@@ -18,6 +18,9 @@ local_store_files_max_size_bytes = 2147483648
 pants_ignore.add = [
   "!.beads/",
   "!.claude/",
+  # Cargo's per-repo config (the Rust workspace, ADR Decision 10): tracked like .beads/, owned by
+  # the inert //:rust-workspace target. target/ stays hidden through .gitignore.
+  "!.cargo/",
   "!/CLAUDE.md",
   "!/docs/schemas/run-journal-v1.example.jsonl",
 ]

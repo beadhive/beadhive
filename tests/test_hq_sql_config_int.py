@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from beadhive.dolt_server_version import SUPPORTED_DOLT_SERVER_VERSIONS
+from beadhive.hq_document_validation import with_fleet_json
 from beadhive.hq_sql_config import (
     InitialSeedReceipt,
     PublicationUnknown,
@@ -31,6 +33,17 @@ from beadhive.hq_sql_config import (
 from beadhive.hq_sql_transport import SqlTransportError
 from beadhive.modules.config.domain.ports import FleetConfigDocument
 from harness.world import dolt_server_slot, free_port
+
+
+def _served_dolt_version() -> str:
+    """The version the server under test must report: that of the ``dolt`` on PATH that started
+    it, which must itself be one HQ over SQL accepts (bh-e11pm: 2.7.7, or 2.3.5 as best effort)."""
+    out = subprocess.run(
+        [shutil.which("dolt"), "version"], capture_output=True, text=True, timeout=60, check=True
+    ).stdout
+    version = out.split("dolt version ", 1)[1].split()[0]
+    assert version in SUPPORTED_DOLT_SERVER_VERSIONS, version
+    return version
 
 
 @contextmanager
@@ -166,9 +179,12 @@ def test_explicit_plaintext_query_and_publication_direct_and_through_tcp_proxy(t
             del settings[role]["ca_file"]
             del settings[role]["server_name"]
         store = SqlFleetConfigRevisionStore(settings, broker=_Broker())
-        documents = (
-            FleetConfigDocument("beadyard.json", new_document()),
-            FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\n"),
+        # The store publishes fleet.json beside fleet.yaml (bh-vrqne); the seed plan does too.
+        documents = with_fleet_json(
+            (
+                FleetConfigDocument("beadyard.json", new_document()),
+                FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\n"),
+            )
         )
         store.initialize_snapshot(
             documents, expected_schema_parent=parent, publication_id=str(uuid.uuid4())
@@ -188,7 +204,7 @@ def test_explicit_plaintext_query_and_publication_direct_and_through_tcp_proxy(t
                         user, database, version = cursor.fetchone()
                     assert user.startswith("bh_hq_config_reader@")
                     assert database == "beadhive_hq_config"
-                    assert version == "2.3.5"
+                    assert version == _served_dolt_version()
                     with pytest.raises(SqlTransportError, match="reconnect refused"):
                         connection.ping(reconnect=True)
                     with pytest.raises(SqlTransportError, match="reconnect refused"):
@@ -204,9 +220,12 @@ def test_public_initial_seed_and_original_receipt_survive_later_publication(tmp_
         store = SqlFleetConfigRevisionStore(settings, broker=_Broker())
         identity_raw = new_document()
         owner = parse_document(identity_raw)
-        documents = (
-            FleetConfigDocument("beadyard.json", identity_raw),
-            FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\n"),
+        # The store publishes fleet.json beside fleet.yaml (bh-vrqne); the seed plan does too.
+        documents = with_fleet_json(
+            (
+                FleetConfigDocument("beadyard.json", identity_raw),
+                FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\n"),
+            )
         )
         publication_id = str(uuid.uuid4())
         receipt = store.initialize_snapshot(
@@ -281,9 +300,12 @@ def test_two_publishers_compete_for_one_empty_config_singleton(tmp_path, monkeyp
     with _empty_config_server(tmp_path) as (port, parent, settings):
         identity_raw = new_document()
         owner = parse_document(identity_raw)
-        documents = (
-            FleetConfigDocument("beadyard.json", identity_raw),
-            FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\n"),
+        # The store publishes fleet.json beside fleet.yaml (bh-vrqne); the seed plan does too.
+        documents = with_fleet_json(
+            (
+                FleetConfigDocument("beadyard.json", identity_raw),
+                FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\n"),
+            )
         )
         ids = [str(uuid.uuid4()) for _ in range(1 if same_intent else 2)]
         if same_intent:
@@ -359,9 +381,12 @@ def test_first_publication_uncertain_transport_keeps_original_intent(
         store = SqlFleetConfigRevisionStore(settings, broker=_Broker())
         identity_raw = new_document()
         owner = parse_document(identity_raw)
-        documents = (
-            FleetConfigDocument("beadyard.json", identity_raw),
-            FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\n"),
+        # The store publishes fleet.json beside fleet.yaml (bh-vrqne); the seed plan does too.
+        documents = with_fleet_json(
+            (
+                FleetConfigDocument("beadyard.json", identity_raw),
+                FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\n"),
+            )
         )
         publication_id = str(uuid.uuid4())
         original_execute = hq_sql_config._BoundedCursor.execute
@@ -805,7 +830,7 @@ def test_committed_sql_config_publication_and_floor(tmp_path, monkeypatch):
             try:
                 with hostname_connection.cursor() as cursor:
                     cursor.execute("SELECT CURRENT_USER(),DATABASE(),DOLT_VERSION()")
-                    assert cursor.fetchone()[1:] == ("beadhive_hq_config", "2.3.5")
+                    assert cursor.fetchone()[1:] == ("beadhive_hq_config", _served_dolt_version())
             finally:
                 hostname_connection.close()
             artifacts = tuple(
@@ -815,7 +840,10 @@ def test_committed_sql_config_publication_and_floor(tmp_path, monkeypatch):
             )
             for artifact in artifacts:
                 _probe_installed_application(
-                    artifact, hostname_binding, expected="valid:2.3.5", tmp_path=tmp_path
+                    artifact,
+                    hostname_binding,
+                    expected=f"valid:{_served_dolt_version()}",
+                    tmp_path=tmp_path,
                 )
             relay_port, relay_thread, relay_evidence = _missing_client_ssl_relay(port)
             try:
@@ -924,7 +952,7 @@ def test_committed_sql_config_publication_and_floor(tmp_path, monkeypatch):
                     assert cursor.fetchall() == ()
                 root.close()
             published = store.publish_snapshot(updated, expected_revision=initial)
-            assert published.documents == updated
+            assert published.documents == with_fleet_json(updated)
             assert published.commit_revision != initial
             restarted = SqlFleetConfigRevisionStore(settings, broker=_Broker())
             assert restarted.load_snapshot().commit_revision == published.commit_revision
@@ -951,7 +979,7 @@ def test_committed_sql_config_publication_and_floor(tmp_path, monkeypatch):
             assert recovered.publication_id == unknown.publication_id
             assert recovered.expected_revision == published.commit_revision
             assert recovered.publication_sequence == 3
-            assert recovered.documents_sha256 == _digest(original)
+            assert recovered.documents_sha256 == _digest(with_fleet_json(original))
             assert recovered.observed_head == after_unknown.load_snapshot().commit_revision
             with pytest.raises(SqlConfigError, match="identity or parent mismatch"):
                 after_unknown.recover_publication(unknown.publication_id, expected_revision=initial)
@@ -1191,7 +1219,7 @@ def test_committed_sql_config_publication_and_floor(tmp_path, monkeypatch):
             repaired = repair_store.repair_snapshot(
                 original, expected_revision=raw.expected_revision
             )
-            assert repaired.documents == original
+            assert repaired.documents == with_fleet_json(original)
             assert repair_store.load_snapshot().commit_revision == repaired.commit_revision
             _negative_server_certificates(tmp_path)
             for certificate in ("wrong-name", "expired"):

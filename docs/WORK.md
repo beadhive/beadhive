@@ -36,7 +36,7 @@ brief → claim → (work in worktree) → show → refine → check → submit 
 | `bh work resume <id> [--as …]` | After review returns `changes-requested`: re-attach a fresh worktree on the bead branch, print the feedback, re-assert the claim (GCs any review gate a raw bounce left open). Address it and `submit` again. |
 | `bh work abandon <id> [--rm]` | Atomically release your claim, or reclaim an expired foreign lease as an operator, then **re-read the bead to prove it**. `--rm` removes an already released worktree; it refuses before changing a held claim. A ✓ means the bead is open and unassigned. |
 | `bh work close <id> [--reason R] [--await-sync] [--await-timeout S]` | Close a bead. A local write: with `hive.sync.auto_push` on, the host daemon publishes it on its next flush. `--await-sync` asks the daemon for a flush now and waits (default 600 s) for the push that started after the close; with no auto-push it pushes synchronously instead. With `close` in `hive.sync.durable_verbs` it always pushes synchronously, as `submit` and `finish` do ([CONFIGURATION](CONFIGURATION.md), `hive.sync`). |
-| `bh work land <id>` | **PR-governed hives only** (`work.landing: pr`): complete a `pr-pending` landing once GitHub reports the PR MERGED — resolve the `gh:pr` gate, close the bead/epic with the squash-proof close_reason. See [PR-governed landing](#pr-governed-landing--worklanding-pr). |
+| `bh work land <id>` | **PR-governed hives only** (`work.landing: pr`, or `review_gate: gh:pr`): complete a `pr-pending` landing once GitHub reports the PR MERGED — resolve the `gh:pr` gate, close the bead/epic with the squash-proof close_reason. See [PR-governed landing](#pr-governed-landing--worklanding-pr). |
 
 Abandon uses the explicit `BH_DEV` identity before configuration defaults; for example,
 `BH_DEV=ops/recovery bh work abandon <id>`. A holder's release
@@ -239,19 +239,20 @@ of several, with a mutation test showing the guard is load-bearing (below).
 
 **What is NOT guaranteed — and why:**
 
-- `bd update --claim` is **optimistic, not a hard compare-and-swap**. Its exit code alone proves
-  nothing: two callers racing the same bead can both get exit 0, with the last physical write
-  winning the store. The guarantee above comes ENTIRELY from the re-verify step
-  (`work_next.claim_won`) that runs after every claim attempt — it re-reads the bead and requires
-  BOTH that the assignee is us AND that the bead actually left `open`. Skip that step (trust the
-  exit code instead) and the SAME race produces two callers who both believe they won — this is
-  not hypothetical, it is exactly what `test_claim_won_reverify_is_load_bearing_without_it_both_drivers_win`
-  demonstrates by monkeypatching `claim_won` back to "always true" and re-running the identical
-  race.
+- `bd update --claim` is an **atomic, actor-idempotent claim** from bd 1.3.0 (a conditional
+  write on the row: exactly one of two racing claimers succeeds, the loser exits non-zero). A
+  non-zero exit is therefore a clean lost race — a decline, never surfaced as an error. A bd
+  older than 1.3.0 is refused by name (`bd_floor.require_atomic_claim`). What stays optimistic is
+  WHICH bead a driver picks off `bd ready`: the pick-then-claim loop moves to the next candidate
+  on a lost race. The re-verify step (`work_next.claim_won`) after every claim attempt is the
+  idempotence check on top — it re-reads the bead and requires BOTH that the assignee is us AND
+  that the bead actually left `open`, which covers an idempotent re-claim by the same actor and a
+  write whose outcome is unknown. Two real concurrent claimers are proven exclusive against a
+  real service by `test_real_service_two_concurrent_claimers_exactly_one_wins`.
 - There is a real, if small, window between a claim committing and this driver's re-read of it.
   `bh work next` closes that window for **this driver's own belief** (it never reports success
-  falsely), but it does not make the underlying claim atomic — a losing driver can still have
-  spent real work (a `bd update --claim` round trip) on a bead it never gets.
+  falsely); a losing driver can still have spent a `bd update --claim` round trip on a bead it
+  never gets.
 
 **What an external scheduler must therefore do**, because this verb's contract is "optimistic
 claim + honest re-verify", not "atomic reservation":
@@ -263,7 +264,8 @@ claim + honest re-verify", not "atomic reservation":
    response for THAT call. In particular, do not build a scheduler that first reads `bd ready`
    itself and separately calls `bd update --claim` — that reimplements the exact race this verb
    exists to survive, without the re-verify step that makes it safe.
-3. Poll, don't assume ordering: because the underlying store has no true CAS, two schedulers
+3. Poll, don't assume ordering: because which candidate is "next" is read before it is claimed,
+   two schedulers
    started at the same instant may both see the same candidate as "the" next one; only their
    respective `bh work next` calls, not their own `bd ready` reads, decide who actually gets it.
 
@@ -308,6 +310,27 @@ work:
     admission_floor: "10%"        # wait until MemAvailable >= this; 0/none disables
     admission_timeout_seconds: 1800  # then refuse to start (exit 75); 0 waits indefinitely
     admission_poll_seconds: 5
+  validation_broker:              # opt-in validation broker engine (bh-qrixp); slots = today
+    engine: slots                 # slots | local; BH_VALIDATION_BROKER_ENGINE overrides it
+    budget:                       # local only: the most it grants at once
+      cpu: 0                      # 0 = every CPU the host reports
+      memory: "100%"              # bytes, K/M/G/T, or % of RAM
+      pools: {dolt-servers: 28}   # counted pools no sensor can see
+    floor:                        # local only: left free of measured availability
+      cpu: 0
+      memory: "4G"                # the floor is the larger of memory and memory_percent
+      memory_percent: 8.5
+    packer:                       # local only: the ADR's packer=group defaults
+      laggard_first: true
+      laggard_flex: true
+      easy: true
+      headroom_cpu: 8
+      group_major: false
+      aging: 4                    # only with group_major
+    repoll_seconds: 1
+    roots: []                     # local only (bh-mf1o4): execution roots, in preference order;
+                                  # e.g. [{path: /srv/bh-runs, kind: disk, max_bytes: 200G}]
+    setup: ["uv sync --all-packages --inexact"]  # local only (bh-qhrl6): a gate's one setup job
   validation: relaxed            # merge re-test depth: relaxed | conservative | loose (see below)
   validate:                      # optional per-boundary overrides (fall back to validate_cmd).
                                  # a `<phase>-main` key wins when the op targets the integration branch.
@@ -323,11 +346,15 @@ work:
                                  # See "The always-run set" below.
   review_gate: "human"           # gate at submit: human | timer | gh:run | gh:pr
   runtime: local                 # which scheduler wakes a role binary: claude | local | temporal
-                                 # (default local — see "Runtime tiers" below)
+                                 # | a registered plugin name (default local — see "Runtime tiers")
   landing: local                 # how merge/finish land on the SHARED integration branch:
                                  # local (--no-ff merge, default) | pr (push + GitHub PR;
                                  # PR-only-main repos — see "PR-governed landing" below)
   push_remote: origin            # remote branch pushes target (submit's gh:* publish + landing: pr)
+  state_push: sync               # sync | background: where assign/submit push bead state.
+                                 # background commits inline and pushes in a detached child;
+                                 # for single-host or forwarded hives: other hosts may see an
+                                 # assignment 5-10 min late (CONFIGURATION.md "work.state_push")
   integration_branch: "main"     # base the bead branch is measured against
   max_commits: 10                # submit rejects more commits than this over base
   enforce_signing: false         # true: merge refuses ANY commit in the range that isn't
@@ -372,6 +399,53 @@ the retryable exit 75. Every run manifest records `memory`: the applied bounds a
 cgroup v2 memory controller, the bounds are skipped and the manifest's `memory.note` says why; the
 floor still applies wherever `/proc/meminfo` exists.
 
+`work.validation_broker` is opt-in (bh-qrixp, the [validation broker
+ADR](design/validation-broker-adr.md)). The default `engine: slots` is today's host admission above,
+unchanged. A hive may select its own engine and budget; the host caps the budget (see
+[layering](CONFIGURATION.md#validation-broker-layering)). `engine: local` (or
+`BH_VALIDATION_BROKER_ENGINE=local` for one invocation) selects the in-process local engine: it
+admits a job only when its whole minimum reservation fits `min(budget, measured MemAvailable/CPUs -
+floor)` less what is already granted, in cpu, memory and every named pool; orders by priority class,
+then laggard first within a gate; grants spare CPU up to each key's `cpu_max` (laggards first,
+others keeping `headroom_cpu` back; side by side, `laggard_first` also submits a gate's keys longest
+expected first, so the laggard takes its whole grant before shorter keys claim CPU, bh-itn9m);
+backfills only where it delays no reserved key (EASY); serves nested requests under
+`BH_VALIDATION_LEASE` from the parent's grant alone; and reclaims a dead client's leases. A local
+engine that is misconfigured, cannot measure the host (no `/proc/meminfo`) or errors falls back to
+the slots engine with a warning.
+
+**Side by side (bh-qhrl6).** Under `engine: local` the attest-key evaluator hands every pending key
+of a gate to the local engine as ONE gate group and runs the granted keys concurrently in one shared
+clean checkout: a `bh-run-*` directory in the granted execution root, or today's `verify-*` location
+without roots. The checkout is set up once, under the first grant, by the gate's per-tree setup job:
+the verify init rules, then each `work.validation_broker.setup` command (by default `uv sync
+--all-packages --inexact`, so no key's own sync changes the shared `.venv` under another key). Each
+key then runs through the same clean-checkout boundary, starting from the clean grant environment
+(`BH_GRANT_CPUS` and friends, never part of its command) plus, for parity with the slots path, the
+parent's `BH_*`, `GIT_*` and ssh-agent variables (never a stale `BH_GRANT_*` or
+`BH_VALIDATION_LEASE`), and records its own run and ledger verdict under the same `cmd_hash` as a
+sequential run. The **failure policy** is that the group finishes: a red key does not cancel its
+siblings, every key gets a verdict, and the gate's aggregate (and with it the boundary's rollback or
+bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` still stops further keys
+from starting (running keys finish). A key the engine cannot run (it can never fit the budget, the
+engine errors, or setup fails) runs afterwards on today's sequential slots path, with a warning. The
+gate reports each key's wall time and the group wall. `just check-all-native` does the same with its
+`attest-*` recipes when `BH_VALIDATION_BROKER_ENGINE` names the local engine (a clean-checkout
+validation exports it when config selects `local`). Under `engine: slots` nothing of this runs.
+
+`work.validation_broker.roots` (bh-mf1o4, local engine only, empty by default) names the
+**execution roots** the local engine may place key runs on: each an existing absolute directory
+with a `kind` (`disk`, or `tmpfs` for a RAM-backed one) and a `max_bytes` bound. With roots, every
+key run is placed on exactly one root, tried in the listed order; it is admitted only when its
+expected disk footprint fits `min(max_bytes, measured free space)` less what that root has
+already granted, and on a `tmpfs` root the same bytes also count against memory. A gate's keys
+share the root of its first admitted key. The run's clean checkout (materialised there with
+`git worktree add` when the bead worktree lives elsewhere) and the hermetic fence's `TMPDIR`
+scratch both live in one `bh-run-*` directory under that root, removed when the run ends; a
+killed client's directory is reclaimed by the next run on that root. A missing root, or a `disk`
+root that is actually RAM-backed, makes the local engine fall back to slots with a warning.
+Without roots, runs use today's locations.
+
 The same guard is available for ad-hoc test runs. It waits for the floor, bounds the command in
 its own scope, and reports the peak; it takes **no** host validation slot, so never wrap
 `bh work check` or `submit` (which admit themselves) with it:
@@ -399,6 +473,9 @@ molecule, union, postland, and push-main print `BYPASSED`, emit telemetry, and a
 audit record under the hive's private validation store. A bypass is never stored or reused as a
 green receipt and never satisfies an attestation. Review approval, history, topology, dirty-tree,
 freshness, merge-slot, and conflict guards still run.
+
+Plain selective submit and merge is the default; a bypass or `--override-validation` is an audited
+exception, not a routine step.
 
 This mode permits unvalidated code to land and push. Keep it scoped to the affected hive, inspect
 the audit records after recovery, disable it as soon as the gate is usable, then run the restored
@@ -433,6 +510,16 @@ for grouped operations because one authorization must name exactly one bead.
 
 `submit` only **pushes** the branch when `review_gate` is `gh:run`/`gh:pr` (CI must
 see it); a purely local reviewer sharing the object store needs no push.
+
+With `review_gate: gh:pr`, `submit` also **opens the PR** for the pushed branch (`gh pr
+create` against the bead's integration base), or **adopts** the PR already open for that head
+branch — a resubmit never opens a second one. The review gate carries the PR number
+(`bd gate create --await-id <n>`), so `bd gate check` resolves it when the PR merges, and the
+bead records `landing=pr-pending` (reason `PR #<n> <url>`), so `bh work land <id>` completes it
+once GitHub reports the PR MERGED (see [PR-governed landing](#pr-governed-landing--worklanding-pr)).
+`gh` must be on PATH and the hive GitHub-backed; otherwise, or if `gh pr create` fails, submit
+refuses before opening any gate. A contribution (`kind: external`) hive is excluded — its PR
+targets the upstream from the fork, which is the contribution plane's job.
 
 ## Converging on failures — `work.validate_subset`
 
@@ -510,12 +597,14 @@ implements this and none of them can forget it.
 AGF's lifecycle advances only while something wakes up and runs `bh work` verbs against a
 ready bead. `work.runtime` picks **what does that waking up** — three tiers behind one config
 key, mirroring the `beads.engine` seam in `engine.py` (a config key selects a thin
-implementation, not a plugin framework). Full rationale, evidence, and the role-binary
-contract every tier schedules the same way: `docs/design/work-runtime-tiers-adr.md`.
+implementation from a name-keyed registry, not a plugin framework). Full rationale, evidence,
+and the role-binary contract every tier schedules the same way: `docs/design/work-runtime-tiers-adr.md`.
+A third-party host such as Gas City registers its own tier; see the
+[runtime integration guide](RUNTIME-INTEGRATION.md).
 
 ```yaml
 work:
-  runtime: local    # claude | local | temporal, default local
+  runtime: local    # claude | local | temporal | any registered name, default local
 ```
 
 | Tier | Wake-up mechanism | Infra | Target | Status |
@@ -571,12 +660,40 @@ than silently assumed away.
 
 ### The `Runtime` seam
 
-`src/beadhive/runtime.py` names the `Runtime` protocol: three operations, nothing else —
+`src/beadhive/runtime/__init__.py` names the `Runtime` protocol (its types live in the leaf module
+`beadhive.runtime.protocol`, re-exported from `beadhive.runtime`): a `name` plus three operations —
 `schedule` a role binary for a bead, `observe` whether it finished, and `on_gate_resolved`
-react to a `bd gate` the scheduler was waiting on. `config.work_runtime()` reads the config key
-(tolerant getter, falls back to `local`); `runtime.get_runtime()` resolves it to a concrete
-implementation, raising `NotImplementedError` naming the sibling bead for any tier not yet
-built (today: `temporal`, bh-c6dk.4).
+react to a review gate resolving. `cancel`, `notify`, `close` and `adoptable` are optional
+capabilities, detected per runtime (`can_cancel`, `can_notify`, `can_close`, `is_adoptable`), so
+a runtime written against the three operations stays valid. `runtime.get_runtime()` resolves
+`work.runtime` through a name-keyed registry that mirrors `claim_authority`'s:
+`register_runtime(name, factory)`, `available_runtimes()`. The built-ins `local`, `claude` and
+`temporal` register at import (`temporal` still raises `NotImplementedError` naming bh-c6dk.4). A
+plugin either calls `register_runtime` itself or declares a `beadhive.runtimes` entry point named
+after the runtime: on a registry miss, `get_runtime` imports only the entry point whose name
+equals `work.runtime`, never the rest of the group. A second registration of a name
+raises unless `replace=True`. `work.runtime` is a string whose **syntax** is checked when the
+config loads and whose **registry membership** is checked where the value is used (`bh work
+loop`, `bh config set`, `bh config validate`, `bh hive ready`, `bh doctor`); an unregistered name
+is rejected listing the available ones, and `get_runtime` raises the same `ValueError`
+([gas-city-runtime-seam-adr.md](design/gas-city-runtime-seam-adr.md) Decision 1). The hive's
+`managed_repos[].work.runtime` overrides the host value.
+
+`bh work loop` drives every seat the loop dispatches through that one runtime instance, for
+`schedule`, `observe` and the gate hook alike. It refuses at start, with a `runtime_unavailable`
+line, a name that is unregistered, `temporal`, `claude`, or a factory that returns a non-`Runtime`.
+The one accepted exception to "every dispatch goes through the runtime" is the foreground
+`bh role` (one seat in the operator's terminal, with live forwarding, signals and the outcome
+writer): it spawns its child directly, so it always runs locally, even when `work.runtime` names a
+plugin runtime. A guard test pins exactly those two spawn callers.
+
+`on_gate_resolved(resolution: GateResolution)` is called from the loop's gate pass for each
+review gate it observes resolving, with `GateResolution(gate_id, bead_id, verdict, feedback_ref)`
+where `verdict` is `approved` or `changes_requested` and `feedback_ref` (the gate id) is set only
+for a bounce. Delivery is at-least-once (hooks must be idempotent), bounded by
+`work.dispatch.poll_interval` with no push doorbell; a raising hook is logged and retried a few
+passes, never fatal. A runtime must not re-dispatch: bounced work is re-scheduled by the loop's
+own `resume-changes-requested` decision (Decision 3).
 
 Every manual/Task launch and local-runtime launch consumes the same canonical routing decision
 shown by `bh work schedule`: required complexity, optional preferred model, selected
@@ -586,6 +703,267 @@ runtime/pass envelope and GenAI telemetry. Only the final harness adapter transl
 blocked verdict never spawns; a loose fallback spawns and remains visible in the envelope.
 The public fields and availability caveats are specified in
 [Complexity-first routing](COMPLEXITY-ROUTING.md).
+
+#### Outcome sink in bead metadata — `bh role --outcome-sink bead`
+
+A runtime that spawns the seat itself reads the `SeatRun` off the pipe it holds. A process host
+that discards stdout or fires and forgets cannot, so `bh role` (the BH-side seat entry point that
+wraps `bh-<seat>`) gains `--outcome-sink {stdout,bead}`
+([gas-city-runtime-seam-adr.md](design/gas-city-runtime-seam-adr.md) Decision 2):
+
+```sh
+bh role developer --bead <id> --outcome-sink bead --session-id <session_id>
+```
+
+- **`stdout`** (the default) is today's behavior, byte for byte.
+- **`bead`** runs the seat headless in the foreground, still forwards its stdout, and once it
+  exits writes the same JSON line to the bead's metadata key `bh.outcome.<session_id>`.
+  `--session-id` is the id passed to the seat's `--session_id`. It is minted when unset, and the
+  written key is named on stderr. The write is one `bd update --metadata` merge of that single
+  key, attributed to the workspace's stamped seat identity (`--actor`). No other metadata key and
+  no label is written.
+  The flag needs `--bead` and refuses `-d` and the hitch backend, which emit no `SeatRun`.
+
+**Record schema.** The value of `bh.outcome.<session_id>` is one JSON object, either:
+
+```text
+SeatRun   { outcome: { status: "done"|"blocked"|"handoff", summary, bead_id?, next_action? },
+            session_id, cost_usd, usage, packs }        # as the seat printed it
+Envelope  { session_id, cost_usd, usage, terminal_reason } # no outcome: killed or crashed
+```
+
+A seat that printed a `SeatRun` or a killed-run envelope has that line stored as it was printed.
+A seat that printed neither gets an envelope synthesized by the wrapper, with `terminal_reason`
+`no SeatRun on stdout (exit <code>)`, so a crashed run answers `failed` and not `running`
+forever. The record is append-only per session: an existing key is never overwritten, and BH
+only reads it.
+
+**Reading it.** `beadhive.outcome.read(bead_id, session_id) -> RoleOutcome | None` classifies the
+record through `seatrun.classify_run`, the same rules as the stdout path, and maps the verdict
+the way `LocalRuntime.observe` does (a parity test pins the two): `done` / `blocked` /
+`handoff` carry the seat's summary, and no parseable `SeatRun` is `failed`. A record has no
+exit code and none is consulted, so a bare exit 0 is never success here either. `None` means no
+answer yet: the key is absent, or the record's own `session_id` differs from the requested one
+(a stale session can never answer for a new one). `beadhive.outcome.observe(handle)` is the
+ready-made `observe()` for a non-child runtime: the classified record when present, `running`
+when absent. Like every `observe()`, it is never authoritative about bead lifecycle. Bead state
+still wins.
+
+#### Persisted runtime handles and restart adoption — `bh.runtime.handle`
+
+A runtime whose sessions outlive the loop that scheduled them declares `adoptable = True`
+([gas-city-runtime-seam-adr.md](design/gas-city-runtime-seam-adr.md) Decision 4). For such a
+runtime only, the loop (never the runtime) writes one metadata document per bead after each
+`schedule()`, through the same `bd update --metadata` merge the outcome sink uses:
+
+```text
+bh.runtime.handle  { runtime, session_id, role, action, scheduled_at }  # scheduled_at: UTC ISO-8601
+```
+
+Each schedule replaces it, and harvesting or cancelling the turn removes it, so a handle on a
+bead means the turn has not been harvested yet. `LocalRuntime` is not adoptable and gets no
+handle. A `local` hive's restart still reaps orphaned seats and leaves their beads to
+`bd reclaim`.
+
+On its first pass, after `bd reclaim`, a loop over an adoptable runtime looks at the molecule's
+`in_progress` beads claimed by its own actor whose handle names the same runtime, and calls
+`observe()` once on each. `running` puts the bead back in flight with no second `schedule()`.
+Its wall-time age is rebuilt from `scheduled_at`, and the heartbeat later in the same pass renews
+its claim. A terminal answer is harvested like any finished run. The startup orphan scan does
+not run. Adoption runs **after** reclaim, not before: adopting first would put a bead with an
+expired lease in flight and then let reclaim revert it underneath the loop, leaving a stale
+in-flight entry and a possible double dispatch. A claim `bd reclaim` has reverted is therefore
+re-dispatched with a fresh session id, and the old session's late `bh.outcome.<session_id>` record
+never answers for the new turn.
+
+Lease expiry wins, and it means the claim's `lease_expires_at` timestamp (ADR Decision 4, operator
+decision 2026-11-26), not whatever `bd reclaim` has reverted. `bd reclaim` reverts a claim only
+after a grace window past expiry: its `--older-than` flag, a fixed 10 minutes by default (bd
+recommends about twice the claim TTL; BeadHive passes no flag, so the 10-minute default applies).
+Inside that window an expired claim is still `in_progress` and still the loop's. Before it
+observes a candidate, a restarted loop reads the claim's `lease_expires_at` against its wall
+clock (`runtime_handle.lease_expired`), and a candidate whose lease has passed is **not
+adopted**. It is not observed, not put in flight (so not heartbeated), not harvested and not
+released, and no cause is written. The loop logs `session_not_adopted_lease_expired`, naming the
+bead, runtime and session, and leaves the bead, its lease and its `bh.runtime.handle` as they
+are. The loop runs `bd reclaim` every pass, so once the grace window has passed the claim is
+reverted and the bead is re-dispatched with a fresh session id. A row with no readable lease time
+is not treated as expired. A `local` hive is unaffected: `LocalRuntime` is not adoptable.
+
+Accepted gaps: a session whose handle write failed (or whose loop crashed between `schedule()` and
+the write) is not adopted and can run alongside a re-dispatch of the same bead, and a loop that
+stops for good leaves its sessions to lease expiry. An adopted run's cause reason reads
+`exit None`, because an outcome-sink record carries no exit code (ADR Decision 2).
+
+A plain shutdown (SIGTERM, a restart) leaves an adoptable runtime's sessions alone. It does not
+cancel them, write a cause or release their claims. It still calls the runtime's `close()`, so an
+adoptable runtime's `close()` must not end its sessions (a third-party runtime's included). A
+lease-loss shutdown cancels the
+sessions the runtime can stop. When a session cannot be stopped (no `cancel`, or `cancel`
+raised), the loop leaves its claim to the lease, during a lease-loss shutdown or under the
+wall-time cap, because releasing it would let the bead start a second session. A runtime's
+`observe()` or `cancel()` that raises counts as transient: it is logged and retried, instead of
+crashing the pass. This applies to `LocalRuntime` too. The limit
+counts calls, not passes. After three consecutive raising `observe()` calls for one bead
+(`LocalLoop(runtime_error_limit=...)`), the third answers `failed` and the bead is harvested
+with that failure. A run past the wall-time cap is observed by the cap and by the harvest, so it
+can reach the limit in two passes. A raising `cancel()` under the cap is retried the same way.
+After three consecutive raising `cancel()` calls, what happens depends on the runtime. For an
+adoptable runtime the cap stops retrying `cancel` and leaves the claim to the lease. For a
+non-adoptable one it writes the cause and releases the claim.
+
+A restart never writes a turn's cause twice. Removing a harvested turn's handle is best-effort.
+If it fails, the bead keeps a handle and a terminal record. When the bead's events already hold
+that turn's cause, which names its session, the restarted loop only drops the handle. The match
+is scoped to the persisted handle's session: a reason that names no session (a failure with no
+envelope quotes only its detail) never counts as already recorded, so an earlier turn's
+identical failure text cannot swallow the new turn's cause.
+
+`beadhive.runtime_handle.reclaim_refusal(row, now=...)` is the guard for an operator-driven
+reclaim. It returns a message naming the runtime and session when the bead is `in_progress`,
+has a handle, its session has no outcome record, and its lease has not expired. Otherwise it
+returns `None`. No CLI verb calls it yet: there is no operator-facing reclaim that refuses a
+live handle. `bh-zaxga` adds `work.reclaim` with `--force`. Until it lands, lease expiry is the
+protection. `bd reclaim` reverts a claim only after its lease has expired and its grace window
+has passed, and a loop heartbeats the claims of the sessions it has adopted, never a claim whose
+lease had already expired when it restarted (above).
+
+#### The conformance kit — `beadhive.runtime.conformance`
+
+Passing the kit is the GO condition for documenting a runtime as supported, and a failure is
+the mode-selection signal ([gas-city-runtime-seam-adr.md](design/gas-city-runtime-seam-adr.md)
+Decisions 4 and 6). Every failure names the ADR invariant it broke and a fix class:
+**GC-fixable** (fix the runtime and re-run) or **structural** (Mode 2).
+
+| Check | Invariant | Class |
+|---|---|---|
+| `schedule()` returns a `RoleHandle` for the bead | `handle-shape` | GC-fixable |
+| `observe()` runs `running` to a terminal outcome | `observe-transitions` | GC-fixable |
+| a finished earlier session never answers for a new session on the same bead | `stale-session-rejected` | GC-fixable (outcome sink, ADR Decision 6) |
+| `on_gate_resolved` is idempotent and never re-dispatches | `gate-idempotent` | GC-fixable |
+| a restarted session answers for the same `session_id` | `same-session-id` | structural |
+| no claim, status, label, gate or other metadata write over a full turn (diffed in the bead store) | `no-lifecycle-writes` | structural |
+| `verdict_comes_from_the_seat`: a seat that prints `blocked` and exits 0 is observed `blocked`; one that exits 0 having printed nothing is not `done` | `observe-transitions` | GC-fixable |
+| `crashed_seat_nonzero_exit`: a seat that exits non-zero without printing is observed terminal and not `done` | `crashed-seat` | GC-fixable |
+| `crashed_seat_signal`: the same for a seat killed by a signal (SIGKILL) | `crashed-seat` | GC-fixable |
+
+The last three also diff the bead from the moment the held turn is released, so a lifecycle write
+made only when a seat crashes (reopening the bead, say) fails them as `no-lifecycle-writes`.
+
+The outcome sink round trip (`bh role --outcome-sink bead --session-id`) is not a kit check: it
+never calls the runtime (only the hive's writer and BH's reader), so no runtime can fail it. It is
+tested in BH's own suite (`tests/test_runtime_conformance.py`) and never counts toward the verdict.
+
+Run it from any package that depends on `beadhive`; no BeadHive fixture is needed. With pytest:
+
+```python
+from beadhive.runtime.conformance import RuntimeConformanceSuite, RuntimeEnv
+
+class TestMyRuntime(RuntimeConformanceSuite):
+    def make_runtime(self, env: RuntimeEnv):
+        return MyRuntime(seat_command=env.seat_command)
+```
+
+Or from the command line, with a factory `package.module:callable` that takes a `RuntimeEnv`:
+`python -m beadhive.runtime.conformance my_pkg.runtime:make_runtime` (exit 0 only on GO).
+`env.seat_command` is a `work.dispatch.seat_command` template for a stand-in seat that the
+runtime must launch with the settled `bh-<role>` argv. The last three checks call the factory
+with their own env, whose `seat_command` ends with `--conformance-turn <turn>` to script how the
+turn ends, so the factory must launch the command of the env it is given and must not cache an
+earlier one.
+
+`env.hive` is a disposable hive. **By default, when `bd` is on `PATH`, it is a `BdHive`: a real
+scratch beads store (`bd init --server`) whose snapshot reads status, assignee, labels, metadata
+and gates from `bd` itself**, so a runtime that runs `bd update --claim`, `bd label add` or
+`bd gate resolve` is caught by `no-lifecycle-writes` (the Mode 1 versus Mode 2 split of ADR
+Decision 4). The JSON `FileHive` is for hermetic unit use only: a runtime's `bd` writes never
+reach its files, so it cannot see them, and a verdict obtained on one prints `GO (FileHive:
+bd-level lifecycle writes NOT exercised)` rather than a plain `GO`. Do not treat that caveated
+verdict as the Mode 1 GO; re-run where `bd` is available. Implement the `DisposableHive`
+protocol to run over your own store. Its `seat_command()` carries the same contract as the
+stand-in: wait for `release_turn()`, print one `SeatRun` line, **record nothing**, and honor the
+appended `--conformance-turn <turn>` (`done`, the default, or `blocked`: print that status and
+exit 0; `exit-nonzero`, `exit-silent`, `signal`: print nothing and exit non-zero, exit 0, or die
+on a signal). Wrapping the kit's own `seat.py` and passing the arguments through satisfies it.
+**A hive that breaks this contract makes the run invalid.** Before it runs any check or calls
+your factory, the runner runs the seat directly through all five turns, with no runtime
+involved. A seat that writes to the bead, ends a turn some other way or cannot run raises
+`HiveContractError`. The run stops there: its only result is `hive_seat_contract`, classed
+`hive-side` (never GC-fixable, structural or BH-side), the command line prints it as `INVALID`
+and exits 1, and the verdict is `INVALID RUN`: it proves nothing about the runtime, so fix the
+hive and re-run. That verdict outranks every other one, including a structural failure, because
+under a seat that records for the runtime the other checks' passes mean nothing either. Under
+pytest there is no combined verdict: `observe_running_to_terminal` and the last three checks
+verify the turns they use and raise `HiveContractError`, and any such failure voids the whole
+suite run, the tests that passed included.
+
+Two things the kit does not do, stated plainly. The restart check
+(`same-session-id`) re-schedules a *finished* session under the same `session_id`; it does not
+restart a live one. And the runner maps any exception a check raises (a crash in the runtime,
+a factory error) to a GC-fixable failure, so a crash reads as NOT YET, never NO-GO. A broken
+hive seat is not one of these: it is found before the checks and invalidates the run. Polling uses
+`RuntimeEnv.clock` / `RuntimeEnv.sleep`, which a test can replace. Each attempt uses a fresh
+session id, because session ids are write-once.
+
+##### Who records the result
+
+**The runtime does.** A seat only prints: one `SeatRun` JSON line on stdout. The kit's stand-in
+seat does exactly that and records nothing on the bead, so a runtime that starts the seat, drops
+its stdout and waits for a record never leaves `running` and fails. A runtime conforms in one of
+two ways:
+
+- **It holds the pipe.** It captures the seat's stdout and classifies it, as `LocalRuntime` does
+  with `seatrun.classify_run` (`RoleOutcome.from_classification`). Nothing is written to the bead.
+- **It goes through the outcome sink.** Whatever launched the seat captures its stdout and, once
+  the seat ends **however it ends**, stores it under `bh.outcome.<session_id>`; `observe()` reads
+  that record. Empty stdout is stored too: it reads back as `failed`, which is how a crashed
+  session stops reading `running`. In production the writer is the
+  [`bh role --outcome-sink bead`](#outcome-sink-in-bead-metadata--bh-role---outcome-sink-bead)
+  wrapper. In the kit, `bh role` cannot be the writer (it needs a registered hive workspace, which
+  the scratch workspace is not), so the runtime's kit adapter launches `env.seat_command`,
+  captures stdout and calls `env.hive.record_outcome(bead_id, session_id, stdout)`, which stores
+  the same document the wrapper does. A GO therefore does not exercise the `bh role` wrapper
+  itself. A wrapper in a separate process has no hive object; on a `BdHive` it can write
+  `beadhive.outcome.record_document(stdout, session_id, exit_code=code)` under that key with
+  `bd -C <env.hive.store>`.
+
+An exit status is never the verdict.
+
+##### The loop probe (opt-in)
+
+The checks above call the runtime directly. The loop probe drives it through BeadHive's real
+dispatcher loop, `LocalLoop`, wired the way `bh work loop` wires it (`runtime=` plus its
+`on_gate_resolved`). In the scratch bd store it seeds one in-progress epic with one ready child,
+then runs passes over one turn:
+
+1. The loop claims the child and calls `schedule()` once.
+2. While the turn is held, `observe()` answers `running`. The bead stays in flight, its claim is
+   heartbeated, and `bd reclaim` leaves it alone.
+3. Once the turn is released, the loop harvests `done` and writes no cause. The stand-in seat
+   started exactly once, under the session id the loop passed.
+
+Around the turn the bead is diffed as in `no-lifecycle-writes`. The loop's own writes are the
+loop's: the claim, the heartbeat, and, for an adoptable runtime, the `bh.runtime.handle`
+document. A non-adoptable runtime gets no handle from the loop, so a handle on its bead is the
+runtime's write.
+
+| Check | Invariant | Class |
+|---|---|---|
+| `loop_drives_one_turn` | `loop-session-started`: the loop's `schedule()` starts exactly one seat session, under the loop's `session_id` | GC-fixable |
+| | `observe-transitions`, `no-lifecycle-writes` (as above, seen through the loop) | as above |
+| | `bh-loop`: BeadHive's loop did not dispatch, heartbeat, harvest or clean up a turn the runtime ran correctly | **BH-side** |
+
+A BH-side failure is a fault in BeadHive, not the runtime's, so it is never reported as
+GC-fixable. A run with one reads `INCONCLUSIVE` (unless a structural failure makes it NO-GO):
+report it to BeadHive. An exception raised inside one of the runtime's own methods is still the
+runtime's crash.
+
+A Mode 1 GO should be earned with the loop probe on, over a real bd store. Opt in with `--loop`
+on the command line, `run_conformance(factory, loop=True)`, or
+`loop_probe = True` on a `RuntimeConformanceSuite` subclass. The probe needs a real scratch bd
+store (`bd` on `PATH`). On a `FileHive` it fails as `bh-loop`, and the pytest suite skips it.
+While it runs, `BH_HOME` and `BH_CONFIG` point at a throwaway config that reads beads over the
+`cli` route, and the shared-server variables are unset. All are restored afterwards.
 
 ### The `local` tier — `bh work loop <epic>`
 
@@ -842,6 +1220,10 @@ work:
     merge-main: "just check-all"   # ad-hoc bead → main
 ```
 
+Under `work.gate.model: keys` these command strings are only fallbacks: post-land, union and the
+push-main miss path run the key evaluator with the phase's profile, and the strings run only on
+catalog drift or for a hive with no catalog. See [ATTEST-KEYS.md](ATTEST-KEYS.md#gate-model-and-phase-profiles).
+
 `postland` (fires only when `main` moved) and intermediate bead→`mol/<epic>` merges stay on the
 fast `just check`; bump them to `just check-all` if integration-level conflicts start surfacing.
 
@@ -953,7 +1335,8 @@ surface for a human.
 1. **Path-scoped.** Union applies only when *every* conflicted path matches at least one
    glob. A single out-of-whitelist path skips union entirely and falls straight to the
    bounce.
-2. **Validation-gated.** After a successful union merge the hive's `validate_cmd` is
+2. **Validation-gated.** After a successful union merge the hive's `validate_cmd` (under
+   `work.gate.model: keys`, the `union` profile through the key evaluator) is
    re-run from a clean checkout. On failure, the integration branch is hard-reset to its
    pre-union tip and the bead branch is restored from its backup ref before bouncing —
    the broken result is never committed.
@@ -1042,6 +1425,15 @@ Batch wins when wall-time parallelism does not matter (a linear chain cannot be 
 anyway) or when validation cost dominates (expensive integration-test setup amortized once).
 Stay with singletons when beads are independent and cheap-to-validate — parallel wall-time
 is then the dominant win and per-bead isolation makes failures cheap.
+
+## Intake and the outbox
+
+Imported GitHub reports are triaged with `bh work intake|accept|reject|reroute|promote` and
+`bh work triage`, and told about their outcome through the supervised outbox (`bh work outbox`,
+`bh work labels`; nothing is sent without an operator's approval). A report's dimensions, its valid
+states, how each disposition ends (when the report closes, which reply is required, which reason
+the GitHub issue closes with) and the invalid states with their repairs are in
+[Report lifecycle and end states](INTAKE-LIFECYCLE.md).
 
 ## Exclusive primary — which host may run a write verb
 

@@ -394,7 +394,10 @@ def test_a_frame_read_once_after_three_good_beats_is_admitted(backend):
 def test_a_stale_gap_between_beats_restarts_the_recorded_count(backend):
     b = backend
     _learn(ATTESTED)
-    base = time.time() - 1000
+    # A recent timestamp fixture for the publisher's authority checks, not a measured duration:
+    # the observation below reads at an explicit `now` (check_test_wall_clock, main's bh-zbn8a).
+    now = time.time()
+    base = now - 1000
     _beats(b, (base, base + 60, base + 60 + TTL, base + 120 + TTL))
     observation = b["plane"].observe(b["manifest"], now=base + 121 + TTL)
     assert observation.attestation_streak == 2

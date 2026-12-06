@@ -93,13 +93,21 @@ def _resolve_entry(cfg, hive: str) -> dict:
     """The registered managed_repos entry to repair — `--hive` when given, else cwd's hive.
     Refuses an unregistered/synthesized entry (`current_hive` can synthesize a minimal one for
     an unregistered checkout): there is no registry prefix to reconcile against yet."""
-    entry = registry.resolve_hive(cfg, hive) if hive else registry.current_hive(cfg)
-    if entry is None:
-        raise RepairError(
-            "not in a registered hive — pass --hive <provider/org/repo> or run from a hive checkout"
-        )
-    key = f"{entry['provider']}/{entry['org']}/{entry['repo']}"
-    registered = {f"{e['provider']}/{e['org']}/{e['repo']}" for e in cfg.get("managed_repos", [])}
+    try:
+        entry = registry.resolve_hive(cfg, hive) if hive else registry.current_hive(cfg)
+        if entry is None:
+            raise RepairError(
+                "not in a registered hive — pass --hive <provider/org/repo> or run from a hive "
+                "checkout"
+            )
+        key = registry.hive_key(entry)
+    except registry.FleetEntryError as exc:
+        raise RepairError(f"refusing to repair a malformed fleet entry: {exc}") from None
+    # Membership only: a triplet-less OTHER entry cannot equal `key`, so leaving it out of the set
+    # can only make this check refuse, never admit (bh-s5721).
+    registered = {
+        registry.hive_key(e) for e in cfg.get("managed_repos", []) if registry._has_triplet(e)
+    }
     if key not in registered:
         raise RepairError(f"{key} is not a registered hive — nothing to repair")
     return entry
@@ -115,7 +123,7 @@ def detect(cfg, hive: str, target_prefix: str) -> RepairPlan:
     if not (cwd / ".beads").is_dir():
         raise RepairError(f"{cwd} has no .beads/ — clone/init the hive before repairing prefixes")
     target = normalize_prefix(target_prefix)
-    key = f"{entry['provider']}/{entry['org']}/{entry['repo']}"
+    key = registry.hive_key(entry)
     if registry.prefix_taken(cfg, target, skip=key):
         raise RepairError(f"prefix '{target}' is already used by another registered hive")
     db = bd.json(["config", "get", "issue_prefix"], cwd)
@@ -132,7 +140,7 @@ def detect(cfg, hive: str, target_prefix: str) -> RepairPlan:
 
 def _print_preview(plan: RepairPlan) -> None:
     e = plan.entry
-    typer.echo(f"Hive: {e['provider']}/{e['org']}/{e['repo']}")
+    typer.echo(f"Hive: {registry.hive_key(e)}")
     typer.echo(f"Registry prefix: {plan.registry_prefix} -> {plan.target}")
     typer.echo(
         f"Database prefix: {rename_prefix_arg(plan.db_prefix)} -> {rename_prefix_arg(plan.target)}"
@@ -153,10 +161,11 @@ def apply(plan: RepairPlan, actor: str) -> list[str]:
         typer.echo("✓ Database migrated")
     if plan.registry_prefix != plan.target:
         e = plan.entry
+        provider, org, repo = registry.entry_triplet(e)
         registry.register(
-            e["provider"],
-            e["org"],
-            e["repo"],
+            provider,
+            org,
+            repo,
             plan.target,
             str(e.get("kind", "")),
             upstream=str(e.get("upstream", "")),
@@ -171,9 +180,7 @@ def verify(plan: RepairPlan) -> list[str]:
     """Re-read both sources after `apply` and report anything that failed to converge — a
     blocking problem (bd refused, a racing writer, an unpersisted config save), never swallowed."""
     problems: list[str] = []
-    entry = registry.find_entry(
-        config.load(), plan.entry["provider"], plan.entry["org"], plan.entry["repo"]
-    )
+    entry = registry.find_entry(config.load(), *registry.entry_triplet(plan.entry))
     if entry is None or normalize_prefix(str(entry["prefix"])) != plan.target:
         problems.append(f"registry prefix did not converge to '{plan.target}'")
     db = bd.json(["config", "get", "issue_prefix"], plan.cwd)
@@ -398,7 +405,7 @@ def _repair_role(cfg, hive: str, yes: bool, dry_run: bool) -> None:
         raise typer.Exit(1) from None
 
     e = plan.entry
-    typer.echo(f"Hive: {e['provider']}/{e['org']}/{e['repo']} (kind={e.get('kind', '')})")
+    typer.echo(f"Hive: {registry.hive_key(e)} (kind={e.get('kind', '')})")
     typer.echo(f"beads.role: '{plan.current}' -> '{plan.target}'")
     if plan.in_sync:
         typer.echo("\n✓ beads.role already correct — nothing to repair")
@@ -427,6 +434,78 @@ def _repair_role(cfg, hive: str, yes: bool, dry_run: bool) -> None:
         typer.echo("✗ repair applied changes but beads.role did not converge (above)", err=True)
         raise typer.Exit(1)
     typer.echo("✓ beads.role set")
+
+
+# ---- bd routing keys (bh-5lpl9.1) ---------------------------------------------
+# bd's own routing ladder falls back to a heuristic (`routing.mode auto`, keyed on the writer's
+# role) when `routing.mode` is unset. bh routes by subject and visibility instead
+# (docs/design/beads-methodology-divergence-adr.md), so a bh-managed hive DECLARES bd's routing
+# rather than leaving the heuristic operative: `routing.mode: explicit` and `routing.default: .`
+# (this hive's own store). Rationale: docs/design/beads-multi-repo-adoption-adr.md section 3.
+# Both are config-file keys (`bd config` reports `"location": "config.yaml"`), so reads parse
+# `.beads/config.yaml` directly instead of paying one `bd config get` per key per hive.
+
+#: The ONE expected-value table — onboard and doctor both read it.
+EXPECTED_ROUTING: dict[str, str] = {"routing.mode": "explicit", "routing.default": "."}
+
+
+def read_routing(hive_dir: Path) -> dict[str, str] | None:
+    """The hive's current `routing.*` values from `<hive_dir>/.beads/config.yaml`, or None when the
+    file is absent or unparseable. bd writes `routing.mode` as a flat dotted key and
+    `routing.default` nested under `routing:` (measured, bd 1.3.0), so both shapes are read;
+    a flat key wins over a nested one. A key that is not set reads as ``""``."""
+    from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
+
+    path = Path(hive_dir) / ".beads" / "config.yaml"
+    try:
+        data = YAML(typ="safe").load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, YAMLError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    nested = data.get("routing") if isinstance(data.get("routing"), dict) else {}
+    out: dict[str, str] = {}
+    for key in EXPECTED_ROUTING:
+        leaf = key.split(".", 1)[1]
+        value = data.get(key, nested.get(leaf))
+        out[key] = "" if value is None else str(value).strip()
+    return out
+
+
+def routing_drift(current: dict[str, str]) -> dict[str, str]:
+    """``{key: current}`` for every routing key whose value is not the expected one."""
+    return {k: current.get(k, "") for k, v in EXPECTED_ROUTING.items() if current.get(k) != v}
+
+
+@dataclass
+class RoutingPlan:
+    entry: dict
+    cwd: Path
+    current: dict[str, str]
+
+    @property
+    def drift(self) -> dict[str, str]:
+        return routing_drift(self.current)
+
+    @property
+    def in_sync(self) -> bool:
+        return not self.drift
+
+
+def apply_routing(plan: RoutingPlan, actor: str, *, overwrite: bool = True) -> list[str]:
+    """`bd config set <key> <expected>` for each drifted key. ``overwrite=False`` (onboard's
+    mode) only fills keys that are UNSET and leaves an operator's differing value alone."""
+    changes: list[str] = []
+    for key, current in plan.drift.items():
+        if current and not overwrite:
+            continue
+        target = EXPECTED_ROUTING[key]
+        res = bd.run(["config", "set", key, target], plan.cwd, actor=actor, pin_process_cwd=True)
+        if res.returncode != 0:
+            raise RepairError(f"`bd config set {key}` failed: {bd.err_line(res)}")
+        changes.append(f"{key}: '{current}' -> '{target}'")
+    return changes
 
 
 # ---- server-database mode (bh-td8t9) ----------------------------------------
@@ -498,7 +577,7 @@ def _repair_server_database(cfg, hive: str, yes: bool, dry_run: bool) -> None:
         raise typer.Exit(1) from None
 
     e = plan.entry
-    typer.echo(f"Hive: {e['provider']}/{e['org']}/{e['repo']}")
+    typer.echo(f"Hive: {registry.hive_key(e)}")
     if plan.embedded:
         typer.echo("\n✓ embedded-mode hive — dolt_server_database does not apply, nothing to do")
         return
@@ -526,6 +605,17 @@ def _repair_server_database(cfg, hive: str, yes: bool, dry_run: bool) -> None:
     typer.echo("✓ dolt_server_database recorded")
 
 
+def require_one_mode(modes: list[bool]) -> None:
+    """Exactly one repair mode per invocation (shared with ``hive_local_only.repair_cli``)."""
+    if sum(bool(m) for m in modes) != 1:
+        typer.echo(
+            "✗ pass exactly one of --prefix <p>, --node-id, --role, --server-database, "
+            "--local-only",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
 def repair(
     hive: str,
     prefix: str = "",
@@ -536,13 +626,10 @@ def repair(
     yes: bool,
     dry_run: bool,
 ) -> None:
-    """CLI core: dispatch to exactly one of the four repair modes."""
-    modes = [bool(prefix), node_id, role, server_database]
-    if sum(modes) != 1:
-        typer.echo(
-            "✗ pass exactly one of --prefix <p>, --node-id, --role, --server-database", err=True
-        )
-        raise typer.Exit(1)
+    """CLI core: dispatch to exactly one of the four repair modes here; the fifth,
+    ``--local-only``, is :func:`beadhive.hive_local_only.repair_cli` (it imports this module,
+    never the reverse, which keeps the import graph acyclic)."""
+    require_one_mode([bool(prefix), node_id, role, server_database])
 
     cfg = config.load()
     if prefix:

@@ -1,0 +1,24 @@
+{
+  "comment": "The uv the shim downloads on first run (bh-7yc7wi; ADR Decision 6, verdict memo M1). Embedded at build time by build.rs. Nothing is executed until the downloaded archive's sha256 equals the one here. To bump: change `version`, replace every sha256 with the value from that release's published sha256.sum (and check it against each asset's .sha256), and update `source`. The version is the one the repo already pins for its images (UV_VERSION in docker-bake.hcl).",
+  "version": "0.12.1",
+  "base_url": "https://github.com/astral-sh/uv/releases/download",
+  "source": "https://github.com/astral-sh/uv/releases/download/0.12.1/sha256.sum, cross-checked against each asset's own <archive>.sha256 on 2026-12-02",
+  "targets": {
+    "x86_64-unknown-linux-gnu": {
+      "archive": "uv-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "90b2f223fb69d19db49e117da601f64978593417988530aa733d456141b4bcbb"
+    },
+    "aarch64-unknown-linux-gnu": {
+      "archive": "uv-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "769d373e146692c639b5fbaae33b331c297a32e03d30448772051902df52bbf4"
+    },
+    "aarch64-apple-darwin": {
+      "archive": "uv-aarch64-apple-darwin.tar.gz",
+      "sha256": "77d2906988e8074fd43f2f329ec452ebbf9b0c257ba1c66451c71de70a6baf42"
+    },
+    "x86_64-pc-windows-msvc": {
+      "archive": "uv-x86_64-pc-windows-msvc.zip",
+      "sha256": "8fcb0cb46e1229065e344758980924e569bef5882ef45f46fada8fb24e06b74a"
+    }
+  }
+}

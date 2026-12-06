@@ -82,6 +82,22 @@ def _attest(*, composition: str = ROOT_COMPOSITION) -> AttestConfig:
                     },
                 },
                 {
+                    "name": "hq-storage",
+                    "cmd": "just attest-hq-storage",
+                    "selectors": {
+                        "paths": "\n".join(
+                            (
+                                "packages/beadhive-hq-storage/*",
+                                "packages/beadhive-hq-storage-dolt/*",
+                                "pyproject.toml",
+                                "uv.lock",
+                                "justfile",
+                                "scripts/*",
+                            )
+                        )
+                    },
+                },
+                {
                     "name": "bd-cli",
                     "cmd": "just attest-bd-cli",
                     "selectors": {
@@ -169,6 +185,7 @@ def test_new_package_path_is_uncovered_until_cataloged(tmp_path: Path) -> None:
     assert receipt.invalidated_keys == (
         "bd-cli",
         "demos",
+        "hq-storage",
         "integration",
         "packages",
         "root-composition",
@@ -356,12 +373,23 @@ def test_real_root_composition_maps_all_consumed_workspace_packages() -> None:
 
     assert set(root_composition_package_patterns(root)) == expected
     assert expected == {
+        "packages/beadhive-backfill/*",
         "packages/beadhive-bd-cli/*",
+        "packages/beadhive-beadlog-xtdb/*",
         "packages/beadhive-beads-client/*",
         "packages/beadhive-core/*",
+        "packages/beadhive-gascity/*",
+        "packages/beadhive-hq-storage-dolt/*",
+        "packages/beadhive-hq-storage/*",
         "packages/beadhive-pants/*",
+        "packages/beadhive-plugin-sdk/*",
         "packages/beadhive-plugins/*",
+        "packages/beadhive-tracker-github/*",
+        "packages/beadhive-validation-broker/*",
         "packages/beadhive-worktrees/*",
+        "packages/beadlog-sources/*",
+        "packages/beadlog-xtdb/*",
+        "packages/beadlog/*",
     }
     key = AttestKey(
         "root-composition",
@@ -458,3 +486,43 @@ def test_missing_package_test_mapping_falls_back_to_full_selection(tmp_path: Pat
         "root-composition impact is unresolved: root workspace dependencies lack "
         "PACKAGE_TESTS mappings: beadhive-unregistered-root-dependency"
     ]
+
+
+def test_catalog_key_set_must_match_attest_recipes() -> None:
+    from scripts.check_attest_catalog import KEY_RECIPES, catalog_key_errors
+
+    assert catalog_key_errors(KEY_RECIPES) == []
+    without = [name for name in KEY_RECIPES if name != "hq-storage"]
+    assert any("hq-storage" in error for error in catalog_key_errors(without))
+    assert any("extra" in error for error in catalog_key_errors([*KEY_RECIPES, "extra"]))
+
+
+def _structural_attest(structural_paths: str) -> AttestConfig:
+    return AttestConfig.model_validate(
+        {
+            "impact": {"backend": "paths"},
+            "keys": [
+                {
+                    "name": "stateful",
+                    "cmd": "just attest-stateful",
+                    "selectors": {"paths": "src/*\ntests/*\nscripts/*"},
+                },
+                {
+                    "name": "architecture-contracts",
+                    "cmd": "just attest-architecture-contracts",
+                    "selectors": {"paths": structural_paths},
+                },
+            ],
+        }
+    )
+
+
+def test_architecture_contracts_must_cover_every_stateful_selector(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, root_depends_on_core=False)
+    covered = check(repo, _structural_attest("src/*\ntests/*\nscripts/*\njustfile"), ())
+    assert not [error for error in covered if "architecture-contracts" in error]
+
+    drifted = check(repo, _structural_attest("src/*\ntests/*"), ())
+    assert any(
+        "'scripts/*' is not covered by architecture-contracts" in error for error in drifted
+    ), drifted

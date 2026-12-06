@@ -66,7 +66,8 @@ WARNED = "hq-tenure-warned.json"
 SCHEMA = 1
 #: One warning per hour while HQ is unreachable.
 WARN_INTERVAL_S = 3600.0
-#: ``BH_HQ_TENURE_CACHE=off`` (or ``hq.tenure_cache: false``) restores the per-process read.
+#: ``BH_HQ_TENURE_CACHE=off`` (or ``hq.tenure_cache: false``) restores the per-process read;
+#: ``=on`` (or ``hq.tenure_cache: true``) turns the cache on for a fleet with no trust profile.
 ENV = "BH_HQ_TENURE_CACHE"
 #: A live read that finds the reader unreachable is retried this many times in all.
 RETRY_ATTEMPTS = 3
@@ -102,6 +103,10 @@ class TenurePolicy:
     after_lapse: tuple[str, ...] = ()
     #: ``attested``: the eligibility boundary rereads HQ on every command.
     fresh_eligibility: bool = False
+    #: Capabilities the profile keeps at main's full checks (``claim`` unless ``open`` or
+    #: ``trusted``, bh-sfp9o.6): read live like ``execute``, never from the cache while HQ is
+    #: reachable; the cached (full) decision serves only while HQ is down, within tenure.
+    full_intake: tuple[str, ...] = (CLAIM,)
 
     @property
     def stale_after(self) -> float:
@@ -132,6 +137,7 @@ class TenurePolicy:
             "offline_grace": self.offline_grace,
             "after_lapse": list(self.after_lapse),
             "fresh_eligibility": self.fresh_eligibility,
+            "full_intake": list(self.full_intake),
         }
 
 
@@ -159,6 +165,7 @@ def policy_for(
             if profile.continues_after_lapse(capability)
         ),
         fresh_eligibility=profile.tenure.kind == "ttl",
+        full_intake=tuple(sorted(profile.full_intake())),
     )
 
 
@@ -203,12 +210,33 @@ def current_policy(host_cfg: Mapping, *, profile=None) -> TenurePolicy:
 
 
 def enabled(host_cfg: Mapping) -> bool:
-    """Whether the cache is on for this host (on by default; ``hq.tenure_cache: false`` or
-    ``BH_HQ_TENURE_CACHE=off`` turns it off)."""
+    """Whether the cache is on for this host.
+
+    ``BH_HQ_TENURE_CACHE=off`` turns it off and ``=on`` turns it on, except on ``hq.route:
+    api`` (the cache keys on the SQL reader binding; an api host reads through hq-service).
+    Otherwise an explicit ``hq.tenure_cache`` decides. Unset, it is on once this host has
+    learned an explicit ``hq.trust_profile`` (:func:`beadhive.hq_trust_profile.learned`) and
+    off for a fleet that never set one, so a default (``verified``, no profile) fleet keeps
+    main's per-process read with its bounded retry and hive-local degrade (bh-kjxe9) unchanged
+    (bh-sfp9o.6)."""
     raw = os.environ.get(ENV, "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return False
-    return _section(host_cfg, "hq").get("tenure_cache", True) is not False
+    from .hq_port import HqRouteError, configured_route
+
+    try:
+        if configured_route(host_cfg) == "api":
+            return False
+    except HqRouteError:
+        return False
+    if raw in ("1", "on", "true", "yes"):
+        return True
+    explicit = _section(host_cfg, "hq").get("tenure_cache")
+    if isinstance(explicit, bool):
+        return explicit
+    from . import hq_trust_profile
+
+    return hq_trust_profile.learned() is not None
 
 
 def binding_key(host_cfg: Mapping) -> str:
@@ -711,12 +739,14 @@ def cached_decision(
     ``None`` (read live).
 
     Served only for :data:`CACHED_CAPABILITIES`, only from a record refreshed within one
-    interval, and never under ``attested`` (the fresh authoritative reread stays)."""
+    interval, never under ``attested`` (the fresh authoritative reread stays), and never for a
+    capability the profile keeps at main's full checks (:attr:`TenurePolicy.full_intake`),
+    which reads live as ``execute`` does."""
     now = clock() if now is None else now
     if capability not in CACHED_CAPABILITIES or not enabled(host_cfg):
         return None
     policy = policy if policy is not None else current_policy(host_cfg)
-    if policy.fresh_eligibility:
+    if policy.fresh_eligibility or capability in policy.full_intake:
         return None
     record = _current(load(), host_cfg)
     entry = record.hives.get(prefix) if record is not None else None

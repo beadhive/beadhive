@@ -6,7 +6,7 @@ They mirror :func:`beadhive.guard._guard_write`, in the ADR's order:
 order  layer       decides
 ====== =========== ===================================================================
 10     config      the config snapshot loads and names the hive
-15     forward     a forwarded checkout's marker (the primary decides the write)
+15     forward     a forwarded checkout's marker, then this frame's capability eligibility
 20     capability  the frame-eligibility predicates the capability consults (bh-b3ebg)
 30     placement   this host holds the hive lease (the ``fenced`` write policy)
 40     fence       the in-data writer fence (``bh_writer``) on a cut-over hive
@@ -31,7 +31,7 @@ from .hq_why import DECIDED, OK, REFUSED, SKIPPED, Layer, Verdict, WhyContext
 
 
 def _bh() -> str:
-    from . import config
+    from .config_consumer_ports import trust_settings as config
 
     return config.BINARY_ALIAS
 
@@ -51,6 +51,9 @@ PREDICATE_FIXES: dict[str, str] = {
     "conformance_pass": "{bh} host release-upgrade check {frame}",
     "capabilities_match_admission": "{bh} host admit plan {frame}",
     "hive_requirements": "{bh} host eligible {host} --hive {hive}",
+    # main's bh-sj2bf: only the owning host writes a local-only hive; its owner publishes it
+    # with `bh hive replicate` (docs/design/local-only-hives.md).
+    "local_only_owner": "{bh} hive replicate {hive}",
     "executor_role": "{bh} host show {host}",
     "available_capacity": "{bh} host dispatch status {hive}",
     "dispatch_enabled": "{bh} host dispatch enable {hive}",
@@ -132,7 +135,8 @@ def _fenced_by_data(ctx: WhyContext, layer: str) -> Verdict | None:
 
 
 def check_config(ctx: WhyContext) -> Verdict:
-    from . import config, registry
+    from . import registry
+    from .config_consumer_ports import trust_settings as config
 
     _host_id(ctx)  # the report names this host even when the walk stops here
     if ctx.cfg is None:
@@ -186,6 +190,19 @@ def check_forward(ctx: WhyContext) -> Verdict:
         return Verdict("forward", SKIPPED, "not_forwarded", "not a forwarded checkout")
     detail = {"state": marker.state, "frame": marker.frame, "reason": marker.reason}
     if marker.state == "forwarding":
+        # The guard still asks this frame's eligibility for the capability (bh-sfp9o.6):
+        # report its refusal here, since the walk stops at this layer.
+        eligibility = _capability_verdict(ctx)
+        if eligibility.status == REFUSED:
+            return Verdict(
+                "forward",
+                REFUSED,
+                eligibility.code,
+                f"this checkout forwards its writes to the primary {marker.frame or '?'}, but "
+                f"this frame's own eligibility still applies: {eligibility.summary}",
+                eligibility.command,
+                {**detail, **eligibility.detail},
+            )
         return Verdict(
             "forward",
             DECIDED,
@@ -209,10 +226,16 @@ def check_forward(ctx: WhyContext) -> Verdict:
 
 
 def check_capability(ctx: WhyContext) -> Verdict:
-    from . import capabilities
-
     if (skipped := _fenced_by_data(ctx, "capability")) is not None:
         return skipped
+    return _capability_verdict(ctx)
+
+
+def _capability_verdict(ctx: WhyContext) -> Verdict:
+    """The capability layer's verdict, whatever decides the rest of the walk (a forwarded
+    checkout asks it too: :func:`check_forward`)."""
+    from . import capabilities
+
     decision = _decision(ctx)
     if decision is None:
         return Verdict(
@@ -260,7 +283,8 @@ def _self_placement(ctx: WhyContext):
     unreadable or the host runs 0.24.0's adopt (no learned profile, no placement override)."""
 
     def compute():
-        from . import config, self_placement
+        from . import self_placement
+        from .config_consumer_ports import trust_settings as config
 
         try:
             decision = self_placement.evaluate(

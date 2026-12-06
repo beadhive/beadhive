@@ -8,7 +8,7 @@ default:
 # --file=Brewfile is REQUIRED, not decoration: a bare `brew bundle` honours a global
 # $HOMEBREW_BUNDLE_FILE, so on any machine that sets one (a personal ~/.config/homebrew/Brewfile
 # is common) bootstrap would silently install from THAT file and skip this repo's pins —
-# including the deliberate `beads` HEAD pin the pull-hang fix depends on.
+# including `beads` and `dolt`.
 #
 # `mise exec --` on the last two lines is LOAD-BEARING, not style. just runs each recipe line in
 # its own shell, inheriting the environment bootstrap started with — i.e. from BEFORE `mise
@@ -55,7 +55,20 @@ check: check-native
 
 # Stable fast entry points. Native collects the complete non-integration core suite directly;
 # Pants retains its impact-selected developer route.
-check-native: lint lint-md license-check architecture-structural-check stateful-native root-composition-native beads-client-check
+# The fast profile is a NAMED KEY SUBSET (attest-keys-single-gate-model-adr.md section 3.7), not a
+# second hand-listed leaf list: it runs `just attest-<key>` for each key in `fast_keys`. Every name
+# must be a real key (check-attest-catalog fails closed on an unknown one). `packages` and
+# `root-composition` are whole keys, so the fast profile also runs their `packages-check` and
+# `root-workspace-check` leaves; the leaf-level list it replaced ran only `beads-client-check` and
+# `root-composition-native` from them.
+fast_keys := "docs unit architecture-contracts stateful root-composition packages"
+
+check-native:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for key in {{fast_keys}}; do
+        just "attest-$key"
+    done
 
 # Compare the checked-in SDK and exercise the package without the root app.
 beads-client-check:
@@ -150,11 +163,28 @@ gateway-contract-check:
 # FULL GATE: ruff + markdown + licences + the COMPLETE suite + the local-loop demo — what the LAND runs
 check-all: check-all-native
 
-check-all-pants: require-bd lint lint-md license-check architecture-structural-check architecture-pants-check pants-attest pants-artifact-check stateful-pants stateful-native root-composition-native root-workspace-check test-integration-land demo-local-loop demo-live-ingress packages-check beads-client-check bd-cli-check
+check-all-pants: require-bd lint lint-md license-check architecture-structural-check architecture-pants-check pants-attest pants-artifact-check stateful-pants stateful-native root-composition-native root-workspace-check test-integration-land demo-local-loop demo-live-ingress packages-check beads-client-check bd-cli-check hq-storage-check
 
 # Full native validation runs every core and workspace test directly with pytest. Pants remains
 # available through check-all-pants; this mode deliberately has no Pants engine prerequisite.
-check-all-native: require-bd lint lint-md license-check architecture-structural-check stateful-native root-composition-native root-workspace-check beads-client-check test-integration-land demo-local-loop demo-live-ingress packages-check bd-cli-check
+check-all-native:
+    #!/usr/bin/env bash
+    # Generated from the key recipes, not hand-listed: run `just attest-<key>` for every attest-*
+    # recipe in declaration order (`--unsorted`; the default summary is alphabetical). A new key
+    # needs its recipe, a KEY_RECIPES entry, a docs row and the HQ catalog entry, and no edit here.
+    # check-attest-catalog proves the recipe set equals the catalog and partitions the leaves. An
+    # empty discovery is an error, never a vacuous green.
+    set -euo pipefail
+    recipes="$(just --summary --unsorted | tr ' ' '\n' | grep '^attest-' || true)"
+    test -n "$recipes" || { echo "check-all-native: no attest-* recipes discovered" >&2; exit 1; }
+    # Engine local (bh-qhrl6): the same recipes side by side through the validation broker, which
+    # falls back to this loop's one-by-one order, loudly. Engine slots (unset) never takes it.
+    if [ "${BH_VALIDATION_BROKER_ENGINE:-slots}" != slots ]; then
+        exec uv run python -m beadhive.validation_recipes $recipes
+    fi
+    for recipe in $recipes; do
+        just "$recipe"
+    done
 
 # Attest-key commands deliberately partition check-all-native, the push gate. Pants steps belong
 # only to the optional check-all-pants profile, never to a key (native is the primary framework;
@@ -186,8 +216,9 @@ attest-integration:
 attest-architecture-contracts:
     just architecture-structural-check
 
-# ONE key for every OTHER packages/* distribution (bh-3fcl0.1); Pants' CAS serves unchanged
-# ones. beadhive-bd-cli has its own key below (bh-vq34o).
+# ONE key for every OTHER packages/* distribution (bh-3fcl0.1); each key runs its
+# own whole-tree recipe (no Pants CAS reuse in native mode). beadhive-bd-cli has its own key
+# below (bh-vq34o).
 attest-packages:
     just packages-check
     just beads-client-check
@@ -196,6 +227,101 @@ attest-packages:
 # beadhive-core's ports and changes far more often than the rest of packages/*.
 attest-bd-cli:
     just bd-cli-check
+
+# The HQ storage port and its Dolt adapter share one key (bh-wnhkn, hq-storage-port-adr section 7):
+# both change together with the port contract, and neither is composed by root yet.
+attest-hq-storage:
+    just hq-storage-check
+
+# The Rust workspace key (bh-iu0zyc, bh-k0z8wb). With no root Cargo.toml (this tree until the
+# crates/ workspace lands) there is nothing to check and the key passes. The leaves are invoked as
+# `just <leaf>` lines so check-attest-catalog can prove the partition; the guard exits first.
+attest-rust:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -f Cargo.toml ]; then
+        # A check that cannot run fails (ADR Decision 9 rule 4): Rust sources without a root manifest.
+        if [ -e crates ] || [ -e Cargo.lock ]; then
+            echo "attest-rust: crates/ or Cargo.lock exists without a root Cargo.toml; cannot check" >&2
+            exit 1
+        fi
+        echo "attest-rust: no Cargo workspace (no Cargo.toml at the repo root); nothing to check"
+        exit 0
+    fi
+    just rust-fmt-check
+    just rust-lint
+    just rust-test
+    just rust-deny
+
+# Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
+# under the pinned nightly named by rustfmt-nightly.toml (`date = "..."`), never a bare `cargo fmt`
+# (stable rustfmt silently ignores the nightly-only import options).
+rust-fmt:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all
+
+rust-fmt-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all -- --check
+
+rust-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo clippy --workspace --all-targets -- -D warnings
+
+rust-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo test --workspace
+
+rust-deny:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    # Invoke cargo-deny directly: `cargo deny` resolves the subcommand with $CARGO_HOME/bin AHEAD
+    # of PATH, so an older `cargo install`ed copy there would shadow the mise pin.
+    deny="$(mise which cargo-deny 2>/dev/null || command -v cargo-deny || true)"
+    [ -n "$deny" ] || { echo "rust-deny: cargo-deny not found (mise install)" >&2; exit 1; }
+    "$deny" --version
+    "$deny" check
+
+rust-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo build --workspace
+
+# The crates.io dry run (bh-ajspqt): package the `beadhive` crate and build it FROM THE TARBALL
+# (cargo's own verify step), so an input that is not packaged fails here. This is deliberately
+# `cargo package`, not `cargo publish --dry-run`: the manifest keeps `publish = false`, which
+# `cargo publish` refuses even with --dry-run. Nothing here uploads or needs a token. A real
+# publish is an operator step (docs/RELEASE-BUMP.md, "Vendored crate inputs and publishing the
+# crate").
+rust-package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    python3 scripts/sync-crate-vendor.py --check
+    cargo package -p beadhive --locked
+
+rust-check: rust-fmt-check rust-lint rust-test rust-deny
+
+# sccache hit rate, or why the cache is off.
+rust-cache-stats:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    if [ -n "${RUSTC_WRAPPER:-}" ]; then "$RUSTC_WRAPPER" --show-stats; else echo "sccache not found; compiler cache disabled"; fi
 
 # The demos execute declared application and fixture inputs, and config owners carry the same
 # selector. They therefore run for graph-implicated code/config changes without taxing docs-only
@@ -214,37 +340,32 @@ check-attest-catalog:
 # network — except check_pants_ownership, which queries the local Pants engine (no network;
 # it only reads BUILD files) to keep every tracked file owned (bh-1j3ei.2).
 architecture-check:
-    just validation-evidence-refresh
     uv run python scripts/check_import_boundaries.py
     uv run python scripts/check_package_imports.py
-    uv run python scripts/test_closure_certification.py --check
-    uv run python scripts/test_closure_shadow_policy.py --check
-    uv run python scripts/test_closure_promotion_policy.py --check
-    uv run python scripts/test_closure_operational_report.py --check
+    uv run python scripts/check_declared_dependencies.py
+    uv run python scripts/check_test_wall_clock.py
     uv run python scripts/check_pants_ownership.py
     uv run python scripts/pants_ci.py verify
 
 # Lifecycle gates cannot require the full-gate receipt they are in the process of establishing.
 # This explicit entry point checks the same structural evidence and freshness invariants for
 # check, check-all, and selective CI. architecture-check remains the explicit post-receipt audit.
-# The evidence refresh WRITES the closure evidence the checks below read, so it runs serially and
-# first. Every check after it is read-only and independent, so they run through a bounded pool
+# Every check is read-only and independent, so they run through a bounded pool
 # (scripts/run_checks_concurrently.py: per-check buffered output, non-zero exit if any check fails).
 # The transport-artifact-check and wire-schema-compat recipes are flattened into the pool so the
 # slowest single check, not their serial sum, bounds the wall time; tests/test_native_validation_graph.py
 # keeps both lists in lockstep.
 # run the backend-neutral architecture/contract checks (evidence refresh first, then concurrent)
 architecture-structural-check:
-    just validation-evidence-refresh
     uv run python scripts/run_checks_concurrently.py --jobs 4 \
         "uv run python scripts/render_transport_composition_evidence.py --check" \
         "uv run python scripts/check_native_impact_map.py" \
+        "uv run python scripts/sync-shim-version.py --check" \
+        "uv run python scripts/sync-crate-vendor.py --check" \
         "uv run python scripts/check_import_boundaries.py" \
         "uv run python scripts/check_package_imports.py" \
-        "uv run python scripts/test_closure_certification.py --check-structural" \
-        "uv run python scripts/test_closure_shadow_policy.py --check" \
-        "uv run python scripts/test_closure_promotion_policy.py --check" \
-        "uv run python scripts/test_closure_operational_report.py --check" \
+        "uv run python scripts/check_declared_dependencies.py" \
+        "uv run python scripts/check_test_wall_clock.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
         "uv run python scripts/render_transport_inventory.py --check" \
         "uv run python -m beadhive.daemon_openapi --check" \
@@ -252,6 +373,8 @@ architecture-structural-check:
         "uv run python scripts/render_telemetry_schema.py --check" \
         "uv run python scripts/generate_contract_release.py --check" \
         "uv run python scripts/generate_contract_release_evidence.py --check" \
+        "uv run python scripts/generate_plugin_wire_schemas.py --check" \
+        "uv run python scripts/record_plugin_conformance.py --check" \
         "uv run python scripts/check_wire_schema_compat.py"
 
 # Fast (~20 s) early warning that checked-in generated evidence is current, naming the generator
@@ -266,15 +389,6 @@ architecture-pants-check:
     uv run python scripts/check_pants_proven.py
     uv run python scripts/pants_ci.py verify
 
-# Rebuild derived test-closure evidence in git-private validation control state. Every worktree
-# shares one physical .git, so this directory is content-scoped (bh-vi4ob.1, scripts/
-# validation_artifacts.py's checkout_tree_scope()): two worktrees validating different checkouts
-# then never read or clobber each other's evidence. Derive the directory from the certification
-# script's own printed path rather than recomputing the scope here, so this can never drift from
-# where its writer actually resolved it.
-validation-evidence-refresh:
-    path="$(uv run python scripts/test_closure_certification.py)"; echo "$path"; dir="$(dirname "$path")"; uv run python scripts/test_closure_shadow_policy.py > "$dir/test-closure-shadow-policy.json"; uv run python scripts/test_closure_promotion_policy.py > "$dir/test-closure-promotion-policy.json"
-
 # Publish the live operation catalog (e.g. after registering a CLI verb) and regenerate every
 # artifact derived from it. Cuts the next minor wire release, or refreshes the one this branch
 # already cut; see docs/schemas/wire/README.md ("Add a CLI verb").
@@ -284,8 +398,6 @@ wire-publish:
     uv run python scripts/render_transport_inventory.py
     uv run python scripts/generate_contract_release.py --write
     uv run python scripts/generate_contract_release_evidence.py --write
-    just validation-evidence-refresh
-    uv run python scripts/test_closure_operational_report.py --write
 
 # Compare the candidate wire release with the target branch and validate its shared fixtures.
 # CI may set BH_WIRE_SCHEMA_BASE_REF to its actual target ref; local work defaults to main.
@@ -295,6 +407,8 @@ wire-schema-compat:
     uv run python scripts/render_telemetry_schema.py --check
     uv run python scripts/generate_contract_release.py --check
     uv run python scripts/generate_contract_release_evidence.py --check
+    uv run python scripts/generate_plugin_wire_schemas.py --check
+    uv run python scripts/record_plugin_conformance.py --check
     uv run python scripts/check_wire_schema_compat.py
 
 # RELEASE ONLY — validates evidence captured by real Darwin, Linux, and container targets.
@@ -413,7 +527,7 @@ require-bd:
     @command -v bd >/dev/null 2>&1 || { \
         echo "check-all needs the 'bd' binary on PATH: its integration half drives a real bd," >&2; \
         echo "and without it every integration test SKIPS and the full gate passes vacuously." >&2; \
-        echo "  install it with:  just bootstrap   (Brewfile pins beads)" >&2; \
+        echo "  install it with:  just bootstrap   (check bd version is 1.3.x)" >&2; \
         echo "  or run the fast gate instead:  just check" >&2; \
         exit 1; }
 
@@ -653,9 +767,10 @@ cve-report: sbom
 image-cve-report: image-sbom
     @scripts/image-cve-gate.sh {{image_cve_mode}} dist/image-sbom.cdx.json
 
-# format
+# format: Python with ruff, and the Rust workspace (nightly rustfmt) when there is one
 fmt:
     uv run ruff format
+    @if [ -f Cargo.toml ]; then just rust-fmt; fi
 
 # Test selection (a pytest -m expression). FAST excludes the slow real-bd integration harness;
 # FULL ("") runs the complete suite. Valid `set`: "not integration" (FAST) | "integration" | "" (FULL).
@@ -670,7 +785,16 @@ export PYTEST_XDIST_AUTO_NUM_WORKERS := shell("workers=${PYTEST_XDIST_AUTO_NUM_W
 test_timeout_seconds := env_var_or_default("BH_TEST_TIMEOUT_SECONDS", "900")
 # The live partition owns shared local Dolt/runtime fixtures and therefore has a stricter,
 # host-independent ceiling than unit work.  This host currently uses half of its 32 cores.
+# BH_GRANT_CPUS (a validation broker grant, bh-9oc32) replaces the fixed/auto worker count of the
+# *-native recipes as `-n ${BH_GRANT_CPUS:-<current count>}`: unset (engine slots) it expands to
+# exactly the count below, byte for byte. It is read by the recipe shell, so it never enters the
+# command text the ledger hashes.
 integration_workers := "16"
+# xdist scheduler for the integration and stateful lanes. `worksteal` hands unstarted tests to idle
+# workers; set BH_TEST_DIST=load to opt out. Longest-first collection order is a separate switch
+# (BH_TEST_DURATION_ORDER=0; durations from tests/harness/test_durations.json, refreshed by
+# scripts/refresh_test_durations.py).
+test_dist := env_var_or_default("BH_TEST_DIST", "worksteal")
 
 # run the suite for a marker selection (default: the fast unit-only set)
 #   just test               → unit only (fast)    just test integration → real-bd harness only
@@ -721,25 +845,30 @@ stateful_workers := "16"
 root-composition-validate:
     uv run python scripts/root_composition_tests.py --validate-only
 
-# Stateful tests consume the digest-bound closure evidence (certification, shadow-policy and
-# promotion-policy JSON) that `validation-evidence-refresh` writes. Depend on that minimal producer
-# rather than the whole structural check: selective validation can invoke `attest-stateful` on its
-# own, and that run may start before the architecture-contracts key in a different worker, but it
-# needs only fresh evidence, not the import/transport/wire-schema checks (those run once, in
-# architecture-structural-check).
 # Work stealing redistributes unstarted tests when an uneven fixture-heavy batch leaves idle
 # workers. Keep the same complete collection, fixed worker bound, and watchdog deadline.
-stateful-native: root-composition-validate validation-evidence-refresh
-    uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n {{stateful_workers}} tests --dist worksteal \
+# WORKSTEAL PACKING (bh-ey9wj), as on test-integration-land: wall 596/622 s -> ~530 s, idle tail
+# ~90 s -> ~12 s per worker (docs/TEST_PROCESS_POLICY.md). BH_TEST_WORKSTEAL_PACK=0 turns it off.
+stateful-native: root-composition-validate
+    BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{stateful_workers}}} tests --dist {{test_dist}} \
         -m "not integration and not pants_profile" \
         $(uv run python scripts/root_composition_tests.py --ignore-args)
 
 # The small root/package seam. Package-only impact selects this instead of the complete root,
 # integration and demo suites; the ordinary/full profiles still run both native partitions.
+# WORKSTEAL PACKING (bh-ju8vk), as on stateful-native and test-integration-land. The registered
+# hq-storage root dependents (bh-xxkf7.7) carry the Dolt `_int` files, and xdist's default `load`
+# hands worker 1 the first contiguous slice of the longest-first order: ~19 of the slowest tests
+# serially on one worker, 793 s wall for 1,217 items. Same collection; only the schedule changes.
+# INTEGRATION DEDUP (bh-s6yhj, decision bh-2znxs): the 34 integration-marked root dependents run
+# once, in test-integration-land, not here too; the integration key's selectors cover
+# packages/beadhive-hq-storage*/ so a package-only change still selects them.
 root-composition-native: root-composition-validate
-    uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n {{stateful_workers}} \
+    BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{stateful_workers}}} \
+        --dist {{test_dist}} \
+        -m "not integration" \
         $(uv run python scripts/root_composition_tests.py)
 
 # Recursive PEX packaging executes the Pants engine and needs its pinned artifact cache. Keep
@@ -747,26 +876,6 @@ root-composition-native: root-composition-validate
 pants-artifact-check:
     ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -q \
         tests/test_beadhive_pants_artifacts.py::test_bh_pex_contains_and_resolves_the_backend
-
-# Advisory module/plugin closures. These commands never replace `just check` or `just check-all`;
-# the checked impact map adds shared-contract and reverse-dependent selectors to each direct set.
-test-closure closure:
-    ./scripts/hermetic.sh uv run python scripts/test_closures.py run {{quote(closure)}}
-
-test-closure-check:
-    uv run python scripts/test_closures.py check
-
-# Digest-bound prerequisite evidence only; selection and activation remain disabled.
-test-closure-certification-check:
-    uv run python scripts/test_closure_certification.py --check
-
-# Pure policy/evidence check only. It never runs a selected closure or changes a lifecycle gate.
-test-closure-shadow-policy-check:
-    uv run python scripts/test_closure_shadow_policy.py --check
-
-# Promotion scope/evidence check only. The trusted verifier still owns production eligibility.
-test-closure-promotion-policy-check:
-    uv run python scripts/test_closure_promotion_policy.py --check
 
 # Advisory only: emit a machine-readable impacted-test plan; never runs tests or changes policy.
 test-impact-plan base head="HEAD":
@@ -812,17 +921,25 @@ pkg name *args:
 # keeps its existing dedicated leaf in the same key; Pants/root artifacts belong to
 # root-composition, and bd-cli remains fully isolated in its own leaf.
 packages-check:
-    uv run ruff check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-pants
-    uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-pants
+    uv run ruff check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
+    uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
     ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
         --package beadhive-package-template --package beadhive-core \
-        --package beadhive-plugins --package beadhive-worktrees
+        --package beadhive-plugins --package beadhive-plugin-sdk --package beadhive-worktrees \
+        --package beadhive-validation-broker --package beadlog \
+        --package beadlog-sources --package beadhive-backfill --package beadlog-xtdb
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n auto $(uv run --no-sync python scripts/native_package_tests.py --relative)
+        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} $(uv run --no-sync python scripts/native_package_tests.py --relative)
     ./scripts/hermetic.sh uv build --package beadhive-package-template --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-core --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-plugins --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-plugin-sdk --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-worktrees --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-validation-broker --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadlog --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadlog-sources --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-backfill --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadlog-xtdb --no-build-isolation
 
 # lint + sandboxed tests for ONLY packages/beadhive-bd-cli (the `bd-cli` attest key, bh-vq34o).
 # Mirrors packages-check's structure, scoped to this one distribution: beadhive-bd-cli
@@ -833,20 +950,40 @@ bd-cli-check:
     uv run ruff format --check packages/beadhive-bd-cli
     ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups --package beadhive-bd-cli
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n auto packages/beadhive-bd-cli/tests
+        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} packages/beadhive-bd-cli/tests
     ./scripts/hermetic.sh uv build --package beadhive-bd-cli --no-build-isolation
+
+# lint + sandboxed tests for ONLY the two HQ storage packages (the `hq-storage` attest key,
+# bh-wnhkn). Excluded from packages-check like bd-cli, so port churn never invalidates the others.
+hq-storage-check:
+    uv run ruff check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt
+    uv run ruff format --check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt
+    ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
+        --package beadhive-hq-storage --package beadhive-hq-storage-dolt
+    uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} \
+        packages/beadhive-hq-storage/tests packages/beadhive-hq-storage-dolt/tests \
+        -m "not dolt_machine_full"
+    ./scripts/hermetic.sh uv build --package beadhive-hq-storage --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-hq-storage-dolt --no-build-isolation
 
 # Root/package seam ownership. Pants imports the root distribution, and the root wheel vendors
 # five library packages including bd-cli. Keeping those artifact operations on root-composition
 # makes the package and bd-cli keys independent while preserving one full-gate owner.
 root-workspace-check: root-composition-validate
-    uv run ruff check packages/beadhive-pants
-    uv run ruff format --check packages/beadhive-pants
-    ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups --package beadhive-pants
+    uv run ruff check packages/beadhive-pants packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
+    uv run ruff format --check packages/beadhive-pants packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
+    ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
+        --package beadhive-pants --package beadhive-tracker-github --package beadhive-beadlog-xtdb \
+        --package beadhive-gascity
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n auto \
-        -m "not pants_profile" packages/beadhive-pants/tests
+        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} \
+        -m "not pants_profile" packages/beadhive-pants/tests packages/beadhive-tracker-github/tests \
+        packages/beadhive-beadlog-xtdb/tests packages/beadhive-gascity/tests
     ./scripts/hermetic.sh uv build --package beadhive-pants --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-tracker-github --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-beadlog-xtdb --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-gascity --no-build-isolation
     just release-smoke-check
 
 # Reproduces .github/workflows/release.yml's build + smoke test (bh-mxjoy). A plain `uv build`
@@ -869,38 +1006,48 @@ release-smoke-check:
     uv run --isolated --no-project --with dist/release-smoke/*.whl python -c "import beadhive"
     uv run --isolated --no-project --with dist/release-smoke/*.whl bh --version
 
-test-kernel:
-    just test-closure kernel
-
-test-module module:
-    just test-closure {{quote("module." + module)}}
-
-test-adapters:
-    just test-closure adapters
-
-test-plugin plugin:
-    just test-closure {{quote("plugin." + plugin)}}
-
-test-contracts:
-    just test-closure contracts
-
-test-integration:
-    just test-closure integration
-
-test-system-smoke:
-    just test-closure system-smoke
-
 # FENCED (bh-pxoby). Runs through `scripts/hermetic.sh`, which puts the suite in a bubblewrap
 # sandbox: host read-only, tmpfs HOME (so ~/.beads and ~/.gitconfig leave bd's resolution walk),
 # loopback up but no egress. 41ms per spawn — cheap enough to be the default rather than an
 # opt-in. Off Linux the wrapper says so on stderr and runs unfenced; BH_HERMETIC=0 forces that.
+# WORKSTEAL PACKING (bh-xqtp8). BH_TEST_WORKSTEAL_PACK=1 lays the selection out as worksteal's
+# initial per-worker chunks, each a balanced longest-first bin, Dolt-slot aware against
+# BH_DOLT_SLOTS (tests/harness/duration_order.py). Measured on this lane: wall 580/548 s -> 504 s,
+# idle tail ~100 s -> ~29 s per worker (docs/TEST_PROCESS_POLICY.md). Opt-in elsewhere; on here,
+# and BH_TEST_WORKSTEAL_PACK=0 turns it off for one run. stateful-native packs too (bh-ey9wj).
+worksteal_pack := env_var_or_default("BH_TEST_WORKSTEAL_PACK", "1")
+# COLLECTION PRE-FILTER (bh-l1jje). With a `-m` selection, skip importing test files whose every
+# item the expression deselects, per the checked-in marker index tests/harness/collection_index.json.
+# Content digests guard it: a changed or new test file is collected, and a changed conftest, pytest
+# plugin module (or their tests-local imports), ini value or pytest version falls back to full
+# collection for the whole run (the pytest header says which). Integration lane: per-worker
+# collection ~21-44 s -> see docs/TEST_PROCESS_POLICY.md. BH_TEST_PREFILTER=0 turns it off.
+test_prefilter := env_var_or_default("BH_TEST_PREFILTER", "1")
+
+# One full, serial, fenced collection. Run it after changing a conftest, a harness pytest plugin or
+# the modules they import, or many test files; a stale index only costs collection time, never a test.
+# rewrite the collection pre-filter's marker index (bh-l1jje)
+collection-index-refresh:
+    BH_TEST_PREFILTER_RECORD=tests/harness/collection_index.json ./scripts/hermetic.sh \
+        uv run python -m pytest --collect-only -q -p no:xdist -p no:cacheprovider tests
+
+# Rewrite tests/harness/test_durations.json (bh-0br25) from the newest full-lane validation reports
+# of the stateful, root-composition and integration lanes: every collected test, a per-module
+# median table for unknown tests, stale keys pruned, coverage printed per lane. Run it after a
+# change that moves test durations a lot. REPORTS is a JUnit glob; the default is this hive's
+# .bh/validation/runs/*/reports/*.xml.
+refresh-test-durations reports=".bh/validation/runs/*/reports/*.xml":
+    uv run python scripts/refresh_test_durations.py --lanes --min-seconds 0 --glob {{quote(reports)}}
+
 # the LAND gate's complete integration pass — fenced and parallel
+# DOLT SLOTS FROM THE GRANT (bh-itn9m): under a validation broker grant, BH_DOLT_SLOTS is the
+# grant's dolt-servers pool (BH_GRANT_DOLT_SERVERS); without one (engine slots) it is untouched.
 # Match the native partition's work stealing so idle workers can take unstarted
 # fixture-heavy tests instead of leaving a late queue to one worker. Preserve the
 # complete integration collection, fixed worker bound, fence, and watchdog limit.
 test-integration-land:
-    uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n {{integration_workers}} tests --dist worksteal -m "integration"
+    env ${BH_GRANT_DOLT_SERVERS:+BH_DOLT_SLOTS=$BH_GRANT_DOLT_SERVERS} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{integration_workers}}} tests --dist {{test_dist}} -m "integration"
 
 # ADR condition 9 (bh-p07dv): re-run the Dolt/bd trigger-semantics canary. REQUIRED on every Dolt
 # or bd pin bump in flake.nix that leaves the configured range (BH_FENCE_CANARY_DOLT_RANGE /
@@ -909,7 +1056,15 @@ test-integration-land:
 # The same tests also run on every land, inside `test-integration-land`.
 # run the Dolt/bd trigger-semantics canary (required on every Dolt or bd pin bump)
 fence-canary:
-    ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n auto tests -m "fence_canary"
+    ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n auto tests \
+        packages/beadhive-hq-storage-dolt/tests -m "fence_canary"
+
+# NIGHTLY/CANARY: the full fake-against-Dolt hypothesis budget the gate skips (hq-storage-check runs
+# fake-vs-fake plus a 5-example Dolt smoke). Default profile `gate` = 25 x 20, derandomized, no
+# shrinking; pass profile=nightly for the shrinking run capped at 100 examples (bh-xxkf7.3).
+hq-storage-dolt-machine profile="gate":
+    BH_HYPOTHESIS_PROFILE={{quote(profile)}} ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n 0 \
+        packages/beadhive-hq-storage-dolt/tests -m "dolt_machine_full"
 
 # PERIODIC ONLY: compare explicit xdist worker counts for both pytest land partitions. This does
 # not feed `PYTEST_XDIST_AUTO_NUM_WORKERS` back into contract tests or any validation recipe.
@@ -976,7 +1131,7 @@ demo-live-ingress:
 #   just attest           prove THIS tree green and stamp it.        nothing committed
 #   just push             main to the remote. NO TAG.                reversible
 #   just bump-preview     what would the next bump write?            read-only
-#   just bump X.Y.Z       version + changelog + LOCAL tag.           reversible, still local
+#   just bump [X.Y.Z | cz flags]  version + changelog + LOCAL tag.   reversible, still local
 #   just release-preview  is the path clear? (--next: what would bump write?)   read-only
 #   just release          main + tag, atomic. CI publishes.          ONE-WAY DOOR
 
@@ -1021,14 +1176,16 @@ attest:
 # scripts/next-version.sh. What survives as a distinction is COST, not content — deciding "minor
 # or patch?" should not need a round-trip to PyPI and the remote. Keep it offline and instant.
 # the next version + its changelog entry (no writes) — the fast OFFLINE half of `release-preview`
-bump-preview:
-    ./scripts/next-version.sh
+bump-preview *cz_flags:
+    ./scripts/next-version.sh {{ cz_flags }}
     uv run cz changelog --incremental --dry-run
 
 # bump version (pyproject.toml) + uv.lock + CHANGELOG.md, tag, and commit as one unit
 # (--changelog keeps them atomic — never a version bump without its changelog entry or vice
 # versa). uv.lock rides along via commitizen's pre_bump_hooks (see pyproject.toml), so the tag
-# covers a lockfile that already matches the new version.
+# covers a lockfile that already matches the new version. The Cargo workspace version moves the
+# same way (commitizen version_files for Cargo.toml; the same hook refreshes Cargo.lock offline), so
+# the release commit carries Cargo.toml and Cargo.lock too (bh-vhh6cu).
 #
 # GREEN IS PROVEN BEFORE THE BUMP, AND THE BUMP'S OWN TREE IS GATED AFTER IT (bh-ku9n9.7,
 # docs/design/attested-green-adr.md). Both lines are load-bearing and neither is a nicety.
@@ -1050,9 +1207,21 @@ bump-preview:
 # Deliberately NOT probed for like `_await-bump-gate` is: an old `bh` here should fail the bump
 # loudly, not bump unproven. A release is exactly where "the check silently did not run" is
 # worst. Set BH_EXEC='uv run bh' to use this tree's bh.
+# CHOOSING THE VERSION (bh-rgc6p) — three mutually exclusive forms, all LOCAL and reversible:
+#   just bump                      Commitizen computes it from the commits
+#   just bump --increment PATCH    Commitizen computes it under YOUR cz bump flags, forwarded
+#                                  unchanged to the prediction and the real bump
+#   just bump 0.28.2               an exact version, handed to cz as its manual version; it must
+#                                  be an immediate successor of the current version (next patch /
+#                                  minor / major, or their a0/b0/rc0; from a pre-release its base or
+#                                  next pre-release number) — a skipped range or equal/lower/
+#                                  prefixed version is refused, listing the allowed ones
+# A version AND flags together are refused, as are flags that break the transaction (--dry-run
+# --files-only --version-files-only --no-verify --changelog-to-stdout --get-next --tag-format -h).
+# `just release` stays the one-way step.
 # BUMP: version + changelog + uv.lock + signed LOCAL tag. Nothing leaves this machine.
-bump expected_version:
-    python3 scripts/release_transaction.py bump "{{ expected_version }}"
+bump *args:
+    python3 scripts/release_transaction.py bump -- {{ args }}
     ${BH_EXEC:-bh} release attest --if-needed
 
 # is the release path clear? READ-ONLY, and a SUPERSET of `bump-preview` above rather than its
@@ -1146,6 +1315,47 @@ build:
 # build a PUBLISHABLE wheel/sdist — the deliberate opt-out from stamping, and what CI runs
 build-release:
     uv build
+
+# ADR A12, bh-jvgomt.3. Release-shaped, like `build-release` (unstamped). The platform wheel is a
+# REPACK of the pure one (scripts/platform-wheel.py): the same files plus the binary as `bh`, so
+# hatchling stays the only build backend and the sdist stays pure Python. Cross-target wheels are
+# the release runners' (bh-lnjw6p), each repacking the one pure wheel with its own binary.
+# build the pure wheel and THIS host's platform wheel (the Rust `bh` inside) into `out`
+wheels out="dist/wheels":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    out="{{out}}"
+    version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    cargo build --release --locked -p beadhive
+    target_dir="$(cargo metadata --format-version 1 --no-deps | uv run python -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+    mkdir -p "$out"
+    rm -f "$out"/beadhive-"$version"-*.whl
+    uv build --wheel --out-dir "$out"
+    uv run python scripts/platform-wheel.py --wheel "$out/beadhive-$version-py3-none-any.whl" \
+        --shim "$target_dir/release/bh" --target "$host" --out "$out"
+
+# Proves the Rust `bh` runs the payload with no bootstrapper, parity with the pure wheel's Python
+# `bh`, and that uv and pip prefer the platform wheel. Slow and networked (uv resolves the
+# dependencies): an explicit recipe, not part of any gate. `scratch` must be on disk, not tmpfs.
+# install both `just wheels` wheels into scratch uv tool dirs under `scratch` and prove them
+wheels-smoke scratch out="dist/wheels":
+    uv run python scripts/wheel-smoke.py --wheels "{{out}}" --scratch "{{scratch}}"
+
+# G1 (ADR, bh-knk293): the warm shim's overhead over running the payload directly, in the wheel and
+# the standalone channel. A quiet-host perf case (BH_PERF_TESTS=1), never part of a gate: builds the
+# wheels into `scratch`/wheels, installs them into scratch dirs there (never the real uv
+# tool dir), and asserts overhead p50 <= 20 ms. `scratch` must be on disk, not tmpfs.
+# measure the G1 warm shim overhead in both channels, under `scratch`
+perf-g1 scratch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just wheels "{{scratch}}/wheels"
+    rm -rf "{{scratch}}/run"
+    BH_PERF_TESTS=1 BH_G1_WHEELS="{{scratch}}/wheels" BH_G1_SCRATCH="{{scratch}}/run" \
+        BH_G1_REPORT="{{scratch}}/g1-report.json" \
+        uv run python scripts/pytest_with_report.py tests/test_shim_overhead_perf.py -m perf -s -p no:cacheprovider
 
 # install bh on PATH (~/.local/bin/bh) — includes the otel extra so the installed bh
 # can export OpenTelemetry out of the box (fastmcp ships as a core dependency).

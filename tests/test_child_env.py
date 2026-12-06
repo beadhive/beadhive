@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -194,30 +195,52 @@ def test_an_operator_set_gh_token_wins_and_is_mirrored(monkeypatch, gh_authentic
 
 
 def test_gh_present_but_unauthenticated_degrades_with_a_remedy(monkeypatch, capsys):
-    """No crash, and no empty token producing a confusing 404 downstream."""
+    """No crash, and no empty token producing a confusing 404 downstream. `gh auth token` is
+    tried first (bh-pc9rf); only its failure runs the `gh auth status` probe that names why."""
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.setattr(deps, "present", lambda _dep: True)
-    monkeypatch.setattr(
-        credentials,
-        "probe",
-        lambda dep: credentials.AuthReport(
+    probes: list[str] = []
+
+    def probe(dep):
+        probes.append(dep.name)
+        return credentials.AuthReport(
             name=dep.name,
             installed=True,
             authenticated=False,
             how="—",
             remedy=dep.auth.remedy,
             path="/usr/bin/gh",
-        ),
-    )
-    monkeypatch.setattr(
-        run_mod, "run", lambda *a, **k: pytest.fail("must not run `gh auth token` unauthenticated")
-    )
+        )
+
+    monkeypatch.setattr(credentials, "probe", probe)
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return _Res(1, "", "no oauth token found")
+
+    monkeypatch.setattr(run_mod, "run", fake_run)
 
     env = run_mod.child_env(github_token=True)
 
     assert "GITHUB_TOKEN" not in env  # absent, not empty
+    assert calls == [["gh", "auth", "token"]] and probes == ["gh"]
     assert "gh auth login" in capsys.readouterr().err  # the remedy is NAMED, not swallowed
+
+
+def test_a_derived_token_runs_one_gh_and_never_the_status_probe(monkeypatch, gh_authenticated):
+    """The success path is ONE subprocess: `gh auth status` runs only when the token read fails."""
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setattr(
+        credentials, "probe", lambda dep: pytest.fail("no status probe on the success path")
+    )
+
+    env = run_mod.child_env(github_token=True)
+
+    assert env["GITHUB_TOKEN"] == PLANTED
+    assert gh_authenticated == [["gh", "auth", "token"]]
 
 
 def test_gh_absent_degrades_without_deriving(monkeypatch):
@@ -235,10 +258,36 @@ def test_gh_absent_degrades_without_deriving(monkeypatch):
             remedy=dep.auth.absent_remedy,
         ),
     )
+    # a missing binary comes back from `run` as exit 127 (bh-7m2h9), never a token
+    monkeypatch.setattr(run_mod, "run", lambda *a, **k: _Res(127, "", "gh: not found"))
 
     env = run_mod.child_env(github_token=True)
 
     assert "GITHUB_TOKEN" not in env
+
+
+def test_a_timed_out_gh_auth_token_degrades_to_the_probe(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setattr(deps, "present", lambda _dep: True)
+    probes: list[str] = []
+
+    def probe(dep):
+        probes.append(dep.name)
+        return credentials.AuthReport(
+            name=dep.name, installed=True, authenticated=True, how="stored login", remedy=""
+        )
+
+    monkeypatch.setattr(credentials, "probe", probe)
+
+    def wedged(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout") or 1)
+
+    monkeypatch.setattr(run_mod, "run", wedged)
+
+    env = run_mod.child_env(github_token=True)
+
+    assert "GITHUB_TOKEN" not in env and probes == ["gh"]
 
 
 def test_a_failing_gh_auth_token_never_yields_an_empty_token(monkeypatch):
@@ -460,3 +509,117 @@ def test_an_absent_bd_is_narrated_so_none_cannot_read_as_no_such_bead(monkeypatc
     # ...and exactly once, not once per bead read.
     assert bd_mod.json(["show", "bh-2"], "/tmp") is None
     assert "not on PATH" not in capsys.readouterr().err
+
+
+# ---- the provenance-returning chain: ONE derivation, which source won, never the value ---
+
+
+def _no_gh(monkeypatch):
+    monkeypatch.setattr(
+        run_mod, "_derive_gh_auth_token", lambda: pytest.fail("the gh leg must not run")
+    )
+
+
+def test_the_chain_resolves_github_token_then_gh_token_then_gh_auth_token():
+    """The documented order, with provenance for each winner and a fake gh leg (no process)."""
+    gh = lambda: "gh-derived"  # noqa: E731
+    both = {"GITHUB_TOKEN": "from-github", "GH_TOKEN": "from-gh"}
+
+    first = run_mod.resolve_github_token(both, gh_auth_token=gh)
+    second = run_mod.resolve_github_token({"GH_TOKEN": "from-gh"}, gh_auth_token=gh)
+    third = run_mod.resolve_github_token({}, gh_auth_token=gh)
+
+    assert (first.value, first.source) == ("from-github", "env:GITHUB_TOKEN")
+    assert (second.value, second.source) == ("from-gh", "env:GH_TOKEN")
+    assert (third.value, third.source) == ("gh-derived", "gh-auth-token")
+
+
+def test_blank_counts_as_unset_at_every_leg():
+    env = {"GITHUB_TOKEN": "  ", "GH_TOKEN": ""}
+
+    assert run_mod.resolve_github_token(env, gh_auth_token=lambda: "  ") is None
+    assert run_mod.resolve_github_token(env, gh_auth_token=lambda: None) is None
+    won = run_mod.resolve_github_token(env, gh_auth_token=lambda: " tok ")
+    assert (won.value, won.source) == ("tok", "gh-auth-token")
+
+
+def test_the_gh_leg_is_not_consulted_when_the_environment_supplies_a_token(monkeypatch):
+    _no_gh(monkeypatch)
+
+    won = run_mod.resolve_github_token({"GH_TOKEN": "x"})
+
+    assert won.source == "env:GH_TOKEN"
+
+
+def test_source_names_pick_and_order_the_legs_and_reject_unknown_names():
+    env = {"GITHUB_TOKEN": "from-env"}
+    gh = lambda: "from-gh"  # noqa: E731
+
+    gh_first = run_mod.github_token_source(env, names=("gh", "env"), gh_auth_token=gh)()
+    env_only = run_mod.github_token_source({}, names=("env",), gh_auth_token=gh)()
+    anonymous = run_mod.github_token_source(env, names=(), gh_auth_token=gh)()
+
+    assert gh_first.source == "gh-auth-token"
+    assert env_only is None and anonymous is None
+    with pytest.raises(ValueError, match="unknown credential source"):
+        run_mod.github_token_source(env, names=("env", "command"))
+
+
+def test_the_source_reads_its_environment_fresh_and_caches_nothing():
+    env = {"GH_TOKEN": "first"}
+    source = run_mod.github_token_source(env, gh_auth_token=lambda: None)
+
+    assert source().value == "first"
+    env["GH_TOKEN"] = "rotated"
+
+    assert source().value == "rotated"
+
+
+def test_the_opt_in_per_invocation_cache_derives_the_token_once_per_source():
+    derived: list[int] = []
+
+    def gh() -> str:
+        derived.append(1)
+        return f"tok-{len(derived)}"
+
+    source = run_mod.github_token_source({}, gh_auth_token=gh, cache=True)
+    first, second = source(), source()
+
+    assert (first.value, second.value, len(derived)) == ("tok-1", "tok-1", 1)
+    assert first.source == "gh-auth-token"
+    # a fresh source (the next command) derives afresh; the default caches nothing
+    assert run_mod.github_token_source({}, gh_auth_token=gh, cache=True)().value == "tok-2"
+    plain = run_mod.github_token_source({}, gh_auth_token=gh)
+    assert (plain().value, plain().value) == ("tok-3", "tok-4")
+
+
+def test_the_per_invocation_cache_keeps_no_failed_resolution():
+    answers = iter([None, "late"])
+    source = run_mod.github_token_source({}, gh_auth_token=lambda: next(answers), cache=True)
+
+    assert source() is None
+    assert source().value == "late"
+
+
+def test_a_resolved_token_discloses_provenance_but_never_the_value(monkeypatch, capsys, caplog):
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    resolved = run_mod.resolve_github_token({"GH_TOKEN": PLANTED})
+
+    shown = [repr(resolved), str(resolved), f"{resolved}", f"{resolved!r}"]
+    assert all(PLANTED not in text for text in shown)
+    assert str(resolved) == "<token from env:GH_TOKEN>"
+    out = capsys.readouterr()
+    assert PLANTED not in out.out + out.err + caplog.text
+
+
+def test_fill_github_token_places_the_winner_without_overwriting(monkeypatch):
+    _no_gh(monkeypatch)
+    env = {"GITHUB_TOKEN": "operator", "GH_TOKEN": "other"}
+    run_mod._fill_github_token(env)
+    assert env["GITHUB_TOKEN"] == "operator"
+
+    mirrored = {"GH_TOKEN": "other"}
+    run_mod._fill_github_token(mirrored)
+    assert mirrored["GITHUB_TOKEN"] == "other"

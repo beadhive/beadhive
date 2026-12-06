@@ -1175,6 +1175,12 @@ def _configure_fixture_identity(repo):
     """Give a synthetic repository its own identity, independent of host/global config."""
     _git("config", "user.email", "test@example.com", cwd=repo)
     _git("config", "user.name", "Test", cwd=repo)
+    # `git commit` spawns a detached `git maintenance run --auto` (holding
+    # `.git/objects/maintenance.lock`) that can outlive the commit and race a later snapshot of
+    # the repo's `.git`. Turn auto-maintenance and auto-gc off so nothing is ever in flight.
+    _git("config", "maintenance.auto", "false", cwd=repo)
+    _git("config", "gc.auto", "0", cwd=repo)
+    _git("config", "gc.autoDetach", "false", cwd=repo)
 
 
 def _init_tracked_gitignore(base, lines=None):
@@ -1213,6 +1219,12 @@ def test_tracked_gitignore_fixture_is_hermetic_under_global_excludes(tmp_path, m
     operator_repo.mkdir()
     _git("init", "-q", "-b", "main", cwd=operator_repo)
     _configure_fixture_identity(operator_repo)
+    for key, expected in (
+        ("maintenance.auto", "false"),
+        ("gc.auto", "0"),
+        ("gc.autoDetach", "false"),
+    ):
+        assert _git("config", "--local", "--get", key, cwd=operator_repo).stdout.strip() == expected
     (operator_repo / "operator-only").write_text("must remain untouched\n")
     _git("add", "--", "operator-only", cwd=operator_repo)
     _git("commit", "-q", "-m", "operator baseline", cwd=operator_repo)

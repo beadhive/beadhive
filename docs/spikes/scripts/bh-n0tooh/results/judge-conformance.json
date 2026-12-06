@@ -1,0 +1,437 @@
+{
+ "command_judge": [
+  {
+   "confidence": 0.5499999999999998,
+   "engine": "bh-judge-haiku",
+   "fallback": null,
+   "outcome": "zeta",
+   "scenario": "choice-ok"
+  },
+  {
+   "confidence": 0.0,
+   "engine": "deterministic-lexical",
+   "fallback": {
+    "engine": "deterministic-lexical",
+    "reason": "exit"
+   },
+   "outcome": null,
+   "scenario": "refusal"
+  }
+ ],
+ "rows": [
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"zeta\", \"probabilities\": {\"abstain\": 0.1, \"alpha\": 0.2, \"zeta\": 0.7}, \"rationale\": \"merge closes it\", \"schema\": \"bh-judge/1\", \"type\": \"",
+    "stdout_sha256": "20382772eebc73a6"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"zeta\", \"probabilities\": {\"abstain\": 0.1, \"alpha\": 0.2, \"zeta\": 0.7}, \"rationale\": \"merge closes it\", \"schema\": \"bh-judge/1\", \"type\": \"",
+    "stdout_sha256": "20382772eebc73a6"
+   },
+   "scenario": "choice-ok",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": null, \"probabilities\": {\"abstain\": 0.8, \"alpha\": 0.1, \"zeta\": 0.1}, \"rationale\": \"unclear\", \"schema\": \"bh-judge/1\", \"type\": \"response\"}",
+    "stdout_sha256": "93c0ff0283fe9191"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": null, \"probabilities\": {\"abstain\": 0.8, \"alpha\": 0.1, \"zeta\": 0.1}, \"rationale\": \"unclear\", \"schema\": \"bh-judge/1\", \"type\": \"response\"}",
+    "stdout_sha256": "93c0ff0283fe9191"
+   },
+   "scenario": "choice-abstain",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"zeta\", \"probabilities\": {\"abstain\": 0.0, \"alpha\": 0.5, \"zeta\": 0.5}, \"rationale\": \"tie\", \"schema\": \"bh-judge/1\", \"type\": \"response\"}\n",
+    "stdout_sha256": "e0b82702a483729a"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"zeta\", \"probabilities\": {\"abstain\": 0.0, \"alpha\": 0.5, \"zeta\": 0.5}, \"rationale\": \"tie\", \"schema\": \"bh-judge/1\", \"type\": \"response\"}\n",
+    "stdout_sha256": "e0b82702a483729a"
+   },
+   "scenario": "choice-tie-unnormalised",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"alpha\", \"probabilities\": {\"abstain\": 0.0, \"alpha\": 1.0, \"zeta\": 0.0}, \"rationale\": \"one key\", \"schema\": \"bh-judge/1\", \"type\": \"respons",
+    "stdout_sha256": "b37ec9d0cea20167"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"alpha\", \"probabilities\": {\"abstain\": 0.0, \"alpha\": 1.0, \"zeta\": 0.0}, \"rationale\": \"one key\", \"schema\": \"bh-judge/1\", \"type\": \"respons",
+    "stdout_sha256": "b37ec9d0cea20167"
+   },
+   "scenario": "choice-missing-key",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": null, \"probabilities\": {\"abstain\": 0.5, \"alpha\": 0.33333333333333337, \"zeta\": 0.16666666666666669}, \"rationale\": \"thirds\", \"schema\": \"b",
+    "stdout_sha256": "a808a5dfaa3b0e31"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": null, \"probabilities\": {\"abstain\": 0.5, \"alpha\": 0.33333333333333337, \"zeta\": 0.16666666666666669}, \"rationale\": \"thirds\", \"schema\": \"b",
+    "stdout_sha256": "a808a5dfaa3b0e31"
+   },
+   "scenario": "choice-float-format",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"zeta\", \"probabilities\": {\"abstain\": 0.0, \"alpha\": 0.0, \"zeta\": 1.0}, \"rationale\": \"é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é",
+    "stdout_sha256": "b3cd2c219e5f18ce"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"zeta\", \"probabilities\": {\"abstain\": 0.0, \"alpha\": 0.0, \"zeta\": 1.0}, \"rationale\": \"é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é—é",
+    "stdout_sha256": "b3cd2c219e5f18ce"
+   },
+   "scenario": "choice-long-unicode-rationale",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"partial\", \"probabilities\": {\"complete\": 0.1, \"partial\": 0.85, \"stub\": 0.05}, \"rationale\": \"TODOs\", \"schema\": \"bh-judge/1\", \"type\": \"re",
+    "stdout_sha256": "6848785cb8ca6d04"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 0,
+    "stderr": "",
+    "stderr_sha256": "e3b0c44298fc1c14",
+    "stdout_head": "{\"engine\": \"bh-judge-haiku\", \"engine_version\": \"0.1.0\", \"model\": \"claude-haiku-5-5-20261001\", \"outcome\": \"partial\", \"probabilities\": {\"complete\": 0.1, \"partial\": 0.85, \"stub\": 0.05}, \"rationale\": \"TODOs\", \"schema\": \"bh-judge/1\", \"type\": \"re",
+    "stdout_sha256": "6848785cb8ca6d04"
+   },
+   "scenario": "score-ok",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the model declined the request\n",
+    "stderr_sha256": "edd9fa168efb6078",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the model declined the request\n",
+    "stderr_sha256": "edd9fa168efb6078",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "scenario": "refusal",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the API returned HTTP 429 (rate_limit_error)\n",
+    "stderr_sha256": "aba2c6ce33a7d84b",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the API returned HTTP 429 (rate_limit_error)\n",
+    "stderr_sha256": "aba2c6ce33a7d84b",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "scenario": "http-429",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the model output is not JSON\n",
+    "stderr_sha256": "b0cda623cda0db18",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the model output is not JSON\n",
+    "stderr_sha256": "b0cda623cda0db18",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "scenario": "text-not-json",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the model returned an invalid probability\n",
+    "stderr_sha256": "76b3d3db2a37e70a",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the model returned an invalid probability\n",
+    "stderr_sha256": "76b3d3db2a37e70a",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "scenario": "bool-probability",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    1,
+    1
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the model returned no probability mass\n",
+    "stderr_sha256": "4dc7631629e16afb",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: the model returned no probability mass\n",
+    "stderr_sha256": "4dc7631629e16afb",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "scenario": "no-mass",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    0,
+    0
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: unsupported envelope 'bh-judge/2'\n",
+    "stderr_sha256": "4158bf9b84efb822",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: unsupported envelope 'bh-judge/2'\n",
+    "stderr_sha256": "4158bf9b84efb822",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "scenario": "bad-envelope",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    0,
+    0
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: unknown request kind 'rank'\n",
+    "stderr_sha256": "1a12c76f23521470",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: unknown request kind 'rank'\n",
+    "stderr_sha256": "1a12c76f23521470",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "scenario": "bad-kind",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  },
+  {
+   "exit_equal": true,
+   "http_calls": [
+    0,
+    0
+   ],
+   "key_never_echoed": true,
+   "python": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: ANTHROPIC_API_KEY is not set\n",
+    "stderr_sha256": "04958c6dbb403982",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "request_body_equal": true,
+   "request_headers_equal": true,
+   "rust": {
+    "exit": 1,
+    "stderr": "bh-judge-haiku: ANTHROPIC_API_KEY is not set\n",
+    "stderr_sha256": "04958c6dbb403982",
+    "stdout_head": "",
+    "stdout_sha256": "e3b0c44298fc1c14"
+   },
+   "scenario": "no-api-key",
+   "stderr_equal": true,
+   "stdout_bytes_equal": true
+  }
+ ],
+ "summary": {
+  "exit_equal": 15,
+  "key_never_echoed": 15,
+  "request_body_equal": 15,
+  "request_headers_equal": 15,
+  "scenarios": 15,
+  "stderr_equal": 15,
+  "stdout_bytes_equal": 15
+ }
+}

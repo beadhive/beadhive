@@ -17,14 +17,24 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "work.validation_slots",
         "work.validation_priority",
         "work.validation_memory",
+        "work.validation_broker",
         "work.dispatch.max_beads_per_session",
         "work.dispatch.auto_budget",
         "beads",
+        "hq.path",
         "hq.remote",
         "hq.beadyard_id",
         "hq.authority_anchor",
         "hq.authority_mode",
+        "hq.authority_expiry_recheck_s",
+        "hq.route",
+        "hq.session_via_port",
+        "hq.session_dual_write",
+        "hq.service_host",
+        "hq.sql_guard",
+        "hq.api",
         "hq.sql",
+        "hq.release_catalog",
         "dolt",
         "git_workspace",
         "log",
@@ -38,14 +48,40 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "repowise",
         "hitch",
         "herdr",
+        # Plugin authority is host-owned (tracker-adapter-plugin-adr.md C2/D4): a fleet push may
+        # declare a store binding (`managed_repos`) but can never enable a plugin, a read or a
+        # write. The canonical namespaces of the five legacy sections keep their legacy owner.
+        "plugin_kernel",
+        # External intake is host-owned too: a fleet push can never switch import on, and no
+        # intake key can enable or pre-approve a tracker write (external-intake-module-adr.md 15).
+        "intake",
+        # A tracker pull's commit and re-pull are host-local policy; a fleet push can never turn
+        # either on.
+        "tracker_sync",
+        # The backfill judge runs a host command that may spend API credit with a key from the
+        # host's environment; a fleet push can never switch it on (backfill-platform-adr.md 4).
+        "backfill",
+        "plugins.tracker-github",
+        # The XTDB BeadLog store (beadlog-format-adr.md A6): a fleet push can never point a host at
+        # a node or switch the store on.
+        "plugins.beadlog-xtdb",
+        "plugins.herdr",
+        "plugins.hitch",
+        "plugins.observaloop",
+        "plugins.orca",
+        "plugins.repowise",
         "host.daemon",
         "host.frame_bridge",
+        "host.frame",
         "host.frame_id",
         # The forward write path (bh-g7dlo): which primary hive servers THIS frame forwards to,
         # its own principal there, and whether it serves forwarders. Per frame, never fleet
         # truth (bh-hy2hp): a host file carrying it must not read as a fleet override.
         "host.forward",
+        "host.instance_ref",
         "worktrees.allow_tmpfs",
+        "worktrees.macos_root",
+        "worktrees.macos_use_temp",
         "worktrees.max_live",
         "worktrees.ram_warn_gib",
         # Onboarding policy (bh-m2irb): whether THIS host adopts an existing store's identity.
@@ -148,8 +184,16 @@ def schema_leaf_paths() -> list[str]:
     """Return the canonical model's settable leaf paths."""
 
     paths = [field.path for field in iter_schema_fields() if "[]" not in field.path]
-    branches = {path for path in paths if any(other.startswith(path + ".") for other in paths)}
-    return [path for path in paths if path not in branches]
+    # A branch is a dotted proper prefix of another path. Collected from each path's own
+    # prefixes, linear in the paths instead of comparing every pair (bh-25fvb: 1.1M string
+    # comparisons, about 0.3 s of every ``bh`` import, four times over).
+    prefixes = {
+        ".".join(parts[:end])
+        for path in paths
+        for parts in [path.split(".")]
+        for end in range(1, len(parts))
+    }
+    return [path for path in paths if path not in prefixes]
 
 
 FLEET_KEYS: frozenset[str] = frozenset(

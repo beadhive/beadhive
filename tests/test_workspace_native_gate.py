@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from scripts.check_attest_catalog import fast_gate_leaves
 from scripts.native_package_tests import UnsafeNativePackagePath, package_test_roots
 
 ROOT = Path(__file__).parents[1]
@@ -89,12 +90,20 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
     for package in (
         "beadhive-package-template",
         "beadhive-core",
+        "beadhive-plugin-sdk",
         "beadhive-plugins",
         "beadhive-worktrees",
+        "beadhive-validation-broker",
+        "beadlog",
+        "beadlog-sources",
+        "beadhive-backfill",
+        "beadlog-xtdb",
     ):
         assert f"uv build --package {package}" in package_gate
     assert "uv build --package beadhive-bd-cli" not in package_gate
     assert "uv build --package beadhive-pants" not in package_gate
+    assert "uv build --package beadhive-tracker-github" not in package_gate
+    assert "uv build --package beadhive-beadlog-xtdb" not in package_gate
 
     # beadhive-bd-cli is carved out of the shared `packages-check` glob (excluded from the
     # `packages/*/tests` pytest collection above) into its own `bd-cli-check` leaf/key
@@ -103,15 +112,37 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
     bd_cli_gate = "\n".join(_recipe_body(justfile, "bd-cli-check"))
     assert "--all-packages" not in bd_cli_gate
     assert "--package beadhive-bd-cli" in bd_cli_gate
+    # bh-9oc32: the broker grant may size the pool; unset, it is today's `-n auto`.
     assert (
-        "python scripts/pytest_with_report.py -n auto packages/beadhive-bd-cli/tests" in bd_cli_gate
+        "python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} "
+        "packages/beadhive-bd-cli/tests" in bd_cli_gate
     )
     assert "uv build --package beadhive-bd-cli" in bd_cli_gate
+
+    # The two HQ storage packages share the `hq-storage` key/leaf (bh-wnhkn).
+    hq_storage_gate = "\n".join(_recipe_body(justfile, "hq-storage-check"))
+    assert "--all-packages" not in hq_storage_gate
+    for package in ("beadhive-hq-storage", "beadhive-hq-storage-dolt"):
+        assert f"--package {package}" in hq_storage_gate
+        assert f"packages/{package}/tests" in hq_storage_gate
+        assert f"uv build --package {package} " in hq_storage_gate
+        assert f"uv build --package {package}" not in package_gate
 
     root_workspace_gate = "\n".join(_recipe_body(justfile, "root-workspace-check"))
     assert "--all-packages" not in root_workspace_gate
     assert "packages/beadhive-pants/tests" in root_workspace_gate
     assert "uv build --package beadhive-pants" in root_workspace_gate
+    assert "packages/beadhive-tracker-github/tests" in root_workspace_gate
+    assert "uv build --package beadhive-tracker-github" in root_workspace_gate
+    # The XTDB store plugin imports root, so it rides the root-workspace leaf too (bh-qjrj9).
+    assert "packages/beadhive-beadlog-xtdb/tests" in root_workspace_gate
+    assert "uv build --package beadhive-beadlog-xtdb" in root_workspace_gate
+    # The optional Gas City runtime imports root's runtime seam; root never depends on it, so
+    # only this leaf syncs, tests and builds it (bh-1kvun).
+    assert "--package beadhive-gascity" in root_workspace_gate
+    assert "packages/beadhive-gascity/tests" in root_workspace_gate
+    assert "uv build --package beadhive-gascity" in root_workspace_gate
+    assert "beadhive-gascity" not in package_gate.replace("--exclude packages/beadhive-gascity", "")
     assert "just release-smoke-check" in root_workspace_gate
 
     beads_client_gate = "\n".join(_recipe_body(justfile, "beads-client-check"))
@@ -123,6 +154,7 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
             package_gate,
             beads_client_gate,
             bd_cli_gate,
+            hq_storage_gate,
             root_workspace_gate,
         )
     )
@@ -131,18 +163,35 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
         "beadhive-bd-cli",
         "beadhive-beads-client",
         "beadhive-core",
+        "beadhive-hq-storage",
+        "beadhive-hq-storage-dolt",
         "beadhive-pants",
+        "beadhive-plugin-sdk",
         "beadhive-plugins",
+        "beadhive-tracker-github",
+        "beadhive-validation-broker",
         "beadhive-worktrees",
+        "beadlog",
+        "beadlog-sources",
+        "beadhive-backfill",
+        "beadlog-xtdb",
+        "beadhive-beadlog-xtdb",
+        "beadhive-gascity",
     ):
-        assert complete_gate.count(f"uv build --package {package}") == 1, package
+        assert complete_gate.count(f"uv build --package {package} ") == 1, package
 
     discovered = {path.parent.name for path in package_test_roots(ROOT)}
     assert discovered == {
         "_template",
         "beadhive-core",
+        "beadhive-plugin-sdk",
         "beadhive-plugins",
+        "beadhive-validation-broker",
         "beadhive-worktrees",
+        "beadlog",
+        "beadlog-sources",
+        "beadhive-backfill",
+        "beadlog-xtdb",
     }
 
 
@@ -160,10 +209,17 @@ def test_native_test_recipes_collect_all_core_tests_without_pants_filtering() ->
     assert "--ignore" not in integration
     assert "root_composition_tests.py --ignore-args" in native
     assert "root_composition_tests.py" in composition
+    # The integration-marked root dependents run once, in test-integration-land (bh-s6yhj).
+    assert '-m "not integration"' in composition
+    # Packed like the other Dolt-bearing lanes (bh-ju8vk): `load` serialised the _int files.
+    for body in (native, composition, integration):
+        assert "--dist {{test_dist}}" in body
+        assert "BH_TEST_WORKSTEAL_PACK={{worksteal_pack}}" in body
     assert "root-composition-validate" in _dependencies(justfile, "stateful-native")
     assert "root-composition-validate" in _dependencies(justfile, "root-composition-native")
     assert "root-composition-validate" in _dependencies(justfile, "root-workspace-check")
-    assert {"stateful-native", "root-composition-native"} <= _dependencies(justfile, "check-native")
+    # check-native is a named key subset: it reaches these leaves through attest-<key> recipes.
+    assert {"stateful-native", "root-composition-native"} <= set(fast_gate_leaves(justfile))
     assert '-m "integration"' in integration
 
 

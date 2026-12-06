@@ -64,6 +64,12 @@ def impl__next_payload(
     )
 
 
+def _member_delegated(row) -> bool:
+    from . import dispatch_loop_owner
+
+    return dispatch_loop_owner.member_delegated(row.get("labels") if hasattr(row, "get") else None)
+
+
 def _next_via_api(api, cfg, hive, main, actor, api_result):
     """Translate one `work_queue.claim_next` verdict into this verb's own vocabulary.
 
@@ -103,6 +109,8 @@ def _next_via_cli(api, cfg, hive, main, actor, epic):
     the atomic claim-next, or the `--epic` guarded claim — applies up front: see `work_queue`'s
     module docstring for exactly when and why."""
     rows = [r for r in api.bd_cli.ready_rows(main, ["--limit", "0"]) or [] if isinstance(r, dict)]
+    # `dispatch-owner:gc` members are gc's to pick (bh-njarn): the same stand-down predicate.
+    rows = [r for r in rows if not _member_delegated(r)]
     if epic:
         members = api._molecule_members(epic, main)
         rows = [r for r in rows if str(r.get("id") or "") in members]
@@ -136,6 +144,7 @@ def impl_next_(api, as_, hive, as_json, epic):
     main = api.registry.hive_dir_for(cfg, hive)
     entry = api.registry.entry_for_dir(cfg, main) or {}
     actor = api.identity.resolve_actor(as_, api.config.work_identity(cfg, entry)["name"] or "")
+    _refuse_if_loop_delegated(api, "work next", cfg, entry, hive)
     api._pull_state(cfg, main)
 
     # Pre-execution route selection (never a retry after an API failure): `--epic` scoping tries
@@ -143,10 +152,16 @@ def impl_next_(api, as_, hive, as_json, epic):
     # undeclared actor stays CLI-compatibility for that one — see `work_queue`'s module
     # docstring). Either returns `None` to mean "select CLI instead" (service absent or a
     # capability missing, and `work.beads.route` permits it), decided before any Beads write.
+    gc_skipped: list[str] = []
+
+    def _epic_seat_actor(row):
+        if _member_delegated(row):
+            gc_skipped.append(str(row.get("id") or ""))
+            return None
+        return api._next_seat_actor(actor, row)
+
     if epic:
-        epic_result = api.work_queue.claim_in_epic(
-            main, entry, epic, actor, lambda row: api._next_seat_actor(actor, row)
-        )
+        epic_result = api.work_queue.claim_in_epic(main, entry, epic, actor, _epic_seat_actor)
         api_result = None
     else:
         epic_result = None
@@ -183,8 +198,12 @@ def impl_next_(api, as_, hive, as_json, epic):
             reason,
         ) = _next_via_cli(api, cfg, hive, main, actor, epic)
 
+    if gc_skipped:
+        refused = [b for b in refused if b not in gc_skipped]
     if claimed:
         status = "claimed"
+    elif gc_skipped and not refused and not tried:
+        status, reason = ("declined", "dispatch_owner_gc")
     elif refused and (not tried):
         status, reason = ("refused", "seat_mismatch")
     else:
@@ -223,6 +242,132 @@ def impl_next_(api, as_, hive, as_json, epic):
         raise api.typer.Exit(api.NEXT_DECLINE_EXIT)
 
 
+#: `work.runtime` values the loop refuses at start: they name a tier, not a scheduler the loop
+#: can hand a seat to. `temporal` already fails inside its factory (unimplemented, bh-c6dk.4).
+_UNSCHEDULABLE_RUNTIMES = {
+    "claude": (
+        "work.runtime=claude is the Task-tool sub-agent fanout a harness session drives itself; "
+        "`bh work loop` has nothing to schedule seats on. Use work.runtime=local (the default) "
+        "or a registered runtime."
+    ),
+}
+
+
+class LoopRuntimeError(ValueError):
+    """The hive's `work.runtime` cannot drive `bh work loop`. Raised at loop start only."""
+
+
+def loop_runtime(cfg, entry):
+    """The ONE runtime instance a `bh work loop` drives: `runtime.get_runtime(cfg, entry)`, or a
+    :class:`LoopRuntimeError` naming why it cannot be used — an unregistered name, an
+    unimplemented tier (`temporal`), a tier that schedules nothing (`claude`), or a factory that
+    returned something that is not a :class:`beadhive.runtime.Runtime`. Fails loudly at start;
+    the loop never falls back to a different runtime than the one configured. Lives here, beside
+    `impl_loop`, not in `localloop`: resolution goes through the runtime REGISTRY, whose `local`
+    factory imports `localloop`, so `localloop` itself only ever imports the leaf
+    `beadhive.runtime.protocol` (bh-03rvd)."""
+    from . import runtime
+    from .config_consumer_ports import work_settings as config
+
+    name = config.work_runtime(cfg, entry) if cfg is not None else "local"
+    if name in _UNSCHEDULABLE_RUNTIMES:
+        raise LoopRuntimeError(_UNSCHEDULABLE_RUNTIMES[name])
+    try:
+        rt = runtime.get_runtime(cfg, entry)
+    except NotImplementedError as exc:
+        raise LoopRuntimeError(f"work.runtime={name} cannot run the loop: {exc}") from exc
+    except ValueError as exc:
+        raise LoopRuntimeError(f"work.runtime={name} is not usable: {exc}") from exc
+    if not isinstance(rt, runtime.Runtime):
+        raise LoopRuntimeError(
+            f"work.runtime={name} resolved to {type(rt).__name__}, which does not implement the "
+            "Runtime protocol (name, schedule, observe, on_gate_resolved)"
+        )
+    return rt
+
+
+def _loop_runtime(api, cfg, entry, *, seat_binary, launch_contexts):
+    """The ONE runtime instance `bh work loop` drives (bh-03rvd): the hive's
+    `get_runtime(cfg, entry)`, carrying this invocation's launch overrides. Seat scheduling AND
+    the gate hook (`on_gate_resolved`, gas-city-runtime-seam-adr.md Decision 3) use this same
+    instance. A runtime that cannot drive the loop — unregistered, unimplemented (`temporal`), a
+    tier with no scheduler (`claude`) — fails the loop START with a clear `✗` line rather than
+    degrading to a silent `None` hook or a different runtime. `--seat-binary` and the qualified
+    BAML launch contexts are LocalRuntime launch inputs; a third-party runtime refuses them by
+    name rather than dropping them."""
+    from . import localloop
+
+    try:
+        rt = loop_runtime(cfg, entry)
+    except LoopRuntimeError as exc:
+        api.typer.echo(f"✗ runtime_unavailable: {exc}", err=True)
+        raise api.typer.Exit(1) from None
+    overrides = {}
+    if seat_binary:
+        overrides.update(seat_command=seat_binary, seat_bundle="")
+    if launch_contexts is not None:
+        overrides["launch_context"] = lambda role: launch_contexts[role]
+    if overrides and not localloop.bind_local_launch(rt, **overrides):
+        flag = "--seat-binary" if seat_binary else "--baml-required"
+        api.typer.echo(
+            f"✗ runtime_conflict: {flag} configures the local seat launch, but this hive's "
+            f"work.runtime is {getattr(rt, 'name', type(rt).__name__)!r}, which launches seats "
+            "its own way",
+            err=True,
+        )
+        raise api.typer.Exit(1)
+    return rt
+
+
+def baml_launch_contexts(cfg, *, hive_identity: str, harness: str) -> dict:
+    """The qualified BAML launch context of every dispatchable role, resolved up front — what
+    ``bh work loop --baml-required`` and a seat manager started with ``--baml-required`` both
+    launch through (bh-gp4mf), so the two refuse the same launches.
+
+    Raises :class:`beadhive.role_execution.RoleLaunchRefused` (``code``, ``detail``) for a hive
+    whose source descriptor is unavailable or names another hive, for a role whose qualified
+    plan is refused, and for a plan without an artifact."""
+    from . import localloop, role_execution, source_descriptors
+
+    sources = source_descriptors.resolve_named_hive_sources(hive_identity, cfg=cfg)
+    if sources.decision is not source_descriptors.ResolutionDecision.AVAILABLE:
+        reason = sources.reasons[0].value if sources.reasons else "source_unavailable"
+        raise role_execution.RoleLaunchRefused("source_descriptor_refused", reason)
+    descriptor = sources.descriptor
+    if descriptor is None or descriptor.identity.registered_identity != hive_identity:
+        raise role_execution.RoleLaunchRefused("source_descriptor_refused", "conflicting_context")
+    contexts: dict[str, localloop.SeatLaunchContext] = {}
+    for role in sorted(set(localloop.ROLE_FOR_ACTION.values())):
+        plan = role_execution.resolve_headless_plan(
+            role, harness, cfg, explicit_harness=True, baml_required=True, no_hitch=True
+        )
+        artifact = plan.artifact
+        if artifact is None:
+            raise role_execution.RoleLaunchRefused(
+                "artifact_missing", "qualified BAML artifact required"
+            )
+        contexts[role] = localloop.SeatLaunchContext(
+            command=str(artifact.binary),
+            bundle="",
+            hive=descriptor.identity.registered_identity,
+            driver=role_execution.BAML_DRIVER,
+            provider=artifact.provider,
+            manifest_digest=artifact.manifest_digest,
+        )
+    return contexts
+
+
+def _refuse_if_loop_delegated(api, verb, cfg, entry, hive):
+    """Loop-owning verbs refuse under `work.dispatch.loop: gc`, naming gc as the owner (bh-njarn,
+    ADR Decision 7). Lifecycle verbs (claim, submit, review, merge, gate resolve) never call
+    this."""
+    from . import dispatch_loop_owner
+
+    if dispatch_loop_owner.hive_delegated(cfg, entry):
+        api.typer.echo(f"✗ {dispatch_loop_owner.refusal(verb, hive)}", err=True)
+        raise api.typer.Exit(1)
+
+
 def impl_loop(
     api, epic, as_, hive, passes, as_json, dry_run, seat_binary, harness="", baml_required=False
 ):
@@ -232,6 +377,7 @@ def impl_loop(
     entry = api.registry.entry_for_dir(cfg, main) or {}
     actor = api.identity.resolve_actor(as_, api.config.work_identity(cfg, entry)["name"] or "")
     api.otel.set_bead(epic)
+    _refuse_if_loop_delegated(api, "work loop", cfg, entry, hive)
     dispatch_sink = api.os.environ.get("BH_DISPATCH_LOG_SINK", "").strip()
     if dispatch_sink:
         api.log.add_file_sink(dispatch_sink)
@@ -239,7 +385,7 @@ def impl_loop(
 
     launch_contexts = None
     if baml_required:
-        from . import role_execution, source_descriptors
+        from . import role_execution
 
         if seat_binary:
             api.typer.echo(
@@ -247,45 +393,36 @@ def impl_loop(
                 err=True,
             )
             raise api.typer.Exit(1)
-        resolved_harness = harness or api.config.harness_name(cfg, entry)
-        hive_identity = api.registry.hive_key(entry)
-        sources = source_descriptors.resolve_named_hive_sources(hive_identity, cfg=cfg)
-        if sources.decision is not source_descriptors.ResolutionDecision.AVAILABLE:
-            reason = sources.reasons[0].value if sources.reasons else "source_unavailable"
-            api.typer.echo(f"✗ source_descriptor_refused: {reason}", err=True)
-            raise api.typer.Exit(1)
-        descriptor = sources.descriptor
-        if descriptor is None or descriptor.identity.registered_identity != hive_identity:
-            api.typer.echo("✗ source_descriptor_refused: conflicting_context", err=True)
-            raise api.typer.Exit(1)
-
-        launch_contexts = {}
-        for role in sorted(set(localloop.ROLE_FOR_ACTION.values())):
-            try:
-                plan = role_execution.resolve_headless_plan(
-                    role,
-                    resolved_harness,
-                    cfg,
-                    explicit_harness=True,
-                    baml_required=True,
-                    no_hitch=True,
-                )
-            except role_execution.RoleLaunchRefused as exc:
-                api.typer.echo(f"✗ {exc.code}: {exc.detail}", err=True)
-                raise api.typer.Exit(1) from None
-            artifact = plan.artifact
-            if artifact is None:
-                api.typer.echo("✗ artifact_missing: qualified BAML artifact required", err=True)
-                raise api.typer.Exit(1)
-            launch_contexts[role] = localloop.SeatLaunchContext(
-                command=str(artifact.binary),
-                bundle="",
-                hive=descriptor.identity.registered_identity,
-                driver=role_execution.BAML_DRIVER,
-                provider=artifact.provider,
-                manifest_digest=artifact.manifest_digest,
+        try:
+            launch_contexts = baml_launch_contexts(
+                cfg,
+                hive_identity=api.registry.hive_key(entry),
+                harness=harness or api.config.harness_name(cfg, entry),
             )
+        except role_execution.RoleLaunchRefused as exc:
+            api.typer.echo(f"✗ {exc.code}: {exc.detail}", err=True)
+            raise api.typer.Exit(1) from None
 
+    rt = _loop_runtime(api, cfg, entry, seat_binary=seat_binary, launch_contexts=launch_contexts)
+    # Every seat program the molecule will need, before the first pass claims anything
+    # (bh-hywm7). A dry run spawns nothing, so it is told and goes on.
+    from . import log
+
+    refused = localloop.check_launches(rt)
+    for role, refusal in refused:
+        # Logged as well as echoed: `bh host dispatch` discards a loop child's stderr, so the
+        # event in the dispatch sink is how an operator learns why the loop exits 1.
+        log.get_logger(__name__).error(
+            "seat_launch_refused",
+            epic=epic,
+            role=role,
+            reason=refusal,
+            stage="startup",
+            dry_run=dry_run,
+        )
+        api.typer.echo(f"{'⚠' if dry_run else '✗'} {refusal}", err=True)
+    if refused and not dry_run:
+        raise api.typer.Exit(1)
     driver = localloop.LocalLoop(
         hive_dir=main,
         epic=epic,
@@ -302,6 +439,8 @@ def impl_loop(
         max_action_retries=api.config.dispatch_max_action_retries(cfg, entry),
         lease=localloop.lease_keeper_for(hive, cfg=cfg, hive_dir=main),
         dry_run=dry_run,
+        runtime=rt,
+        on_gate_resolved=rt.on_gate_resolved,
         launch_context=(
             (lambda role: launch_contexts[role]) if launch_contexts is not None else None
         ),
@@ -326,6 +465,8 @@ def impl_loop(
             f"(dispatched {len(report.dispatched)}, harvested {len(report.harvested)}, "
             f"reclaimed {len(report.reclaimed)})"
         )
+        for _role, refusal in report.launch_refused:
+            api.typer.echo(f"✗ {refusal}", err=True)
         if report.dry_run and decision and (decision.action == "dispatch"):
             api.typer.echo(
                 f"{prefix}  would claim: "

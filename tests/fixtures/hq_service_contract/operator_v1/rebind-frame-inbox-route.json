@@ -1,0 +1,110 @@
+{
+  "name": "rebind-frame-inbox-route",
+  "source": "normative HTTP; records from beadhive hq_control_plane.renew/_rebind_frame_grant, frame_release_policy.prepare, hq_sql_operator.publish, hq_hive_policy.project_hive_policies; docs/DESIGN.md Operator publication",
+  "kind": "operator",
+  "note": "--frame over a grant routed to a signed inbox: the inbox table is named for the old principal and the service renames no tables, so the rebind would orphan the frame: refused, nothing written",
+  "now": 1793000000,
+  "attested": {
+    "principal_sub": "operator",
+    "scope": "lifecycle:operator"
+  },
+  "given": {
+    "mode": "signed",
+    "authority": "",
+    "frames": {
+      "frame-a": {
+        "active": {
+          "authority": {
+            "frame_id": "frame-a",
+            "holder_identity": "host-a",
+            "instance_ref": "inst-host-a",
+            "epoch": 3,
+            "key_fingerprint": "SHA256:1q5K4UDGff5thSkGT6jJnfmW/0F7wk3KvbPYlCIx8Nw",
+            "audience": "hq",
+            "config_revision": "cfg-1",
+            "candidate_expires_at": null
+          },
+          "state": "active",
+          "cordoned": false,
+          "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHj/j/YOvfch7uS6hONz0fFlIB+ekYf4wWuBWPRDasAA",
+          "desired": {
+            "release": {
+              "id": "rel-1",
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "caps": {
+              "isolation": "container",
+              "trust_zone": "self-hosted",
+              "arch": "x86_64",
+              "harnesses": [
+                "claude"
+              ],
+              "max_sessions": 2
+            },
+            "profile": "reviewed",
+            "declared": true
+          },
+          "receipt": {
+            "sequence": 0,
+            "sha": "",
+            "first_seen": null,
+            "consecutive": 0,
+            "lease": null,
+            "registration": null
+          },
+          "drain_deadline": null
+        },
+        "candidate": null,
+        "retired": [],
+        "epoch_floor": 3
+      }
+    },
+    "config": {
+      "documents": [
+        {
+          "path": "fleet.yaml",
+          "content": "{\"managed_repos\": [{\"provider\": \"github\", \"org\": \"beadhive\", \"repo\": \"p1-repo\", \"prefix\": \"p1\", \"kind\": \"org-native\", \"frame_policy\": {\"config_revision\": \"cfg-2\", \"evict_after_s\": 600}}, {\"provider\": \"github\", \"org\": \"beadhive\", \"repo\": \"p2-repo\", \"prefix\": \"p2\", \"kind\": \"org-native\", \"frame_policy\": {\"config_revision\": \"cfg-2\", \"evict_after_s\": 300}}]}"
+        }
+      ]
+    },
+    "registry": [
+      {
+        "principal": "frame_09dfb858e523b921bc5c",
+        "frame_id": "frame-a",
+        "holder_identity": "host-a",
+        "instance_ref": "inst-host-a",
+        "epoch": 3,
+        "inbox_table": "hq_live_inbox_frame_09dfb858e523b921bc5c_3",
+        "signer_fingerprint": "SHA256:1q5K4UDGff5thSkGT6jJnfmW/0F7wk3KvbPYlCIx8Nw"
+      }
+    ],
+    "liveness": false,
+    "derive": [],
+    "provisioned": [],
+    "pairs": [],
+    "incarnations": [],
+    "inboxes": [
+      "hq_live_inbox_frame_09dfb858e523b921bc5c_3"
+    ],
+    "history": [],
+    "working": [],
+    "floors": [],
+    "receipts": [],
+    "registrations": [],
+    "observations": []
+  },
+  "op": "rebind",
+  "frame": "",
+  "plan": {
+    "body": "{\"frame\":\"frame-a\"}",
+    "expect": {
+      "status": 409,
+      "code": "rebind_would_orphan_route",
+      "retryable": false,
+      "reason": "signed inbox",
+      "effects": {
+        "writes": "none"
+      }
+    }
+  }
+}

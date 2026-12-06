@@ -83,6 +83,9 @@ class CachedConformance:
     measured_at: float
     duration_seconds: float
     checks: tuple[tuple[str, str], ...]  # (id, "pass" | "fail") in CACHED_CHECK_IDS order
+    #: The package version of the conformance job that measured it (bh-3n5p1h); ``None`` in a
+    #: cache an older job wrote, which reads as unknown, never as a failure.
+    release: str | None = None
 
 
 @contextlib.contextmanager
@@ -112,6 +115,8 @@ def write(cached: CachedConformance, path: Path) -> Path:
         "duration_seconds": round(cached.duration_seconds, 3),
         "checks": [{"id": name, "status": status} for name, status in cached.checks],
     }
+    if cached.release:
+        document["release"] = cached.release
     fd, tmp = tempfile.mkstemp(prefix=".conformance-", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as handle:
@@ -143,13 +148,15 @@ def read(path: Path) -> CachedConformance | None:
         duration = float(document.get("duration_seconds", 0.0))
         if not math.isfinite(duration):
             return None
-        return CachedConformance(measured.timestamp(), duration, checks)
+        release = document.get("release")
+        release = release if isinstance(release, str) and release else None
+        return CachedConformance(measured.timestamp(), duration, checks, release)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
 def refresh(
-    measure: Callable[[], list[dict]], *, path: Path, clock=None
+    measure: Callable[[], list[dict]], *, path: Path, clock=None, release: str | None = None
 ) -> CachedConformance | None:
     """Run one conformance measurement and publish it to the cache.
 
@@ -172,6 +179,7 @@ def refresh(
                 (name, "pass" if statuses.get(name) == "pass" else "fail")
                 for name in CACHED_CHECK_IDS
             ),
+            release=release,
         )
         write(cached, path)
         return cached

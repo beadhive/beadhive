@@ -8,7 +8,7 @@ nothing else — no wall clock, no HQ, no frame-authority read, and no lease ren
 other hive keeps the lease gate, with ``expires_at`` advisory; it is still renewed best-effort
 as a liveness hint (``test_host_lease_renewal.py``), never as a reason to refuse.
 
-The hive's data here is a fake :class:`~beadhive.writer_adopt.FenceData` (only ``writer()`` is
+The hive's data here is a fake :class:`~beadhive_hq_storage.HiveFence` (only ``writer()`` is
 read); the real-Dolt run against the composed prototype is ``test_guard_writer_gate_int.py``.
 The lease store is a scratch HQ clone under ``tmp_path``.
 """
@@ -432,15 +432,26 @@ def test_a_forwarded_claim_is_not_refused_by_the_forwarders_own_writer_gate(
 ):
     """bh-0tjiq regression: the forwarder's replica names the primary ``p`` as ``bh_writer``, so
     asking the local gate refused every forwarded claim, though the write runs on ``p`` under
-    ``p``'s guard. The marker decides; no local data, lease or frame eligibility is read."""
+    ``p``'s guard. The marker decides in place of the local gate: no local data or lease is read.
+
+    Amended for bh-sfp9o.6: this frame's own eligibility for the capability IS read (only the
+    eligibility half, never ``require_intake``'s lease-holder check), so a forwarded write can
+    no longer skip a check the frame would face on its own copy."""
     data.local = WriterRow("p", 9, "r")
     checkout = _forwarded(tmp_path)
     _no_hq(monkeypatch)
+    asked = []
+    monkeypatch.setattr(
+        frame_eligibility,
+        "require_local",
+        lambda *_a, capability=None, **_k: asked.append(capability),  # an eligible legacy host
+    )
     guard.guard_primary("", cfg={}, verb="work claim")
     assert guard.bd_write_refusal(["update", "tt-1", "--claim"], checkout, cfg={"x": 1}) == ""
     assert guard.bd_write_refusal(["close", "tt-1"], checkout, cfg={"x": 1}) == ""
     assert guard.live_epoch("", cfg={}) == 9  # the primary's epoch, as preflighted
     assert data.reads == 0
+    assert asked == ["publish", "claim", "author"]
 
 
 def test_a_refused_forward_fails_closed_with_its_reason(
@@ -483,3 +494,214 @@ def test_a_forwarded_claim_token_is_checked_against_the_primarys_epoch(
     with pytest.raises(typer.Exit):
         guard.guard_claim_epoch(_record(8), "", cfg={}, verb="work submit")
     assert data.reads == 0
+
+
+# ---- the refusal names the writer's incarnation state and its recovery (bh-uhfec) -----------
+
+
+class _AuthorityPlane:
+    """The HQ authority as the refusal's status line reads it."""
+
+    def __init__(self, records, *, seen="", error=None):
+        self.records, self.seen, self.error = records, seen, error
+        self.reads = 0
+
+    def eligibility_authority_status(self):
+        self.reads += 1
+        if self.error is not None:
+            raise self.error
+        return {"revision": "r1", "state": {"frames": self.records}, "authority_ready": True}
+
+    def load_host_manifest(self, host_id):
+        if not self.seen:
+            raise FileNotFoundError(host_id)
+        return object()
+
+    def observe(self, _manifest):
+        class Observation:
+            carrier = "session"
+            renewed_at = self.seen
+
+        return Observation()
+
+
+def _frame_entry(state):
+    record = {"authority": {"holder_identity": OTHER}, "state": state}
+    entry = {"active": None, "candidate": None, "retired": [], "epoch_floor": 3}
+    if state == "retired":
+        entry["retired"].append(record)
+    else:
+        entry["active"] = record
+    return {"frame-old": entry}
+
+
+def _refusal_with(monkeypatch, capsys, plane):
+    from beadhive import hq_control_plane
+
+    monkeypatch.setattr(hq_control_plane, "control_plane", lambda *_a, **_k: plane)
+    with pytest.raises(typer.Exit):
+        guard.guard_primary("", cfg={})
+    return capsys.readouterr().err
+
+
+def test_a_retired_writer_is_named_retired_with_the_adopt_that_recovers_it(
+    hq, hive, this_host, data, monkeypatch, capsys
+):
+    data.local = WriterRow(OTHER, 3, "r")
+    err = _refusal_with(monkeypatch, capsys, _AuthorityPlane(_frame_entry("retired")))
+    assert f"incarnation {OTHER} of frame frame-old is retired in the HQ authority" in err
+    assert "last seen unknown" in err  # a retired incarnation's manifest is gone
+    assert "Recovery for a retired writer: run `bh host lease adopt tt` on this host" in err
+    assert "taken by a plain, unforced adopt" in err
+
+
+def test_a_live_writer_is_named_active_with_its_last_seen(
+    hq, hive, this_host, data, monkeypatch, capsys
+):
+    data.local = WriterRow(OTHER, 3, "r")
+    plane = _AuthorityPlane(_frame_entry("active"), seen="2026-11-24T10:00:00Z")
+    err = _refusal_with(monkeypatch, capsys, plane)
+    assert f"incarnation {OTHER} of frame frame-old is active in the HQ authority" in err
+    assert "last seen 2026-11-24T10:00:00Z" in err
+    assert "Recovery for an active writer: if " in err
+    assert f"if {OTHER} is alive, run the write there" in err
+    assert "bh host frame-retire plan frame-old" in err
+
+
+def test_a_quarantined_writer_reads_active_but_recovers_like_a_retired_one(
+    hq, hive, this_host, data, monkeypatch, capsys
+):
+    data.local = WriterRow(OTHER, 3, "r")
+    err = _refusal_with(monkeypatch, capsys, _AuthorityPlane(_frame_entry("quarantined")))
+    assert "is active (quarantined) in the HQ authority" in err
+    assert "a quarantined holder's placement is taken by a plain, unforced adopt" in err
+
+
+@pytest.mark.parametrize(
+    "plane",
+    [_AuthorityPlane({}), _AuthorityPlane({}, error=RuntimeError("HQ unreachable"))],
+    ids=["no-record", "unreadable"],
+)
+def test_an_unrecorded_or_unreadable_writer_is_unknown_and_still_refused(
+    hq, hive, this_host, data, monkeypatch, capsys, plane
+):
+    data.local = WriterRow(OTHER, 3, "r")
+    err = _refusal_with(monkeypatch, capsys, plane)
+    assert guard.PRIMARY_REFUSAL_MARKER in err  # the decision never depended on HQ
+    assert f"incarnation {OTHER} is unknown in the HQ authority, last seen unknown" in err
+    assert f"no HQ authority record names {OTHER}" in err
+
+
+def test_the_writer_itself_never_pays_for_the_status_read(
+    tmp_path, hive, this_host, data, monkeypatch
+):
+    from beadhive import hq_control_plane
+
+    plane = _AuthorityPlane(_frame_entry("active"))
+    monkeypatch.setattr(hq_control_plane, "control_plane", lambda *_a, **_k: plane)
+    data.local = WriterRow(THIS, 9, "r")
+    guard.guard_primary("", cfg={}, verb="claim")
+    assert plane.reads == 0
+
+
+def test_a_legacy_lease_refusal_names_the_holders_state_too(
+    hq, hive, this_host, monkeypatch, capsys
+):
+    from beadhive import hq_control_plane
+
+    _clock(monkeypatch, T0 + 1)
+    _cache(hq, _lease(OTHER))
+    monkeypatch.setattr(frame_eligibility, "require_intake", lambda *_a, **_k: None)
+    plane = _AuthorityPlane(_frame_entry("retired"))
+    monkeypatch.setattr(hq_control_plane, "control_plane", lambda *_a, **_k: plane)
+    with pytest.raises(typer.Exit):
+        guard.guard_primary("", cfg={})
+    err = capsys.readouterr().err
+    assert "held by" in err and OTHER in err
+    assert f"incarnation {OTHER} of frame frame-old is retired" in err
+    assert "run `bh host lease adopt tt` on this host" in err
+
+
+# ---- the refusal-path HQ read is bounded and never decides (bh-uhfec review) ---------------
+
+
+class _StalledPlane(_AuthorityPlane):
+    """An HQ authority that never answers until the test releases it (an offline remote)."""
+
+    def __init__(self):
+        super().__init__(_frame_entry("active"))
+        import threading
+
+        self.release = threading.Event()
+
+    def eligibility_authority_status(self):
+        self.reads += 1
+        self.release.wait()
+        return super().eligibility_authority_status()
+
+
+@pytest.fixture
+def fresh_backoff(monkeypatch):
+    monkeypatch.setattr(guard, "_holder_status_skip_until", 0.0)
+
+
+def test_a_stalled_hq_read_reads_as_unknown_and_never_changes_the_refusal(
+    hq, hive, this_host, data, monkeypatch, capsys, fresh_backoff
+):
+    # An injected zero deadline: the stalled read is abandoned at once, no real wait.
+    monkeypatch.setattr(guard, "HOLDER_STATUS_DEADLINE_S", 0.0)
+    data.local = WriterRow(OTHER, 3, "r")
+    plane = _StalledPlane()
+    try:
+        err = _refusal_with(monkeypatch, capsys, plane)
+        assert guard.PRIMARY_REFUSAL_MARKER in err
+        assert f"incarnation {OTHER} is unknown in the HQ authority, last seen unknown" in err
+        # The next refusal in this process skips the read entirely (one deadline, not N).
+        err = _refusal_with(monkeypatch, capsys, plane)
+        assert guard.PRIMARY_REFUSAL_MARKER in err and "is unknown in the HQ authority" in err
+        assert plane.reads == 1
+    finally:
+        plane.release.set()
+
+
+def test_the_backoff_after_a_missed_deadline_expires_on_the_clock(fresh_backoff):
+    import threading
+
+    now = [100.0]
+    stalled = threading.Event()
+    try:
+        assert (
+            guard._bounded_status(
+                stalled.wait, lambda: "unknown", deadline_s=0.0, clock=lambda: now[0]
+            )
+            == "unknown"
+        )
+        assert guard._holder_status_skip_until == 100.0 + guard.HOLDER_STATUS_BACKOFF_S
+        calls = []
+        read = lambda: calls.append(1) or "read"  # noqa: E731
+        now[0] += guard.HOLDER_STATUS_BACKOFF_S - 1
+        assert guard._bounded_status(read, lambda: "unknown", clock=lambda: now[0]) == "unknown"
+        assert calls == []  # still backing off: HQ is not read
+        now[0] += 1
+        assert guard._bounded_status(read, lambda: "unknown", clock=lambda: now[0]) == "read"
+        assert calls == [1]
+    finally:
+        stalled.set()
+
+
+def test_a_failing_hq_read_is_unknown_without_a_backoff(fresh_backoff):
+    def boom():
+        raise RuntimeError("fatal: unable to access 'https://u:tok@host/hq.git'")
+
+    assert guard._bounded_status(boom, lambda: "unknown") == "unknown"
+    assert guard._holder_status_skip_until == 0.0  # a fast failure is not a stalled HQ
+
+
+def test_the_refusal_says_the_decision_read_no_hq_but_the_message_does(
+    hq, hive, this_host, data, monkeypatch, capsys
+):
+    data.local = WriterRow(OTHER, 3, "r")
+    err = _refusal_with(monkeypatch, capsys, _AuthorityPlane(_frame_entry("active")))
+    assert "no clock and no HQ read is consulted" not in err
+    assert "alone — no clock and no HQ read" in err
+    assert "read from HQ after the decision, bounded, and never changes it" in err

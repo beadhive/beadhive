@@ -400,40 +400,47 @@ def _adopted_ctx(tmp_path) -> onboard.Ctx:
 
 
 def _fake_bootstrap(monkeypatch, server_dir, *, database_after=None, project_id="pid-1"):
-    """Stand in for `bd bootstrap`: record the metadata it was handed, then write back what
-    bd would (the database it landed in + the project id it backfilled)."""
+    """Stand in for main's replica bootstrap (`onboard._bootstrap_from_origin`, bh-pjhwe):
+    record that it ran, then write back what it leaves behind — the database the clone landed
+    in (the stamped, sanitized prefix unless `database_after` says otherwise) and the project
+    id bd backfilled. The bootstrap's own sequence (stamp, shared server, gate, footprint) is
+    main's and is tested there; adoption only adds the identity checks around it."""
     seen = {}
 
-    def mint(cmd, ctx, *, env):
-        meta = ctx.base / ".beads" / "metadata.json"
-        seeded = json.loads(meta.read_text())
-        seen.update(cmd=cmd, seeded=dict(seeded), env=env)
-        landed = database_after or seeded["dolt_database"]
+    def bootstrap(ctx, env):
+        landed = database_after or store_locator.sanitize_database_name(ctx.prefix)
+        seen.update(ran=True, env=env, prefix=ctx.prefix)
+        beads = ctx.base / ".beads"
+        beads.mkdir(parents=True, exist_ok=True)
         (server_dir / landed).mkdir(parents=True, exist_ok=True)
-        meta.write_text(json.dumps({**seeded, "dolt_database": landed, "project_id": project_id}))
+        (beads / "metadata.json").write_text(
+            json.dumps({"dolt_mode": "server", "dolt_database": landed, "project_id": project_id})
+        )
+        return landed
 
-    monkeypatch.setattr(onboard, "_run_bd_mint", mint)
-    monkeypatch.setattr(hub, "_ensure_shared_server_running", lambda base: None)
+    monkeypatch.setattr(onboard, "_bootstrap_from_origin", bootstrap)
     monkeypatch.setattr(onboard.bd_mod, "store_prefix", lambda cwd: "bc-widget")
     return seen
 
 
-def test_bootstrap_seeds_the_hives_own_database_before_bd_runs(tmp_path, monkeypatch, server_dir):
+def test_bootstrap_adopts_the_hives_own_database_through_the_replica_bootstrap(
+    tmp_path, monkeypatch, server_dir, capsys
+):
+    """bh-sfp9o.6: adoption runs main's replica bootstrap (bh-pjhwe) and then verifies the
+    store; it no longer runs its own `bd bootstrap` sequence (amended from the container's
+    seeding test, whose seed/config/exclude assertions now belong to main's bootstrap)."""
     seen = _fake_bootstrap(monkeypatch, server_dir)
     ctx = _adopted_ctx(tmp_path)
     git("init", "-q", "-b", "main", cwd=ctx.base)
 
     onboard._bootstrap_adopted(ctx, {})
 
-    assert seen["cmd"] == ["bd", "bootstrap", "--non-interactive"]
-    assert seen["env"]["BEADS_DOLT_SHARED_SERVER"] == "1"
-    assert seen["seeded"]["dolt_mode"] == "server"
-    assert seen["seeded"]["dolt_database"] == "bc_widget", "the sanitized prefix, never 'beads'"
-    assert "project_id" not in seen["seeded"], "a stale id would let bd re-map the name"
-    assert store_locator.recorded_server_database(ctx.base) == "bc_widget"
+    assert seen["ran"] and seen["prefix"] == "bc-widget"
+    assert store_locator.dolt_database(ctx.base, "") == "bc_widget", "never the generic 'beads'"
     assert (ctx.base / ".beads" / "config.yaml").read_text() == "dolt:\n    shared-server: true\n"
-    exclude = (ctx.base / ".git" / "info" / "exclude").read_text().splitlines()
-    assert "/.beads.gate.lock" in exclude, "bd's root gate lock must not dirty the checkout"
+    out = capsys.readouterr()
+    assert "adopting this hive's existing store 'bc_widget'" in out.out
+    assert "refusing" not in out.err
 
 
 def test_bootstrap_that_lands_elsewhere_fails_loudly(tmp_path, monkeypatch, server_dir, capsys):
@@ -460,7 +467,9 @@ def test_bootstrap_onto_another_stores_database_fails_loudly(
 
 
 def test_a_generic_database_name_is_refused_before_bootstrap(tmp_path, monkeypatch, server_dir):
-    monkeypatch.setattr(onboard, "_run_bd_mint", lambda *a, **k: pytest.fail("no bootstrap"))
+    monkeypatch.setattr(
+        onboard, "_bootstrap_from_origin", lambda *a, **k: pytest.fail("no bootstrap")
+    )
     ctx = _adopted_ctx(tmp_path)
     ctx.prefix = "beads"
 

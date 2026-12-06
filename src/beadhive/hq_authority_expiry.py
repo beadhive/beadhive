@@ -13,6 +13,7 @@ import importlib
 import os
 import re
 import sys
+import time
 
 from .hq_authority_ceiling import (
     AUTHORITY_MAX_DURATION_DEFAULT_S,
@@ -26,6 +27,30 @@ WARN_ENV = "BH_HQ_AUTHORITY_WARN_WITHIN"
 MIN_REMAINING_ENV = "BH_HQ_AUTHORITY_MIN_REMAINING"
 DEFAULT_WARN_WITHIN = 24 * 3600.0
 _WARNED: set[str] = set()
+
+#: How long the ambient check (no ``plane``, no ``now``: the one every eligibility check and
+#: write verb makes) reuses its last read of the authority status. One read costs about 1 s on
+#: the factory (bh-25fvb) and an intake batch takes one host check per operation; the warning is
+#: advisory, prints at most once per process anyway, and an authority whose expiry is that close
+#: is still re-read every few minutes.
+AMBIENT_RECHECK_SECONDS = 300.0
+#: Config key (``hq`` section, HOST scope) that overrides :data:`AMBIENT_RECHECK_SECONDS`; ``0``
+#: re-reads on every command. It is learned from the host config the frame lookup already loads
+#: (no extra load on the hot path), so the first read of a process uses the default.
+RECHECK_KEY = "authority_expiry_recheck_s"
+_ambient_checked_at: list[float] = []
+_ambient_recheck: list[float] = []
+
+
+def _recheck_seconds() -> float:
+    return _ambient_recheck[0] if _ambient_recheck else AMBIENT_RECHECK_SECONDS
+
+
+def _learn_recheck(hq) -> None:
+    """Adopt ``hq.authority_expiry_recheck_s`` from an already-loaded host ``hq`` section."""
+    value = (hq or {}).get(RECHECK_KEY)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        _ambient_recheck[:] = [float(value)]
 
 
 def parse_duration(value, *, name="duration") -> float:
@@ -122,6 +147,10 @@ def _config_bound(plane, crossref, policies, state) -> bool:
 
 def read_state(plane):
     """(revision, state, config_bound) for any backend, reading even an expired authority."""
+    if getattr(plane, "config_backend", None) == "api":
+        # route=api (bh-e437a): the verified authority through the HQ port, never SQL.
+        head, state, crossref, policies = plane.authority_state(allow_expired=True)
+        return head, state, _config_bound(plane, crossref, policies, state)
     if hasattr(plane, "_read") and not hasattr(plane, "_runtime_authority"):
         sha, state, _policy = plane._read(allow_expired=True)
         return sha, state, True
@@ -172,6 +201,28 @@ def authority_status(plane, *, now=None, lead=None) -> dict:
     }
 
 
+def head_signature(plane, status) -> dict:
+    """``signed`` / ``signature_status`` / ``signer_fingerprint`` for the revision `status`
+    (:func:`authority_status`) reports.
+
+    Separate from :func:`authority_status` because it is one more read, which the ambient
+    warning and doctor do not need. Never raises: a failed read is ``unavailable``, and a
+    backend with no check (Git) is ``unsupported_backend``; both are ``signed: false``.
+    """
+    from .hq_sql_signatures import signature_report
+
+    revision, state = status.get("revision"), status.get("state")
+    reader = getattr(plane, "authority_signature", None)
+    if reader is None:
+        return signature_report("unsupported_backend")
+    if not revision:
+        return signature_report("unavailable")
+    try:
+        return reader(revision, state)
+    except Exception:  # noqa: BLE001 - reporting must never claim, or fail, a signature
+        return signature_report("unavailable")
+
+
 def warning_line(status, settings_file=None, plane=None) -> str:
     if status["expires_in_s"] <= 0:
         lead = f"HQ authority {status['expires_in']}; the fleet is fenced"
@@ -211,7 +262,12 @@ def _frame_plane():
     )
 
     hq = hq_control_plane.config.load_host().get("hq", {})
-    if not (hq.get("authority_anchor") or (hq.get("sql") or {}).get("runtime")):
+    _learn_recheck(hq)
+    if not (
+        hq.get("authority_anchor")
+        or (hq.get("sql") or {}).get("runtime")
+        or hq_control_plane.host_route() == "api"  # the port's verified authority (bh-h9dn1)
+    ):
         return None
     plane = control_plane()
     if isinstance(plane, SqlControlPlane) and plane.settings.get("runtime") is None:
@@ -223,9 +279,18 @@ def warn_if_expiring(plane=None, *, now=None, stream=None, settings_file=None) -
     """Print at most one WARN line per process when expiry is inside the lead time.
 
     Never raises and never fails the caller: an unreadable authority is simply not warned about
-    here (eligibility checks and `bh doctor` already fail closed on that).
+    here (eligibility checks and `bh doctor` already fail closed on that). The ambient form (no
+    ``plane``, no ``now``) reads the status at most once per ``hq.authority_expiry_recheck_s``
+    (default :data:`AMBIENT_RECHECK_SECONDS`).
     """
+    ambient = plane is None and now is None
+    if ambient:
+        if _ambient_checked_at and time.monotonic() - _ambient_checked_at[0] < (_recheck_seconds()):
+            return None
+        _ambient_checked_at[:] = [time.monotonic()]
     try:
+        if _mode() == "trusted":
+            return None  # a trusted frame never warns (below): skip the read (bh-25fvb, ~1 s)
         if plane is None:
             plane = _frame_plane()
             if plane is None:
@@ -248,6 +313,8 @@ def warn_if_expiring(plane=None, *, now=None, stream=None, settings_file=None) -
 
 def _reset_for_tests() -> None:
     _WARNED.clear()
+    _ambient_checked_at.clear()
+    _ambient_recheck.clear()
 
 
 __all__ = [

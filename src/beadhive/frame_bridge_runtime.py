@@ -807,11 +807,18 @@ def main() -> None:
     except hq_authority_enforce.AuthorityEnforcementError as exc:
         raise SystemExit(f"\u2717 {exc}") from exc
 
-    uvicorn.run(
-        "beadhive.frame_bridge_runtime:create_application",
-        factory=True,
-        host="127.0.0.1",
-        port=8787,
-        access_log=False,
-        server_header=False,
-    )
+    from . import process_versions
+
+    # The release this bridge actually runs, for `bh doctor` / `bh host eligible` (bh-3n5p1h).
+    process_versions.record("frame-bridge")
+    try:
+        uvicorn.run(
+            "beadhive.frame_bridge_runtime:create_application",
+            factory=True,
+            host="127.0.0.1",
+            port=8787,
+            access_log=False,
+            server_header=False,
+        )
+    finally:
+        process_versions.forget("frame-bridge")

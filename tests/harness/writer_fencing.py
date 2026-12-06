@@ -30,12 +30,15 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,12 +50,14 @@ __all__ = [
     "CAS",
     "Checkpoint",
     "DOLT_CLI",
+    "DOLT_QUIET_ENV",
     "FETCH",
     "HQ",
     "INFO",
     "KINDS",
     "Cluster",
     "Frame",
+    "Template",
     "HQUnreachable",
     "Hold",
     "Pending",
@@ -60,7 +65,10 @@ __all__ = [
     "Recorder",
     "Remote",
     "Run",
+    "copy_tree",
     "pid_alive",
+    "wait_exited",
+    "port_free",
 ]
 
 DOLT_CLI = "dolt-cli"
@@ -69,9 +77,20 @@ BD_SERVER = "bd-server"
 KINDS = (DOLT_CLI, BD_EMBEDDED, BD_SERVER)
 
 DEFAULT_TIMEOUT = 180.0
+#: Remote views kept by :meth:`Remote.view` (a few rows each; LRU beyond this).
+_VIEW_CACHE_SIZE = 64
 _GATE = Path(__file__).with_name("writer_fencing_gate.py")
 _REMOTE_SUBCOMMANDS = "fetch|push|pull|ls-remote|clone|fetch-pack|send-pack"
 _PASSTHROUGH_ENV = ("LANG", "LC_ALL", "TZ", "TMPDIR")
+
+#: Env for every Dolt process a test cluster runs (bh-2zayj). After most commands the Dolt CLI
+#: forks ``dolt send-metrics`` DETACHED (its own session, reparented to init, so neither a frame
+#: agent's ``killpg`` nor its exit reaps it). That child outlives "stop every process" and
+#: ``MkdirAll``s ``$DOLT_ROOT_PATH/.dolt/eventsData`` -- writing ``config_global.json`` and
+#: ``eventsData/dolt.lock`` -- so a template restore's ``rmtree`` of the cluster root raced it:
+#: ENOTEMPTY on ``frames/<id>`` once it recreated ``frames/<id>/home``. ``metrics.disabled`` in
+#: the global config does NOT stop the fork (Dolt 2.3.5); ``DOLT_DISABLE_EVENT_FLUSH`` does.
+DOLT_QUIET_ENV = {"DOLT_DISABLE_EVENT_FLUSH": "1"}
 
 
 # --------------------------------------------------------------------------------------------
@@ -267,7 +286,9 @@ class Remote:
         self.git_url = f"file://{self.path}"
         self._observer = root / "observer"
         self._env: dict[str, str] = {}
-        self._cache: tuple[tuple, dict] | None = None
+        #: ``view`` results by ``(refs/dolt/data commit, tables)``. Content-addressed, so it stays
+        #: valid across a template restore (bh-1ikc0): the restored remote is at the boot head.
+        self._cache: OrderedDict[tuple, dict] = OrderedDict()
 
     def head(self) -> str | None:
         """The ``refs/dolt/data`` commit on the remote — changes on every successful data push."""
@@ -304,12 +325,14 @@ class Remote:
     def view(self, tables: Sequence[str] = ("bh_writer",)) -> dict:
         """``{"head", "main", "tables": {name: rows | None}}`` of remote ``main``.
 
-        Cached by remote head, so a snapshot of an unchanged remote costs one ``rev-parse``.
+        Cached by remote head, so a snapshot of an unchanged remote -- or of one a template
+        restore moved back to a head already seen -- costs one ``rev-parse``.
         """
         head = self.head()
         key = (head, tuple(tables))
-        if self._cache is not None and self._cache[0] == key:
-            return self._cache[1]
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            return self._cache[key]
         fetched = self._dolt("fetch", "origin")
         if fetched.returncode:
             raise AssertionError(f"observer fetch failed: {fetched.stdout}{fetched.stderr}")
@@ -336,7 +359,9 @@ class Remote:
                 for name in tables
             },
         }
-        self._cache = (key, view)
+        self._cache[key] = view
+        while len(self._cache) > _VIEW_CACHE_SIZE:
+            self._cache.popitem(last=False)
         return view
 
 
@@ -449,6 +474,9 @@ class Frame:
                     "user.name": self.name,
                     "user.email": f"{self.name}@frames.invalid",
                     "metrics.disabled": "true",
+                    # bd's `dolt start` runs `dolt version` (archive-level probe), which
+                    # otherwise waits ~5 s on the latest-release query (bh-1ikc0)
+                    "versioncheck.disabled": "true",
                 }
             )
         )
@@ -487,6 +515,7 @@ class Frame:
             "GIT_TERMINAL_PROMPT": "0",
             "BD_NON_INTERACTIVE": "1",
             "BEADS_ACTOR": self.name,
+            **DOLT_QUIET_ENV,
             **{k: os.environ[k] for k in _PASSTHROUGH_ENV if k in os.environ},
         }
         if self.kind == BD_SERVER:
@@ -655,8 +684,9 @@ class Frame:
         for pid in victims:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGKILL)
+        unwatched = wait_exited(victims, 10)
         deadline = time.monotonic() + 10
-        while any(pid_alive(pid) for pid in victims) and time.monotonic() < deadline:
+        while any(pid_alive(pid) for pid in unwatched) and time.monotonic() < deadline:
             time.sleep(0.02)
         if self._conn is not None:
             self._conn.close()
@@ -697,6 +727,25 @@ class Frame:
             reap_dolt_server(self.server_dir)
         self._proc = self._conn = None
 
+    def rebind_port(self, port: int) -> None:
+        """Move a STOPPED ``bd-server`` frame to ``port`` (bh-i970d): rewrite bd's on-disk
+        listener config and the ``BEADS_DOLT_SERVER_PORT`` bd reads at ``bd dolt start``."""
+        config = self.server_dir / "dolt-server-config.yaml"
+        if config.is_file():
+            config.write_text(
+                re.sub(r"(?m)^(\s+port:\s*)\d+\s*$", rf"\g<1>{port}", config.read_text())
+            )
+        (self.server_dir / "dolt-server.port").unlink(missing_ok=True)
+        self.port = port
+        self.env["BEADS_DOLT_SERVER_PORT"] = str(port)
+
+    def start_server(self) -> Pending:
+        """``bd dolt start`` on the frame's own port, rebinding first when another process took
+        that port while the frame was stopped. See :meth:`Cluster.start_processes`."""
+        if self.port is None or not port_free(self.port):
+            self.rebind_port(_free_port())
+        return self.spawn("bd", "dolt", "start")
+
     def guard(self, tables: Sequence[str] = ()) -> dict:
         """Fixture-side fault state, plus local ``tables`` rows when the frame is idle."""
         state = {
@@ -726,6 +775,96 @@ def pid_alive(pid: int) -> bool:
         stat = Path(f"/proc/{pid}/stat").read_text()
         return stat.rsplit(")", 1)[1].split()[0] != "Z"
     return True
+
+
+def wait_exited(pids: Sequence[int], timeout: float) -> list[int]:
+    """Block until every one of ``pids`` has FULLY exited, or ``timeout`` passes; return the pids
+    it could not watch (no ``pidfd_open``: not Linux), for the caller's :func:`pid_alive` poll.
+
+    Fully, not "zombie": a multithreaded process's leader turns ``Z`` as soon as its main thread
+    exits, while its other threads still hold the shared file table -- a killed Go ``dolt
+    sql-server`` showed ``Z`` with its listening socket still bound (bh-1ikc0). A pidfd polls
+    readable only once the whole thread group is gone, so no sleep is involved."""
+    if not hasattr(os, "pidfd_open"):
+        return list(pids)
+    import select
+
+    poller, fds, unwatched = select.poll(), [], []
+    try:
+        for pid in pids:
+            try:
+                fd = os.pidfd_open(pid)
+            except OSError:  # ESRCH, or EINVAL for a pid already reaped: gone unless it is not
+                if pid_alive(pid):
+                    unwatched.append(pid)
+                continue
+            fds.append(fd)
+            poller.register(fd, select.POLLIN)
+        deadline = time.monotonic() + timeout
+        left = len(fds)
+        while left and (remaining := deadline - time.monotonic()) > 0:
+            for fd, _ in poller.poll(remaining * 1000):
+                poller.unregister(fd)
+                left -= 1
+    finally:
+        for fd in fds:
+            os.close(fd)
+    return unwatched
+
+
+def port_free(port: int) -> bool:
+    """Whether a listener could bind ``127.0.0.1:port`` right now."""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def copy_tree(src: Path, dst: Path) -> None:
+    """``cp -a --reflink=auto``: a reflink clone where the filesystem supports one (btrfs, XFS
+    with reflink), else a byte copy -- ~0.04 s for a ~9 MB cluster on tmpfs or ext4 (bh-jk4mn
+    Evidence 15). The macOS ``clonefile`` adapter is not needed at this size."""
+    flags = ["-a", "--reflink=auto"] if sys.platform != "darwin" else ["-a"]
+    res = subprocess.run(["cp", *flags, str(src), str(dst)], capture_output=True, text=True)
+    if res.returncode:
+        raise AssertionError(f"copy {src} -> {dst} failed: {res.stderr}")
+
+
+class Template:
+    """A stopped-cluster template of ``root`` at a sibling path (bh-jk4mn Mechanism C).
+
+    Restoring copies the template back over the SAME absolute path: the remote URL, the frame
+    git shims, bd's server config and SqlHQ's ``server.yaml`` all embed absolute paths
+    (bh-jk4mn Evidence 16). Everything on disk -- remote refs, ignored tables, users and grants,
+    ``SET PERSIST``, bd's plain files, fixture controls -- comes back by construction, with no
+    code per state class. The caller stops every process first and restarts them after.
+    """
+
+    def __init__(self, root: Path, path: Path | None = None):
+        self.root = root
+        self.path = path or root.with_name(root.name + ".template")
+
+    def capture(self) -> None:
+        if self.path.exists():
+            shutil.rmtree(self.path)
+        copy_tree(self.root, self.path)
+
+    def restore(self, timings: dict[str, float] | None = None) -> None:
+        timings = {} if timings is None else timings
+        started = time.monotonic()
+        if self.root.exists():
+            shutil.rmtree(self.root)
+        timings["rm"] = round(time.monotonic() - started, 3)
+        started = time.monotonic()
+        copy_tree(self.path, self.root)
+        timings["copy"] = round(time.monotonic() - started, 3)
+
+    def discard(self) -> None:
+        shutil.rmtree(self.path, ignore_errors=True)
 
 
 def _kill_tree(pid: int) -> None:
@@ -834,6 +973,7 @@ class Cluster:
                     "user.name": "observer",
                     "user.email": "observer@frames.invalid",
                     "metrics.disabled": "true",
+                    "versioncheck.disabled": "true",
                 }
             )
         )
@@ -842,6 +982,7 @@ class Cluster:
             "HOME": str(home),
             "DOLT_ROOT_PATH": str(home),
             "GIT_CONFIG_NOSYSTEM": "1",
+            **DOLT_QUIET_ENV,
         }
 
     def _seed_remote(self) -> None:
@@ -954,6 +1095,93 @@ class Cluster:
                 frame.sql(f"call dolt_reset('--hard', '{target}')").check()
             else:
                 frame.dolt("reset", "--hard", target).check()
+
+    # -- template rewind (bh-i970d, bh-jk4mn Mechanism C) ---------------------------------
+    def stop_processes(self, *, discard: bool = False) -> None:
+        """Stop every frame (agent, bd's sql-server) in parallel; the files stay.
+
+        ``discard=True`` is the pool's park (bh-1ikc0): the files are about to be replaced by a
+        template copy, so nothing on disk needs flushing. Each frame is SIGKILLed like a host
+        crash (:meth:`Frame.kill`, which waits until every victim is gone) instead of ``bd dolt
+        stop``'s working-set flush plus graceful shutdown (~0.65 s per server frame), and an
+        in-flight command is killed rather than awaited."""
+        if discard:
+            with ThreadPoolExecutor(len(self.frames)) as pool:
+                list(pool.map(lambda f: f.kill(), self.frames.values()))
+            return
+        for frame in self.frames.values():
+            with contextlib.suppress(Exception):
+                if frame._pending is not None and frame.alive:
+                    frame._pending.result(30)
+            frame.heal()
+        with ThreadPoolExecutor(len(self.frames)) as pool:
+            list(pool.map(lambda f: f.stop(), self.frames.values()))
+
+    def start_processes(self) -> None:
+        """Start every frame's agent and, in parallel, every ``bd-server`` frame's server --
+        on its recorded port, or a fresh one when that port was taken meanwhile."""
+        for frame in self.frames.values():
+            for sub in ("holds", "held", "arrived"):
+                for path in (frame.ctl / sub).iterdir():
+                    path.unlink(missing_ok=True)
+            frame._start_agent()
+        servers = [f for f in self.frames.values() if f.kind == BD_SERVER]
+        starts = [(f, f.start_server()) for f in servers]
+        for frame, pending in starts:
+            if pending.result().ok:
+                continue
+            # lost a bind race after the free-port check: move once more and retry
+            from harness.world import reap_dolt_server
+
+            reap_dolt_server(frame.server_dir)
+            frame.rebind_port(_free_port())
+            frame.bd("dolt", "start").check()
+
+    def reset_caches(self) -> None:
+        """Python-side state the template cannot carry (bh-jk4mn inventory row 25). The remote
+        view cache is kept: it is keyed by the remote's content hash (bh-1ikc0)."""
+        cut = getattr(self.hq, "_cut", None)
+        if cut is not None:
+            cut.clear()
+        for frame in self.frames.values():
+            frame._pending = None
+
+    def snapshot(self, template: Path | None = None) -> Template:
+        """Capture a stopped-cluster template of ``root`` and restart; :meth:`restore` returns
+        here. Take it with every frame idle, after install/provisioning."""
+        self.stop_processes()
+        self._template = Template(self.root, template)
+        self._template.capture()
+        self._saved_env = {n: (dict(f.env), f.port) for n, f in self.frames.items()}
+        self.start_processes()
+        self.reset_caches()
+        return self._template
+
+    def restore(self) -> dict[str, float]:
+        """Rewind to :meth:`snapshot`: stop, copy the template back over ``root``, restart.
+        Returns the phase timings (seconds)."""
+        template = getattr(self, "_template", None)
+        if template is None:
+            raise RuntimeError("restore() without snapshot()")
+        timings: dict[str, float] = {}
+        started = time.monotonic()
+        with self._timed_into(timings, "stop"):
+            self.stop_processes(discard=True)  # the copy below replaces every file
+        template.restore(timings)
+        for name, (env, port) in self._saved_env.items():
+            self.frames[name].env, self.frames[name].port = dict(env), port
+        with self._timed_into(timings, "start"):
+            self.start_processes()
+        self.reset_caches()
+        timings["total"] = round(time.monotonic() - started, 3)
+        return timings
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _timed_into(into: dict[str, float], label: str) -> Iterator[None]:
+        started = time.monotonic()
+        yield
+        into[label] = round(time.monotonic() - started, 3)
 
     def close(self) -> None:
         for frame in self.frames.values():

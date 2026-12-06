@@ -1,0 +1,30 @@
+{
+ "dialects": {
+  "https://json-schema.org/draft/2020-12/schema": 764,
+  "https://raw.githubusercontent.com/beadhive/beadhive/main/docs/schemas/report-channel.schema.json": 1
+ },
+ "disagreements": [
+  {
+   "path": "docs/schemas/report-channel.example.json",
+   "python_error": null,
+   "python_ok": true,
+   "rust_compile_ok": false,
+   "rust_error": "Resource 'https://raw.githubusercontent.com/beadhive/beadhive/main/docs/schemas/report-channel.schema.json' is not present in a registry and retrieving it failed: `resolve-http` feature or a custom resolver is required to resolve external schemas via HTTP",
+   "rust_meta_ok": false
+  }
+ ],
+ "python_ok": 765,
+ "rust_compile_ok": 764,
+ "rust_failures": [
+  {
+   "path": "docs/schemas/report-channel.example.json",
+   "python_error": null,
+   "python_ok": true,
+   "rust_compile_ok": false,
+   "rust_error": "Resource 'https://raw.githubusercontent.com/beadhive/beadhive/main/docs/schemas/report-channel.schema.json' is not present in a registry and retrieving it failed: `resolve-http` feature or a custom resolver is required to resolve external schemas via HTTP",
+   "rust_meta_ok": false
+  }
+ ],
+ "rust_meta_ok": 764,
+ "schemas": 765
+}

@@ -664,6 +664,8 @@ def test_adopt_without_hive_policy_never_moves_the_fence(tmp_path, monkeypatch):
     hive = tmp_path / "hive"
     (hive / ".git").mkdir(parents=True)
     monkeypatch.setattr("beadhive.frame_eligibility.require_eligible", lambda *a, **k: None)
+    # the local-only catalog read fails closed; this test has no catalog (bh-sj2bf)
+    monkeypatch.setattr("beadhive.frame_eligibility.local_only_lease_refusal", lambda *a, **k: None)
     monkeypatch.setattr(
         host_fence, "read_fence", lambda *a, **k: ("sha21", EpochFence(21, "host-a"))
     )
@@ -877,3 +879,54 @@ def test_switched_dual_write_holder_uses_session_and_verified_proposal(tmp_path)
     ):
         plane, _ = _plane(a, fence=EpochFence(22, "host-a"), rows=[row], session=bad)
         assert plane.read_hive_lease("ah", holder_identity="host-a") is None
+
+
+# ---- bh-2chzr: a grant left on an old config revision -----------------------------------
+
+
+def test_require_hive_policy_names_the_grant_rebind_when_revisions_differ(tmp_path):
+    a = _frame(tmp_path)
+    a.record["authority"]["config_revision"] = "3fhtuca3"
+    plane, _ = _plane(a, fence=None)
+    with pytest.raises(ControlPlaneError) as caught:
+        plane.require_hive_policy("ah")
+    message = str(caught.value)
+    assert "not bound to this frame's active grant" in message
+    assert "desired-1" in message and "3fhtuca3" in message
+    assert "bh hq authority rebind --frame frame-a" in message
+
+
+def test_hive_policy_binding_reports_self_and_another_frame(tmp_path):
+    a = _frame(tmp_path)
+    b = _frame(tmp_path, "b", "host-b")
+    b.record["authority"]["config_revision"] = "3fhtuca3"
+    plane, _ = _plane(a, fence=None)
+    state = {"frames": {"frame-a": {"active": a.record}, "frame-b": {"active": b.record}}}
+    composite = plane._runtime_authority().read_frame_composite
+
+    def with_state(**kwargs):
+        result = composite(**kwargs)
+        return (result[0], state, *result[2:])
+
+    plane._runtime_authority = lambda: SimpleNamespace(read_frame_composite=with_state)
+    mine = plane.hive_policy_binding("ah")
+    assert mine["bound"] and mine["frame_id"] == "frame-a"
+    other = plane.hive_policy_binding("ah", holder_identity="host-b")
+    assert not other["bound"]
+    assert (other["frame_id"], other["slot"]) == ("frame-b", "active")
+    assert (other["policy_config_revision"], other["grant_config_revision"]) == (
+        "desired-1",
+        "3fhtuca3",
+    )
+    assert other["repair"].startswith("bh hq authority rebind --frame frame-b")
+    # bh-hdx4c7: on the direct-SQL route the repair needs the SQL-only opt-in, or an api host.
+    caveat = other["repair_caveat"]
+    assert "BH_HQ_REBIND_SQL_ONLY_FLEET=1" in caveat and "bh-hdx4c7" in caveat
+    assert "move to hq.route: api later only against hq-service v0.1.9 or later" in caveat
+    assert "hq.route: api operator host" in caveat and "hq-authn.json" in caveat
+    # bh-fkuzyn: v0.1.9 keeps the principal (no Gateway change); only v0.1.8 needs a re-point.
+    assert "v0.1.9 or later (bh-hq-2n6v) keeps the frame's principal" in caveat
+    assert "bh 0.44.2 or later (bh-fkuzyn)" in caveat
+    assert "v0.1.8 (bh-hq-c9s) renames it" in caveat
+    with pytest.raises(ControlPlaneError, match="no unique current grant"):
+        plane.hive_policy_binding("ah", holder_identity="host-z")

@@ -23,16 +23,27 @@ frame) with the product ``fence_audit`` history check on:
   races to one primary, the primary dies, the director places the standby, whose adopt reclaims
   the dead primary's claims by backup (M14 D5a) and leaves the executors' live claims untouched;
   the executors re-point and keep claiming: 0 double wins.
+* ``test_branch_role_frame_*`` — the branch path (``bh-sieai`` R2, moved from the retired
+  ``bh-jbb6r`` s8): a frame with the product guard's ``branch`` role publishes to a
+  frame-private data ref and its edits reach ``main`` only through the primary's deliberate
+  ``bh: merge frame/...`` merge.
+* ``test_invariant_checker_*`` — the negative control (moved from ``bh-jbb6r``): a stale write
+  forced past the fence is flagged by every invariant that should see it.
 * ``test_m13_*`` — option A's grant shape (bh-uhx2r, M13 amendment): excess grants are a
   conformance finding; table-scoped grants refuse E2's stale-write steps and E3's
   ``bh_local_ident`` rewrite in Dolt; an in-flight forwarded write is refused across the
   demoted primary's divert reset (E5), never acknowledged and dropped; an injected re-stamped
   late write is reported by ``fence_audit``'s history check.
-* ``test_sender_stall_*`` — the Φ3 soak check for O4: a session sender stalls longer than the
-  session TTL (see ``docs/HQ.md`` "Soak check: sender stall").
+
+The Φ3 soak check for O4 (a session sender stalls longer than the session TTL, ``docs/HQ.md``
+"Soak check: sender stall") is timing protocol, so it runs on the HQ storage port's fake with
+an injected clock in ``tests/test_sender_stall_protocol.py`` (bh-utvyj).
 
 Private scratch Dolt/git only: every server, data dir, ``HOME`` and ``DOLT_ROOT_PATH`` is under
-``tmp_path``. ``BH_M10_SEEDS=0,1,…`` widens the seeded run (the soak runs it outside the gate).
+pytest's temp root. The cut-over product worlds are pooled per composition by ``rewound_custom``
+(bh-jvgj6): built and cut over once per worker, then rewound from a stopped-cluster template
+before each later test; what a test leaves under ``tmp_path`` (executors, backup remotes) is its
+own. ``BH_M10_SEEDS=0,1,…`` widens the seeded run (the soak runs it outside the gate).
 """
 
 from __future__ import annotations
@@ -44,7 +55,6 @@ import os
 import random
 import shutil
 import threading
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -58,8 +68,8 @@ from beadhive import fence_orphan as fo
 from beadhive import fence_schema as fs
 from beadhive import hive_forward, work_backup
 from beadhive import writer_adopt as wa
-from beadhive.failover_observer import FailoverObserver, session_table, sql_session_staleness
-from beadhive.hq_sql_session import LivenessPolicy, SessionRenewer
+from beadhive_hq_storage import Confirmed, NotConfirmed, new_operation_id, require_capability
+from beadhive_hq_storage_dolt import DoltMerge
 from harness import composed_fence as cf
 from harness.writer_fencing import BD_EMBEDDED, BD_SERVER, DOLT_CLI, Cluster, Run
 from test_failover_reclaim_int import (
@@ -72,11 +82,6 @@ from test_failover_reclaim_int import (
 )
 from test_fence_cutover_int import _HQ, _legacy_state, _node, _ref_port, _set_ref
 from test_hive_forward_int import _bd, _client_env, _git_init, _write
-from test_hq_sql_session_int import DB as SESSION_DB
-from test_hq_sql_session_int import _eligibility as _session_eligibility
-from test_hq_sql_session_int import _frame as _session_frame
-from test_hq_sql_session_int import _provisioned as _session_provisioned
-from test_hq_sql_session_int import _server as _session_server
 
 pytestmark = [
     pytest.mark.integration,
@@ -116,6 +121,31 @@ class ProductWorld(cf.World):
         rows = self.cluster.remote.view(("bh_writer",))["tables"]["bh_writer"]
         return rows[0]["frame"]
 
+    # -- pooled by ``rewound_custom`` (bh-jvgj6): the cut-over cluster is the template --------
+    # HQ is the cluster's own stand-in (files under the cluster root), so the cluster's
+    # template rewinds everything; what a test is judged by is reset alongside it.
+    @property
+    def _template(self):
+        return getattr(self.cluster, "_template", None)
+
+    def _judged_afresh(self) -> None:
+        self.acknowledged, self.forwarded, self.backups, self.dead = [], [], {}, []
+        self.backup_remote = None
+        self.moves = cf.MoveLog(self.cluster)
+
+    def stop_processes(self, *, discard: bool = False) -> None:
+        self.cluster.stop_processes(discard=discard)
+
+    def snapshot(self):
+        template = self.cluster.snapshot()
+        self._judged_afresh()
+        return template
+
+    def restore(self) -> dict[str, float]:
+        timings = self.cluster.restore()
+        self._judged_afresh()
+        return timings
+
 
 @contextlib.contextmanager
 def product_world(root: Path, frames, *, holder: str):
@@ -148,17 +178,29 @@ def product_world(root: Path, frames, *, holder: str):
                 others_published=False,
             )
             assert replica.replica and replica.provisioned, replica
-        yield ProductWorld(cluster, cluster.hq, cf.MoveLog(cluster))
+        yield ProductWorld(cluster, cluster.hq, cf.MoveLog(cluster), root=root)
 
 
 def _take(world: ProductWorld, name: str, *, reclaim=None) -> wa.Step2Result:
     """The director places ``name``; ``name`` runs the product adopt step 2 to completion."""
     placed = world.hq.place(name)
     result = wa.run_step2(
-        world.node(name), _HQ(world.cluster), frame=name, epoch=placed.epoch, reclaim=reclaim
+        world.node(name),
+        _HQ(world.cluster),
+        prefix=world.cluster.prefix,
+        frame=name,
+        epoch=placed.epoch,
+        reclaim=reclaim,
     )
     world.moves.observe("adopt", name)
     assert result.landed, result
+    # bh-jhgum: the bump's witness is found on the remote head through the port, on the
+    # embedded (Dolt CLI) and server (bd) engines alike; another frame's name never confirms it.
+    node = world.node(name)
+    assert isinstance(node.lookup_bump(name, placed.epoch, operation=new_operation_id()), Confirmed)
+    assert isinstance(
+        node.lookup_bump("not-" + name, placed.epoch, operation=new_operation_id()), NotConfirmed
+    )
     return result
 
 
@@ -171,7 +213,7 @@ def _managed_push(world: ProductWorld, name: str) -> tuple[str, fo.DivertOutcome
     if out.superseded:
         world.moves.observe("divert", name)
         return "diverted", out
-    ok = node.push()
+    ok = require_capability(node, DoltMerge).publish()
     world.moves.observe("managed_push", name)
     return ("pushed" if ok else "rejected"), out
 
@@ -361,7 +403,13 @@ class _ProductDriver:
         assert any(f.startswith("placement_ahead") for f in status.findings()), status.findings()
         ahead = cf.check_invariants(self.world)
         assert not ahead["ok"] and "audit" in ahead["violations"], ahead["violations"]
-        rolled = wa.run_step2(node, _HQ(self.world.cluster), frame=name, epoch=placed.epoch)
+        rolled = wa.run_step2(
+            node,
+            _HQ(self.world.cluster),
+            prefix=self.world.cluster.prefix,
+            frame=name,
+            epoch=placed.epoch,
+        )
         self.world.moves.observe("roll_forward", name)
         assert rolled.landed, rolled
         self.record("legacy_adopt", frame=name, epoch=placed.epoch, refused_write=True)
@@ -407,15 +455,15 @@ class _ProductDriver:
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_fixed_seed_product_interleavings_hold_every_invariant(tmp_path, seed):
+def test_fixed_seed_product_interleavings_hold_every_invariant(rewound_custom, seed):
     frames = [("a", BD_EMBEDDED), ("b", BD_EMBEDDED), ("c", DOLT_CLI)]
-    with product_world(tmp_path, frames, holder="a") as world:
-        schedule = _ProductDriver(world, seed).run()
-        kinds = {e["event"] for e in schedule.events}
-        assert set(_ProductDriver.MIXED_VERSION) <= kinds, schedule.events
-        result = _clean(world)
-        print("BH_M10", json.dumps({"seed": seed, "events": schedule.events}, default=str))
-        assert result["product_audit"]["cut_over"]
+    world = rewound_custom(product_world, frames, holder="a")
+    schedule = _ProductDriver(world, seed).run()
+    kinds = {e["event"] for e in schedule.events}
+    assert set(_ProductDriver.MIXED_VERSION) <= kinds, schedule.events
+    result = _clean(world)
+    print("BH_M10", json.dumps({"seed": seed, "events": schedule.events}, default=str))
+    assert result["product_audit"]["cut_over"]
 
 
 # =============================================================================================
@@ -544,128 +592,212 @@ def _assignee(admin: hive_forward.DbapiSql, bead: str) -> tuple[str, str]:
 
 @pytest.mark.dolt_server
 def test_multi_executor_forwarding_survives_primary_failover_with_backup_reclaim(
-    tmp_path, monkeypatch
+    tmp_path, rewound_custom, monkeypatch
 ):
     monkeypatch.setenv(hive_forward.PASSWORD_ENV, PW)
     bare, work, hive_clone = _backup_remote(tmp_path)
     frames = [("p", BD_SERVER), ("q", BD_SERVER)]
-    with product_world(tmp_path, frames, holder="p") as world:
-        world.backup_remote = bare
-        p, q = world["p"], world["q"]
-        for key, value in (("bh.pairing.enabled", "true"), ("bh.reclaim.failover.mode", "apply")):
-            p.bd("config", "set", key, value).check()
-        admin_p = _provision(p, "e1", "e2", "e3")
-        admin_q = _provision(q, "e1", "e2", "e3")
-        e0 = world.hq.placement().epoch
-        executors = [Executor(tmp_path / "exec", n, {"p": p, "q": q}) for n in ("e1", "e2")]
-        for ex in executors:
-            marker = ex.repoint(("p", e0))
-            assert marker is not None and marker.state == "forwarding", marker
+    world = rewound_custom(product_world, frames, holder="p")
+    world.backup_remote = bare
+    p, q = world["p"], world["q"]
+    for key, value in (("bh.pairing.enabled", "true"), ("bh.reclaim.failover.mode", "apply")):
+        p.bd("config", "set", key, value).check()
+    admin_p = _provision(p, "e1", "e2", "e3")
+    admin_q = _provision(q, "e1", "e2", "e3")
+    e0 = world.hq.placement().epoch
+    executors = [Executor(tmp_path / "exec", n, {"p": p, "q": q}) for n in ("e1", "e2")]
+    for ex in executors:
+        marker = ex.repoint(("p", e0))
+        assert marker is not None and marker.state == "forwarding", marker
 
-        # ---- executors race claims through the primary; the winner labels its claim ------
-        live: dict[str, str] = {}  # bead -> the winning actor (an executor's live claim)
-        for i in range(3):
-            bead = executors[i % 2].create(world, f"m10-race-{i}")
-            codes = _race(executors, bead)
-            winners = [a for a, rc in codes.items() if rc == 0]
-            assert len(winners) == 1, codes
-            assert _assignee(admin_p, bead) == ("in_progress", winners[0])
-            owner = next(ex for ex in executors if winners[0].startswith(f"{ex.name}/"))
-            assert owner.bd("label", "add", bead, f"claim-frame:{owner.name}").returncode == 0
-            live[bead] = winners[0]
+    # ---- executors race claims through the primary; the winner labels its claim ------
+    live: dict[str, str] = {}  # bead -> the winning actor (an executor's live claim)
+    for i in range(3):
+        bead = executors[i % 2].create(world, f"m10-race-{i}")
+        codes = _race(executors, bead)
+        winners = [a for a, rc in codes.items() if rc == 0]
+        assert len(winners) == 1, codes
+        assert _assignee(admin_p, bead) == ("in_progress", winners[0])
+        owner = next(ex for ex in executors if winners[0].startswith(f"{ex.name}/"))
+        assert owner.bd("label", "add", bead, f"claim-frame:{owner.name}").returncode == 0
+        live[bead] = winners[0]
 
-        # ---- the primary's own claims: backed up, unbacked, submitted (M14 pairing) ------
-        backed = _claim(p, "m10-backed", "claim-frame:p")
-        unbacked = _claim(p, "m10-unbacked", "claim-frame:p")
-        submitted = _claim(p, "m10-submitted", "claim-frame:p", "review:pending")
+    # ---- the primary's own claims: backed up, unbacked, submitted (M14 pairing) ------
+    backed = _claim(p, "m10-backed", "claim-frame:p")
+    unbacked = _claim(p, "m10-unbacked", "claim-frame:p")
+    submitted = _claim(p, "m10-submitted", "claim-frame:p", "review:pending")
+    assert _managed_push(world, "p")[0] == "pushed"
+    world.backups[backed] = (
+        work_backup.backup_ref(backed, "p"),
+        _push_backup(work, backed, "p", with_work=True),
+    )
+    _push_backup(work, unbacked, "p", with_work=False)  # tip already in base: no work
+    _push_backup(work, submitted, "p", with_work=True)
+    # acknowledged to an executor after the last push: it rides p's working set
+    executors[0].create(world, "m10-after-last-push")
+    before = {b: (_remote_issue(world, b), _remote_labels(world, b)) for b in live}
+
+    # ---- the primary dies; the director places q; q's adopt reclaims by backup -------
+    p.kill()
+    world.dead.append("p")
+    hook = fr.FailoverReclaim(
+        world.node("q"), fr.GitBackupProbe(hive_clone, default_remote=str(bare))
+    )
+    result = _take(world, "q", reclaim=hook)
+    outcomes = {r.bead: r.outcome for r in result.reclaim.rows}
+    assert outcomes == {
+        backed: fr.Outcome.RESUMABLE,
+        unbacked: fr.Outcome.REWOUND,
+        submitted: fr.Outcome.SUBMITTED,
+        **{b: fr.Outcome.OTHER_FRAME for b in live},
+    }, outcomes
+    assert _remote_issue(world, unbacked) == {
+        "status": "open",
+        "assignee": "",
+        "started_at": None,
+    }
+    assert _remote_labels(world, backed) == ["recovery:resumable"]
+    assert _remote_issue(world, submitted)["status"] == "in_progress"
+    # The surviving executors' live claims are untouched by the reclaim.
+    assert {b: (_remote_issue(world, b), _remote_labels(world, b)) for b in live} == before
+    for bead in (backed, unbacked):
+        [comment] = _remote_comments(world, bead)
+        assert "dead frame p" in comment["text"]
+
+    # ---- the executors re-point to q and keep claiming: 0 double wins ----------------
+    e1 = result.epoch
+    for ex in executors:
+        marker = ex.repoint(("q", e1))
+        assert marker.state == "forwarding" and marker.frame == "q", marker
+    for bead, winner in list(live.items())[:1]:  # a held claim is never won by another
+        codes = _race(executors, bead)
+        # bd's claim is idempotent for its holder; every other racer is refused
+        assert {a for a, rc in codes.items() if rc == 0} <= {winner}, (winner, codes)
+        assert _assignee(admin_q, bead) == ("in_progress", winner)
+    for i in range(2):
+        bead = executors[i].create(world, f"m10-after-failover-{i}")
+        codes = _race(executors, bead)
+        winners = [a for a, rc in codes.items() if rc == 0]
+        assert len(winners) == 1, codes
+        assert _assignee(admin_q, bead) == ("in_progress", winners[0])
+    resumed = _race(executors, backed)  # the resumable bead is claimable again, once
+    assert len([a for a, rc in resumed.items() if rc == 0]) == 1, resumed
+
+    # ---- the dead primary returns: its managed rejoin diverts, it fails closed -------
+    p.restart()
+    stale = Executor(tmp_path / "exec", "e3", {"p": p, "q": q})
+    hive_forward.point(
+        stale.ws,
+        hive_forward.ForwardTarget("p", e0, stale.endpoints["p"]),
+        prefix=DB,
+        self_frame="e3",
+        endpoints=stale.endpoints,
+    )  # a stale cache that still names p
+    outcome, divert = _managed_push(world, "p")
+    assert outcome == "diverted" and divert.branch, divert
+    refused = stale.repoint(("p", e0))
+    assert refused.state == "refused" and "demoted primary" in refused.reason, refused
+    hive_forward.point(
+        stale.ws,
+        hive_forward.ForwardTarget("p", e0, stale.endpoints["p"]),
+        prefix=DB,
+        self_frame="e3",
+        endpoints=stale.endpoints,
+    )  # bypass the preflight: p's own guard refuses
+    _refused(stale.bd("create", "--title", "m10-to-demoted", "-t", "task"), fs.GUARD_REFUSAL)
+
+    # ---- q merges p's orphan: the late forwarded write is not lost --------------------
+    merged = fo.merge_orphan(world.node("q"), divert.branch, frame="q")
+    assert not merged.already
+    assert _managed_push(world, "q")[0] == "pushed"
+    assert {"m10-after-last-push", "m10-after-failover-0"} <= _titles(world)
+    admin_p.connection.close()
+    admin_q.connection.close()
+    _clean(world)
+
+
+# =============================================================================================
+# The branch path (bh-sieai R2): a branch-role frame's edits merge through the primary
+# =============================================================================================
+
+
+@pytest.mark.dolt_server
+def test_branch_role_frame_edits_reach_main_only_through_the_primarys_merge(rewound_custom):
+    """Moved from the retired ``bh-jbb6r`` s8 (its forward-claim half lives in
+    ``test_hive_forward_int`` and the multi-executor test above). ``q`` is provisioned with the
+    product guard's ``branch`` role: its local ``main`` is a staging branch it publishes to a
+    frame-private data ref, so even its raw push never moves remote ``main``. The primary ``p``
+    merges it deliberately (``bh: merge frame/...``), and every invariant holds, the product
+    history check included."""
+    frames = [("q", BD_EMBEDDED), ("p", BD_SERVER)]  # an embedded frame founds the fixture
+    world = rewound_custom(product_world, frames, holder="p")
+    p, q = world["p"], world["q"]
+    assert world.writer() == "p"
+    made = p.bd("create", "--title", "branch-target", "-t", "task", "--json")
+    made.check()
+    created = json.loads(made.stdout)
+    bead = created["id"] if isinstance(created, dict) else created[0]["id"]
+    assert _managed_push(world, "p")[0] == "pushed"
+
+    world.node("q").provision_ident("q", role="branch")
+    assert world.node("q").ident() == ("q", "branch")
+    url = world.cluster.remote.url
+    q.dolt("remote", "add", "--ref", "refs/dolt/frame/q", "branchout", url).check()
+    # The trailing slash is load-bearing: the Dolt 2.3.5 sql-server reuses its open remote
+    # for an identical URL and ignores the new remote's --ref, so fetching `frame-q` with
+    # the same URL as origin silently re-reads refs/dolt/data (bh-jbb6r E8).
+    p.bd(
+        "sql", f"CALL DOLT_REMOTE('add', '--ref', 'refs/dolt/frame/q', 'frame-q', '{url}/')"
+    ).check()
+    for i in range(2):
+        q.pull().check()
+        main_before = world.cluster.remote.view(("bh_writer",))["main"]
+        q.bd("label", "add", bead, f"branch-{i}").check()  # not the writer: branch role
+        q.bd("comment", bead, f"branch-comment-{i}").check()
+        q.dolt("push", "--force", "branchout", "main").check()
+        assert world.cluster.remote.view(("bh_writer",))["main"] == main_before
+        assert f"branch-{i}" not in _remote_labels(world, bead)
+        p.bd("dolt", "commit", "-m", "bh: commit working set before merge")
+        merged = cf.merge_branch(p, "frame-q", "main", f"q/{i}")
+        assert merged.ok, merged.output
         assert _managed_push(world, "p")[0] == "pushed"
-        world.backups[backed] = (
-            work_backup.backup_ref(backed, "p"),
-            _push_backup(work, backed, "p", with_work=True),
-        )
-        _push_backup(work, unbacked, "p", with_work=False)  # tip already in base: no work
-        _push_backup(work, submitted, "p", with_work=True)
-        # acknowledged to an executor after the last push: it rides p's working set
-        executors[0].create(world, "m10-after-last-push")
-        before = {b: (_remote_issue(world, b), _remote_labels(world, b)) for b in live}
+    assert {"branch-0", "branch-1"} <= set(_remote_labels(world, bead))
+    assert world.writer() == "p"
+    world.node("q").provision_ident("q")  # back to an ordinary, guarded replica
+    _refused(_try_write(q, "branch-after-demotion"), fs.GUARD_REFUSAL)
+    _clean(world)
 
-        # ---- the primary dies; the director places q; q's adopt reclaims by backup -------
-        p.kill()
-        world.dead.append("p")
-        hook = fr.FailoverReclaim(
-            world.node("q"), fr.GitBackupProbe(hive_clone, default_remote=str(bare))
-        )
-        result = _take(world, "q", reclaim=hook)
-        outcomes = {r.bead: r.outcome for r in result.reclaim.rows}
-        assert outcomes == {
-            backed: fr.Outcome.RESUMABLE,
-            unbacked: fr.Outcome.REWOUND,
-            submitted: fr.Outcome.SUBMITTED,
-            **{b: fr.Outcome.OTHER_FRAME for b in live},
-        }, outcomes
-        assert _remote_issue(world, unbacked) == {
-            "status": "open",
-            "assignee": "",
-            "started_at": None,
-        }
-        assert _remote_labels(world, backed) == ["recovery:resumable"]
-        assert _remote_issue(world, submitted)["status"] == "in_progress"
-        # The surviving executors' live claims are untouched by the reclaim.
-        assert {b: (_remote_issue(world, b), _remote_labels(world, b)) for b in live} == before
-        for bead in (backed, unbacked):
-            [comment] = _remote_comments(world, bead)
-            assert "dead frame p" in comment["text"]
 
-        # ---- the executors re-point to q and keep claiming: 0 double wins ----------------
-        e1 = result.epoch
-        for ex in executors:
-            marker = ex.repoint(("q", e1))
-            assert marker.state == "forwarding" and marker.frame == "q", marker
-        for bead, winner in list(live.items())[:1]:  # a held claim is never won by another
-            codes = _race(executors, bead)
-            # bd's claim is idempotent for its holder; every other racer is refused
-            assert {a for a, rc in codes.items() if rc == 0} <= {winner}, (winner, codes)
-            assert _assignee(admin_q, bead) == ("in_progress", winner)
-        for i in range(2):
-            bead = executors[i].create(world, f"m10-after-failover-{i}")
-            codes = _race(executors, bead)
-            winners = [a for a, rc in codes.items() if rc == 0]
-            assert len(winners) == 1, codes
-            assert _assignee(admin_q, bead) == ("in_progress", winners[0])
-        resumed = _race(executors, backed)  # the resumable bead is claimable again, once
-        assert len([a for a, rc in resumed.items() if rc == 0]) == 1, resumed
+# =============================================================================================
+# The invariant checker is not vacuous (negative control)
+# =============================================================================================
 
-        # ---- the dead primary returns: its managed rejoin diverts, it fails closed -------
-        p.restart()
-        stale = Executor(tmp_path / "exec", "e3", {"p": p, "q": q})
-        hive_forward.point(
-            stale.ws,
-            hive_forward.ForwardTarget("p", e0, stale.endpoints["p"]),
-            prefix=DB,
-            self_frame="e3",
-            endpoints=stale.endpoints,
-        )  # a stale cache that still names p
-        outcome, divert = _managed_push(world, "p")
-        assert outcome == "diverted" and divert.branch, divert
-        refused = stale.repoint(("p", e0))
-        assert refused.state == "refused" and "demoted primary" in refused.reason, refused
-        hive_forward.point(
-            stale.ws,
-            hive_forward.ForwardTarget("p", e0, stale.endpoints["p"]),
-            prefix=DB,
-            self_frame="e3",
-            endpoints=stale.endpoints,
-        )  # bypass the preflight: p's own guard refuses
-        _refused(stale.bd("create", "--title", "m10-to-demoted", "-t", "task"), fs.GUARD_REFUSAL)
 
-        # ---- q merges p's orphan: the late forwarded write is not lost --------------------
-        merged = fo.merge_orphan(world.node("q"), divert.branch, frame="q")
-        assert not merged.already
-        assert _managed_push(world, "q")[0] == "pushed"
-        assert {"m10-after-last-push", "m10-after-failover-0"} <= _titles(world)
-        admin_p.connection.close()
-        admin_q.connection.close()
-        _clean(world)
+def test_invariant_checker_flags_a_stale_write_forced_past_the_fence(rewound_custom):
+    """Moved from the retired ``bh-jbb6r`` spike, now on the product cut-over hive and product
+    adopt: a stale Dolt CLI writer commits a refused pull with ``--force`` (raw Dolt,
+    break-glass; bh-vje85 E11) and pushes. Every invariant that should see it does, so a green
+    :func:`harness.composed_fence.check_invariants` elsewhere in this suite means something."""
+    frames = [("a", BD_EMBEDDED), ("c", DOLT_CLI)]
+    world = rewound_custom(product_world, frames, holder="a")
+    c = world["c"]
+    _take(world, "c")
+    assert _try_write(c, "neg-stale").ok  # c's unpublished write at its epoch
+    _take(world, "a")  # a takes over; c is now stale
+    _refused(c.dolt("pull", "origin", "main"), "CONSTRAINT VIOLATION", "constraint violation")
+    c.dolt("add", "-A").check()
+    c.dolt("commit", "--force", "-m", "stale merge forced past the fence").check()
+    c.push().check()
+    world.moves.observe("forced", "c")
+    result = cf.check_invariants(world, history_check=True)
+    assert not result["ok"]
+    for key in (
+        "i1_one_writer_per_epoch",
+        "i3_late_epoch_commit",
+        "i4_retired_mark_in_merge",
+        "audit",
+    ):
+        assert result["violations"].get(key), (key, result["violations"])
 
 
 # =============================================================================================
@@ -697,227 +829,105 @@ E3_SPOOF = "UPDATE bh_local_ident SET frame = 'q'"
 
 
 @pytest.mark.dolt_server
-def test_m13_grant_shape_quiesce_and_history_check(tmp_path, monkeypatch):
+def test_m13_grant_shape_quiesce_and_history_check(tmp_path, rewound_custom, monkeypatch):
     monkeypatch.setenv(hive_forward.PASSWORD_ENV, PW)
     frames = [("q", BD_EMBEDDED), ("p", BD_SERVER)]  # an embedded frame founds the fixture
-    with product_world(tmp_path, frames, holder="p") as world:
-        p = world["p"]
-        admin = hive_forward.DbapiSql(_root(p))
+    world = rewound_custom(product_world, frames, holder="p")
+    p = world["p"]
+    admin = hive_forward.DbapiSql(_root(p))
 
-        # ---- excess (database-wide) grants are a conformance finding --------------------
-        wide = hive_forward.Account("fwd-wide", "127.0.0.1")
-        admin.execute(
-            [
-                f"CREATE USER {wide.sql} IDENTIFIED BY '{PW}'",
-                f"GRANT SELECT, INSERT, UPDATE, DELETE ON {DB}.* TO {wide.sql}",
-            ]
-        )
-        findings = hive_forward.conformance(admin, database=DB, require_tls=False)
-        assert any("fwd-wide" in f and "database-wide" in f for f in findings), findings
-        spoofer = _login(p, "fwd-wide")
-        assert _try(spoofer, "UPDATE bh_local_ident SET frame = frame") == "ok"  # E3 reachable
-        spoofer.close()
-        narrowed = hive_forward.provision(
-            admin, database=DB, account=wide, password=PW, require_tls=False
-        )
-        assert (
-            narrowed.revoked
-            and hive_forward.conformance(admin, database=DB, require_tls=False) == []
-        )
-        _provision(p, "fwd-n")
+    # ---- excess (database-wide) grants are a conformance finding --------------------
+    wide = hive_forward.Account("fwd-wide", "127.0.0.1")
+    admin.execute(
+        [
+            f"CREATE USER {wide.sql} IDENTIFIED BY '{PW}'",
+            f"GRANT SELECT, INSERT, UPDATE, DELETE ON {DB}.* TO {wide.sql}",
+        ]
+    )
+    findings = hive_forward.conformance(admin, database=DB, require_tls=False)
+    assert any("fwd-wide" in f and "database-wide" in f for f in findings), findings
+    spoofer = _login(p, "fwd-wide")
+    assert _try(spoofer, "UPDATE bh_local_ident SET frame = frame") == "ok"  # E3 reachable
+    spoofer.close()
+    narrowed = hive_forward.provision(
+        admin, database=DB, account=wide, password=PW, require_tls=False
+    )
+    assert (
+        narrowed.revoked and hive_forward.conformance(admin, database=DB, require_tls=False) == []
+    )
+    _provision(p, "fwd-n")
 
-        ex = Executor(tmp_path / "exec", "fwd-n", {"p": p})
-        e0 = world.hq.placement().epoch
-        assert ex.repoint(("p", e0)).state == "forwarding"
-        ex.create(world, "m13-landed")
-        assert _managed_push(world, "p")[0] == "pushed"
-        ex.create(world, "m13-unpublished")  # acknowledged; rides p's working set
+    ex = Executor(tmp_path / "exec", "fwd-n", {"p": p})
+    e0 = world.hq.placement().epoch
+    assert ex.repoint(("p", e0)).state == "forwarding"
+    ex.create(world, "m13-landed")
+    assert _managed_push(world, "p")[0] == "pushed"
+    ex.create(world, "m13-unpublished")  # acknowledged; rides p's working set
 
-        # ---- E5: a forwarded transaction in flight when p is demoted ---------------------
-        txn = _login(p, "fwd-n", autocommit=False)
+    # ---- E5: a forwarded transaction in flight when p is demoted ---------------------
+    txn = _login(p, "fwd-n", autocommit=False)
+    with txn.cursor() as cur:
+        cur.execute("START TRANSACTION")
+        cur.execute(
+            "INSERT INTO issues (id, title, description, design, acceptance_criteria, notes)"
+            f" VALUES ('{DB}-inflight', 'm13-inflight', '', '', '', '')"
+        )
+    _take(world, "q")
+
+    # ---- E2 / E3 with table-scoped grants: Dolt refuses every step -------------------
+    p.bd("sql", "CALL DOLT_FETCH('origin')").check()  # the primary's routine fetch
+    attacker = _login(p, "fwd-n")
+    probes = {s: _try(attacker, s) for s in (*E2_STEPS, E3_SPOOF)}
+    attacker.close()
+    assert all(v.startswith("refused") for v in probes.values()), probes
+
+    # ---- p's managed rejoin: divert, quiesce (kill fwd-n), reset ---------------------
+    outcome, divert = _managed_push(world, "p")
+    assert outcome == "diverted" and divert.branch, divert
+    with pytest.raises(pymysql.MySQLError):
         with txn.cursor() as cur:
-            cur.execute("START TRANSACTION")
-            cur.execute(
-                "INSERT INTO issues (id, title, description, design, acceptance_criteria, notes)"
-                f" VALUES ('{DB}-inflight', 'm13-inflight', '', '', '', '')"
-            )
-        _take(world, "q")
+            cur.execute("COMMIT")
+    with contextlib.suppress(Exception):
+        txn.close()
+    assert not p.query("SELECT id FROM issues WHERE title = 'm13-inflight'")
+    # after the reset the spoof is still refused, and so is a forwarded write
+    attacker = _login(p, "fwd-n")
+    assert _try(attacker, E3_SPOOF).startswith("refused")
+    attacker.close()
+    _refused(ex.bd("create", "--title", "m13-after-demotion", "-t", "task"), fs.GUARD_REFUSAL)
+    assert ex.repoint(("p", e0)).state == "refused"
 
-        # ---- E2 / E3 with table-scoped grants: Dolt refuses every step -------------------
-        p.bd("sql", "CALL DOLT_FETCH('origin')").check()  # the primary's routine fetch
-        attacker = _login(p, "fwd-n")
-        probes = {s: _try(attacker, s) for s in (*E2_STEPS, E3_SPOOF)}
-        attacker.close()
-        assert all(v.startswith("refused") for v in probes.values()), probes
+    merged = fo.merge_orphan(world.node("q"), divert.branch, frame="q")
+    assert not merged.already
+    assert _managed_push(world, "q")[0] == "pushed"
+    assert "m13-inflight" not in _titles(world)
+    admin.connection.close()
+    _clean(world)
 
-        # ---- p's managed rejoin: divert, quiesce (kill fwd-n), reset ---------------------
-        outcome, divert = _managed_push(world, "p")
-        assert outcome == "diverted" and divert.branch, divert
-        with pytest.raises(pymysql.MySQLError):
-            with txn.cursor() as cur:
-                cur.execute("COMMIT")
-        with contextlib.suppress(Exception):
-            txn.close()
-        assert not p.query("SELECT id FROM issues WHERE title = 'm13-inflight'")
-        # after the reset the spoof is still refused, and so is a forwarded write
-        attacker = _login(p, "fwd-n")
-        assert _try(attacker, E3_SPOOF).startswith("refused")
-        attacker.close()
-        _refused(ex.bd("create", "--title", "m13-after-demotion", "-t", "task"), fs.GUARD_REFUSAL)
-        assert ex.repoint(("p", e0)).state == "refused"
-
-        merged = fo.merge_orphan(world.node("q"), divert.branch, frame="q")
-        assert not merged.already
-        assert _managed_push(world, "q")[0] == "pushed"
-        assert "m13-inflight" not in _titles(world)
-        admin.connection.close()
-        _clean(world)
-
-        # ---- an injected late-epoch, re-stamped write: only the history check sees it ----
-        _take(world, "p")
-        p.create_issue("m13-late").check()
-        p.commit("late write at the retired epoch")
-        _take(world, "q")  # p is superseded, holding an unpublished write
-        root = _root(p)
-        for statement in (
-            "CALL DOLT_FETCH('origin')",
-            "SET @@dolt_force_transaction_commit = 1",
-            "CALL DOLT_MERGE('origin/main')",
-            "SET @live = (SELECT epoch FROM bh_epoch_live WHERE id = 1)",
-            "UPDATE bh_write_mark SET epoch = @live WHERE epoch <> @live",
-            "DELETE FROM dolt_constraint_violations_bh_write_mark",
-            "CALL DOLT_COMMIT('-Am', 'routine')",
-        ):
-            assert _try(root, statement) == "ok", statement
-        root.close()
-        assert p.push().ok  # a fast-forward: nothing in the push path can refuse it
-        world.moves.observe("forced", "p")
-        result = cf.check_invariants(world, history_check=True)
-        flagged = sorted(result["violations"])
-        assert not result["ok"] and "history" in flagged, result["violations"]
-        assert "audit" not in flagged  # stale_marks / regression / placement: all clean
-        assert result["product_audit"]["stale_marks"] == 0
-        late = result["product_audit"]["late_writes"]
-        assert any("late write" in str(w) for w in late), late
-        print("BH_M10", json.dumps({"m13_probes": probes, "late_writes": late}, default=str))
-
-
-# =============================================================================================
-# Φ3 soak check (O4): the session sender stalls longer than the session TTL
-# =============================================================================================
-
-
-@pytest.mark.dolt_server
-def test_sender_stall_longer_than_the_ttl_is_stale_but_fails_over_only_past_failover_after(
-    tmp_path,
-):
-    """M9's renewal sender stalls (a host under load, a hung timer) longer than
-    ``session_ttl_s``: eligibility goes stale at once, but the director's observer (M8) only
-    fails the frame over once the stall outlasts ``failover_after``; a stall that ends before
-    then is a fresh session again and never a failover. Time decides WHEN to reassign, never
-    who may write (the hive's data does that). ``BH_M10_SESSION_TTL_S`` scales the run for the
-    Φ3 soak (docs/HQ.md "Soak check: sender stall")."""
-    ttl = int(os.environ.get("BH_M10_SESSION_TTL_S", "2"))
-    failover_after = 4.0 * ttl
-    with _session_server(tmp_path) as port:
-        root = _session_provisioned(
-            port, frames=(("frame_a", 1),), policy=LivenessPolicy(session_ttl_s=ttl)
-        )
-        root.select_db(SESSION_DB)
-        table = session_table("frame_a", 1)
-        renewer = SessionRenewer(
-            lambda: _session_frame(port, tmp_path, "frame_a"), database=SESSION_DB
-        )
-        reader = _session_frame(port, tmp_path, "frame_a")
-        observer = FailoverObserver(failover_after)
-        stalled, stop, errors = threading.Event(), threading.Event(), []
-
-        def wait(wait_s: float) -> bool:
-            stop.wait(wait_s)
-            while stalled.is_set() and not stop.is_set():  # the sender is stuck
-                time.sleep(0.05)
-            return stop.is_set()
-
-        # When each successful renewal STARTED (bh-eeyxt): its server stamp is no earlier, so
-        # the session's server staleness never exceeds the monotonic time since then.
-        renewal_starts: list[float] = []
-        tick = renewer.tick
-
-        def timed_tick():
-            started = time.monotonic()
-            route = tick()
-            renewal_starts.append(started)
-            return route
-
-        renewer.tick = timed_tick
-
-        sender = threading.Thread(
-            target=renewer.run,
-            kwargs={"interval_s": ttl / 4, "stop": wait, "on_error": errors.append},
-            daemon=True,
-        )
-
-        def poll() -> tuple[bool, object]:
-            with root.cursor() as cursor:
-                age = sql_session_staleness(cursor, table)
-            return _session_eligibility(reader).authenticated_fresh_heartbeat, observer.observe(age)
-
-        def watch(seconds: float) -> list[tuple[bool, object]]:
-            out, end = [], time.monotonic() + seconds
-            while time.monotonic() < end:
-                out.append(poll())
-                time.sleep(0.25)
-            return out
-
-        renewer.tick()
-        sender.start()
-        try:
-            healthy = watch(2 * ttl)
-            assert all(fresh for fresh, _ in healthy) and not any(d.due for _, d in healthy)
-
-            stalled.set()  # stall 1: longer than the TTL, shorter than failover_after
-            short = watch(2.5 * ttl)
-            stalled.clear()
-            assert not short[-1][0], "eligibility must go stale past the session TTL"
-            assert not any(d.due for _, d in short), "a stall shorter than failover_after"
-            recovered = watch(1.5 * ttl)
-            assert recovered[-1][0] and not any(d.due for _, d in recovered)
-
-            stalled.set()  # stall 2: longer than failover_after
-            began, due_after = time.monotonic(), None
-            while time.monotonic() - began < failover_after + 6 * ttl:
-                fresh, decision = poll()
-                if decision.due:
-                    due_at = time.monotonic()
-                    due_after = due_at - began
-                    since_renewal = due_at - renewal_starts[-1]
-                    break
-                time.sleep(0.25)
-            stalled.clear()
-            # Measured from the last renewal actually made, not from when the stall was
-            # flagged: the sender's last tick may land up to one interval before `began`, and
-            # a loaded host stretches it further (bh-eeyxt; 7.95 s was seen against 8.0 s).
-            assert due_after is not None, "a stall past failover_after must fail over"
-            assert since_renewal > failover_after, (since_renewal, failover_after)
-            assert decision.staleness > failover_after and decision.window > failover_after
-            assert not fresh
-        finally:
-            stop.set()
-            stalled.clear()
-            sender.join(15)
-            reader.close()
-            root.close()
-        assert errors == []
-        print(
-            "BH_M10",
-            json.dumps(
-                {
-                    "sender_stall": {
-                        "session_ttl_s": ttl,
-                        "failover_after_s": failover_after,
-                        "due_after_stall_s": round(due_after, 2),
-                        "renewals": renewer.renewals,
-                    }
-                }
-            ),
-        )
+    # ---- an injected late-epoch, re-stamped write: only the history check sees it ----
+    _take(world, "p")
+    p.create_issue("m13-late").check()
+    p.commit("late write at the retired epoch")
+    _take(world, "q")  # p is superseded, holding an unpublished write
+    root = _root(p)
+    for statement in (
+        "CALL DOLT_FETCH('origin')",
+        "SET @@dolt_force_transaction_commit = 1",
+        "CALL DOLT_MERGE('origin/main')",
+        "SET @live = (SELECT epoch FROM bh_epoch_live WHERE id = 1)",
+        "UPDATE bh_write_mark SET epoch = @live WHERE epoch <> @live",
+        "DELETE FROM dolt_constraint_violations_bh_write_mark",
+        "CALL DOLT_COMMIT('-Am', 'routine')",
+    ):
+        assert _try(root, statement) == "ok", statement
+    root.close()
+    assert p.push().ok  # a fast-forward: nothing in the push path can refuse it
+    world.moves.observe("forced", "p")
+    result = cf.check_invariants(world, history_check=True)
+    flagged = sorted(result["violations"])
+    assert not result["ok"] and "history" in flagged, result["violations"]
+    assert "audit" not in flagged  # stale_marks / regression / placement: all clean
+    assert result["product_audit"]["stale_marks"] == 0
+    late = result["product_audit"]["late_writes"]
+    assert any("late write" in str(w) for w in late), late
+    print("BH_M10", json.dumps({"m13_probes": probes, "late_writes": late}, default=str))

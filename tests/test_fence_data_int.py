@@ -25,6 +25,8 @@ from beadhive import fence_audit as fa
 from beadhive import fence_data as fd
 from beadhive import fence_schema as fs
 from beadhive import writer_adopt as wa
+from beadhive_hq_storage import require_capability
+from beadhive_hq_storage_dolt import DoltHistory
 from harness import trigger_canary as tc
 from harness.writer_fencing import BD_EMBEDDED, BD_SERVER, DOLT_CLI, Cluster
 
@@ -84,10 +86,13 @@ class _Placement:
     def __init__(self, frame: str, epoch: int):
         self.view = wa.PlacementView(frame, epoch)
 
-    def read(self):
+    def read(self, prefix):
         return self.view
 
-    def cas(self, frame, epoch, *, expected):  # pragma: no cover - step 2 never CASes
+    def compare_and_set(self, prefix, frame, epoch, **_):  # pragma: no cover - never CASes
+        raise AssertionError("step 2 must not move placement")
+
+    def lookup(self, prefix, operation):  # pragma: no cover - step 2 never CASes
         raise AssertionError("step 2 must not move placement")
 
 
@@ -108,7 +113,7 @@ def test_install_is_idempotent_in_composed_order_and_leaves_exactly_44(tmp_path)
     )
     assert first.seeded and first.committed
     assert (first.writer.frame, first.writer.epoch) == ("a", 7)
-    assert node.history_max_epoch() == 7
+    assert require_capability(node, DoltHistory).history_max_epoch() == 7
     marks = repo.rows("select id, epoch, tbl from bh_write_mark")
     assert marks == [{"id": "adopt-7", "epoch": 7, "tbl": "bh_writer"}]
     assert repo.rows("select table_name from dolt_status") == []
@@ -120,7 +125,7 @@ def test_install_is_idempotent_in_composed_order_and_leaves_exactly_44(tmp_path)
         7,
         first.writer.revision,
     )
-    assert again.guard.total == 44 and node.trigger_count() == 44
+    assert again.guard.total == 44 and node.guard_report().count == 44
     assert repo.rows("select count(*) n from bh_write_mark") == [{"n": 1}]
     assert repo.rows("select table_name from dolt_status") == []
 
@@ -130,7 +135,7 @@ def test_a_node_short_of_44_refuses_to_act_as_writer(tmp_path):
     node = _node(repo)
     node.install("a", 1)
     repo.ok("sql", "-q", "drop trigger bh_guard_labels_del")
-    assert node.trigger_count() == 43
+    assert node.guard_report().count == 43
     with pytest.raises(fd.GuardIncomplete, match="43 of 44.*bh_guard_labels_del"):
         node.require_writer_ready()
     node.install("a", 1)  # the re-install repairs it
@@ -139,26 +144,25 @@ def test_a_node_short_of_44_refuses_to_act_as_writer(tmp_path):
 
 def test_product_guard_marks_every_writer_statement_once_and_refuses_a_non_writer(tmp_path):
     """The canary's mark matrix (tests/harness/trigger_canary.check_guard_marks) on the PRODUCT
-    guard: autocommit and bd-style explicit transactions, single- and multi-row."""
+    guard: autocommit and bd-style explicit transactions, single- and multi-row INSERT, UPDATE
+    and DELETE. The mark count is per the installed Dolt's measured profile (one per statement
+    on 2.3, one per row on 2.7, bh-rvznw); the refusal half is the same on every band."""
+    profile = tc.installed_dolt_profile()
     repo = _repo(tmp_path, "a")
     node = _node(repo)
     node.install("A", 7)
     node.provision_ident("A")
-    multi = tc.ISSUE_INSERT.format(id="{a}") + ", ('{b}', '{b}', '', '', '', '')"
-    statements = {
-        "autocommit single-row": tc.ISSUE_INSERT.format(id="a1"),
-        "explicit-transaction single-row": "begin;\n"
-        + tc.ISSUE_INSERT.format(id="a2")
-        + ";\ncommit;",
-        "autocommit multi-row": multi.format(a="a3", b="a4"),
-        "explicit-transaction multi-row": "begin;\n" + multi.format(a="a5", b="a6") + ";\ncommit;",
-    }
-    for label, stmt in statements.items():
+    for label, (stmt, rows) in tc.writer_statements().items():
         before = repo.count("select count(*) from bh_write_mark where tbl = 'issues'")
         res = repo.sql(stmt)
         expect(res.returncode == 0, "the writer's own guarded write is accepted", label)
         after = repo.count("select count(*) from bh_write_mark where tbl = 'issues'")
-        expect(after - before == 1, "one inline mark per guarded statement", label)
+        want = tc.expected_marks(profile, rows)
+        expect(
+            after - before == want,
+            f"the expected inline marks per guarded statement on {profile.name}",
+            f"{label}: {after - before} marks, expected {want}",
+        )
     expect(
         repo.rows("select distinct epoch from bh_write_mark where tbl = 'issues'")
         == [{"epoch": 7}],
@@ -167,13 +171,20 @@ def test_product_guard_marks_every_writer_statement_once_and_refuses_a_non_write
 
     node.provision_ident("B")
     before = repo.count("select count(*) from bh_write_mark")
-    refused = tc.refusal(repo.sql("begin;\n" + tc.ISSUE_INSERT.format(id="b1") + ";\ncommit;"))
-    expect(
-        refused is not None and fs.GUARD_REFUSAL in refused,
-        "the product guard refuses a non-writer's write",
-        refused or "accepted",
-    )
-    expect(repo.count("select count(*) from bh_write_mark") == before, "refusal rolls back")
+    for label, stmt in tc.nonwriter_statements().items():
+        rows_before = repo.rows("select id, notes from issues order by id")
+        refused = tc.refusal(repo.sql(stmt))
+        expect(
+            refused is not None and fs.GUARD_REFUSAL in refused,
+            "the product guard refuses a non-writer's write",
+            f"{label}: {refused or 'accepted'}",
+        )
+        expect(
+            repo.count("select count(*) from bh_write_mark") == before
+            and repo.rows("select id, notes from issues order by id") == rows_before,
+            "refusal rolls back the statement's rows and marks",
+            label,
+        )
     for table in ("labels", "config", "provenance_events"):
         res = repo.sql(f"insert into `{table}` (id, v) values ('x', 'y')")
         expect(tc.refusal(res) is not None, f"{table} is guarded", table)
@@ -240,7 +251,7 @@ def adopted(tmp_path):
     b = _clone(tmp_path, "b", url)
     node_b = _node(b)
     node_b.provision_ident("b")
-    result = wa.run_step2(node_b, _Placement("b", 2), frame="b", epoch=2)
+    result = wa.run_step2(node_b, _Placement("b", 2), prefix="fx", frame="b", epoch=2)
     assert result.landed, result
     assert node_b.remote_writer() == wa.WriterRow("b", 2, result.revision or "")
     return a, node_a, b, node_b
@@ -269,7 +280,7 @@ def test_split_history_matches_sql_inner_join_on_real_dolt(adopted):
     # The old join is fast on this small fixture and supplies an independent equivalence
     # oracle. Large production histories use only the split reads in the product path.
     expected = {
-        row["c"]: (int(row["e"]), fa._parents(row["p"]))
+        row["c"]: (int(row["e"]), tuple(p.strip() for p in str(row["p"]).split(",") if p.strip()))
         for row in node_b.query(
             f"SELECT h.commit_hash AS c, h.epoch AS e, l.parents AS p "
             f"FROM {revision}.dolt_history_bh_writer h "
@@ -277,7 +288,8 @@ def test_split_history_matches_sql_inner_join_on_real_dolt(adopted):
             "WHERE h.id = 1"
         )
     }
-    assert fa._fenced_history(node_b, head, revision) == expected
+    # The split reads are the node's DoltHistory (bh-3kl1k).
+    assert fa._fenced_history(require_capability(node_b, DoltHistory), head) == expected
 
 
 def test_e2_restamped_late_write_is_seen_only_by_the_history_check(adopted):
@@ -393,7 +405,7 @@ def test_embedded_bd_store_is_switched_on_by_its_data_alone(tmp_path, monkeypatc
 
         c.pull().check()
         node_c = fd.FenceNode(fd.DoltCliEngine(c.dolt_dir, env=c.env))
-        assert node_c.trigger_count() == 44
+        assert node_c.guard_report().count == 44
         node_c.provision_ident("c")
         refused = c.sql(
             "insert into issues (id, title, description, design, acceptance_criteria, notes) "

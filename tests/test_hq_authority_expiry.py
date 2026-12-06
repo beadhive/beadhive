@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
+from types import SimpleNamespace
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from beadhive import hq_authority_expiry as expiry
@@ -282,6 +285,74 @@ def test_renew_resolves_ceiling_from_operator_settings(monkeypatch):
     assert seen["ceiling"].seconds == 7200 and "operator settings" in seen["ceiling"].source
 
 
+def _flat(output):
+    """Help/usage text without Rich box drawing, so wrapped messages read as one line."""
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", output).split())
+
+
+def _renew(monkeypatch, *duration):
+    seen = {}
+    plane = FakeSql(NOW + 100, runtime=False)
+    plane.authority_max_duration_s = None
+
+    def renew(**kwargs):
+        seen.update(kwargs)
+        return "newhead"
+
+    plane.renew = renew
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", "s.json")
+    monkeypatch.setattr(hq_operator_settings, "operator_plane", lambda p: plane)
+    args = ["hq", "authority", "renew", "--expected-revision", "r", "--operator-key", "k"]
+    result = CliRunner().invoke(app, [*args, *duration, "--confirm"])
+    return result, seen
+
+
+@pytest.mark.parametrize(
+    ("raw", "seconds"),
+    [("36h", 129_600), ("7d", 604_800), ("2w", 1_209_600), ("90m", 5_400), ("3600", 3_600)],
+)
+def test_duration_flag_reaches_the_plane_as_integer_seconds(monkeypatch, raw, seconds):
+    """bh-qtnn4 on the public parser= seam (bh-q2a2k): every spelling lands as an int."""
+    result, seen = _renew(monkeypatch, "--duration", raw)
+    assert result.exit_code == 0, result.output
+    assert seen["duration"] == seconds and type(seen["duration"]) is int
+
+
+def test_omitted_duration_stays_none(monkeypatch):
+    result, seen = _renew(monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert seen["duration"] is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "problem"),
+    [("soon", "invalid duration 'soon'"), ("0", "must be positive"), ("-5h", "invalid duration")],
+)
+def test_bad_duration_is_a_usage_error_naming_the_problem(monkeypatch, raw, problem):
+    result, seen = _renew(monkeypatch, "--duration", raw)
+    assert result.exit_code == 2, result.output
+    assert "Invalid value for '--duration'" in _flat(result.output)
+    assert problem in _flat(result.output)
+    assert seen == {}
+
+
+def test_duration_help_shows_integer_type():
+    result = CliRunner().invoke(app, ["hq", "authority", "--help"])
+    assert result.exit_code == 0, result.output
+    assert re.search(r"--duration\s+INTEGER\b", _flat(result.output)), result.output
+
+
+def test_duration_parser_is_public_and_accepts_its_own_default():
+    from beadhive.hq_authority_cli import duration_seconds
+
+    assert duration_seconds(43_200) == 43_200  # an int default passes through unchanged
+    assert duration_seconds("12h") == 43_200
+    with pytest.raises(typer.BadParameter, match="invalid duration"):
+        duration_seconds("tomorrow")
+    with pytest.raises(typer.BadParameter):
+        duration_seconds(True)
+
+
 def _hint_args(line):
     import shlex
 
@@ -518,3 +589,129 @@ def test_trusted_mode_expiry_is_not_enforced(monkeypatch, capsys):
     assert doc["mode"] == "trusted"
     monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "signed")
     assert expiry.authority_status(plane)["mode"] == "signed"
+
+
+# -- the ambient warning's read (bh-25fvb): trusted skips it, otherwise once per 300 s -----------
+
+
+class _Monotonic:
+    def __init__(self) -> None:
+        self.now = 5000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def ambient(monkeypatch):
+    """A mocked monotonic clock and a counted ambient plane read (the frame's own plane)."""
+    clock = _Monotonic()
+    monkeypatch.setattr(expiry, "time", clock)
+    reads: list[int] = []
+
+    def frame_plane():
+        reads.append(1)
+        return FakeSql(NOW + 2 * 3600)  # inside the lead time: it would warn
+
+    monkeypatch.setattr(expiry, "_frame_plane", frame_plane)
+    return SimpleNamespace(clock=clock, reads=reads)
+
+
+def test_a_trusted_frame_never_reads_the_authority_to_warn(monkeypatch, ambient, capsys):
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "trusted")
+
+    def unread(*_a, **_k):
+        raise AssertionError("a trusted frame never warns, so it must not read the authority")
+
+    monkeypatch.setattr(expiry, "authority_status", unread)
+    assert expiry.warn_if_expiring() is None
+    assert expiry.warn_if_expiring(FakeSql(NOW + 3600)) is None  # an explicit plane too
+    assert ambient.reads == [] and capsys.readouterr().err == ""
+
+
+def test_the_ambient_warning_reads_at_most_once_per_recheck_window(monkeypatch, ambient, capsys):
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "signed")
+    assert expiry.warn_if_expiring() is not None  # read, and warned once
+    assert expiry.warn_if_expiring() is None
+    ambient.clock.now += expiry.AMBIENT_RECHECK_SECONDS - 1
+    assert expiry.warn_if_expiring() is None
+    assert len(ambient.reads) == 1
+
+    ambient.clock.now += 1  # the window is over: read again (already warned: no second line)
+    assert expiry.warn_if_expiring() is None
+    assert len(ambient.reads) == 2
+    assert capsys.readouterr().err.count("WARN") == 1
+
+
+def test_an_explicit_plane_or_clock_is_never_throttled(monkeypatch, ambient):
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "signed")
+    statuses: list[int] = []
+    real = expiry.authority_status
+
+    def counted(plane, **kwargs):
+        statuses.append(1)
+        return real(plane, **kwargs)
+
+    monkeypatch.setattr(expiry, "authority_status", counted)
+    expiry.warn_if_expiring()  # the ambient read starts its window
+    plane = FakeSql(NOW + 3 * 86400)
+    expiry.warn_if_expiring(plane)
+    expiry.warn_if_expiring(plane)
+    expiry.warn_if_expiring(now=NOW)
+    assert len(statuses) == 4 and len(ambient.reads) == 2  # `now=` alone still finds the plane
+
+
+def _learned(monkeypatch, ambient, value):
+    """Make the ambient plane read learn ``hq.authority_expiry_recheck_s`` like the real lookup."""
+
+    def frame_plane():
+        ambient.reads.append(1)
+        expiry._learn_recheck({} if value is None else {expiry.RECHECK_KEY: value})
+        return FakeSql(NOW + 2 * 3600)
+
+    monkeypatch.setattr(expiry, "_frame_plane", frame_plane)
+    monkeypatch.setenv("BH_HQ_AUTHORITY_MODE", "signed")
+
+
+def test_the_recheck_interval_defaults_to_the_module_constant(monkeypatch, ambient):
+    _learned(monkeypatch, ambient, None)
+    expiry.warn_if_expiring()
+    ambient.clock.now += expiry.AMBIENT_RECHECK_SECONDS - 1
+    expiry.warn_if_expiring()
+    assert len(ambient.reads) == 1
+    ambient.clock.now += 1
+    expiry.warn_if_expiring()
+    assert len(ambient.reads) == 2
+
+
+def test_a_configured_recheck_interval_overrides_the_default(monkeypatch, ambient):
+    _learned(monkeypatch, ambient, 10)
+    expiry.warn_if_expiring()  # the first read learns the value
+    ambient.clock.now += 9
+    expiry.warn_if_expiring()
+    assert len(ambient.reads) == 1
+    ambient.clock.now += 1
+    expiry.warn_if_expiring()
+    assert len(ambient.reads) == 2
+
+
+def test_a_zero_recheck_interval_reads_every_time(monkeypatch, ambient):
+    _learned(monkeypatch, ambient, 0)
+    for _ in range(3):
+        expiry.warn_if_expiring()
+    assert len(ambient.reads) == 3
+
+
+@pytest.mark.parametrize("bad", [-1, "5", True, None])
+def test_an_invalid_recheck_value_keeps_the_default(bad):
+    expiry._learn_recheck({expiry.RECHECK_KEY: bad})
+    assert expiry._recheck_seconds() == expiry.AMBIENT_RECHECK_SECONDS
+
+
+def test_the_config_schema_rejects_a_negative_recheck_interval():
+    from beadhive.modules.config.contracts import HqConfig
+
+    assert HqConfig().authority_expiry_recheck_s == 300.0
+    assert HqConfig(authority_expiry_recheck_s=0).authority_expiry_recheck_s == 0
+    with pytest.raises(ValueError):
+        HqConfig(authority_expiry_recheck_s=-1)

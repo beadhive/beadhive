@@ -11,6 +11,7 @@ import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import typer
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -77,7 +78,8 @@ def hive_dir(entry) -> Path:
     # identity is synthetic, so the derived $GIT_WORKSPACE path would not exist).
     if str(entry.get("kind", "")) == HQ_KIND:
         return config.hq_dir()
-    return Path(workspace_root()) / str(entry["provider"]) / str(entry["org"]) / str(entry["repo"])
+    provider, org, repo = entry_triplet(entry)
+    return Path(workspace_root()) / provider / org / repo
 
 
 def hive_dir_for(cfg, hive: str) -> Path:
@@ -95,12 +97,10 @@ def _entry_for_path(cfg, path: Path):
     """Reverse a shadow-root worktree path back to its hive entry via the triplet segments.
     Returns the registered entry, else a synthesized minimal entry from the triplet; None when
     `path` is not a `<provider>/<org>/<repo>/<leaf>` worktree under the shadow root."""
-    root = config.worktrees_root()
-    try:
-        rel = path.resolve().relative_to(root.resolve())
-    except (ValueError, OSError):
+    root = config.root_containing(path)
+    if root is None:
         return None
-    parts = rel.parts
+    parts = path.resolve().relative_to(root).parts
     if len(parts) < 4:
         return None
     provider, org, repo = parts[0], parts[1], parts[2]
@@ -133,12 +133,7 @@ def current_hive(cfg):
         entry = find_entry(cfg, provider, org, repo)
         return entry or {"provider": provider, "org": org, "repo": repo, "prefix": repo}
     cwd = Path.cwd()
-    root = config.worktrees_root()
-    try:
-        under = cwd.resolve().is_relative_to(root.resolve())
-    except OSError:
-        under = False
-    if under:
+    if config.root_containing(cwd) is not None:
         return _entry_for_path(cfg, cwd)
     return None
 
@@ -191,6 +186,34 @@ def _bead_exists(entry, bead: str) -> bool:
         return False
 
 
+def public_store_owner(cfg, bead: str):
+    """The hive entry whose configured PUBLIC store (``stores.public.prefix``, bh-lniwf.2) owns
+    ``bead``'s prefix, else None. Store prefixes are unique fleet-wide, so the prefix alone
+    identifies a public projection id. Reads the raw config only (no store, no validation —
+    `store_target.configured_stores` validates where a store is actually used)."""
+    for entry in hives(cfg):
+        stores = entry.get("stores") if hasattr(entry, "get") else None
+        public = stores.get("public") if hasattr(stores, "get") else None
+        prefix = str(public.get("prefix", "") or "") if hasattr(public, "get") else ""
+        if prefix and bead.startswith(f"{prefix}-"):
+            return entry
+    return None
+
+
+def public_store_prefixes(cfg) -> frozenset[str]:
+    """Every configured PUBLIC store prefix across the fleet (``stores.public.prefix``). Prefixes
+    are unique fleet-wide, so this is what lets a bead id be recognised as a public projection id
+    without opening any store (intake refuses to bind to one)."""
+    prefixes: set[str] = set()
+    for entry in hives(cfg):
+        stores = entry.get("stores") if hasattr(entry, "get") else None
+        public = stores.get("public") if hasattr(stores, "get") else None
+        prefix = str(public.get("prefix", "") or "") if hasattr(public, "get") else ""
+        if prefix:
+            prefixes.add(prefix)
+    return frozenset(prefixes)
+
+
 def resolve_bead_hive(cfg, bead: str, hive: str = "", *, verify: bool = True) -> BeadHiveResolution:
     """Resolve an exact bead id to one registered hive without changing state.
 
@@ -199,6 +222,12 @@ def resolve_bead_hive(cfg, bead: str, hive: str = "", *, verify: bool = True) ->
     first pass (including multi-hyphen prefixes); any non-unique or unsuccessful
     prefix result falls back to an exact read across every registered hive.
     """
+    if public_store_owner(cfg, bead) is not None:
+        # A PUBLIC projection id (bh-lniwf.5): its prefix belongs to a configured public store,
+        # which bead -> hive discovery never reads. It must not be "found" by an exact read of
+        # an internal store either, so a public record can never shadow internal work.
+        return BeadHiveResolution(bead, None)
+
     if hive:
         entry = resolve_hive(cfg, hive)
         return BeadHiveResolution(bead, entry if not verify or _bead_exists(entry, bead) else None)
@@ -230,26 +259,69 @@ def all_hive_targets(cfg):
     return [(str(e["prefix"]), hive_dir(e)) for e in cfg.get("managed_repos", [])]
 
 
+def _has_triplet(entry) -> bool:
+    return all(entry.get(k) for k in ("provider", "org", "repo"))
+
+
+def _partial_match(entry, segments: tuple[str, ...], keys: tuple[str, ...]) -> bool:
+    """Whether a triplet-less *entry* could be the intended target of a `/`-split hive id: every
+    identity field it does carry agrees with the id's segment, and it carries at least one."""
+    present = [(entry.get(k), seg) for k, seg in zip(keys, segments, strict=True) if entry.get(k)]
+    return bool(present) and all(str(v) == seg for v, seg in present)
+
+
 def _hive_matches(hives, hive_id, mode):
-    """The candidate managed_repos entries for hive_id under `mode` (flexible|prefix|triplet)."""
+    """The candidate managed_repos entries for hive_id under `mode` (flexible|prefix|triplet).
+
+    A triplet-less entry (bh-s5721) never poisons the resolution of a different hive: it is
+    skipped with a warning. But when it could itself be the intended target (its prefix equals
+    the id, or the identity fields it does carry agree with the id), resolution REFUSES with the
+    named `FleetEntryError` instead of silently resolving to some other hive."""
+    segs = tuple(hive_id.split("/"))
 
     def by_prefix():
-        return [e for e in hives if str(e["prefix"]) == hive_id]
+        return [e for e in hives if e.get("prefix") is not None and str(e["prefix"]) == hive_id]
 
     def by_triplet():
-        return [e for e in hives if f"{e['provider']}/{e['org']}/{e['repo']}" == hive_id]
+        return [
+            e
+            for e in hives
+            if (
+                f"{e['provider']}/{e['org']}/{e['repo']}" == hive_id
+                if _has_triplet(e)
+                else len(segs) == 3 and _partial_match(e, segs, ("provider", "org", "repo"))
+            )
+        ]
 
     def by_orgrepo():
-        return [e for e in hives if f"{e['org']}/{e['repo']}" == hive_id]
+        return [
+            e
+            for e in hives
+            if (
+                f"{e['org']}/{e['repo']}" == hive_id
+                if e.get("org") and e.get("repo")
+                else len(segs) == 2 and _partial_match(e, segs, ("org", "repo"))
+            )
+        ]
 
     def by_repo():
-        return [e for e in hives if str(e["repo"]) == hive_id]
+        return [e for e in hives if e.get("repo") and str(e["repo"]) == hive_id]
 
     if mode == "prefix":
-        return by_prefix()
-    if mode == "triplet":
-        return by_triplet()
-    return by_prefix() or by_triplet() or by_orgrepo() or by_repo()  # flexible
+        matches = by_prefix()
+    elif mode == "triplet":
+        matches = by_triplet()
+    else:
+        matches = by_prefix() or by_triplet() or by_orgrepo() or by_repo()  # flexible
+    for e in matches:
+        entry_triplet(e)  # the target itself is malformed -> refuse, named
+    for e in hives:
+        if not _has_triplet(e):
+            try:
+                entry_triplet(e)
+            except FleetEntryError as exc:
+                typer.echo(f"warning: skipping malformed fleet entry: {exc}", err=True)
+    return matches
 
 
 def hive_matches(cfg, hive_id):
@@ -348,7 +420,58 @@ def hive_key(entry) -> str:
     """`<group>/org/repo` triplet — the ws.metadata cache key for a managed-hive entry. The first
     segment is the repo-group path (`entry['provider']`, a stored config key — not necessarily
     the provider TYPE; see gitworkspace.RepoGroup)."""
-    return f"{entry['provider']}/{entry['org']}/{entry['repo']}"
+    return "/".join(entry_triplet(entry))
+
+
+class FleetEntryError(ValueError, KeyError):
+    """A managed_repos entry lacks its provider/org/repo identity triplet. Also a `KeyError` so
+    pre-existing `except KeyError` callers keep working; `__str__` is overridden so the message
+    is not repr-quoted the way a bare KeyError would be."""
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
+def entry_triplet(entry) -> tuple[str, str, str]:
+    """`(provider, org, repo)` of a managed-hive entry, or a named `FleetEntryError` listing the
+    missing keys and the entry's other identifying fields (bh-p2ptn)."""
+    missing = [k for k in ("provider", "org", "repo") if not entry.get(k)]
+    if missing:
+        known = {k: entry[k] for k in ("prefix", "org", "repo", "provider", "kind") if entry.get(k)}
+        raise FleetEntryError(
+            f"fleet entry missing {'/'.join(missing)} (provider/org/repo): {known or dict(entry)}"
+        )
+    return str(entry["provider"]), str(entry["org"]), str(entry["repo"])
+
+
+def entry_matches_triplet(entry, provider: str, org: str, repo: str) -> bool:
+    """Whether *entry* is the registered hive `provider/org/repo`. A triplet-less entry that
+    could itself be that hive (the identity fields it carries agree with the triplet) REFUSES
+    with the named `FleetEntryError` rather than reading as "not registered"; one that cannot
+    be it is simply not a match (bh-s5721)."""
+    if _has_triplet(entry):
+        return (str(entry["provider"]), str(entry["org"]), str(entry["repo"])) == (
+            provider,
+            org,
+            repo,
+        )
+    if _partial_match(entry, (provider, org, repo), ("provider", "org", "repo")):
+        entry_triplet(entry)
+    return False
+
+
+def _tripletful_warn(entries) -> list:
+    """`entries` minus triplet-less ones, each warned about on stderr. Read-only listings only
+    (`allowed`, generated docs): nothing deletes or migrates from what they print (bh-s5721)."""
+    kept = []
+    for e in entries or []:
+        try:
+            entry_triplet(e)
+        except FleetEntryError as exc:
+            typer.echo(f"warning: skipping malformed fleet entry: {exc}", err=True)
+            continue
+        kept.append(e)
+    return kept
 
 
 def _key(e) -> str:
@@ -390,7 +513,11 @@ def prefix_collisions(cfg):
     the `hive_status` MCP tool so the two never drift."""
     by_prefix: dict[str, list[str]] = {}
     for e in cfg.get("managed_repos", []):
-        by_prefix.setdefault(str(e["prefix"]), []).append(f"{e['org']}/{e['repo']}")
+        # org/repo only label the row, so a provider-less entry still collides honestly; a
+        # missing key shows as `?` rather than aborting the whole report (bh-s5721).
+        by_prefix.setdefault(str(e["prefix"]), []).append(
+            f"{e.get('org') or '?'}/{e.get('repo') or '?'}"
+        )
     return [{"prefix": pref, "hives": hives} for pref, hives in by_prefix.items() if len(hives) > 1]
 
 
@@ -406,11 +533,15 @@ def required_violations(cfg):
     """Required-org repos whose prefix doesn't start with '<code>-'."""
     out = []
     for e in cfg.get("managed_repos", []):
-        org = str(e["org"])
+        if not (e.get("org") and e.get("repo")):
+            # Cannot be judged, and a skip would read as "no violation": report it instead.
+            out.append(f"malformed fleet entry (missing org/repo): {dict(e)}")
+            continue
+        org, repo = str(e["org"]), str(e["repo"])
         if org_policy(cfg, org) == "required":
             code = org_code(cfg, org)
-            if not required_prefix_ok(code, org, str(e["repo"]), str(e["prefix"])):
-                out.append(f"{org}/{e['repo']}: {e['prefix']} != {code}-*")
+            if not required_prefix_ok(code, org, repo, str(e["prefix"])):
+                out.append(f"{org}/{repo}: {e['prefix']} != {code}-*")
     return out
 
 
@@ -475,29 +606,67 @@ def classify(group, org, repo, cfg=None) -> str:
 
 
 _PUSH_PERMISSIONS = ("ADMIN", "WRITE", "MAINTAIN")
+_READ_ONLY_PERMISSIONS = ("READ", "TRIAGE", "NONE")
+
+PUSH_CONFIRMED = "confirmed"
+PUSH_DENIED = "denied"
+PUSH_UNKNOWN = "unknown"
+
+#: cause categories of an UNKNOWN answer — what the onboard refusal names to the operator
+CAUSE_GH_MISSING = "gh-missing"
+CAUSE_PROBE_FAILED = "probe-failed"
+CAUSE_UNPARSEABLE = "unparseable"
+CAUSE_NO_PROBE = "no-probe"
 
 
-def has_push_access(provider, org, repo) -> bool:
-    """True only when we can CONFIRM push access to `<org>/<repo>` — fail-closed everywhere else.
+class PushAccess(NamedTuple):
+    """Tri-state answer to "can we push to `<org>/<repo>`?" (bh-9eua2).
 
-    Probes GitHub's `viewerPermission` via `gh`; write access is ADMIN/WRITE/MAINTAIN. Returns
-    False when gh is absent from PATH, the provider isn't github, the probe errors, or the
-    permission is read-only (READ/TRIAGE/NONE). Beads must live on a repo we own or nowhere
-    (bh-dhl6), so an unconfirmable answer is treated as no-access."""
-    if provider != "github" or not shutil.which("gh"):
-        return False
+    `state` is `confirmed` (viewerPermission ADMIN/WRITE/MAINTAIN), `denied` (a definite
+    READ/TRIAGE/NONE) or `unknown` (anything that is not a definite answer; `cause` names why).
+    Truthiness is `confirmed` only, so a legacy `if has_push_access(...)` stays fail-closed."""
+
+    state: str
+    cause: str = ""
+
+    def __bool__(self) -> bool:
+        return self.state == PUSH_CONFIRMED
+
+
+def _unknown(cause: str) -> PushAccess:
+    return PushAccess(PUSH_UNKNOWN, cause)
+
+
+def has_push_access(provider, org, repo) -> PushAccess:
+    """Tri-state push access to `<org>/<repo>`: confirmed / denied / unknown.
+
+    Probes GitHub's `viewerPermission` via `gh`. confirmed = ADMIN/WRITE/MAINTAIN; denied = a
+    definite READ/TRIAGE/NONE; unknown = no definite answer: gh absent from PATH
+    (`gh-missing`), a nonzero exit (`probe-failed`), unparseable JSON or an unrecognised value
+    (`unparseable`), or a provider with no probe (`no-probe`). Beads must live on a repo we own
+    or nowhere (bh-dhl6), so only `confirmed` may point the beads remote at the repo; callers
+    decide what to do with `unknown` (onboard refuses unless the operator opts in)."""
+    if provider != "github":
+        return _unknown(CAUSE_NO_PROBE)
+    if not shutil.which("gh"):
+        return _unknown(CAUSE_GH_MISSING)
     res = run(
         ["gh", "repo", "view", f"{org}/{repo}", "--json", "viewerPermission"],
         check=False,
         capture=True,
     )
     if res.returncode != 0:
-        return False
+        return _unknown(CAUSE_PROBE_FAILED)
     try:
-        perm = str((json.loads(res.stdout or "{}") or {}).get("viewerPermission", "")).upper()
+        payload = json.loads(res.stdout or "{}")
     except json.JSONDecodeError:
-        return False
-    return perm in _PUSH_PERMISSIONS
+        return _unknown(CAUSE_UNPARSEABLE)
+    perm = str((payload if isinstance(payload, dict) else {}).get("viewerPermission", "")).upper()
+    if perm in _PUSH_PERMISSIONS:
+        return PushAccess(PUSH_CONFIRMED)
+    if perm in _READ_ONLY_PERMISSIONS:
+        return PushAccess(PUSH_DENIED)
+    return _unknown(CAUSE_UNPARSEABLE)
 
 
 # ---- prefix -----------------------------------------------------------------
@@ -586,6 +755,36 @@ def _entry(group, org, repo, prefix, kind, upstream="", furnish="", contribution
     return m
 
 
+#: The identity keys `register` writes. Every OTHER key on an existing entry — per-hive
+#: overrides, `frame_policy`, the HQ `dolt_remote` descriptor (bh-b1scz.2) — belongs to another
+#: owner and is carried across a re-registration instead of being silently dropped.
+#: ``project_id`` is register's too (bh-m2irb): it is kept only for the same prefix, never
+#: carried onto a changed one.
+REGISTER_OWNED_KEYS = frozenset(
+    {
+        "provider",
+        "org",
+        "repo",
+        "prefix",
+        "kind",
+        "upstream",
+        "furnish",
+        "contribution",
+        "project_id",
+    }
+)
+
+
+def _carry_unowned(entry, prior):
+    """``entry`` plus every key of ``prior`` that `register` does not own, in prior order."""
+    if not prior:
+        return entry
+    for k, v in prior.items():
+        if str(k) not in REGISTER_OWNED_KEYS and k not in entry:
+            entry[k] = v
+    return entry
+
+
 def furnish_of(entry) -> str:
     """The hive's declared footprint: "full" (tracked scaffolding + scaffold commit) or "none"
     (zero-footprint: local-only .beads, nothing committed). A missing key infers the
@@ -641,14 +840,124 @@ def _save_managed_repos(kept) -> None:
         config.save(host_cfg)
 
 
+# ---- local-only hives (bh-sj2bf, docs/design/local-only-hives.md) ------------
+
+LOCAL_ONLY_KEY = "local_only"
+LOCAL_ONLY_PUSH_DENIED = "push-denied"
+LOCAL_ONLY_OPT_IN = "opt-in"
+LOCAL_ONLY_EXTERNAL = "external"
+LOCAL_ONLY_MIGRATED = "migrated"
+
+
+def local_only_of(entry) -> dict | None:
+    """The entry's ``local_only`` marker as ``{owner_host, reason}``, or None when the hive is
+    replicated (the key is absent). Presence is the flag."""
+    marker = (entry or {}).get(LOCAL_ONLY_KEY) if hasattr(entry or {}, "get") else None
+    if not marker or not hasattr(marker, "get"):
+        return None
+    return {
+        "owner_host": str(marker.get("owner_host", "") or ""),
+        "reason": str(marker.get("reason", "") or ""),
+    }
+
+
+def host_label(host_id_: str) -> str:
+    """The human label of ``host_id_`` from its HQ host manifest, falling back to the id —
+    display only, never an identity (R1)."""
+    from . import hosts
+
+    try:
+        return str(hosts.load(config.hq_dir(), host_id_).label) or host_id_
+    except Exception:  # noqa: BLE001 — display fallback: an unreadable manifest shows the id
+        return host_id_
+
+
+def local_only_blocks(entry, host_id_: str | None) -> bool:
+    """Pure: True when the entry is local-only and ``host_id_`` is not (or cannot prove it is)
+    its owner. A replicated entry (no marker) never blocks."""
+    marker = local_only_of(entry)
+    if marker is None:
+        return False
+    return not (host_id_ and marker["owner_host"] == host_id_)
+
+
+def local_only_refusal(entry, host_id_: str | None) -> str | None:
+    """Why ``host_id_`` may NOT lease or claim this hive's beads, or None when it may.
+
+    None when the entry carries no ``local_only`` marker, or when ``host_id_`` is its owner.
+    A host that cannot name itself (``host_id_`` empty/None) cannot prove it is the owner, so
+    it is refused (fail closed). Pure apart from the display-only owner label lookup."""
+    if not local_only_blocks(entry, host_id_):
+        return None
+    owner = local_only_of(entry)["owner_host"]
+    prefix = str((entry or {}).get("prefix", "") or "")
+    return (
+        f"hive {prefix} is local-only on host {host_label(owner)} ({owner}); only that host "
+        "may lease or claim its beads"
+    )
+
+
+def local_only_marker(owner_host: str, reason: str):
+    """The flow-style ``local_only`` mapping register/repair write (never an empty owner)."""
+    if not str(owner_host or "").strip():
+        raise ValueError("local_only.owner_host must name a host_id — never recorded empty")
+    m = CommentedMap()
+    m[DQ("owner_host")] = DQ(owner_host)
+    m[DQ("reason")] = DQ(reason)
+    m.fa.set_flow_style()
+    return m
+
+
+def set_local_only(group, org, repo, marker) -> None:
+    """Write (``marker`` a ``{owner_host, reason}`` mapping) or delete (``marker`` None) the
+    ``local_only`` key of one registered entry, under the same director registry guard and
+    write transaction as :func:`register`. Raises ``LookupError`` when the hive is not
+    registered. Every other key of the entry is preserved."""
+    from . import guard  # lazy: guard imports registry (avoid an import cycle)
+    from .identity import resolve_actor
+
+    guard.guard_hq_registry_write(guard.HQ_FLEET, resolve_actor())
+    key = f"{group}/{org}/{repo}"
+    scope = (
+        config.SCOPE_FLEET
+        if config.fleet_sql_selected() or config.fleet_path().is_file()
+        else config.SCOPE_HOST
+    )
+    with config._write_transaction(scope):
+        base = _managed_repos_base()
+        entry = next((e for e in base if _key(e) == key), None)
+        if entry is None:
+            raise LookupError(f"{key} is not registered")
+        if marker is None:
+            if LOCAL_ONLY_KEY in entry:
+                del entry[LOCAL_ONLY_KEY]
+        else:
+            entry[DQ(LOCAL_ONLY_KEY)] = local_only_marker(marker["owner_host"], marker["reason"])
+        _save_managed_repos(base)
+
+
 def register(
-    group, org, repo, prefix, kind, upstream="", furnish="", contribution="", project_id=""
+    group,
+    org,
+    repo,
+    prefix,
+    kind,
+    upstream="",
+    furnish="",
+    contribution="",
+    project_id="",
+    local_only=None,
 ):
     """`group` is the repo-group path (a hive identity triplet's first segment).
 
     `project_id` (bh-m2irb) records the store identity `hive.adopt_existing` read. A
     re-register that passes none keeps the one already recorded for the SAME prefix — a
-    project id is never invented, and a changed prefix names a different store."""
+    project id is never invented, and a changed prefix names a different store.
+
+    ``local_only`` (``{owner_host, reason}``) records the hive as local-only to its owning host
+    (bh-sj2bf). Absent, a prior entry's marker is carried across like every key register does
+    not own; it is written whatever the config scope, so a host-only registry carries it into
+    the fleet when the host joins."""
     from . import guard  # lazy: guard imports registry (avoid an import cycle)
     from .identity import resolve_actor
 
@@ -662,15 +971,17 @@ def register(
     )
     with config._write_transaction(scope):
         base = _managed_repos_base()
-        if not project_id:
-            prior = next((e for e in base if _key(e) == key), None)
-            if prior is not None and str(prior.get("prefix", "")) == str(prefix):
-                project_id = str(prior.get("project_id", "") or "")
+        prior = next((e for e in base if _key(e) == key), None)
+        if not project_id and prior is not None and str(prior.get("prefix", "")) == str(prefix):
+            project_id = str(prior.get("project_id", "") or "")
         kept = [e for e in base if _key(e) != key]
-        kept.append(
-            _entry(group, org, repo, prefix, kind, upstream, furnish, contribution, project_id)
-        )
-        kept.sort(key=lambda e: (str(e["org"]), str(e["repo"])))
+        fresh = _entry(group, org, repo, prefix, kind, upstream, furnish, contribution, project_id)
+        if local_only is not None:
+            fresh[DQ(LOCAL_ONLY_KEY)] = local_only_marker(
+                local_only["owner_host"], local_only["reason"]
+            )
+        kept.append(_carry_unowned(fresh, prior))
+        kept.sort(key=lambda e: entry_triplet(e)[1:])
         _save_managed_repos(kept)
     from . import metadata  # lazy: metadata imports registry (avoid an import cycle)
 
@@ -783,7 +1094,7 @@ def allowed():
     vals = set()
     vals.update(f"provider:{p}" for p in effective_providers(cfg))
     vals.update(f"org:{o}" for o in cfg.get("orgs", {}))
-    vals.update(f"repo:{e['repo']}" for e in cfg.get("managed_repos", []))
+    vals.update(f"repo:{e['repo']}" for e in _tripletful_warn(cfg.get("managed_repos", [])))
     for dim, allowed_vals in closed_dimensions(cfg).items():
         vals.update(f"{dim}:{v}" for v in allowed_vals)
     for v in sorted(vals):
@@ -848,6 +1159,7 @@ def _docs_dimensions(cfg) -> list[str]:
 
 def _docs_managed_hives(cfg) -> list[str]:
     hives = cfg.get("managed_repos", [])
+    hives = _tripletful_warn(hives)
     out = [f"## Managed hives ({len(hives)})", ""]
     for e in hives:
         extra = str(e["kind"])
@@ -857,14 +1169,19 @@ def _docs_managed_hives(cfg) -> list[str]:
     return out
 
 
-def docs():
+def docs(sections=None):
+    """Write the registry and label taxonomy page. ``sections`` adds generated sections after
+    the dimensions (``bh label docs`` passes the projected GitHub label table, bh-hrx2r); each is
+    called with the loaded config and returns its markdown lines."""
     cfg = config.load()
+    extra = [line for section in sections or () for line in section(cfg)]
     out = [
         *_docs_header(),
         *_docs_providers(cfg),
         *_docs_orgs(cfg),
         *_docs_excluded(cfg),
         *_docs_dimensions(cfg),
+        *extra,
         *_docs_managed_hives(cfg),
     ]
 

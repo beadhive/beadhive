@@ -56,6 +56,9 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Callable, Mapping, Sequence
+
+from beadhive_plugins.credentials import ResolvedToken, TokenSource
 
 from . import otel
 
@@ -124,6 +127,123 @@ def _fill_git_workspace(env: dict[str, str]) -> None:
     _set(env, "GIT_WORKSPACE", workspace_root())
 
 
+#: The logical names ``credential.sources`` may carry (tracker-adapter plugin ADR): ``env`` is the
+#: environment variables, ``gh`` a fresh ``gh auth token``. Anything else is a configuration error.
+GITHUB_TOKEN_SOURCE_NAMES = ("env", "gh")
+
+#: Provenance of a token derived from ``gh auth token`` (the environment legs are ``env:<VAR>``).
+GH_AUTH_TOKEN_SOURCE = "gh-auth-token"
+
+
+def _github_env_order() -> tuple[str, ...]:
+    """``GITHUB_TOKEN`` first (operator intent for the name bh writes), then gh's own read order
+    from the dep row. De-duplicated: the row lists ``GITHUB_TOKEN`` too."""
+    from . import deps  # lazy: deps imports this module
+
+    gh = deps.by_name("gh")
+    order = [GITHUB_TOKEN_VAR, *(gh.auth.env_vars if gh.auth else ())]
+    return tuple(dict.fromkeys(order))
+
+
+def _derive_gh_auth_token() -> str | None:
+    """A fresh ``gh auth token`` when ``gh`` is installed and authenticated, else None.
+
+    ``gh auth token`` runs FIRST: on the success path it is the only subprocess, so every GitHub
+    operation pays one ``gh`` launch, not two (bh-pc9rf: the ``gh auth status`` probe in front of
+    it cost about 0.2 s per operation). Only when it fails is ``gh auth status``
+    (:func:`credentials.probe`) run, to name WHY in the warning: not installed, not logged in, or
+    logged in but the token read failed. Nothing is cached: each call derives anew.
+
+    Every failure branch names the STATE, never a value: on the success path stdout IS the
+    token, so it is never echoed here."""
+    from . import credentials, deps, log  # lazy: both import this module
+
+    try:
+        res = run(["gh", "auth", "token"], check=False, capture=True, timeout=TOKEN_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        res = None
+    token = (res.stdout or "").strip() if res is not None and res.returncode == 0 else ""
+    if token:
+        return token
+    gh = deps.by_name("gh")
+    report = credentials.probe(gh)  # the diagnostic, only on the failure path
+    usable = deps.satisfied(gh, authenticated=report.authenticated)
+    log.get_logger(__name__).warning(
+        "github_token_underivable",
+        installed=report.installed,
+        authenticated=report.authenticated,
+        remedy=gh.auth.remedy if usable else (report.remedy or gh.auth.remedy),
+        consequence=gh.auth.consequence,
+    )
+    return None
+
+
+def github_token_source(
+    environ: Mapping[str, str] | None = None,
+    *,
+    names: Sequence[str] = GITHUB_TOKEN_SOURCE_NAMES,
+    gh_auth_token: Callable[[], str | None] | None = None,
+    cache: bool = False,
+) -> TokenSource:
+    """The one derivation of bh's GitHub credential chain, as an injectable zero-argument
+    :class:`~beadhive_plugins.credentials.TokenSource`.
+
+    Resolves in the order of *names* (default ``env`` then ``gh``): ``GITHUB_TOKEN``, then
+    ``GH_TOKEN`` (blank counts as unset), then a fresh ``gh auth token``. The result carries its
+    provenance (``env:GH_TOKEN``) and its value is redacted from ``repr``/``str``. By default
+    nothing is cached, logged or stored: the source is called once per operation, and the ``gh``
+    leg is only reached when no environment variable supplied a token. *environ* defaults to the
+    live process environment, read fresh on each call; *gh_auth_token* is the injectable ``gh``
+    leg (tests pass a fake, so no process is spawned).
+
+    ``cache=True`` (opt-in, ``plugins.tracker-github.credential.per_invocation_cache``, bh-25fvb)
+    is the ONE exception to never-cached: the first token resolved is kept IN MEMORY, in this
+    source object only, and answered to every later call, so a command of N operations derives
+    it once instead of N times (one ``gh auth token`` is about 70 ms on the factory). It is
+    never written, logged or shared: the source is built per command and the token goes with
+    it; a resident process (the host daemon's discovery timer) never asks for the cache. A
+    failed resolution (``None``) is not kept. The cost of the opt-in: a token rotated or revoked
+    while the command runs is not picked up until the next command."""
+    unknown = [name for name in names if name not in GITHUB_TOKEN_SOURCE_NAMES]
+    if unknown:
+        raise ValueError(f"unknown credential source name(s): {unknown}")
+    names = tuple(names)
+
+    def source() -> ResolvedToken | None:
+        env = os.environ if environ is None else environ
+        for name in names:
+            if name == "env":
+                for var in _github_env_order():
+                    if value := (env.get(var) or "").strip():
+                        return ResolvedToken(value, f"env:{var}")
+            elif value := ((gh_auth_token or _derive_gh_auth_token)() or "").strip():
+                return ResolvedToken(value, GH_AUTH_TOKEN_SOURCE)
+        return None
+
+    if not cache:
+        return source
+    held: list[ResolvedToken] = []
+
+    def cached() -> ResolvedToken | None:
+        if held:
+            return held[0]
+        token = source()
+        if token is not None:
+            held.append(token)
+        return token
+
+    return cached
+
+
+def resolve_github_token(
+    environ: Mapping[str, str] | None = None,
+    *,
+    gh_auth_token: Callable[[], str | None] | None = None,
+) -> ResolvedToken | None:
+    """Resolve the GitHub credential once, with provenance. See :func:`github_token_source`."""
+    return github_token_source(environ, gh_auth_token=gh_auth_token)()
+
+
 def _fill_github_token(env: dict[str, str]) -> None:
     """``GITHUB_TOKEN`` for a child that authenticates to GitHub over HTTPS, derived FRESH from
     ``gh auth token`` and never persisted.
@@ -131,44 +251,14 @@ def _fill_github_token(env: dict[str, str]) -> None:
     Order, and it is all precedence: an operator-set ``GITHUB_TOKEN`` is left alone; failing that
     a set ``GH_TOKEN`` is MIRRORED (still the operator's value, under the name the providers
     declare); only with neither set does bh derive one, and only when ``deps.satisfied(gh)``.
+    The chain itself is :func:`resolve_github_token`; this only places its winner.
 
     A token derived here lives in one dict and one child process. It reaches no log, no OTEL
-    attribute and no error message — every failure branch below names the STATE, never a value.
+    attribute and no error message — every failure branch names the STATE, never a value.
     """
-    from . import credentials, deps, log  # lazy: both import this module
-
-    gh = deps.by_name("gh")
-    if env.get(GITHUB_TOKEN_VAR, "").strip():
-        return  # operator intent — the launcher fills gaps, it never overrides
-    for var in gh.auth.env_vars:  # gh's own read order, from the dep row
-        if inherited := env.get(var, "").strip():
-            env[GITHUB_TOKEN_VAR] = inherited
-            return
-
-    report = credentials.probe(gh)
-    if not deps.satisfied(gh, authenticated=report.authenticated):
-        log.get_logger(__name__).warning(
-            "github_token_underivable",
-            installed=report.installed,
-            authenticated=report.authenticated,
-            remedy=report.remedy or gh.auth.remedy,
-            consequence=gh.auth.consequence,
-        )
-        return
-
-    res = run(["gh", "auth", "token"], check=False, capture=True, timeout=TOKEN_TIMEOUT)
-    token = (res.stdout or "").strip()
-    if res.returncode != 0 or not token:
-        # Never echo stdout/stderr here: on the success path it IS the token.
-        log.get_logger(__name__).warning(
-            "github_token_underivable",
-            installed=True,
-            authenticated=True,
-            remedy=gh.auth.remedy,
-            consequence=gh.auth.consequence,
-        )
-        return
-    env[GITHUB_TOKEN_VAR] = token
+    resolved = resolve_github_token(env)
+    if resolved is not None and resolved.source != f"env:{GITHUB_TOKEN_VAR}":
+        env[GITHUB_TOKEN_VAR] = resolved.value
 
 
 def child_env(base=None, *, github_token: bool = False) -> dict[str, str]:

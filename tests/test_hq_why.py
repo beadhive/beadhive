@@ -188,6 +188,18 @@ def test_forwarding_checkout_is_decided_by_the_primary(world):
     assert [step.layer for step in report.walked] == ["config", "write_policy", "forward"]
 
 
+def test_a_forwarding_checkout_still_reports_this_frames_eligibility(world):
+    """The guard asks the forwarder's own eligibility before the primary decides (bh-sfp9o.6),
+    so ``why`` reports that refusal at the forward layer, naming the predicate's fix."""
+    world.setattr(guard, "forward_marker", lambda *_a, **_k: FakeMarker(PREFIX, "forwarding"))
+    world.setattr(frame_eligibility, "decision_for", lambda *_a, **_k: decision(not_cordoned=False))
+    report = why("author")
+    assert not report.allowed
+    assert (report.verdict.layer, report.verdict.code) == ("forward", "capability_refused")
+    assert "capability author refused by predicate not_cordoned" in report.verdict.summary
+    assert report.verdict.command == f"{config.BINARY_ALIAS} host resume plan {FRAME}"
+
+
 def test_refused_forwarding_points_at_forward_point(world):
     marker = FakeMarker(PREFIX, "refused", reason="primary epoch moved")
     world.setattr(guard, "forward_marker", lambda *_a, **_k: marker)

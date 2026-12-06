@@ -4,7 +4,10 @@
 # never in git.
 services:
   beads-db:
-    image: dolthub/dolt-sql-server:latest
+    # The Dolt version Beadhive's toolchain pins and supports (a test keeps the two in step).
+    # bh never rewrites a copy of this file it already wrote. Before changing the version on a
+    # server that holds data, read "Moving an existing central server" in docs/DOLT.md.
+    image: dolthub/dolt-sql-server:2.7.7
     container_name: beads-db
     restart: unless-stopped
     environment:

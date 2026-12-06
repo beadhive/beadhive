@@ -13,6 +13,7 @@ import os
 import secrets
 import shutil
 import signal
+import stat
 import statistics
 import threading
 from collections.abc import Iterable, Iterator
@@ -35,6 +36,12 @@ INFRASTRUCTURE_REASONS = frozenset(
 
 _VERDICT_LOCKS_GUARD = threading.Lock()
 _VERDICT_LOCKS: dict[str, threading.RLock] = {}
+
+#: Parsed run manifests, keyed by path and validated against the file's identity, while a
+#: :func:`manifest_cache` scope is open; ``None`` (the default) re-reads every manifest.
+_MANIFEST_CACHE: dict[str, tuple[tuple[int, int, int, int, int], dict]] | None = None
+_MANIFEST_CACHE_GUARD = threading.Lock()
+_MANIFEST_CACHE_DEPTH = 0
 
 
 def _now() -> str:
@@ -284,15 +291,76 @@ def _read_run_manifest(path: Path | None, expected_run_id: str) -> dict | None:
     return value if isinstance(value, dict) and value.get("run_id") == expected_run_id else None
 
 
+@contextmanager
+def manifest_cache() -> Iterator[None]:
+    """Reuse parsed run manifests across directory scans for the duration of the block.
+
+    One selective validation looks up a verdict per key, and each lookup scans every retained
+    manifest (12,712 of them on the factory, December 2026: about 1.5 s a scan and 17 scans
+    per `bh work check`, bh-ez4hp4). Inside this scope a manifest is parsed once and reused
+    while its file identity (device, inode, mtime, ctime, size) is unchanged. Manifests are
+    only ever replaced atomically (`_atomic_json`), so a rewrite always presents a new identity
+    and is re-read; new run directories are always seen because the listing itself is never
+    cached. Scoped rather than global so a long-lived process does not keep every manifest
+    resident. Nested scopes share the outermost cache."""
+    global _MANIFEST_CACHE, _MANIFEST_CACHE_DEPTH
+    with _MANIFEST_CACHE_GUARD:
+        _MANIFEST_CACHE_DEPTH += 1
+        if _MANIFEST_CACHE is None:
+            _MANIFEST_CACHE = {}
+    try:
+        yield
+    finally:
+        with _MANIFEST_CACHE_GUARD:
+            _MANIFEST_CACHE_DEPTH -= 1
+            if _MANIFEST_CACHE_DEPTH == 0:
+                _MANIFEST_CACHE = None
+
+
+def _read_cached_manifest(
+    path: str, expected_run_id: str, cache: dict[str, tuple[tuple[int, int, int, int, int], dict]]
+) -> dict | None:
+    """`_read_run_manifest` through the scope cache; a fresh top-level copy on every call."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    identity = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    hit = cache.get(path)
+    if hit is None or hit[0] != identity:
+        value = _read_run_manifest(Path(path), expected_run_id)
+        if value is None:
+            cache.pop(path, None)
+            return None
+        hit = cache[path] = (identity, value)
+    value = hit[1]
+    return dict(value) if value.get("run_id") == expected_run_id else None
+
+
 def _read_run_directory(directory: Path | None) -> list[dict]:
     """Read every authoritative manifest below an already-resolved runs directory."""
     if directory is None or not directory.is_dir():
         return []
+    cache = _MANIFEST_CACHE
+    if cache is None:
+        return [
+            value
+            for child in sorted(directory.iterdir(), key=lambda path: path.name)
+            if child.is_dir()
+            and (value := _read_run_manifest(child / "manifest.json", child.name)) is not None
+        ]
     return [
         value
-        for child in sorted(directory.iterdir(), key=lambda path: path.name)
+        for child in sorted(os.scandir(directory), key=lambda entry: entry.name)
         if child.is_dir()
-        and (value := _read_run_manifest(child / "manifest.json", child.name)) is not None
+        and (
+            value := _read_cached_manifest(
+                os.path.join(child.path, "manifest.json"), child.name, cache
+            )
+        )
+        is not None
     ]
 
 
@@ -717,6 +785,31 @@ def latest_run(hive: str | Path, *, tree: str, command_hash: str) -> dict | None
 
     record = state_services.validation_record_service(latest=latest).latest(query)
     return record.to_mapping() if record is not None else None
+
+
+def green_trees(hive: str | Path, *, command_hash: str) -> list[str]:
+    """Trees with a qualifying green execution of one command, newest execution first.
+
+    A discovery hint for high-water carry roots, never evidence: each tree is distinct and the
+    caller must still re-read it through the verdict path, which applies TTL, the
+    newest-execution-wins rule (a later red revokes) and the derived pointer check.
+    """
+    root = _validation_root(hive)
+    directory = root / "runs" if root else None
+    if directory is None or not directory.is_dir():
+        return []
+    greens = sorted(
+        (
+            value
+            for value in _read_run_directory(directory)
+            if value.get("command_hash") == command_hash
+            and isinstance(value.get("tree"), str)
+            and is_qualifying_green(value)
+        ),
+        key=_run_order_key,
+        reverse=True,
+    )
+    return list(dict.fromkeys(value["tree"] for value in greens))
 
 
 def _wall_seconds(run: dict) -> float | None:

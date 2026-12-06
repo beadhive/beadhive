@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,12 @@ def heartbeat_mode() -> str:
     return raw
 
 
+#: The write capabilities that keep every frame-eligibility predicate when no trust profile is
+#: learned (the default ``verified``): ``claim``, as on main (bh-sfp9o.6). The resolved profile
+#: supplies its own set (:meth:`beadhive.trust_profiles.ResolvedProfile.full_intake`).
+FULL_INTAKE_DEFAULT: frozenset[str] = frozenset({"claim"})
+
+
 @dataclass(frozen=True)
 class EligibilityFacts:
     observation: VerifiedObservation
@@ -64,6 +71,10 @@ class EligibilityFacts:
     grants: frozenset[str] = frozenset()
     # Extra frame predicates per capability (``attested``: ``author`` needs a fresh heartbeat).
     capability_adds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Write capabilities that keep every predicate under the profile (main's full checks).
+    # The default (no profile, ``verified``) keeps ``claim`` there; ``open`` and ``trusted``
+    # narrow it (bh-sfp9o.6, ADR section 10 rollout step 1).
+    full_intake: frozenset[str] = FULL_INTAKE_DEFAULT
     # The admission rule's attestation (bh-sfp9o.4): fresh authenticated heartbeats a grant
     # needs before ``admitted_active`` holds (``attested``: three; else none), and the streak
     # the observed beat carries (:func:`beadhive.hq_admission.attested_beats`).
@@ -111,6 +122,9 @@ class EligibilityDecision:
     # The trust profile's extra predicates per capability (bh-bc2rj), consulted by
     # :meth:`for_capability`. Not part of ``as_dict``.
     capability_adds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Capabilities :meth:`for_capability` does not narrow: they keep the full decision, as
+    # main decides every write (bh-sfp9o.6). Not part of ``as_dict``.
+    full_intake: frozenset[str] = FULL_INTAKE_DEFAULT
 
     @property
     def allowed(self):
@@ -143,13 +157,24 @@ class EligibilityDecision:
         The one predicate narrowing re-decides is ``executor_role``: with the frame's effective
         capability set recorded (:attr:`granted`, bh-t1xwp) it becomes "`capability` is in the
         set", so a ``planner`` that cannot ``execute`` still holds ``author``, and an
-        ``operator`` holds ``author`` but not ``claim``."""
+        ``operator`` holds ``author`` but not ``claim``.
+
+        A capability in :attr:`full_intake` consults every predicate, main's full checks, with
+        only ``executor_role`` re-decided as above (for every real role bundle that is main's
+        answer: a role holding ``claim`` holds ``execute``). With no trust profile
+        (``verified``) that is ``claim``; ``author`` is narrowed under every profile (ADR
+        section 10, rollout step 1), and ``claim`` only where the profile lets it go on without
+        fresh execution state (``open``, ``trusted``)."""
         if capability is None:
             return self
         from . import capabilities
 
-        consulted = set(capabilities.frame_predicates(capability, adds=self.capability_adds))
         known = set(capabilities.FRAME_PREDICATES)
+        consulted = (
+            known
+            if capability in self.full_intake
+            else set(capabilities.frame_predicates(capability, adds=self.capability_adds))
+        )
         if not known <= {name for name, _ in self.predicates}:
             return self
         keep = tuple(
@@ -169,6 +194,7 @@ class EligibilityDecision:
             self.admission,
             self.granted,
             self.capability_adds,
+            self.full_intake,
         )
 
 
@@ -212,7 +238,11 @@ def _waive_authority(frame, facts, caps, predicates):
             "current_frame_incarnation": beat.session_epoch_matches,
             "beadyard_binding": True,
             "release_matches": frame.release is not None
-            and beat.evidence_release.get("digest") == frame.release.model_dump().get("digest"),
+            and (
+                # Waived mode drops the policy conjunct as it drops the desired-release one.
+                "release_policy" in facts.desired
+                or beat.evidence_release.get("digest") == frame.release.model_dump().get("digest")
+            ),
             "conformance_pass": beat.evidence_status == "conformant",
         }
     relaxed = {
@@ -227,7 +257,10 @@ def _waive_authority(frame, facts, caps, predicates):
         "beadyard_binding": lease is not None and frame.beadyard_id == lease.beadyard_id,
         "release_matches": lease is not None
         and frame.release is not None
-        and lease.release.model_dump() == frame.release.model_dump(),
+        and (
+            "release_policy" in facts.desired
+            or lease.release.model_dump() == frame.release.model_dump()
+        ),
         "conformance_pass": lease is not None
         and lease.conformance.status == "conformant"
         and all(check.status != "fail" for check in lease.conformance.checks),
@@ -250,6 +283,13 @@ def _waive_authority(frame, facts, caps, predicates):
             file=sys.stderr,
         )
     return tuple(result), tuple(waived)
+
+
+def _local_only_owner(hive, frame) -> bool:
+    """A local-only hive (bh-sj2bf) may be leased or claimed only by its owning host."""
+    from . import registry
+
+    return not registry.local_only_blocks(hive if isinstance(hive, dict) else {}, frame.host_id)
 
 
 def _hive_compatible(hive, caps) -> bool:
@@ -339,11 +379,12 @@ def _eligible_session(frame, hive, facts) -> EligibilityDecision:
                 "release_matches",
                 bool(beat.release_matches)
                 and release is not None
-                and release == desired.get("release"),
+                and _manifest_release_ok(release, desired, beat),
             ),
             ("conformance_pass", bool(trusted_emergency or beat.conformance_pass)),
             ("capabilities_match_admission", bool(caps) and caps == desired.get("caps")),
             ("hive_requirements", _hive_compatible(hive, caps)),
+            ("local_only_owner", _local_only_owner(hive, frame)),
             (ROLE_PREDICATE, _role_holds(granted)),
             (
                 "available_capacity",
@@ -354,6 +395,7 @@ def _eligible_session(frame, hive, facts) -> EligibilityDecision:
         admission=tuple(sorted(beat.stamps().items())),
         granted=granted,
         capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
     if not facts.authority_waived:
         return decision
@@ -365,6 +407,35 @@ def _eligible_session(frame, hive, facts) -> EligibilityDecision:
         admission=decision.admission,
         granted=granted,
         capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
+    )
+
+
+def _manifest_release_ok(release, desired, beat) -> bool:
+    """Session carrier: the manifest release is the grant's reference exactly (an exact pin), or,
+    under a ``release_policy``, either that reference or itself admitted (ADR section 4)."""
+    if release == desired.get("release"):
+        return True
+    if "release_policy" not in desired:
+        return False
+    from .release_policy import admits
+
+    return admits(release, desired, getattr(beat, "manifest_release_catalog_row", None))
+
+
+def _signed_release_matches(lease, frame, desired, beat) -> bool:
+    """The beat's, the manifest's and the grant's release agree (an exact pin), or, under a
+    ``release_policy``, both the beat's and the manifest's release are admitted (ADR section 4)."""
+    if lease is None or frame.release is None:
+        return False
+    if "release_policy" not in desired:
+        return lease.release.model_dump() == frame.release.model_dump() == desired.get("release")
+    from .release_policy import admits
+
+    row = getattr(beat, "release_catalog_row", None)
+    return admits(lease.release.model_dump(), desired, row) and (
+        frame.release.model_dump() == desired.get("release")
+        or admits(frame.release.model_dump(), desired, row)
     )
 
 
@@ -457,14 +528,7 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
                 == desired.get("authority", {}).get("beadyard_id"),
             ),
             ("authenticated_fresh_heartbeat", bool(fresh or trusted_emergency or waived)),
-            (
-                "release_matches",
-                lease is not None
-                and frame.release is not None
-                and lease.release.model_dump()
-                == frame.release.model_dump()
-                == desired.get("release"),
-            ),
+            ("release_matches", _signed_release_matches(lease, frame, desired, beat)),
             (
                 "conformance_pass",
                 bool(trusted_emergency)
@@ -475,6 +539,7 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
             ),
             ("capabilities_match_admission", bool(caps) and caps == desired.get("caps")),
             ("hive_requirements", compatible),
+            ("local_only_owner", _local_only_owner(hive, frame)),
             (ROLE_PREDICATE, _role_holds(granted)),
             (
                 "available_capacity",
@@ -484,6 +549,7 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
         ),
         granted=granted,
         capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
     if not facts.authority_waived:
         return decision
@@ -494,6 +560,7 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
         enforcement_disabled=True,
         granted=granted,
         capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
 
 
@@ -515,7 +582,11 @@ def load_facts(frame, *, hq_dir, cfg=None, at=None, prefix=None):
     """Read through the selected provider, rejecting a changed policy around observation.
 
     `prefix` (optional) names the hive, so a data-switched SQL read also reports whether
-    placement names this frame (``current_hive_lease_holder``, recorded with the claim)."""
+    placement names this frame (``current_hive_lease_holder``, recorded with the claim).
+
+    Only a failed eligibility read is ``authority-unavailable``. A failed read of the hive's
+    lease row alone fails just ``current_hive_lease_holder`` (closed) on the plane's
+    observation, never every authority predicate (bh-5i27m)."""
     from . import config
     from .hq_control_plane import control_plane
 
@@ -613,7 +684,7 @@ def decision_for(host_id, hive=None, *, hq_dir=None, cfg=None, at=None):
             plane = control_plane(root)
         frame = hosts.load(root, host_id) if plane is None else plane.load_host_manifest(host_id)
     except FileNotFoundError as exc:
-        if plane is not None and getattr(plane, "config_backend", None) == "sql":
+        if plane is not None and getattr(plane, "config_backend", None) in ("sql", "api"):
             if not plane.verified_manifest_absence(exc):
                 return EligibilityDecision((("authority_available", False),))
         elif plane is None and not missing_host_config:
@@ -643,6 +714,38 @@ def decision_for(host_id, hive=None, *, hq_dir=None, cfg=None, at=None):
     return eligible(frame, hive or {}, facts)
 
 
+def local_only_lease_refusal(prefix, host_id):
+    """Why ``host_id`` may not adopt or take over ``prefix``'s lease because the hive is
+    local-only to another host (bh-sj2bf R5), or None. Applied directly by the lease paths so an
+    unbound legacy host, for which no eligibility predicate runs, is refused too.
+
+    Fails CLOSED: a catalog that cannot be read refuses the adopt/takeover, since an unreadable
+    catalog could be hiding a local-only marker (bh-sj2bf review). A catalog that reads fine but
+    has no entry for ``prefix`` is not a refusal (an unregistered hive carries no marker)."""
+    from . import config, registry
+
+    try:
+        entry = next(
+            (e for e in registry.hives(config.load()) if str(e.get("prefix", "")) == prefix),
+            None,
+        )
+    except Exception as exc:  # noqa: BLE001 — fail closed, see docstring
+        return (
+            f"cannot read the hive catalog to check whether {prefix} is local-only to another "
+            f"host ({type(exc).__name__}: {exc}); refusing to adopt or take over its lease"
+        )
+    return registry.local_only_refusal(entry, host_id)
+
+
+def _catalog_entry(prefix):
+    from . import config, registry
+
+    try:
+        return registry.resolve_hive(config.load(), prefix)
+    except (ValueError, KeyError, FileNotFoundError):
+        raise EligibilityError("frame ineligible: hive_catalog_available") from None
+
+
 def require_eligible(host_id, hive=None, *, capability=None, **kwargs):
     """The decision for `host_id`, raising :class:`EligibilityError` when it refuses.
 
@@ -656,15 +759,24 @@ def require_eligible(host_id, hive=None, *, capability=None, **kwargs):
     profile's tenure and lapse rules."""
     decision = _tenure_decision(host_id, hive, capability, kwargs, offline=False)
     if decision is None:
-        decision = decision_for(host_id, hive, **kwargs)
-        if decision is not None and hive and set(hive) == {"prefix"}:
-            from . import config, registry
-
+        # A bare ``{"prefix": ...}`` is decided against its catalog entry, with ONE decision and
+        # so one authority read (bh-a6cm3). This used to take a full decision against the bare
+        # prefix first, only to learn whether the host is a legacy one (None), and then discard
+        # it for a second decision against the entry with the same frame, prefix, clock and
+        # authority. Resolving the catalog first is equivalent: decision_for returns None for a
+        # legacy host whatever the hive. Only when the catalog cannot be resolved does the
+        # original order run, so a legacy host still never consults it and a bound frame raises
+        # exactly as before.
+        if hive and set(hive) == {"prefix"}:
             try:
-                entry = registry.resolve_hive(config.load(), hive["prefix"])
-            except (ValueError, KeyError, FileNotFoundError):
-                raise EligibilityError("frame ineligible: hive_catalog_available") from None
-            decision = decision_for(host_id, entry, **kwargs)
+                entry = _catalog_entry(hive["prefix"])
+            except Exception:  # noqa: BLE001 - re-raised below, in the original order
+                decision = decision_for(host_id, hive, **kwargs)
+                if decision is None:
+                    return None
+                entry = _catalog_entry(hive["prefix"])
+            hive = entry
+        decision = decision_for(host_id, hive, **kwargs)
         if decision is not None:
             decision = decision.for_capability(capability)
         if decision is not None and not decision.allowed:
@@ -718,6 +830,15 @@ def require_local(hive="", *, cfg=None, hive_dir=None, capability=None):
     if decision is not None and entry is None:
         raise EligibilityError("frame ineligible: hive_catalog_available")
     return decision
+
+
+def authority_plane(hq_dir=None):
+    """The HQ control plane this host reads incarnation authority through (the same plane
+    :func:`evictable` reads). For callers that render authority state in a message, e.g. the
+    write guard's refusal (bh-uhfec); building it may read config and fail."""
+    from .hq_control_plane import control_plane
+
+    return control_plane(hq_dir)
 
 
 def evictable(host_id, *, hq_dir, at=None, evict_after_s=None):
@@ -854,7 +975,7 @@ def incumbent_primary(hive="", *, cfg=None, hive_dir=None):
         raise EligibilityError("frame ineligible: hive_catalog_available")
     identity = host.host_id()
     plane = control_plane(config.hq_dir())
-    if getattr(plane, "config_backend", None) != "sql":
+    if getattr(plane, "config_backend", None) not in ("sql", "api"):
         raise EligibilityError("frame ineligible: AUTHORITY_NOT_READY")
     try:
         _revision, lease = plane.read_hive_lease_record(
@@ -883,6 +1004,30 @@ def last_admission(*, consume: bool = True) -> dict:
     return stamps
 
 
+#: The authoritative primary the most recent :func:`require_intake` of THIS thread read and found
+#: held, with that call's sequence number and its ``(hive, hive_dir)`` arguments (bh-25fvb):
+#: ``guard.guard_primary`` asks for it right after its own call, instead of reading the same
+#: lease again (about 1 s on the factory).
+_PRIMARY = threading.local()
+
+
+def intake_calls() -> int:
+    """How many :func:`require_intake` calls this thread has begun (:func:`admitted_primary`)."""
+    return getattr(_PRIMARY, "calls", 0)
+
+
+def admitted_primary(hive="", *, hive_dir=None, after: int):
+    """The ``(prefix, identity, lease)`` that the ONE :func:`require_intake` call begun after
+    :func:`intake_calls` read ``after`` admitted, for exactly this ``hive`` / ``hive_dir``;
+    consumed. ``None`` for anything else (no such call, another call since, other arguments, or
+    a legacy host), and the caller then reads :func:`authoritative_primary` itself."""
+    held = getattr(_PRIMARY, "value", None)
+    _PRIMARY.value = None
+    if held is None or held[0] != after + 1 or held[1] != (hive, hive_dir):
+        return None
+    return held[2]
+
+
 def require_intake(hive="", *, cfg=None, hive_dir=None, capability=None):
     """Refuse unless this frame may write `hive` now: its eligibility, then the hive lease.
 
@@ -894,9 +1039,12 @@ def require_intake(hive="", *, cfg=None, hive_dir=None, capability=None):
 
     warn_if_expiring()
     _ADMISSION.clear()
+    _PRIMARY.calls = call = intake_calls() + 1
+    _PRIMARY.value = None
     decision = require_local(hive, cfg=cfg, hive_dir=hive_dir, capability=capability)
     if decision is not None:
-        _prefix, identity, lease = authoritative_primary(hive, cfg=cfg, hive_dir=hive_dir)
+        primary = authoritative_primary(hive, cfg=cfg, hive_dir=hive_dir)
+        _prefix, identity, lease = primary
         if lease is None or not lease.held_by(identity):
             raise EligibilityError("frame ineligible: current_hive_lease_holder")
         # Ownership reads cannot mask a concurrent admission or receipt revocation.
@@ -904,6 +1052,7 @@ def require_intake(hive="", *, cfg=None, hive_dir=None, capability=None):
         if decision is not None and decision.admission:
             _ADMISSION.update(decision.admission)
             _ADMISSION["admitted_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        _PRIMARY.value = (call, (hive, hive_dir), primary)
     return decision
 
 

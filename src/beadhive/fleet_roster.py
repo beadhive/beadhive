@@ -50,6 +50,20 @@ def exists(hq_dir: Path, host_id: str) -> bool:
     return any(item.path == _document_path(host_id) for item in snapshot.documents)
 
 
+def api_route() -> bool:
+    """Whether this host publishes/withdraws manifests through the hq-service port."""
+    return config.fleet_sql_selected() and _api_plane() is not None
+
+
+def served(host_id: str) -> bool:
+    """Whether the SERVED (authority-pinned) config snapshot shows ``host_id``'s manifest,
+    read fresh rather than from an open transaction. On route=api a published manifest is
+    not served until an operator's signed publication (``bh hq authority publish-manifest``)
+    rebinds the pinned head onto it (bh-e4aou, bh-hb75g), so ``True`` here
+    means live and ``False`` means published-but-pending (or never published)."""
+    return exists(config.hq_dir(), host_id)
+
+
 def manifest_paths(hq_dir: Path) -> list[Path]:
     if not config.fleet_sql_selected():
         directory = _files.hosts_dir(hq_dir)
@@ -82,9 +96,32 @@ def load(hq_dir: Path, host_id: str) -> HostManifest:
         raise ManifestError(_files._format_error(path, exc)) from exc
 
 
+def _api_plane():
+    """The api control plane when this host is ``hq.route: api`` (bh-obhfx), else ``None``.
+    An api host publishes and withdraws its manifest through the HQ port, never through a
+    config-document publication (which has no hq-service route, gap G8) and never SQL."""
+    from .hq_control_plane import control_plane, host_route
+
+    return control_plane() if host_route() == "api" else None
+
+
+def _read_revision() -> str:
+    """The config head this caller read (the transaction's, else a fresh read)."""
+    return config.fleet_snapshot().commit_revision
+
+
 def save(hq_dir: Path, manifest: HostManifest) -> Path:
     if not config.fleet_sql_selected():
         return _files.save(hq_dir, manifest)
+    plane = _api_plane()
+    if plane is not None:
+        # The local copy is the file an operator publishes with `bh hq authority
+        # publish-manifest --manifest` (bh-hb75g): a PUT manifest is not served until the
+        # operator's signed publication rebinds the authority onto it, and a signed fleet
+        # refuses the PUT outright. Nothing on this route reads it back.
+        _files.save(hq_dir, manifest)
+        plane.publish_manifest(manifest, expected_revision=_read_revision())
+        return manifest_path(hq_dir, manifest.host_id)
     stream = StringIO()
     yaml = YAML()
     yaml.indent(mapping=2, sequence=4, offset=2)
@@ -102,6 +139,12 @@ def save(hq_dir: Path, manifest: HostManifest) -> Path:
 def remove(hq_dir: Path, host_id: str) -> Path:
     if not config.fleet_sql_selected():
         return _files.remove(hq_dir, host_id)
+    plane = _api_plane()
+    if plane is not None:
+        # Host-bound DELETE by id: a manifest published but not yet served (pending a
+        # rebind) is absent from the snapshot yet withdrawable (bh-e4aou).
+        plane.withdraw_manifest(host_id, expected_revision=_read_revision())
+        return manifest_path(hq_dir, host_id)
     transaction = (
         nullcontext()
         if config.fleet_transaction_active()

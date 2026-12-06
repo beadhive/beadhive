@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from harness import duration_order
+
 if TYPE_CHECKING:
     from harness.world import World
 
@@ -196,6 +198,9 @@ def pytest_collection_modifyitems(config, items):
             if item.path.name.startswith(REAL_HOME_GUARDED_MODULES):
                 # First of all, so it arms before (and disarms after) every monkeypatch.
                 item.fixturenames.insert(0, "real_home_guard")
+    # Longest-first (opt out: BH_TEST_DURATION_ORDER=0), then the Dolt interleave, which only
+    # slices by marker and so preserves this relative order within each class.
+    items[:] = duration_order.apply(items)
     slots = int(os.environ.get("BH_DOLT_SLOTS", "8"))
     items[:] = _interleave_dolt_items(items, slots)
 
@@ -723,8 +728,21 @@ def _logging_pipeline_keeps_caplogs_handler():
     and at ``pytest_configure`` time the ``BH_HOME`` sandbox above is not yet in place, so
     warming up there would read the operator's real ``config.yaml`` — precisely the real-state
     dependency this module exists to close off.
+
+    The teardown closes the opposite leak (bh-518dc): a test that re-points the pipeline with
+    ``log.configure(stream=buf)`` (``test_error_boundaries``' ``_log_buf``, among others) left
+    bh's root handler pinned to that test's dead ``StringIO`` for the rest of the worker. Every
+    later CLI diagnostic then vanished instead of reaching ``sys.stderr`` — and with it the
+    per-record flush that pushed anything already buffered there (the TRUSTED banner, which
+    ``emit_banner`` prints without flushing) out ahead of the command's stdout. Under CliRunner
+    the banner then surfaced *after* the JSON line, so
+    ``test_git_mode_command_raise_learn_join_cordon_and_keyless_raise`` failed only when such a
+    test shared its xdist worker. Whatever a test does to bh's handlers, root level, or structlog
+    configuration is put back to the pipeline it was handed.
     """
     import logging
+
+    import structlog
 
     from beadhive import log
 
@@ -736,6 +754,24 @@ def _logging_pipeline_keeps_caplogs_handler():
         # bh's own handler stays exactly where configure() put it — this restores, never reorders.
         if handler not in root.handlers:
             root.addHandler(handler)
+
+    def owned(handler):
+        return type(handler).__module__ == log.__name__
+
+    pipeline = [handler for handler in root.handlers if owned(handler)]
+    level = root.level
+    structlog_config = structlog.get_config()
+    configured = log._configured
+    yield
+    for handler in [h for h in root.handlers if owned(h) and h not in pipeline]:
+        root.removeHandler(handler)
+        handler.close()
+    for index, handler in enumerate(pipeline):
+        if handler not in root.handlers:
+            root.handlers.insert(index, handler)
+    root.setLevel(level)
+    structlog.configure(**structlog_config)
+    log._configured = configured
 
 
 @pytest.fixture
@@ -854,3 +890,68 @@ def fake_plugin(tmp_path, monkeypatch):
     (root / "agents" / "developer.md").write_text("agent\n")
     monkeypatch.setenv("BH_PLUGIN_DIR", str(root))
     return root
+
+
+@pytest.fixture(scope="session")
+def cluster_pool(tmp_path_factory):
+    """One :class:`harness.cluster_rewind.ClusterPool` per process (so per xdist worker):
+    writer-fencing clusters and composed worlds built once per composition and rewound from a
+    stopped-cluster template between tests (bh-i970d). ``BH_CLUSTER_REWIND=0`` makes every
+    acquisition a fresh build; ``BH_CLUSTER_REWIND_GUARD=1`` fingerprints every restore."""
+    from harness.cluster_rewind import ClusterPool, build
+
+    pool = ClusterPool(tmp_path_factory.mktemp("rewind"), build)
+    yield pool
+    pool.close()
+
+
+def _rewound(request, pool, keyer):
+    """Acquire pooled targets for one test under its Dolt slot; park (or, for a test marked
+    ``cluster_destructive``, discard) every one of them at teardown -- still under the slot, so
+    no pooled sql-server runs outside the test that started it."""
+    from harness.world import MAX_CONCURRENT_DOLT_SERVER_TESTS, dolt_server_slot
+
+    destructive = request.node.get_closest_marker("cluster_destructive") is not None
+    guard = True if request.node.get_closest_marker("cluster_guard") is not None else None
+    used: list = []
+
+    def get(*args, **options):
+        key = keyer(*args, **options)
+        target = pool.acquire(key, guard=guard)
+        used.append(key)
+        return target
+
+    with dolt_server_slot(MAX_CONCURRENT_DOLT_SERVER_TESTS, request.node.nodeid):
+        try:
+            yield get
+        finally:
+            for key in dict.fromkeys(used):
+                pool.release(key, destructive=destructive)
+
+
+@pytest.fixture
+def rewound_cluster(request, cluster_pool):
+    """``rewound_cluster(frames, **Cluster options)`` -> a :class:`harness.writer_fencing.
+    Cluster` in its post-build state, shared by every test of that composition on this worker."""
+    from harness.cluster_rewind import cluster_key
+
+    yield from _rewound(request, cluster_pool, cluster_key)
+
+
+@pytest.fixture
+def rewound_world(request, cluster_pool):
+    """``rewound_world(frames, **composed_world options)`` -> a composed fencing ``World`` (HQ,
+    fence and guard installed) in its post-build state; see :fixture:`rewound_cluster`."""
+    from harness.cluster_rewind import world_key
+
+    yield from _rewound(request, cluster_pool, world_key)
+
+
+@pytest.fixture
+def rewound_custom(request, cluster_pool):
+    """``rewound_custom(factory, frames, **options)`` -> the target ``factory(root, frames,
+    **options)`` builds (a context manager; see :func:`harness.cluster_rewind.custom_key`), pooled
+    and rewound like :fixture:`rewound_cluster` (bh-jvgj6)."""
+    from harness.cluster_rewind import custom_key
+
+    yield from _rewound(request, cluster_pool, custom_key)

@@ -138,6 +138,13 @@ the `bh plugin pants` command tree, and keeps legacy `scripts/pants_*.py` paths 
 This extraction is limited to build plugins; the capability modules under
 `src/beadhive/modules/` remain inside the core distribution.
 
+*2026-10-30 amendment (planned, workstream `bh-pu6n6`):* the backfill platform adds three
+library packages rather than a `src/beadhive/modules/backfill` module: `beadlog`,
+`beadlog-sources` and `beadhive-backfill`. Root keeps only the bd loader, `bh backfill` CLI,
+config and health wiring. See [`backfill-platform-adr.md`](design/backfill-platform-adr.md).
+The three packages are scaffolded (`bh-lycrj`): `beadlog` carries the format domain (ids, merge,
+fold, diff, manifest); the other two carry contracts only so far.
+
 > **2026-09-27 amendment.** The direction above (`packages/*` depends on root; root imports
 > package code only lazily) describes **plugin packages** only. A second class, **library
 > packages** (`beadhive-plugins`, `beadhive-worktrees`, `beadhive-beads-client`, and the
@@ -179,6 +186,12 @@ This extraction is limited to build plugins; the capability modules under
    [`package-class-library-vs-plugin-adr.md`](design/package-class-library-vs-plugin-adr.md).
    The principle still holds as a default; it is not overturned, only rebutted for these two
    named cases ahead of the API-first replacement (`bh-bwnys`, `bh-sy36q`).
+   *2026-10-30 amendment:* rebutted a third time, for the backfill platform. It ships as the
+   library packages `beadlog` (format; stdlib only), `beadlog-sources` (BeadHive-free
+   producers) and `beadhive-backfill` (hive apply envelope and policy passes), because the
+   format exists for external bead-store loaders and the producers are useful without
+   BeadHive. See [`backfill-platform-adr.md`](design/backfill-platform-adr.md) (workstream
+   `bh-pu6n6`).
 10. **Test selection follows dependency evidence.** Directory-based selection is insufficient;
     shared contracts, reverse dependencies, and integration seams must participate in closure.
 
@@ -466,6 +479,427 @@ Deleted in the beadhive-core cutover (bh-sy36q.6). Molecule filing and the depen
 verification, kickoff approval and repair are plain functions in `beadhive.plan`. The
 `module.planning` test closure is declared `absent`.
 
+### `modules/tracker`
+
+Owns the tracker-neutral **bead tracker adapter port** (`tracker-adapter-port-adr.md` section 3):
+`beadhive.modules.tracker.contracts` (records, the error taxonomy, the required `TrackerReader` +
+`TrackerIdentity` = `TrackerAdapter` Protocol and the optional `CommentWriter`, `LabelWriter` and
+`IssueResolver`; standard library only, API version 1) and `application` (`iterate`,
+`snapshot_ids`). It has no domain layer and no state. It is a **leaf**: the import checker forbids
+it any other module's `contracts` or `application` (G3), forbids `httpx` in any `contracts` layer
+(G1) and forbids tracker SDKs (`githubkit`, `gidgethub`, `github`) in every root layer (G2).
+Concrete adapters live in plugin packages. Consumers test against
+`beadhive.testing.tracker.MemoryTracker`, and every adapter must pass
+`beadhive.testing.tracker.TRACKER_CASES`. Module-internal tests are `tests/unit/modules/tracker`
+and `tests/unit/testing/test_tracker_conformance_kit.py`.
+
+### `modules/beadlog_store`
+
+Owns the **`beadlog.store` capability, API 1** ([beadlog-format-adr.md](design/beadlog-format-adr.md)
+amendment A6): `beadhive.modules.beadlog_store.contracts` (the capability id and version, the
+`BeadlogStore` and `BeadlogStoreLoader` Protocols, `StoreSnapshot`, `PasswordSource` and the
+`BeadlogStoreError` / `BeadlogStoreUnavailable` refusals; standard library only). It is the seam
+through which `bh backfill apply|export --store <name>` reaches a BeadLog store other than the
+built-in bd store. It has no domain, application or state and imports no other module. The
+composition root is `beadhive.bootstrap.beadlog_store` (lazy, after manifest selection); the only
+provider is the opt-in `beadhive-beadlog-xtdb` plugin package (`beadhive[xtdb]`).
+
+### `modules/intake`
+
+Owns **external intake**: the one shared intake queue, the intake and origin vocabulary and, in
+later beads, import, link, the conversation model and the outbox (`external-intake-module-adr.md`;
+the report states and end states are in [INTAKE-LIFECYCLE.md](INTAKE-LIFECYCLE.md)).
+The consumer port is `beadhive.modules.intake.contracts.IntakePort`; `IntakeService` is its one
+implementation and `NullIntake` is bound when intake is off (`bind_intake`). Intake's own outbound
+ports are `ReportStore` (the bead store holding report beads), `CheckpointStore` and `LabelPolicy`.
+`domain` is standard library only and holds the records, `RefusalReason` / `IntakeRefused`, the
+vocabulary (`INTAKE_DIMENSIONS`, moved out of `beadhive.state`, which stays a facade that builds
+`STATE_DIMENSIONS` from it) and pure rules; `application` also owns intake's own pager over the
+tracker port's contracts, because intake may not import `tracker.application` (G5).
+
+The import checker enforces the direction: intake may import only the tracker port's contracts
+(`modules.tracker.contracts`), never `modules.work.*` or `modules.planning.*` (G6, the
+consumer-exclusion table), never a legacy module, adapter or transport. Gap G7 is a module-local
+AST test: no legacy file except the composition root `intake_services.py` imports
+`modules.intake.domain` or `.application`.
+
+`bh report`, `bh escalate` and the triage verbs (`bh work intake|accept|reject|reroute|promote`)
+now run through the port. `beadhive.adapters.intake.BdReportStore` implements `ReportStore` over
+injected `beadhive-bd-cli` routes (it never imports the package or builds argv);
+`ApiReportStore` is the same store served from the hive's supervised Beads service
+(`beadhive.intake_beads`, bh-9o12j) under `work.beads.route` exactly as the work verbs are: reads,
+type/priority/assignee updates, tracking edges, the close and the three metadata documents go to
+the service (the documents by compare-and-set), while the creates (the service cannot record
+`created_by`), the gates, `bd set-state` and `bd find-duplicates` stay on the CLI, and the
+`external_ref` lookup confirms an index miss on the CLI because the service has no such filter.
+A command that needs only the CLI (`bh report`) never opens a session. The binding and
+last issue snapshot of a bound report live in the flat top-level metadata key `intake.source`, the
+issue URL in the bead's native `external_ref`. `beadhive.intake_services` is the legacy
+composition root: it binds the store to the hive's operational store (`store_target.operational_store`
+only, never a public store), supplies the label policy (`validate.bead_violations`) and renders the
+module's refusals as the legacy `(exit, error, message)` tuples. `report.py` keeps hive resolution,
+clone-on-demand and the push; `triage.py` is a thin facade; reroute to another hive is an
+orchestration in the root (`IntakeService.reroute_elsewhere` over the source store plus the
+caller's filing into the target). `report` no longer imports `triage`, which retired the owned
+legacy cycle `cycle-edge-036`. The import, link and discovery operations, the outbox and the
+`intake.external` config keys arrive in later beads, all off by default.
+
+The conversation model (`bh-fptob`) is `domain/thread.py` (pure rules over intake-owned records:
+`(id, revision, digest)` upserts, a local `seq`, tombstones only from complete id snapshots,
+layered own-message recognition, the `considered_rev` triage watermark) and
+`application/threads.py` (`ThreadService`, the only tracker-typed code of the model). A bound
+report's thread lives in the flat metadata key `intake.thread`, rewritten whole in one store write
+together with its per-issue checkpoint, under the per-binding `IntakeLock` and the store's `seq`
+re-check (`ReportStore.read_thread` / `write_thread`; `THREAD_MOVED` when the document moved).
+`IntakeService` delegates the thread operations to an optional `ThreadService` and refuses them
+with `INTAKE_DISABLED` without one, so comment ingestion is off by default. Purging a tombstoned
+body removes it from the current document only; under the archive rule earlier versions remain in
+store history, so purging is not erasure. Its tests run on `MemoryTracker` with explicit `at=`
+(`tests/unit/modules/intake/test_intake_threads.py` is the `bh-fptob` plan T1 to T19,
+`test_intake_thread_rules.py` drives the rules directly).
+
+Import (`bh-2ef4g`) is `application/importer.py` (`IssueImporter`, behind
+`IntakeService.import_issue`): it resolves the URL through the tracker's optional `IssueResolver`
+(distinct refusals R3 to R7) or pages `list_issues` (one `NOT_FOUND_IN_PROJECT`), keys on the
+canonical URL in the operational store only, creates a held report in `intake:untriaged` with
+`origin:github`, and re-imports as a snapshot update plus repair of any missing piece. It reads the
+tracker and never writes it. `intake_services.import_issue` composes it; the switch
+`intake.external.enabled` is host-owned and off, and the tracker is built only when
+`plugins.tracker-github.enabled` is also true (`intake_services.process_adapters`, `bh-kzs0b`);
+otherwise the verb refuses with `intake_disabled` naming both keys. Its lock is the root's
+`FlockIntakeLock` (below), shared with the outbox sender: a mutating import takes `guard_primary`
+and the per-binding `flock`.
+
+Link (`bh-v2rr6`, I5) is `application/linker.py` (`LinkService`, behind `IntakeService.link`,
+`unlink`, `work_progress` and `dispose(accept)` with `work` / `new_work`): a bound report `tracks`
+a work bead of the same operational store (several reports to one work), decided by the pure rules
+in `domain/link.py` before any write; a bound report is never a target (D-a) and no edge crosses
+stores. A link writes `delivery:pending`, except a `duplicate-of` link (`LinkRequest.duplicate`,
+bh-5kpwc): the duplicate shares its canonical's work but its delivery is the canonical report's, so
+that link writes no value, clears one already there (`ReportStore.clear_state`, a raw label
+removal) and catches nothing up; no milestone trigger drafts for a rejected report, and the label
+projection emits no `bh:delivery/*` or `bh:progress/*` for one. `IntakeService.sweep_delivery`
+lists (and, with `repair`, clears) the rejected reports that still carry a value
+(`scripts/repair_duplicate_delivery.py`). An unlink keeps the value (`bd set-state` cannot clear
+one) and records an `unlinked` fact in the report's `intake.outbox` document. Work progress is
+derived on read from the tracked bead. `intake_services.link_report` / `accept_to_work` compose it
+under the root lock, off unless `intake.external.enabled` and without a tracker; `bh work link` and
+`bh work accept --work/--new-work` are registered in the operation catalog (wire 2.16.0, bh-73td2).
+
+Discovery (`bh-df64b`, I6) is `application/discovery.py` (`IssueDiscoverer`, behind
+`IntakeService.discover`): opt-in, pull-only, and the same upsert as import
+(`IssueImporter.upsert`), so a discovered report is exactly an imported one. An incremental pass
+pages `list_issues(since=<checkpoint>, include_closed=True)` and stores the tracker's own mark
+through `CheckpointStore` only after a page is durably upserted; a full pass (`--full`, or every
+`full_reconcile_every`-th timer run) re-pulls everything including closed issues and, on a COMPLETE
+id snapshot only, marks a vanished issue's report `source_missing` in its snapshot (it never
+deletes or closes a report). The root file-backs the checkpoint under `.bh/intake/checkpoints`
+(`beadhive.adapters.intake.FileCheckpointStore`; `MemoryCheckpointStore` for tests) and takes the
+same `FlockIntakeLock` as import. `intake_services.discover` composes it and the opt-in timer is the
+root module `intake_discovery.py` (the `release_catalog_auto_import` pattern, wired in
+`host_daemon.serve`): `intake.external.discovery.enabled` and `interval_seconds` are host-owned and
+off, and enabling it without a wired adapter refuses startup. `bh work discover` and `bh work import`
+are registered in the operation catalog (wire 2.16.0, bh-73td2).
+
+The outbox (`bh-6wj9y`) is pure so far: `domain/outbox.py` holds the communication records (keyed
+by an opaque `ob1_` id and a stable `DraftKey`, rendering only their `PublicFacts` and message
+text) and the per-operation machine O1 to O19, `domain/leaks.py` the leak check,
+`domain/delivery.py` the `delivery`/`notified` rules and `domain/outbox_document.py` the
+`intake.outbox` codec.
+`application/outbox.py` only translates to and from the tracker port (`WriteGrant`, receipts,
+capabilities, which errors prove nothing was written); the sender is `application/sender.py`
+(below), and `OutboxPolicy()` is off. The `Sanitizer` and `IdSource` ports are in the
+contracts; `beadhive.adapters.intake.ScrubSanitizer` implements the first over the shared
+`scrub()` until `bh-o2mjz`, and with no sanitizer every operation is held. Tests:
+`tests/unit/modules/intake/test_intake_outbox_*.py` (the `bh-6wj9y` R14 cases at the domain level,
+X9 on `MemoryTracker` with kit extension K1).
+
+The supervised `comment.create` sender (I9a, `bh-czes8`) is `application/sender.py`:
+`OutboxService` runs the machine against `ReportStore.read_outbox` / `write_outbox` (one whole
+`intake.outbox` rewrite per step, refused with `OUTBOX_MOVED` when the stored `seq` moved) under the
+binding's `IntakeLock`, recovering a dead sender's `sending` to `unknown` (O13) on every lock
+acquisition. `IntakePort` gains `draft_reply`, `outbox`, `render` (the dry run: no tracker request,
+no store write), `approve` (O5, minting one single-use grant checked by the typed digest),
+`send` (O9 persisted before exactly one `post_comment`), `reconcile` (one complete comment listing
+per call; two without the marker after the attempt ended make it `failed(absent)`), `discard` and
+`retry`. `IntakeService` delegates them to an optional `OutboxService` and refuses with
+`OUTBOX_DISABLED` without one. `StoreOutboxView` is the store-backed `OutboxView` (with `issued()`)
+thread recognition reads. The root (`intake_services`) adds `FlockIntakeLock` (`guard_primary`, an
+`fcntl.flock` under `.bh/intake/locks`, `guard.live_epoch`), `RandomIdSource`, `leak_policy`,
+`store_posture` and `outbox_service_for`, which binds no sender unless an enabled `OutboxPolicy` is
+passed and takes the tracker adapter and its marker codec injected. The seven `bh work outbox`
+verbs (wire 2.16.0, bh-73td2) call it through `intake_services.outbox_call`; they need
+`intake.external.enabled` and `intake.external.outbox.enabled`. `outbox_wiring` (bh-uavc2) builds
+the tracker, identity and marker codec from the hive's public-store binding when
+`plugins.tracker-github.enabled` is on too: the tracker is the bound, narrowed port, the marker
+codec is that port's optional `MarkerCodec` (so root never imports the plugin package), and the
+identity is the bound `owner/repo` plus `install_id` (`.bh/intake/install-id`). Without a tracker,
+`outbox show <id>` prints the stored record (`StoredOutboxRecord`) instead of the dry run
+(bh-fehna). Tests: `tests/unit/modules/intake/test_intake_outbox_sender.py`,
+`tests/test_intake_outbox_root.py` and `tests/test_intake_outbox_wiring.py`.
+
+`ThreadService` is composed in production by `intake_services.thread_call` (bh-o9rep) when
+`intake.external.comments.enabled`: over the operational store, the root lock, `StoreOutboxView`
+and, for ingestion, the same binding requesting `comments.read`. The `bh work thread show`,
+`ingest` and `considered --through <seq>` verbs (wire 2.21.0) reach `thread_of`, `ingest_thread`
+plus `reconcile_thread`, and `mark_considered`; the outbox service carries the thread operations
+too while comments are on. Tests: `tests/test_intake_thread_composition.py`.
+
+Waiting for the reporter (bh-61xkc): `IntakeService.needs_info` drafts the question through the
+sender as a `reply` record and writes `intake:needs-info`; `wake` / `wake_all` read the stored
+thread and write `intake:untriaged` back exactly when it holds new external evidence (never via
+`mark_considered`). The rules and records are `domain/waiting.py`. `intake_services.needs_info`
+(outbox port) and `wake` (thread port) are gated by `intake.external.needs_info.enabled` (and
+`.sweep` for `bh work wake --all`); `MilestoneService.on_linked` catches a report linked to already
+merged work up on its milestones when `milestones.catch_up_on_link` is on. Tests:
+`tests/unit/modules/intake/test_intake_needs_info.py`, `test_intake_link_catch_up.py` and
+`tests/test_intake_needs_info_composition.py`.
+
+The same sender also carries `labels.change` (I9b, `bh-88vji`) as its own gate: `OutboxPolicy`
+gains `labels_enabled` (off by default, separate from `enabled`, which gates the outbox and the
+comment), so a label operation is refused with `LABELS_DISABLED` at approve and at send before any
+tracker request; it is approved separately, mints its own grant and is sent with one
+`change_labels` whose `LabelOwnership` is the root's owned prefixes (`outbox_service_for(...,
+owned_label_prefixes=)`), and a label outside them is refused at draft, in the leak check, at
+approve and at send. `IntakePort.send` and `retry` take `kind` (default `comment.create`) and
+`discard` an optional one; `reconcile` reads the issue's labels back (labels carry no marker). See
+`external-intake-module-adr.md` section 11. Tests:
+`tests/unit/modules/intake/test_intake_outbox_labels_sender.py`.
+
+The sender also carries `issue.close` (`bh-pr5ll`) as a third gate: `OutboxPolicy.close_enabled`
+is set by the composition root from the bound adapter's own `issue.close` enable
+(`plugins.tracker-github.write.issue_close.enabled`; there is no separate intake key), and a close
+is refused with `CLOSE_DISABLED` otherwise. A close rides on a reply record (`ReplyDraft.close`;
+triage apply asks for one on a `fixed`, `reject` or `duplicate-of` reply, never on `needs-info`),
+has its own digest, grant and receipt, and O9 refuses it with `CLOSE_NOT_READY` until the record's
+comment is `sent`, no other comment of the report is unsent, and the report's latest labels record
+is `sent`. `reconcile` reads the issue's state back. Apply drafts a reply before any other verb; a
+`duplicate-of` gets one only while an outbox is bound (`ProposalService(replies=)`).
+`IntakePort.backfill_closes` (`bh work outbox backfill-close`) adds the close to the latest reply of
+every report closed in the store whose issue is still open, and drafts the reply a report never
+got from its applied proposal (`ProposalService.backfill_reply`). It also recovers a tracked report
+closed at delivery `merged`/`released` with its issue open: the completion close attaches to its
+latest live reply or milestone record, else a completion record is drafted (bh-iyog8). Tests:
+`tests/unit/modules/intake/test_intake_outbox_close_sender.py`.
+
+The sender carries `issue.reopen` (`bh-ih484`) as a fourth gate, the inverse of a close:
+`OutboxPolicy.reopen_enabled` is set from the bound adapter's own `issue.reopen` enable
+(`plugins.tracker-github.write.issue_reopen.enabled`; no separate intake key), and a reopen is
+refused with `REOPEN_DISABLED` otherwise. A reopen rides on a reply record (`ReplyDraft.reopen`,
+payload `state: open`), has its own digest, grant and receipt, and goes BEFORE the reply:
+`comment_blocker` refuses the record's comment (`REOPEN_NOT_READY`) until its reopen is settled,
+`reopen_blocker` refuses the reopen while another record of the same issue holds an unsent close,
+and `SEND_ORDER` is reopen, comment, labels, type, fields, close (across separate records only
+`send-approved` guarantees it). `reconcile` reads the issue's state back (`open`). It is DRAFTED,
+never sent, and only on the operator's say: `IntakePort.reopen` (`bh work outbox reopen`,
+`OutboxService.reopen`) drafts a reply (the operator's text or a template) with the reopen for ONE
+report whose issue reads CLOSED, refuses a second while one is pending (`machine.pending_reopen`,
+`REOPEN_PENDING`), and with `ReopenRequest.dry_run` makes every check and writes nothing; no
+trigger (`apply`, `wake`) drafts one. Discarding a reopen retires its reply too
+(`machine.discard`), and `IntakeService`'s close of a rejected or rerouted report retires the
+pending reopen and its reply (`OutboxService.retire_reopens`, no approval needed). Tests:
+`tests/unit/modules/intake/test_intake_outbox_reopen_sender.py`.
+
+A `duplicate-of` close names its canonical (`bh-iamru`). `ReplyDraft.duplicate_of` is the
+canonical REPORT (apply passes `share_with`, the backfill does the same); the sender resolves it
+to that report's bound issue (`CanonicalIssue`, only within the member's tracker project, else a
+plain duplicate close) and stores it on the `issue.close` operation, whose rendered bytes add
+`duplicate_of: <url>`, so the digest the operator approves covers the canonical. The port's
+`IssueCloser.close_issue(..., duplicate_of=IssueKey)` (shape refused by `check_close` before any
+request) reaches GitHub as `duplicate_issue_id`, the canonical's numeric issue id, on the same
+`PATCH .../issues/{n}` (REST "Update an issue"; GraphQL `closeIssue(input: {duplicateIssueId})`
+is the same link): the adapter reads the canonical once inside the write session BEFORE the grant
+is spent, so a missing, moved or pull-request canonical is a `NotVisible` refusal that keeps the
+grant. The `close.duplicate-of-canonical` conformance case holds every closer to it.
+
+The pre-apply checks resolve every `#N` a `reporter_text` mentions (`bh-iamru`;
+`domain/proposal_checks.mentions`, outside code, never `owner/repo#N`). The check runs in
+`check_run` (`bh work triage check` and `apply --reviewed`), not in `propose`: propose is called
+once per report and stays tracker-free (its lint is local), so checking there would cost one
+listing per report and would still be stale by apply time, while the run-level check costs ONE
+listing for the whole run and re-runs at apply. The issues are plain data (`MentionFact` in
+`CheckContext.issues`) from the contracts' `ProjectIssues` port: `TrackerProjectIssues`
+(`application/mentions.py`) lists the project once, through the id snapshot resolved without a
+request when the adapter is an `IssueResolver` (closed issues included whatever
+`read.include_closed` says) or the issue listing otherwise, and is read only when some proposal
+of the run mentions a `#N`; the root binds it lazily (`intake_services.project_issues`,
+`issues.read` only). A `#N` that is no issue of the project fails `mention_missing`; one that
+cannot be verified (no tracker bound, a failed listing) fails `mention_unverified`. A `#N` that is
+another bound report is returned as `ProposalCheck.relates`, and apply records a bh-side
+`relates-to` (`ReportStore.relate` / `related_reports`, bd's built-in `relates-to` edge from the
+mentioning report, read both ways, idempotent either way; `RELATES_EDGE`) before its verbs, so a
+failure there writes nothing else. Tests: `test_intake_proposal_checks.py`,
+`test_intake_apply_reviewed.py`, `test_intake_project_issues.py`, the
+`store.relates-reports-either-way` contract case and `tests/test_intake_labels_triage_cli.py`.
+
+GitHub's issue dependencies (`blocked by`) and sub-issues are NOT used (`bh-iamru`, decided): no
+bead edge means the same thing. Their two ends are issues, and the only issue-backed beads are
+reports; between two reports bh has `relates-to` (a mention: symmetric and non-blocking) and the
+duplicate family (sent as the duplicate close above). A report's `tracks` and `validates` edges
+end on WORK, which is never a GitHub issue, and epics and their children are work too. A "report
+blocked by another report" would have to be derived through their tracked work (A tracks W1, W1
+blocked by W2, B tracks W2): that is not an edge, it changes whenever planning does, W2 may be
+tracked by several reports or none, and it would publish internal planning. So there is no switch,
+no outbox operation kind and no grant for either; revisit only if bh gains a report-to-report
+blocking or parent edge.
+
+The label projection also carries the issue's **type** and a **field value** (`bh-poqy0`):
+`domain/issue_values.py` holds the pure maps (`ValueSettings`, from
+`intake.external.labels.issue_type` / `priority_field`) and the work-then-report fallback
+(`desired_values`; an unmapped value is a note, never a guess). `LabelProjection(values=)` diffs
+them against the issue's `TrackerIssue.issue_type` / `fields` from the same listing, reports a
+difference like drift (`LabelSyncItem.values`, `LabelSyncOutcome.value_drift`) and drafts it as an
+`issue.type` / `issue.fields` operation (a `ValueIntent`) on the SAME `labels` record, so the batch
+review approves each with its own digest and grant. `OutboxPolicy.type_enabled` /
+`fields_enabled` are the gates (set from the bound adapter's `write.issue_type.enabled` /
+`write.issue_fields.enabled`; `TYPE_DISABLED` / `FIELDS_DISABLED`), and `reconcile` reads the
+value back. The tracker port's optional `IssueTypeWriter` / `IssueFieldWriter` are the writers.
+Tests: `tests/unit/modules/intake/test_intake_issue_values.py`.
+
+Finding a record and sending in bulk (`bh-pc9rf`): the sender takes an optional `OutboxIndex`
+port (outbox id to report; `beadhive.adapters.intake.FileOutboxIndex` over
+`.bh/intake/outbox-index.json` in production, `MemoryOutboxIndex` in the kit), confirms every
+answer against that report's document, and on a miss scans once with the new
+`ReportStore.read_outboxes()` (one listing whose rows carry the documents on `ApiReportStore`) and
+rebuilds the index. `IntakePort.send_approved(BatchSend)` (`bh work outbox send-approved`, wire
+2.24.0) sends every approved operation in one process, per report in `SEND_ORDER` (comment,
+labels, type, fields, close), each through the same O9 to O13 as `send` with its own grant and
+receipt, and reports a refused one in `BatchSendOutcome.failed` while the rest continue (losing the
+primary host stops it with `BatchSendOutcome.stopped`, keeping what was sent). It and
+`approve_label_batch` run inside the lock's optional `BatchLock.batch()` scope, where
+`FlockIntakeLock` reuses one host check and epoch read for at most
+`intake.external.outbox.batch_recheck_seconds` (default `0`: every hold of the lock checks, one
+hold per report since bh-25fvb; reuse is opt-in). Tests:
+`tests/unit/modules/intake/test_intake_outbox_batch_send.py`,
+`tests/test_intake_outbox_batch_root.py` and the perf check
+`tests/test_intake_outbox_batch_perf.py` (`-m perf`). Since 0.35.8 (`bh-eqtxv`) every write request
+is paced through the `WritePacer` (`application/pacing.py`) over the host-level `WriteLedger` port
+(the root's `FileWriteLedger`, `adapters/intake/write_ledger.py`): the sender admits each operation
+right before its write-ahead, and the same pacer is the GitHub adapter's transport write gate and
+wait observer. The batch has one `SendStop`, and `stopped` is a reason code (`not_primary`,
+`rate_limited`, `hourly_budget`, `interrupted`, `error`) with `stopped_detail`; the CLI composition
+root alone installs the `SIGINT` handler.
+
+`bh-25fvb` made the per-record cost cheap. The optional `ReportSession` port (`session()` on a
+`ReportStore`; `BdReportStore` implements it for both routes) reads each report once per unit of
+work and keeps the documents it writes, so the next compare-and-set expects exactly them; any other
+write drops what it holds. The `seq` re-read before a document write is served from the session
+only where the write is a compare-and-set (the API route); on the `bd` CLI route
+(`work.beads.route=cli`, or the API route's CLI fallback) it always reads the store, because that
+re-read is the only check. The session is state on the store object and is not thread-safe: one
+store and its session belong to one thread of work. The sender and the labels projection open one
+session per hold of the binding's lock (`application/threads.held`), so every read under the lock
+is still that hold's own fresh read. `send_approved` sends a report's operations under ONE hold, `approve_label_batch`
+approves a report's items under ONE hold and writes them as ONE document write (each item still
+its own approval and grant), and `LabelProjection.sync` drafts inside `BatchLock.batch()`. The
+root's lock takes the host check and the epoch in one evaluation (`guard.primary_epoch`). Tests:
+the session cases in `tests/test_intake_api_store.py` and the per-report and type/fields cases in
+`tests/unit/modules/intake/test_intake_outbox_batch_send.py`.
+
+The merge and release milestones (I10, `bh-56s4l`) are `application/milestones.py`:
+`MilestoneService` behind the new `IntakePort.on_work_merged(MergeFact)` and
+`IntakePort.on_release(ReleaseFact)` (free under `NullIntake`). A merge sets `delivery:merged` on
+every report that tracks the work, open or closed, records `facts.merged` in `intake.outbox`,
+drafts a `merged` record when `outbox.enabled` is on and either `draft_on_merge` is on or merging
+completes the report (the completion record always drafts and carries an `issue.close`,
+bh-cir2q), and applies the completion policy; a release is verified by the new
+`ReleaseVerifier` port (`beadhive.adapters.intake.GitReleaseVerifier`: `git rev-parse` and `git
+merge-base --is-ancestor`, read-only; kit fake `FakeReleaseVerifier`) and only a `YES` moves a
+report to `delivery:released`. Milestones only DRAFT: the service holds no tracker, grant or
+writer. The work layer calls `work_intake.on_work_merged` from `work.merge` and `finish` after the
+close, a no-op unless `intake.external.enabled` and never failing the merge. `bh work delivery
+release <tag>` is registered in the operation catalog (wire 2.16.0, bh-73td2; `work_intake.delivery_release`,
+`work.delivery_release_cmd`, mounted on the nested `work delivery` group). Tests:
+`tests/unit/modules/intake/test_intake_milestones.py`,
+`tests/test_intake_milestones_composition.py`, `tests/test_work_merge_milestones.py` and
+`tests/test_intake_milestones_int.py` (`integration`).
+
+The progress milestones (bh-dev42) are the same service: `IntakePort.on_work_started(StartFact)`
+(free under `NullIntake`) drafts a `started` record for every report that tracks newly claimed
+work, keyed on the work so only its first claim drafts, and `IntakePort.delivery_notice(NoticeFact)`
+drafts a `blocked` / `deprioritised` record from an operator's public reason under fixed wording
+(`domain/milestones.py`: `STARTED_MESSAGE`, `notice_draft`, `notice_reason_problem`). Both draft
+only while delivery is `pending`, never move a dimension or close a report, and are gated by
+`intake.external.milestones.draft_on_start` / `.draft_on_blocked` / `.draft_on_deprioritised`
+beside `outbox.enabled`. The work layer calls `work_intake.on_work_claimed` after a fresh claim
+(`work_lifecycle.claim_single_bead` on the `claimed` disposition, `provision_claim` for `bh work
+next`, `work.start` and `work_group.claim_group`): a pure config read when off, never failing the
+claim, output on stderr only. `bh work delivery blocked|deprioritised <work> --reason <text>` are
+additive leaves of wire 2.21.0. Tests: `tests/unit/modules/intake/test_intake_progress_milestones.py`,
+`tests/test_intake_progress_milestones_composition.py` and `tests/test_work_claim_milestones.py`.
+
+Reproduction work (bh-u3a53) is a second report-to-work relation beside `tracks`:
+`IntakePort.investigate(InvestigateRequest)`, `uninvestigate` and `relations` (`LinkService`, pure
+rules `check_investigate` / `check_investigable` in `domain/link.py`). A bead that investigates a
+report is linked by its own native edge (`ReportStore.investigate` / `uninvestigate` /
+`investigations_of`; on bd 1.3.0, which refuses a custom type, the built-in `validates` edge from
+the work to the report, `INVESTIGATES_EDGE`), so it never appears in `trackers_of`, which is all
+the milestone triggers, the claim hook, the link catch-up, `reports_for_work` and `work_progress`
+read: closing, merging, claiming or releasing it drafts nothing, writes no `delivery` value and
+never closes the report. Investigating writes the edge and nothing else; several beads may
+investigate one report, the work it tracks may not (`tracked_work`).
+`intake_services.investigate_report` composes it with no milestone service bound. `bh work
+investigate <report>` with `--work <id>`, `--new-work [--type --priority]` or `--work <id>
+--remove` (with neither: the report's links) is an additive leaf of wire 2.21.0, off unless
+`intake.external.enabled`; `bh work thread show` lists both kinds of link. Tests: `tests/unit/modules/intake/test_intake_investigate.py`,
+`tests/test_intake_investigate_composition.py` and `tests/test_intake_investigate_int.py`
+(`integration`), plus the `store.investigates-is-not-tracks` contract case.
+
+The label projection and review-gated batch triage (epic `bh-hrx2r`, 0.35.0) reach the CLI
+through the composition root only (`bh-v3fe7`, wire 2.22.0). `intake_services` translates
+`intake.external.labels` into the module's `LabelSettings` (`labels_config`) and `dimensions.*`
+into `RegistryDimension` records (`registry_dimensions`), builds `LabelProjection` over the bound
+tracker (`labels_wiring`: `issues.read` and `labels.read`, plus `labels.define` for an approved
+`define`; the root narrowing view carries the `LabelPruner` that `define --prune` deletes through)
+with the outbox's policy and a root `AuditLog` (`FileAuditLog`, one JSON line per approved define
+in the private `.bh/intake/audit.log`), and binds `TriageBinding` (`triage_binding`:
+`adapters/intake.GitRepoFacts` on the hive checkout, the `work.integration_branch`, the outbox's
+leak policy and `ScrubSanitizer`, a root `LandedCommits` over each bead's `git.commits` linkage,
+`LinkageLandedCommits`, and the apply-time re-filer `reroute_refiler` for `--reroute-to
+<report>=<hive>`) and `ReviewPolicy` (`review_policy`: `comments.enabled` and whether the binding
+serves `comments.read`). `transition_refresh` binds the tracker-free projection with
+`refresh_on_transition` into every transition composer (dispositions, link, needs-info, wake, the
+milestone triggers) when `labels.on_transition` is on. `labels_sync` / `labels_define` /
+`labels_review` / `labels_approve` and `triage_review` / `triage_propose` / `triage_check` /
+`triage_apply` return an `IntakeCall`; `triage_apply` refuses an agent seat exactly as an outbox
+approval does (`is_operator_seat`), and the module's own services refuse one for `define
+--approve` and the batch approval. `work_intake` renders each result and owns the `--json`
+serializers (proposals as their stored `intake.proposal` document) and the `triage review --out`
+files (`batch-NNN.json` plus `index.json`); `bh label docs` appends `projected_label_lines`. Tests:
+`tests/test_intake_labels_triage_cli.py` (every verb offline, including the dry-run walkthrough
+that writes nothing), beside the module tests `test_intake_label_projection.py`,
+`test_intake_label_refresh.py`, `test_intake_review.py` and `test_intake_apply_reviewed.py`.
+
+The closed `delivery` (`pending|merged|released|reverted`) and `notified`
+(`replied|merged|released|corrected|started|blocked|deprioritised`) dimensions are registered in
+`INTAKE_DIMENSIONS`, so `bh label validate` accepts those values and refuses any other; nothing
+writes them yet. An `intake-hold:` gate (`guard.INTAKE_HOLD_GATE_MARKER`) classifies as gate kind
+`intake-hold`, and no seat resolves it through `bh work approve`. The operator views count only
+`blocks`, `conditional-blocks` and `waits-for` edges as blockers, so a `tracks` or `validates`
+(investigates) edge or any unknown edge type never blocks. `bd set-state` cannot clear a
+dimension, so unlinking keeps the `delivery` value (`delivery_after_unlink`).
+
+A bound report is held for life (`domain/hold.py`, `external-intake-module-adr.md` section 8): its
+`ReportStore.create` opens an `intake-hold:` human gate, so it is never in `bd ready` or `bh work
+ready`; `bh work claim`, `assign` and `claim --group` refuse it; a plain close is refused by bd; and
+`ReportStore.close` is the held close (`bd close --force` through `issue_close_held`, then resolve
+the hold, so there is no ready window). A born-native `bh report` item is never held. `bh doctor`
+reports the `intake_holds` findings (a missing, unresolved or orphaned hold) for hives whose public
+store binds a tracker adapter, and `IntakeService.sweep_holds(repair=True)` repairs them. Its `intake_reports`
+section adds the end states of a closed report (`IntakeService.end_states`: issue still open, abandoned
+completion notice) and a stray `delivery` on a rejected one (`sweep_delivery`, `bh work delivery sweep`).
+
+Consumers test against `beadhive.testing.intake.MemoryReportStore`, and every `ReportStore` must
+pass `beadhive.testing.intake.REPORT_STORE_CASES`: `BdReportStore` passes them on an in-process
+fake bd (`tests/test_intake_bead_store.py`) and on a real bd store
+(`tests/test_intake_bead_store_int.py`, `integration`); `ApiReportStore` passes them over a fake
+Beads service (`tests/test_intake_api_store.py`) and has a real-service parity proof
+(`tests/test_intake_api_store_real_service.py`, opt-in `BEADS_INTAKE_SCRATCH=1`).
+Module-internal tests are
+`tests/unit/modules/intake`, `tests/unit/testing/test_intake_report_store_kit.py` and, for G5 and
+G6, `tests/test_intake_import_boundaries.py`; the composition is pinned by
+`tests/test_intake_services.py`.
+
 ### `modules/worktrees`
 
 Owns workspace binding, branch/worktree identity, creation/removal policy, inventory, status,
@@ -604,10 +1038,9 @@ surface and is not silently changed by schema generation.
 
 ## Testing architecture
 
-The supported commands and checked impact registry are documented in
-[Module-local test closures](TEST-CLOSURES.md). Their direct, shared-contract, and
-reverse-dependent selections are advisory while the full submit and land gates remain
-authoritative.
+Selective validation is defined by the attest-key gate model; see
+[the attest-keys single gate model ADR](design/attest-keys-single-gate-model-adr.md). The
+module-local test-closure registry that preceded it is retired.
 
 The current root `tests/conftest.py` contains many autouse fixtures that initialize config,
 identity, storage, validation, telemetry, and runtime concerns. That prevents a plugin test from
@@ -641,17 +1074,11 @@ Rules:
 
 ### Test selection and CI progression
 
-The final checked operational state is published in
-[Selective-CI operational report](SELECTIVE-CI-OPERATIONS.md). A new module or plugin cannot
-register without a present test closure and a conformance declaration. Its `tests/closures.toml`
-row is the declaration: it must name the owner and source scope, direct tests, shared-contract
-tests, and reverse-dependent tests. `just test-closure-check` discovers module directories and
-plugin registrations and fails when the row is missing, absent, or incomplete.
-
-At the 2026-09-10 evidence boundary, all 24 closures are uncertified and there are zero production
-selective routes. Commit and main-integration routing is provisioned but therefore falls back to
-`just check`. Leaf merge, child-epic finish, final workstream submit/review, scheduled validation,
-and release remain full-only on `just check-all`. These retained gates supersede the aspirational
+Selection is owned by the attest-key catalog (see
+[the attest-keys single gate model ADR](design/attest-keys-single-gate-model-adr.md)); the
+closure-certification registry and operational report are retired. Leaf merge, child-epic finish,
+final workstream submit/review, scheduled validation, and release remain full-only on
+`just check-all`. These retained gates supersede the aspirational
 progression below wherever they are stricter.
 
 The program should not remove the full correctness gate merely because files were moved. CI

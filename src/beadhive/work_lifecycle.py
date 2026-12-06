@@ -139,10 +139,12 @@ class ShellWorkspace:
         _work()._pull_state(self._cfg, self._main)
 
     def publish(self, actor: str, message: str) -> None:
-        _work()._push_state(self._cfg, self._main, actor, message)
+        _work()._push_state(self._cfg, self._main, actor, message, entry=self._entry)
 
     def dispatch_gate(self, issue: Any, bead: str) -> None:
         try:
+            # a held external report is never dispatched, whatever its epic's conventions say
+            _work().work_logic._guard_not_held_report(bead, self._main)
             _work()._guard_conventions(self._cfg, issue, bead, self._main, action="dispatch")
         except typer.Exit as exc:  # the gate printed its own findings
             raise _core().Refused(exc.exit_code) from exc
@@ -239,9 +241,10 @@ class GuardedFrameLease:
         return getattr(self.leases, name)
 
     def acquire(self, bead, *, actor):
-        from . import guard
+        from . import bd_floor, guard
 
         guard.require_capability("claim", hive_dir=self.main)
+        bd_floor.require_atomic_claim()
         return self.leases.acquire(bead, actor=actor)
 
 
@@ -267,10 +270,15 @@ def commands(cfg: Any, hive: str, main: Path, entry: Any) -> Iterator[Any]:
 @contextmanager
 def _failing_closed() -> Iterator[None]:
     """Map a core refusal (already rendered) onto the CLI exit code."""
+    from . import bd_floor
+
     try:
         yield
     except _core().LifecycleFailed as failure:
         raise typer.Exit(failure.exit_code) from failure
+    except bd_floor.BdTooOldError as exc:  # a clean refusal naming the floor, not a traceback
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from exc
 
 
 def _actor(cfg: Any, entry: Any, as_: str) -> str:
@@ -366,6 +374,9 @@ def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str) -> Any:
         outcome = lifecycle.claim(bead, actor)
     checkout = outcome.checkout
     entry = checkout.handle or entry
+    if outcome.disposition == "claimed":  # a re-attach of a held claim is not a first claim
+        # the started milestone (bh-dev42): free unless opted in, never fails the claim
+        work.work_intake.on_work_claimed(cfg, entry, Path(main), [bead], actor, hive)
     return work.ClaimResult(
         entry=entry,
         main=Path(main),
@@ -380,7 +391,7 @@ def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str) -> Any:
 
 def try_claim(bead: str, actor: str, main: Path) -> bool:
     """`bh work next`'s CLI-loop claim: acquire the lease, then re-verify by re-reading."""
-    with commands({}, "", main, None) as lifecycle:
+    with _failing_closed(), commands({}, "", main, None) as lifecycle:
         return bool(lifecycle.try_claim(bead, actor))
 
 
@@ -396,6 +407,8 @@ def provision_claim(cfg: Any, hive: str, main: Path, bead: str, actor: str) -> t
     entry = work.worktree.locate(cfg, hive, bead)[0]
     with commands(cfg, hive, main, entry) as lifecycle:
         checkout = lifecycle.provision_claim(bead, actor)
+    # the started milestone (bh-dev42): free unless opted in, never fails the claim
+    work.work_intake.on_work_claimed(cfg, checkout.handle or entry, Path(main), [bead], actor, hive)
     return (str(checkout.target), _identity(cfg, checkout.handle or entry, actor))
 
 

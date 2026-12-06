@@ -81,7 +81,8 @@ def frame_binding() -> tuple[bool, bool]:
 
 
 def sql_hq_selected() -> bool:
-    """Read the explicit HOST bootstrap selector without a fleet/runtime read."""
+    """Read the explicit HOST bootstrap selector without a fleet/runtime read: the central HQ,
+    by ``hq.sql.enabled`` or ``hq.route: api`` (:func:`beadhive.config.fleet_sql_selected`)."""
     return config.fleet_sql_selected()
 
 
@@ -195,6 +196,16 @@ def load() -> dict:
 
 def host_id() -> str:
     return str(load()["host_id"])
+
+
+def host_id_or_none() -> str | None:
+    """This host's ``host_id``, or None when ``host.yaml`` is missing or unreadable — the
+    "cannot name itself" answer callers that must fail closed (local-only hives, bh-sj2bf)
+    test for."""
+    try:
+        return host_id() or None
+    except Exception:  # noqa: BLE001 — an unreadable identity is "cannot name itself"
+        return None
 
 
 def label() -> str:

@@ -154,14 +154,44 @@ def local_checkout_source(entry) -> Path | None:
     return cache_store.local_checkout_source(registry.hive_dir(entry))
 
 
+def hydration_source(cfg, entry) -> Path | None:
+    """Where the hub hydrates ``entry`` from — its INTERNAL store only (bh-lniwf.7).
+
+    A one-store hive keeps today's selection: the live checkout when it has ``.beads/``, else
+    the minimal cache clone fetched from the code origin's ``refs/dolt/data``. A partitioned hive
+    (``managed_repos[*].stores``, docs/design/two-store-scope-adr.md section 7) is hydrated ONLY
+    from its local checkout, whose ``.beads`` is the internal store: its code origin may carry the
+    PUBLIC projection, and its detached public store is never registered, so a public record can
+    never surface in the aggregate as a second, dispatchable copy of work."""
+    if entry.get("stores") is not None:
+        return local_checkout_source(entry)
+    return local_checkout_source(entry) or _fetch_cache(cfg, entry)
+
+
 def _managed_repo_paths(cfg, managed) -> set[str]:
     """Every path a managed hive can be registered under — its live checkout (hive_dir)
     and its blobless cache — so a registration matching neither is genuinely stale."""
     desired: set[str] = set()
     for e in managed:
+        try:
+            registry.entry_triplet(e)
+        except registry.FleetEntryError as exc:
+            # A batch reconcile: one malformed entry must not abort it (bh-n2gj1).
+            typer.echo(f"  ! skipping malformed fleet entry: {exc}", err=True)
+            continue
         desired.add(str(registry.hive_dir(e)))
         desired.add(str(cache_path(e)))
     return desired
+
+
+def _malformed_entry_count(managed) -> int:
+    n = 0
+    for e in managed:
+        try:
+            registry.entry_triplet(e)
+        except registry.FleetEntryError:
+            n += 1
+    return n
 
 
 def _is_cache_path(cfg, src) -> bool:
@@ -191,7 +221,12 @@ def _reconcile_removed(hub, cfg, managed, marks: dict[str, str] | None = None) -
     silently outlive its registration — if the prefix were ever reused, a leftover mark
     could be misread as "unchanged" for beads it never actually saw."""
     desired = _managed_repo_paths(cfg, managed)
-    for path in _registered_repo_paths(hub):
+    malformed = _malformed_entry_count(managed)
+    if malformed:
+        # A malformed entry is absent from `desired`, so pruning would de-register a real hive
+        # over a config typo: reconcile only adds in that case, never removes.
+        typer.echo(f"  ! not pruning hub entries: {malformed} malformed fleet entries", err=True)
+    for path in [] if malformed else _registered_repo_paths(hub):
         if path in desired:
             continue
         rm = bd.run(["repo", "remove", path], hub, capture=True)
@@ -376,11 +411,10 @@ def _hive_url(cfg, entry):
     `entry['provider']` is the stored triplet's first segment (the repo-group path — see
     gitworkspace.RepoGroup); the derive-fallback below treats it as the provider TYPE directly
     (no group->type resolution), matching this hive's existing entries where the two coincide."""
-    key = f"{entry['provider']}/{entry['org']}/{entry['repo']}"
-    url = gitworkspace.repo_urls(cfg).get(key)
+    group_path, org, repo = registry.entry_triplet(entry)
+    url = gitworkspace.repo_urls(cfg).get(f"{group_path}/{org}/{repo}")
     if url:
         return url
-    group_path, org, repo = entry["provider"], entry["org"], entry["repo"]
     if group_path == "github":
         return f"git@github.com:{org}/{repo}.git"
     if group_path == "gitlab":
@@ -513,7 +547,7 @@ def _adopt_cache_identity(cache: Path, database: str) -> str:
     return f"{before} -> server/{database}"
 
 
-def _ensure_shared_server_running(cache: Path) -> None:
+def _ensure_shared_server_running(cache: Path, cfg=None) -> None:
     """Start bd's shared server if nothing is answering on its endpoint — the step
     `storage_migrate._bootstrap_shared_server` already takes for the same reason, and the one a
     FRESH HOST needs (bh-fnn3d's whole scenario is a host with no prior store): unlike `bd init
@@ -522,12 +556,27 @@ def _ensure_shared_server_running(cache: Path) -> None:
     endpoint connect, no subprocess) and only then attempt a start — an unconditional `bd dolt
     start --global` returns non-zero against a server already running outside bd's own
     bookkeeping (bh-hqmcl / bh-l90xk). Best-effort: a failed start is left for the bootstrap
-    below to report against the actual work it was trying to do."""
-    from . import dolt_health
+    below to report against the actual work it was trying to do.
+
+    When ``dolt.server_credentials`` is set, the resolved credential environment is injected
+    into the server being started (bh-pphik) — the sql-server performs s3:// transfers and sees
+    only its own start-up environment. A server already running is left alone (its environment
+    cannot change); a credential that cannot be resolved aborts the start loudly, naming what is
+    missing and never a value."""
+    from . import dolt_health, dolt_remote_credentials
 
     if dolt_health.probe_shared_server().reachable:
         return
-    bd.run(["dolt", "start", "--global"], cache, capture=True, env={**bootstrap_env()})
+    creds = dolt_remote_credentials.server_env(config.load() if cfg is None else cfg)
+    if not creds.ok:
+        typer.echo(f"  ✗ not starting the shared dolt server: {creds.missing}", err=True)
+        return
+    bd.run(
+        ["dolt", "start", "--global"],
+        cache,
+        capture=True,
+        env={**bootstrap_env(), **creds.env},
+    )
 
 
 def _fetch_cache(cfg, entry):
@@ -548,8 +597,12 @@ def _fetch_cache(cfg, entry):
     `bd bootstrap` declines outright on a store that already exists ("Database already exists.
     Nothing to do", measured), and the repair path only runs when the store is not usable as it
     stands."""
-    cache = cache_path(entry)
     prefix = str(entry.get("prefix") or "?")
+    try:
+        cache = cache_path(entry)
+    except registry.FleetEntryError as exc:
+        typer.echo(f"  ✗ {prefix}: cannot hydrate — {exc}", err=True)
+        return None
     database = cache_database(entry)
     from . import hub_bulk
 
@@ -888,9 +941,14 @@ def sync():
     for i, e in enumerate(managed, 1):
         prefix = str(e["prefix"])
         typer.echo(f"• syncing {prefix} ({i}/{n})", err=True)
-        src = local_checkout_source(e) or _fetch_cache(cfg, e)
+        src = hydration_source(cfg, e)
         if src is None:
-            typer.echo(f"  ⚠ skip {prefix}: not cloned and no remote beads data", err=True)
+            why = (
+                "partitioned hive not cloned locally — never hydrated from the code origin"
+                if e.get("stores") is not None
+                else "not cloned and no remote beads data"
+            )
+            typer.echo(f"  ⚠ skip {prefix}: {why}", err=True)
             skipped.append(prefix)
             continue
         commit = _hive_commit(cfg, src)

@@ -149,6 +149,7 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -425,6 +426,14 @@ def origin_has_dolt_data(cwd) -> bool:
     `cwd` accepts anything the git binary can be pointed at with `cwd=` (a `Path`, a `str`, or
     `None`/"" to mean "inherit the caller's own process cwd" — the shape `onboard.Ctx.cwd`
     itself carries)."""
+    return origin_dolt_data_state(cwd) is True
+
+
+def origin_dolt_data_state(cwd) -> bool | None:
+    """Tri-state form of :func:`origin_has_dolt_data`: True / False when
+    `git ls-remote origin refs/dolt/data` answers, None when it cannot (offline, auth, no
+    origin). Callers that must not guess (bh-sj2bf: a hive is "unpublished" only when origin
+    definitively carries no data) use this; the boolean collapses None to False."""
     res = run(
         ["git", "ls-remote", "origin", "refs/dolt/data"],
         cwd=str(cwd) if cwd else None,
@@ -432,7 +441,9 @@ def origin_has_dolt_data(cwd) -> bool:
         capture=True,
         timeout=GIT_TIMEOUT,
     )
-    return getattr(res, "returncode", 1) == 0 and bool((getattr(res, "stdout", "") or "").strip())
+    if getattr(res, "returncode", 1) != 0:
+        return None
+    return bool((getattr(res, "stdout", "") or "").strip())
 
 
 def detect_pre_existing_drift(hive_dir: Path) -> str | None:
@@ -526,8 +537,20 @@ def _bootstrap_shared_server(hive_dir: Path, actor: str) -> MechanismOutcome:
     still failed that way."""
     env = {SHARED_SERVER_ENV_VAR: "1"}
     if not dolt_health.probe_shared_server().reachable:
+        from . import dolt_remote_credentials
+
+        creds = dolt_remote_credentials.server_env(config.load())
+        if not creds.ok:
+            return MechanismOutcome(
+                result=subprocess.CompletedProcess([], 1, "", creds.missing),
+                command_label="bd dolt start --global",
+            )
         started = _bd(
-            ["dolt", "start", "--global"], hive_dir, actor=actor, timeout=BD_TIMEOUT, env=env
+            ["dolt", "start", "--global"],
+            hive_dir,
+            actor=actor,
+            timeout=BD_TIMEOUT,
+            env={**env, **creds.env},
         )
         if started.returncode:
             return MechanismOutcome(
@@ -1152,7 +1175,7 @@ def fleet_order(cfg: dict) -> list[dict]:
     """Every registered hive, ordinary hives first (sorted for determinism), Factory HQ LAST —
     the hard case (1.6 GB; its backup gate has to already work, bh-areg.1) that this bead's own
     notes say should be the last one attempted, not the first."""
-    entries = sorted(registry.hives(cfg), key=lambda e: (str(e["org"]), str(e["repo"])))
+    entries = sorted(registry.hives(cfg), key=lambda e: registry.entry_triplet(e)[1:])
     hq = registry.hive_of_kind(cfg, registry.HQ_KIND)
     return [*entries, hq] if hq is not None else entries
 

@@ -11,7 +11,7 @@ import hashlib
 import uuid
 from dataclasses import asdict
 
-from . import gitref, hq_authority_ceiling
+from . import config_publish_signal, gitref, hq_authority_ceiling
 from . import hq_authority_guard as guard
 from .beadyard_identity import (
     BeadyardIdentityError,
@@ -21,6 +21,7 @@ from .beadyard_identity import (
 from .beadyard_identity_file import read_identity
 from .hq_document_validation import (
     DocumentValidationError,
+    check_publication_plugin_settings,
     validate_documents,
     validate_repair_carrier,
 )
@@ -234,6 +235,19 @@ class GitFleetConfigRevisionStore:
     def publish_snapshot(
         self, documents, *, expected_revision, explicit_adoption=False, publication_id=None
     ):
+        try:
+            return self._publish_snapshot(
+                documents,
+                expected_revision=expected_revision,
+                explicit_adoption=explicit_adoption,
+                publication_id=publication_id,
+            )
+        finally:
+            # a direct publish (fleet mode, beadyard, seed, release prepare-config) bypasses
+            # config_store: drop this process's config memos so its next load sees it (bh-pc9rf)
+            config_publish_signal.published()
+
+    def _publish_snapshot(self, documents, *, expected_revision, explicit_adoption, publication_id):
         if publication_id is not None:
             try:
                 parsed_id = uuid.UUID(publication_id)
@@ -264,6 +278,13 @@ class GitFleetConfigRevisionStore:
             raise FleetConfigError("configuration publication requires operator custody")
         if previous_sha != expected_revision:
             raise FleetConfigError("expected configuration revision changed")
+        try:
+            check_publication_plugin_settings(
+                documents,
+                tuple(FleetConfigDocument(**doc) for doc in previous.get("documents", ())),
+            )
+        except DocumentValidationError as exc:
+            raise FleetConfigError(str(exc)) from None
         try:
             proposed_id = validate_publication_identity(
                 tuple(FleetConfigDocument(**doc) for doc in previous.get("documents", ())),

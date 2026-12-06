@@ -8,8 +8,11 @@
 ## dolt-1: `SET GLOBAL` / `SET PERSIST` are not privilege-checked
 
 *Evidence:* `docs/spikes/bh-wtsrc-receiver-removal-liveness.md` E4
-(`test_any_frame_principal_can_set_server_globals_and_persist_config`). Dolt 2.4.0 and 2.4.1
-release notes show no change.
+(`test_any_frame_principal_can_set_server_globals_and_persist_config`, now
+`test_who_can_set_server_globals_and_persist_config`). Dolt 2.4.0 and 2.4.1 release notes show
+no change. *Fixed upstream by 2.6.2 at the latest* (2.5.x not measured): 2.6.2 and 2.7.7 refuse
+both with `1227` for a login without `SUPER` (`bh-2uwj1`); a session-level `SET` is still
+allowed.
 
 *Title:* `SET GLOBAL` / `SET PERSIST` succeed for users without `SUPER` / `SYSTEM_VARIABLES_ADMIN`.
 

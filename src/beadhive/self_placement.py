@@ -147,7 +147,7 @@ class Decision:
 
 
 def _bh() -> str:
-    from . import config
+    from .config_consumer_ports import trust_settings as config
 
     return config.BINARY_ALIAS
 
@@ -371,7 +371,8 @@ def guard_place(hive: str = "", *, cfg=None, verb: str = "", at: float | None = 
     ``takeover`` CASes over the stale holder's unexpired record). On refusal echoes the
     decision's message ending with the ``bh hq why`` pointer and raises ``typer.Exit(1)``,
     like every other write guard."""
-    from . import config, guard, host, log, registry
+    from . import guard, host, log, registry
+    from .config_consumer_ports import trust_settings as config
 
     settings = cfg if cfg is not None else config.load()
     entry = registry.resolve_hive(settings, hive) if hive else {}

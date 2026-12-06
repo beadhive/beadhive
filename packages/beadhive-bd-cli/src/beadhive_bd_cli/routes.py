@@ -7,18 +7,51 @@ testable and preventing new inline command builders from accumulating in ``src/b
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import json
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from .transport import BdTransport
 
-__all__ = ["CliRoutes", "public_snapshot_argv"]
+__all__ = ["CliRoutes", "github_pull_only_argv", "github_repull_argv", "public_snapshot_argv"]
+
+#: bd reads a ``--metadata`` JSON document from a file; the process stdin is the one that needs no
+#: temporary file and survives a forwarded invocation (the transport carries ``text_input``).
+_STDIN_JSON = "@/dev/stdin"
 
 
 def public_snapshot_argv(output: Path) -> list[str]:
     """The deliberately narrow one-hive public snapshot route."""
     return ["export", "-o", str(output)]
+
+
+#: Read-only: what the Dolt working set holds that HEAD does not. bd 1.3.0 prints a JSON list of
+#: ``{IssueID, DiffType, OldValue, NewValue}`` entries when dirty, and the plain text ``No changes
+#: between HEAD and WORKING`` (exit 0, not ``[]``) when clean.
+_WORKING_SET_DIFF_ARGV = ["diff", "HEAD", "WORKING", "--json"]
+
+
+def github_pull_only_argv(*, dry_run: bool = False) -> list[str]:
+    """The ONE GitHub sync shape a public projection store runs (bh-lniwf.6).
+
+    GitHub is authoritative for that store, so the sync is pull-only and every conflict resolves
+    to GitHub's version. No branch adds ``--push-only``, ``--issues`` or ``--parent``."""
+    args = ["github", "sync", "--pull-only", "--prefer-github"]
+    if dry_run:
+        args.append("--dry-run")
+    return args
+
+
+def github_repull_argv(numbers: Iterable[int]) -> list[str]:
+    """The pull-only re-fetch of named GitHub issue NUMBERS (bh-clqa5's overlap re-pull).
+
+    Still pull-only with GitHub winning every conflict; ``--issues=`` carries positive issue
+    numbers only (bd fetches each one), never a bead id, so nothing local is selected to push."""
+    picked = sorted({int(n) for n in numbers})
+    if not picked or picked[0] <= 0:
+        raise ValueError("github_repull_argv needs at least one positive GitHub issue number")
+    return [*github_pull_only_argv(), "--issues=" + ",".join(str(n) for n in picked)]
 
 
 class CliRoutes:
@@ -38,6 +71,8 @@ class CliRoutes:
         limit: int | None = None,
         strict: bool = False,
         label_first: bool = False,
+        external_ref: str = "",
+        has_metadata_key: str = "",
     ) -> Any:
         args = ["list"]
         if all_:
@@ -53,6 +88,10 @@ class CliRoutes:
             filters += ["--status", status]
         if not label_first and label:
             filters += ["--label", label]
+        if external_ref:
+            filters += ["--external-ref", external_ref]
+        if has_metadata_key:
+            filters += ["--has-metadata-key", has_metadata_key]
         args += filters
         if strict:
             return self._bd.json(args, self._cwd, strict=True)
@@ -115,11 +154,17 @@ class CliRoutes:
         gate_type: str,
         reason: str = "",
         *,
+        await_id: str = "",
         actor: str = "",
         capture: bool = False,
     ) -> Any:
+        """`bd gate create`; ``await_id`` is the condition a `gh:pr` / `gh:run` gate waits on
+        (the PR number / run id) — without it bd's gate check can never resolve such a gate."""
+        args = ["gate", "create", "--blocks", bead, "--type", gate_type, "--reason", reason]
+        if await_id:
+            args += ["--await-id", await_id]
         return self._bd.run(
-            ["gate", "create", "--blocks", bead, "--type", gate_type, "--reason", reason],
+            args,
             self._cwd,
             actor=actor,
             capture=capture,
@@ -181,6 +226,14 @@ class CliRoutes:
             args.append("--force")
         return self._bd.run(args, self._cwd, actor=actor, capture=capture)
 
+    def issue_close_held(
+        self, bead: str, *, reason: str, actor: str = "", capture: bool = False
+    ) -> Any:
+        """The held close: ``bd close --force`` for ONE bead, overriding only bd's refusal to close
+        a bead that still has a live blocker (its own ``intake-hold:`` gate). Callers other than the
+        intake report store's ``close`` use :meth:`issue_close`."""
+        return self.issue_close(bead, reason=reason, actor=actor, force=True, capture=capture)
+
     def issue_reopen(self, bead: str) -> Any:
         return self._bd.run(["reopen", bead], self._cwd)
 
@@ -241,11 +294,117 @@ class CliRoutes:
     def issue_update_metadata(self, bead: str, payload: str, *, capture: bool = False) -> Any:
         return self._bd.run(["update", bead, "--metadata", payload], self._cwd, capture=capture)
 
-    def dependency_add(self, source: str, target: str, type_: str) -> Any:
-        return self._bd.run(["dep", "add", source, target, "-t", type_], self._cwd)
+    def issue_set_metadata_document(
+        self,
+        bead: str,
+        key: str,
+        document: Mapping[str, Any],
+        *,
+        actor: str = "",
+        capture: bool = True,
+    ) -> Any:
+        """Rewrite ONE top-level metadata key of ``bead`` with ``document``, whole.
 
-    def dependency_remove(self, source: str, target: str) -> Any:
-        return self._bd.run(["dep", "remove", source, target], self._cwd)
+        ``bd update --metadata`` merges top-level keys and replaces a key's value wholesale, so
+        every other key survives. The JSON travels on stdin (``@/dev/stdin``), never argv: a
+        document may be megabytes and one argv string is capped near 128 KiB. ``key`` is one flat
+        top-level key whose dot, if any, is part of the key and not a JSON path."""
+        return self._bd.run(
+            ["update", bead, "--metadata", _STDIN_JSON],
+            self._cwd,
+            actor=actor,
+            capture=capture,
+            text_input=json.dumps({key: document}, sort_keys=True),
+        )
+
+    def issue_export_jsonl(self, *, all_: bool = False, output: Path | None = None) -> Any:
+        """Captured ``bd export``: the one bulk read of every issue row as JSONL (stdout, or
+        ``output``). ``all_`` adds infra, templates, gates and memories; a reader skips the
+        non-issue ``_type`` lines itself."""
+        args = ["export"]
+        if output is not None:
+            args += ["-o", str(output)]
+        if all_:
+            args.append("--all")
+        return self._bd.run(args, self._cwd, capture=True)
+
+    def issue_history(self, bead: str) -> Any:
+        """Captured ``bd history <bead> --json``: the commit snapshots of one issue, newest first.
+        The one targeted read that still knows a hard-deleted bead (``bd export`` does not); a
+        caller reads one bead, never a scan (``bd history`` is slow)."""
+        return self._bd.run(["history", bead, "--json"], self._cwd, capture=True)
+
+    def issue_apply_changes(
+        self,
+        bead: str,
+        *,
+        fields: Mapping[str, str] | None = None,
+        add_labels: Iterable[str] = (),
+        remove_labels: Iterable[str] = (),
+        status: str = "",
+        metadata: Mapping[str, Any] | None = None,
+        force: bool = False,
+        actor: str = "",
+    ) -> Any:
+        """ONE captured ``bd update`` carrying a batch of changes to one bead: field flags
+        (``fields`` maps a ``bd update`` flag name such as ``title`` or ``acceptance`` to its
+        value), label adds/removes, a non-closing status, and a top-level-merge metadata document
+        on stdin. ``force`` lets an assignee change override a live claim."""
+        args = ["update", bead]
+        for flag, value in (fields or {}).items():
+            args.append(f"--{flag}={value}")  # one token: a value may begin with "-"
+        for label in add_labels:
+            args += ["--add-label", label]
+        for label in remove_labels:
+            args += ["--remove-label", label]
+        if status:
+            args += ["--status", status]
+        if force:
+            args.append("--force")
+        if metadata:
+            args += ["--metadata", _STDIN_JSON]
+            return self._bd.run(
+                args,
+                self._cwd,
+                actor=actor,
+                capture=True,
+                text_input=json.dumps(dict(metadata), sort_keys=True),
+            )
+        return self._bd.run(args, self._cwd, actor=actor, capture=True)
+
+    def issue_unset_metadata(self, bead: str, keys: Iterable[str], *, actor: str = "") -> Any:
+        """Remove top-level metadata keys (``bd`` refuses to combine this with ``--metadata``)."""
+        args = ["update", bead]
+        for key in keys:
+            args += ["--unset-metadata", key]
+        return self._bd.run(args, self._cwd, actor=actor, capture=True)
+
+    def issue_delete(self, bead: str, *, actor: str = "") -> Any:
+        """``bd delete --force``: permanent removal of one bead (its dependents are orphaned)."""
+        return self._bd.run(["delete", bead, "--force"], self._cwd, actor=actor, capture=True)
+
+    def comment_add_authored(self, bead: str, body: str, *, author: str, actor: str = "") -> Any:
+        """Captured ``bd comments add`` crediting ``author`` (not the audit actor)."""
+        return self._bd.run(
+            ["comments", "add", bead, body, "--author", author],
+            self._cwd,
+            actor=actor,
+            capture=True,
+        )
+
+    def dependency_add(
+        self, source: str, target: str, type_: str, *, actor: str = "", capture: bool = False
+    ) -> Any:
+        return self._bd.run(
+            ["dep", "add", source, target, "-t", type_], self._cwd, actor=actor, capture=capture
+        )
+
+    def dependency_remove(
+        self, source: str, target: str, *, actor: str = "", capture: bool = False
+    ) -> Any:
+        return self._bd.run(
+            ["dep", "remove", source, target], self._cwd, actor=actor, capture=capture
+        )
 
     def dependency_list(self, bead: str, *, direction: str, type_: str) -> Any:
         return self._bd.json(
@@ -290,16 +449,61 @@ class CliRoutes:
         *,
         description: str = "",
         actor: str = "",
+        external_ref: str = "",
+        metadata: Mapping[str, Any] | None = None,
     ) -> Any:
+        """``bd create`` for one report bead.
+
+        ``external_ref`` binds the bead to an external issue URL atomically with its birth;
+        ``metadata`` (top-level key -> document) is written in the same create, through stdin like
+        :meth:`issue_set_metadata_document`. Both are omitted for a born-native report."""
         args = ["--json", "create", title, "--type", issue_type, "-l", labels]
         if description:
             args += ["-d", description]
+        if external_ref:
+            args += ["--external-ref", external_ref]
+        if metadata:
+            args += ["--metadata", _STDIN_JSON]
+            return self._bd.run(
+                args,
+                self._cwd,
+                actor=actor,
+                capture=True,
+                text_input=json.dumps(dict(metadata), sort_keys=True),
+            )
         return self._bd.run(args, self._cwd, actor=actor, capture=True)
 
     def find_duplicates(self, *, threshold: float, method: str) -> Any:
         return self._bd.json(
             ["find-duplicates", "--threshold", str(threshold), "--method", method], self._cwd
         )
+
+    def github_pull_only(self, *, dry_run: bool = False, timeout: float | None = None) -> Any:
+        """Captured ``bd github sync --pull-only --prefer-github`` (see
+        :func:`github_pull_only_argv`); the caller's transport selects the store."""
+        kwargs: dict[str, Any] = {"capture": True}
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        return self._bd.run(github_pull_only_argv(dry_run=dry_run), self._cwd, **kwargs)
+
+    def github_repull(self, numbers: Iterable[int], *, timeout: float | None = None) -> Any:
+        """Captured ``bd github sync --pull-only --prefer-github --issues=<numbers>`` (see
+        :func:`github_repull_argv`); the caller's transport selects the store."""
+        kwargs: dict[str, Any] = {"capture": True}
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        return self._bd.run(github_repull_argv(numbers), self._cwd, **kwargs)
+
+    def working_set_diff(self) -> Any:
+        """Captured ``bd diff HEAD WORKING --json``: the rows changed in the Dolt working set and
+        not yet committed. Dirty: a JSON list of entries; clean: the plain text ``No changes
+        between HEAD and WORKING`` (exit 0), which is not JSON."""
+        return self._bd.run(_WORKING_SET_DIFF_ARGV, self._cwd, capture=True)
+
+    def dolt_commit(self, message: str, *, actor: str = "") -> Any:
+        """Captured ``bd dolt commit -m <message>``: commit the working set. ``Nothing to
+        commit.`` is a success (exit 0), so callers re-read :meth:`working_set_diff`."""
+        return self._bd.run(["dolt", "commit", "-m", message], self._cwd, actor=actor, capture=True)
 
     def public_snapshot_export(self, output: Path) -> Any:
         return self._bd.run(public_snapshot_argv(output), self._cwd)

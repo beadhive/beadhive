@@ -36,6 +36,18 @@ class _Res:
         self.stderr = stderr
 
 
+def _is_staged_lock(cmd) -> bool:
+    """The provider lock the step's plan runs in a private stage (bh-8nla1l), never the root."""
+    return list(cmd[:3]) == ["git", "workspace", "--workspace"] and cmd[-1] == "lock"
+
+
+def _child_ok(cmd, **_k):
+    """Every child succeeds; the staged lock writes an empty lockfile as the real child does."""
+    if _is_staged_lock(cmd):
+        (Path(cmd[3]) / "workspace-lock.toml").write_text("repo = []\n")
+    return _Res(0)
+
+
 def _hq_carries_providers(text: str = PROVIDERS) -> Path:
     hq = config.hq_dir()
     hq.mkdir(parents=True, exist_ok=True)
@@ -98,7 +110,7 @@ def test_provision_links_hqs_copy_into_the_workspace_root(world, monkeypatch):
     """The beadhive-factory sequence end to end: HQ cloned, $GIT_WORKSPACE carrying no
     workspace.toml and no symlink, provision — and the child resolves providers."""
     hq_copy = _hq_carries_providers()
-    monkeypatch.setattr(host_provision, "run", lambda *a, **k: _Res(0))
+    monkeypatch.setattr(host_provision, "run", _child_ok)
 
     result = host_provision._step_git_workspace_update(dry_run=False)
 
@@ -111,7 +123,7 @@ def test_provision_links_hqs_copy_into_the_workspace_root(world, monkeypatch):
 
 def test_the_link_is_idempotent_across_runs(world, monkeypatch):
     _hq_carries_providers()
-    monkeypatch.setattr(host_provision, "run", lambda *a, **k: _Res(0))
+    monkeypatch.setattr(host_provision, "run", _child_ok)
 
     host_provision._step_git_workspace_update(dry_run=False)
     second = host_provision._step_git_workspace_update(dry_run=False)
@@ -125,7 +137,7 @@ def test_an_existing_local_config_is_never_shadowed(world, monkeypatch):
     _hq_carries_providers()
     own = world.ws_root / "workspace.toml"
     own.write_text(LOCAL_PROVIDERS)
-    monkeypatch.setattr(host_provision, "run", lambda *a, **k: _Res(0))
+    monkeypatch.setattr(host_provision, "run", _child_ok)
 
     host_provision._step_git_workspace_update(dry_run=False)
 
@@ -135,9 +147,13 @@ def test_an_existing_local_config_is_never_shadowed(world, monkeypatch):
 
 def test_dry_run_places_no_link(world, monkeypatch):
     _hq_carries_providers()
-    monkeypatch.setattr(
-        host_provision, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("mutated"))
-    )
+
+    def staged_lock_only(cmd, **k):
+        if not _is_staged_lock(cmd) or Path(cmd[3]).resolve() == world.ws_root.resolve():
+            raise AssertionError("mutated")
+        return _child_ok(cmd, **k)
+
+    monkeypatch.setattr(host_provision, "run", staged_lock_only)
 
     result = host_provision._step_git_workspace_update(dry_run=True)
 

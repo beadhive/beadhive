@@ -16,6 +16,7 @@ frames learn it). Frames whose ``hq.authority_mode`` is ``inherit`` (the default
 
 from __future__ import annotations
 
+import os
 import time
 from io import StringIO
 from pathlib import Path
@@ -187,22 +188,45 @@ def _local_public_key() -> str:
     return (public if public.exists() else Path(key)).read_text()
 
 
-def join_cmd(frame, public_key, *, operator_settings=None, operator_key=None, confirm=False):
-    """``bh hq authority join [--frame <host_id> --public-key <path>] --confirm``."""
-    from . import host, hq_open_admission
+def join_cmd(
+    frame,
+    public_key,
+    *,
+    operator_settings=None,
+    operator_key=None,
+    confirm=False,
+    record=None,
+    state_dir=None,
+    hive_targets=None,
+):
+    """``bh hq authority join [--frame <host_id> --public-key <path>] [--record <file>]
+    --confirm``. ``--record`` names the signed admission hand-off of an ``hq.route: api`` frame
+    (bh-j7pdz; default ``hq-admission-<host_id>.json`` under ``state_dir``, ``$BH_HOME/state``)."""
+    from . import host, hq_admission_signing, hq_open_admission
 
     if not confirm:
         raise ControlPlaneError("operator mutation requires --confirm")
+    # Joining a host other than this one is the operator's half only: a frame credential may
+    # admit only its own frame (Gateway ``hqOwnFrame``, hq-service ``caller_not_bound``).
+    operator = False
     if frame:
         if public_key is None:
             raise ControlPlaneError("join --frame requires the frame's --public-key")
         key_text = Path(public_key).read_text()
+        operator = frame != host.host_id_or_none()
     else:
         frame = host.host_id()
         key_text = Path(public_key).read_text() if public_key is not None else _local_public_key()
-    plane = hq_operator_settings.select_plane(operator_settings)
+    plane = _join_plane(operator_settings)
     return hq_open_admission.join(
-        plane, frame, key_text, operator_key=str(operator_key) if operator_key else ""
+        plane,
+        frame,
+        key_text,
+        operator_key=str(operator_key) if operator_key else "",
+        operator=operator,
+        handoff=record
+        or (hq_admission_signing.default_path(frame, state_dir) if state_dir else None),
+        hive_targets=hive_targets,
     )
 
 
@@ -334,3 +358,24 @@ def profile_cmd(
         operator_key=str(operator_key) if operator_key is not None else "",
         ceiling=ceiling,
     )
+
+
+def _join_plane(operator_settings):
+    """The plane a join writes through. On ``hq.route: api`` (bh-obhfx) that is the HQ port
+    alone: the Gateway credential is the caller, so an SQL operator binding is refused rather
+    than used."""
+    from .hq_control_plane import control_plane, host_route
+
+    try:
+        api = host_route() == "api"
+    except FileNotFoundError:
+        api = False
+    if not api:
+        return hq_operator_settings.select_plane(operator_settings)
+    if operator_settings or os.environ.get(hq_operator_settings.ENV):
+        raise ControlPlaneError(
+            "hq.route is api: join goes through hq-service with this host's hq.api credential; "
+            f"an SQL operator binding (--operator-settings / {hq_operator_settings.ENV}) is "
+            "not used"
+        )
+    return control_plane()

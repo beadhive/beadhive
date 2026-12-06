@@ -43,6 +43,18 @@ def test_bh_cli(fresh_port, monkeypatch):
     from beadhive.bootstrap import cli as boot
 
     monkeypatch.setattr(cli, "app", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["bh", "config", "path"])
+    boot.main()
+
+
+def test_bh_cli_work_leaf(fresh_port, monkeypatch):
+    """A ``bh work`` leaf runs on the work-only tree (bh-bpi6ws), through the same process
+    boundary, so it registers the resolver too."""
+    from beadhive import cli_fastpath
+    from beadhive.bootstrap import cli as boot
+
+    monkeypatch.setattr(cli_fastpath, "build_work_app", lambda: lambda: None)
+    monkeypatch.setattr(cli_fastpath, "prepare", lambda argv: None)
     monkeypatch.setattr(sys, "argv", ["bh", "work", "ready"])
     boot.main()
 
@@ -77,12 +89,13 @@ def test_bh_host_daemon(fresh_port, monkeypatch):
     boot.main()
 
 
-def test_beadhive_frame_bridge(fresh_port, monkeypatch):
+def test_beadhive_frame_bridge(fresh_port, monkeypatch, tmp_path):
     import uvicorn
 
     from beadhive.bootstrap import frame_bridge as boot
 
     _stub_authority(monkeypatch)
+    monkeypatch.setenv("BH_HOME", str(tmp_path))  # the bridge records its own version there
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     monkeypatch.setattr(sys, "argv", ["beadhive-frame-bridge"])
     boot.main()
@@ -102,4 +115,6 @@ def test_every_console_script_is_covered():
         "beadhive.bootstrap.mcp:main",
         "beadhive.bootstrap.host:main",
         "beadhive.bootstrap.frame_bridge:main",
+        # The vendored BeadHive-free library's CLI (bh-7br2h): no fenced data to bootstrap.
+        "beadlog_sources.cli:main",
     }

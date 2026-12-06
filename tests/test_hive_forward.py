@@ -169,6 +169,7 @@ def test_grant_plan_is_table_scoped_with_read_only_fence():
     )
     assert plan["issues"] == hf.DML
     assert plan["dolt_ignore"] == hf.DML
+    assert plan["dolt_remotes"] == {"SELECT"}
     for table in ("bh_writer", "bh_epoch_live", "bh_local_ident"):
         assert plan[table] == {"SELECT"}
     assert plan["bh_write_mark"] == {"SELECT", "INSERT"}
@@ -196,6 +197,9 @@ def _g(privs: str, target: str, option: bool = False) -> str:
         (_g("DELETE", "`fx`.`bh_write_mark`"), "beyond"),
         (_g("INSERT", "`fx`.`bh_writer`"), "beyond"),
         (_g("SELECT", "`fx`.`issues`", option=True), "grant option"),
+        (_g("INSERT", "`fx`.`dolt_remotes`"), "beyond ['SELECT']"),
+        (_g("UPDATE", "`fx`.`dolt_remotes`"), "beyond ['SELECT']"),
+        (_g("DELETE", "`fx`.`dolt_remotes`"), "beyond ['SELECT']"),
         (_g("ALTER, DROP", "`fx`.`issues`"), "beyond"),
         (_g("EXECUTE", "PROCEDURE `fx`.`dolt_commit`"), "beyond"),
         ("GRANT `somerole` TO `fwd`@`10.0.0.2`", "unrecognised"),
@@ -922,3 +926,28 @@ def test_bd_engine_provisions_a_replica_identity_before_writes_only(tmp_path, mo
     ensured.clear()
     assert eng.invoke(["create", "t"], cwd=hive).returncode == 0
     assert ensured == []
+
+
+# ---- the Dolt-only capability (bh-3kl1k) -------------------------------------------------------
+
+
+def test_a_host_without_dolt_accounts_is_refused_and_a_login_gets_one():
+    """Every primary-side action reaches the server through ``DoltAccounts``. A
+    ``CapabilityHost`` without it (the port's fake HQ store) is refused before any I/O; a plain
+    login (``Sql``) is composed into the Dolt adapter's capability."""
+    from beadhive_hq_storage import CapabilityUnsupported, InMemoryHqStorage
+    from beadhive_hq_storage.contract import ManualClock
+
+    fake = InMemoryHqStorage(ManualClock())
+    for call in (
+        lambda: hf.provision(fake, database=DB, account=FWD, password="pw"),
+        lambda: hf.conformance(fake, database=DB),
+        lambda: hf.revoke(fake, account=FWD),
+        lambda: hf.quiesce(fake),
+        lambda: hf.check_globals(fake),
+    ):
+        with pytest.raises(CapabilityUnsupported, match="DoltAccounts"):
+            call()
+    assert hf.quiesce_before_reset(fake, settings={"operators": []}) == []  # never raises
+    with pytest.raises(hf.ForwardRefused, match="DoltAccounts"):
+        hf.preflight(fake, hf.ForwardTarget("p", 3, EP))

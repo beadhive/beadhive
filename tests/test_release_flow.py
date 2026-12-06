@@ -41,6 +41,7 @@ from typer.testing import CliRunner
 
 from beadhive import config, host, prepush, release, validation_ledger, validation_records
 from beadhive.cli import app
+from harness.tree_templates import worker_templates
 from harness.validation_state import age as age_verdict
 from harness.validation_state import latest as latest_verdict
 from harness.validation_state import pointer as verdict_pointer
@@ -65,27 +66,42 @@ def _git(*args: str, cwd: Path) -> str:
     ).stdout.strip()
 
 
-@pytest.fixture
-def hive(tmp_path, monkeypatch):
-    """A real registered hive with a real `origin` bare remote and `push-main` wired to the gate.
+def _capture_base_hive(templates) -> None:
+    """The hive's clone and bare remote, built with real git once per worker (bh-gb56v).
 
-    Real git throughout, on purpose: the identity half of every lookup here is
-    `rev^{tree}` resolved in the hive's own clone, and the recovery branch is a real `ls-remote`
-    against a real remote. A stubbed resolver or a faked remote would prove nothing about the
-    two things this bead is actually for."""
-    repo = tmp_path / "ws" / "github" / "myorg" / "myrepo"
+    `remote add` is the one path-bearing step, so it runs per test against the copied remote."""
+    live = templates.reset_live()
+    repo = live / "ws" / "github" / "myorg" / "myrepo"
     repo.mkdir(parents=True)
-    remote = tmp_path / "origin.git"
+    remote = live / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
     _git("init", "-q", "-b", "main", cwd=repo)
     _git("config", "user.email", "t@example.com", cwd=repo)
     _git("config", "user.name", "t", cwd=repo)
     _git("config", "commit.gpgsign", "false", cwd=repo)
     _git("config", "tag.gpgsign", "false", cwd=repo)
-    _git("remote", "add", "origin", str(remote), cwd=repo)
     (repo / "f.txt").write_text("hi\n")
     _git("add", "f.txt", cwd=repo)
     _git("commit", "-qm", "chore: seed", cwd=repo)
+    templates.capture("base")
+
+
+@pytest.fixture
+def hive(tmp_path, monkeypatch, tmp_path_factory):
+    """A real registered hive with a real `origin` bare remote and `push-main` wired to the gate.
+
+    Real git throughout, on purpose: the identity half of every lookup here is
+    `rev^{tree}` resolved in the hive's own clone, and the recovery branch is a real `ls-remote`
+    against a real remote. A stubbed resolver or a faked remote would prove nothing about the
+    two things this bead is actually for. The clone and remote are restored per test from a
+    once-per-worker template."""
+    templates = worker_templates(tmp_path_factory, "release-flow-hive")
+    if "base" not in templates:
+        _capture_base_hive(templates)
+    templates.restore("base", into=tmp_path)
+    repo = tmp_path / "ws" / "github" / "myorg" / "myrepo"
+    remote = tmp_path / "origin.git"
+    _git("remote", "add", "origin", str(remote), cwd=repo)
 
     monkeypatch.setenv("GIT_WORKSPACE", str(tmp_path / "ws"))
     entry = {
@@ -1260,6 +1276,150 @@ def test_recover_apply_refuses_dirty_main_without_mutating_refs(hive):
     assert not _recovery_backups(hive)
 
 
+def _tree_files(version: str, *, cargo: bool = True, **over: str) -> dict[str, str]:
+    """The real release file set at `version`: what a Cargo-aware `cz bump` leaves behind."""
+    files = {
+        "CHANGELOG.md": f"## {version}\n",
+        "pyproject.toml": f'[project]\nname = "beadhive"\nversion = "{version}"\n',
+        "uv.lock": f'[[package]]\nname = "beadhive"\nversion = "{version}"\n',
+        "server.json": json.dumps(
+            {
+                "version": version,
+                "packages": [{"identifier": "beadhive", "version": version}],
+                "launch": ["--from", f"beadhive=={version}"],
+            },
+            indent=2,
+        )
+        + "\n",
+    }
+    if cargo:
+        files["Cargo.toml"] = f'[workspace.package]\nversion = "{version}"\nedition = "2021"\n'
+        files["Cargo.lock"] = (
+            f'[[package]]\nname = "dep"\nversion = "1.0.0"\nchecksum = "aa"\n\n'
+            f'[[package]]\nname = "beadhive"\nversion = "{version}"\n'
+        )
+    files.update(over)
+    return files
+
+
+def _commit_files(hive, files: dict[str, str], message: str, *, tag: str = "") -> str:
+    repo = hive["repo"]
+    for name, text in files.items():
+        (repo / name).write_text(text)
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-qm", message, cwd=repo)
+    if tag:
+        _git("tag", tag, cwd=repo)
+    return _git("rev-parse", "HEAD", cwd=repo)
+
+
+def _seed_then_bump(hive, *, seed_cargo=True, bump_cargo=True, **over: str) -> str:
+    """Commit the 0.1.0 tree, then a 0.1.1 bump that EDITS the existing files (not creates)."""
+    _commit_files(hive, _tree_files("0.1.0", cargo=seed_cargo), "chore: seed release files")
+    files = _tree_files("0.1.1", cargo=bump_cargo, **over)
+    return _commit_files(hive, files, "bump: version 0.1.1", tag="v0.1.1")
+
+
+def _receipt(hive, sha: str):
+    repo = hive["repo"]
+    parent = _git("rev-parse", f"{sha}^", cwd=repo)
+    return release._release_metadata_receipt(hive["entry"], repo, parent, sha, [])
+
+
+def test_recover_recognises_the_real_bump_file_set_with_cargo_and_server_json(hive):
+    bumped = _seed_then_bump(hive)
+    pre_bump = _git("rev-parse", f"{bumped}^", cwd=hive["repo"])
+
+    res = _recover(hive, bumped, "--apply")
+
+    assert res.exit_code == 0, res.output
+    assert "non-release file" not in res.output
+    assert _git("rev-parse", "HEAD", cwd=hive["repo"]) == pre_bump
+
+
+def test_recovery_allowlist_still_refuses_a_member_manifest(hive):
+    repo = hive["repo"]
+    (repo / "crates").mkdir()
+    _commit_files(hive, {"crates/Cargo.toml": "[package]\n"}, "chore: member")
+    bumped = _seed_then_bump(hive, **{"crates/Cargo.toml": "[package]\nname = 'x'\n"})
+
+    res = _recover(hive, bumped, "--apply")
+
+    assert res.exit_code == 1
+    assert "non-release file(s): crates/Cargo.toml" in res.output
+
+
+def test_receipt_carries_a_cargo_less_bump_in_a_cargo_less_tree(hive):
+    assert _receipt(hive, _seed_then_bump(hive, seed_cargo=False, bump_cargo=False)) is not None
+
+
+def test_receipt_carries_the_full_cargo_bump_with_server_json(hive):
+    receipt = _receipt(hive, _seed_then_bump(hive))
+    assert receipt is not None
+    assert {"Cargo.toml", "Cargo.lock", "server.json"} <= set(receipt.changed_paths)
+
+
+def test_receipt_refuses_a_cargo_less_bump_in_a_cargo_tree(hive):
+    bumped = _seed_then_bump(hive, bump_cargo=False)
+    assert _receipt(hive, bumped) is None
+
+
+def test_receipt_refuses_a_bump_that_adds_cargo_toml_without_raising(hive):
+    assert _receipt(hive, _seed_then_bump(hive, seed_cargo=False)) is None
+
+
+def test_receipt_refuses_a_cargo_lock_dependency_change(hive):
+    lock = _tree_files("0.1.1")["Cargo.lock"].replace('version = "1.0.0"', 'version = "1.0.1"')
+    assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.lock": lock})) is None
+
+
+def test_receipt_refuses_a_cargo_lock_checksum_change(hive):
+    lock = _tree_files("0.1.1")["Cargo.lock"].replace('"aa"', '"bb"')
+    assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.lock": lock})) is None
+
+
+def test_receipt_refuses_a_cargo_toml_edition_change(hive):
+    toml = _tree_files("0.1.1")["Cargo.toml"].replace("2021", "2024")
+    assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.toml": toml})) is None
+
+
+def test_receipt_refuses_a_crate_version_that_is_not_the_pyproject_version(hive):
+    toml = _tree_files("0.1.1")["Cargo.toml"].replace('"0.1.1"', '"0.1.2"')
+    assert _receipt(hive, _seed_then_bump(hive, **{"Cargo.toml": toml})) is None
+
+
+def test_receipt_refuses_a_server_json_change_beyond_its_version_fields(hive):
+    server = json.loads(_tree_files("0.1.1")["server.json"])
+    server["title"] = "sneaky"
+    bumped = _seed_then_bump(hive, **{"server.json": json.dumps(server, indent=2) + "\n"})
+    assert _receipt(hive, bumped) is None
+
+
+def test_receipt_refuses_a_bump_that_leaves_server_json_on_the_old_version(hive):
+    """N-b (bh-lnjw6p): an untouched server.json passes the version-only judge, so the receipt
+    itself must require server.json to name the new pyproject version."""
+    stale = _tree_files("0.1.0")["server.json"]
+    assert _receipt(hive, _seed_then_bump(hive, **{"server.json": stale})) is None
+
+
+def test_receipt_refuses_a_server_json_package_on_another_version(hive):
+    server = json.loads(_tree_files("0.1.1")["server.json"])
+    server["packages"][0]["version"] = "0.1.0"
+    bumped = _seed_then_bump(hive, **{"server.json": json.dumps(server, indent=2) + "\n"})
+    assert _receipt(hive, bumped) is None
+
+
+def test_release_paths_ok_pairs_and_requirements():
+    base = {"CHANGELOG.md", "pyproject.toml", "uv.lock"}
+    assert release._release_paths_ok(base)
+    assert release._release_paths_ok(base | {"server.json"})
+    assert release._release_paths_ok(base | {"Cargo.toml", "Cargo.lock"}, True)
+    assert not release._release_paths_ok(base | {"Cargo.toml"})
+    assert not release._release_paths_ok(base, parent_has_cargo=True)
+    assert not release._release_paths_ok(base | {"payload.txt"})
+    assert not release._release_paths_ok({"pyproject.toml", "uv.lock"})
+
+
 def test_recover_apply_refuses_a_non_release_file_in_the_bump(hive):
     repo = hive["repo"]
     (repo / "pyproject.toml").write_text('[project]\nversion = "0.1.1"\n')
@@ -1609,9 +1769,11 @@ def test_if_needed_asks_for_prove_or_skip_rather_than_a_second_lookup(hive, monk
 def test_selective_attest_seals_the_aggregate_only_after_every_key_is_green(hive, monkeypatch):
     from beadhive import selective_validation
 
+    hive["entry"]["work"]["gate"] = {"model": "keys"}
+
     monkeypatch.setattr(selective_validation, "configured", lambda *a, **k: True)
     monkeypatch.setattr(selective_validation, "run", lambda *a, **k: 0)
-    monkeypatch.setattr(selective_validation, "all_keys_green", lambda *a, **k: True)
+    monkeypatch.setattr(selective_validation, "attested_green", lambda *a, **k: True)
 
     result = _run(hive, "attest", "--if-needed", "--gate", GATE_CMD)
 
@@ -1624,15 +1786,96 @@ def test_selective_attest_does_not_claim_aggregate_green_when_an_optional_key_is
 ):
     from beadhive import selective_validation
 
+    hive["entry"]["work"]["gate"] = {"model": "keys"}
+
     monkeypatch.setattr(selective_validation, "configured", lambda *a, **k: True)
     monkeypatch.setattr(selective_validation, "run", lambda *a, **k: 0)
-    monkeypatch.setattr(selective_validation, "all_keys_green", lambda *a, **k: False)
+    monkeypatch.setattr(selective_validation, "attested_green", lambda *a, **k: False)
 
     result = _run(hive, "attest", "--if-needed", "--gate", GATE_CMD)
 
     assert result.exit_code == 1
     assert "full gate was not attested" in result.output
     assert prepush.check_push_main(hive["sha"], hive_id="mr", gate_cmd=GATE_CMD)[0] is False
+
+
+def test_selective_attest_passes_the_release_phase_and_its_legacy_command(hive, monkeypatch):
+    """bh-3d3jb: release is one of the seven call sites; drift falls back to its own gate."""
+    from beadhive import selective_validation
+
+    hive["entry"]["work"]["gate"] = {"model": "keys"}
+
+    seen: dict = {}
+
+    def run(*_a, **kwargs):
+        seen.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(selective_validation, "configured", lambda *a, **k: True)
+    monkeypatch.setattr(selective_validation, "run", run)
+    monkeypatch.setattr(selective_validation, "attested_green", lambda *a, **k: True)
+
+    assert _run(hive, "attest", "--if-needed", "--gate", GATE_CMD).exit_code == 0
+    assert seen["phase"] == "release"
+    assert seen["legacy_cmd"] == GATE_CMD
+
+
+def test_selective_attest_asks_attested_green_for_the_release_phase(hive, monkeypatch):
+    """The aggregate seal goes through the one predicate, named for the release boundary."""
+    from beadhive import selective_validation
+
+    hive["entry"]["work"]["gate"] = {"model": "keys"}
+
+    asked: list[tuple] = []
+
+    def green(_entry, _cfg, rev, phase):
+        asked.append((rev, phase))
+        return True
+
+    monkeypatch.setattr(selective_validation, "configured", lambda *a, **k: True)
+    monkeypatch.setattr(selective_validation, "run", lambda *a, **k: 0)
+    monkeypatch.setattr(selective_validation, "attested_green", green)
+
+    assert _run(hive, "attest", "--if-needed", "--gate", GATE_CMD).exit_code == 0
+    assert asked == [(hive["sha"], "release")]
+
+
+def test_selective_attest_refuses_on_catalog_drift(hive, monkeypatch):
+    """Drift makes attested_green false, so a passing evaluator run still cannot seal."""
+    from beadhive import selective_validation
+
+    hive["entry"]["work"]["gate"] = {"model": "keys"}
+
+    monkeypatch.setattr(selective_validation, "configured", lambda *a, **k: True)
+    monkeypatch.setattr(selective_validation, "run", lambda *a, **k: 0)
+    monkeypatch.setattr(selective_validation, "catalog_ok", lambda *a, **k: False)
+    monkeypatch.setattr(selective_validation.validation_ledger, "tree_of", lambda *a: "a" * 40)
+    monkeypatch.setattr(selective_validation, "attest_keys", lambda *_a: [object()])
+
+    result = _run(hive, "attest", "--if-needed", "--gate", GATE_CMD)
+
+    assert result.exit_code == 1
+    assert prepush.check_push_main(hive["sha"], hive_id="mr", gate_cmd=GATE_CMD)[0] is False
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_legacy_if_needed_uses_aggregate_proof_even_with_green_keys(hive, monkeypatch, rc):
+    from beadhive import selective_validation
+
+    hive["entry"]["work"]["attest"] = {"keys": [{"name": "unit", "cmd": "just attest-unit"}]}
+    seen = _clean_checkout_spy(monkeypatch, rc=rc)
+
+    def unexpected(*_a, **_k):
+        pytest.fail("legacy release must use exact-tree aggregate proof")
+
+    monkeypatch.setattr(selective_validation, "run", unexpected)
+    monkeypatch.setattr(selective_validation, "attested_green", unexpected)
+
+    result = _run(hive, "attest", "--if-needed", "--gate", GATE_CMD)
+
+    assert result.exit_code == rc
+    assert seen["reuse"] is True
+    assert prepush.check_push_main(hive["sha"], hive_id="mr", gate_cmd=GATE_CMD)[0] == (rc == 0)
 
 
 def test_attest_still_defaults_to_running_the_gate_for_real(hive, monkeypatch):
@@ -1765,6 +2008,80 @@ def test_preview_derives_the_tag_from_pyproject_rather_than_asking_for_it(hive):
     _bump(hive, version="0.4.2")
 
     assert "v0.4.2" in _preview(hive).output
+
+
+def _write_cargo(hive, version: str) -> None:
+    (hive["repo"] / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+
+
+def test_preview_reports_both_versions_when_they_agree(hive):
+    _bump(hive, version="0.4.2")
+    _write_cargo(hive, "0.4.2")
+
+    res = _preview(hive)
+
+    assert res.exit_code == 0, res.output
+    assert "pyproject and Cargo workspace agree (0.4.2)" in res.output
+
+
+def test_preview_refuses_a_pyproject_cargo_version_mismatch(hive):
+    _commit_files(hive, _tree_files("0.4.2", cargo=False), "bump: version 0.4.2", tag="v0.4.2")
+    _write_cargo(hive, "0.4.1")
+
+    res = _preview(hive)
+
+    assert res.exit_code == 1
+    assert "MISMATCH — pyproject 0.4.2 but Cargo workspace 0.4.1" in res.output
+    assert "artifacts" in res.output  # every line was still printed before the refusal
+
+
+def test_preview_without_a_cargo_workspace_stays_a_pure_python_report(hive):
+    _bump(hive, version="0.4.2")
+
+    res = _preview(hive)
+
+    assert res.exit_code == 0, res.output
+    assert "pyproject only — no Cargo workspace" in res.output
+
+
+def _cargo_only(hive, version: str) -> None:
+    repo = hive["repo"]
+    (repo / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-qm", "chore: cargo only", cwd=repo)
+
+
+def test_preview_falls_back_to_the_cargo_version_on_a_cargo_only_tree(hive, monkeypatch):
+    _cargo_only(hive, "0.7.0")
+    monkeypatch.setattr(release, "_published_artifact", lambda *a: (False, "not published"))
+
+    res = _preview(hive)
+
+    assert res.exit_code == 0, res.output
+    assert "tag v0.7.0" in res.output
+    assert "Cargo workspace only (0.7.0)" in res.output
+    assert "v0.7.0 is not on origin" in res.output
+
+
+def test_preview_without_any_version_says_how_to_supply_one(hive):
+    res = _preview(hive)
+
+    assert "pyproject [project].version or Cargo [workspace.package].version" in res.output
+
+
+def test_preview_lists_artifacts_only_for_beadhive(hive):
+    _bump(hive, version="0.4.2")  # [project] has no name here: not beadhive
+    assert "artifacts" not in _preview(hive).output
+
+
+def test_preview_lists_the_wheels_sdist_and_shim_archives_for_the_version(hive):
+    _commit_files(hive, _tree_files("0.4.2", cargo=False), "bump: version 0.4.2", tag="v0.4.2")
+
+    out = _preview(hive).output
+
+    assert "beadhive-0.4.2-py3-none-any.whl" in out
+    assert "beadhive-0.4.2.tar.gz" in out
+    assert "beadhive-aarch64-apple-darwin.tar.xz" in out
 
 
 def test_preview_writes_nothing_and_pushes_nothing(hive):
@@ -1966,3 +2283,27 @@ def test_an_already_published_version_is_reported_as_spent(monkeypatch):
 
     assert published is True
     assert "IS ALREADY ON PyPI" in detail
+
+
+def test_narrow_release_profile_cannot_seal_broader_push_proof(hive):
+    entry = hive["entry"]
+    entry["work"]["gate"] = {
+        "model": "keys",
+        "profiles": {"release": "publish-smoke", "push-main": "all"},
+        "subsets": {"publish-smoke": ["docs"]},
+        "push": {"accept_attested_green": True},
+    }
+    entry["work"]["attest"] = {
+        "drift_check": "true",
+        "keys": [
+            {"name": "docs", "cmd": "true docs"},
+            {"name": "unit", "cmd": "true unit"},
+        ],
+    }
+    validation_ledger.record(entry, hive["sha"], "true docs", 0)
+    result = _run(hive, "attest", "--if-needed", "--gate", GATE_CMD)
+    assert result.exit_code == 0, result.output
+    assert validation_ledger.green_verdict(entry, hive["sha"], GATE_CMD) is None
+    assert prepush.check_push_main(hive["sha"], hive_id="mr", gate_cmd=GATE_CMD)[0] is False
+    assert _await(hive).exit_code == 0
+    assert _preflight(hive).exit_code == 0

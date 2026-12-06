@@ -10,6 +10,8 @@ import io
 import json
 import re
 import subprocess
+import types
+import typing
 from pathlib import Path
 
 from click import Context
@@ -18,6 +20,7 @@ from jsonschema import Draft202012Validator
 from typer.main import get_command
 
 from beadhive import plan, work
+from beadhive.adapters.cli.declarations import GROUP_DEFAULT_COMMANDS
 from beadhive.cli import app
 from beadhive.mcp import build_server
 from beadhive.operation_catalog import document, operations
@@ -91,13 +94,35 @@ def _cli_parents(
     return parents
 
 
-def _click_type(parameter) -> str:
-    name = type(parameter.type).__name__.lower()
-    if "bool" in name:
+def _declared_python_type(command, parameter) -> object:
+    """The Python annotation Typer built ``parameter`` from, read off the command callback.
+
+    Public API only (bh-q2a2k): typer 0.29 dropped ``Parameter.type`` (and with ``parser=`` older
+    typers report a ``FuncParamType``), so the handler's own signature is the stable source.
+    """
+    signature = inspect.signature(command.callback, eval_str=True)
+    annotation = signature.parameters[parameter.name].annotation
+    while True:
+        if typing.get_origin(annotation) is typing.Annotated:
+            annotation = typing.get_args(annotation)[0]
+            continue
+        members = [arg for arg in typing.get_args(annotation) if arg is not type(None)]
+        if isinstance(annotation, types.UnionType) or typing.get_origin(annotation) is typing.Union:
+            annotation = members[0]
+            continue
+        if typing.get_origin(annotation) in (list, tuple, set, frozenset) and members:
+            annotation = members[0]
+            continue
+        return annotation
+
+
+def _click_type(command, parameter) -> str:
+    annotation = _declared_python_type(command, parameter)
+    if annotation is bool:
         return "boolean"
-    if "int" in name:
+    if isinstance(annotation, type) and issubclass(annotation, int):
         return "integer"
-    if "float" in name:
+    if annotation is float:
         return "number"
     return "array" if parameter.multiple else "string"
 
@@ -246,7 +271,8 @@ def test_every_cli_leaf_and_signature_is_declared_exactly_once() -> None:
     projected = _projected_cli()
     by_name = {operation.name: operation for operation in operations()}
 
-    assert set(projected) == set(actual) - MANIFEST_CLI_COMMANDS
+    # A group-default operation (``hive remote``) is a group callback, not a Click leaf.
+    assert set(projected) - set(GROUP_DEFAULT_COMMANDS) == set(actual) - MANIFEST_CLI_COMMANDS
     assert MANIFEST_CLI_COMMANDS == set(actual) - set(projected)
     for path, metadata in actual.items():
         if path in MANIFEST_CLI_COMMANDS:
@@ -259,7 +285,10 @@ def test_every_cli_leaf_and_signature_is_declared_exactly_once() -> None:
         assert projection["parameters"] == list(actual_parameters)
         for name, parameter in actual_parameters.items():
             canonical_name = projection["parameter_map"].get(name, name)
-            assert declared[canonical_name].schema["type"] == _click_type(parameter), (path, name)
+            assert declared[canonical_name].schema["type"] == _click_type(command, parameter), (
+                path,
+                name,
+            )
             assert declared[canonical_name].required is parameter.required, (path, name)
         assert projection["declared_hidden"] is metadata["declared_hidden"]
         assert projection["effective_hidden"] is metadata["effective_hidden"]
@@ -267,7 +296,15 @@ def test_every_cli_leaf_and_signature_is_declared_exactly_once() -> None:
 
 def test_every_projection_declares_granularity_progress_and_interactivity() -> None:
     cli = _projected_cli()
-    assert len(cli) == 250
+    # + delivery blocked / deprioritised (bh-dev42), investigate (bh-u3a53), then the `labels`
+    # and `triage` groups (bh-v3fe7), then `work outbox backfill-close` (bh-pr5ll) and
+    # `work outbox send-approved` (bh-pc9rf), then `work outbox reopen` (bh-ih484), then
+    # `work validation reindex` (bh-0qazu), then `work delivery sweep` (bh-qwv0t),
+    # then `backfill decide` and `backfill view decisions` (bh-2sicb), then
+    # `host release-check` (bh-vw6x2), then `hq publish-registration` (bh-8nla1l), then the
+    # six `host runtime` verbs (bh-vukgy5), then `work close`, `hq why` and `hive frames`
+    # (bh-sfp9o, wire 2.42.0)
+    assert len(cli) == 320
     assert {
         "hq beadyard",
         "hq beadyard-adopt",
@@ -279,6 +316,7 @@ def test_every_projection_declares_granularity_progress_and_interactivity() -> N
     assert {
         "host heartbeat-report",
         "host heartbeat-send",
+        "host release-check",
         "host emergency-admit",
         "host emergency-revoke",
         "host release-upgrade",
@@ -308,6 +346,8 @@ def test_every_projection_declares_granularity_progress_and_interactivity() -> N
 
 
 def test_live_prompt_seams_are_guarded_and_mcp_projections_never_prompt() -> None:
+    catalog = operations()
+    operations_by_name = {op.name: op for op in catalog}
     prompt_paths = {}
     seam_paths: dict[str, set[str]] = {}
     for path, (name, projection) in _projected_cli().items():
@@ -322,7 +362,7 @@ def test_live_prompt_seams_are_guarded_and_mcp_projections_never_prompt() -> Non
             assert guard in projection["parameters"], (path, guard)
         for seam in policy["prompt_seams"]:
             seam_paths.setdefault(seam, set()).add(path)
-        operation = next(op for op in operations() if op.name == name)
+        operation = operations_by_name[name]
         if "mcp" in operation.surfaces:
             assert path == "doctor"
             assert "mcp-uses-pure-doctor-payload" in policy["guard_conditions"]
@@ -349,7 +389,7 @@ def test_live_prompt_seams_are_guarded_and_mcp_projections_never_prompt() -> Non
     assert seam_paths["beadhive.setup_guide.wizard:typer.prompt"] == {"setup guide"}
 
     interactive_operations = {
-        operation.name for operation in operations() if operation.constraints["interactive"]
+        operation.name for operation in catalog if operation.constraints["interactive"]
     }
     assert interactive_operations == {
         "dep.install",
@@ -365,10 +405,14 @@ def test_cli_parent_alias_and_passthrough_metadata_is_complete() -> None:
     root = get_command(app)
     actual_parents = _cli_parents(root)
     declared_parents = {row["path"]: row for row in document()["cli_parents"]}
-    assert set(declared_parents) == set(actual_parents) - MANIFEST_CLI_PARENTS
-    assert MANIFEST_CLI_PARENTS == set(actual_parents) - set(declared_parents)
+    assert set(declared_parents) == (
+        set(actual_parents) - MANIFEST_CLI_PARENTS - set(GROUP_DEFAULT_COMMANDS)
+    )
+    assert MANIFEST_CLI_PARENTS == (
+        set(actual_parents) - set(declared_parents) - set(GROUP_DEFAULT_COMMANDS)
+    )
     for path, actual in actual_parents.items():
-        if path in MANIFEST_CLI_PARENTS:
+        if path in MANIFEST_CLI_PARENTS or path in GROUP_DEFAULT_COMMANDS:
             continue
         declared = declared_parents[path]
         for key in ("declared_hidden", "effective_hidden", "panel", "effective_panel"):
@@ -427,6 +471,7 @@ def test_cli_parent_alias_and_passthrough_metadata_is_complete() -> None:
     assert {
         operation.name: operation.alias_of for operation in operations() if operation.alias_of
     } == {
+        "backfill.complexity": "backfill-complexity",
         "work.finish": "work.merge",
         "work.start": "work.claim",
     }
@@ -612,7 +657,7 @@ def test_convention_8_scans_every_live_description_probe_and_test_filename() -> 
     scanned = {**cli_texts, **mcp_texts, **filename_texts}
 
     # Core catalog and package manifests are the two explicit CLI authorities.
-    assert len(cli_texts) == (250 + len(MANIFEST_CLI_COMMANDS)) * 2
+    assert len(cli_texts) == (320 - len(GROUP_DEFAULT_COMMANDS) + len(MANIFEST_CLI_COMMANDS)) * 2
     assert {"cli:host eligible:help", "cli:host eligible:docstring"} <= cli_texts.keys()
     assert mcp_counts == {"tools": 10, "resources": 21, "probes": 1}
     assert len(filename_texts) == len(test_files) > 0

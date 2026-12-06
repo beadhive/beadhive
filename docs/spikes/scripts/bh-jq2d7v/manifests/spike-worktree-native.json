@@ -1,0 +1,18 @@
+{
+  "capabilities": {"provides": [{"api_version": 1, "id": "worktree.manager"}]},
+  "compatibility": {
+    "beadhive": {"maximum_exclusive": "1.0.0", "minimum_inclusive": "0.15.0"},
+    "plugin_kernel": {"maximum_exclusive": "2.0.0", "minimum_inclusive": "1.0.0"}
+  },
+  "configuration": {"legacy_namespaces": [], "namespace": "plugins.spike-worktree-native", "schema_artifact": null},
+  "lifecycle": {"subscriptions": [{"compensation": {"action_id": null, "mode": "none"}, "criticality": "best-effort", "event": "worktree.created", "id": "spike-worktree-native.note-created", "idempotency": "not-applicable", "order": 100, "retry": {"backoff_seconds": 0, "max_attempts": 1}, "timeout_seconds": 30}]},
+  "manifest_version": 1,
+  "plugin_id": "spike-worktree-native",
+  "plugin_version": "0.1.0",
+  "presentation": {"cli": []},
+  "security": {
+    "credentials": [],
+    "executables": [{"name": "git", "required": true, "version": {"maximum_exclusive": "999.0.0", "minimum_inclusive": "2.0.0"}}],
+    "permissions": [{"id": "filesystem.workspace.write", "purpose": "create and remove linked worktrees at the exact paths Beadhive computes", "required": true}]
+  }
+}

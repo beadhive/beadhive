@@ -14,11 +14,19 @@ from beadhive_plugins.contracts import (
     PluginKernelConfig,
 )
 
-from ..kernel.plugins import builtin_manifest_source, discover_plugins
+from ..kernel.plugins import (
+    BEADHIVE_COMPATIBILITY_VERSION,
+    PLUGIN_KERNEL_VERSION,
+    builtin_manifest_source,
+    discover_plugins,
+)
 from ..modules.config.contracts import AttestConfig
 
-_BEADHIVE_VERSION = "0.15.1"
-_KERNEL_VERSION = "1.0.0"
+
+def _external_gate_open(kernel: object) -> bool:
+    if isinstance(kernel, Mapping):
+        return kernel.get("allow_external_entry_points") is True
+    return bool(getattr(kernel, "allow_external_entry_points", False))
 
 
 @dataclass(frozen=True)
@@ -44,11 +52,14 @@ def collect_build_verify_diagnostics(
     providers: Sequence[BuildVerifierProvider] = BUILTIN_BUILD_VERIFIER_PROVIDERS,
 ) -> tuple[PluginDiagnostic, ...]:
     """Discover the selected verifier and return its stable diagnostics."""
-    discovery = discover_plugins(
+    discover = discover_plugins
+    if _external_gate_open(plugin_kernel):  # gate on: also read process manifests
+        from ..kernel.plugins.process_gate import discover_for_root as discover
+    discovery = discover(
         tuple(sources) if sources is not None else (builtin_manifest_source(),),
         config=plugin_kernel,
-        beadhive_version=_BEADHIVE_VERSION,
-        kernel_version=_KERNEL_VERSION,
+        beadhive_version=BEADHIVE_COMPATIBILITY_VERSION,
+        kernel_version=PLUGIN_KERNEL_VERSION,
     )
     owner = discovery.owner_of(BUILD_VERIFY)
     provider = next((item for item in providers if item.plugin_id == owner), None)

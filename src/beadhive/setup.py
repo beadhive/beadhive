@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import json
 import platform
-import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -45,7 +44,7 @@ from typing import Any
 
 import typer
 
-from . import config, deps, dolt_health, jsonout, store_locator
+from . import bd_version, config, deps, dolt_health, jsonout, path_duplicates, store_locator
 from .run import run
 
 # ---- probe table ---------------------------------------------------------------
@@ -82,50 +81,47 @@ RUNTIME_PROBES: dict[str, tuple[str, str, list[str]]] = {
 
 # ---- bd/dolt version floor (bh-gnqc) -------------------------------------------
 
-# The last tagged bd release known to embed a dolt WITHOUT the #4770 fix. Every tagged
-# release through this one pins the same dolt commit (1bf533220ab0, 2026-06-05) — 168 commits
-# behind dolt v2.2.0 (2026-07-15), which is where the fix landed. Verified by decoding go.mod
-# at v1.1.0 / v1.1.1 / v1.1.2; the release notes do not mention it. Raise this the moment a
-# tagged bd pins dolt >= 2.2.0 (see bh-bmsg for the re-check log).
+# Which tagged bd releases embed a dolt WITHOUT the #4770 fix, which landed in dolt v2.2.0
+# (2026-07-15). Verified from go.mod at each tag, not from release notes (bh-zl3br, 2026-11-28,
+# repeating bh-bmsg's method for the 1.1 line):
+#   v1.1.0, v1.1.1, v1.1.2, v1.2.2   pin 1bf533220ab0, 168 commits behind dolt v2.2.0
+#   v1.2.0, v1.2.1, v1.3.0           pin a6690826d767, which IS dolt v2.2.0
+#   v1.3.1 through v1.3.4            pin 796d07497741, 159 commits ahead of it
+# The last release of the unbroken affected line:
 BD_LAST_RELEASE_WITHOUT_DOLT_FIX = (1, 1, 2)
+# And the affected ones after it: v1.2.2 is upstream's recovery release, the v1.1.2 code under a
+# higher number. Any release not listed is presumed fixed.
+BD_LATER_RELEASES_WITHOUT_DOLT_FIX = frozenset({(1, 2, 2)})
 DOLT_FIX_VERSION = "2.2.0"
-
-
-# Markers meaning "a build BETWEEN tags", matched as whole words so a commit hash that happens to
-# contain the letters (`1.1.0 (abc123rc)`) is not read as a release candidate — a false match here
-# SILENCES a real warning, which is the costlier direction to be wrong in.
-_NOT_A_TAGGED_RELEASE = re.compile(r"\b(dev|head|dirty|snapshot|pre|rc\d*|alpha|beta)\b", re.I)
+# The Dolt version Beadhive supports and recommends, and so the only one a message may tell a
+# user to run. Mirrors the toolchain pin in `flake.nix`; tests/test_flake_toolchain.py fails on
+# drift. `DOLT_FIX_VERSION` above only says where the fix landed: it is not a floor to install from.
+SUPPORTED_DOLT_VERSION = "2.7.7"
+# The previous pin, still accepted but best effort since bh-e11pm (docs/DOLT.md): never offered
+# as a version to install.
+BEST_EFFORT_DOLT_VERSION = "2.3.5"
 
 
 def _bd_release_tuple(version_line: str | None) -> tuple[int, ...] | None:
     """The ``(major, minor, patch)`` of a TAGGED bd release, or ``None`` when the version is
     not a plain tag — a HEAD build, a dev build, or unparseable.
 
-    ``None`` deliberately means "cannot judge", never "bad". A HEAD build is how an operator
-    picks the fix up ahead of a release (that is exactly what this hive's Brewfile pins), so
-    treating unparseable as suspect would warn the very people who already worked around it.
+    ``None`` deliberately means "cannot judge", never "bad". The one parsing rule lives in
+    :func:`beadhive.bd_version.tagged_release` (shared with :mod:`beadhive.bd_floor`; bh-1drz,
+    bh-5traf), so the two callers cannot drift. A between-tags build may well carry the fix and
+    its version string cannot say either way, so treating unparseable as suspect would warn
+    without evidence. That is a reason to stay silent about one, not to recommend one."""
+    return bd_version.tagged_release(version_line)
 
-    THE SUFFIX IS PART OF THE VERSION (bh-1drz). This used to match the numeric core and discard
-    whatever followed, so the nixpkgs HEAD build — which reports ``bd version 1.1.0 (dev)`` — was
-    judged a tagged 1.1.0 and warned. The Homebrew HEAD build escaped only by an accident of
-    formatting: it prints ``HEAD-af076b6``, which has no leading digits, so the regex missed it
-    and this returned ``None`` for the right reason by luck. Since ADR Decision 5 makes the Nix
-    flake the supported local-install toolchain, and ``flake.nix``'s ``beadsHead`` override
-    exists precisely to supply a HEAD bd that CARRIES the fix, the old behaviour warned on every
-    provisioned Linux host — the exact case the paragraph above forbids.
 
-    A parenthetical commit hash (``1.1.0 (abc123)``) is still a tagged release and still judged;
-    only a between-tags marker disqualifies."""
-    if not version_line:
-        return None
-    match = re.search(r"\bbd version (\d+)\.(\d+)\.(\d+)(\S*)", version_line)
-    if not match:
-        return None
-    if match.group(4):
-        return None  # a suffix welded to the number: 1.1.0.dev0, 1.1.0-rc1, 1.1.0+build
-    if _NOT_A_TAGGED_RELEASE.search(version_line[match.end() :]):
-        return None  # a marker word after it: `1.1.0 (dev)`
-    return tuple(int(g) for g in match.groups()[:3])
+def version_advice(name: str) -> str:
+    """Which version to install, for a tool bh tells the user to install by hand — ``""`` for
+    a tool it states no version for (bh-zl3br)."""
+    if name == "bd":
+        return bd_version.RELEASED_BD_ADVICE
+    if name == "dolt":
+        return f"Dolt {SUPPORTED_DOLT_VERSION}, the supported version"
+    return ""
 
 
 def dolt_fix_advisory(bd_version: str | None) -> str | None:
@@ -142,9 +138,14 @@ def dolt_fix_advisory(bd_version: str | None) -> str | None:
     Advisory, never blocking: the hang needs a large store to bite, so a small or new hive may
     never see it, and hard-failing setup over a probabilistic issue would be worse than the
     issue. Server mode is offered as the second escape because it moves the dolt version out
-    of bd entirely — the engine that does the transport is then the one the operator runs."""
+    of bd entirely — the engine that does the transport is then the one the operator runs. It
+    does not lift the claim floor (`bd_floor`), which every affected release is below, so the
+    message says that too."""
     release = _bd_release_tuple(bd_version)
-    if release is None or release > BD_LAST_RELEASE_WITHOUT_DOLT_FIX:
+    if release is None or (
+        release > BD_LAST_RELEASE_WITHOUT_DOLT_FIX
+        and release not in BD_LATER_RELEASES_WITHOUT_DOLT_FIX
+    ):
         return None
     shown = ".".join(str(n) for n in release)
     return (
@@ -152,10 +153,29 @@ def dolt_fix_advisory(bd_version: str | None) -> str | None:
         f"    on a large store (upstream beads#4770). {config.BINARY_ALIAS}'s multi-host sync "
         f"runs that pull.\n"
         f"    dolt is compiled into bd, so upgrading the standalone dolt CLI does NOT help.\n"
-        f"    Escapes: install bd from HEAD (`brew install beads --HEAD`), or run bd against an\n"
-        f"    external dolt sql-server >= {DOLT_FIX_VERSION} (`bd init --server`), which takes "
-        f"the dolt\n"
-        f"    version out of bd's release cadence entirely."
+        f"    Escapes: upgrade to {version_advice('bd')}. The pinned toolchain "
+        f"includes\n"
+        f"    one (`{config.BINARY_ALIAS} setup toolchain`, needs nix); an already installed "
+        f"toolchain does not\n"
+        f"    move by itself (docs/UPGRADING.md). Upgrading bd can migrate a store's schema, so "
+        f"first push\n"
+        f"    and back up with your current bd, and read bd's 1.3.0 upgrade notes. Or run bd "
+        f"against an\n"
+        f"    external dolt sql-server running Dolt {SUPPORTED_DOLT_VERSION} (`bd init --server`), "
+        f"which takes\n"
+        f"    the dolt version out of bd's release cadence entirely. That escape does not let an "
+        f"older bd\n"
+        f"    claim beads.\n"
+        f"    Beadhive supports Dolt {SUPPORTED_DOLT_VERSION}, the version its toolchain pins, "
+        f"and recommends it.\n"
+        f"    It was qualified on x86_64 Linux only: on arm64 Linux and on macOS on Apple "
+        f"silicon the\n"
+        f"    toolchain installs {SUPPORTED_DOLT_VERSION}, but nothing was run there.\n"
+        f"    Dolt {BEST_EFFORT_DOLT_VERSION}, the previous pin, is best effort: bh still "
+        f"accepts it, but it is no\n"
+        f"    longer the version Beadhive is qualified on. Other versions are not supported. "
+        f"Do not use\n"
+        f"    Dolt 2.4.0 through 2.4.2."
     )
 
 
@@ -331,6 +351,7 @@ def _write_cache(
     tools: dict[str, dict[str, Any]],
     success: bool,
     image: dict[str, Any] | None = None,
+    plat: dict[str, Any] | None = None,
 ) -> None:
     """Write the setup-state cache, creating ``~/.ws/`` if needed.
 
@@ -346,12 +367,30 @@ def _write_cache(
     }
     if image:
         state["image"] = image
+    if plat is not None:
+        state["platform"] = plat
     p = setup_state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(state, indent=2))
 
 
 # ---- gate helper ---------------------------------------------------------------
+
+
+def unsupported_platform_reason() -> str | None:
+    """The cached unsupported-platform reason, or None (supported, or no cache / no record).
+
+    A cached verdict can go stale (the user ran a native arm64 Python after a Rosetta refusal),
+    so it only counts while a live :func:`platform_support` still says unsupported; otherwise
+    None, and callers fall back to the ordinary "run `bh setup check`" advice.
+    """
+    cache = read_cache()
+    plat = (cache or {}).get("platform")
+    if not (isinstance(plat, dict) and plat.get("supported") is False):
+        return None
+    if platform_support()["supported"]:
+        return None
+    return str(plat.get("reason") or "unsupported platform")
 
 
 def is_setup_complete() -> bool:
@@ -365,6 +404,73 @@ def is_setup_complete() -> bool:
 
 
 # ---- command implementations ---------------------------------------------------
+
+
+#: The one platform statement (INSTALL.md, README.md and the setup Guide say the same thing).
+SUPPORTED_PLATFORMS = "Linux (x86_64, arm64) and macOS on Apple Silicon"
+
+
+def _running_under_rosetta() -> bool:
+    """True when this process is x86_64 code translated by Rosetta 2 on an Apple Silicon Mac."""
+    try:
+        out = subprocess.run(
+            ["sysctl", "-in", "sysctl.proc_translated"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out == "1"
+
+
+def platform_support(
+    system: str | None = None,
+    machine: str | None = None,
+    translated: bool | None = None,
+) -> dict[str, Any]:
+    """Is this OS/arch a supported platform? Intel (x86_64) macOS is not (operator, 2026-12-01).
+
+    ``supported`` means "not known to be unsupported": only Darwin with arch ``x86_64`` is
+    refused; an unknown or empty arch is not guessed at.
+
+    ``cryptography`` 49+ publishes no Intel-macOS wheels (so the PyPI install builds from source
+    and fails) and nixpkgs dropped ``darwin-x86_64`` (so there is no managed path either): no
+    route exists, and the check refuses rather than steering to one. Under Rosetta on an Apple
+    Silicon Mac an x86_64 interpreter reports ``x86_64`` too and is refused for the same reason,
+    but with a distinct reason and remedy (``rosetta`` is true): use a native arm64 Python.
+    *system* / *machine* / *translated* default to the host's and exist so tests simulate a
+    platform instead of depending on the host. Returns ``{"os", "arch", "supported", "reason",
+    "rosetta"}``; ``reason`` is non-null exactly when ``supported`` is false.
+    """
+    system = platform.system() if system is None else system
+    machine = (platform.machine() if machine is None else machine).lower()
+    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}.get(
+        machine, machine
+    )
+    if system == "Darwin" and arch == "x86_64":
+        if translated is None:
+            translated = _running_under_rosetta()
+        if translated:
+            reason = (
+                "This Mac is Apple Silicon but bh is running under Rosetta (an x86_64 Python or "
+                "shell), which cannot install bh's dependencies. Reinstall bh with a native "
+                f"arm64 Python and open a native terminal. Beadhive supports {SUPPORTED_PLATFORMS}."
+            )
+        else:
+            reason = (
+                f"Intel macOS ({arch}) is not supported. Beadhive supports "
+                f"{SUPPORTED_PLATFORMS} only."
+            )
+        return {
+            "os": system,
+            "arch": arch,
+            "supported": False,
+            "reason": reason,
+            "rosetta": bool(translated),
+        }
+    return {"os": system, "arch": arch, "supported": True, "reason": None, "rosetta": False}
 
 
 def _missing_remedy(missing: list[str], manifest) -> str:
@@ -383,7 +489,13 @@ def _missing_remedy(missing: list[str], manifest) -> str:
     from .compose import in_container  # lazy: setup is imported early, compose pulls in typer/run
 
     if not in_container():
-        return f"  Install the missing tools and re-run `{config.BINARY_ALIAS} setup check`."
+        lines = [f"  Install the missing tools and re-run `{config.BINARY_ALIAS} setup check`."]
+        lines += [
+            f"  For {name}, install {version_advice(name)}."
+            for name in missing
+            if version_advice(name)
+        ]
+        return "\n".join(lines)
 
     lines = ["  This is a Beadhive image — an IMAGE defect, not something to install in here."]
     if manifest is None:
@@ -444,10 +556,11 @@ def tool_remedy(name: str, *, manifest: dict[str, Any] | None = None) -> str:
         return f"`{name}` is not a tracked bh dependency — nothing to install."
 
     if dep.required == deps.ALWAYS:
+        wanted = f" ({version_advice(name)})" if version_advice(name) else ""
         return (
             f"`{config.BINARY_ALIAS} setup toolchain` installs {name} with the rest of the "
             "pinned toolchain via nix (needs nix; see INSTALL.md's managed path), or install "
-            f"{name} yourself and re-run `{config.BINARY_ALIAS} setup check`."
+            f"{name} yourself{wanted} and re-run `{config.BINARY_ALIAS} setup check`."
         )
     if dep.install and dep.install.cmd:
         note = f" {dep.install.note}" if dep.install.note else ""
@@ -507,6 +620,7 @@ def check_payload(
         for name, result in tools.items()
     ]
     missing = [r["name"] for r in rows if not r["satisfied"]]
+    plat = platform_support()
 
     advisories: list[dict[str, str]] = []
     # Advisory, not a gate (bh-gnqc): an affected bd is PRESENT and functional, so `found` stays
@@ -535,6 +649,16 @@ def check_payload(
         server_advisory = dolt_server_advisory()
         if server_advisory:
             advisories.append({"id": "dolt-shared-server", "message": server_advisory})
+        # Advisory, not a gate (bh-ej1845): more than one `bh` on PATH is a fact about this host,
+        # not a missing tool. Which one wins, and how to remove the other, is in the message.
+        try:
+            dup = path_duplicates.detect_on_path()
+        except Exception:  # an advisory must never take the diagnostic down
+            dup = path_duplicates.Report()
+        if dup.duplicate:
+            advisories.append(
+                {"id": "duplicate-bh", "message": "\n".join(path_duplicates.render_lines(dup))}
+            )
         # Optional to direct CLI/stdio.  Keep structural and moving readiness facts distinct
         # without allowing either to become the core dependency gate.
         if daemon_advisories is not None:
@@ -548,7 +672,10 @@ def check_payload(
             "os": platform.system(),
             "backend": _backend_tag(),
             "image": image_block(manifest),
-            "satisfied": not missing,
+            # An unsupported platform fails the check even with every tool present: the gate
+            # exists to say "bh can run here", and on Intel macOS it cannot be installed.
+            "platform": plat,
+            "satisfied": not missing and plat["supported"],
             "tools": rows,
             "missing": missing,
             "remedy": _missing_remedy(missing, manifest).strip() if missing else None,
@@ -577,8 +704,10 @@ def run_check(
 
     Inside a Beadhive image the component manifest replaces probing entirely — no
     ``--version`` subprocess runs at all.  Everywhere else this is the unchanged probe path.
-    Exits 1 when one or more required deps are missing.  Re-running refreshes the cache even
-    if it was previously passing.
+    Exits 1 when one or more required deps are missing, or when the platform is unsupported
+    (Intel macOS — see :func:`platform_support`; JSON ``platform.supported`` is false and
+    ``satisfied`` is false, the cache records setup incomplete).  Re-running refreshes the cache
+    even if it was previously passing.
 
     ``as_json`` renders :func:`check_payload` and nothing else on stdout — same probe, same
     cache write, same exit code, same information. The advisories and the remedies that the
@@ -598,7 +727,12 @@ def run_check(
         probed=True,
         daemon_advisories=daemon_advisories,
     )
-    _write_cache(_cache_tools(payload), success=payload["satisfied"], image=payload["image"])
+    _write_cache(
+        _cache_tools(payload),
+        success=payload["satisfied"],
+        image=payload["image"],
+        plat=payload["platform"],
+    )
 
     if as_json:
         jsonout.emit(payload)
@@ -615,6 +749,11 @@ def run_check(
     for advisory in payload["advisories"]:
         typer.echo(f"\n{advisory['message']}", err=True)
 
+    # The platform verdict supersedes the missing-tools remedy: no install fixes an unsupported
+    # platform, so it is reported (and exits 1) before "✗ missing: …" advice could mislead.
+    if not payload["platform"]["supported"]:
+        typer.echo(f"✗ unsupported platform: {payload['platform']['reason']}", err=True)
+        raise typer.Exit(1)
     if payload["satisfied"]:
         typer.echo("✓ setup complete — cache updated.")
     else:
@@ -635,6 +774,8 @@ def run_show() -> None:
 
     status = "complete" if cache.get("setup") else "incomplete"
     typer.echo(f"setup: {status}")
+    if (reason := unsupported_platform_reason()) is not None:
+        typer.echo(f"  unsupported platform: {reason}")
     typer.echo(f"  checked_at: {cache.get('checked_at', '(unknown)')}")
     typer.echo(f"  os:         {cache.get('os', '(unknown)')}")
     typer.echo(f"  backend:    {cache.get('backend', '(unknown)')}")

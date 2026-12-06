@@ -1,0 +1,60 @@
+{
+  "call_ping_64KiB": {
+    "min_ms": 0.584942,
+    "n": 500,
+    "p50_ms": 0.605838,
+    "p95_ms": 0.65063
+  },
+  "call_ping_empty": {
+    "min_ms": 0.025188,
+    "n": 5000,
+    "p50_ms": 0.026182,
+    "p95_ms": 0.050867
+  },
+  "compile_cold_ms": 1555.464917,
+  "component_bytes": 23920194,
+  "experiment_docs_read_first_add": {
+    "ms": 82.91710400000001,
+    "reply": {
+      "kind": "SourceError",
+      "message": "cannot run git: [Errno 58] wasi does not support processes.",
+      "ok": false
+    }
+  },
+  "experiment_docs_read_no_git": {
+    "ms": 707.630539,
+    "reply": {
+      "ok": true,
+      "value": 134
+    }
+  },
+  "experiment_subprocess": {
+    "ms": 2.086132,
+    "reply": {
+      "kind": "OSError",
+      "message": "[Errno 58] wasi does not support processes.",
+      "ok": false
+    }
+  },
+  "experiment_worktree_create": {
+    "ms": 2.358786,
+    "reply": {
+      "kind": "OSError",
+      "message": "[Errno 58] wasi does not support processes.",
+      "ok": false
+    }
+  },
+  "instantiate_and_first_call": {
+    "min_ms": 1.527009,
+    "n": 30,
+    "p50_ms": 1.593318,
+    "p95_ms": 1.901013
+  },
+  "load_precompiled": {
+    "min_ms": 38.859281,
+    "n": 10,
+    "p50_ms": 40.270101,
+    "p95_ms": 41.558892
+  },
+  "precompiled_bytes": 39371376
+}

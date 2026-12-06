@@ -55,6 +55,7 @@ work_settings = CapabilitySettings(
         "BINARY_ALIAS",
         "DEFAULT_LEDGER_TTL",
         "batch_max_size",
+        "bd_pass_enabled",
         "beads_route",
         "claim_authority",
         "codex_default_sandbox_covers",
@@ -68,6 +69,7 @@ work_settings = CapabilitySettings(
         "dispatch_max_depth",
         "dispatch_max_run_seconds",
         "dispatch_mode",
+        "dispatch_loop",
         "dispatch_poll_interval",
         "dispatch_reviewer_cross_seat",
         "dispatch_seat_bundle",
@@ -75,8 +77,10 @@ work_settings = CapabilitySettings(
         "dispatch_terminate_grace",
         "duration_seconds",
         "enforce_signing",
+        "gate_model",
         "integration_branch",
         "harness_name",
+        "home",
         "ledger_ttl",
         "load",
         "max_commits",
@@ -108,6 +112,11 @@ work_settings = CapabilitySettings(
         "worktrees_ephemeral",
         "worktrees_manager",
         "worktrees_root",
+        "worktrees_roots",
+        "root_containing",
+        "under_os_temp",
+        "worktrees_root_needs_grant",
+        "legacy_temp_warning",
         "worktrees_max_live",
         "worktrees_reclaim_on_merge",
         "worktrees_root_refusal",
@@ -165,9 +174,28 @@ plugin_settings = CapabilitySettings(
         "orca_worktrees_retired_message",
         "otel_protocol",
         "repowise_enabled",
+        "root_containing",
         "worktrees_root",
     },
     _SOURCE,
 )
 
-__all__ = ("daemon_settings", "plugin_settings", "telemetry_settings", "work_settings")
+#: The trust-profile diagnostics and self-placement (``bh hq why``, ``bh host lease adopt``'s
+#: ``place`` check, bh-sfp9o): they read the effective config and HQ checkout location only.
+trust_settings = CapabilitySettings(
+    "trust",
+    {
+        "BINARY_ALIAS",
+        "hq_dir",
+        "load",
+    },
+    _SOURCE,
+)
+
+__all__ = (
+    "daemon_settings",
+    "plugin_settings",
+    "telemetry_settings",
+    "trust_settings",
+    "work_settings",
+)
