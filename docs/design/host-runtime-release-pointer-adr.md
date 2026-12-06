@@ -190,6 +190,13 @@ $BH_HOME/
 - **Disk.** Staging requires free space of at least twice the previous release's size before it
   starts, and refuses otherwise.
 
+> **Amendment 2026-12-06 (operator ruling, `bh-2x5kma` review).** The one exception to "never
+> modified after it is sealed": `bh host runtime adopt --allow-unverified-launcher` on a non-frame
+> host records `allow_unverified_launcher: true` in the adopted release's `.bh-release`. The
+> rewrite is atomic (a temporary in the same directory, `fsync`, rename), runs under that
+> release's `<v>.lock`, and keeps every other field as staged. The seal is not part of the
+> measured digest. Nothing else in a sealed directory ever changes.
+
 ## Decision 2 — one `current` pointer; the switch is a rename
 
 **Decision.** `$BH_HOME/current` is a relative symlink to `releases/<v>`. Outside `releases/`
@@ -416,6 +423,13 @@ is `held` with reason `rollback-refused`. The record then still says `pending` o
 without it: `bh host runtime unadopt` re-renders the unit to run `<bin>/bh-host-daemon` directly,
 and `bh host runtime launcher-restore` puts `bh-host-launch.previous` back. Both are plain CLI
 verbs.
+
+> **Amendment 2026-12-06 (operator ruling (a), `bh-2x5kma` review).** The way out of a bad
+> launcher is `bh host runtime launcher-restore`, which puts `bh-host-launch.previous` back; a
+> later `adopt` repair never replaces an existing launcher, so it cannot undo the restore.
+> `unadopt` does **not** render a plain unit: it restores the pre-adopt unit and links exactly
+> from adopt's backups ([HOST-RUNTIME.md, Adoption](../HOST-RUNTIME.md#adoption)), and refuses
+> while that pre-adopt install is incomplete unless forced.
 
 **Outside a switch** a confirmed release that crash-loops is an incident, not a bad switch: the
 launcher never rolls it back. systemd's start limit stops it; on launchd, which has none, the

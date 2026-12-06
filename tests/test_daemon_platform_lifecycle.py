@@ -342,7 +342,7 @@ def test_launchagent_install_is_per_user_keyed_and_bounded(tmp_path):
         "gui/1234",
         str(agent_dir / f"{label}.plist"),
     ) in commands.calls
-    assert ("launchctl", "kickstart", "-k", target) in commands.calls
+    assert ("launchctl", "kickstart", target) in commands.calls
 
 
 def test_launchagent_install_reloads_a_changed_loaded_plist(tmp_path):

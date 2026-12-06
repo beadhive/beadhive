@@ -149,6 +149,20 @@ bh host runtime launcher-restore [--json]
                               record the switch's nonce in launcher/promoted (Python, for a
                               launcher that cannot start); exit 0 restored, 1 refused
                               (HOST-RUNTIME.md#the-launcher)
+bh host runtime adopt [--allow-unverified-launcher] [--wheel W] [--json]
+                              move this host onto the release pointer: current (staging the
+                              running version if needed), the launcher, <bin> and
+                              ~/.local/bin links, and the daemon unit run by the launcher with
+                              Restart=always / KeepAlive: true; idempotent (repairs a unit an
+                              older bh overwrote); a frame refuses until per-artifact catalog
+                              rows exist; every re-run counts as a repair and reloads and
+                              restarts the daemon; exit 0 adopted, 1 refused
+                              (HOST-RUNTIME.md#adoption)
+bh host runtime unadopt [--force] [--json]
+                              restore the pre-adopt daemon unit and links exactly; refuses,
+                              naming them, when the pre-adopt unit's program or a link target
+                              is gone (--force restores anyway); keeps current, releases/ and
+                              launcher/; exit 0 done, 1 refused
 bh sync                       build/refresh the hub, the cross-hive aggregate (HUB.md)
 bh role [name]                launch claude in a seat role
 bh report <hive> <title>      file intake into a hive we own (REPORT-CHANNEL.md)

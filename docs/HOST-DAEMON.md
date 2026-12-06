@@ -220,9 +220,24 @@ accepted 2026-12-04). The on-disk contract (files, `switch.json` states, write o
 The manual half is in place on a non-frame host (`bh-vukgy5`): `bh host runtime stage <v>` builds
 and seals `$BH_HOME/releases/<v>`, and `bh host runtime switch`, `confirm`, `rollback`, `prune`
 and `status` run the release pointer (`$BH_HOME/launcher/bh-host-launch`); see
-[HOST-RUNTIME.md, Operator verbs](HOST-RUNTIME.md#operator-verbs). The daemon unit does not run
-through `current` until `adopt` (`bh-2x5kma`) rewrites it; until then a switch changes what `<bin>`
-links and the launcher run, not the installed daemon unit.
+[HOST-RUNTIME.md, Operator verbs](HOST-RUNTIME.md#operator-verbs).
+
+**Adoption** (`bh-2x5kma`; [HOST-RUNTIME.md, Adoption](HOST-RUNTIME.md#adoption)). The daemon
+unit runs through `current` only after `bh host runtime adopt`, which creates `current` (staging
+the running version when there is none), the `<bin>` and `~/.local/bin` links and the launcher,
+and rewrites the unit to run `$BH_HOME/launcher/bh-host-launch` with `BH_UNIT_BIN_DIR` and an
+unconditional restart: systemd `Restart=always`, launchd `KeepAlive: true` (a plain unit keeps
+`Restart=on-failure` and `KeepAlive: {SuccessfulExit: false}`). Until then a switch changes what
+`<bin>` links and the launcher run, not the installed daemon unit. Everything adopt replaces is
+kept, and `bh host runtime unadopt` restores the prior unit and links exactly; it depends on
+that pre-adopt install still being present and refuses, naming what is gone, unless
+`--force`. Non-frame hosts only: a frame refuses until per-artifact catalog rows exist, and a
+non-frame host whose release is sealed `artifact_verified: false` must pass
+`--allow-unverified-launcher`, recorded in the seal. Once adopted, `bh host daemon install`
+refuses to overwrite the launcher-fronted unit;
+`bh doctor` warns when an older binary's install verb overwrote it, and `adopt` repairs it. On
+launchd, `bh host daemon stop` boots a launcher-fronted agent out (a signalled `KeepAlive: true`
+job would be restarted) and `start` bootstraps it again.
 
 The launcher itself is in place (`bh-luz16s`): `$BH_HOME/launcher/bh-host-launch` with no
 subcommand is the program `adopt` will put in the daemon unit. On every start it reconciles the
@@ -230,7 +245,8 @@ switch record, then execs `current`'s `bin/bh-host-daemon`, or, while a switch i
 runs the new release's daemon as its child, counts its unplanned exits and hangs, and rolls the
 switch back after `max_failures`; see [HOST-RUNTIME.md, The launcher](HOST-RUNTIME.md#the-launcher).
 Its exit status is the daemon's. When the launcher itself cannot start, `bh host runtime
-launcher-restore` (Python) puts `launcher/bh-host-launch.previous` back.
+launcher-restore` (Python) puts `launcher/bh-host-launch.previous` back; adopt never replaces
+an existing launcher, so its repair does not undo that.
 
 The daemon carries the rest of the switch (`bh-gb9kb7`; [HOST-RUNTIME.md, The health
 gate](HOST-RUNTIME.md#the-health-gate)):

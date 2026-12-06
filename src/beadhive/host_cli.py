@@ -152,13 +152,14 @@ app.add_typer(beads_app, name="beads")
 # store under $BH_HOME: `stage` builds and seals releases/<v> (Python); status, switch, confirm,
 # rollback and prune are thin wrappers over `$BH_HOME/launcher/bh-host-launch` (Rust ADR A13),
 # deleted when the native-ownership table routes them natively; `launcher-restore` (bh-luz16s) is
-# Python so it works when the launcher cannot start. `bh host release` is taken by the hidden
-# lease alias, hence `runtime`.
+# Python so it works when the launcher cannot start. `adopt` / `unadopt` (bh-2x5kma) move the
+# daemon unit onto the launcher and back. `bh host release` is taken by the hidden lease alias,
+# hence `runtime`.
 runtime_app = typer.Typer(
     no_args_is_help=True,
     help=(
         "this host's release store: stage a release, switch current, confirm, roll back, "
-        "prune, restore the previous launcher."
+        "prune, restore the previous launcher, adopt or unadopt the daemon unit."
     ),
 )
 app.add_typer(runtime_app, name="runtime")
@@ -2832,3 +2833,107 @@ def runtime_launcher_restore_cmd(as_json: bool = _AS_JSON):
         typer.echo(f"  launcher/promoted = {result.promoted} (the next confirm promotes again)")
     for note in result.notes:
         typer.echo(f"  {note}")
+
+
+def _runtime_adopt_result(result, *, as_json: bool) -> None:
+    if as_json:
+        jsonout.emit(result.as_dict())
+        return
+    if result.action == "adopted":
+        typer.echo(f"adopted release {result.release}: {result.unit} now runs the launcher")
+    elif result.action == "unadopted":
+        typer.echo(f"unadopted: {result.unit or 'no daemon unit'} restored")
+    else:
+        typer.echo("nothing to do: this host has not adopted the release pointer")
+    for note in result.notes:
+        typer.echo(f"  {note}")
+
+
+def _runtime_adopt_refused(verb: str, exc: Exception, *, as_json: bool) -> None:
+    from . import host_runtime_adopt
+
+    if as_json:
+        jsonout.emit({"ok": False, "action": "refused", "reason": str(exc)})
+    else:
+        typer.echo(f"{verb} refused: {exc}", err=True)
+    raise typer.Exit(host_runtime_adopt.EXIT_REFUSED) from None
+
+
+@runtime_app.command("adopt")
+def runtime_adopt_cmd(
+    allow_unverified_launcher: bool = typer.Option(
+        False,
+        "--allow-unverified-launcher",
+        help=(
+            "non-frame hosts only: adopt a launcher sealed artifact_verified: false (trusted on "
+            "build provenance alone), recorded in the seal"
+        ),
+    ),
+    wheel: Path | None = _RT_WHEEL,
+    as_json: bool = _AS_JSON,
+):
+    """Move this host onto the release pointer: current, the <bin> and ~/.local/bin links, and
+    the daemon unit run through the launcher (Restart=always / KeepAlive: true).
+
+    Idempotent; a second run repairs a unit an older bh overwrote. A frame refuses until
+    per-artifact catalog rows exist. Everything it replaces is kept for `unadopt`. Exit 0
+    adopted, 1 refused.
+    """
+    from . import daemon_supervisor, host_runtime_adopt
+
+    home = _runtime_home()
+    try:
+        seams = host_runtime_adopt.default_seams(home, wheel=wheel)
+        result = host_runtime_adopt.adopt(
+            home, seams, allow_unverified_launcher=allow_unverified_launcher
+        )
+    except (
+        host_runtime_adopt.AdoptRefused,
+        daemon_supervisor.SupervisorError,
+        FileNotFoundError,
+        KeyError,
+        ValueError,
+        OSError,
+    ) as exc:
+        _runtime_adopt_refused("adopt", exc, as_json=as_json)
+        return
+    _runtime_adopt_result(result, as_json=as_json)
+
+
+@runtime_app.command("unadopt")
+def runtime_unadopt_cmd(
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="restore even when the pre-adopt unit's program or a link target is gone",
+    ),
+    as_json: bool = _AS_JSON,
+):
+    """Reverse adopt: put the daemon unit, then the <bin> and ~/.local/bin links, back exactly
+    as they were (the pre-adopt unit, or none). Keeps current, releases/ and launcher/.
+
+    It restores the pre-adopt install and depends on it: it refuses, naming them, when the
+    restored unit's program or a restored link's target no longer exists (--force restores
+    anyway). Exit 0 done (or nothing to do), 1 refused.
+    """
+    from . import daemon_supervisor, host_runtime_adopt
+
+    home = _runtime_home()
+    try:
+        if host_runtime_adopt.read_record(home) is None:
+            result = host_runtime_adopt.not_adopted(home)
+        else:
+            result = host_runtime_adopt.unadopt(
+                home, host_runtime_adopt.default_seams(home), force=force
+            )
+    except (
+        host_runtime_adopt.AdoptRefused,
+        daemon_supervisor.SupervisorError,
+        FileNotFoundError,
+        KeyError,
+        ValueError,
+        OSError,
+    ) as exc:
+        _runtime_adopt_refused("unadopt", exc, as_json=as_json)
+        return
+    _runtime_adopt_result(result, as_json=as_json)

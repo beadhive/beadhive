@@ -2798,6 +2798,20 @@ _KNOWN_HOME_ENTRIES = frozenset(
         # by `bh backup migrate-layout`, so a host that hasn't run it yet isn't drift either.
         "hq-backups",
         "storage-migrate-backups",
+        # The release-pointer host runtime (docs/HOST-RUNTIME.md, "Layout"; bh-yc4ooz): the
+        # release store, its pointers, record, lock and settings, the launcher, the `<bin>`
+        # entry-point links, and adopt's own record and unit backups (bh-2x5kma).
+        "releases",
+        "current",
+        "previous",
+        "switch.json",
+        "switch.lock",
+        "runtime.json",
+        # Named here only to classify it: the launcher's start mode is its one writer.
+        "start-history.json",
+        "launcher",
+        "bin",
+        "adopt",
     }
 )
 
@@ -3682,6 +3696,18 @@ def _stale_process_warnings() -> list[str]:
     return process_versions.stale_warnings()
 
 
+def _adopted_unit_warnings() -> list[str]:
+    """One warning when this host adopted the release pointer but its daemon unit no longer
+    runs the launcher (an older bh's ``bh host daemon install`` overwrote it; bh-2x5kma), or
+    no longer restarts unconditionally. ``bh host runtime adopt`` repairs it."""
+    try:
+        from . import host_runtime_adopt, host_runtime_reader
+
+        return host_runtime_adopt.unit_warnings(host_runtime_reader.default_home())
+    except Exception:  # a warning source must never take doctor down
+        return []
+
+
 def _collect(cfg, *, full_seats: bool = False) -> dict:
     """Gather the full diagnostics dict, section by section, from the shared inputs.
 
@@ -3791,6 +3817,7 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         + data["warnings"]
         + _timed(timings, "duplicate_bh", _duplicate_bh_warnings)
         + _timed(timings, "stale_processes", _stale_process_warnings)
+        + _timed(timings, "adopted_unit", _adopted_unit_warnings)
     )
     timings["total"] = round((time.monotonic() - t_start) * 1000, 3)
     data["timings"] = timings
