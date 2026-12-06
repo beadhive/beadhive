@@ -1,12 +1,17 @@
 # HQ trust profiles, composable host capabilities, elected tenure and batch bead sync
 
-**Status:** **proposed** (operator design session, 2026-10-09) · **Date:** 2026-10-09
+**Status:** **accepted** (by `bh-qj2x0`, once the trust-profiles molecule `bh-sfp9o` was
+assembled; design session 2026-10-09; see [Landing](#landing)) · **Date:** 2026-10-09
 **Amended:** 2026-10-10 by the operator replan of `bh-sfp9o` (`bh-sfp9o.3`): the six dimensions
 and the capability ceiling per profile, `open` never forwards and warns, frame-ref merges without
-`--strategy`, and open question 1 narrowed. The record stays proposed until `bh-qj2x0` accepts it.
+`--strategy`, and open question 1 narrowed.
 **Amended:** 2026-10-11 by `bh-xwy5x`: open question 1 answered (GO with conditions; section 9).
-**Design bead:** `bh-7jq08` (this record) · **Implementation molecule:** filed from this record by
-`bh plan file`; its epic links back here.
+**Accepted:** by `bh-qj2x0`: the status moves to accepted, the beads that landed each part are
+named ([Landing](#landing)), and the open questions record a decision where the shipped code makes
+one (section 9). Where the shipped behaviour differs from the original proposal, the text says so
+(section 10 and [Deviations from the proposal](#deviations-from-the-proposal)).
+**Design bead:** `bh-7jq08` (this record) · **Implementation molecule:** `bh-sfp9o`, filed from
+this record by `bh plan file`; its children are listed in [Landing](#landing).
 **Amends:** [hive-writer-partitioning-adr.md](hive-writer-partitioning-adr.md) §3 (asymmetric
 roles) and §4 (`failover_after` per role); [HQ — Authority modes](../HQ.md#authority-modes)
 (`bh-taa04`, 0.24.0) becomes one column of the trust-profile table.
@@ -41,7 +46,7 @@ Administering a fleet through them is not, for five reasons the operator hit in 
    layer 2 only; layers 3 and 4 still require the director credential and writer placement for
    every bead operation, so a single-operator factory still pays the full ceremony.
 
-## Decision (proposed)
+## Decision
 
 Five changes, designed as one model so that one setting can describe a fleet's trust posture
 end to end:
@@ -80,10 +85,15 @@ The operator decisions of 2026-10-10 add six decisions to the list:
 6. **`open` tenure is bounded.** A configurable ceiling, default 24 h, replaces "unbounded"
    (section 3).
 
-Everything below is a proposal: no key, verb or predicate named here exists until the
-implementation molecule lands it, and the shipped behaviour documented in [HQ](../HQ.md),
-[FRAME-FLEET-MEMBERSHIP](../FRAME-FLEET-MEMBERSHIP.md), [FORWARD-WRITE-PATH](../FORWARD-WRITE-PATH.md)
-and [CONFIGURATION](../CONFIGURATION.md) stays authoritative until then.
+Every key, verb and predicate named below has shipped, with the deviations listed under
+[Landing](#landing) and three gaps: top-level create under `open` is still refused (section 9);
+the profile does not enforce `attested`'s finite `--duration`; and the profile does not turn on
+`attested`'s failover loop (both under
+[Deviations from the proposal](#deviations-from-the-proposal)).
+The user-facing description is in [HQ](../HQ.md#trust-profiles),
+[FRAME-FLEET-MEMBERSHIP](../FRAME-FLEET-MEMBERSHIP.md#host-roles),
+[FORWARD-WRITE-PATH](../FORWARD-WRITE-PATH.md) and [CONFIGURATION](../CONFIGURATION.md); those
+documents are authoritative for operation, and this record for the reasoning.
 
 ## 1. Capabilities and composable roles
 
@@ -142,7 +152,7 @@ who uses them.
 | `open` | unsigned; any host with HQ write access holds `admin` (single-operator lab posture, printed by `bh doctor`) | on registration (`hq.admission_policy: open`) | self-place on a hive with no live writer session; no director fallback (a live writer is waited out to tenure or failover) | `open`, forwarding disabled: replicas write their own data, published to `refs/dolt/frame/<id>` and merged by the writer; child create refused | bounded by `hq.tenure`, a configurable ceiling, default 24 h | next successful refresh | nothing |
 | `trusted` | unsigned, content honoured (today's `trusted`) | open via `bh hq authority join` | self-place when the hive has no live writer session; otherwise director | `forward` through per-frame pinned TLS accounts, as `verified` | = the hive's `failover_after` | one refresh interval | nothing |
 | `verified` | signed, non-expiring (today's `signed`) | operator-granted | director CAS only | `forward` through per-frame pinned TLS accounts (option A) | bounded by `hq.tenure` | one refresh interval | `admin` from hosts without the operator key; self-placement |
-| `attested` | signed with finite `--duration` | granted plus three fresh heartbeats | director CAS, failover loop on | `forward` only; `author` needs a fresh heartbeat | TTL only, no offline grace | immediate on the next command | `admin` from hosts without the operator key; self-placement |
+| `attested` | signed with finite `--duration` (not enforced; see [Deviations](#deviations-from-the-proposal)) | granted plus three fresh heartbeats | director CAS, failover loop on (not turned on by the profile; see [Deviations](#deviations-from-the-proposal)) | `forward` only; `author` needs a fresh heartbeat | TTL only, no offline grace | immediate on the next command | `admin` from hosts without the operator key; self-placement |
 
 ### The six dimensions
 
@@ -155,7 +165,9 @@ signed and any host with HQ write access holds `admin`: the single-operator lab 
 `bh doctor` prints so it is never adopted by accident. Under `trusted` rows are unsigned but their
 content is honoured, as in 0.24.0's `trusted` mode, and `admin` follows the host's roles. Under
 `verified` rows are signed and do not expire (today's `signed`). Under `attested` they are signed
-with a finite `--duration`, so a binding lapses unless it is renewed.
+with a finite `--duration`, so a binding lapses unless it is renewed; as shipped the profile
+does not enforce the finite duration, which stays operator practice
+([Deviations](#deviations-from-the-proposal)).
 
 **Admission** controls how a registered host becomes `admitted_active`, the predicate every
 capability consults. Under `open` registration alone admits (`hq.admission_policy: open`). Under
@@ -171,7 +183,9 @@ fallback: a hive with a live writer is waited out until that writer's tenure end
 fires, and the refusal says which and when. Under `trusted` a frame self-places on a hive with no
 live writer session and otherwise needs the director, whose command the refusal prints. Under
 `verified` placement is the director CAS only. Under `attested` it is the director CAS with the
-failover loop on.
+failover loop on; as shipped the profile does not turn the loop on, which runs only where
+`host.daemon.failover.enabled` is set on the director host
+([Deviations](#deviations-from-the-proposal)).
 
 **Off-primary write policy** controls what a host that is not a hive's writer may do with bead
 writes (section 4). Under `open` the `open` policy applies with forwarding disabled: the write
@@ -250,6 +264,14 @@ read against HQ. The cache moves both to the host daemon:
 This replaces the per-process snapshot reload (`bh-qrsec`) and the fail-closed transient reader
 error (`bh-kjxe9`) with one timer in the daemon.
 
+**When the cache is on (as shipped).** The cache is **off** for a fleet that has never learned a
+trust profile: such a fleet keeps main's per-process read with its bounded retry and hive-local
+degrade (`bh-kjxe9`) unchanged, so adopting this record changes nothing for it. It turns on when
+this host has learned an explicit `hq.trust_profile`, or when `hq.tenure_cache: true` or
+`BH_HQ_TENURE_CACHE=on` says so; `hq.tenure_cache: false` or `BH_HQ_TENURE_CACHE=off` turns it
+off. It is never used on `hq.route: api` (the cache keys on the SQL reader binding, and an api
+host reads through hq-service), whatever the switches say.
+
 ## 4. Write policies for non-primary hosts
 
 | Policy | Who may write | Allowed operations off the primary | Mechanism |
@@ -260,9 +282,9 @@ error (`bh-kjxe9`) with one timer in the daemon.
 
 The profile supplies the default: `open` for `open`, `forward` for `trusted` and `verified`,
 `forward` only for `attested`, and `fenced` for a hive whose forwarder is not configured.
-`forward` needs `bh-hy2hp` and `bh-0tjiq` (the remaining forwarding fixes after `bh-7yuny`)
-before it is usable from an operator host. `open` is the only policy that lets a replica write
-with the primary unreachable.
+`forward` needed the forwarding fixes `bh-hy2hp` and `bh-0tjiq` before it was usable from an
+operator host; `bh-7yuny` absorbed both and landed them. `open` is the only policy that lets a
+replica write with the primary unreachable.
 
 ### `open` never forwards
 
@@ -273,7 +295,9 @@ own Dolt data and is published only to the frame-private ref `refs/dolt/frame/<i
 
 Allowed under `open`: comments, labels, notes, status, dependencies, claims, close, and top-level
 create once the `bh-xwy5x` decision confirms that bd's hash ids merge cleanly across replicas
-(until then top-level create is refused with a pointer to it).
+(until then top-level create is refused with a pointer to it). **As shipped:** the decision
+answered GO (section 9), but the refusal has not been lifted, so top-level create under `open`
+is still refused.
 
 Refused under `open`: child create (`<epic>.N`), until upstream
 [gastownhall/beads#4796](https://github.com/gastownhall/beads/issues/4796) gives frame-scoped child
@@ -330,9 +354,9 @@ Rules:
   `bh-nc052.2` contract) and `bh doctor` shows pending commits, last push, last error and the
   next retry per hive.
 - **Cadence evidence.** The push-cadence spike `bh-infra-b7at` sets the default interval for the
-  central remote; the defaults above are placeholders until it reports.
+  central remote; the shipped defaults above are provisional until it reports.
 
-## 6. Configuration surface (proposed keys)
+## 6. Configuration surface
 
 | Key | Scope | Values |
 |---|---|---|
@@ -344,7 +368,8 @@ Rules:
 | `hive.readiness_window` | fleet default | duration over which `bh doctor` counts readiness warnings (default 7 days) |
 | `hq.tenure`, `hq.tenure_refresh` | host override | durations; under `open`, `hq.tenure` is the tenure ceiling (default 24 h) |
 | `hq.admission_policy` | fleet | `manual` (today) or `open`; the profile sets it |
-| `hive.adopt_existing` | host, onboarding | `true`: `bh hive add` and `onboard` read the store's own prefix and project id instead of deriving them (`bh-ajgot`, `bh-6csoa`) |
+| `hive.adopt_existing` | host, onboarding | `true`: `bh hive add` and `onboard` read the store's own prefix and project id instead of deriving them (`bh-ajgot`, `bh-6csoa`); a registry entry keeps its recorded `project_id` across a re-register only when the prefix matches |
+| `hq.tenure_cache` | host | not in the original proposal: `true` / `false` switch for the elected-tenure cache (section 3, [Deviations](#deviations-from-the-proposal)); `BH_HQ_TENURE_CACHE` (`on` or `off`) outranks it |
 | `hive.sync.*` | fleet default, per-hive override | section 5 |
 
 No key here is settable at fleet scope when the shipped doc marks it HOST-only, and no
@@ -392,13 +417,29 @@ fleet key changes shape: `hq.default_authority_mode` stays valid as the profile'
    conditions: top-level create stays refused under `open` for a counter-mode hive; the frame-ref
    merge treats bd's per-clone `metadata.clone_id` row as frame-local, since every second frame
    ref conflicts on it whatever was written; and an id collision is never resolved by taking a
-   side. The refusal is lifted through `/bh:replan` on `bh-sfp9o`, not by the decision. Child
-   create stays refused under `open` until gastownhall/beads#4796.
-2. Whether `director` should be a role on an executor (a frame that places itself and others) or
-   stay a credential bound only through the operator settings file; the profile table assumes
-   the latter for `verified` and `attested`.
-3. The `attested` profile's heartbeat requirement for `author`: strict as written, or the
-   advisory-with-warning form the eligibility code already supports.
+   side. Child create stays refused under `open` until gastownhall/beads#4796. **Shipped
+   state:** conditions 2 and 3 are implemented in the frame-ref merge
+   (`src/beadhive/frame_merge.py`). The engine still refuses every top-level create under
+   `open`, hash ids included (`src/beadhive/write_policy.py`, `open_refusal`, the `create`
+   branch, whose message points at `bh-xwy5x`); the GO verdict is not yet reflected in code.
+2. **Decided as shipped: `director` stays a credential under `verified` and `attested`.**
+   `director` exists as a role, the never-placed `place` + `admin` bundle
+   (`src/beadhive/host_roles.py`, `ROLE_BUNDLES`), and composes with `executor` like any other
+   role. Under `verified` and `attested` the capability ceiling removes `place` and `admin` from
+   every host that does not carry the operator settings binding, whatever its roles
+   (`src/beadhive/trust_profiles.py`, `ResolvedProfile.ceiling`, fed by
+   `src/beadhive/hq_trust_profile.py`, `holds_operator_key`: `$BH_HQ_OPERATOR_SETTINGS`), and
+   `bh host lease adopt` without that binding refuses and prints the director command
+   (`src/beadhive/self_placement.py`, `decide`). Under `open` and `trusted` the ceiling removes
+   nothing, so the role's bundle applies as declared.
+3. **Decided as shipped: strict.** The `attested` row adds `authenticated_fresh_heartbeat` to
+   `author`, and so to every capability built on it (`src/beadhive/trust_profiles.py`, `TABLE`,
+   `capability_adds`); no profile carries an advisory-with-warning form. The only advisory path
+   is the transitional, host-wide `BH_FRAME_HEARTBEAT=advisory` escape (`bh-qlgmm`;
+   `src/beadhive/frame_eligibility.py`, `_heartbeat_advisory`), which waives a stale beat with a
+   warning for every capability under every profile and is not a profile setting. It does not
+   apply on a data-switched frame (the session-row carrier, `bh-owqdg`), where the variable is
+   a logged no-op and a stale beat is never waived (`_heartbeat_advisory`, `session_carrier`).
 
 ## 10. Rollout
 
@@ -411,3 +452,70 @@ fleet key changes shape: `hq.default_authority_mode` stays valid as the profile'
 5. `open` writes, last, behind the profile: local writes published to `refs/dolt/frame/<id>`,
    merged without `--strategy`, with the readiness warning; child create refused, top-level create
    as `bh-xwy5x` decides.
+
+Step 1 shipped as described, with one narrowing rule worth stating: `author` is narrowed to its
+row under **every** profile and with **no** profile, so an operator host authors with no new key.
+`claim` is narrowed only under a profile that grants it (`open`, `trusted`); with no profile, and
+under `verified` and `attested`, it consults every frame predicate, main's full checks, as
+`execute` and `publish` always do (`src/beadhive/trust_profiles.py`, `Profile.full_intake`).
+
+## Landing
+
+The implementation molecule is `bh-sfp9o`. Each row names the bead that delivered the part; the
+beads' own records carry their commits.
+
+| Bead | Delivered |
+|---|---|
+| `bh-7jq08` | this record and the four doc pointers |
+| `bh-sfp9o.3` | the 2026-10-10 amendment: six dimensions, `open` never forwards, open question 1 narrowed |
+| `bh-b3ebg` | capability registry and `guard_capability` |
+| `bh-4pki5` | `bh hq why <hive>` |
+| `bh-t1xwp` | `host.roles`, role bundles, union then ceiling, role-set admission |
+| `bh-bc2rj` | `hq.trust_profile`, the four profiles, per-knob overrides |
+| `bh-sfp9o.4` | admission per profile, `hq.admission_policy` |
+| `bh-vl0r3` | `hq.placement_mode`, self-placement, `bh hq placement` documented |
+| `bh-ofszz` | elected-tenure cache, `hq.tenure_refresh`, `hq.tenure_cache` |
+| `bh-sxhnq` | `hive.write_policy`, `open` writes, readiness warning |
+| `bh-xwy5x` | decision on top-level create under `open` (section 9) |
+| `bh-sfp9o.5` | frame-ref merge without `--strategy`; `bh hive frames` |
+| `bh-midl0` | `hive.sync.*`, daemon auto-push and auto-pull, `bh work close --await-sync` |
+| `bh-m2irb` | `hive.adopt_existing` |
+| `bh-7yuny` | forwarding fixes (absorbing `bh-hy2hp` and `bh-0tjiq`) |
+| `bh-sfp9o.6` | reconcile with `main`, wire release v2.42.0, the deviations below |
+| `bh-qj2x0` | acceptance and the shipped documentation |
+
+### Deviations from the proposal
+
+Settled in `bh-sfp9o.6` so that a fleet that names no profile behaves as `main` did:
+
+- **No profile, no new narrowing for `claim`.** With no trust profile `claim` keeps main's full
+  frame-eligibility checks, as `execute` and `publish` do; only `open` and `trusted` narrow it.
+  `author` is narrowed with no profile too (rollout step 1).
+- **The tenure cache is opt-in by profile.** Off unless a trust profile is learned,
+  `hq.tenure_cache: true` is set, or `BH_HQ_TENURE_CACHE=on`; never on `hq.route: api`
+  (section 3).
+- **Every capability honours `local_only_owner`.** A local-only hive's beads are written only by
+  its owning host, for `author`, `claim`, `execute` and `publish` alike; the predicate is
+  consulted implicitly, as `authority_available` and `executor_role` are.
+- **Off-primary allows consult this frame's eligibility, not the lease.** Under `open` the `bh bd`
+  passthrough asks a non-writer frame for its eligibility for the capability only
+  (`frame_eligibility.require_local`), never the hive lease, so a non-writer authors and claims
+  on its own replica (section 4). A forwarded write likewise asks this frame's eligibility
+  (`guard.forwarder_eligibility_refusal`), never the lease, which a forwarder never holds.
+  `bh work`'s own open allow (`guard._open_allows`) and the in-process claim recheck
+  (`guard.require_capability`, behind `GuardedFrameLease`) still ask the hive lease as well, so
+  those verbs are refused on a frame that does not hold it; aligning them with the passthrough
+  is not part of this molecule.
+- **`project_id` is carried over only on a matching prefix.** A re-register keeps an entry's
+  recorded store identity only when the prefix is unchanged.
+- **`attested` does not enforce a finite `--duration`.** The profile's authority column,
+  `signed-expiring`, runs the plain `signed` mode (`src/beadhive/trust_profiles.py`,
+  `authority_mode`), and nothing else reads it. A binding does not expire unless the operator
+  rebinds or renews it with a finite `--duration` (`bh hq authority`); that is operator
+  practice, not something the profile checks.
+- **`attested` does not turn on the failover loop.** `ResolvedProfile.failover_loop`
+  (`src/beadhive/trust_profiles.py`) is not read anywhere. The director's unattended failover
+  loop runs only when `host.daemon.failover.enabled` is set on the director host (off by
+  default; `src/beadhive/host_daemon.py`, `_failover_loop`), whatever the profile, and
+  `src/beadhive/director_failover.py` does not consult the profile.
+- **Wire release.** The contract changes of the molecule ship as wire release v2.42.0.
