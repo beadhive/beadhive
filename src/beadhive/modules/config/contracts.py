@@ -1902,7 +1902,18 @@ class HqConfig(_Section):
         return value
 
     authority_anchor: str = ""
-    admission_policy: Literal["manual"] = "manual"
+    admission_policy: Literal["manual", "open"] | None = Field(
+        None,
+        description=(
+            "FLEET override of the trust profile's admission knob: `open` (registration alone "
+            "admits) or `manual` (an operator grant admits; under `attested` the grant still "
+            "needs three fresh heartbeats). Unset (default) follows hq.trust_profile: `open` "
+            "for the open profile, otherwise `manual` (the trusted profile admits through "
+            "`bh hq authority join`). Like a per-knob override it may only require more trust "
+            "than the profile unless the operator key signs it; a loosening value is refused "
+            "and the profile's rule stays."
+        ),
+    )
     authority_mode: Literal["signed", "trusted", "inherit"] = Field(
         "inherit",
         description=(
@@ -1984,6 +1995,58 @@ class HqConfig(_Section):
             "warns and an `hq.route: sql` host is untouched and silent; a later release makes "
             "`warn` plus refuse the default. The guard never selects a route and never falls back. "
             "`BH_HQ_SQL_GUARD` overrides it for one process."
+        ),
+    )
+    trust_profile: Literal["open", "trusted", "verified", "attested"] = Field(
+        "verified",
+        description=(
+            "FLEET trust profile (trust-profiles ADR section 2): sets authority, admission, "
+            "placement, off-primary write policy and tenure together, plus a capability "
+            "ceiling. `verified` (default) is 0.24.0's behaviour. Publish it with `bh hq "
+            "authority profile-<name> --confirm`, never by hand: raising it towards `open` "
+            "needs the operator key once, lowering it always takes effect. Its authority "
+            "column is hq.default_authority_mode unless that is set explicitly."
+        ),
+    )
+    placement_mode: Literal["director", "self"] | None = Field(
+        None,
+        description=(
+            "HOST override of the trust profile's placement knob: `director` (director CAS "
+            "only) or `self` (self-place on a hive with no live writer session). Unsigned, so "
+            "it may only require more trust than the profile; a loosening value is refused "
+            "and the profile's value stays."
+        ),
+    )
+    tenure: float | None = Field(
+        None,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "HOST override of the trust profile's tenure knob, in seconds: under `open` the "
+            "tenure ceiling (default 24 h; it may only shorten it), otherwise an extra bound "
+            "below the hive's failover_after / heartbeat TTL."
+        ),
+    )
+    tenure_refresh: float | None = Field(
+        None,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "HOST: seconds between the host daemon's refreshes of the elected-tenure cache "
+            "(verified HQ config snapshot and per-capability decisions). Unset: a quarter of "
+            "the shorter of failover_after and the tenure. Never longer than the tenure; "
+            "revocation latency equals it outside `attested`."
+        ),
+    )
+    tenure_cache: StrictBool | None = Field(
+        None,
+        description=(
+            "HOST: whether commands read the verified HQ config snapshot and their `author` / "
+            "`claim` decisions from the elected-tenure cache the host daemon refreshes (SQL "
+            "route only; an `hq.route: api` host never uses it). Unset (default): on once this "
+            "host has learned an explicit hq.trust_profile, off otherwise, so a fleet with no "
+            "profile keeps one HQ read per command. `false` (or BH_HQ_TENURE_CACHE=off) "
+            "turns it off; `true` turns it on without a profile."
         ),
     )
     api: HqApiConfig = Field(default_factory=HqApiConfig)
@@ -2264,6 +2327,343 @@ class HostConfig(_Section):
         default_factory=HostForwardConfig,
         description="Forward write path to a hive's primary (opt-in per frame; bh-g7dlo).",
     )
+
+
+# ---- hive (onboarding policy, bh-m2irb) ----------------------------------------
+
+
+def _readiness_switch(value):
+    """``hive.readiness_warning``: ``on`` / ``off`` as the ADR spells them, or a YAML bool."""
+    if isinstance(value, str) and value.strip().lower() in ("on", "off"):
+        return value.strip().lower() == "on"
+    return value
+
+
+# ---- hive.sync (batch bead sync, trust-profiles ADR section 5, bh-midl0) ------------------
+
+#: The verbs that always push synchronously (partitioning ADR condition 18): lifecycle state is
+#: never published ahead of the worktree commits it describes. ``hive.sync.durable_verbs`` must
+#: keep them.
+SYNC_REQUIRED_DURABLE_VERBS: tuple[str, ...] = ("submit", "finish")
+#: The verbs that consult ``hive.sync.durable_verbs``.
+SYNC_DURABLE_VERB_CHOICES: tuple[str, ...] = ("submit", "finish", "close")
+#: ``hive.sync.auto_commit`` values, bd's ``dolt.auto-commit`` (``off`` is not offered: a write
+#: that is never committed is never pushed).
+SYNC_AUTO_COMMIT_CHOICES: tuple[str, ...] = ("on", "batch")
+
+_SHORT_DURATION = re.compile(r"(\d+(?:\.\d+)?)(s|m|h|d)")
+_SHORT_UNIT_S = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def sync_duration_seconds(value: Any) -> float:
+    """A ``hive.sync`` duration in seconds: ``30s`` / ``5m`` / ``2h`` / ``1d`` as the ADR
+    spells them, an ISO-8601 duration (``PT5M``), or a positive number of seconds. Raises
+    :class:`ValueError` on anything else, including zero and negative values."""
+    if isinstance(value, bool):
+        raise ValueError(f"not a duration: {value!r}")
+    if isinstance(value, int | float):
+        seconds = float(value)
+    else:
+        text = str(value).strip()
+        short = _SHORT_DURATION.fullmatch(text)
+        if short is not None:
+            seconds = float(short.group(1)) * _SHORT_UNIT_S[short.group(2)]
+        else:
+            try:
+                seconds = _TIMEDELTA.validate_python(text).total_seconds()
+            except ValidationError as exc:
+                raise ValueError(
+                    f"not a duration (want 30s / 5m / 2h / 1d or ISO-8601 PT5M): {value!r}"
+                ) from exc
+    if not seconds > 0:
+        raise ValueError(f"a hive.sync duration must be positive: {value!r}")
+    return seconds
+
+
+def sync_backoff_seconds(value: Any) -> tuple[float, float]:
+    """``hive.sync.auto_push.retry_backoff`` (``<first>..<cap>``, e.g. ``30s..10m``) as
+    ``(first, cap)`` seconds. Raises :class:`ValueError` unless ``0 < first <= cap``."""
+    first, sep, cap = str(value).partition("..")
+    if not sep:
+        raise ValueError(f"retry_backoff wants <first>..<cap>, e.g. 30s..10m: {value!r}")
+    low, high = sync_duration_seconds(first), sync_duration_seconds(cap)
+    if low > high:
+        raise ValueError(f"retry_backoff's first delay exceeds its cap: {value!r}")
+    return low, high
+
+
+def _sync_auto_commit(value):
+    """YAML 1.1 reads a bare ``on`` as ``True``: take it as ``on``."""
+    if value is True:
+        return "on"
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+def _sync_duration(value):
+    if value is not None:
+        sync_duration_seconds(value)
+    return value
+
+
+def _sync_backoff(value):
+    if value is not None:
+        sync_backoff_seconds(value)
+    return value
+
+
+def _sync_durable_verbs(value):
+    if value is None:
+        return value
+    verbs = [str(verb) for verb in value]
+    unknown = [verb for verb in verbs if verb not in SYNC_DURABLE_VERB_CHOICES]
+    if unknown:
+        raise ValueError(
+            f"unknown durable verb(s) {unknown}; choose from {list(SYNC_DURABLE_VERB_CHOICES)}"
+        )
+    missing = [verb for verb in SYNC_REQUIRED_DURABLE_VERBS if verb not in verbs]
+    if missing:
+        raise ValueError(
+            f"durable_verbs must keep {list(SYNC_REQUIRED_DURABLE_VERBS)} (condition 18: "
+            f"lifecycle state is never published ahead of its commits); missing {missing}"
+        )
+    return verbs
+
+
+class HiveSyncAutoPush(_Section):
+    """``hive.sync.auto_push``: the host daemon pushes this host's hive data on a timer."""
+
+    enabled: bool = Field(
+        False,
+        description="Push this host's hive data from the host daemon, on the timer and after "
+        "`max_pending` local commits. The writer pushes main; a replica under the `open` write "
+        "policy pushes only refs/dolt/frame/<id>; any other non-writer never pushes.",
+    )
+    interval: str = Field(
+        "5m",
+        description="Timer between pushes while anything is pending (`30s`/`5m`/`2h` or "
+        "ISO-8601). PROVISIONAL default until the push-cadence spike bh-infra-b7at reports.",
+    )
+    max_pending: int = Field(
+        50, ge=1, description="Push early once this many local commits are pending."
+    )
+    retry_backoff: str = Field(
+        "30s..10m",
+        description="Exponential backoff `<first>..<cap>` while the remote is unavailable; a "
+        "failed background push never blocks a verb.",
+    )
+
+    @field_validator("interval")
+    @classmethod
+    def _interval(cls, v):
+        return _sync_duration(v)
+
+    @field_validator("retry_backoff")
+    @classmethod
+    def _backoff(cls, v):
+        return _sync_backoff(v)
+
+
+class HiveSyncAutoPull(_Section):
+    """``hive.sync.auto_pull``: the host daemon pulls on a timer; on the hive's writer under
+    the ``open`` write policy it merges the published frame refs instead."""
+
+    enabled: bool = Field(
+        False,
+        description="Pull on a timer. On the hive's writer under the `open` write policy this "
+        "runs the frame-ref merge (never --strategy; a conflicting ref is recorded and held).",
+    )
+    interval: str = Field(
+        "15m",
+        description="Timer between pulls (`15m` or ISO-8601). PROVISIONAL default until the "
+        "push-cadence spike bh-infra-b7at reports.",
+    )
+
+    @field_validator("interval")
+    @classmethod
+    def _interval(cls, v):
+        return _sync_duration(v)
+
+
+class HiveSyncConfig(_Section):
+    """``hive.sync`` (trust-profiles ADR section 5): batch auto-commit and the host daemon's
+    periodic auto-push and auto-pull. FLEET default; ``managed_repos[].hive.sync`` overrides it
+    per hive. Every switch is off by default, so today's verb-driven sync is unchanged."""
+
+    auto_commit: Literal["on", "batch"] = Field(
+        "on",
+        description="bd's `dolt.auto-commit` for bh's bd calls: `on` commits every write, "
+        "`batch` coalesces local writes until the next flush or durable verb.",
+    )
+    auto_push: HiveSyncAutoPush = Field(
+        default_factory=HiveSyncAutoPush, description="The host daemon's periodic push."
+    )
+    auto_pull: HiveSyncAutoPull = Field(
+        default_factory=HiveSyncAutoPull, description="The host daemon's periodic pull."
+    )
+    durable_verbs: list[str] = Field(
+        default_factory=lambda: list(SYNC_REQUIRED_DURABLE_VERBS),
+        description="Verbs that push synchronously (`submit`, `finish`, `close`). `submit` and "
+        "`finish` are required (condition 18); other verbs may pass `--await-sync`.",
+    )
+
+    @field_validator("auto_commit", mode="before")
+    @classmethod
+    def _auto_commit(cls, v):
+        return _sync_auto_commit(v)
+
+    @field_validator("durable_verbs")
+    @classmethod
+    def _durable(cls, v):
+        return _sync_durable_verbs(v)
+
+
+class HiveSyncAutoPushOverride(_Section):
+    """A hive's own ``auto_push`` keys; an absent key keeps the fleet default."""
+
+    enabled: bool | None = Field(None, description="This hive's `auto_push.enabled`.")
+    interval: str | None = Field(None, description="This hive's `auto_push.interval`.")
+    max_pending: int | None = Field(None, ge=1, description="This hive's `auto_push.max_pending`.")
+    retry_backoff: str | None = Field(None, description="This hive's `auto_push.retry_backoff`.")
+
+    @field_validator("interval")
+    @classmethod
+    def _interval(cls, v):
+        return _sync_duration(v)
+
+    @field_validator("retry_backoff")
+    @classmethod
+    def _backoff(cls, v):
+        return _sync_backoff(v)
+
+
+class HiveSyncAutoPullOverride(_Section):
+    """A hive's own ``auto_pull`` keys; an absent key keeps the fleet default."""
+
+    enabled: bool | None = Field(None, description="This hive's `auto_pull.enabled`.")
+    interval: str | None = Field(None, description="This hive's `auto_pull.interval`.")
+
+    @field_validator("interval")
+    @classmethod
+    def _interval(cls, v):
+        return _sync_duration(v)
+
+
+class HiveSyncOverride(_Section):
+    """``managed_repos[].hive.sync``: a hive's own ``hive.sync`` keys, each replacing the fleet
+    default for that hive only."""
+
+    auto_commit: Literal["on", "batch"] | None = Field(
+        None, description="This hive's `auto_commit` (`on` / `batch`)."
+    )
+    auto_push: HiveSyncAutoPushOverride | None = Field(
+        None, description="This hive's `auto_push` keys."
+    )
+    auto_pull: HiveSyncAutoPullOverride | None = Field(
+        None, description="This hive's `auto_pull` keys."
+    )
+    durable_verbs: list[str] | None = Field(
+        None, description="This hive's `durable_verbs` (must keep `submit` and `finish`)."
+    )
+
+    @field_validator("auto_commit", mode="before")
+    @classmethod
+    def _auto_commit(cls, v):
+        return _sync_auto_commit(v)
+
+    @field_validator("durable_verbs")
+    @classmethod
+    def _durable(cls, v):
+        return _sync_durable_verbs(v)
+
+
+class HivePolicyOverride(_Section):
+    """A hive's own override of the fleet's off-primary write policy (``managed_repos[].hive``,
+    trust-profiles ADR sections 4 and 6, bh-sxhnq). Fleet-owned, like the entry it sits in."""
+
+    write_policy: Literal["fenced", "forward", "open"] | None = Field(
+        None,
+        description="This hive's off-primary write policy (`fenced`, `forward`, `open`), "
+        "replacing the fleet default `hive.write_policy` for it. It moves the trust profile's "
+        "value only towards more trust unless the fleet runs trusted authority.",
+    )
+    readiness_warning: StrictBool | None = Field(
+        None,
+        description="This hive's `hive.readiness_warning` (`on`/`off`): the console warning a "
+        "non-primary write under the `open` policy prints. Events are counted either way.",
+    )
+    sync: HiveSyncOverride | None = Field(
+        None,
+        description="This hive's `hive.sync` keys (batch auto-commit, auto-push, auto-pull, "
+        "durable verbs), each replacing the fleet default for it.",
+    )
+
+    @field_validator("readiness_warning", mode="before")
+    @classmethod
+    def _on_off(cls, v):
+        return _readiness_switch(v)
+
+
+class HiveConfig(_Section):
+    """Onboarding policy (host) and the off-primary write policy (fleet) (``hive``).
+
+    ``adopt_existing`` makes ``bh hive add`` and ``bh hive onboard`` read an existing hive's own
+    bead-store identity (prefix + project id: the local checkout first, then the remote's
+    ``refs/dolt/data``) instead of deriving one from the repo name, so a fresh host lands the
+    hive in its own shared-server database rather than bd's generic ``beads`` (bh-ajgot,
+    bh-6csoa). Opt-in; off keeps the derived identity exactly as before."""
+
+    adopt_existing: bool = Field(
+        False,
+        description="Adopt an existing hive's own prefix and project id on `hive add`/`onboard` "
+        "(local store, then the remote's refs/dolt/data) instead of deriving them.",
+    )
+    adopt_probe_timeout: int = Field(
+        120,
+        ge=1,
+        description="Seconds a remote identity probe (git ls-remote + shallow dolt clone) may "
+        "take before onboarding falls back to the derived identity.",
+    )
+    write_policy: Literal["fenced", "forward", "open"] | None = Field(
+        None,
+        description="FLEET default of the off-primary write policy (`fenced`, `forward`, "
+        "`open`; trust-profiles ADR section 4); `managed_repos[].hive.write_policy` overrides it "
+        "per hive. Absent: the trust profile's value (`open` for open, `forward` otherwise; "
+        "`fenced` for a hive whose forwarder is not configured). A host may set it in host.yaml "
+        "too, and that host override may only require more trust.",
+    )
+    readiness_warning: StrictBool = Field(
+        True,
+        description="FLEET default (`on`/`off`, per-hive override `managed_repos[].hive."
+        "readiness_warning`): print one console warning per command for a non-primary write "
+        "under the `open` policy. Never a refusal; events are counted either way.",
+    )
+    readiness_window: str = Field(
+        "P7D",
+        description="FLEET: ISO-8601 duration over which `bh doctor` counts readiness warnings "
+        "per hive (default P7D, 7 days).",
+    )
+    sync: HiveSyncConfig = Field(
+        default_factory=HiveSyncConfig,
+        description="FLEET default of batch bead sync (trust-profiles ADR section 5): "
+        "`auto_commit`, `auto_push`, `auto_pull`, `durable_verbs`; `managed_repos[].hive.sync` "
+        "overrides it per hive. Every switch is off by default.",
+    )
+
+    @field_validator("readiness_warning", mode="before")
+    @classmethod
+    def _on_off(cls, v):
+        return _readiness_switch(v)
+
+    @field_validator("readiness_window")
+    @classmethod
+    def _iso8601_window(cls, v):
+        try:
+            parsed = _TIMEDELTA.validate_python(v)
+        except ValidationError as exc:
+            raise ValueError(f"not an ISO-8601 duration (want P7D / PT12H): {v!r}") from exc
+        if parsed.total_seconds() <= 0:
+            raise ValueError(f"hive.readiness_window must be positive: {v!r}")
+        return v
 
 
 # ---- release (release-order planning, bh-k2j8) --------------------------------
@@ -4736,6 +5136,11 @@ class ManagedRepoEntry(_Section):
         "`kind` — forks/external were never furnished, everything else was (registry.furnish_of).",
     )
     upstream: str | None = Field(None, description='Upstream "owner/name" for a fork kind.')
+    project_id: str | None = Field(
+        None,
+        description="The hive's bead-store project id, recorded when `hive.adopt_existing` read "
+        "it from the store, so a fresh host can verify it attached the right database.",
+    )
     contribution: Literal["pull"] | None = Field(
         None,
         description="Marks a hive as a Contribution-plane target. Today only `pull` "
@@ -4784,6 +5189,11 @@ class ManagedRepoEntry(_Section):
     )
     hitch: HitchConfig | None = Field(None, description="Per-hive `hitch` section override.")
     herdr: HerdrConfig | None = Field(None, description="Per-hive `herdr` section override.")
+    hive: HivePolicyOverride | None = Field(
+        None,
+        description="Per-hive override of the off-primary write policy, its readiness "
+        "warning and batch bead sync (`write_policy`, `readiness_warning`, `sync`).",
+    )
     plugins: dict[str, dict[str, Any]] | None = Field(
         None,
         description="Per-hive settings of third-party plugins, `plugins.<plugin_id>`, merged "
@@ -4975,6 +5385,7 @@ class BeadhiveConfig(BaseSettings):
     work: WorkConfig = Field(default_factory=WorkConfig)
     hq: HqConfig = Field(default_factory=HqConfig)
     host: HostConfig = Field(default_factory=HostConfig)
+    hive: HiveConfig = Field(default_factory=HiveConfig)
     release: ReleaseConfig = Field(default_factory=ReleaseConfig)
     claude: ClaudeConfig = Field(default_factory=ClaudeConfig)
     archive: ArchiveConfig = Field(default_factory=ArchiveConfig)
@@ -5386,6 +5797,7 @@ __all__ = (
     "GitWorkspaceConfig",
     "HerdrConfig",
     "HitchConfig",
+    "HiveConfig",
     "HostConfig",
     "HostDaemonConfig",
     "HostDispatchConfig",

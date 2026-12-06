@@ -658,7 +658,10 @@ class _Config:
 def _api(tmp_path, cfg, entry):
     return SimpleNamespace(
         config=_Config(cfg),
-        guard=SimpleNamespace(guard_primary=lambda *_a, **_k: None),
+        # guard_capability: `bh work loop` asks for `execute` (bh-sfp9o capability guard).
+        guard=SimpleNamespace(
+            guard_primary=lambda *_a, **_k: None, guard_capability=lambda *_a, **_k: None
+        ),
         registry=SimpleNamespace(
             hive_dir_for=lambda _cfg, _hive: tmp_path,
             entry_for_dir=lambda _cfg, _main: entry,

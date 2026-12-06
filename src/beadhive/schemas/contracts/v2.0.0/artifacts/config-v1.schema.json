@@ -2461,6 +2461,359 @@
       "title": "HitchConfig",
       "type": "object"
     },
+    "HiveConfig": {
+      "additionalProperties": false,
+      "description": "Onboarding policy (host) and the off-primary write policy (fleet) (``hive``).\n\n``adopt_existing`` makes ``bh hive add`` and ``bh hive onboard`` read an existing hive's own\nbead-store identity (prefix + project id: the local checkout first, then the remote's\n``refs/dolt/data``) instead of deriving one from the repo name, so a fresh host lands the\nhive in its own shared-server database rather than bd's generic ``beads`` (bh-ajgot,\nbh-6csoa). Opt-in; off keeps the derived identity exactly as before.",
+      "properties": {
+        "adopt_existing": {
+          "default": false,
+          "description": "Adopt an existing hive's own prefix and project id on `hive add`/`onboard` (local store, then the remote's refs/dolt/data) instead of deriving them.",
+          "title": "Adopt Existing",
+          "type": "boolean"
+        },
+        "adopt_probe_timeout": {
+          "default": 120,
+          "description": "Seconds a remote identity probe (git ls-remote + shallow dolt clone) may take before onboarding falls back to the derived identity.",
+          "minimum": 1,
+          "title": "Adopt Probe Timeout",
+          "type": "integer"
+        },
+        "readiness_warning": {
+          "default": true,
+          "description": "FLEET default (`on`/`off`, per-hive override `managed_repos[].hive.readiness_warning`): print one console warning per command for a non-primary write under the `open` policy. Never a refusal; events are counted either way.",
+          "title": "Readiness Warning",
+          "type": "boolean"
+        },
+        "readiness_window": {
+          "default": "P7D",
+          "description": "FLEET: ISO-8601 duration over which `bh doctor` counts readiness warnings per hive (default P7D, 7 days).",
+          "title": "Readiness Window",
+          "type": "string"
+        },
+        "sync": {
+          "$ref": "#/$defs/HiveSyncConfig",
+          "description": "FLEET default of batch bead sync (trust-profiles ADR section 5): `auto_commit`, `auto_push`, `auto_pull`, `durable_verbs`; `managed_repos[].hive.sync` overrides it per hive. Every switch is off by default."
+        },
+        "write_policy": {
+          "anyOf": [
+            {
+              "enum": [
+                "fenced",
+                "forward",
+                "open"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "FLEET default of the off-primary write policy (`fenced`, `forward`, `open`; trust-profiles ADR section 4); `managed_repos[].hive.write_policy` overrides it per hive. Absent: the trust profile's value (`open` for open, `forward` otherwise; `fenced` for a hive whose forwarder is not configured). A host may set it in host.yaml too, and that host override may only require more trust.",
+          "title": "Write Policy"
+        }
+      },
+      "title": "HiveConfig",
+      "type": "object"
+    },
+    "HivePolicyOverride": {
+      "additionalProperties": false,
+      "description": "A hive's own override of the fleet's off-primary write policy (``managed_repos[].hive``,\ntrust-profiles ADR sections 4 and 6, bh-sxhnq). Fleet-owned, like the entry it sits in.",
+      "properties": {
+        "readiness_warning": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `hive.readiness_warning` (`on`/`off`): the console warning a non-primary write under the `open` policy prints. Events are counted either way.",
+          "title": "Readiness Warning"
+        },
+        "sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HiveSyncOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `hive.sync` keys (batch auto-commit, auto-push, auto-pull, durable verbs), each replacing the fleet default for it."
+        },
+        "write_policy": {
+          "anyOf": [
+            {
+              "enum": [
+                "fenced",
+                "forward",
+                "open"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's off-primary write policy (`fenced`, `forward`, `open`), replacing the fleet default `hive.write_policy` for it. It moves the trust profile's value only towards more trust unless the fleet runs trusted authority.",
+          "title": "Write Policy"
+        }
+      },
+      "title": "HivePolicyOverride",
+      "type": "object"
+    },
+    "HiveSyncAutoPull": {
+      "additionalProperties": false,
+      "description": "``hive.sync.auto_pull``: the host daemon pulls on a timer; on the hive's writer under\nthe ``open`` write policy it merges the published frame refs instead.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Pull on a timer. On the hive's writer under the `open` write policy this runs the frame-ref merge (never --strategy; a conflicting ref is recorded and held).",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "interval": {
+          "default": "15m",
+          "description": "Timer between pulls (`15m` or ISO-8601). PROVISIONAL default until the push-cadence spike bh-infra-b7at reports.",
+          "title": "Interval",
+          "type": "string"
+        }
+      },
+      "title": "HiveSyncAutoPull",
+      "type": "object"
+    },
+    "HiveSyncAutoPullOverride": {
+      "additionalProperties": false,
+      "description": "A hive's own ``auto_pull`` keys; an absent key keeps the fleet default.",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_pull.enabled`.",
+          "title": "Enabled"
+        },
+        "interval": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_pull.interval`.",
+          "title": "Interval"
+        }
+      },
+      "title": "HiveSyncAutoPullOverride",
+      "type": "object"
+    },
+    "HiveSyncAutoPush": {
+      "additionalProperties": false,
+      "description": "``hive.sync.auto_push``: the host daemon pushes this host's hive data on a timer.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Push this host's hive data from the host daemon, on the timer and after `max_pending` local commits. The writer pushes main; a replica under the `open` write policy pushes only refs/dolt/frame/<id>; any other non-writer never pushes.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "interval": {
+          "default": "5m",
+          "description": "Timer between pushes while anything is pending (`30s`/`5m`/`2h` or ISO-8601). PROVISIONAL default until the push-cadence spike bh-infra-b7at reports.",
+          "title": "Interval",
+          "type": "string"
+        },
+        "max_pending": {
+          "default": 50,
+          "description": "Push early once this many local commits are pending.",
+          "minimum": 1,
+          "title": "Max Pending",
+          "type": "integer"
+        },
+        "retry_backoff": {
+          "default": "30s..10m",
+          "description": "Exponential backoff `<first>..<cap>` while the remote is unavailable; a failed background push never blocks a verb.",
+          "title": "Retry Backoff",
+          "type": "string"
+        }
+      },
+      "title": "HiveSyncAutoPush",
+      "type": "object"
+    },
+    "HiveSyncAutoPushOverride": {
+      "additionalProperties": false,
+      "description": "A hive's own ``auto_push`` keys; an absent key keeps the fleet default.",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_push.enabled`.",
+          "title": "Enabled"
+        },
+        "interval": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_push.interval`.",
+          "title": "Interval"
+        },
+        "max_pending": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_push.max_pending`.",
+          "title": "Max Pending"
+        },
+        "retry_backoff": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_push.retry_backoff`.",
+          "title": "Retry Backoff"
+        }
+      },
+      "title": "HiveSyncAutoPushOverride",
+      "type": "object"
+    },
+    "HiveSyncConfig": {
+      "additionalProperties": false,
+      "description": "``hive.sync`` (trust-profiles ADR section 5): batch auto-commit and the host daemon's\nperiodic auto-push and auto-pull. FLEET default; ``managed_repos[].hive.sync`` overrides it\nper hive. Every switch is off by default, so today's verb-driven sync is unchanged.",
+      "properties": {
+        "auto_commit": {
+          "default": "on",
+          "description": "bd's `dolt.auto-commit` for bh's bd calls: `on` commits every write, `batch` coalesces local writes until the next flush or durable verb.",
+          "enum": [
+            "on",
+            "batch"
+          ],
+          "title": "Auto Commit",
+          "type": "string"
+        },
+        "auto_pull": {
+          "$ref": "#/$defs/HiveSyncAutoPull",
+          "description": "The host daemon's periodic pull."
+        },
+        "auto_push": {
+          "$ref": "#/$defs/HiveSyncAutoPush",
+          "description": "The host daemon's periodic push."
+        },
+        "durable_verbs": {
+          "description": "Verbs that push synchronously (`submit`, `finish`, `close`). `submit` and `finish` are required (condition 18); other verbs may pass `--await-sync`.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Durable Verbs",
+          "type": "array"
+        }
+      },
+      "title": "HiveSyncConfig",
+      "type": "object"
+    },
+    "HiveSyncOverride": {
+      "additionalProperties": false,
+      "description": "``managed_repos[].hive.sync``: a hive's own ``hive.sync`` keys, each replacing the fleet\ndefault for that hive only.",
+      "properties": {
+        "auto_commit": {
+          "anyOf": [
+            {
+              "enum": [
+                "on",
+                "batch"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_commit` (`on` / `batch`).",
+          "title": "Auto Commit"
+        },
+        "auto_pull": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HiveSyncAutoPullOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_pull` keys."
+        },
+        "auto_push": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HiveSyncAutoPushOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `auto_push` keys."
+        },
+        "durable_verbs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This hive's `durable_verbs` (must keep `submit` and `finish`).",
+          "title": "Durable Verbs"
+        }
+      },
+      "title": "HiveSyncOverride",
+      "type": "object"
+    },
     "HostConfig": {
       "additionalProperties": false,
       "description": "Multi-host model policy (``host``) — how this factory arbitrates who may write a hive.\n\nDistinct from ``hosts/<host_id>.yaml`` (the per-host manifest in HQ,\n:mod:`beadhive.hosts`): that file describes ONE machine; this section is the fleet-wide\npolicy every machine applies.",
@@ -2865,10 +3218,21 @@
       "description": "Factory HQ remote (``hq``) — where the factory's central HQ store publishes to.",
       "properties": {
         "admission_policy": {
-          "const": "manual",
-          "default": "manual",
-          "title": "Admission Policy",
-          "type": "string"
+          "anyOf": [
+            {
+              "enum": [
+                "manual",
+                "open"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "FLEET override of the trust profile's admission knob: `open` (registration alone admits) or `manual` (an operator grant admits; under `attested` the grant still needs three fresh heartbeats). Unset (default) follows hq.trust_profile: `open` for the open profile, otherwise `manual` (the trusted profile admits through `bh hq authority join`). Like a per-knob override it may only require more trust than the profile unless the operator key signs it; a loosening value is refused and the profile's rule stays.",
+          "title": "Admission Policy"
         },
         "api": {
           "$ref": "#/$defs/HqApiConfig"
@@ -2943,6 +3307,23 @@
           "description": "HOST-only location of the HQ checkout. Precedence: $BH_HQ (legacy $WS_HQ) > `hq.path` > <BH_HOME>/hq. HQ-adjacent state (HQ backups, fleet authority state, beadyard adoption journals) lives beside the resolved HQ directory.",
           "title": "Path"
         },
+        "placement_mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "director",
+                "self"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "HOST override of the trust profile's placement knob: `director` (director CAS only) or `self` (self-place on a hive with no live writer session). Unsigned, so it may only require more trust than the profile; a loosening value is refused and the profile's value stays.",
+          "title": "Placement Mode"
+        },
         "release_catalog": {
           "$ref": "#/$defs/HqReleaseCatalogConfig"
         },
@@ -3000,6 +3381,59 @@
           "default": null,
           "description": "HOST-only. What a host not marked `hq.service_host` gets when something opens HQ SQL: `warn` writes one stderr line per process and call site, naming the opener and caller, and changes no exit code or output; `refuse` raises before connecting; `off` is silent. Unset (default, 0.40.0): an `hq.route: api` host warns and an `hq.route: sql` host is untouched and silent; a later release makes `warn` plus refuse the default. The guard never selects a route and never falls back. `BH_HQ_SQL_GUARD` overrides it for one process.",
           "title": "Sql Guard"
+        },
+        "tenure": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "HOST override of the trust profile's tenure knob, in seconds: under `open` the tenure ceiling (default 24 h; it may only shorten it), otherwise an extra bound below the hive's failover_after / heartbeat TTL.",
+          "title": "Tenure"
+        },
+        "tenure_cache": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "HOST: whether commands read the verified HQ config snapshot and their `author` / `claim` decisions from the elected-tenure cache the host daemon refreshes (SQL route only; an `hq.route: api` host never uses it). Unset (default): on once this host has learned an explicit hq.trust_profile, off otherwise, so a fleet with no profile keeps one HQ read per command. `false` (or BH_HQ_TENURE_CACHE=off) turns it off; `true` turns it on without a profile.",
+          "title": "Tenure Cache"
+        },
+        "tenure_refresh": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "HOST: seconds between the host daemon's refreshes of the elected-tenure cache (verified HQ config snapshot and per-capability decisions). Unset: a quarter of the shorter of failover_after and the tenure. Never longer than the tenure; revocation latency equals it outside `attested`.",
+          "title": "Tenure Refresh"
+        },
+        "trust_profile": {
+          "default": "verified",
+          "description": "FLEET trust profile (trust-profiles ADR section 2): sets authority, admission, placement, off-primary write policy and tenure together, plus a capability ceiling. `verified` (default) is 0.24.0's behaviour. Publish it with `bh hq authority profile-<name> --confirm`, never by hand: raising it towards `open` needs the operator key once, lowering it always takes effect. Its authority column is hq.default_authority_mode unless that is set explicitly.",
+          "enum": [
+            "open",
+            "trusted",
+            "verified",
+            "attested"
+          ],
+          "title": "Trust Profile",
+          "type": "string"
         }
       },
       "title": "HqConfig",
@@ -3970,6 +4404,18 @@
           "default": null,
           "description": "Per-hive `hitch` section override."
         },
+        "hive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HivePolicyOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-hive override of the off-primary write policy, its readiness warning and batch bead sync (`write_policy`, `readiness_warning`, `sync`)."
+        },
         "kind": {
           "anyOf": [
             {
@@ -4070,6 +4516,19 @@
           "description": "Short stable bead-id prefix for this hive.",
           "title": "Prefix",
           "type": "string"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The hive's bead-store project id, recorded when `hive.adopt_existing` read it from the store, so a fresh host can verify it attached the right database.",
+          "title": "Project Id"
         },
         "provider": {
           "default": "",
@@ -5844,6 +6303,9 @@
     },
     "hitch": {
       "$ref": "#/$defs/HitchConfig"
+    },
+    "hive": {
+      "$ref": "#/$defs/HiveConfig"
     },
     "host": {
       "$ref": "#/$defs/HostConfig"

@@ -727,13 +727,16 @@ def derive_prefix(group, org, repo, kind="", cfg=None):
 # ---- register ---------------------------------------------------------------
 
 
-def _entry(group, org, repo, prefix, kind, upstream="", furnish="", contribution=""):
+def _entry(group, org, repo, prefix, kind, upstream="", furnish="", contribution="", project_id=""):
     """A flow-style mapping with double-quoted scalars (matches the existing layout). `group`
     (the repo-group path) is stored under the `provider` key — that stored config key is
     unchanged; only this local parameter name reflects what the value actually is.
 
     `contribution` marks a hive as a Contribution-plane target (bh-uxam.1) — today always
-    "pull" (upstream is a read rail; nothing yet consumes it as a push/PR target)."""
+    "pull" (upstream is a read rail; nothing yet consumes it as a push/PR target).
+
+    `project_id` is the hive's bead-store identity, recorded only when `hive.adopt_existing`
+    read it from the store (bh-m2irb) — never derived, so its absence means "not known"."""
     m = CommentedMap()
     m[DQ("provider")] = DQ(group)
     m[DQ("org")] = DQ(org)
@@ -746,6 +749,8 @@ def _entry(group, org, repo, prefix, kind, upstream="", furnish="", contribution
         m[DQ("furnish")] = DQ(furnish)
     if contribution:
         m[DQ("contribution")] = DQ(contribution)
+    if project_id:
+        m[DQ("project_id")] = DQ(project_id)
     m.fa.set_flow_style()
     return m
 
@@ -753,8 +758,20 @@ def _entry(group, org, repo, prefix, kind, upstream="", furnish="", contribution
 #: The identity keys `register` writes. Every OTHER key on an existing entry — per-hive
 #: overrides, `frame_policy`, the HQ `dolt_remote` descriptor (bh-b1scz.2) — belongs to another
 #: owner and is carried across a re-registration instead of being silently dropped.
+#: ``project_id`` is register's too (bh-m2irb): it is kept only for the same prefix, never
+#: carried onto a changed one.
 REGISTER_OWNED_KEYS = frozenset(
-    {"provider", "org", "repo", "prefix", "kind", "upstream", "furnish", "contribution"}
+    {
+        "provider",
+        "org",
+        "repo",
+        "prefix",
+        "kind",
+        "upstream",
+        "furnish",
+        "contribution",
+        "project_id",
+    }
 )
 
 
@@ -920,9 +937,22 @@ def set_local_only(group, org, repo, marker) -> None:
 
 
 def register(
-    group, org, repo, prefix, kind, upstream="", furnish="", contribution="", local_only=None
+    group,
+    org,
+    repo,
+    prefix,
+    kind,
+    upstream="",
+    furnish="",
+    contribution="",
+    project_id="",
+    local_only=None,
 ):
     """`group` is the repo-group path (a hive identity triplet's first segment).
+
+    `project_id` (bh-m2irb) records the store identity `hive.adopt_existing` read. A
+    re-register that passes none keeps the one already recorded for the SAME prefix — a
+    project id is never invented, and a changed prefix names a different store.
 
     ``local_only`` (``{owner_host, reason}``) records the hive as local-only to its owning host
     (bh-sj2bf). Absent, a prior entry's marker is carried across like every key register does
@@ -942,8 +972,10 @@ def register(
     with config._write_transaction(scope):
         base = _managed_repos_base()
         prior = next((e for e in base if _key(e) == key), None)
+        if not project_id and prior is not None and str(prior.get("prefix", "")) == str(prefix):
+            project_id = str(prior.get("project_id", "") or "")
         kept = [e for e in base if _key(e) != key]
-        fresh = _entry(group, org, repo, prefix, kind, upstream, furnish, contribution)
+        fresh = _entry(group, org, repo, prefix, kind, upstream, furnish, contribution, project_id)
         if local_only is not None:
             fresh[DQ(LOCAL_ONLY_KEY)] = local_only_marker(
                 local_only["owner_host"], local_only["reason"]

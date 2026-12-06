@@ -43,6 +43,7 @@ daemon_settings = CapabilitySettings(
         "BINARY_ALIAS",
         "home",
         "load",
+        "load_host",
         "otel_flush_timeout",
     },
     _SOURCE,
@@ -179,4 +180,22 @@ plugin_settings = CapabilitySettings(
     _SOURCE,
 )
 
-__all__ = ("daemon_settings", "plugin_settings", "telemetry_settings", "work_settings")
+#: The trust-profile diagnostics and self-placement (``bh hq why``, ``bh host lease adopt``'s
+#: ``place`` check, bh-sfp9o): they read the effective config and HQ checkout location only.
+trust_settings = CapabilitySettings(
+    "trust",
+    {
+        "BINARY_ALIAS",
+        "hq_dir",
+        "load",
+    },
+    _SOURCE,
+)
+
+__all__ = (
+    "daemon_settings",
+    "plugin_settings",
+    "telemetry_settings",
+    "trust_settings",
+    "work_settings",
+)

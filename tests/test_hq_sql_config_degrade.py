@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import types
 
 import pytest
 from tests.harness.clock import FakeClock
@@ -228,7 +229,9 @@ def test_only_an_ordinary_read_inside_the_hive_local_scope_asks_to_degrade(monke
     monkeypatch.setattr(config_store, "sql_selected", lambda api, host=None: True)
     monkeypatch.setattr(config_store, "_sql_attachment", attachment)
     monkeypatch.setattr(config_store, "_fleet_document", lambda api, snapshot: snapshot)
-    api = object()
+    # The HOST document is read once before the attachment (bh-sfp9o.6: it decides whether the
+    # elected-tenure cache applies; with no profile learned it does not, as here).
+    api = types.SimpleNamespace(load_host=dict)
     config_store.load_fleet(api)
     with config_store.hive_local_reads():
         config_store.load_fleet(api)

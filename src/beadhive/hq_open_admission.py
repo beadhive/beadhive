@@ -28,6 +28,12 @@ refused, ``operator_signature_required``: the frame then plans its admission and
 to the operator to sign (:mod:`beadhive.hq_admission_signing`), and a later join applies the
 signed plan. The frame stays bound to its own admission route throughout; the operator never
 calls it and the operator key never reaches the frame.
+
+Trust profile (bh-sfp9o.4): join admits only where the fleet's admission rule does without a
+grant — ``open`` (registration) and ``trusted`` (join), or a trusted fleet default with no
+profile named (0.24.0). Under ``verified`` / ``attested``, or a ``hq.admission_policy: manual``
+override, join is refused and the frame waits for an operator grant
+(:func:`beadhive.hq_admission.join_permitted`).
 """
 
 from __future__ import annotations
@@ -209,6 +215,18 @@ def admitted(plane, host_id: str) -> bool:
     return False
 
 
+def admission_guard(profile=None) -> None:
+    """Refuse join unless the trust profile's admission rule admits without a grant."""
+    from . import hq_admission
+
+    profile = profile if profile is not None else hq_authority_enforce.trust_profile()
+    if not hq_admission.join_permitted(profile):
+        raise ControlPlaneError(
+            f"open admission refused: {hq_admission.join_refusal(profile)}; the operator "
+            "grants this frame (`bh hq authority grant` and `bh host` lifecycle admit)"
+        )
+
+
 def join(
     plane,
     host_id: str,
@@ -227,13 +245,15 @@ def join(
     frame (``bh hq authority join`` passes :func:`~beadhive.hq_admission_signing.default_path`
     unless ``--record`` names one); without it an admission that needs the operator's signature
     is refused, naming that command. Refused unless this process has learned a trusted fleet
-    default.
+    default and the fleet trust profile admits by registration or join
+    (:func:`admission_guard`).
 
     ``hive_targets`` (``registry.all_hive_targets``'s ``(prefix, dir)`` pairs) turns on the
     writer-placement report (:func:`with_prior_placements`, bh-7e01c); ``None`` reports
     nothing."""
     learn_fleet_default(plane)
     open_admission_guard({})
+    admission_guard()
     if admitted(plane, host_id):
         return with_prior_placements(
             plane,
