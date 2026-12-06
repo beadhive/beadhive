@@ -1916,11 +1916,14 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
         ):
             # open: lands on this replica; the engine enforces the allowed operations. This
             # frame's eligibility for the capability applies first, as it does for `bh work`'s
-            # own open allow (:func:`_open_allows`) and the legacy branch below (bh-sfp9o.6).
+            # own open allow (:func:`_open_allows`): ``claim`` keeps every predicate with no
+            # profile, ``author`` its narrowed row (bh-sfp9o.6). Only the eligibility half is
+            # asked, never the hive lease: under open a non-writer authors and claims on its own
+            # replica (ADR §4), so the lease-holder check of `require_intake` would close it.
             from . import frame_eligibility
 
             try:
-                frame_eligibility.require_intake(
+                frame_eligibility.require_local(
                     cfg=cfg, hive_dir=cwd, capability=bd_capability(args)
                 )
             except frame_eligibility.EligibilityError as exc:

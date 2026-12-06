@@ -502,7 +502,9 @@ INELIGIBLE_AUTHORS = {"cordoned": "not_cordoned", "parked": "admitted_active"}
 
 @pytest.fixture
 def open_replica(fleet_host, monkeypatch):
-    """`fleet_host` on a cut-over hive whose writer is another frame, under ``open``."""
+    """`fleet_host` on a cut-over hive whose writer is another frame, under ``open``. The hive
+    lease is NOT held by default: under open a non-writer writes on its own replica and is asked
+    its eligibility only, never the lease (ADR §4; bh-sfp9o.6 review round 2)."""
     from beadhive import write_policy
     from beadhive.writer_adopt import WriterRow
 
@@ -513,7 +515,11 @@ def open_replica(fleet_host, monkeypatch):
     monkeypatch.setattr(write_policy, "for_dir", lambda *a, **kw: open_policy)
     monkeypatch.setattr(write_policy, "for_hive", lambda *a, **kw: open_policy)
     monkeypatch.setattr(write_policy, "readiness", lambda *a, **kw: None)
-    return fleet_host
+
+    def use(name, *, held=False, **kwargs):
+        fleet_host(name, held=held, **kwargs)
+
+    return use
 
 
 @pytest.fixture
@@ -556,6 +562,38 @@ def test_an_eligible_open_passthrough_author_write_is_still_allowed(open_replica
     assert (
         guard.bd_write_refusal(["update", "bh-1", "--notes", "n"], tmp_path, cfg={"hq": {}}) == ""
     )
+
+
+@pytest.mark.parametrize(
+    "args", [["update", "bh-1", "--notes", "n"], ["create", "--title", "t"]], ids=str
+)
+def test_a_healthy_non_holder_open_passthrough_author_write_passes(open_replica, tmp_path, args):
+    """Under open a non-writer authors on its own replica without the hive lease (ADR §4)."""
+    open_replica("healthy")
+    assert guard.bd_write_refusal(args, tmp_path, cfg={"hq": {}}) == ""
+
+
+@pytest.mark.parametrize("args", [["update", "bh-1", "--claim"], ["claim", "bh-1"]], ids=str)
+def test_a_healthy_non_holder_open_passthrough_claim_passes(open_replica, tmp_path, args):
+    """Under open a non-writer claims on its own replica without the hive lease (ADR §4); with
+    no profile the claim still makes every eligibility read, and a healthy frame passes them."""
+    open_replica("healthy")
+    assert guard.bd_write_refusal(args, tmp_path, cfg={"hq": {}}) == ""
+
+
+@pytest.mark.parametrize(("member", "predicate"), sorted(INELIGIBLE_AUTHORS.items()))
+@pytest.mark.parametrize(
+    "args", [["update", "bh-1", "--notes", "n"], ["update", "bh-1", "--claim"]], ids=str
+)
+def test_an_ineligible_non_holder_open_passthrough_write_is_still_refused(
+    open_replica, tmp_path, member, predicate, args
+):
+    """Dropping the lease does not drop eligibility: a cordoned / unadmitted non-holder is
+    refused its author write and its claim, naming the failed predicate, not the lease."""
+    open_replica(member)
+    refusal = guard.bd_write_refusal(args, tmp_path, cfg={"hq": {}})
+    assert predicate in refusal
+    assert "current_hive_lease_holder" not in refusal
 
 
 def test_a_forwarded_claim_from_an_ineligible_frame_is_refused(forwarded, tmp_path, capsys):
