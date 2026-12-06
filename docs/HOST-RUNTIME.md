@@ -18,6 +18,7 @@ Rust and Python tests load:
 | `switch.json` | [`switch-v1.schema.json`](schemas/host-runtime/switch-v1.schema.json) | `examples/valid/switch-*.json`, `examples/invalid/switch-*.json` |
 | `releases/<v>/.bh-release` | [`release-seal-v1.schema.json`](schemas/host-runtime/release-seal-v1.schema.json) | `examples/valid/release-seal.json`, `examples/invalid/release-seal-*.json` |
 | `runtime.json` | [`runtime-v1.schema.json`](schemas/host-runtime/runtime-v1.schema.json) | `examples/valid/runtime-*.json`, `examples/invalid/runtime-*.json` |
+| `start-history.json` | [`start-history-v1.schema.json`](schemas/host-runtime/start-history-v1.schema.json) | `examples/valid/start-history-*.json`, `examples/invalid/start-history-*.json` |
 
 The schemas check shape and the state and reason pairings. The write order, the reconcile table
 and the compare-and-set rule are behaviour, so they are tested by the contract test over fixture
@@ -39,6 +40,7 @@ $BH_HOME/
   switch.json                the switch record
   switch.lock                lock file for every write to switch.json, current and previous
   runtime.json               runtime settings
+  start-history.json         the launcher's start history (its start mode is the only writer)
   launcher/
     bh-host-launch           the daemon unit's program
     bh-host-launch.previous  the launcher it replaced
@@ -49,7 +51,7 @@ $BH_HOME/
 `<bin>` is `$BH_HOME/bin`, or `BEADHIVE_INSTALL_DIR` when the standalone installer used one, and
 `<name>` is each of the five multicall `ENTRIES` names. Outside `releases/`, nothing names a
 versioned path. Temporary names, all in `$BH_HOME` so a rename never crosses a filesystem:
-`current.new`, `previous.new`, `switch.json.new`, `launcher/bh-host-launch.new`,
+`current.new`, `previous.new`, `switch.json.new`, `start-history.json.new`, `launcher/bh-host-launch.new`,
 `launcher/bh-host-launch.previous.new`, `launcher/promoted.new`. A leftover temporary is ignored
 by readers and **unlinked** by the next writer, which then creates it afresh (exclusive, not
 following a symlink), so a planted symlink at a temporary's name never carries a write out of
@@ -96,6 +98,9 @@ An empty file. Every writer of `switch.json`, `current`, `previous` or the launc
 **exclusive** `flock` on it for the whole read-compare-write. The writers are the launcher and the
 `bh-host-launch` subcommands `switch`, `rollback`, `confirm`, `hold`, `ready`, `reconcile` and
 `prune`.
+**Python never writes `start-history.json`** either (it is the launcher's start mode's alone;
+[below](#crash-loop-backoff-outside-a-switch)); the launcher holds `switch.lock` for each write
+of it, never across its wait.
 **Python never writes `switch.json`, `current` or `previous`:** the Python verbs and the daemon are
 readers, and every change to them goes through one of those subcommands (Rust ADR A13). **The one
 exception is `launcher/`:** `adopt` and `launcher-restore` are the only Python writers of it, they
@@ -461,13 +466,75 @@ On a frame the launcher counts as on any host, but `rollback` refuses there (the
 the rollout flow), so it runs `current` instead; frames adopt the launcher only after per-artifact
 catalog rows exist.
 
-**Outside a switch** (rule 1, an unreadable record, the "neither" row) the launcher `exec`s and is
-not the daemon's parent, so it cannot see a crash loop there. The capped backoff before each
-`exec` on launchd (ADR Decision 5, "Outside a switch") needs a start history that is not part of
-this layout yet; it is `bh-7r6859.3`, and `adopt` waits on it. Known limits: a stop signal that
-arrives between the last check and the `exec` reaches the daemon instead of the launcher (the
-supervisor's stop then reaches the daemon too), and a launcher killed with SIGKILL leaves its
-child running (no parent-death signal: the crate forbids `unsafe`, which setting it needs).
+**Outside a switch** (rule 1, an unreadable record, the "neither" row, and every other "run
+`current`") the launcher `exec`s and is not the daemon's parent, so it sees a crash loop only as
+the supervisor starting it again and again; it backs off before the `exec`
+([below](#crash-loop-backoff-outside-a-switch)). Known limits: a stop signal that arrives between
+the launcher's last check and the `exec` is swallowed by the launcher's own signal-hook handler and
+forwarded to nobody (no child is watched yet), and the `exec`ed daemon never sees it, so it is lost
+until the supervisor escalates (systemd sends SIGKILL after `TimeoutStopSec`); and a launcher
+killed with SIGKILL leaves its child running (no parent-death signal: the crate forbids `unsafe`,
+which setting it needs).
+
+### Crash-loop backoff outside a switch
+
+A confirmed release that crash-loops is an incident, not a bad switch (ADR Decision 5, "Outside a
+switch", and its 2026-12-06 amendment): the launcher never rolls it back, and the supervisor keeps
+restarting it (systemd `Restart=always`, launchd `KeepAlive: true`). So that this is never a hot
+loop, every `exec` passes a backoff first, **on systemd and launchd alike**, driven by the **start
+history**, `$BH_HOME/start-history.json`. With the default cap, systemd's start limit
+(`StartLimitBurst`) practically never trips: the unit stays active, slowly retrying, and `status`'s
+`crash_loop` is the signal to act on. A slow backoff beats a dead unit, which would need an
+operator to start it again even after the cause (a full disk, a missing dependency) is gone.
+
+1. The launcher reads the history. An absent file is empty; a file that cannot be opened or does
+   not match the schema is **read as empty, logged, and rewritten**; it never blocks the `exec`.
+2. If the history records a wait (`backoff_until_unix` is set) for the same release and nonce,
+   the start that wrote it was stopped or killed before its `exec`: no run happened, so nothing is
+   counted or reset, and the launcher **resumes the rest of that wait** (none if it is over).
+   Otherwise, the run since the history's last `exec` was a **quick exit** if it lasted less than
+   `launcher.burst_window_s` (60 s) of wall time, and the history is about the same run: the same
+   `release` (`current`'s) and the same switch `nonce`. Otherwise, after a run past the window, a
+   **new switch** (another nonce) or another release, the history **starts over** at 0. A wall
+   clock that stepped back counts as no time.
+3. From `launcher.burst_threshold` (3) quick exits in a row the daemon is **`crash-looping`**: the
+   launcher logs it, records the wait (`backoff_until_unix`) and waits `launcher.burst_backoff_s`
+   (2 s) doubling with each further quick exit, at most `launcher.burst_backoff_max_s` (300 s), on
+   its monotonic clock, looking for a stop every `launcher.poll_s`. A stop signal during the wait
+   ends the launcher with exit 0 and runs nothing.
+4. **After a wait it decides again**: reconcile and the start rules run afresh, because a switch,
+   a rollback or a moved `current` may have landed during the wait. A new switch then opens a rule-3
+   attempt; another release or nonce starts a new history (no second wait); the same release and
+   nonce `exec` as decided, with no second wait.
+5. It records the `exec` (`last_exec_unix`: the start's wall time plus the monotonic time waited)
+   and `exec`s. A history that cannot be written is logged and the `exec` goes ahead.
+
+The wait is not part of a run (the history measures from the `exec`), so the backoff keeps
+doubling to its cap under a supervisor that restarts at once, and drops back to nothing once a run
+lasts past the window. Rule 3's attempts never touch the history: an unconfirmed release is
+supervised as a child and counted in `switch.json` instead.
+
+`bh host runtime status` (`bh-host-launch status`) reports it under `crash_loop`: `history`
+(`absent`, `ok` or `unreadable`, with `unreadable_because`), `crash_looping`, `quick_exits`,
+`last_exec` and `backoff_until` (timestamps). It is `crash_looping` while the history is about
+`current`'s release under the record's nonce, has at least `launcher.burst_threshold` quick
+exits, and the launcher is waiting or the latest run is younger than the window. `status` only
+reads the file.
+
+`start-history.json` (format 1, schema `start-history-v1.schema.json`) is replaced whole through
+`start-history.json.new` (temporary, flush, rename, directory flush), only by the launcher's start
+mode, holding `switch.lock` for each write (so two launchers never share the temporary) and never
+across the wait. **Python never writes
+`start-history.json`.** Readers ignore unknown keys.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `format` | `1` | Any other number reads as empty. |
+| `release` | version or `null` | The release `current` named when the launcher ran it; `null` when `current` was not a `releases/<v>` link. |
+| `nonce` | 32 lowercase hex digits or `null` | `switch.json`'s nonce at that start; `null` without a readable record. |
+| `last_exec_unix` | integer, at least 0 | Wall-clock seconds since the epoch of the last `exec`. |
+| `quick_exits` | integer, at least 0 | Runs in a row, ending with the one before that `exec`, shorter than `launcher.burst_window_s`. |
+| `backoff_until_unix` | integer or `null` | While the launcher waits before an `exec`, when the wait ends; `null` otherwise. |
 
 ### The health gate
 
@@ -674,8 +741,18 @@ ignored. Values are read when used, and the switch copies `gate_s` into `switch.
 | `rollout.max_unavailable` | integer, at least 1 | `1` | Frames the rollout loop takes out of service at a time. |
 | `launcher.poll_s` | integer, at least 1 | `1` | Seconds between the launcher's looks at its child, the switch record and the control record. |
 | `launcher.stop_grace_s` | integer, at least 1 | `10` | Seconds a hung child has between TERM and KILL. |
-| `launcher.backoff_s` | integer, at least 1 | `2` | First wait after an unplanned exit in the `rollback-refused` hold; doubles each time. |
-| `launcher.backoff_max_s` | integer, at least 1 | `300` | Longest wait in the `rollback-refused` hold. |
+| `launcher.backoff_s` | integer, 1 to 86400 | `2` | First wait after an unplanned exit in the `rollback-refused` hold; doubles each time. |
+| `launcher.backoff_max_s` | integer, 1 to 86400 | `300` | Longest wait in the `rollback-refused` hold. |
+| `launcher.burst_window_s` | integer, 1 to 86400 | `60` | Outside a switch, a run of the daemon shorter than this after the launcher's `exec` is a quick exit; a longer run starts the start history over. |
+| `launcher.burst_threshold` | integer, at least 1 | `3` | Quick exits in a row from which the daemon is `crash-looping` and the launcher waits before each `exec`. |
+| `launcher.burst_backoff_s` | integer, 1 to 86400 | `2` | First wait before an `exec` in a crash loop; doubles with each further quick exit. |
+| `launcher.burst_backoff_max_s` | integer, 1 to 86400 | `300` | Longest wait before an `exec` in a crash loop. |
+
+`launcher.backoff_s`, `launcher.backoff_max_s`, `launcher.burst_window_s`,
+`launcher.burst_backoff_s` and `launcher.burst_backoff_max_s` are at most `86400` (one day); a
+larger value is out of range and its default applies, named. The other `launcher.*` keys have no
+maximum, and every sum and product the launcher makes of any of them saturates besides, so no
+value, `18446744073709551615` (`u64::MAX`) included, can overflow a clock.
 
 A value of the wrong type or out of range is treated as absent for that key (the default applies).
 The reader **logs each such value, naming the key, every time it reads the file**, and `status`
@@ -685,6 +762,10 @@ reported, never blocking). Top-level `format` is optional: when present it must 
 absent means `1`.
 
 ## Tests that use this contract
+
+The crash-loop backoff outside a switch (the burst, its cap, the resets, `status`, a corrupt or
+unwritable history, a stop during the wait, `u64::MAX` keys) is held by the Rust `launch_tests`
+with a fake monotonic and wall clock and no sleeps.
 
 The gate, the ready report, the load-inconclusive hold, the control-record refresh and the freeze
 are held by `tests/test_host_runtime_gate.py`, `tests/test_host_daemon_runtime.py` and

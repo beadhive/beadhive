@@ -26,12 +26,16 @@
     },
     "launcher": {
       "type": "object",
-      "description": "Timings of the launcher's start mode (bh-host-launch with no subcommand).",
+      "description": "Timings of the launcher's start mode (bh-host-launch with no subcommand). The backoff and burst seconds are at most 86400 (one day); every use of every key saturates besides, so no value can overflow.",
       "properties": {
         "poll_s": { "type": "integer", "minimum": 1, "default": 1, "description": "Seconds between the launcher's looks at its child, the switch record and the control record." },
         "stop_grace_s": { "type": "integer", "minimum": 1, "default": 10, "description": "Seconds a hung child has between TERM and KILL." },
-        "backoff_s": { "type": "integer", "minimum": 1, "default": 2, "description": "First wait after an unplanned exit in the rollback-refused hold; doubles each time." },
-        "backoff_max_s": { "type": "integer", "minimum": 1, "default": 300, "description": "Longest wait in the rollback-refused hold." }
+        "backoff_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 2, "description": "First wait after an unplanned exit in the rollback-refused hold; doubles each time." },
+        "backoff_max_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 300, "description": "Longest wait in the rollback-refused hold." },
+        "burst_window_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 60, "description": "Outside a switch, a run of the daemon shorter than this many seconds after the launcher's exec is a quick exit; a longer run starts the start history over." },
+        "burst_threshold": { "type": "integer", "minimum": 1, "default": 3, "description": "Quick exits in a row that make a crash loop: from then on the launcher waits before each exec and status reports crash-looping." },
+        "burst_backoff_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 2, "description": "First wait before an exec in a crash loop; doubles with each further quick exit." },
+        "burst_backoff_max_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 300, "description": "Longest wait before an exec in a crash loop." }
       }
     }
   }
