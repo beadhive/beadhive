@@ -447,11 +447,26 @@ def test_launcher_maximums_match_the_rust_reader() -> None:
         assert prop.get("maximum") == (reader.MAX_BACKOFF_S if bounded else None), key
 
 
+def _without_known_home_entries(text: str) -> str:
+    """*text* without doctor's ``_KNOWN_HOME_ENTRIES`` literal: a read-only name list that
+    classifies the home layout and writes nothing."""
+    start = text.find("_KNOWN_HOME_ENTRIES = frozenset(")
+    if start < 0:
+        return text
+    end = text.index("\n)\n", start)
+    return text[:start] + text[end:]
+
+
 def test_python_never_writes_the_start_history() -> None:
-    # The launcher's start history is bh-host-launch's alone: no Python module names it.
+    # The launcher's start history is bh-host-launch's alone: no Python module names it, except
+    # doctor's read-only list of known home entries (it must not report the file as drift).
     src = Path(reader.__file__).resolve().parent
     for path in src.rglob("*.py"):
-        assert "start-history" not in path.read_text(encoding="utf-8"), path
+        text = path.read_text(encoding="utf-8")
+        if path.name == "doctor.py":
+            assert '"start-history.json",' in text
+            text = _without_known_home_entries(text)
+        assert "start-history" not in text, path
 
 
 @pytest.mark.parametrize("path", _examples("runtime-", "valid"), ids=lambda p: p.name)

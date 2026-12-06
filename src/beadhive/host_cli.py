@@ -2901,12 +2901,20 @@ def runtime_adopt_cmd(
 
 
 @runtime_app.command("unadopt")
-def runtime_unadopt_cmd(as_json: bool = _AS_JSON):
-    """Reverse adopt: put the <bin> and ~/.local/bin links and the daemon unit back as they
-    were (the pre-adopt unit exactly, or none). Keeps current, releases/ and launcher/.
+def runtime_unadopt_cmd(
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="restore even when the pre-adopt unit's program or a link target is gone",
+    ),
+    as_json: bool = _AS_JSON,
+):
+    """Reverse adopt: put the daemon unit, then the <bin> and ~/.local/bin links, back exactly
+    as they were (the pre-adopt unit, or none). Keeps current, releases/ and launcher/.
 
-    Also the way out when the launcher itself cannot start. Exit 0 done (or nothing to do),
-    1 refused.
+    It restores the pre-adopt install and depends on it: it refuses, naming them, when the
+    restored unit's program or a restored link's target no longer exists (--force restores
+    anyway). Exit 0 done (or nothing to do), 1 refused.
     """
     from . import daemon_supervisor, host_runtime_adopt
 
@@ -2917,7 +2925,9 @@ def runtime_unadopt_cmd(as_json: bool = _AS_JSON):
                 "not-adopted", notes=["this host has not adopted the release pointer"]
             )
         else:
-            result = host_runtime_adopt.unadopt(home, host_runtime_adopt.default_seams(home))
+            result = host_runtime_adopt.unadopt(
+                home, host_runtime_adopt.default_seams(home), force=force
+            )
     except (
         host_runtime_adopt.AdoptRefused,
         daemon_supervisor.SupervisorError,

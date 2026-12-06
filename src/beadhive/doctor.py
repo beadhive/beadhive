@@ -2807,6 +2807,8 @@ _KNOWN_HOME_ENTRIES = frozenset(
         "switch.json",
         "switch.lock",
         "runtime.json",
+        # Named here only to classify it: the launcher's start mode is its one writer.
+        "start-history.json",
         "launcher",
         "bin",
         "adopt",

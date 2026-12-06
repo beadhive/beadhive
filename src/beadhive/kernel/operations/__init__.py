@@ -195,7 +195,7 @@ host runtime rollback|reason:string:o,check_timeout:integer:o,nonce:string:o,sta
 host runtime stage|version:string:r,extra:array:o,wheel:string:o,as_json:boolean:o
 host runtime status|as_json:boolean:o
 host runtime switch|version:string:r,nonce:string:o,state:string:o,as_json:boolean:o
-host runtime unadopt|as_json:boolean:o
+host runtime unadopt|force:boolean:o,as_json:boolean:o
 host show|host_id:string:r,as_json:boolean:o
 hq bd|
 hq authority|action:string:r,record:string:o,frame:string:o,public_key:string:o,generation:string:o,expected:string:o,operator_key:string:o,interpreter:string:o,confirm_server_custody:boolean:o,server_root:string:o,socket_path:string:o,policy_digest:string:o,role:string:o,holder_id:string:o,duration:integer:o,client_interpreter:string:o,confirm:boolean:o,operator_settings:string:o,max_duration:string:o,min_remaining:string:o,spec:string:o,allow_downgrade:boolean:o,allow_unknown_readers:boolean:o,plan_sha256:string:o,verb:string:o,plan:boolean:o,manifest:string:o

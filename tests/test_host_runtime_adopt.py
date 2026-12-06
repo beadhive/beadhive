@@ -53,7 +53,7 @@ class Host:
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str):
         self.root = tmp_path
         self.home = tmp_path / "bh-home"
-        self.home.mkdir()
+        self.home.mkdir(parents=True)
         self.user_home = tmp_path / "user"
         self.user_home.mkdir()
         monkeypatch.setenv("HOME", str(self.user_home))
@@ -63,14 +63,18 @@ class Host:
         self.platform = platform
         self.unit_dir = tmp_path / ("LaunchAgents" if platform == "launchd" else "systemd-user")
         self.bin_dir = self.home / "bin"
+        # The pre-adopt install (a uv tool environment) the legacy unit and links name.
+        self.uv_tool = tmp_path / "uv-tool" / "beadhive" / "bin"
+        self.uv_tool.mkdir(parents=True)
+        for name in NAMES:
+            (self.uv_tool / name).write_text(f"#!/bin/sh\n# uv tool {name}\n")
         self.local_bin = self.user_home / ".local" / "bin"
         self.key = host_daemon.DaemonKey("uid:1234", str(self.home.resolve()), "host-1")
-        self.commands = Commands(
-            {
-                ("loginctl", "show-user", "1234", "-p", "Linger", "--value"): (0, "yes\n", ""),
-                ("systemctl", "--user", "show-environment"): (0, "HOME=/x\n", ""),
-            }
-        )
+        self.commands_answers = {
+            ("loginctl", "show-user", "1234", "-p", "Linger", "--value"): (0, "yes\n", ""),
+            ("systemctl", "--user", "show-environment"): (0, "HOME=/x\n", ""),
+        }
+        self.commands = Commands(dict(self.commands_answers))
         self.frame = False
         self.staged: list[str] = []
         self.launched: list[tuple[str, tuple[str, ...]]] = []
@@ -84,7 +88,7 @@ class Host:
             "run": self.commands,
             "launcher": launcher,
             "unit_bin_dir": bin_dir,
-            "daemon_binary": binary or "/opt/uv-tool/beadhive/bin/bh-host-daemon",
+            "daemon_binary": binary or str(self.uv_tool / "bh-host-daemon"),
         }
         if self.platform == "launchd":
             return daemon_platform.LaunchAgentSupervisorBackend(agent_dir=self.unit_dir, **common)
@@ -147,7 +151,7 @@ class Host:
         self.backend().install(self.key)
         self.local_bin.mkdir(parents=True)
         for name in ("bh", "bh-mcp", "bh-host-daemon"):
-            os.symlink(f"/opt/uv-tool/beadhive/bin/{name}", self.local_bin / name)
+            os.symlink(str(self.uv_tool / name), self.local_bin / name)
         self.bin_dir.mkdir()
         (self.bin_dir / "bh").write_bytes(b"standalone shim")
 
@@ -281,9 +285,7 @@ def test_adopt_then_unadopt_round_trips_units_and_links(host):
     assert (host.bin_dir / "bh.pre-adopt").read_bytes() == b"standalone shim"
     for name in ("bh", "bh-mcp", "bh-host-daemon"):
         assert os.readlink(host.local_bin / name) == str(host.bin_dir / name)
-        assert os.readlink(host.local_bin / f"{name}.pre-adopt") == (
-            f"/opt/uv-tool/beadhive/bin/{name}"
-        )
+        assert os.readlink(host.local_bin / f"{name}.pre-adopt") == str(host.uv_tool / name)
     # Only the links that existed are re-pointed in ~/.local/bin.
     assert not os.path.lexists(host.local_bin / "beadlog")
     data = host.unit_path().read_bytes()
@@ -423,18 +425,45 @@ def test_adopt_uses_an_existing_current_without_staging(host):
     ).read_bytes()
 
 
-def test_adopt_keeps_a_replaced_launcher_as_previous(host):
+def test_adopt_keeps_an_existing_launcher(host):
     host.stage(VERSION)
     os.symlink(f"releases/{VERSION}", host.home / "current")
     (host.home / "launcher").mkdir()
     (host.home / "launcher" / "bh-host-launch").write_bytes(b"older launcher")
 
+    result = _adopt(host)
+
+    assert (host.home / "launcher" / "bh-host-launch").read_bytes() == b"older launcher"
+    assert not (host.home / "launcher" / "bh-host-launch.previous").exists()
+    assert any("kept as it is" in note for note in result.notes)
+
+
+def test_adopt_repair_never_undoes_a_launcher_restore(host):
+    from beadhive import host_runtime_launcher
+
+    host.legacy()
     _adopt(host)
+    launcher = host.home / "launcher" / "bh-host-launch"
+    previous = host.home / "launcher" / "bh-host-launch.previous"
+    previous.write_bytes(b"the launcher before a bad promotion")
+    launcher.write_bytes(b"a bad promoted launcher")
 
-    assert (host.home / "launcher" / "bh-host-launch.previous").read_bytes() == b"older launcher"
+    host_runtime_launcher.restore(host.home)
+    assert launcher.read_bytes() == b"the launcher before a bad promotion"
+    _overwrite_like_an_older_bh(host)
+    _adopt(host)  # the repair doctor recommends
+
+    assert launcher.read_bytes() == b"the launcher before a bad promotion"
+    assert host_runtime_adopt.unit_warnings(host.home) == []
 
 
-# ---------------------------------------------------------------- doctor and repair
+def test_launcher_install_rechecks_the_pointer_under_the_lock(host):
+    host.stage(VERSION)
+    host.stage("0.45.1")
+    os.symlink("releases/0.45.1", host.home / "current")
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="moved while adopting"):
+        host_runtime_adopt.install_launcher(host.home, VERSION)
+    assert not (host.home / "launcher" / "bh-host-launch").exists()
 
 
 def _overwrite_like_an_older_bh(h: Host) -> None:
@@ -515,7 +544,7 @@ def test_launchd_fronted_stop_boots_out_and_start_bootstraps(tmp_path, monkeypat
     h.commands.calls.clear()
     backend.start(h.key)
     bootstrap = ("launchctl", "bootstrap", "gui/1234", path)
-    kickstart = ("launchctl", "kickstart", "-k", target)
+    kickstart = ("launchctl", "kickstart", target)  # no -k right after a fresh bootstrap
     assert h.commands.calls.index(bootstrap) < h.commands.calls.index(kickstart)
 
 
@@ -614,3 +643,265 @@ def test_round_trip_with_the_real_first_pointer(host, monkeypatch):
 
     host_runtime_adopt.unadopt(host.home, host.seams())
     assert host.picture() == before
+
+
+# ---------------------------------------------------------------- interrupted adopt (bounce 1)
+
+
+class Faults:
+    """Fails the *fail_at*-th write adopt makes (``None``: count only)."""
+
+    def __init__(self, fail_at: int | None = None):
+        self.n = 0
+        self.fail_at = fail_at
+
+    def tick(self, what: str) -> None:
+        self.n += 1
+        if self.n == self.fail_at:
+            raise OSError(f"injected failure #{self.n} at {what}")
+
+
+_WRITES = (
+    (os, "rename"),
+    (os, "replace"),
+    (os, "symlink"),
+    (os, "unlink"),
+    (shutil, "copy"),
+    (shutil, "copy2"),
+    (Path, "mkdir"),
+    (Path, "write_bytes"),
+    (Path, "write_text"),
+    (Path, "unlink"),
+)
+
+_MUTATING = {"daemon-reload", "enable", "try-restart", "bootstrap", "bootout", "kickstart"}
+
+
+def _faulty(monkeypatch, h: Host, faults: Faults):
+    for owner, name in _WRITES:
+        original = getattr(owner, name)
+
+        def wrapper(*args, _original=original, _name=name, **kwargs):
+            faults.tick(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, wrapper)
+    plain = h.commands
+
+    class Failing(Commands):
+        def __call__(self, argv, *, timeout: float = 5.0):
+            if set(argv) & _MUTATING:
+                faults.tick(" ".join(argv))
+            return plain(argv, timeout=timeout)
+
+    h.commands = Failing()
+
+
+def _normal(h: Host, picture: dict[str, object]) -> dict[str, object]:
+    root = str(h.root)
+    unit = daemon_supervisor.service_name(h.key)  # keyed on BH_HOME, so per host
+
+    def norm(value):
+        if isinstance(value, tuple):
+            return tuple(norm(v) for v in value)
+        if isinstance(value, bytes):
+            return value.replace(root.encode(), b"<root>").replace(unit.encode(), b"<unit>")
+        if isinstance(value, str):
+            return value.replace(root, "<root>").replace(unit, "<unit>")
+        return value
+
+    return {norm(k): norm(v) for k, v in picture.items()}
+
+
+def _interrupted(tmp_path, monkeypatch, platform: str, n: int | None, tag: str):
+    h = Host(tmp_path / f"{tag}-{n}", monkeypatch, platform)
+    h.legacy()
+    before = h.picture()
+    faults = Faults(n)
+    with monkeypatch.context() as patched:
+        _faulty(patched, h, faults)
+        failed = None
+        try:
+            _adopt(h)
+        except (OSError, host_runtime_adopt.AdoptRefused, daemon_supervisor.SupervisorError) as exc:
+            failed = exc
+    h.commands = Commands(h.commands_answers)
+    return h, before, faults, failed
+
+
+@pytest.mark.parametrize("platform", ["systemd", "launchd"])
+def test_an_adopt_interrupted_at_any_write_is_finished_or_undone_exactly(
+    tmp_path, monkeypatch, platform
+):
+    ref, _before, counted, failed = _interrupted(tmp_path, monkeypatch, platform, None, "ref")
+    assert failed is None and counted.n > 10
+    adopted = _normal(ref, ref.picture())
+
+    for n in range(1, counted.n + 1):
+        # (a) re-run adopt: the same adopted tree, then unadopt: the pre-adopt tree exactly.
+        h, before, _faults, failed = _interrupted(tmp_path, monkeypatch, platform, n, "rerun")
+        assert failed is not None, n
+        _adopt(h)
+        assert _normal(h, h.picture()) == adopted, (n, failed)
+        host_runtime_adopt.unadopt(h.home, h.seams())
+        assert h.picture() == before, (n, failed)
+
+        # (b) unadopt straight after the interruption: the pre-adopt tree exactly.
+        h, before, _faults, failed = _interrupted(tmp_path, monkeypatch, platform, n, "undo")
+        host_runtime_adopt.unadopt(h.home, h.seams())
+        assert h.picture() == before, (n, failed)
+
+
+def test_interrupted_move_aside_keeps_a_symlink_original(host):
+    """The record names the aside, the move never happened: the re-run moves it now."""
+    host.legacy()
+    host.stage(VERSION)
+    os.symlink(f"releases/{VERSION}", host.home / "current")
+    path = host.local_bin / "bh"
+    record = {
+        "format": 1,
+        "adopted_at": "2026-12-06T00:00:00Z",
+        "release": VERSION,
+        "bin_dir": str(host.bin_dir),
+        "local_bin": str(host.local_bin),
+        "launcher": str(host.home / "launcher" / "bh-host-launch"),
+        "unit": None,
+        "links": [
+            {"path": str(path), "target": str(host.bin_dir / "bh"), "aside": f"{path}.pre-adopt"},
+            {
+                "path": str(host.bin_dir / "bh"),
+                "target": str(host.home / "current" / "bin" / "bh"),
+                "aside": str(host.bin_dir / "bh.pre-adopt"),
+            },
+        ],
+        "created_bin_dir": False,
+    }
+    (host.home / "adopt").mkdir()
+    (host.home / "adopt" / "adopt.json").write_text(json.dumps(record))
+    before = host.picture()
+
+    _adopt(host)
+
+    assert os.readlink(f"{path}.pre-adopt") == str(host.uv_tool / "bh")
+    assert (host.bin_dir / "bh.pre-adopt").read_bytes() == b"standalone shim"
+    host_runtime_adopt.unadopt(host.home, host.seams())
+    assert host.picture() == before
+
+
+# ---------------------------------------------------------------- repair reloads (bounce 2)
+
+
+def test_a_repair_reloads_and_restarts_after_a_failed_reload(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "systemd")
+    h.legacy()
+    reload = ("systemctl", "--user", "daemon-reload")
+    h.commands.answers[reload] = (1, "", "reload failed")
+    with pytest.raises(daemon_supervisor.SupervisorError, match="reload failed"):
+        _adopt(h)
+    assert daemon_platform.unit_launcher_fronted(h.unit_path(), h.unit_path().read_bytes())
+
+    del h.commands.answers[reload]
+    h.commands.calls.clear()
+    _adopt(h)
+
+    unit = h.unit_path().name
+    assert reload in h.commands.calls
+    assert ("systemctl", "--user", "try-restart", unit) in h.commands.calls
+    record = json.loads((h.home / "adopt" / "adopt.json").read_text())
+    assert record["applied"] is True
+
+
+def test_launchd_repair_reloads_an_unchanged_agent(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "launchd")
+    _adopt(h)
+    h.commands.calls.clear()
+    _adopt(h)
+    path = str(h.unit_path())
+    assert ("launchctl", "bootout", "gui/1234", path) in h.commands.calls
+    assert ("launchctl", "bootstrap", "gui/1234", path) in h.commands.calls
+
+
+def test_a_fronted_agent_drops_a_kept_program_key(tmp_path, monkeypatch):
+    h = Host(tmp_path, monkeypatch, "launchd")
+    h.backend().install(h.key)
+    payload = plistlib.loads(h.unit_path().read_bytes())
+    payload["Program"] = "/opt/old/bh-host-daemon"
+    h.unit_path().write_bytes(plistlib.dumps(payload))
+
+    _adopt(h)
+
+    adopted = plistlib.loads(h.unit_path().read_bytes())
+    assert "Program" not in adopted
+    assert adopted["ProgramArguments"] == [str(h.home / "launcher" / "bh-host-launch")]
+
+
+# ---------------------------------------------------------------- unadopt preconditions (5, 6)
+
+
+def test_unadopt_refuses_when_the_pre_adopt_program_is_gone_unless_forced(host):
+    host.legacy()
+    before = host.picture()
+    _adopt(host)
+    (host.uv_tool / "bh-host-daemon").unlink()
+    adopted = host.picture()
+
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="bh-host-daemon") as refused:
+        host_runtime_adopt.unadopt(host.home, host.seams())
+    assert "--force" in str(refused.value)
+    assert host.picture() == adopted  # nothing written
+
+    result = host_runtime_adopt.unadopt(host.home, host.seams(), force=True)
+    assert host.picture() == before
+    assert any("missing" in note for note in result.notes)
+
+
+def test_unadopt_refuses_when_a_link_target_is_gone(host):
+    host.legacy()
+    _adopt(host)
+    (host.uv_tool / "bh-mcp").unlink()
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="bh-mcp"):
+        host_runtime_adopt.unadopt(host.home, host.seams())
+
+
+def test_unadopt_refuses_a_missing_backup_by_name(host):
+    host.legacy()
+    _adopt(host)
+    record = json.loads((host.home / "adopt" / "adopt.json").read_text())
+    Path(record["unit"]["backup"]).unlink()
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="backup .* is missing"):
+        host_runtime_adopt.unadopt(host.home, host.seams(), force=True)
+
+
+def test_unadopt_restores_the_unit_before_the_links(host, monkeypatch):
+    host.legacy()
+    _adopt(host)
+    order: list[str] = []
+    real_link = host_runtime_adopt._unadopt_link
+    monkeypatch.setattr(
+        host_runtime_adopt,
+        "_unadopt_link",
+        lambda entry, notes: (order.append("link"), real_link(entry, notes)),
+    )
+    backend = host.backend()
+    real_apply = backend.apply_unit
+
+    def apply_unit(key, content, *, force=False):
+        order.append("unit")
+        return real_apply(key, content, force=force)
+
+    backend.apply_unit = apply_unit
+    seams = host.seams()
+    seams.backend = lambda launcher, bin_dir: backend
+    host_runtime_adopt.unadopt(host.home, seams)
+    assert order[0] == "unit" and set(order[1:]) == {"link"}
+
+
+def test_cli_unadopt_force_flag(host, monkeypatch):
+    host.legacy()
+    _adopt(host)
+    (host.uv_tool / "bh-host-daemon").unlink()
+    monkeypatch.setattr(host_runtime_adopt, "default_seams", lambda home, wheel=None: host.seams())
+    refused = CliRunner().invoke(host_cli.app, ["runtime", "unadopt"])
+    assert refused.exit_code == 1 and "--force" in refused.output
+    forced = CliRunner().invoke(host_cli.app, ["runtime", "unadopt", "--force", "--json"])
+    assert forced.exit_code == 0, forced.output

@@ -11953,12 +11953,22 @@
       "constraints": {
         "hq_write": false,
         "interactive": false,
-        "override_parameters": [],
+        "override_parameters": [
+          "force"
+        ],
         "secret_material": false
       },
       "kind": "action",
       "name": "host.runtime.unadopt",
       "parameters": [
+        {
+          "name": "force",
+          "privilege": "privileged-override",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
         {
           "name": "as_json",
           "privilege": "inherited",
@@ -11988,6 +11998,7 @@
           },
           "parameter_map": {},
           "parameters": [
+            "force",
             "as_json"
           ],
           "path": "host runtime unadopt",

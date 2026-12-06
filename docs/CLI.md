@@ -156,9 +156,11 @@ bh host runtime adopt [--allow-unverified-launcher] [--wheel W] [--json]
                               Restart=always / KeepAlive: true; idempotent (repairs a unit an
                               older bh overwrote); a frame refuses until per-artifact catalog
                               rows exist; exit 0 adopted, 1 refused (HOST-RUNTIME.md#adoption)
-bh host runtime unadopt [--json]
-                              restore the pre-adopt daemon unit and links exactly; keeps
-                              current, releases/ and launcher/; exit 0 done, 1 refused
+bh host runtime unadopt [--force] [--json]
+                              restore the pre-adopt daemon unit and links exactly; refuses,
+                              naming them, when the pre-adopt unit's program or a link target
+                              is gone (--force restores anyway); keeps current, releases/ and
+                              launcher/; exit 0 done, 1 refused
 bh sync                       build/refresh the hub, the cross-hive aggregate (HUB.md)
 bh role [name]                launch claude in a seat role
 bh report <hive> <title>      file intake into a hive we own (REPORT-CHANNEL.md)
