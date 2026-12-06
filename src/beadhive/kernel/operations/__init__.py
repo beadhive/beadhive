@@ -187,6 +187,7 @@ host frame-retire|action:string:r,frame_id:string:r,expected:string:o,expected_h
 host release-upgrade|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_epoch:integer:o,expected_release:string:o,expected_config_head:string:o,release_id:string:o,release_digest:string:o,profile:string:o,config_revision:string:o,expires_at:number:o,plan_sha256:string:o,operator_key:string:o,confirm:boolean:o,operator_settings:string:o,frame_address:string:o,password_stdin:boolean:o,target_route:string:o
 host release-check|release:string:r,digest:string:o,as_json:boolean:o
 host rm|host_id:string:r,dry_run:boolean:o,confirm:boolean:o,force:boolean:o
+host runtime adopt|allow_unverified_launcher:boolean:o,wheel:string:o,as_json:boolean:o
 host runtime confirm|nonce:string:o,state:string:o,as_json:boolean:o
 host runtime launcher-restore|as_json:boolean:o
 host runtime prune|dry_run:boolean:o,reference_release:array:o,as_json:boolean:o
@@ -194,6 +195,7 @@ host runtime rollback|reason:string:o,check_timeout:integer:o,nonce:string:o,sta
 host runtime stage|version:string:r,extra:array:o,wheel:string:o,as_json:boolean:o
 host runtime status|as_json:boolean:o
 host runtime switch|version:string:r,nonce:string:o,state:string:o,as_json:boolean:o
+host runtime unadopt|as_json:boolean:o
 host show|host_id:string:r,as_json:boolean:o
 hq bd|
 hq authority|action:string:r,record:string:o,frame:string:o,public_key:string:o,generation:string:o,expected:string:o,operator_key:string:o,interpreter:string:o,confirm_server_custody:boolean:o,server_root:string:o,socket_path:string:o,policy_digest:string:o,role:string:o,holder_id:string:o,duration:integer:o,client_interpreter:string:o,confirm:boolean:o,operator_settings:string:o,max_duration:string:o,min_remaining:string:o,spec:string:o,allow_downgrade:boolean:o,allow_unknown_readers:boolean:o,plan_sha256:string:o,verb:string:o,plan:boolean:o,manifest:string:o

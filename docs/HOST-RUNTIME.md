@@ -45,6 +45,10 @@ $BH_HOME/
     bh-host-launch           the daemon unit's program
     bh-host-launch.previous  the launcher it replaced
     promoted                 nonce of the switch whose launcher is installed (no newline)
+  bin/                       the default <bin>
+  adopt/                     written by adopt only (Python); see Adoption
+    adopt.json               what adopt changed outside releases/ and launcher/
+    units/<unit file>        the daemon unit as it was before adopt
 <bin>/<name> -> $BH_HOME/current/bin/<name>
 ```
 
@@ -72,7 +76,11 @@ following a symlink), so a planted symlink at a temporary's name never carries a
   build in place, write the seal last, remove the marker. A directory with `<v>.installing` and no
   seal is an interrupted build.
 - The install writes everything in the directory, including `bin/` entry points and bytecode,
-  before it writes the seal. After the seal, nothing in the directory changes.
+  before it writes the seal. After the seal, nothing in the directory changes, with **one
+  exception**: `adopt --allow-unverified-launcher` on a non-frame host rewrites the seal of the
+  release it adopts with `allow_unverified_launcher: true` and every other field unchanged
+  (under `<v>.lock`, atomically, like the stage's own write; [Adoption](#adoption)). The seal is
+  not part of the measured digest.
 
 ### `current` and `previous`
 
@@ -392,7 +400,7 @@ the launcher bootstrap never does.
 ## The launcher
 
 `$BH_HOME/launcher/bh-host-launch` with no subcommand (or `--` followed by arguments for the
-daemon) is the daemon unit's program (`adopt`, `bh-2x5kma`, writes the unit). It runs the
+daemon) is the daemon unit's program (`adopt` writes the unit; [Adoption](#adoption)). It runs the
 daemon of a release, `releases/<v>/bin/bh-host-daemon`, never a payload of its own, and takes
 that release's `.inuse` shared, kept across the `exec` or the spawn.
 
@@ -661,6 +669,79 @@ writes no marker. It refuses, writing nothing, when there is no `.previous` regu
 `launcher/` is not a real directory, or `switch.lock` stays held for 30 s. It writes nothing
 outside `launcher/`, except creating the empty `switch.lock` if no writer has yet.
 
+## Adoption
+
+`bh host runtime adopt` (Python, `bh-2x5kma`; ADR "Migration from today's layout") moves a host
+onto the release pointer, and `bh host runtime unadopt` reverses it. Non-frame hosts only for
+now. Each step of `adopt` is idempotent, so running it again repairs a host whose daemon unit an
+older binary overwrote.
+
+1. **Refusals, before anything is written.** On a **frame** (`host.frame_id` set; a host config
+   that cannot be read counts as one), adopt refuses unless `current`'s seal says
+   `artifact_verified: true`, and the refusal names the prerequisite: per-artifact catalog rows
+   (`hq_release_artifact`, ADR Decision 10, follow-up D14). Today every seal is unverified, so
+   every frame refuses, and `--allow-unverified-launcher` is refused on a frame too. Any host
+   refuses an unreadable or unconfirmed (`pending`, `held`) switch and a `current` that is not a
+   `releases/<v>` link.
+2. **The release.** `current`'s release when there is one. Otherwise the running version: it is
+   staged (a no-op when already sealed) and made the first pointer by `bh-host-launch switch`,
+   whose launcher bootstrap installs the launcher (Python never writes `current`). A seal that
+   fails the launcher rule (`artifact_verified: false`) needs `--allow-unverified-launcher`,
+   which is recorded in that seal (`allow_unverified_launcher: true`, the one seal rewrite);
+   without it adopt refuses before the first pointer exists.
+3. **The launcher.** Under `switch.lock`, `launcher/bh-host-launch` is made byte-equal to the
+   release's `bin/bh`; a different launcher there is kept as `bh-host-launch.previous` first.
+   Adopt writes nothing else in `launcher/` (no `promoted` marker).
+4. **Links.** For every entry point the release has, `<bin>/<name>` becomes a link to
+   `$BH_HOME/current/bin/<name>`, and every `~/.local/bin/<name>` that exists is re-pointed to
+   `<bin>/<name>` (names that do not exist there are not created). Whatever was at either
+   path, a real standalone shim included, is moved aside as `<name>.pre-adopt`; adopt refuses
+   rather than overwrite an existing `.pre-adopt`.
+5. **The daemon unit.** The installed unit is copied to `adopt/units/` (once: a repair keeps the
+   first backup), then the unit is rendered to run `$BH_HOME/launcher/bh-host-launch` with
+   `BH_UNIT_BIN_DIR` = `<bin>` and an **unconditional restart**: systemd `Restart=always`,
+   launchd `KeepAlive: true` (ADR Decision 4). After the health gate's own rollback the daemon
+   exits 75 and the launcher may end by `SIGTERM`, which systemd counts as a clean stop, so
+   `Restart=on-failure` or launchd `SuccessfulExit: false` would leave the host without a
+   daemon. Installing the changed unit restarts the daemon once. Operator-set environment and
+   unit content are kept as `bh host daemon install` keeps them.
+
+Each change outside `releases/` and `launcher/` is written to `adopt/adopt.json` **before** it is
+made, so `unadopt` also reverses an adopt that stopped half way.
+
+**The install verb refuses a launcher-fronted unit.** A daemon unit whose program is named
+`bh-host-launch` is launcher-fronted; `bh host daemon install` refuses to overwrite it (exit 1,
+nothing written) and points at `adopt` (repair) and `unadopt`. An **older** binary's install verb
+cannot know this and overwrites the unit; `bh doctor` then warns that the adopted host's unit no
+longer runs the launcher (or no longer restarts unconditionally, or is missing), and `adopt`
+repairs it. On launchd, `KeepAlive: true` restarts a job that was merely signalled, so
+`bh host daemon stop` boots a launcher-fronted agent out and `start` bootstraps it again before
+the kickstart.
+
+**`unadopt`** puts every link back (the link adopt made is removed and its `.pre-adopt` renamed
+over it), removes `<bin>` if adopt created it and it is empty, then restores the daemon unit
+**exactly** from its backup (reloading and restarting it), or removes the unit when there was
+none before adopt, and deletes `adopt/`. A link or unit a human changed since adopt is left as
+it is and reported. It keeps `current`, `releases/` and `launcher/`; `adopt` re-adopts. It is
+also the way out when the launcher itself cannot start (with `launcher-restore`).
+
+`adopt/adopt.json` is read and written only by Python (`beadhive.host_runtime_adopt`):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `format` | `1` | Any other value is refused by `adopt`, `unadopt` and `bh doctor` (fail closed). |
+| `adopted_at` | timestamp | When the first adopt ran. |
+| `release` | version | The release adopted (`current`'s at the last adopt). |
+| `bin_dir`, `local_bin` | path | `<bin>` and `~/.local/bin` as the first adopt chose them. |
+| `created_bin_dir` | boolean | Whether adopt created `<bin>`. |
+| `launcher` | path | The program the unit runs. |
+| `unit` | object or `null` | `backend`, `path` and `backup` (`null`: no unit existed before adopt). |
+| `links` | array | Each link adopt made: `path`, `target`, and `aside` (the `.pre-adopt` path, or `null`). |
+
+Not done by adopt yet: the ADR's step 4 (retiring the beat, renew and conformance timers for the
+in-process evidence loops), because those loops are deferred (`bh-nnh6f9`) and only frames run
+the timers; re-rendering dispatch units and the development Frame Bridge unit.
+
 ## Operator verbs
 
 `bh host runtime` (sub-epic A, `bh-vukgy5`) is the operator surface. All of it acts on the
@@ -672,6 +753,8 @@ invoking account's `$BH_HOME` and needs no `sudo`.
 | `status [--json]` | Reads the state through the Python reader; a record that needs a repair is repaired by `bh-host-launch reconcile` first. Then runs `bh-host-launch status`. |
 | `switch <v>`, `confirm`, `rollback`, `prune` | Run the `bh-host-launch` subcommand of the same name with the caller's options (`--nonce`, `--state`, `--reason`, `--check-timeout`, `--dry-run`, `--reference-release`, `--json`). |
 | `launcher-restore [--json]` | Python. Puts `launcher/bh-host-launch.previous` back ([above](#launcher-restore)); exit 0 restored, 1 refused. |
+| `adopt [--allow-unverified-launcher] [--wheel W] [--json]` | Python. Moves the host onto the pointer ([Adoption](#adoption)); exit 0 adopted (or repaired), 1 refused. |
+| `unadopt [--json]` | Python. Reverses `adopt`; exit 0 done or nothing to do, 1 refused. |
 
 The five wrappers decide nothing and write nothing: they find the program by the bootstrap rule
 above (the launcher, else once the `bin/bh` of `current`'s release or of the switch target),

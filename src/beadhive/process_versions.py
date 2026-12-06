@@ -312,6 +312,9 @@ def release_of(program: str) -> str | None:
     path = Path(program)
     if not path.is_absolute():
         return None
+    if path.name == "bh-host-launch" and path.parent.name == "launcher":
+        # A launcher-fronted unit (bh host runtime adopt) runs the release `current` names.
+        path = path.parent.parent / "current" / "bin" / "bh"
     if not path.name.startswith("python"):
         try:
             path = Path(os.path.realpath(path))

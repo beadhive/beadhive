@@ -61,7 +61,7 @@
       "id": "urn:beadhive:wire-catalog:cli-projections:1",
       "kind": "catalog",
       "path": "artifacts/cli-projections-v1.json",
-      "sha256": "sha256:d3e7f78710ab534f08660a9d69e0f51503c12c45122833417c0d859e3cf78de4",
+      "sha256": "sha256:67515de42648d9e2b18be92bad42846e083aa2e20e30c405070f8ebf54c9e34d",
       "source_owner": "beadhive.transport_inventory.document",
       "version": 2
     },
@@ -152,7 +152,7 @@
       "id": "urn:beadhive:wire-catalog:operations:1",
       "kind": "catalog",
       "path": "artifacts/operation-catalog-v1.json",
-      "sha256": "sha256:221a8f3f308b4173328e20721469bf93aa52692335651a6a236d362227a0552d",
+      "sha256": "sha256:604582d71bd42473f1862ef80983136c80b7611584a35d0fcee1b42a4e0cd402",
       "source_owner": "beadhive.kernel.operations.document",
       "version": 2
     },

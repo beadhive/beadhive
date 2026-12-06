@@ -103,8 +103,9 @@ def test_assembled_tree_is_entirely_catalog_derived_and_idempotent() -> None:
     # then `backfill decide` and `backfill view decisions` (bh-2sicb, wire 2.30.0), then
     # `host release-check` (bh-vw6x2, wire 2.37.0), then `hq publish-registration`
     # (bh-8nla1l, wire 2.38.0), then the six `host runtime` verbs (bh-vukgy5), then
-    # `host runtime launcher-restore` (bh-luz16s, wire 2.41.0)
-    assert len(declarations) == 318
+    # `host runtime launcher-restore` (bh-luz16s, wire 2.41.0), then `host runtime adopt` and
+    # `unadopt` (bh-2x5kma, wire 2.41.0)
+    assert len(declarations) == 320
     assert {
         "hq.beadyard",
         "hq.beadyard-adopt",
