@@ -1212,6 +1212,8 @@ def build_product_application(
     release_catalog_loop: Any = None,
     intake_discovery_loop: Any = None,
     host_runtime_components: Sequence[LifespanComponent] = (),
+    tenure_loop: Any = None,
+    sync_loop: Any = None,
 ) -> Starlette:
     """Assemble the installed daemon's current routes on the shared composition seam.
 
@@ -1353,6 +1355,14 @@ def build_product_application(
     if intake_discovery_loop is not None:
         # Opt-in external-issue discovery (bh-df64b): intake.external.discovery.enabled.
         product_components.append(intake_discovery_loop.component())
+    if tenure_loop is not None:
+        # The elected-tenure cache refresher (bh-ofszz): only on a SQL-HQ host with the cache
+        # on, built in `serve`. Commands read what it writes and never refresh it themselves.
+        product_components.append(tenure_loop.component())
+    if sync_loop is not None:
+        # The hive.sync loop (bh-midl0): only when some hive has auto-push or auto-pull on,
+        # built in `serve`. Verbs never wait on it unless they pass --await-sync.
+        product_components.append(sync_loop.component())
     # The control-record refresh and, during an unconfirmed switch, the health gate (bh-gb9kb7),
     # first in the list: the refresh (TELEMETRY phase) then starts before every other component.
     product_components[:0] = host_runtime_components
@@ -1774,6 +1784,32 @@ def _serve_load_inconclusive(
     return None if restart.requested else outcome.get("config")
 
 
+def _tenure_loop() -> Any:
+    """The elected-tenure cache refresher (trust-profiles ADR section 3, bh-ofszz) when this
+    host reads SQL HQ with ``hq.tenure_cache`` on; ``None`` otherwise. Never refuses startup:
+    without it commands fall back to one HQ read each."""
+    from .hq_tenure_refresh import TenureLoop, build_refresher
+
+    try:
+        refresher = build_refresher()
+    except Exception:  # noqa: BLE001 - the cache is an optimisation, never a startup gate
+        return None
+    return None if refresher is None else TenureLoop(refresher)
+
+
+def _sync_loop() -> Any:
+    """The ``hive.sync`` loop (trust-profiles ADR section 5, bh-midl0) when any registered hive
+    has auto-push or auto-pull on; ``None`` otherwise. Never refuses startup: without it state
+    moves only inside verbs, as before."""
+    from .hive_sync_loop import SyncLoopComponent, build_loop
+
+    try:
+        loop = build_loop()
+    except Exception:  # noqa: BLE001 - background sync is never a startup gate
+        return None
+    return None if loop is None else SyncLoopComponent(loop)
+
+
 def serve(
     *,
     state_broker_factory: Callable[..., Any],
@@ -1830,7 +1866,7 @@ def serve(
     budget = settings.shutdown.graceful_seconds if shutdown_budget is None else shutdown_budget
     if not 0 < budget < float("inf"):
         raise ListenerConfigurationError("shutdown budget must be finite and greater than zero")
-    loops: tuple[Any, Any, Any] = (None, None, None)
+    loops: tuple[Any, Any, Any, Any, Any] = (None, None, None, None, None)
     if load_failure is None:
         loops = _loops(settings, raw_config)
     key = DaemonKey.current()
@@ -1874,7 +1910,7 @@ def serve(
             singleton.refresh()
             loops = _loops(settings, raw_config)
             context = _switch_context(home)
-        failover_loop, release_catalog_loop, intake_discovery_loop = loops
+        failover_loop, release_catalog_loop, intake_discovery_loop, tenure_loop, sync_loop = loops
         # Lazy so importing/running ordinary CLI and stdio paths remains daemon-independent.
         import uvicorn
 
@@ -1902,6 +1938,8 @@ def serve(
             release_catalog_loop=release_catalog_loop,
             intake_discovery_loop=intake_discovery_loop,
             host_runtime_components=_runtime_components(singleton, home=home, gate=gate),
+            tenure_loop=tenure_loop,
+            sync_loop=sync_loop,
         )
         if failover_loop is not None:
             application.state.director_failover = failover_loop
@@ -1930,9 +1968,13 @@ def _exit_if_restart(restart: _Restart) -> None:
         raise SystemExit(EXIT_RESTART)
 
 
-def _loops(settings: HostDaemonConfig, raw_config: dict | None) -> tuple[Any, Any, Any]:
+def _loops(settings: HostDaemonConfig, raw_config: dict | None) -> tuple[Any, Any, Any, Any, Any]:
+    """The opt-in product loops. Built only once the full config has loaded: a
+    ``load-inconclusive`` daemon runs none of them."""
     failover_loop = _failover_loop(settings, raw_config)
     # Programmatic callers that pass typed settings carry no HQ config section: nothing to run.
     release_catalog_loop = _release_catalog_loop(raw_config or {})
     intake_discovery_loop = _intake_discovery_loop(raw_config or {})
-    return failover_loop, release_catalog_loop, intake_discovery_loop
+    tenure_loop = _tenure_loop()
+    sync_loop = _sync_loop()
+    return failover_loop, release_catalog_loop, intake_discovery_loop, tenure_loop, sync_loop

@@ -303,8 +303,9 @@ def test_every_projection_declares_granularity_progress_and_interactivity() -> N
     # then `backfill decide` and `backfill view decisions` (bh-2sicb), then
     # `host release-check` (bh-vw6x2), then `hq publish-registration` (bh-8nla1l), then the
     # six `host runtime` verbs (bh-vukgy5), then `host runtime launcher-restore` (bh-luz16s),
-    # then `host runtime adopt` and `unadopt` (bh-2x5kma)
-    assert len(cli) == 320
+    # then `host runtime adopt` and `unadopt` (bh-2x5kma), then `work close`, `hq why` and
+    # `hive frames` (bh-sfp9o, wire 2.42.0)
+    assert len(cli) == 323
     assert {
         "hq beadyard",
         "hq beadyard-adopt",
@@ -657,7 +658,7 @@ def test_convention_8_scans_every_live_description_probe_and_test_filename() -> 
     scanned = {**cli_texts, **mcp_texts, **filename_texts}
 
     # Core catalog and package manifests are the two explicit CLI authorities.
-    assert len(cli_texts) == (320 - len(GROUP_DEFAULT_COMMANDS) + len(MANIFEST_CLI_COMMANDS)) * 2
+    assert len(cli_texts) == (323 - len(GROUP_DEFAULT_COMMANDS) + len(MANIFEST_CLI_COMMANDS)) * 2
     assert {"cli:host eligible:help", "cli:host eligible:docstring"} <= cli_texts.keys()
     assert mcp_counts == {"tools": 10, "resources": 21, "probes": 1}
     assert len(filename_texts) == len(test_files) > 0

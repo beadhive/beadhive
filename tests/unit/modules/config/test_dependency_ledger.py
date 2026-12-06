@@ -77,7 +77,9 @@ def test_dependency_ledger_records_indirect_adapter_patch_points_exactly(built):
     points = ledger["current"]["config_patch_points"]
 
     assert ledger["schema_version"] == 2
-    assert ledger["current"]["config_patch_point_count"] == 371
+    # + 18 from the trust-profiles container's tests (bh-sfp9o, merged with main in bh-sfp9o.6),
+    # + 17 from the host runtime B container's tests (bh-7r6859, merged with main in bh-7r6859.6).
+    assert ledger["current"]["config_patch_point_count"] == 389
     provisioning_patches = {
         (point["line"], point["target"], point["facade_target"], point["kind"])
         for point in points

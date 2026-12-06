@@ -1662,6 +1662,50 @@ def _render_authority_expiry(d: dict) -> None:
         typer.echo(f"    authority mode: {d['mode']}")
 
 
+def _data_trust_profile(cfg) -> dict:
+    """The fleet trust profile: the effective profile and every override on one line, and the
+    effective admission rule (trust-profiles ADR section 2, bh-bc2rj, bh-sfp9o.4)."""
+    from . import hq_authority_enforce, hq_trust_profile
+
+    try:
+        profile = hq_authority_enforce.trust_profile(cfg)
+    except Exception as exc:  # noqa: BLE001 - doctor reports, never raises
+        return {"level": "warn", "line": f"trust profile unreadable: {exc}", "notes": []}
+    return hq_trust_profile.doctor_data(profile)
+
+
+def _render_trust_profile(d: dict) -> None:
+    typer.echo("\n# HQ trust profile")
+    glyph = "⚠ WARN" if d["level"] == "warn" else "✓"
+    typer.echo(f"  {glyph} {d['line']}")
+    if d.get("admission"):
+        typer.echo(f"    admission: {d['admission']}")
+    for note in d.get("notes", ()):
+        typer.echo(f"    {note}")
+
+
+def _data_write_policy(cfg) -> dict:
+    """The off-primary write policy per hive and its readiness warnings (trust-profiles ADR
+    section 4, bh-sxhnq)."""
+    from . import write_policy
+
+    try:
+        return write_policy.doctor_data(cfg)
+    except Exception as exc:  # noqa: BLE001 - doctor reports, never raises
+        return {"level": "warn", "error": f"write policy unreadable: {exc}", "hives": []}
+
+
+def _render_write_policy(d: dict) -> None:
+    from . import write_policy
+
+    typer.echo("\n# Write policy")
+    if d.get("error"):
+        typer.echo(f"  ⚠ WARN {d['error']}")
+        return
+    for line in write_policy.doctor_lines(d):
+        typer.echo(line)
+
+
 def _data_hq_route() -> dict:
     """This host's HQ route, hq-service-host mark and ``hq.sql`` status (bh-d9anb)."""
     from .hq_sql_guard import doctor_data
@@ -3786,6 +3830,8 @@ def _collect(cfg, *, full_seats: bool = False) -> dict:
         "host_daemon": _timed(timings, "host_daemon", _data_host_daemon, cfg),
         "group_auth": _timed(timings, "group_auth", _data_group_auth, cfg),
         "authority_expiry": _timed(timings, "authority_expiry", _data_authority_expiry),
+        "trust_profile": _timed(timings, "trust_profile", _data_trust_profile, cfg),
+        "write_policy": _timed(timings, "write_policy", _data_write_policy, cfg),
         "hq_route": _timed(timings, "hq_route", _data_hq_route),
         "mcp": _timed(timings, "mcp", _data_mcp, cfg),
         "harness_plugin": _timed(timings, "harness_plugin", _data_harness_plugin, cfg),
@@ -3930,7 +3976,7 @@ def doctor_payload(*, full_seats: bool = False) -> dict:
     ``seats``, ``intake_holds``, ``intake_reports``,
     ``install``, ``observability``, ``build_verify``, ``tracker_adapters``, ``link_coverage``,
     ``writer_fence``,
-    ``forward``, ``warnings``), plus
+    ``forward``, ``trust_profile``, ``write_policy``, ``warnings``), plus
     ``timings`` (section name -> milliseconds
     from a monotonic clock, plus ``total`` — bh-8nnh7, metadata for attributing doctor's cost,
     always present regardless of ``--json``/verbosity), under the ``schema_version`` / ``command``
@@ -4045,6 +4091,8 @@ def doctor(as_json: bool = False, verbose: bool = False, seats: bool = False):
     _render_host_daemon(data["host_daemon"])
     _render_group_auth(data["group_auth"])
     _render_authority_expiry(data["authority_expiry"])
+    _render_trust_profile(data["trust_profile"])
+    _render_write_policy(data["write_policy"])
     _render_hq_route(data["hq_route"])
     _render_mcp(data["mcp"])
     _render_harness_plugin(data["harness_plugin"])

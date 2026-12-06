@@ -1655,9 +1655,7 @@ def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     _guard_conventions(cfg, data, epic, main, action="dispatch")
     entry, target, branch = worktree.ensure(cfg, hive, bead=epic, kind="epic")
     _stamp(cfg, entry, target, actor)
-    from . import frame_eligibility
-
-    frame_eligibility.require_intake(hive, cfg=cfg, hive_dir=main)
+    guard.require_capability("claim", hive, cfg=cfg, hive_dir=main)
     res = bd_cli.routes(main).issue_claim(epic, actor=actor)
     if res.returncode != 0:
         raise typer.Exit(res.returncode)
@@ -1935,6 +1933,28 @@ def abandon(
     return work_lifecycle.abandon(bead, hive, rm)
 
 
+def close(
+    bead: str = _BEAD,
+    reason: str = typer.Option("", "--reason", help="close reason recorded on the bead"),
+    await_sync: bool = typer.Option(
+        False,
+        "--await-sync",
+        help="wait for the hive.sync flush that publishes this close (pushes now when the hive "
+        "has no auto-push)",
+    ),
+    await_timeout: int = typer.Option(
+        600, "--await-timeout", help="seconds --await-sync waits before exiting 1"
+    ),
+    as_: str = _AS,
+    hive: str = _HIVE,
+):
+    """Close a bead. With --await-sync, wait for the hive.sync flush that includes the close
+    (hive.sync, bh-midl0); with `close` in hive.sync.durable_verbs, push synchronously."""
+    from . import work_close
+
+    return work_close.close(bead, reason, await_sync, await_timeout, as_, hive)
+
+
 def backup(
     bead: str = typer.Argument("", metavar="<id>", help="bead id (omit with --reap/--from-hook)"),
     status: bool = typer.Option(
@@ -2127,6 +2147,7 @@ CLI_HANDLERS = {
     "work.merge": merge,
     "work.resume": resume,
     "work.abandon": abandon,
+    "work.close": close,
     "work.backup": backup,
     "work.validation.reindex": validation_reindex_cmd,
     "work.show": _bind_cli_handler(show, as_json="json_out"),
@@ -2203,6 +2224,7 @@ land = _CLI_CALLBACKS["work.land"]
 merge = _CLI_CALLBACKS["work.merge"]
 resume = _CLI_CALLBACKS["work.resume"]
 abandon = _CLI_CALLBACKS["work.abandon"]
+close = _CLI_CALLBACKS["work.close"]
 backup = _CLI_CALLBACKS["work.backup"]
 validation_reindex_cmd = _CLI_CALLBACKS["work.validation.reindex"]
 show = _CLI_CALLBACKS["work.show"]

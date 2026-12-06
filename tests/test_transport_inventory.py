@@ -67,8 +67,9 @@ def test_generated_cli_and_mcp_inventory_exactly_covers_the_catalog() -> None:
         # `backfill decide` and `backfill view decisions` (bh-2sicb), `host release-check`
         # (bh-vw6x2), `hq publish-registration` (bh-8nla1l), six `host runtime` verbs
         # (bh-vukgy5), `host runtime launcher-restore` (bh-luz16s), `host runtime adopt` and
-        # `unadopt` (bh-2x5kma)
-        "cli": 320,
+        # `unadopt` (bh-2x5kma), then `work close`, `hq why` and `hive frames` (bh-sfp9o, wire
+        # 2.42.0)
+        "cli": 323,
         "gateway": 36,
         "mcp-resource": 21,
         "mcp-tool": 10,

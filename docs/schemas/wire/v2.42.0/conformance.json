@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "release_version": "2.41.0",
+  "release_version": "2.42.0",
   "cases": [
     {
       "name": "factory-snapshot-valid",

@@ -118,6 +118,12 @@ bh label validate|sync|report|allowed|docs   registry ops (LABELS.md)
 bh backfill complexity|export|inspect|verify|apply   BeadLog backfill passes, archives and
                               plan apply (BACKFILL.md); backfill-complexity is the flat alias
 bh hq init|bd|intake          Factory HQ store + cross-hive views (HUB.md)
+bh hq why <hive>              which layer refused a write and the one command that fixes it (HQ.md)
+bh hq placement show|seed|place|release|check|policy
+                              the director placement CAS over a hive's placement row; dry
+                              run unless --confirm (design/hq-placement-runbook.md). Under
+                              the open/trusted trust profiles a frame self-places with
+                              `bh host lease adopt <hive>` instead (HQ.md#self-placement)
 bh hq publish-registration [--dry-run]
                               publish ONLY this host's registration to HQ (the fix
                               for an adopt refused bound_registration_required); no

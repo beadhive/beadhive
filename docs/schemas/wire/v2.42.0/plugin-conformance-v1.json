@@ -5,7 +5,7 @@
   "host": {
     "beadhive": "0.42.6",
     "plugin_kernel": "1.0.0",
-    "wire_release": "2.41.0"
+    "wire_release": "2.42.0"
   },
   "normalizers": {
     "error-text": "An error response's `error.message`, and its `error.data.fields.error` when that is a string, are <text>: errors match by `code` and `data.kind`, never by text (ADR Decision 9 rule 2), and the text is whatever git or the provider printed.",
@@ -103,7 +103,7 @@
               "host": {
                 "beadhive": "0.42.6",
                 "plugin_kernel": "1.0.0",
-                "wire_release": "2.41.0"
+                "wire_release": "2.42.0"
               },
               "plugin_id": "conformance-worktree-native",
               "protocol": "bh-plugin/1"
@@ -431,7 +431,7 @@
               "host": {
                 "beadhive": "0.42.6",
                 "plugin_kernel": "1.0.0",
-                "wire_release": "2.41.0"
+                "wire_release": "2.42.0"
               },
               "plugin_id": "conformance-beadlog-docs",
               "protocol": "bh-plugin/1"
@@ -765,7 +765,7 @@
               "host": {
                 "beadhive": "0.42.6",
                 "plugin_kernel": "1.0.0",
-                "wire_release": "2.41.0"
+                "wire_release": "2.42.0"
               },
               "plugin_id": "conformance-beadlog-git",
               "protocol": "bh-plugin/1"
@@ -1235,7 +1235,7 @@
               "host": {
                 "beadhive": "0.42.6",
                 "plugin_kernel": "1.0.0",
-                "wire_release": "2.41.0"
+                "wire_release": "2.42.0"
               },
               "host_methods": [
                 "host/judge"

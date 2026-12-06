@@ -33,6 +33,8 @@ _load_cache: dict[tuple[tuple, tuple], str] = {}
 _SQL_EFFECTIVE_MAX = 4
 _sql_effective: OrderedDict[tuple[str, str], str] = OrderedDict()
 _sql_effective_lock = threading.Lock()
+#: The committed SQL fleet.yaml's validated mapping, keyed by its content digest (one entry).
+_sql_fleet: dict[str, object] = {}
 
 
 @dataclass(frozen=True)
@@ -312,6 +314,33 @@ def _sql_attachment(api, host=None, *, hive_local=False):
     return attach_fleet_config(bootstrap=host.get("hq") or {}, **extra)
 
 
+def _effective_sql_snapshot(api, host=None, *, hive_local=False):
+    """The committed snapshot an ordinary effective read uses: the elected-tenure cache
+    (:mod:`beadhive.hq_tenure_cache`, bh-ofszz), refreshed by the host daemon, falling back to
+    one live per-process read that seeds it. Mutations, seeds, backend switches and readbacks
+    keep calling :func:`_sql_attachment` directly: nothing that publishes reads the cache.
+
+    With the cache off (:func:`beadhive.hq_tenure_cache.enabled`: no trust profile learned and
+    no ``hq.tenure_cache`` set) this is exactly the live read, `hive_local` included. With it on,
+    a hive-local read the cache cannot serve still gets the bounded-age degraded snapshot
+    (bh-kjxe9); that snapshot never seeds the cache."""
+    from . import hq_tenure_cache
+    from .hq_sql_config import SqlConfigUnavailable
+
+    host = host if host is not None else api.load_host()
+    if not hq_tenure_cache.enabled(host):
+        # main's exact call shapes: the flag is passed only when set
+        if hive_local:
+            return _sql_attachment(api, host, hive_local=True)[1]
+        return _sql_attachment(api, host)[1]
+    try:
+        return hq_tenure_cache.read_snapshot(host, lambda: _sql_attachment(api, host)[1])
+    except SqlConfigUnavailable:
+        if not hive_local:
+            raise
+        return _sql_attachment(api, host, hive_local=True)[1]
+
+
 def _fleet_document(api, snapshot):
     document = next((item for item in snapshot.documents if item.path == "fleet.yaml"), None)
     if document is None:
@@ -340,8 +369,28 @@ def load_fleet(api):
     active = _fleet_transaction.get()
     if active is not None:
         return _fleet_document(api, active.snapshot)
-    # Only an ordinary read outside any transaction, inside a hive-local command, may degrade.
-    return _fleet_document(api, _sql_attachment(api, hive_local=_hive_local_reads.get())[1])
+    # Only an ordinary read outside any transaction, inside a hive-local command, may degrade
+    # to main's bounded-age cached verified snapshot (bh-kjxe9).
+    snapshot = _effective_sql_snapshot(api, host, hive_local=_hive_local_reads.get())
+    # Like `_load_sql`'s derivation memo: a byte-identical committed fleet.yaml is parsed and
+    # validated once per process (bh-ofszz); each caller gets its own copy to edit.
+    document = next(
+        (item for item in getattr(snapshot, "documents", ()) if item.path == "fleet.yaml"), None
+    )
+    key = (
+        hashlib.sha256(document.content.encode("utf-8")).hexdigest()
+        if document is not None and isinstance(document.content, str)
+        else None
+    )
+    with _sql_effective_lock:
+        fleet = _sql_fleet.get(key) if key is not None else None
+    if fleet is None:
+        fleet = _fleet_document(api, snapshot)
+        if key is not None:
+            with _sql_effective_lock:
+                _sql_fleet.clear()
+                _sql_fleet[key] = fleet
+    return deepcopy(fleet)
 
 
 def fleet_snapshot(api):
@@ -373,8 +422,18 @@ def publish_fleet_document(api, path: str, content: str | None):
     if content is None and not found:
         raise FileNotFoundError(path)
     published = store.publish_snapshot(tuple(documents), expected_revision=snapshot.commit_revision)
-    clear_load_cache()
+    _published_new_revision()
     return published
+
+
+def _published_new_revision() -> None:
+    """This host just moved HQ's committed revision: drop the elected-tenure cache record so
+    every process on the host reads it afresh (a publisher elsewhere is learned at the next
+    refresh; the reader's floor also keys the record), then the process-local memos."""
+    from .hq_tenure_cache import invalidate
+
+    invalidate()
+    clear_load_cache()
 
 
 @contextmanager
@@ -422,6 +481,10 @@ def clear_load_cache() -> None:
         _process_entry = _process_host = None
     with _sql_effective_lock:
         _sql_effective.clear()
+        _sql_fleet.clear()
+    from .hq_tenure_cache import reset
+
+    reset()  # the tenure cache's per-process memo (its on-disk record is the daemon's)
 
 
 config_publish_signal.subscribe(clear_load_cache)  # a direct store publish (bh-pc9rf)
@@ -483,15 +546,16 @@ def _load_sql(api, host) -> str:
 
     ``host`` is the HOST mapping ``_load_uncached`` already parsed and passed through
     ``sql_selected`` (which also pins an active transaction's binding), so it is not re-read
-    twice more here. The committed snapshot is fetched on EVERY call — that read is what
-    requalifies the current revision, the rollback floor and the snapshot's finite validity,
-    and a revision change or outage surfaces immediately. Only the pure derivation from the
-    returned bytes (fleet.yaml parse + settings validation + merge, ~0.5 s) is memoized,
-    keyed by the exact fleet.yaml content and HOST, so a byte-identical revision is not
-    re-parsed by every seam of a long validation run (bh-931we).
+    twice more here. The committed snapshot comes from the elected-tenure cache (bh-ofszz):
+    the host daemon requalifies the revision, the rollback floor and the snapshot's validity on
+    its refresh timer, and a command reads its record (or, with no current record, reads HQ
+    once per process and seeds it). The pure derivation from the returned bytes (fleet.yaml
+    parse + settings validation + merge, ~0.5 s) is memoized, keyed by the exact fleet.yaml
+    content and HOST, so a byte-identical revision is not re-parsed by every seam of a long
+    validation run (bh-931we).
     """
     active = _fleet_transaction.get()
-    snapshot = active.snapshot if active is not None else _sql_attachment(api, host)[1]
+    snapshot = active.snapshot if active is not None else _effective_sql_snapshot(api, host)
     document = next((item for item in snapshot.documents if item.path == "fleet.yaml"), None)
     key = None
     if document is not None and isinstance(document.content, str):
@@ -877,7 +941,7 @@ def save_fleet(api, data) -> None:
     _fleet_document(api, replace(snapshot, documents=documents))
     published = store.publish_snapshot(documents, expected_revision=snapshot.commit_revision)
     _fleet_document(api, published)
-    clear_load_cache()
+    _published_new_revision()
 
 
 def guard_hq_registry_controller(api) -> None:
