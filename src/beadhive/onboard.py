@@ -1712,6 +1712,13 @@ def _bootstrap_adopted(ctx: Ctx, env: dict) -> None:
         hive.cleanup_failed_bd_init(ctx.base)
         typer.echo(f"✗ beads: {problem} — refusing to report this hive ready.", err=True)
         raise typer.Exit(1)
+    config_yaml = ctx.base / ".beads" / "config.yaml"
+    if not config_yaml.exists():
+        # ATTACH case: `bd bootstrap` against a database already on this server ("Database
+        # already exists. Nothing to do" — e.g. hydrated by the hub cache) writes no
+        # config.yaml, and every later `bd config set` then refuses with "run 'bd init' first".
+        # Seed the one key that keeps the checkout on the shared server without the env var.
+        config_yaml.write_text("dolt:\n    shared-server: true\n")
 
 
 def _adopted_store_problem(ctx: Ctx, database: str) -> str:
