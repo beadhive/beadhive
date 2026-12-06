@@ -64,6 +64,34 @@ class Verdict:
     warnings: tuple[str, ...]
 
 
+_EXITS = (
+    "the frame attests the new release, so a key its previous release cannot read would break "
+    "the rollback. Finish the switch on that frame with `bh host runtime confirm` or "
+    "`bh host runtime rollback`"
+)
+_REPAIR = (
+    "`current` is still `from` and no attempt opened, so the switch never ran and its record "
+    "was not repaired (no launcher answered). Run `$BH_HOME/launcher/bh-host-launch reconcile` "
+    "on that frame to record it as aborted"
+)
+_INCONSISTENT = (
+    "`current` names neither release, so someone moved it by hand. Point `current` back by "
+    "hand, then `bh host runtime confirm` or `bh host runtime rollback`"
+)
+
+
+def _label() -> str:
+    """This frame's id when the host is enrolled as one, else the hostname."""
+    import socket
+
+    try:
+        from . import host
+
+        return host.enrolled_frame_id() or socket.gethostname()
+    except Exception:  # noqa: BLE001
+        return socket.gethostname()
+
+
 @dataclass(frozen=True)
 class Switch:
     """One frame's unconfirmed (or unreadable) release switch."""
@@ -71,6 +99,8 @@ class Switch:
     frame: str
     state: str  # ``pending`` | ``held`` | ``unreadable``
     detail: str  # ``from -> to`` and any reason, or why it is unreadable
+    #: Row-specific recovery; the default is the in-progress exit pair.
+    advice: str = _EXITS
 
 
 def mode(environ: Mapping[str, str] | None = None) -> str:
@@ -136,14 +166,37 @@ def local_switches(
         kwargs = {} if runner is None else {"runner": runner}
         found = host_runtime_reader.read(home, **kwargs).classification
     except Exception as exc:  # noqa: BLE001 — an unreadable state fails closed, like the freeze
-        return [Switch("this host", "unreadable", f"the switch state could not be read: {exc}")]
+        return [
+            Switch(
+                _label(), "unreadable", f"the switch state could not be read: {exc}", _unreadable()
+            )
+        ]
     if not found.frozen:
         return []
     rec = found.record
     if rec is None:
-        return [Switch("this host", "unreadable", found.detail or "switch.json is unreadable")]
+        return [
+            Switch(
+                _label(),
+                "unreadable",
+                found.detail or "switch.json is unreadable",
+                _unreadable(),
+            )
+        ]
     why = f" ({rec.reason})" if rec.reason else ""
-    return [Switch("this host", rec.state, f"{rec.from_version} -> {rec.to_version}{why}")]
+    if found.row == host_runtime_reader.INCONSISTENT:
+        advice = _INCONSISTENT
+    elif found.row in (host_runtime_reader.ABORTED, host_runtime_reader.UNRECORDED_ROLLBACK):
+        advice = _REPAIR
+    else:
+        advice = _EXITS
+    return [Switch(_label(), rec.state, f"{rec.from_version} -> {rec.to_version}{why}", advice)]
+
+
+def _unreadable() -> str:
+    from .host_runtime_freeze import _UNREADABLE
+
+    return f"switch.json is unreadable, which counts as unconfirmed. Recovery: {_UNREADABLE}"
 
 
 def rollout_switches() -> list[Switch]:
@@ -163,12 +216,10 @@ def switch_refusal(found: Iterable[Switch], *, environ: Mapping[str, str] | None
     found = list(found)
     if not found or mode(environ) == "off":
         return None, []
-    named = "; ".join(f"{s.frame}: {s.state} {s.detail}" for s in found)
+    named = "; ".join(f"{s.frame}: {s.state} {s.detail}. {s.advice}" for s in found)
     message = (
-        f"a new fleet key is frozen while a frame's release switch is unconfirmed ({named}): "
-        "the frame attests the new release, so a key its previous release cannot read would "
-        "break the rollback. One held frame freezes new-key publishing fleet-wide. Finish the "
-        "switch on that frame with `bh host runtime confirm` or `bh host runtime rollback`"
+        f"a new fleet key is frozen while a frame's release switch is unconfirmed ({named}). "
+        "One held frame freezes new-key publishing fleet-wide"
     )
     if mode(environ) == "warn":
         return None, [f"{message} ({MODE_ENV}=warn: publishing anyway)"]

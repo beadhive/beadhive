@@ -186,7 +186,8 @@ def _home(tmp_path, state, *, reason=None, current="2.0.0", attempt=1):
 
 
 @pytest.mark.parametrize(("state", "reason"), [("pending", None), ("held", "gate-timeout")])
-def test_pending_or_held_switch_is_reported(tmp_path, state, reason):
+def test_pending_or_held_switch_is_reported(tmp_path, state, reason, monkeypatch):
+    monkeypatch.setattr(guard, "_label", lambda: "this host")
     found = guard.local_switches(_home(tmp_path, state, reason=reason))
     assert [(s.frame, s.state, s.detail.split(" (")[0]) for s in found] == [
         ("this host", state, "1.0.0 -> 2.0.0")
@@ -268,3 +269,50 @@ def test_new_keys_have_a_minimum_reader(key):
     verdict = guard.check(guard._schema_key(key), publisher="0.45.0", readers=readers, environ={})
     assert verdict.refusal is not None and "0.45.0 or newer" in verdict.refusal
     assert "frame f1 on 0.44.4" in verdict.refusal and "frame f2" not in verdict.refusal
+
+
+# ---- row-specific recovery, frame label, end to end through default_home()
+
+
+def _no_launcher(argv, **kwargs):
+    import subprocess
+
+    return subprocess.CompletedProcess(argv, 1, "", "no launcher")
+
+
+def test_aborted_record_before_repair_fails_closed_with_its_own_advice(tmp_path):
+    home = _home(tmp_path, "pending", current="1.0.0", attempt=0)
+    (found,) = guard.local_switches(home, runner=_no_launcher)
+    assert found.state == "pending"
+    assert "never ran" in found.advice and "reconcile" in found.advice
+    assert "bh host runtime confirm" not in found.advice
+    refusal, _ = guard.switch_refusal([found], environ={})
+    assert "reconcile" in refusal and "fleet-wide" in refusal
+
+
+def test_inconsistent_row_says_to_point_current_back(tmp_path):
+    home = _home(tmp_path, "pending", current="9.9.9")
+    (found,) = guard.local_switches(home, runner=_no_launcher)
+    assert "neither release" in found.advice and "by hand" in found.advice
+    assert "the frame attests" not in found.advice
+
+
+def test_unreadable_record_advice_is_the_freeze_recovery(tmp_path):
+    home = tmp_path / "u"
+    home.mkdir()
+    (home / "switch.json").write_text("{not json")
+    (found,) = guard.local_switches(home)
+    assert "switch.json.bad" in found.advice
+
+
+def test_end_to_end_through_default_home_and_the_real_switches(tmp_path, monkeypatch):
+    monkeypatch.delenv(MODE, raising=False)
+    monkeypatch.setattr(guard, "local_readers", lambda: [])
+    monkeypatch.setattr(guard, "fleet_readers", lambda: [])
+    monkeypatch.setattr(guard, "_label", lambda: "frame-9")
+    home = _home(tmp_path, "held", reason="gate-timeout")
+    monkeypatch.setenv("BH_HOME", str(home))
+    monkeypatch.setattr(guard, "switches", _SWITCHES)
+    refusal, _ = guard.preflight("hive.write_policy", "shared")
+    assert refusal is not None and "frame-9: held 1.0.0 -> 2.0.0" in refusal
+    assert "bh host runtime rollback" in refusal and f"{MODE}=warn" in refusal
