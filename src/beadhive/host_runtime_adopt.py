@@ -48,6 +48,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -511,18 +512,31 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
 # ---------------------------------------------------------------- unadopt
 
 
+# ``tempfile.mkstemp`` names: the prefix, then eight characters from [a-z0-9_].
+_RECORD_TEMPORARY = re.compile(rf"{re.escape(RECORD_NAME)}\.[a-z0-9_]{{8}}")
+
+
+def _is_record_temporary(entry: Path) -> bool:
+    """A regular file shaped exactly like the record's own ``mkstemp`` temporaries, so a
+    hand-made ``adopt.json.bak`` (possibly the only copy of a lost record) never matches."""
+    return (
+        _RECORD_TEMPORARY.fullmatch(entry.name) is not None
+        and entry.is_file()
+        and not entry.is_symlink()
+    )
+
+
 def not_adopted(home: Path) -> Result:
     """``unadopt`` on a host with no adoption record: nothing to restore.
 
     An ``adopt/`` left by an adopt interrupted before its first record landed holds at most
-    ``adopt.json.*`` temporaries (the record is written before anything else), so only such an
-    ``adopt/`` is removed. Anything else in it (``units/``, the only copy of the pre-adopt unit
-    when the record itself was lost) is kept, and unadopt refuses naming it."""
+    ``adopt.json.<mkstemp suffix>`` temporaries (the record is written before anything else), so
+    only such an ``adopt/`` is removed. Anything else in it (``units/``, the only copy of the
+    pre-adopt unit when the record itself was lost) is kept, and unadopt refuses naming it."""
     leftover = home / RECORD_DIR
     if leftover.is_symlink() or not leftover.is_dir():
         return Result("not-adopted", notes=["this host has not adopted the release pointer"])
-    names = sorted(entry.name for entry in leftover.iterdir())
-    kept = [name for name in names if not name.startswith(f"{RECORD_NAME}.")]
+    kept = sorted(entry.name for entry in leftover.iterdir() if not _is_record_temporary(entry))
     if kept:
         raise AdoptRefused(
             f"{record_path(home)} is missing but {leftover} still holds "
@@ -594,6 +608,17 @@ def unadopt(home: Path, seams: Seams, *, force: bool = False) -> Result:
 # ---------------------------------------------------------------- doctor
 
 
+def _current_allows_unverified_launcher(home: Path) -> bool:
+    """Whether the release ``current`` names has ``allow_unverified_launcher: true`` in its
+    seal, so a repair adopt needs the flag again."""
+    try:
+        named = reader.read_pointer(home / "current").release
+        seal = reader.read_seal(home, named) if named else None
+    except OSError:
+        return False
+    return (seal or {}).get("allow_unverified_launcher") is True
+
+
 def unit_warnings(home: Path) -> list[str]:
     """``bh doctor``: an adopted host whose daemon unit no longer runs the launcher (an older
     bh's ``bh host daemon install`` cannot know about adoption and overwrites it), or no longer
@@ -609,6 +634,8 @@ def unit_warnings(home: Path) -> list[str]:
         return []
     path = Path(str(unit["path"]))
     fix = "run `bh host runtime adopt` to repair it"
+    if _current_allows_unverified_launcher(home):
+        fix = "run `bh host runtime adopt --allow-unverified-launcher` to repair it"
     try:
         data = path.read_bytes()
     except FileNotFoundError:

@@ -989,7 +989,7 @@ def test_a_lost_record_never_deletes_the_unit_backup(host):
 def test_a_record_less_adopt_dir_of_temporaries_is_removed(host):
     leftover = host.home / "adopt"
     leftover.mkdir()
-    (leftover / "adopt.json.abc123").write_text("{")
+    (leftover / "adopt.json.abc123_x").write_text("{")
     assert host_runtime_adopt.unadopt(host.home, host.seams()).action == "not-adopted"
     assert not leftover.exists()
 
@@ -1000,3 +1000,81 @@ def test_cli_unadopt_refuses_a_record_less_adopt_dir_with_units(host, monkeypatc
     result = CliRunner().invoke(host_cli.app, ["runtime", "unadopt"])
     assert result.exit_code == 1 and "units" in result.output
     assert (host.home / "adopt" / "units" / "x.service").exists()
+
+
+@pytest.mark.parametrize("name", ["adopt.json.bak", "adopt.json.abc123", "adopt.json.ABCDEFGH"])
+def test_unadopt_refuses_a_hand_made_record_copy(host, name):
+    leftover = host.home / "adopt"
+    leftover.mkdir()
+    (leftover / name).write_text("{}")
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match=name):
+        host_runtime_adopt.unadopt(host.home, host.seams())
+    assert (leftover / name).exists()
+
+
+def test_unadopt_refuses_a_directory_with_the_temporary_prefix(host):
+    leftover = host.home / "adopt"
+    (leftover / "adopt.json.abc123_x").mkdir(parents=True)
+    with pytest.raises(host_runtime_adopt.AdoptRefused):
+        host_runtime_adopt.unadopt(host.home, host.seams())
+    assert (leftover / "adopt.json.abc123_x").is_dir()
+
+
+def _flag_current(host, allow: bool) -> None:
+    seal_path = host.home / "releases" / VERSION / ".bh-release"
+    seal = json.loads(seal_path.read_text())
+    seal["allow_unverified_launcher"] = allow
+    seal_path.write_text(json.dumps(seal))
+
+
+def test_doctor_repair_advice_names_the_flag_when_the_seal_carries_it(host):
+    host.legacy()
+    _adopt(host)
+    host.unit_path().unlink()
+    plain = host_runtime_adopt.unit_warnings(host.home)
+    assert plain and "bh host runtime adopt --allow-unverified-launcher" in plain[0]
+    _flag_current(host, False)
+    (warning,) = host_runtime_adopt.unit_warnings(host.home)
+    assert "--allow-unverified-launcher" not in warning
+    assert "`bh host runtime adopt`" in warning
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+def test_stage_switch_confirm_promotes_the_launcher_on_an_adopted_host(host, monkeypatch):
+    """Adopted non-frame host: a later stage carries the flag, so the real confirm promotes."""
+    from beadhive import host_runtime_stage as stage_mod
+
+    built = _built_bh()
+    assert built is not None
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(host.root / "xdg"))
+    monkeypatch.delenv("BH_CONFIG", raising=False)
+    host.legacy()
+
+    def stage(version: str) -> None:
+        host.stage(version)
+        shutil.copy(built, host.home / "releases" / version / "bin" / "bh")
+
+    seams = host.seams()
+    seams.stage = stage
+    seams.launch = host_runtime_adopt._launch(host.home)
+    host_runtime_adopt.adopt(host.home, seams, allow_unverified_launcher=True)
+
+    # What stage seals for the next release, via the carry; its shim differs from the adopted.
+    adopted = host.home / "releases" / VERSION
+    carried = stage_mod.carried_allow_unverified_launcher(host.home, frame=False)
+    assert carried
+    nxt = host.home / "releases" / "0.46.0"
+    shutil.copytree(adopted, nxt, symlinks=True)
+    (nxt / "bin" / "bh").write_bytes(built.read_bytes() + b"\0next")
+    (nxt / "bin" / "bh").chmod(0o755)
+    seal = {**json.loads((adopted / ".bh-release").read_text()), "version": "0.46.0"}
+    stage_mod.write_seal(nxt, seal)
+
+    launch = host_runtime_adopt._launch(host.home)
+    assert launch("switch", ["0.46.0"], "0.46.0")[0] == 0
+    nonce = json.loads((host.home / "switch.json").read_text())["nonce"]
+    code, _ = launch("confirm", ["--nonce", nonce, "--state", "pending"], None)
+    assert code == 0
+    assert (host.home / "launcher" / "bh-host-launch").read_bytes() == (
+        nxt / "bin" / "bh"
+    ).read_bytes()
