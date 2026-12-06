@@ -6,7 +6,7 @@ They mirror :func:`beadhive.guard._guard_write`, in the ADR's order:
 order  layer       decides
 ====== =========== ===================================================================
 10     config      the config snapshot loads and names the hive
-15     forward     a forwarded checkout's marker (the primary decides the write)
+15     forward     a forwarded checkout's marker, then this frame's capability eligibility
 20     capability  the frame-eligibility predicates the capability consults (bh-b3ebg)
 30     placement   this host holds the hive lease (the ``fenced`` write policy)
 40     fence       the in-data writer fence (``bh_writer``) on a cut-over hive
@@ -190,6 +190,19 @@ def check_forward(ctx: WhyContext) -> Verdict:
         return Verdict("forward", SKIPPED, "not_forwarded", "not a forwarded checkout")
     detail = {"state": marker.state, "frame": marker.frame, "reason": marker.reason}
     if marker.state == "forwarding":
+        # The guard still asks this frame's eligibility for the capability (bh-sfp9o.6):
+        # report its refusal here, since the walk stops at this layer.
+        eligibility = _capability_verdict(ctx)
+        if eligibility.status == REFUSED:
+            return Verdict(
+                "forward",
+                REFUSED,
+                eligibility.code,
+                f"this checkout forwards its writes to the primary {marker.frame or '?'}, but "
+                f"this frame's own eligibility still applies: {eligibility.summary}",
+                eligibility.command,
+                {**detail, **eligibility.detail},
+            )
         return Verdict(
             "forward",
             DECIDED,
@@ -213,10 +226,16 @@ def check_forward(ctx: WhyContext) -> Verdict:
 
 
 def check_capability(ctx: WhyContext) -> Verdict:
-    from . import capabilities
-
     if (skipped := _fenced_by_data(ctx, "capability")) is not None:
         return skipped
+    return _capability_verdict(ctx)
+
+
+def _capability_verdict(ctx: WhyContext) -> Verdict:
+    """The capability layer's verdict, whatever decides the rest of the walk (a forwarded
+    checkout asks it too: :func:`check_forward`)."""
+    from . import capabilities
+
     decision = _decision(ctx)
     if decision is None:
         return Verdict(

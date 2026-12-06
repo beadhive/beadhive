@@ -378,8 +378,10 @@ def fleet_host(monkeypatch, tmp_path):
     """Route the real guard layers to one fleet member holding the hive lease."""
     state = SimpleNamespace(held=True)
 
-    def use(name, *, held=True, profile=None):
+    def use(name, *, held=True, profile=None, role=None):
         frame, facts, _allowed = _member(name, profile)
+        if role is not None:
+            frame = frame.model_copy(update={"role": role})
         state.held = held
         monkeypatch.setattr(
             policy, "decision_for", lambda _id, hive=None, **_kw: policy.eligible(frame, {}, facts)
@@ -487,6 +489,120 @@ def test_a_passthrough_claim_keeps_main_checks_unless_the_profile_narrows_it(
     fleet_host("execution-down", profile=profile)
     refusal = guard.bd_write_refusal(["update", "bh-1", "--claim"], tmp_path, cfg={"hq": {}})
     assert ("authenticated_fresh_heartbeat" in refusal) is refused
+
+
+# ---- the open write policy and forwarded checkouts ask this frame's eligibility too ----------
+# (bh-sfp9o.6 review round 1.) Neither allow may skip the frame-eligibility read every other
+# write path makes: ``claim`` keeps main's full checks with no profile, ``author`` its narrowed
+# row (identity, admission, cordon, ...).
+
+#: member -> the predicate its refusal names
+INELIGIBLE_AUTHORS = {"cordoned": "not_cordoned", "parked": "admitted_active"}
+
+
+@pytest.fixture
+def open_replica(fleet_host, monkeypatch):
+    """`fleet_host` on a cut-over hive whose writer is another frame, under ``open``."""
+    from beadhive import write_policy
+    from beadhive.writer_adopt import WriterRow
+
+    open_policy = write_policy.EffectivePolicy(
+        name="open", profile="open", resolved="open", hive="bh"
+    )
+    monkeypatch.setattr(guard, "writer_state", lambda *a, **kw: ("bh", "me", WriterRow("w", 4)))
+    monkeypatch.setattr(write_policy, "for_dir", lambda *a, **kw: open_policy)
+    monkeypatch.setattr(write_policy, "for_hive", lambda *a, **kw: open_policy)
+    monkeypatch.setattr(write_policy, "readiness", lambda *a, **kw: None)
+    return fleet_host
+
+
+@pytest.fixture
+def forwarded(fleet_host, monkeypatch):
+    """`fleet_host` in a checkout forwarded to the primary ``p``. The hive lease is NOT held:
+    a forwarded write never asks it, only this frame's eligibility."""
+    marker = SimpleNamespace(state="forwarding", prefix="bh", epoch=9, frame="p", reason="")
+    monkeypatch.setattr(guard, "forward_marker", lambda *a, **kw: marker)
+
+    def use(name, **kwargs):
+        fleet_host(name, held=False, **kwargs)
+
+    return use
+
+
+def test_an_open_passthrough_claim_on_an_ineligible_frame_is_refused_like_work_claim(
+    open_replica, tmp_path, capsys
+):
+    """No profile: ``bh bd update --claim`` under ``open`` makes the full eligibility read that
+    ``bh work claim`` (``_open_allows``) makes on the same frame, and refuses the same way."""
+    open_replica("execution-down")
+    refusal = guard.bd_write_refusal(["update", "bh-1", "--claim"], tmp_path, cfg={"hq": {}})
+    assert "authenticated_fresh_heartbeat" in refusal
+    with pytest.raises(Exit):
+        guard.guard_capability("claim", "bh", cfg={}, verb="work claim")
+    assert "authenticated_fresh_heartbeat" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("member", "predicate"), sorted(INELIGIBLE_AUTHORS.items()))
+def test_an_open_passthrough_author_write_is_refused_on_a_cordoned_or_unadmitted_frame(
+    open_replica, tmp_path, member, predicate
+):
+    open_replica(member)
+    refusal = guard.bd_write_refusal(["update", "bh-1", "--notes", "n"], tmp_path, cfg={"hq": {}})
+    assert predicate in refusal
+
+
+def test_an_eligible_open_passthrough_author_write_is_still_allowed(open_replica, tmp_path):
+    open_replica("execution-down")  # author consults neither heartbeat nor release (B1)
+    assert (
+        guard.bd_write_refusal(["update", "bh-1", "--notes", "n"], tmp_path, cfg={"hq": {}}) == ""
+    )
+
+
+def test_a_forwarded_claim_from_an_ineligible_frame_is_refused(forwarded, tmp_path, capsys):
+    forwarded("execution-down")
+    with pytest.raises(Exit):
+        guard.guard_capability("claim", "bh", cfg={}, verb="work claim")
+    assert "authenticated_fresh_heartbeat" in capsys.readouterr().err
+    refusal = guard.bd_write_refusal(["update", "bh-1", "--claim"], tmp_path, cfg={"hq": {}})
+    assert "authenticated_fresh_heartbeat" in refusal
+
+
+@pytest.mark.parametrize("role", ["operator", "planner"])
+def test_a_forwarded_author_write_from_an_eligible_operator_or_planner_frame_is_allowed(
+    forwarded, tmp_path, role, capsys
+):
+    """The operator / planner case bh-7yuny exists for, with a stale heartbeat and release
+    drift: ``author`` holds; ``claim`` does not (the role does not hold it)."""
+    forwarded("execution-down", role=role)
+    guard.guard_capability("author", "bh", cfg={}, verb="plan file")
+    assert (
+        guard.bd_write_refusal(["update", "bh-1", "--notes", "n"], tmp_path, cfg={"hq": {}}) == ""
+    )
+    assert guard.bd_write_refusal(["create", "--title", "t"], tmp_path, cfg={"hq": {}}) == ""
+    with pytest.raises(Exit):
+        guard.guard_capability("claim", "bh", cfg={}, verb="work claim")
+    assert "executor_role" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("member", "predicate"), sorted(INELIGIBLE_AUTHORS.items()))
+def test_a_forwarded_author_write_from_a_cordoned_or_unadmitted_frame_is_refused(
+    forwarded, tmp_path, member, predicate, capsys
+):
+    forwarded(member, role="operator")
+    with pytest.raises(Exit):
+        guard.guard_capability("author", "bh", cfg={}, verb="plan file")
+    assert predicate in capsys.readouterr().err
+    refusal = guard.bd_write_refusal(["comments", "add", "bh-1", "c"], tmp_path, cfg={"hq": {}})
+    assert predicate in refusal
+
+
+def test_a_forwarded_write_still_refuses_a_refused_marker_first(fleet_host, monkeypatch, capsys):
+    fleet_host("healthy", held=False)
+    marker = SimpleNamespace(state="refused", prefix="bh", epoch=9, frame="p", reason="demoted")
+    monkeypatch.setattr(guard, "forward_marker", lambda *a, **kw: marker)
+    with pytest.raises(Exit):
+        guard.guard_capability("author", "bh", cfg={})
+    assert "forwarding is refused (demoted)" in capsys.readouterr().err
 
 
 # ---- bh host eligible reports the decision per capability -----------------------------------

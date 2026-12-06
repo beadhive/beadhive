@@ -551,10 +551,12 @@ def writer_refusal(state) -> str:
 # below ask a different question, "may THIS frame write its OWN copy?", and on a forwarder the
 # answer is always no (its replica's bh_writer names the primary), so asking it refused every
 # forwarded claim with a verdict about data the write never touches. A forwarded checkout is
-# therefore decided by its marker alone: `forwarding` allows (the primary decides), `refused`
-# fails closed, exactly as the engine refuses to run bd for it. Placement, the preflight and the
-# per-frame account grants are the forwarder's eligibility; no runtime frame and no operator key
-# is consulted on this frame.
+# therefore decided by its marker instead of the local writer / lease gate: `forwarding` allows
+# (the primary decides), `refused` fails closed, exactly as the engine refuses to run bd for it.
+# Placement, the preflight and the per-frame account grants decide where the write may land.
+# This frame's own eligibility for the capability still applies (bh-sfp9o.6,
+# :func:`forwarder_eligibility_refusal`): forwarding never lets a frame skip a check it would
+# face on its own copy.
 
 
 def forward_marker(hive: str = "", *, cfg=None, hive_dir=None):
@@ -609,6 +611,35 @@ def forward_refusal(marker) -> str:
         f"  or stop forwarding to write this frame's own copy (only the writer frame may):\n"
         f"      {config.BINARY_ALIAS} hive forward stop {marker.prefix}"
     )
+
+
+def forwarder_eligibility_refusal(capability: str, hive: str = "", *, cfg=None, hive_dir=None):
+    """``""`` when THIS frame may exercise `capability` through a forwarded checkout, else the
+    refusal text (bh-sfp9o.6).
+
+    The forward marker replaces only the LOCAL writer, lease and primary gate (the write runs on
+    the primary, under its guard; bh-7yuny). The forwarder's own frame eligibility still applies,
+    narrowed to `capability` exactly as on every other path: ``claim``, ``execute`` and
+    ``publish`` keep main's full checks with no trust profile, ``author`` its narrowed row
+    (identity, admission, cordon, ...). The lease-holder half of
+    :func:`beadhive.frame_eligibility.require_intake` is deliberately not asked: a forwarder
+    never holds the hive's lease.
+
+    An unbound legacy host (no decision) takes main's local-only owner rule (bh-sj2bf R5) as
+    :func:`_admit_primary` does, when called the way it calls (`hive_dir` ``None``); that rule
+    echoes its refusal and raises ``typer.Exit(1)``. The passthrough (`hive_dir` set) skips it,
+    as main's passthrough does."""
+    from . import frame_eligibility
+
+    try:
+        decision = frame_eligibility.require_local(
+            hive, cfg=cfg, hive_dir=hive_dir, capability=capability
+        )
+    except frame_eligibility.EligibilityError as exc:
+        return str(exc)
+    if decision is None and hive_dir is None:
+        _refuse_local_only_legacy(hive, cfg)
+    return ""
 
 
 def _forwarded_store_refusal(marker, what: str) -> str:
@@ -759,7 +790,8 @@ def guard_primary(hive: str = "", *, cfg=None, verb: str = "") -> None:
 
     **Forwarded checkouts (bh-7yuny).** A checkout this frame forwards writes on the primary,
     under the primary's guard: its marker decides (:func:`forward_refusal`), never this frame's
-    local copy, lease or frame eligibility."""
+    local copy or lease. This frame's eligibility for the capability still applies
+    (:func:`forwarder_eligibility_refusal`, bh-sfp9o.6)."""
     from . import capabilities
 
     _guard_write(capabilities.PUBLISH, hive, cfg=cfg, verb=verb)
@@ -905,7 +937,9 @@ def _admit_primary(hive: str = "", *, cfg=None, verb: str = "", capability: str 
         capability = capabilities.PUBLISH
     forwarded = forward_marker(hive, cfg=cfg)
     if forwarded is not None:
-        refusal = forward_refusal(forwarded)
+        refusal = forward_refusal(forwarded) or forwarder_eligibility_refusal(
+            capability, hive, cfg=cfg
+        )
         if refusal:
             raise _refuse(refusal, forwarded.prefix or hive)
         return _FORWARDED, forwarded
@@ -1862,7 +1896,11 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
             return _forwarded_store_refusal(forwarded, break_glass)
         if is_store_publish(args):
             return _forwarded_store_refusal(forwarded, f"dolt {_positionals(args)[1]}")
-        return forward_refusal(forwarded)
+        # The primary decides the write, but THIS frame's eligibility for the capability still
+        # applies, as it does on every other path (bh-sfp9o.6).
+        return forward_refusal(forwarded) or forwarder_eligibility_refusal(
+            bd_capability(args), cfg=cfg, hive_dir=cwd
+        )
     try:
         cut_over = writer_state(cfg=cfg, hive_dir=cwd)
     except WriterUnreadable as exc:
@@ -1876,7 +1914,18 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
             and not is_store_publish(args)
             and _open_policy_at(cwd, cfg)
         ):
-            return ""  # open: lands on this replica; the engine enforces the allowed operations
+            # open: lands on this replica; the engine enforces the allowed operations. This
+            # frame's eligibility for the capability applies first, as it does for `bh work`'s
+            # own open allow (:func:`_open_allows`) and the legacy branch below (bh-sfp9o.6).
+            from . import frame_eligibility
+
+            try:
+                frame_eligibility.require_intake(
+                    cfg=cfg, hive_dir=cwd, capability=bd_capability(args)
+                )
+            except frame_eligibility.EligibilityError as exc:
+                return str(exc)
+            return ""
         # `dolt push|sync` are LIFTED here (bh-9c9hh, ADR §2): the in-data fence refuses a stale
         # publish, so the passthrough is safe. They stay writes: only the writer frame passes.
         # A parentless create is fenced here too (bh-phghi): the data's own guard trigger

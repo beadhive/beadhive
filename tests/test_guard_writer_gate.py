@@ -432,15 +432,26 @@ def test_a_forwarded_claim_is_not_refused_by_the_forwarders_own_writer_gate(
 ):
     """bh-0tjiq regression: the forwarder's replica names the primary ``p`` as ``bh_writer``, so
     asking the local gate refused every forwarded claim, though the write runs on ``p`` under
-    ``p``'s guard. The marker decides; no local data, lease or frame eligibility is read."""
+    ``p``'s guard. The marker decides in place of the local gate: no local data or lease is read.
+
+    Amended for bh-sfp9o.6: this frame's own eligibility for the capability IS read (only the
+    eligibility half, never ``require_intake``'s lease-holder check), so a forwarded write can
+    no longer skip a check the frame would face on its own copy."""
     data.local = WriterRow("p", 9, "r")
     checkout = _forwarded(tmp_path)
     _no_hq(monkeypatch)
+    asked = []
+    monkeypatch.setattr(
+        frame_eligibility,
+        "require_local",
+        lambda *_a, capability=None, **_k: asked.append(capability),  # an eligible legacy host
+    )
     guard.guard_primary("", cfg={}, verb="work claim")
     assert guard.bd_write_refusal(["update", "tt-1", "--claim"], checkout, cfg={"x": 1}) == ""
     assert guard.bd_write_refusal(["close", "tt-1"], checkout, cfg={"x": 1}) == ""
     assert guard.live_epoch("", cfg={}) == 9  # the primary's epoch, as preflighted
     assert data.reads == 0
+    assert asked == ["publish", "claim", "author"]
 
 
 def test_a_refused_forward_fails_closed_with_its_reason(
