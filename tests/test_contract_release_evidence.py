@@ -123,6 +123,21 @@ def test_compatibility_report_accounts_for_every_published_and_candidate_artifac
     }
 
 
+def _releases_publishing_hq_placement_hidden() -> set[str]:
+    """Wire releases whose published catalog carries ``hq.placement`` with a hidden CLI."""
+    wire = ROOT / "docs" / "schemas" / "wire"
+    hidden = set()
+    for release in json.loads((wire / "index.json").read_text())["releases"]:
+        catalog = (wire / release["manifest"]).parent / "operation-catalog-v1.json"
+        if not catalog.is_file():
+            continue
+        for operation in json.loads(catalog.read_text()).get("operations", []):
+            cli = operation.get("surfaces", {}).get("cli", {})
+            if operation.get("name") == "hq.placement" and cli.get("declared_hidden") is True:
+                hidden.add(release["version"])
+    return hidden
+
+
 def test_report_classifies_each_nonidentical_comparison_with_policy_evidence() -> None:
     report = deepcopy(_cached_report())
     comparisons = report["historical_comparisons"]
@@ -150,10 +165,13 @@ def test_report_classifies_each_nonidentical_comparison_with_policy_evidence() -
         if row["artifact_id"] == "urn:beadhive:wire-catalog:operations:1"
         and row["classification"] == "policy-divergence-retained"
     ]
-    # 2.5.0 through 2.8.0 published hq.placement hidden; bh-vl0r3 made it a documented verb
-    # (operator decision 2026-10-10: a documentation change, not a wire break — the wire gate
-    # exempts exactly that flip). The release-evidence report retains it as a divergence.
-    unhidden = {"2.5.0", "2.6.0", "2.7.0", "2.8.0"}
+    # Every release from 2.5.0 to main's 2.40.0 published hq.placement hidden; bh-vl0r3 made it
+    # a documented verb (operator decision 2026-10-10: a documentation change, not a wire break —
+    # the wire gate exempts exactly that flip). The release-evidence report retains it as a
+    # divergence. Read from the published catalogs: main cut 2.9.0-2.40.0 after the container's
+    # literal {2.5.0..2.8.0} was written (bh-sfp9o.6).
+    unhidden = _releases_publishing_hq_placement_hidden()
+    assert {"2.5.0", "2.40.0"} <= unhidden
     assert {row["historical_release"] for row in catalog_divergences} == {
         "1.5.0",
         "1.6.0",
