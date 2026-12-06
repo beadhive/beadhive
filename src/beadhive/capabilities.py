@@ -6,6 +6,13 @@ not list are not evaluated for it. Before this registry every write verb evaluat
 frame-eligibility predicates, so an operator or planner host with a stale heartbeat, a rotated
 release or no dispatch capacity could not file a bead (bh-b3ebg, bh-bd09o).
 
+Which capabilities are narrowed to their row depends on the fleet trust profile (ADR section
+10, rollout step 1; bh-sfp9o.6). ``author`` is narrowed under every profile and with none, so an
+operator host files and edits beads on every hive with no new key. ``claim`` is narrowed only
+under ``open`` and ``trusted``; with no profile (the default ``verified``), and under
+``verified`` and ``attested``, it consults every frame predicate, main's full checks
+(:meth:`beadhive.trust_profiles.ResolvedProfile.full_intake`).
+
 This module is pure data: it imports nothing from bh and decides nothing on its own. The guard
 (:func:`beadhive.guard.guard_capability` / :func:`beadhive.guard.require_capability`) asks
 :func:`frame_predicates` which predicates to consult and :mod:`beadhive.frame_eligibility`

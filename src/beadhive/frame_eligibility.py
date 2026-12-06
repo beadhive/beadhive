@@ -46,6 +46,12 @@ def heartbeat_mode() -> str:
     return raw
 
 
+#: The write capabilities that keep every frame-eligibility predicate when no trust profile is
+#: learned (the default ``verified``): ``claim``, as on main (bh-sfp9o.6). The resolved profile
+#: supplies its own set (:meth:`beadhive.trust_profiles.ResolvedProfile.full_intake`).
+FULL_INTAKE_DEFAULT: frozenset[str] = frozenset({"claim"})
+
+
 @dataclass(frozen=True)
 class EligibilityFacts:
     observation: VerifiedObservation
@@ -65,6 +71,10 @@ class EligibilityFacts:
     grants: frozenset[str] = frozenset()
     # Extra frame predicates per capability (``attested``: ``author`` needs a fresh heartbeat).
     capability_adds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Write capabilities that keep every predicate under the profile (main's full checks).
+    # The default (no profile, ``verified``) keeps ``claim`` there; ``open`` and ``trusted``
+    # narrow it (bh-sfp9o.6, ADR section 10 rollout step 1).
+    full_intake: frozenset[str] = FULL_INTAKE_DEFAULT
     # The admission rule's attestation (bh-sfp9o.4): fresh authenticated heartbeats a grant
     # needs before ``admitted_active`` holds (``attested``: three; else none), and the streak
     # the observed beat carries (:func:`beadhive.hq_admission.attested_beats`).
@@ -112,6 +122,9 @@ class EligibilityDecision:
     # The trust profile's extra predicates per capability (bh-bc2rj), consulted by
     # :meth:`for_capability`. Not part of ``as_dict``.
     capability_adds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Capabilities :meth:`for_capability` does not narrow: they keep the full decision, as
+    # main decides every write (bh-sfp9o.6). Not part of ``as_dict``.
+    full_intake: frozenset[str] = FULL_INTAKE_DEFAULT
 
     @property
     def allowed(self):
@@ -144,13 +157,24 @@ class EligibilityDecision:
         The one predicate narrowing re-decides is ``executor_role``: with the frame's effective
         capability set recorded (:attr:`granted`, bh-t1xwp) it becomes "`capability` is in the
         set", so a ``planner`` that cannot ``execute`` still holds ``author``, and an
-        ``operator`` holds ``author`` but not ``claim``."""
+        ``operator`` holds ``author`` but not ``claim``.
+
+        A capability in :attr:`full_intake` consults every predicate, main's full checks, with
+        only ``executor_role`` re-decided as above (for every real role bundle that is main's
+        answer: a role holding ``claim`` holds ``execute``). With no trust profile
+        (``verified``) that is ``claim``; ``author`` is narrowed under every profile (ADR
+        section 10, rollout step 1), and ``claim`` only where the profile lets it go on without
+        fresh execution state (``open``, ``trusted``)."""
         if capability is None:
             return self
         from . import capabilities
 
-        consulted = set(capabilities.frame_predicates(capability, adds=self.capability_adds))
         known = set(capabilities.FRAME_PREDICATES)
+        consulted = (
+            known
+            if capability in self.full_intake
+            else set(capabilities.frame_predicates(capability, adds=self.capability_adds))
+        )
         if not known <= {name for name, _ in self.predicates}:
             return self
         keep = tuple(
@@ -170,6 +194,7 @@ class EligibilityDecision:
             self.admission,
             self.granted,
             self.capability_adds,
+            self.full_intake,
         )
 
 
@@ -370,6 +395,7 @@ def _eligible_session(frame, hive, facts) -> EligibilityDecision:
         admission=tuple(sorted(beat.stamps().items())),
         granted=granted,
         capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
     if not facts.authority_waived:
         return decision
@@ -381,6 +407,7 @@ def _eligible_session(frame, hive, facts) -> EligibilityDecision:
         admission=decision.admission,
         granted=granted,
         capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
 
 
@@ -522,6 +549,7 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
         ),
         granted=granted,
         capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
     if not facts.authority_waived:
         return decision
@@ -532,6 +560,7 @@ def eligible(frame: hosts.HostManifest, hive: dict, facts: EligibilityFacts) -> 
         enforcement_disabled=True,
         granted=granted,
         capability_adds=facts.capability_adds,
+        full_intake=facts.full_intake,
     )
 
 

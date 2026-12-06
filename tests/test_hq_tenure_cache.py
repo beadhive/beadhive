@@ -628,12 +628,26 @@ def test_author_reads_the_daemon_decision_with_no_hq_read(tmp_path, monkeypatch)
     _record_with_decisions(host, clock)
     reads = _wire_boundary(monkeypatch, host, [CORDONED])
     clock.advance(10)
+    frame_eligibility.require_eligible(FRAME, HIVE, capability=AUTHOR)
+    assert reads == []  # served by the cache; the live verdict (cordoned) was never read
+    # verified keeps main's full checks for claim (bh-sfp9o.6): it reads live, as execute does
+    for capability in (CLAIM, EXECUTE):
+        with pytest.raises(EligibilityError, match="not_cordoned"):
+            frame_eligibility.require_eligible(FRAME, HIVE, capability=capability)
+    assert reads == [FRAME, FRAME]
+
+
+def test_claim_reads_the_daemon_decision_under_a_profile_that_narrows_it(tmp_path, monkeypatch):
+    host = _host(tmp_path)
+    clock = Clock()
+    monkeypatch.setattr(hq_tenure_cache, "clock", clock)
+    _learn(TRUSTED)
+    _record_with_decisions(host, clock)
+    reads = _wire_boundary(monkeypatch, host, [CORDONED])
+    clock.advance(10)
     for capability in (AUTHOR, CLAIM):
         frame_eligibility.require_eligible(FRAME, HIVE, capability=capability)
-    assert reads == []  # served by the cache; the live verdict (cordoned) was never read
-    with pytest.raises(EligibilityError, match="not_cordoned"):
-        frame_eligibility.require_eligible(FRAME, HIVE, capability=EXECUTE)
-    assert reads == [FRAME]  # execute keeps its live read
+    assert reads == []
 
 
 def test_attested_keeps_the_fresh_reread_so_a_cordon_lands_on_the_next_command(

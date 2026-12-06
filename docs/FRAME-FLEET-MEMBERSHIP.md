@@ -368,10 +368,12 @@ checks; compatible hive requirements; a role set that holds `execute`; positive
 session capacity; and enabled dispatch. A false predicate denies intake.
 `bh host eligible` explains predicates; it does not admit the frame. Claims
 recheck eligibility at the write boundary. Each write verb consults only the
-predicates of the one capability it asks for, so authoring and claiming need
-identity, admission and an uncordoned frame but not a fresh heartbeat, a
-matching release, conformance, capacity or enabled dispatch; `bh host eligible`
-reports the decision per capability. See the
+predicates of the one capability it asks for, so authoring needs identity,
+admission and an uncordoned frame but not a fresh heartbeat, a matching release,
+conformance, capacity or enabled dispatch. Claiming needs the same only under the
+`open` and `trusted` trust profiles; with no profile, and under `verified` and
+`attested`, a claim checks every predicate. `bh host eligible` reports the
+decision per capability. See the
 [eligibility contract](design/frame-eligibility.md) for the complete predicate
 and lease rules.
 

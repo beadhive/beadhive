@@ -277,6 +277,8 @@ def test_the_ceiling_input_reaches_the_role_predicate():
     )
     decision = policy.eligible(frame, {}, facts)
     assert decision.granted == {"author", "admin", "claim", "place"}
+    # claim keeps every predicate with no profile (bh-sfp9o.6), but the role predicate is
+    # still membership of claim, so the ceiling's input decides it
     assert decision.for_capability("claim").allowed
     assert decision.for_capability("execute").reason == "executor_role"
 

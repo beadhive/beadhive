@@ -33,7 +33,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 
-from .capabilities import ADMIN, AUTHOR, PLACE
+from .capabilities import ADMIN, AUTHOR, CLAIM, PLACE
 
 OPEN = "open"
 TRUSTED = "trusted"
@@ -146,6 +146,13 @@ class Profile:
     after_lapse: tuple[str, ...]
     #: Extra frame predicates per capability (``attested``: ``author`` needs a fresh heartbeat).
     capability_adds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: Write capabilities that keep every frame-eligibility predicate (main's full checks)
+    #: instead of only their own ADR section 1 row. ``author`` is narrowed under every profile
+    #: and with none (rollout step 1); ``claim`` is narrowed only where section 2 lets it go on
+    #: without fresh execution state, ``open`` and ``trusted`` (the profiles whose ``author``
+    #: and ``claim`` continue after tenure lapses). ``verified``, the default, keeps main's
+    #: checks for ``claim`` (rollout step 2: no behaviour change for existing fleets).
+    full_intake: tuple[str, ...] = (CLAIM,)
 
 
 #: The ADR section 2 table, verbatim.
@@ -161,7 +168,8 @@ TABLE: dict[str, Profile] = {
             tenure=Tenure("ceiling"),
             revocation_latency="next successful refresh",
             restricts=False,
-            after_lapse=(AUTHOR, "claim"),
+            after_lapse=(AUTHOR, CLAIM),
+            full_intake=(),
         ),
         Profile(
             TRUSTED,
@@ -172,7 +180,8 @@ TABLE: dict[str, Profile] = {
             tenure=Tenure("failover"),
             revocation_latency="one refresh interval",
             restricts=False,
-            after_lapse=(AUTHOR, "claim"),
+            after_lapse=(AUTHOR, CLAIM),
+            full_intake=(),
         ),
         Profile(
             VERIFIED,
@@ -367,6 +376,12 @@ class ResolvedProfile:
         """Extra frame predicates per capability (``attested``: ``author`` needs a fresh
         authenticated heartbeat; every capability that builds on ``author`` inherits it)."""
         return self.profile.capability_adds
+
+    def full_intake(self) -> frozenset[str]:
+        """Write capabilities that consult every frame-eligibility predicate under this profile
+        (main's full checks), rather than only their own row: ``claim`` unless the profile is
+        ``open`` or ``trusted`` (bh-sfp9o.6; ADR section 10, rollout step 1)."""
+        return frozenset(self.profile.full_intake)
 
     def ceiling(
         self, *, operator_key: bool, director: bool

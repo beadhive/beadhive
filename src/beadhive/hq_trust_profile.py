@@ -447,12 +447,14 @@ def hq_write_access(cfg=None) -> bool:
 
 def capability_policy(profile: trust_profiles.ResolvedProfile, cfg=None) -> dict:
     """What frame eligibility needs from `profile`: the capability ceiling, the capabilities
-    granted regardless of roles, and the extra predicates per capability."""
+    granted regardless of roles, the extra predicates per capability, and the write
+    capabilities that keep every predicate (``claim`` unless ``open`` or ``trusted``)."""
     operator = holds_operator_key()
     return {
         "ceiling": profile.ceiling(operator_key=operator, director=operator),
         "grants": profile.grants(hq_write_access=profile.lab_posture and hq_write_access(cfg)),
         "capability_adds": profile.capability_adds(),
+        "full_intake": profile.full_intake(),
     }
 
 

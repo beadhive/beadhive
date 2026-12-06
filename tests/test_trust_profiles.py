@@ -213,25 +213,32 @@ def test_effective_capabilities_through_eligibility_facts(
 # ---- attested: author needs a fresh authenticated heartbeat -------------------------------
 
 
-def _decision(adds):
+def _decision(adds, full_intake=frame_eligibility.FULL_INTAKE_DEFAULT):
     predicates = tuple(
         (name, name != trust_profiles.FRESH_HEARTBEAT) for name in capabilities.FRAME_PREDICATES
     )
     return frame_eligibility.EligibilityDecision(
-        predicates, granted=frozenset({AUTHOR, CLAIM}), capability_adds=adds
+        predicates,
+        granted=frozenset({AUTHOR, CLAIM}),
+        capability_adds=adds,
+        full_intake=full_intake,
     )
 
 
 @pytest.mark.parametrize("name", trust_profiles.PROFILES)
 def test_author_needs_a_fresh_heartbeat_only_under_attested(name):
-    decision = _decision(trust_profiles.resolve(name).capability_adds())
+    profile = trust_profiles.resolve(name)
+    decision = _decision(profile.capability_adds(), profile.full_intake())
     author = decision.for_capability(AUTHOR)
     claim = decision.for_capability(CLAIM)
     if name == ATTESTED:
         assert not author.allowed and author.reason == trust_profiles.FRESH_HEARTBEAT
         assert not claim.allowed  # claim builds on author, so it inherits the predicate
     else:
-        assert author.allowed and claim.allowed
+        assert author.allowed
+        # claim goes on without a fresh heartbeat only where the profile narrows it
+        # (open, trusted); verified keeps main's full checks (bh-sfp9o.6)
+        assert claim.allowed is (name in (trust_profiles.OPEN, trust_profiles.TRUSTED))
         consulted = dict(author.predicates)
         assert trust_profiles.FRESH_HEARTBEAT not in consulted
         # identity, admission and cordon only

@@ -103,6 +103,10 @@ class TenurePolicy:
     after_lapse: tuple[str, ...] = ()
     #: ``attested``: the eligibility boundary rereads HQ on every command.
     fresh_eligibility: bool = False
+    #: Capabilities the profile keeps at main's full checks (``claim`` unless ``open`` or
+    #: ``trusted``, bh-sfp9o.6): read live like ``execute``, never from the cache while HQ is
+    #: reachable; the cached (full) decision serves only while HQ is down, within tenure.
+    full_intake: tuple[str, ...] = (CLAIM,)
 
     @property
     def stale_after(self) -> float:
@@ -133,6 +137,7 @@ class TenurePolicy:
             "offline_grace": self.offline_grace,
             "after_lapse": list(self.after_lapse),
             "fresh_eligibility": self.fresh_eligibility,
+            "full_intake": list(self.full_intake),
         }
 
 
@@ -160,6 +165,7 @@ def policy_for(
             if profile.continues_after_lapse(capability)
         ),
         fresh_eligibility=profile.tenure.kind == "ttl",
+        full_intake=tuple(sorted(profile.full_intake())),
     )
 
 
@@ -733,12 +739,14 @@ def cached_decision(
     ``None`` (read live).
 
     Served only for :data:`CACHED_CAPABILITIES`, only from a record refreshed within one
-    interval, and never under ``attested`` (the fresh authoritative reread stays)."""
+    interval, never under ``attested`` (the fresh authoritative reread stays), and never for a
+    capability the profile keeps at main's full checks (:attr:`TenurePolicy.full_intake`),
+    which reads live as ``execute`` does."""
     now = clock() if now is None else now
     if capability not in CACHED_CAPABILITIES or not enabled(host_cfg):
         return None
     policy = policy if policy is not None else current_policy(host_cfg)
-    if policy.fresh_eligibility:
+    if policy.fresh_eligibility or capability in policy.full_intake:
         return None
     record = _current(load(), host_cfg)
     entry = record.hives.get(prefix) if record is not None else None

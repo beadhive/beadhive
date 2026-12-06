@@ -654,7 +654,10 @@ def guard_capability(capability: str, hive: str = "", *, cfg=None, verb: str = "
     hive lease; see :func:`guard_primary`), and only frame eligibility depends on the
     capability: it consults the predicates the capability lists and nothing else, so a host
     whose heartbeat is stale or whose dispatch is disabled can still ``author`` while
-    ``execute`` and ``publish`` refuse. Where the write may land is the hive's write policy
+    ``execute`` and ``publish`` refuse. ``claim`` is narrowed the same way only under a trust
+    profile that grants it (``open``, ``trusted``); with no profile it keeps main's full checks
+    (:attr:`beadhive.frame_eligibility.EligibilityDecision.full_intake`, bh-sfp9o.6).
+    Where the write may land is the hive's write policy
     (:mod:`beadhive.write_policy`, bh-sxhnq): ``fenced`` — the writer frame or lease holder
     only; ``forward`` — a forwarded checkout's marker decides on the primary; ``open`` — a
     non-writer may ``author`` and ``claim`` on its own replica (published to

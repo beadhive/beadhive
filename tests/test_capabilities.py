@@ -3,8 +3,13 @@
 Trust-profiles ADR section 1 (docs/design/hq-trust-profiles-and-capabilities-adr.md). Pins the
 registry to the ADR's table, then runs every write capability against a fixture fleet of frames
 that each fail one class of predicate: a frame that fails only execution predicates (heartbeat,
-release, conformance, capacity, dispatch) still authors and claims, while execute and publish
-refuse; a frame that fails identity, admission, cordon or role refuses everything.
+release, conformance, capacity, dispatch) still authors, while execute and publish refuse; a
+frame that fails identity, admission, cordon or role refuses everything.
+
+``claim`` follows ADR section 10 rollout step 1 (bh-sfp9o.6): with no trust profile (the default
+``verified``) it keeps main's full checks, so the execution-down frames refuse it exactly as
+main does; under a profile that lets it go on without fresh execution state (``open``,
+``trusted``) it is narrowed to its own row and those frames claim.
 """
 
 from __future__ import annotations
@@ -18,7 +23,16 @@ import pytest
 from typer import Exit
 from typer.testing import CliRunner
 
-from beadhive import capabilities, config, guard, host, hosts, hq_authority_expiry, registry
+from beadhive import (
+    capabilities,
+    config,
+    guard,
+    host,
+    hosts,
+    hq_authority_expiry,
+    registry,
+    trust_profiles,
+)
 from beadhive import frame_eligibility as policy
 from beadhive.host_heartbeat_core import HeartbeatLease, VerifiedObservation
 
@@ -209,7 +223,8 @@ def _viewer(frame, facts):
     return frame.model_copy(update={"role": "viewer"}), facts
 
 
-#: member -> (the mutation of a healthy frame it applies, the capabilities it may exercise)
+#: member -> (the mutation of a healthy frame it applies, the capabilities it may exercise
+#: under a profile that narrows ``claim``: ``open`` or ``trusted``)
 FLEET = {
     "healthy": (lambda f, x: (f, x), {"author", "claim", "execute", "publish"}),
     "stale-heartbeat": (_stale, {"author", "claim"}),
@@ -225,20 +240,94 @@ FLEET = {
 }
 
 
-def _member(name):
+#: ``None`` is no trust profile learned (the default ``verified``); the others are explicit.
+PROFILES = (None, *trust_profiles.PROFILES)
+
+
+def _narrows_claim(profile):
+    return "claim" not in trust_profiles.resolve(profile).full_intake()
+
+
+def _member(name, profile=None):
+    """`name`'s frame and facts under `profile`, and the capabilities it may exercise there:
+    where the profile keeps ``claim`` at main's full checks, ``claim`` holds only when
+    ``execute`` does (every predicate, as main decides)."""
     mutate, allowed = FLEET[name]
     frame, facts = mutate(*_healthy())
+    facts = replace(facts, full_intake=trust_profiles.resolve(profile).full_intake())
+    if not _narrows_claim(profile) and "execute" not in allowed:
+        allowed = allowed - {"claim"}
     return frame, facts, allowed
 
 
+def _consulted(capability, profile):
+    if capability == "claim" and not _narrows_claim(profile):
+        return set(capabilities.FRAME_PREDICATES)
+    return set(capabilities.frame_predicates(capability))
+
+
+@pytest.mark.parametrize("profile", PROFILES)
 @pytest.mark.parametrize("member", sorted(FLEET))
 @pytest.mark.parametrize("capability", capabilities.WRITE_CAPABILITIES)
-def test_fleet_decision_per_capability(member, capability):
-    frame, facts, allowed = _member(member)
+def test_fleet_decision_per_capability(member, capability, profile):
+    frame, facts, allowed = _member(member, profile)
     decision = policy.eligible(frame, {}, facts).for_capability(capability)
     assert decision.allowed is (capability in allowed), decision.reason
     consulted = {name for name, _ in decision.predicates}
-    assert consulted == set(capabilities.frame_predicates(capability))
+    assert consulted == _consulted(capability, profile)
+
+
+def test_only_open_and_trusted_narrow_claim():
+    """ADR section 2: ``author`` and ``claim`` go on without fresh execution state only under
+    ``open`` and ``trusted``; no profile and ``verified`` (rollout step 2: no behaviour change)
+    and ``attested`` keep main's checks for ``claim``. ``author`` is narrowed everywhere."""
+    narrows = {profile: _narrows_claim(profile) for profile in PROFILES}
+    assert narrows == {
+        None: False,
+        "open": True,
+        "trusted": True,
+        "verified": False,
+        "attested": False,
+    }
+    assert all("author" not in trust_profiles.resolve(p).full_intake() for p in PROFILES)
+    assert policy.EligibilityFacts(None, {}).full_intake == frozenset({"claim"})
+    assert policy.EligibilityDecision(()).full_intake == frozenset({"claim"})
+
+
+@pytest.mark.parametrize(
+    "member", ["stale-heartbeat", "nonconformant", "release-drift", "execution-down"]
+)
+def test_a_claim_with_no_profile_is_refused_exactly_like_main(member):
+    """(a) No trust profile: a claim on a stale or non-conformant frame is the full decision,
+    the one main makes for every write, with the same refusal reason."""
+    frame, facts, _allowed = _member(member)
+    full = policy.eligible(frame, {}, facts)
+    claim = full.for_capability("claim")
+    assert claim.predicates == full.predicates
+    assert not claim.allowed
+    assert claim.reason == full.reason
+
+
+@pytest.mark.parametrize(
+    "member", ["stale-heartbeat", "nonconformant", "release-drift", "execution-down"]
+)
+def test_an_author_write_with_no_profile_is_still_allowed(member):
+    """(b) No trust profile, the same frames: ``author`` consults only its own row (rollout
+    step 1), so an operator host files and edits beads."""
+    frame, facts, _allowed = _member(member)
+    assert policy.eligible(frame, {}, facts).for_capability("author").allowed
+
+
+@pytest.mark.parametrize("profile", ["open", "trusted"])
+@pytest.mark.parametrize(
+    "member", ["stale-heartbeat", "nonconformant", "release-drift", "execution-down"]
+)
+def test_a_claim_under_a_profile_that_grants_it_is_narrowed(member, profile):
+    """(c) ``open`` / ``trusted``: the same claim consults only ``author`` + the writer layer."""
+    frame, facts, _allowed = _member(member, profile)
+    claim = policy.eligible(frame, {}, facts).for_capability("claim")
+    assert claim.allowed, claim.reason
+    assert {name for name, _ in claim.predicates} == set(capabilities.frame_predicates("claim"))
 
 
 def test_execution_down_frame_names_each_failed_execution_predicate():
@@ -289,8 +378,8 @@ def fleet_host(monkeypatch, tmp_path):
     """Route the real guard layers to one fleet member holding the hive lease."""
     state = SimpleNamespace(held=True)
 
-    def use(name, *, held=True):
-        frame, facts, _allowed = _member(name)
+    def use(name, *, held=True, profile=None):
+        frame, facts, _allowed = _member(name, profile)
         state.held = held
         monkeypatch.setattr(
             policy, "decision_for", lambda _id, hive=None, **_kw: policy.eligible(frame, {}, facts)
@@ -309,11 +398,12 @@ def fleet_host(monkeypatch, tmp_path):
     return use
 
 
+@pytest.mark.parametrize("profile", [None, "trusted"])
 @pytest.mark.parametrize("member", sorted(FLEET))
 @pytest.mark.parametrize("capability", capabilities.WRITE_CAPABILITIES)
-def test_guard_capability_on_the_fixture_fleet(fleet_host, member, capability, capsys):
-    fleet_host(member)
-    _mutate, allowed = FLEET[member]
+def test_guard_capability_on_the_fixture_fleet(fleet_host, member, capability, profile, capsys):
+    fleet_host(member, profile=profile)
+    _frame, _facts, allowed = _member(member, profile)
     if capability in allowed:
         guard.guard_capability(capability, "bh", cfg={}, verb="fixture")
         assert guard.require_capability(capability, "bh", cfg={}) is not None
@@ -390,6 +480,15 @@ def test_a_passthrough_author_write_passes_on_a_stale_frame(fleet_host, tmp_path
     assert "authenticated_fresh_heartbeat" in refusal
 
 
+@pytest.mark.parametrize(("profile", "refused"), [(None, True), ("trusted", False)])
+def test_a_passthrough_claim_keeps_main_checks_unless_the_profile_narrows_it(
+    fleet_host, tmp_path, profile, refused
+):
+    fleet_host("execution-down", profile=profile)
+    refusal = guard.bd_write_refusal(["update", "bh-1", "--claim"], tmp_path, cfg={"hq": {}})
+    assert ("authenticated_fresh_heartbeat" in refusal) is refused
+
+
 # ---- bh host eligible reports the decision per capability -----------------------------------
 
 
@@ -407,7 +506,10 @@ def test_host_eligible_reports_each_capability(tmp_path, monkeypatch):
     payload = json.loads(result.output)
     report = payload["capabilities"]
     assert list(report) == list(capabilities.REGISTRY)
-    assert report["author"]["allowed"] and report["claim"]["allowed"]
+    assert report["author"]["allowed"]
+    # no trust profile: claim keeps main's full checks (bh-sfp9o.6)
+    assert not report["claim"]["allowed"]
+    assert set(report["claim"]["predicates"]) == set(capabilities.FRAME_PREDICATES)
     assert not report["execute"]["allowed"] and not report["publish"]["allowed"]
     assert set(report["author"]["predicates"]) == set(capabilities.frame_predicates("author"))
     assert "dispatch_enabled" in report["publish"]["reason"]
