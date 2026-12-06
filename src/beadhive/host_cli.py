@@ -2921,9 +2921,7 @@ def runtime_unadopt_cmd(
     home = _runtime_home()
     try:
         if host_runtime_adopt.read_record(home) is None:
-            result = host_runtime_adopt.Result(
-                "not-adopted", notes=["this host has not adopted the release pointer"]
-            )
+            result = host_runtime_adopt.not_adopted(home)
         else:
             result = host_runtime_adopt.unadopt(
                 home, host_runtime_adopt.default_seams(home), force=force

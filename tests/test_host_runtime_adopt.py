@@ -745,11 +745,28 @@ def test_an_adopt_interrupted_at_any_write_is_finished_or_undone_exactly(
         assert _normal(h, h.picture()) == adopted, (n, failed)
         host_runtime_adopt.unadopt(h.home, h.seams())
         assert h.picture() == before, (n, failed)
+        _kept_after_unadopt(h, adopted_launcher=True)
 
         # (b) unadopt straight after the interruption: the pre-adopt tree exactly.
         h, before, _faults, failed = _interrupted(tmp_path, monkeypatch, platform, n, "undo")
         host_runtime_adopt.unadopt(h.home, h.seams())
         assert h.picture() == before, (n, failed)
+        _kept_after_unadopt(h, adopted_launcher=False)
+
+
+def _kept_after_unadopt(h: Host, *, adopted_launcher: bool) -> None:
+    """unadopt removes adopt/ and keeps launcher/ and the seal as adopt left them."""
+    assert not (h.home / "adopt").exists()
+    launcher = h.home / "launcher" / "bh-host-launch"
+    release_bh = h.home / "releases" / VERSION / "bin" / "bh"
+    if adopted_launcher or launcher.exists():
+        assert launcher.read_bytes() == release_bh.read_bytes()
+    assert not (h.home / "launcher" / "bh-host-launch.previous").exists()
+    seal = host_runtime_reader.read_seal(h.home, VERSION)
+    if adopted_launcher:
+        assert seal is not None and seal["allow_unverified_launcher"] is True
+    if seal is not None:
+        assert seal["artifact_verified"] is False and seal["measured_digest"] == "1" * 64
 
 
 def test_interrupted_move_aside_keeps_a_symlink_original(host):
@@ -889,11 +906,49 @@ def test_unadopt_restores_the_unit_before_the_links(host, monkeypatch):
         order.append("unit")
         return real_apply(key, content, force=force)
 
+    real_restart = backend.restart
+
+    def restart(key):
+        order.append("restart")
+        return real_restart(key)
+
     backend.apply_unit = apply_unit
+    backend.restart = restart
     seams = host.seams()
     seams.backend = lambda launcher, bin_dir: backend
     host_runtime_adopt.unadopt(host.home, seams)
-    assert order[0] == "unit" and set(order[1:]) == {"link"}
+    assert order[0] == "unit" and order[-1] == "restart"
+    assert set(order[1:-1]) == {"link"}
+
+
+def test_the_last_restart_runs_the_pre_adopt_program(host):
+    """A pre-adopt unit that runs ~/.local/bin/bh-host-daemon: at unadopt's last restart that
+    link is already back on the pre-adopt install, not adopt's link to current."""
+    host.local_bin.mkdir(parents=True)
+    for name in ("bh", "bh-host-daemon"):
+        os.symlink(str(host.uv_tool / name), host.local_bin / name)
+    program = host.local_bin / "bh-host-daemon"
+    host.backend(binary=str(program)).install(host.key)
+    before = host.picture()
+    _adopt(host)
+    assert os.path.realpath(program) != os.path.realpath(host.uv_tool / "bh-host-daemon")
+
+    restarts: list[str] = []
+    plain = host.commands
+
+    class Watching(Commands):
+        def __call__(self, argv, *, timeout: float = 5.0):
+            if "try-restart" in argv or ("kickstart" in argv and "-k" in argv):
+                restarts.append(os.path.realpath(program))
+            return plain(argv, timeout=timeout)
+
+    host.commands = Watching()
+    host_runtime_adopt.unadopt(host.home, host.seams())
+
+    assert restarts, "unadopt restarted nothing"
+    assert restarts[-1] == os.path.realpath(host.uv_tool / "bh-host-daemon")
+    host.commands = plain
+    assert host.picture() == before
 
 
 def test_cli_unadopt_force_flag(host, monkeypatch):
@@ -905,3 +960,14 @@ def test_cli_unadopt_force_flag(host, monkeypatch):
     assert refused.exit_code == 1 and "--force" in refused.output
     forced = CliRunner().invoke(host_cli.app, ["runtime", "unadopt", "--force", "--json"])
     assert forced.exit_code == 0, forced.output
+
+
+def test_systemd_program_strips_exec_prefixes_and_bare_names_are_not_missing(host):
+    for prefix in ("-", "@", "+", "!", "!!", ":", "-@"):
+        text = f"[Service]\nExecStart={prefix}/opt/x/bh-host-daemon --flag\n"
+        assert daemon_platform.systemd_program(text) == "/opt/x/bh-host-daemon", prefix
+    host.legacy()
+    _adopt(host)
+    record = json.loads((host.home / "adopt" / "adopt.json").read_text())
+    Path(record["unit"]["backup"]).write_text("[Service]\nExecStart=-bh-host-daemon\n")
+    assert host_runtime_adopt.missing_for_unadopt(host.home, record) == []

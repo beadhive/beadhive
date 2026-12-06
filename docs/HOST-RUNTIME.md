@@ -734,7 +734,9 @@ any is gone it refuses, naming them, and writes nothing (`--force` restores anyw
 unit backup that is missing always refuses. Then it restores the daemon unit from its backup
 (reloading and restarting it), or removes the unit when there was none before adopt; then puts
 every link back (the link adopt made is removed and its `.pre-adopt` renamed over it), removes
-`<bin>` if adopt created it and it is empty, and deletes `adopt/`. It never renders a plain unit.
+`<bin>` if adopt created it and it is empty, restarts the restored unit once more (systemd
+`try-restart`, launchd `kickstart -k`) so a program it reaches through a restored link runs the
+pre-adopt install, and deletes `adopt/`. It never renders a plain unit.
 A link or unit a human changed since adopt is left as it is and reported. It keeps `current`,
 `releases/` and `launcher/`; `adopt` re-adopts. The restored unit is left enabled and running,
 whatever its enabled or running state was before adopt (not recorded). When the launcher itself

@@ -331,7 +331,8 @@ class LauncherFrontedUnit(daemon_supervisor.SupervisorError):
 
 
 def systemd_program(text: str) -> str | None:
-    """The program a systemd unit's first ``ExecStart=`` runs, or ``None``."""
+    """The program a systemd unit's first ``ExecStart=`` runs, or ``None``. systemd's
+    executable prefixes (``-``, ``@``, ``+``, ``!``, ``!!``, ``:``) are not part of the path."""
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("ExecStart=") and stripped != "ExecStart=":
@@ -339,7 +340,8 @@ def systemd_program(text: str) -> str | None:
                 words = shlex.split(stripped.partition("=")[2])
             except ValueError:
                 return None
-            return words[0] if words else None
+            program = words[0].lstrip("-@+!:") if words else ""
+            return program or None
     return None
 
 
@@ -618,6 +620,16 @@ class SystemdUserSupervisorBackend(_UnitFile):
             )
         return self.status(key)
 
+    def restart(self, key: DaemonKey) -> None:
+        """Restart the unit if it is active (``try-restart``), so it re-resolves its program:
+        ``unadopt`` calls it once the pre-adopt links are back."""
+        self._require_manageable(key)
+        restarted = self._command("systemctl", "--user", "try-restart", self._unit(key))
+        if restarted.returncode != 0:
+            raise daemon_supervisor.SupervisorError(
+                _result_detail(restarted, f"could not restart {self._unit(key)}")
+            )
+
     def start(self, key: DaemonKey) -> daemon_supervisor.SupervisorState:
         self._require_manageable(key)
         if not self._path(key).exists():
@@ -870,6 +882,19 @@ class LaunchAgentSupervisorBackend(_UnitFile):
                     _result_detail(kickstart, f"could not kickstart {self._label(key)}")
                 )
         return self.status(key)
+
+    def restart(self, key: DaemonKey) -> None:
+        """Restart a loaded agent (``kickstart -k``), so it re-resolves its program: ``unadopt``
+        calls it once the pre-adopt links are back. An agent that is not loaded is left."""
+        _account_uid(key, self.uid)
+        loaded = self._command("launchctl", "print", self._target(key))
+        if loaded.returncode != 0:
+            return
+        result = self._command("launchctl", "kickstart", "-k", self._target(key))
+        if result.returncode != 0:
+            raise daemon_supervisor.SupervisorError(
+                _result_detail(result, f"could not restart {self._label(key)}")
+            )
 
     def start(self, key: DaemonKey) -> daemon_supervisor.SupervisorState:
         _account_uid(key, self.uid)

@@ -97,6 +97,8 @@ class UnitBackend(Protocol):
 
     def remove(self, key: Any) -> Any: ...
 
+    def restart(self, key: Any) -> None: ...
+
     def installed_fronted(self, key: Any) -> bool: ...
 
 
@@ -362,7 +364,10 @@ def missing_for_unadopt(home: Path, record: dict[str, Any]) -> list[str]:
                 program = daemon_platform.launchd_program(data)
             else:
                 program = daemon_platform.systemd_program(data.decode(errors="replace"))
-            if program and not os.path.exists(program):
+            # A bare name is found on the unit's PATH, which this check cannot see: skip it. A
+            # program reached through one of adopt's own links (~/.local/bin/bh-host-daemon) is
+            # checked below, by its .pre-adopt target.
+            if program and os.path.isabs(program) and not os.path.exists(program):
                 missing.append(f"the pre-adopt unit's program {program}")
     for entry in record["links"]:
         aside = entry.get("aside")
@@ -506,6 +511,16 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
 # ---------------------------------------------------------------- unadopt
 
 
+def not_adopted(home: Path) -> Result:
+    """``unadopt`` on a host with no adoption record: nothing to restore. An ``adopt/`` left by
+    an adopt interrupted before its first record landed holds at most a temporary (the record
+    is written before anything else), so it is removed."""
+    leftover = home / RECORD_DIR
+    if leftover.is_dir() and not leftover.is_symlink():
+        shutil.rmtree(leftover)
+    return Result("not-adopted", notes=["this host has not adopted the release pointer"])
+
+
 def unadopt(home: Path, seams: Seams, *, force: bool = False) -> Result:
     """Reverse :func:`adopt`: the unit, then the links (see the module doc).
 
@@ -514,7 +529,7 @@ def unadopt(home: Path, seams: Seams, *, force: bool = False) -> Result:
     (nothing written) unless *force*. A recorded unit backup that is missing always refuses."""
     record = read_record(home)
     if record is None:
-        return Result("not-adopted", notes=["this host has not adopted the release pointer"])
+        return not_adopted(home)
     notes: list[str] = []
     unit = record.get("unit")
     backup = unit.get("backup") if isinstance(unit, dict) else None
@@ -552,6 +567,12 @@ def unadopt(home: Path, seams: Seams, *, force: bool = False) -> Result:
     if record.get("created_bin_dir") and record.get("bin_dir"):
         with contextlib.suppress(OSError):  # only when empty: nothing but adopt's links
             Path(str(record["bin_dir"])).rmdir()
+    if backup and isinstance(unit, dict):
+        # The unit was restored (and restarted) before the links: restart it once more now, so
+        # a program it reaches through a restored link (~/.local/bin/bh-host-daemon) runs the
+        # pre-adopt install, not current through adopt's link.
+        backend.restart(seams.key)
+        notes.append(f"restarted {unit_path} with the pre-adopt links in place")
     shutil.rmtree(home / RECORD_DIR)
     notes.append("current, releases/ and launcher/ are kept; bh host runtime adopt re-adopts")
     return Result("unadopted", record.get("release"), unit_path, notes)

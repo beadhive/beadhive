@@ -155,7 +155,9 @@ bh host runtime adopt [--allow-unverified-launcher] [--wheel W] [--json]
                               ~/.local/bin links, and the daemon unit run by the launcher with
                               Restart=always / KeepAlive: true; idempotent (repairs a unit an
                               older bh overwrote); a frame refuses until per-artifact catalog
-                              rows exist; exit 0 adopted, 1 refused (HOST-RUNTIME.md#adoption)
+                              rows exist; every re-run counts as a repair and reloads and
+                              restarts the daemon; exit 0 adopted, 1 refused
+                              (HOST-RUNTIME.md#adoption)
 bh host runtime unadopt [--force] [--json]
                               restore the pre-adopt daemon unit and links exactly; refuses,
                               naming them, when the pre-adopt unit's program or a link target
