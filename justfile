@@ -204,6 +204,9 @@ attest-stateful:
 # Root tests that compose public workspace-package surfaces plus every compatibility contract.
 # The registry is independent of Pants' optional proven-tests manifest.
 attest-root-composition:
+    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, pants) do not select
+    # architecture-contracts; keep the generated module inventory honest here too (pure local check).
+    uv run python scripts/render_module_inventory.py --check
     just root-composition-native
     just root-workspace-check
 
@@ -220,6 +223,9 @@ attest-architecture-contracts:
 # own whole-tree recipe (no Pants CAS reuse in native mode). beadhive-bd-cli has its own key
 # below (bh-vq34o).
 attest-packages:
+    # A packages-only change selects this key but not architecture-contracts; keep the generated
+    # module inventory honest here too (pure local check, no network).
+    uv run python scripts/render_module_inventory.py --check
     just packages-check
     just beads-client-check
 
@@ -239,6 +245,12 @@ attest-hq-storage:
 attest-rust:
     #!/usr/bin/env bash
     set -euo pipefail
+    # A crates-only change selects this key but not architecture-contracts, so the generated module
+    # inventory is checked here too (a local check, no network). A tree without the generator (a
+    # throwaway workspace) has no inventory to check.
+    if [ -f scripts/render_module_inventory.py ]; then
+        uv run python scripts/render_module_inventory.py --check
+    fi
     if [ ! -f Cargo.toml ]; then
         # A check that cannot run fails (ADR Decision 9 rule 4): Rust sources without a root manifest.
         if [ -e crates ] || [ -e Cargo.lock ]; then
@@ -346,6 +358,10 @@ architecture-check:
     uv run python scripts/check_test_wall_clock.py
     uv run python scripts/check_pants_ownership.py
     uv run python scripts/pants_ci.py verify
+
+# regenerate the checked-in module inventory (docs/design/module-inventory-v1.json)
+module-inventory:
+    uv run python scripts/render_module_inventory.py
 
 # Lifecycle gates cannot require the full-gate receipt they are in the process of establishing.
 # This explicit entry point checks the same structural evidence and freshness invariants for

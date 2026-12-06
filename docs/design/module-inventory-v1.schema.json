@@ -50,7 +50,7 @@
           "items": {"type": "string", "minLength": 1},
           "description": "Module ids this module may depend on: the modular-dependency ADR direction table for root modules, pyproject workspace dependencies for packages, Cargo path dependencies for crates. A plugin package that depends on beadhive may use the contracts surfaces of capabilities and kernels, beadhive.testing and the runtime seam (root-flat)."
         },
-        "impact_key": {"type": "string", "minLength": 1, "description": "The attest key that primarily owns the module."},
+        "impact_key": {"type": "string", "minLength": 1, "description": "The attest key that primarily owns the module. Documentation only, not the selection set: the evaluated selectors live in config."},
         "port_status": {"enum": ["python", "modularizing", "porting", "rust"]},
         "ledger_entries": {
           "type": "array",

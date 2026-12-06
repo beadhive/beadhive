@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from jsonschema import Draft202012Validator
 
 from beadhive.module_inventory import (
     KINDS,
+    InventoryError,
     ambiguous_paths,
     build_inventory,
     glob_matches,
@@ -184,6 +186,119 @@ def test_derivation_on_a_synthetic_tree(tmp_path: Path) -> None:
     assert module_for_path("src/beadhive/runtime/m.py", inventory) == "root-flat"
 
 
+def test_underscore_layer_directory_falls_to_the_flat_root(tmp_path: Path) -> None:
+    tracked = _write(tmp_path, {**_FILES, "src/beadhive/kernel/_shared/x.py": ""})
+    inventory = build_inventory(tmp_path, tracked)
+    assert module_for_path("src/beadhive/kernel/_shared/x.py", inventory) == "root-flat"
+    assert unowned_paths(tracked, inventory) == []
+
+
+def test_flat_root_interface_records_the_import_paths_plugins_use(tmp_path: Path) -> None:
+    files = {
+        **_FILES,
+        "src/beadhive/runtime/__init__.py": "",
+        "packages/beadhive-plug/src/beadhive_plug/use.py": (
+            "from beadhive.runtime import thing\nimport beadhive.modules.cap.contracts\n"
+            "from beadhive.runtime._private import x\n"
+        ),
+    }
+    inventory = build_inventory(tmp_path, _write(tmp_path, files))
+    flat = next(m for m in inventory["modules"] if m["id"] == "root-flat")
+    assert flat["public_interface"] == ["beadhive.runtime"]
+
+
+def test_from_beadhive_import_module_is_recorded_as_a_flat_root_path(tmp_path: Path) -> None:
+    files = {
+        **_FILES,
+        "src/beadhive/runtime.py": "",
+        "packages/beadhive-plug/src/beadhive_plug/use.py": (
+            "from beadhive import runtime, not_a_module, _hidden\n"
+        ),
+    }
+    inventory = build_inventory(tmp_path, _write(tmp_path, files))
+    flat = next(m for m in inventory["modules"] if m["id"] == "root-flat")
+    assert flat["public_interface"] == ["beadhive.runtime"]
+
+
+def test_duplicate_module_ids_are_an_error(tmp_path: Path) -> None:
+    tracked = _write(
+        tmp_path,
+        {**_FILES, "src/beadhive/modules/dup.py": "", "src/beadhive/modules/dup/__init__.py": ""},
+    )
+    with pytest.raises(InventoryError, match="duplicate module id 'modules/dup'"):
+        build_inventory(tmp_path, tracked)
+
+
+def test_cargo_renamed_target_and_auto_discovered_targets(tmp_path: Path) -> None:
+    files = {
+        **_FILES,
+        "crates/three/Cargo.toml": (
+            '[package]\nname = "three"\n'
+            '[target.\'cfg(unix)\'.dependencies]\nalias = { path = "../one", package = "one" }\n'
+        ),
+        "crates/three/src/main.rs": "",
+        "crates/three/src/bin/tool.rs": "",
+    }
+    inventory = build_inventory(tmp_path, _write(tmp_path, files))
+    three = next(m for m in inventory["modules"] if m["id"] == "crates/three")
+    assert three["allowed_dependencies"] == ["crates/one"]
+    assert three["public_interface"] == ["bin:three", "bin:tool"]
+
+
+def test_a_tracked_but_deleted_file_is_skipped(tmp_path: Path) -> None:
+    tracked = _write(tmp_path, _FILES) + ["src/beadhive/gone.py"]
+    inventory = build_inventory(tmp_path, tracked)
+    assert module_for_path("src/beadhive/gone.py", inventory) == "root-flat"
+
+
+def test_build_fails_on_an_unowned_path(tmp_path: Path) -> None:
+    # a package directory without pyproject.toml is no module, so its source is unowned
+    tracked = _write(tmp_path, {**_FILES, "packages/orphan/src/orphan/x.py": ""})
+    with pytest.raises(InventoryError, match="unowned.*packages/orphan/src/orphan/x.py"):
+        build_inventory(tmp_path, tracked)
+
+
+def test_drift_check_fails_on_an_unowned_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _git_tree(tmp_path, {**_FILES, "packages/orphan/src/orphan/x.py": ""})
+    monkeypatch.setattr(SCRIPT_MODULE, "ROOT", tmp_path)
+    monkeypatch.setattr(SCRIPT_MODULE, "TARGET", tmp_path / "docs" / "design" / "m.json")
+    for argv in (["--check"], []):
+        with pytest.raises(SystemExit) as failed:
+            SCRIPT_MODULE.main(argv)
+        assert failed.value.code == 2
+
+
+def test_ambiguity_is_reported_for_overlapping_globs() -> None:
+    from beadhive import module_inventory
+
+    document = {
+        "modules": [
+            {"id": "a", "owned_paths": ["src/**"]},
+            {"id": "b", "owned_paths": ["src/x.py"]},
+        ]
+    }
+    assert module_inventory.ambiguous_paths(["src/x.py"], document) == ["src/x.py"]
+
+
+def test_capability_rules_match_the_import_boundary_checker() -> None:
+    from beadhive import module_inventory
+
+    spec = importlib.util.spec_from_file_location(
+        "check_import_boundaries", ROOT / "scripts" / "check_import_boundaries.py"
+    )
+    assert spec and spec.loader
+    checker = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = checker  # dataclasses resolve their module through sys.modules
+    try:
+        spec.loader.exec_module(checker)
+    finally:
+        del sys.modules[spec.name]
+    assert module_inventory.LEAF_CAPABILITIES == checker._LEAF_MODULES
+    assert dict(module_inventory.CAPABILITY_EXCLUSIONS) == dict(checker._CONSUMER_EXCLUSIONS)
+
+
 def test_new_file_in_an_existing_module_does_not_drift_but_a_new_module_does(
     tmp_path: Path,
 ) -> None:
@@ -238,3 +353,10 @@ def test_drift_check_is_wired_into_the_architecture_contracts_recipe() -> None:
     structural = justfile.split("architecture-structural-check:\n", 1)[1].split("\n\n", 1)[0]
     assert "scripts/render_module_inventory.py --check" in structural
     assert "attest-architecture-contracts:\n    just architecture-structural-check" in justfile
+
+
+@pytest.mark.parametrize("recipe", ["attest-packages", "attest-rust", "attest-root-composition"])
+def test_drift_check_also_guards_the_packages_and_rust_keys(recipe: str) -> None:
+    justfile = (ROOT / "justfile").read_text(encoding="utf-8")
+    body = justfile.split(f"\n{recipe}:\n", 1)[1].split("\n\n", 1)[0]
+    assert "uv run python scripts/render_module_inventory.py --check" in body

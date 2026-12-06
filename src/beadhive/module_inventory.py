@@ -12,10 +12,14 @@ Sources, all read from the tracked tree so the output never depends on the host:
 * ``docs/design/import-boundary-exceptions.toml`` (ledger entry ids per importing module);
 * ``crates/*/Cargo.toml`` (crates, bins, workspace path dependencies).
 
-Ownership is by directory glob, so a new file inside an existing module never changes the
-document; only a new module, package or crate does.  Every tracked ``.py`` / ``.rs`` file under
-``src/``, ``packages/`` and ``crates/`` maps to exactly one module (``unowned_paths`` and
-``ambiguous_paths`` prove it).
+Ownership is by directory glob, so a new file that adds no module, import package, consumer
+import path or ledger entry does not change the document.  Every tracked ``.py`` / ``.rs`` file
+under ``src/``, ``packages/`` and ``crates/`` maps to exactly one module: ``build_inventory``
+raises ``InventoryError`` on any unowned or ambiguous path, so the drift check enforces it
+(``unowned_paths`` and ``ambiguous_paths`` name the offenders).  Cargo manifests are read for
+plain, renamed (``package =``) and ``[target.*.dependencies]`` workspace path dependencies and
+for declared, ``src/main.rs`` and ``src/bin/`` binaries; feature-gated or generated targets are
+left to the cargo-metadata check (A14 item 3).
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ __all__ = [
     "FORMAT_VERSION",
     "KINDS",
     "PORT_STATUSES",
+    "InventoryError",
     "ambiguous_paths",
     "build_inventory",
     "glob_matches",
@@ -43,6 +48,12 @@ __all__ = [
 ]
 
 FORMAT_VERSION = 1
+
+
+class InventoryError(ValueError):
+    """The tracked tree cannot be mapped totally and uniquely onto modules."""
+
+
 #: A14 item 6 kinds, plus ``flat-root`` for the one module that owns the unbounded flat root.
 KINDS = (
     "package-library",
@@ -71,13 +82,17 @@ LAYERS: Mapping[str, tuple[str, str]] = {
 BOOTSTRAP_ID = "bootstrap"
 #: The package template is listed and owned, but never a dependency target.
 TEMPLATE_PACKAGE = "packages/_template"
-#: Impact key per package name; every other package is owned by ``packages``.  This is the
-#: documented primary owner of the module, not the evaluated selector (that lives in config).
+#: Impact key per package name; every other package is owned by ``packages``.  Documentation only,
+#: not the selection set: it names the module's primary attest key, while the evaluated selector
+#: lives in config.
 PACKAGE_IMPACT_KEYS: Mapping[str, str] = {
     "beadhive-bd-cli": "bd-cli",
     "beadhive-hq-storage": "hq-storage",
     "beadhive-hq-storage-dolt": "hq-storage",
     "beadhive-pants": "root-composition",
+    "beadhive-gascity": "root-composition",
+    "beadhive-tracker-github": "root-composition",
+    "beadhive-beadlog-xtdb": "root-composition",
 }
 ROOT_IMPACT_KEY = "unit"
 CRATE_IMPACT_KEY = "rust"
@@ -137,7 +152,7 @@ def module_for_path(
     """
     owners = _owners(path.removeprefix("./"), _modules_of(inventory))
     if len(owners) > 1:
-        raise ValueError(f"{path} is owned by several modules: {', '.join(sorted(owners))}")
+        raise InventoryError(f"{path} is owned by several modules: {', '.join(sorted(owners))}")
     return owners[0] if owners else None
 
 
@@ -221,7 +236,12 @@ def _root_layers(tracked: Sequence[str]) -> list[dict[str, Any]]:
                 interface = [f"beadhive.{layer}.{stem}.contracts"] if has_contracts else []
             elif kind == "kernel" and has_contracts:
                 interface.append(f"beadhive.{layer}.{stem}.contracts")
-            modules.append(_module(f"{prefix}/{stem}", kind, owned, interface, (), ROOT_IMPACT_KEY))
+            module_id = f"{prefix}/{stem}"
+            if any(m["id"] == module_id for m in modules):
+                raise InventoryError(
+                    f"duplicate module id {module_id!r}: {base}{stem}.py and {base}{stem}/"
+                )
+            modules.append(_module(module_id, kind, owned, interface, (), ROOT_IMPACT_KEY))
     if any(p.startswith(f"{SRC}/bootstrap/") for p in tracked):
         modules.append(
             _module(
@@ -242,14 +262,12 @@ def _root_flat(tracked: Sequence[str], claimed: Sequence[Mapping[str, Any]]) -> 
     for name, is_dir in sorted(_children(tracked, f"{SRC}/").items()):
         if is_dir and name not in LAYERS and name != "bootstrap":
             owned.append(f"{SRC}/{name}/**")
-    for layer in LAYERS:  # layer-level files that are not themselves a module (``__init__``)
+    for layer in LAYERS:  # layer entries that are not themselves a module (``__init__``, ``_x/``)
         base = f"{SRC}/{layer}/"
-        owned += [
-            f"{base}{n}"
-            for n, is_dir in sorted(_children(tracked, base).items())
-            if not is_dir
-            and not any(glob_matches(g, f"{base}{n}") for m in claimed for g in m["owned_paths"])
-        ]
+        for n, is_dir in sorted(_children(tracked, base).items()):
+            probe = f"{base}{n}/x" if is_dir else f"{base}{n}"
+            if not any(glob_matches(g, probe) for m in claimed for g in m["owned_paths"]):
+                owned.append(f"{base}{n}/**" if is_dir else f"{base}{n}")
     return _module(ROOT_FLAT_ID, "flat-root", owned, [], (), ROOT_IMPACT_KEY)
 
 
@@ -307,19 +325,30 @@ def _crates(root: Path, tracked: Sequence[str]) -> list[dict[str, Any]]:
         names[manifests[name].get("package", {}).get("name", name)] = f"crates/{name}"
     for name, manifest in manifests.items():
         deps: set[str] = set()
-        for table in (
-            manifest.get("dependencies", {}),
-            manifest.get("build-dependencies", {}),
-            manifest.get("dev-dependencies", {}),
-        ):
-            for dep, spec in table.items():
-                if (
-                    dep in names
-                    and isinstance(spec, dict)
-                    and ("path" in spec or spec.get("workspace"))
-                ):
-                    deps.add(names[dep])
-        bins = [f"bin:{b['name']}" for b in manifest.get("bin", []) if "name" in b]
+        tables = [manifest]
+        tables += [t for t in manifest.get("target", {}).values() if isinstance(t, dict)]
+        for scope in tables:
+            for table_name in ("dependencies", "build-dependencies", "dev-dependencies"):
+                for dep, spec in scope.get(table_name, {}).items():
+                    if not isinstance(spec, dict) or not ("path" in spec or spec.get("workspace")):
+                        continue
+                    target = spec.get("package", dep)  # a renamed dependency names its package
+                    if target in names:
+                        deps.add(names[target])
+        declared = [b for b in manifest.get("bin", []) if "name" in b]
+        bin_names = {b["name"] for b in declared}
+        crate = f"crates/{name}/"
+        if manifest.get("package", {}).get("autobins", True):  # auto-discovered binaries
+            if f"{crate}src/main.rs" in tracked and not any(
+                b.get("path") == "src/main.rs" for b in declared
+            ):
+                bin_names.add(manifest.get("package", {}).get("name", name))
+            bin_names |= {
+                p[len(crate + "src/bin/") :].split("/", 1)[0].removesuffix(".rs")
+                for p in tracked
+                if p.startswith(crate + "src/bin/") and p.endswith(".rs")
+            }
+        bins = [f"bin:{b}" for b in bin_names]
         modules.append(
             _module(f"crates/{name}", "crate", [f"crates/{name}/**"], bins, deps, CRATE_IMPACT_KEY)
         )
@@ -342,6 +371,12 @@ def _imported_modules(source: str) -> set[str]:
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             found.add(node.module)
+            if node.module == "beadhive":  # ``from beadhive import x`` names ``beadhive.x``
+                found.update(
+                    f"beadhive.{alias.name}"
+                    for alias in node.names
+                    if alias.name != "*" and not alias.name.startswith("_")
+                )
     return found
 
 
@@ -351,6 +386,8 @@ def _add_package_consumers(
     """Extend each package's interface with the import paths other modules use."""
     owner_of = {n: pkg for pkg, meta in info.items() for n in meta["import_names"]}
     used: dict[str, set[str]] = {pkg: set() for pkg in info}
+    used[ROOT_FLAT_ID] = set()
+    tracked_set = set(tracked)
     for path in tracked:
         if not path.endswith(".py") or "/tests/" in path:
             continue
@@ -360,11 +397,19 @@ def _add_package_consumers(
         if not (in_root or in_pkg):
             continue
         self_pkg = "/".join(pkg_self) if in_pkg else None
-        source = (root / path).read_text(encoding="utf-8")
-        if not any(name in source for name in owner_of):
+        try:
+            source = (root / path).read_text(encoding="utf-8")
+        except FileNotFoundError:  # tracked but deleted in the working tree
+            continue
+        if not any(name in source for name in owner_of) and not (in_pkg and "beadhive" in source):
             continue  # cheap prefilter: parsing every root file dominates the run
         for dotted in _imported_modules(source):
             top = dotted.split(".", 1)[0]
+            if in_pkg and top == "beadhive":
+                flat = _flat_root_import(dotted, tracked_set, modules)
+                if flat is not None:
+                    used[ROOT_FLAT_ID].add(flat)
+                continue
             pkg = owner_of.get(top)
             if pkg is None or pkg == self_pkg:
                 continue
@@ -376,6 +421,23 @@ def _add_package_consumers(
             module["public_interface"] = sorted(
                 set(module["public_interface"]) | used[module["id"]]
             )
+
+
+def _flat_root_import(
+    dotted: str, tracked: set[str], modules: Sequence[Mapping[str, Any]]
+) -> str | None:
+    """The public dotted path of a ``beadhive.*`` import when the flat root owns its file."""
+    parts = dotted.split(".")
+    if any(part.startswith("_") for part in parts):
+        return None
+    for end in range(len(parts), 1, -1):
+        stem = f"{SRC}/{'/'.join(parts[1:end])}"
+        for candidate in (f"{stem}.py", f"{stem}/__init__.py"):
+            if candidate in tracked:
+                if _owners(candidate, modules) == [ROOT_FLAT_ID]:
+                    return ".".join(parts[:end])
+                return None
+    return None
 
 
 def _assign_dependencies(modules: list[dict[str, Any]], info: Mapping[str, Any]) -> None:
@@ -446,7 +508,15 @@ def build_inventory(root: Path, tracked: Sequence[str]) -> dict[str, Any]:
     _add_package_consumers(root, tracked, modules, info)
     modules.sort(key=lambda m: m["id"])
     _attach_ledger(root, modules)
-    return {"format_version": FORMAT_VERSION, "modules": modules}
+    document = {"format_version": FORMAT_VERSION, "modules": modules}
+    unowned, ambiguous = unowned_paths(tracked, document), ambiguous_paths(tracked, document)
+    if unowned or ambiguous:
+        raise InventoryError(
+            "the inventory is not total: "
+            f"unowned {unowned[:10]!r}{'...' if len(unowned) > 10 else ''}, "
+            f"ambiguous {ambiguous[:10]!r}{'...' if len(ambiguous) > 10 else ''}"
+        )
+    return document
 
 
 def render(document: Mapping[str, Any]) -> str:

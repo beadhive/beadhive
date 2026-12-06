@@ -972,7 +972,7 @@
         "root-flat"
       ],
       "id": "packages/beadhive-beadlog-xtdb",
-      "impact_key": "packages",
+      "impact_key": "root-composition",
       "kind": "package-plugin",
       "ledger_entries": [],
       "owned_paths": [
@@ -1036,7 +1036,7 @@
         "root-flat"
       ],
       "id": "packages/beadhive-gascity",
-      "impact_key": "packages",
+      "impact_key": "root-composition",
       "kind": "package-plugin",
       "ledger_entries": [],
       "owned_paths": [
@@ -1163,7 +1163,7 @@
         "root-flat"
       ],
       "id": "packages/beadhive-tracker-github",
-      "impact_key": "packages",
+      "impact_key": "root-composition",
       "kind": "package-plugin",
       "ledger_entries": [],
       "owned_paths": [
@@ -1396,7 +1396,9 @@
         "src/beadhive/testing/**"
       ],
       "port_status": "python",
-      "public_interface": []
+      "public_interface": [
+        "beadhive.runtime"
+      ]
     }
   ]
 }
