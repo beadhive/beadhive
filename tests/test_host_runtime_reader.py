@@ -339,7 +339,8 @@ def test_defaults_match_the_schema() -> None:
         == props["rollout"]["properties"]["max_unavailable"]["default"]
     )
     launcher = props["launcher"]["properties"]
-    for key in ("poll_s", "stop_grace_s", "backoff_s", "backoff_max_s"):
+    assert set(launcher) == set(reader._LAUNCHER_KNOBS)
+    for key in reader._LAUNCHER_KNOBS:
         assert getattr(_DEFAULTS, f"launcher_{key}") == launcher[key]["default"], key
 
 
@@ -359,11 +360,25 @@ def test_known_keys_are_read_and_unknown_keys_ignored() -> None:
             "future_knob": {"x": 1},
             "frame_evidence": {"in_process": True},
             "rollout": {"pull": True, "max_unavailable": 2},
-            "launcher": {"poll_s": 2, "backoff_max_s": 60, "future": 1},
+            "launcher": {
+                "poll_s": 2,
+                "backoff_max_s": 60,
+                "burst_window_s": 30,
+                "burst_threshold": 4,
+                "burst_backoff_s": 5,
+                "burst_backoff_max_s": 90,
+                "future": 1,
+            },
         }
     )
     got = reader.parse_runtime(text)
     assert (got.launcher_poll_s, got.launcher_backoff_max_s) == (2, 60)
+    assert (
+        got.launcher_burst_window_s,
+        got.launcher_burst_threshold,
+        got.launcher_burst_backoff_s,
+        got.launcher_burst_backoff_max_s,
+    ) == (30, 4, 5, 90)
     assert (got.launcher_stop_grace_s, got.launcher_backoff_s) == (10, 2)
     assert (got.keep, got.gate_s, got.held_max) == (5, 30, 7)
     assert (got.ready_timeout_s, got.max_failures) == (120, 3)
@@ -387,6 +402,10 @@ def test_known_keys_are_read_and_unknown_keys_ignored() -> None:
         ({"rollout": {"pull": 1}}, "rollout.pull"),
         ({"launcher": {"stop_grace_s": 0}}, "launcher.stop_grace_s"),
         ({"launcher": {"backoff_s": "2"}}, "launcher.backoff_s"),
+        ({"launcher": {"burst_window_s": 0}}, "launcher.burst_window_s"),
+        ({"launcher": {"burst_threshold": 1.5}}, "launcher.burst_threshold"),
+        ({"launcher": {"burst_backoff_s": None}}, "launcher.burst_backoff_s"),
+        ({"launcher": {"burst_backoff_max_s": -3}}, "launcher.burst_backoff_max_s"),
         ({"launcher": 5}, "launcher"),
     ],
 )
@@ -405,6 +424,34 @@ def test_a_bad_file_is_ignored_whole(text: str) -> None:
     assert got == _DEFAULTS
     assert len(got.warnings) == 1
     assert "every setting is its default" in got.warnings[0]
+
+
+def test_launcher_maximums_match_the_rust_reader() -> None:
+    top = 2**64 - 1
+    # The unbounded keys take any value; the backoff and burst seconds stop at one day.
+    got = reader.parse_runtime(
+        json.dumps({"launcher": {"poll_s": top, "burst_threshold": top, "burst_backoff_s": 86400}})
+    )
+    assert (got.launcher_poll_s, got.launcher_burst_threshold) == (top, top)
+    assert (got.launcher_burst_backoff_s, got.warnings) == (86400, ())
+    for key in sorted(reader._BOUNDED_LAUNCHER_KNOBS):
+        got = reader.parse_runtime(json.dumps({"launcher": {key: 86401}}))
+        assert getattr(got, f"launcher_{key}") == getattr(_DEFAULTS, f"launcher_{key}")
+        assert got.warnings == (
+            f"runtime.json: `launcher.{key}` must be an integer from 1 to 86400; "
+            f"using the default {getattr(_DEFAULTS, f'launcher_{key}')}",
+        )
+    props = json.loads((_DIR / "runtime-v1.schema.json").read_text())["properties"]
+    for key, prop in props["launcher"]["properties"].items():
+        bounded = key in reader._BOUNDED_LAUNCHER_KNOBS
+        assert prop.get("maximum") == (reader.MAX_BACKOFF_S if bounded else None), key
+
+
+def test_python_never_writes_the_start_history() -> None:
+    # The launcher's start history is bh-host-launch's alone: no Python module names it.
+    src = Path(reader.__file__).resolve().parent
+    for path in src.rglob("*.py"):
+        assert "start-history" not in path.read_text(encoding="utf-8"), path
 
 
 @pytest.mark.parametrize("path", _examples("runtime-", "valid"), ids=lambda p: p.name)

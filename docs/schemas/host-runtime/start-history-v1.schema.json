@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beadhive.dev/schemas/host-runtime/start-history-v1.schema.json",
+  "title": "Host runtime launcher start history ($BH_HOME/start-history.json, format 1)",
+  "description": "The launcher's record of its last exec of the daemon outside a switch and of the quick exits in a row before it, from which it detects a supervisor restart burst and backs off. Written only by bh-host-launch's start mode (temporary, fsync, rename), never by Python. A file that does not match this schema reads as empty and is rewritten; it never blocks the exec. Readers ignore unknown keys. Normative spec: docs/HOST-RUNTIME.md.",
+  "type": "object",
+  "required": [
+    "format",
+    "release",
+    "nonce",
+    "last_exec_unix",
+    "quick_exits",
+    "backoff_until_unix"
+  ],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "release": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/version" }
+      ],
+      "description": "The release current named when the launcher ran it; null when current was not a releases/<v> link."
+    },
+    "nonce": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "not": { "pattern": "\\s" }
+        }
+      ],
+      "description": "switch.json's nonce at that start; null without a readable record. Another nonce (a new switch) or another release starts the history over."
+    },
+    "last_exec_unix": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Wall-clock seconds since the epoch of the launcher's last exec of the daemon."
+    },
+    "quick_exits": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Runs in a row, ending with the one before that exec, shorter than launcher.burst_window_s. From launcher.burst_threshold on the daemon is crash-looping."
+    },
+    "backoff_until_unix": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "integer", "minimum": 0 }
+      ],
+      "description": "While the launcher waits before an exec, when the wait ends (wall-clock seconds since the epoch); null otherwise."
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)*((a|b|rc)[0-9]+)?(\\.post[0-9]+)?(\\.dev[0-9]+)?(\\+[a-z0-9]+(\\.[a-z0-9]+)*)?$",
+      "description": "Canonical PEP 440 release version, the <v> of releases/<v>.",
+      "not": {
+        "pattern": "\\s"
+      }
+    }
+  }
+}

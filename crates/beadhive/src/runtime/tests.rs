@@ -11,7 +11,10 @@ use std::sync::RwLockReadGuard;
 
 use super::check::{CheckRun, ConfigCheck};
 use super::fsio::{is_close_on_exec, try_exclusive_existing, Exclusive};
-use super::record::{read_record, reason, RecordRead, RuntimeSettings, Seal, State, SwitchRecord};
+use super::record::{
+    read_history, read_record, reason, HistoryRead, RecordRead, RuntimeSettings, Seal,
+    StartHistory, State, SwitchRecord,
+};
 use super::store::{
     plan, protected_set, read_pointer, timestamp, Context, Entropy, Error, Expect, Faults, Home,
     NoFaults, Outcome, Pointer, Row, Sealing, Step, WallClock,
@@ -353,6 +356,28 @@ fn runtime_examples_never_block_and_bad_values_are_named() {
     assert_eq!(RuntimeSettings::parse(None), RuntimeSettings::default());
     assert_eq!(RuntimeSettings::parse(Some("")), RuntimeSettings::default());
     assert_eq!(RuntimeSettings::parse(Some(r#"{"keep": 4.0}"#)).keep, 4);
+}
+
+#[test]
+fn every_start_history_example_reads_as_the_schema_says() {
+    let mut seen = 0;
+    for (name, text) in examples("valid") {
+        if name.starts_with("start-history-") {
+            let h = StartHistory::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(StartHistory::parse(&h.to_json()).unwrap(), h, "{name}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 3);
+    for (name, text) in examples("invalid") {
+        if name.starts_with("start-history-") {
+            assert!(
+                matches!(read_history(Some(&text)), HistoryRead::Unreadable(_)),
+                "{name} must be unreadable"
+            );
+        }
+    }
+    assert_eq!(read_history(None), HistoryRead::Absent);
 }
 
 #[test]

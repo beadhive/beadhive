@@ -6,7 +6,13 @@
 //!
 //! 1. **Not unconfirmed** (no record, `confirmed`, `rolled-back`, or a row whose repair
 //!    could not be written): `exec current/bin/bh-host-daemon`. An unreadable record and
-//!    the "neither `from` nor `to`" row also run `current` and never roll back.
+//!    the "neither `from` nor `to`" row also run `current` and never roll back. Every
+//!    `exec` first passes the crash-loop backoff: from `launcher.burst_threshold` runs in
+//!    a row shorter than `launcher.burst_window_s` (by the start history,
+//!    `start-history.json`, which only this mode writes) it waits a capped exponential
+//!    backoff (`launcher.burst_backoff_s` doubling to `launcher.burst_backoff_max_s`) and
+//!    logs `crash-looping` (`Launcher::before_exec`), on systemd and launchd alike; after
+//!    a wait it decides again, so a switch that landed meanwhile is run as an attempt.
 //! 2. **Unconfirmed and `failures >= max_failures`**: roll back (reason `crash-loop`; the
 //!    kind of the failures that reached the limit is not on record here) and run `from`,
 //!    unless the switch is `held` with `rollback-refused`, which runs `to` with backoff.
@@ -35,7 +41,9 @@
 //! `KeepAlive`) never sees a hot loop.
 //!
 //! The timings (`launcher.poll_s`, `launcher.stop_grace_s`, `launcher.backoff_s`,
-//! `launcher.backoff_max_s`) are `runtime.json` keys ([`Timings`]).
+//! `launcher.backoff_max_s`, and the `launcher.burst_*` keys) are `runtime.json` keys
+//! ([`Timings`]). Every sum and product of them saturates, so no value, `u64::MAX`
+//! included, can overflow a clock.
 //!
 //! **Unwritable state**: when the record cannot be written while unconfirmed, the
 //! launcher flips `current` to a sealed `from` without a record and runs it, after
@@ -58,7 +66,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::check::{ConfigCheck, Verdict};
-use super::record::{reason, RecordRead, State, SwitchRecord};
+use super::record::{
+    reason, BurstStart, HistoryRead, RecordRead, StartHistory, State, SwitchRecord,
+};
 use super::store::{plan, Context, Error, Expect, Pointer, Row};
 use crate::payload::Clock;
 use crate::process::Outcome;
@@ -281,8 +291,30 @@ impl Launcher<'_> {
         }
     }
 
-    /// Runs the start mode to its end.
+    /// Runs the start mode to its end. Every `exec` (rule 1 and every "run `current`")
+    /// goes through the crash-loop backoff first (`before_exec`). After a wait the start
+    /// rules are decided again, since a switch, a rollback or a moved `current` may have
+    /// landed meanwhile; the same `exec` then goes ahead with no second wait.
     pub(crate) fn run(&self) -> End {
+        let mut waited: Option<Waited> = None;
+        loop {
+            let end = match self.settle() {
+                End::Exec { .. } if self.stop.received() => {
+                    (self.log)("stopped before the daemon started");
+                    return End::Exit(Outcome::Exited(0));
+                }
+                end @ End::Exec { .. } => end,
+                end => return end,
+            };
+            match self.before_exec(end, waited.take()) {
+                Ok(end) => return end,
+                Err(w) => waited = Some(w),
+            }
+        }
+    }
+
+    /// The start rules, decided again until one ends.
+    fn settle(&self) -> End {
         let mut refused_exits = 0_u32;
         let mut decisions = 0_u32;
         while decisions < MAX_DECISIONS {
@@ -303,10 +335,6 @@ impl Launcher<'_> {
                 }
             };
             match flow {
-                Flow::End(End::Exec { .. }) if self.stop.received() => {
-                    (self.log)("stopped before the daemon started");
-                    return End::Exit(Outcome::Exited(0));
-                }
                 Flow::End(end) => return end,
                 Flow::Again => decisions += 1,
                 Flow::Hold => {}
@@ -680,16 +708,127 @@ impl Launcher<'_> {
             rec.to,
             wait.as_secs()
         ));
-        let until = self.clock.now() + wait;
-        while self.clock.now() < until {
-            if self.stop.received() {
-                // No daemon is running: a clean stop.
-                return Flow::End(End::Exit(Outcome::Exited(0)));
-            }
-            self.clock
-                .sleep(timings.poll.min(until.saturating_sub(self.clock.now())));
+        if self.wait(wait, timings.poll) {
+            // No daemon is running: a clean stop.
+            return Flow::End(End::Exit(Outcome::Exited(0)));
         }
         Flow::Hold
+    }
+
+    /// Waits `wait` on the monotonic clock, looking for a stop every `poll`; true when a
+    /// stop ended it. Saturating: a wait of any length cannot overflow the clock.
+    fn wait(&self, wait: Duration, poll: Duration) -> bool {
+        let until = self.clock.now().saturating_add(wait);
+        while self.clock.now() < until {
+            if self.stop.received() {
+                return true;
+            }
+            self.clock
+                .sleep(poll.min(until.saturating_sub(self.clock.now())));
+        }
+        self.stop.received()
+    }
+
+    /// Outside a switch the launcher `exec`s and is not the daemon's parent, so a crash
+    /// loop shows only as the supervisor starting it again and again. The start history
+    /// (`start-history.json`, written here and nowhere else) records each `exec`: a run
+    /// shorter than `launcher.burst_window_s` is a quick exit, and from
+    /// `launcher.burst_threshold` quick exits in a row on the launcher waits a capped
+    /// exponential backoff before the `exec` and logs `crash-looping`. Another release or
+    /// switch (nonce), or a run past the window, starts the history over. A history that
+    /// cannot be read is empty; one that cannot be written is logged; neither blocks the
+    /// `exec`. A stop during the wait ends the launcher with exit 0.
+    ///
+    /// `Ok(end)` is how the start ends. `Err(waited)` means it waited: decide again, and
+    /// pass `waited` back so the same `exec` is not waited for twice.
+    fn before_exec(&self, end: End, waited: Option<Waited>) -> Result<End, Waited> {
+        let End::Exec { release, .. } = &end else {
+            return Ok(end);
+        };
+        let release = release.clone();
+        let nonce = match self.ctx.snapshot().map(|s| s.record) {
+            Ok(RecordRead::Record(rec)) => Some(rec.nonce),
+            _ => None,
+        };
+        if let Some(w) = waited.filter(|w| w.release == release && w.nonce == nonce) {
+            // Nothing changed during the wait: exec what it waited for.
+            self.record_exec(
+                StartHistory {
+                    release,
+                    nonce,
+                    last_exec_unix: 0,
+                    quick_exits: w.quick_exits,
+                    backoff_until_unix: None,
+                },
+                w.started_wall,
+                w.started,
+            );
+            return Ok(end);
+        }
+        let settings = self.ctx.settings();
+        let read = self.ctx.start_history();
+        if let HistoryRead::Unreadable(why) = &read {
+            (self.log)(&format!(
+                "start history {why}; reading it as empty and rewriting it"
+            ));
+        }
+        let started_wall = self.ctx.clock.now_unix();
+        let started = self.clock.now();
+        let burst = BurstStart::decide(
+            read.history(),
+            release.as_deref(),
+            nonce.as_deref(),
+            started_wall,
+            &settings,
+        );
+        let mut history = StartHistory {
+            release,
+            nonce,
+            last_exec_unix: read.history().map_or(started_wall, |h| h.last_exec_unix),
+            quick_exits: burst.quick_exits,
+            backoff_until_unix: None,
+        };
+        if burst.wait_s == 0 {
+            self.record_exec(history, started_wall, started);
+            return Ok(end);
+        }
+        (self.log)(&format!(
+            "crash-looping: {} has exited {} times in a row within launcher.burst_window_s ({}s) of its start; waiting {}s before running it again",
+            history.release.as_deref().unwrap_or("current"),
+            burst.quick_exits,
+            settings.launcher_burst_window_s,
+            burst.wait_s
+        ));
+        history.backoff_until_unix = Some(started_wall.saturating_add(burst.wait_s));
+        self.record_history(&history);
+        let poll = Duration::from_secs(settings.launcher_poll_s);
+        if self.wait(Duration::from_secs(burst.wait_s), poll) {
+            (self.log)("stopped during the crash-loop backoff");
+            return Ok(End::Exit(Outcome::Exited(0)));
+        }
+        Err(Waited {
+            release: history.release,
+            nonce: history.nonce,
+            quick_exits: burst.quick_exits,
+            started_wall,
+            started,
+        })
+    }
+
+    /// Records the `exec` at the wall time `started_wall` plus the monotonic time since
+    /// `started` (so a wall-clock step during a wait does not move it).
+    fn record_exec(&self, mut history: StartHistory, started_wall: u64, started: Duration) {
+        let waited = self.clock.now().saturating_sub(started).as_secs();
+        history.last_exec_unix = started_wall.saturating_add(waited);
+        history.backoff_until_unix = None;
+        self.record_history(&history);
+    }
+
+    /// Writes the start history; a failure is logged and never blocks the `exec`.
+    fn record_history(&self, history: &StartHistory) {
+        if let Err(e) = self.ctx.write_start_history(history) {
+            (self.log)(&format!("cannot record the start history: {e}"));
+        }
     }
 }
 
@@ -700,6 +839,19 @@ fn stopped(outcome: Outcome) -> Outcome {
         Outcome::Signaled(sig) => Outcome::Signaled(sig),
         Outcome::Exited(_) => Outcome::Exited(0),
     }
+}
+
+/// A crash-loop wait that ran to its end: the `exec` it was for, so the decision after
+/// it does not wait twice for the same one.
+#[derive(Debug)]
+pub(crate) struct Waited {
+    release: Option<String>,
+    nonce: Option<String>,
+    quick_exits: u64,
+    /// The wall time the waiting start began.
+    started_wall: u64,
+    /// The monotonic time it began.
+    started: Duration,
 }
 
 /// One attempt's hang bookkeeping, all on the monotonic clock.

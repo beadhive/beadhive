@@ -422,6 +422,18 @@ launcher never rolls it back. systemd's start limit stops it; on launchd, which 
 launcher backs off exponentially before each `exec` after the same burst and reports
 `crash-looping`.
 
+> **Amendment 2026-12-06 (operator ruling, `bh-7r6859.3`).** The backoff before each `exec` runs
+> on **systemd as well as launchd**, not only where the supervisor has no start limit. With the
+> default cap (`launcher.burst_backoff_max_s`, 300 s) systemd's `StartLimitBurst` practically never
+> trips: the unit stays active and keeps retrying slowly, so `bh host runtime status`'s
+> `crash_loop` (`crash_looping`, `quick_exits`, `backoff_until`) is the signal to act on, not a
+> failed unit. Why: a slow backoff beats a dead unit. A unit stopped by the start limit stays down
+> after the cause (a full disk, a missing dependency, a peer that was down) is gone, until an
+> operator starts it again; the backoff recovers by itself and still never hot-loops. After a wait
+> the launcher decides again before it runs anything, so a switch that lands during the wait is
+> started as an attempt. The burst is detected from a launcher-owned start history,
+> `start-history.json` ([HOST-RUNTIME.md](../HOST-RUNTIME.md#crash-loop-backoff-outside-a-switch)).
+
 **No ping-pong.** No rollback is followed by an automatic re-switch to the same target
 (Decision 7), except `aborted`, where the switch never ran and pull may simply try it again.
 Rollback is one level: if `from` also fails, the host stays down and visible.

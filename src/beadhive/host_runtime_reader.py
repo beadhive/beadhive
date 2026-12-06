@@ -633,6 +633,10 @@ class RuntimeSettings:
     launcher_stop_grace_s: int = 10
     launcher_backoff_s: int = 2
     launcher_backoff_max_s: int = 300
+    launcher_burst_window_s: int = 60
+    launcher_burst_threshold: int = 3
+    launcher_burst_backoff_s: int = 2
+    launcher_burst_backoff_max_s: int = 300
     warnings: tuple[str, ...] = field(default=(), compare=False)
 
 
@@ -642,6 +646,25 @@ _INT_KNOBS = (
     ("ready_timeout_s", "ready_timeout_s", 1),
     ("max_failures", "max_failures", 1),
     ("held_max", "held_max", 1),
+)
+
+# The ``launcher`` section, each an integer of at least 1; the backoff and burst seconds are
+# at most ``MAX_BACKOFF_S`` (one day), and the Rust launcher saturates every use besides.
+# The ``burst_*`` keys drive the crash-loop backoff outside a switch;
+# the launcher's start history file is its own, never read or written by Python.
+_LAUNCHER_KNOBS = (
+    "poll_s",
+    "stop_grace_s",
+    "backoff_s",
+    "backoff_max_s",
+    "burst_window_s",
+    "burst_threshold",
+    "burst_backoff_s",
+    "burst_backoff_max_s",
+)
+MAX_BACKOFF_S = 86_400
+_BOUNDED_LAUNCHER_KNOBS = frozenset(
+    ("backoff_s", "backoff_max_s", "burst_window_s", "burst_backoff_s", "burst_backoff_max_s")
 )
 
 
@@ -665,14 +688,24 @@ def parse_runtime(text: str | None) -> RuntimeSettings:
     warnings: list[str] = []
     values: dict[str, Any] = {}
 
-    def integer(src: dict[str, Any], key: str, path: str, attr: str, minimum: int) -> None:
+    def integer(
+        src: dict[str, Any],
+        key: str,
+        path: str,
+        attr: str,
+        minimum: int,
+        maximum: int | None = None,
+    ) -> None:
         if key in src:
             number = _whole(src[key])
-            if number is not None and number >= minimum:
+            if number is not None and number >= minimum and (maximum is None or number <= maximum):
                 values[attr] = number
             else:
+                bound = (
+                    f"of at least {minimum}" if maximum is None else f"from {minimum} to {maximum}"
+                )
                 warnings.append(
-                    f"runtime.json: `{path}` must be an integer of at least {minimum}; "
+                    f"runtime.json: `{path}` must be an integer {bound}; "
                     f"using the default {getattr(defaults, attr)}"
                 )
 
@@ -702,8 +735,9 @@ def parse_runtime(text: str | None) -> RuntimeSettings:
     boolean(evidence, "in_process", "frame_evidence.in_process", "frame_evidence_in_process")
     boolean(rollout, "pull", "rollout.pull", "rollout_pull")
     integer(rollout, "max_unavailable", "rollout.max_unavailable", "rollout_max_unavailable", 1)
-    for key in ("poll_s", "stop_grace_s", "backoff_s", "backoff_max_s"):
-        integer(launcher, key, f"launcher.{key}", f"launcher_{key}", 1)
+    for key in _LAUNCHER_KNOBS:
+        top = MAX_BACKOFF_S if key in _BOUNDED_LAUNCHER_KNOBS else None
+        integer(launcher, key, f"launcher.{key}", f"launcher_{key}", 1, top)
     return replace(defaults, **values, warnings=tuple(warnings))
 
 

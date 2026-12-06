@@ -448,3 +448,42 @@ fn the_ready_report_end_to_end() {
     host.json(&["confirm"], 0);
     host.json(&["ready", "ready", "--nonce", &nonce, "--attempt", "1"], 3);
 }
+
+#[test]
+fn outside_a_switch_each_exec_is_on_the_start_history_and_status_reports_a_crash_loop() {
+    let host = Host::new("burst");
+    host.release("1.0.0", 0);
+    host.daemon("1.0.0", "echo \"daemon 1.0.0\"\nexit 3");
+    // The first pointer: no record, so every start is rule 1, an exec.
+    host.json(&["switch", "1.0.0"], 0);
+    let runtime = host.home.join("runtime.json");
+    fs::write(&runtime, r#"{"launcher": {"burst_threshold": 5}}"#).unwrap();
+    let history = host.home.join("start-history.json");
+    for n in 0..3_u64 {
+        let out = host.run(&[]);
+        // The exec'd daemon's exit is the process's: the launcher is gone.
+        assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+        assert!(stdout(&out).contains("daemon 1.0.0"), "{}", stdout(&out));
+        let h: Value = serde_json::from_str(&fs::read_to_string(&history).unwrap()).unwrap();
+        assert_eq!(at(&h, "/format"), 1);
+        assert_eq!(at(&h, "/release"), "1.0.0");
+        assert_eq!(at(&h, "/nonce"), &Value::Null);
+        assert_eq!(at(&h, "/quick_exits"), n, "start {n}");
+        assert_eq!(at(&h, "/backoff_until_unix"), &Value::Null);
+    }
+    assert!(!host.home.join("start-history.json.new").exists());
+    // Two quick exits, below the threshold of 5: not a crash loop yet.
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/crash_loop/history"), "ok");
+    assert_eq!(at(&status, "/crash_loop/quick_exits"), 2);
+    assert_eq!(at(&status, "/crash_loop/crash_looping"), false);
+    // With a threshold of 2 the same history is one; status only reads it.
+    fs::write(&runtime, r#"{"launcher": {"burst_threshold": 2}}"#).unwrap();
+    let before = fs::read(&history).unwrap();
+    let status = host.json(&["status"], 0);
+    assert_eq!(at(&status, "/crash_loop/crash_looping"), true);
+    assert_eq!(at(&status, "/runtime/launcher/burst_threshold"), 2);
+    let text = host.run(&["status"]);
+    assert!(stdout(&text).contains("CRASH-LOOPING"), "{}", stdout(&text));
+    assert_eq!(fs::read(&history).unwrap(), before);
+}

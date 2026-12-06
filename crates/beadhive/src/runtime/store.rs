@@ -23,8 +23,8 @@ use serde_json::{json, Map, Value};
 use super::check::{classify, has_contract, ConfigCheck, Verdict};
 use super::fsio::{self, Exclusive};
 use super::record::{
-    is_reason, read_record, reason, Attempt, RecordRead, RuntimeSettings, Seal, State,
-    SwitchRecord, LOAD_INCONCLUSIVE, READY,
+    crash_looping, is_reason, read_history, read_record, reason, Attempt, HistoryRead, RecordRead,
+    RuntimeSettings, Seal, StartHistory, State, SwitchRecord, LOAD_INCONCLUSIVE, READY,
 };
 use super::version::Version;
 
@@ -111,6 +111,13 @@ impl Home {
     #[must_use]
     pub fn runtime_json(&self) -> PathBuf {
         self.root.join("runtime.json")
+    }
+
+    /// `start-history.json`, the launcher's start history (written only by its start
+    /// mode).
+    #[must_use]
+    pub fn start_history(&self) -> PathBuf {
+        self.root.join("start-history.json")
     }
 
     /// `launcher/`.
@@ -637,6 +644,34 @@ impl Context<'_> {
                 s
             }
         }
+    }
+
+    /// Reads the launcher's start history. An unopenable file is unreadable, which reads
+    /// as empty: it never blocks anything.
+    #[must_use]
+    pub fn start_history(&self) -> HistoryRead {
+        match fsio::read_optional(&self.home.start_history()) {
+            Ok(text) => read_history(text.as_deref()),
+            Err(e) => HistoryRead::Unreadable(format!("cannot be read: {e}")),
+        }
+    }
+
+    /// Replaces the start history (a temporary in `$BH_HOME`, flushed, renamed over it,
+    /// the directory flushed) under `switch.lock`, held for this write only, so two
+    /// launchers never share the temporary. Only the launcher's start mode calls this.
+    ///
+    /// # Errors
+    ///
+    /// The lock cannot be taken, or a step failed; the file is then unchanged or wholly
+    /// replaced.
+    pub(crate) fn write_start_history(&self, history: &StartHistory) -> io::Result<()> {
+        let _lock = self.lock().map_err(|e| io::Error::other(e.to_string()))?;
+        fsio::replace_file(
+            &self.home.tmp("start-history.json.new"),
+            &self.home.start_history(),
+            history.to_json().as_bytes(),
+            0o644,
+        )
     }
 
     /// Whether release `v` is sealed.
@@ -1593,27 +1628,81 @@ impl Context<'_> {
                 "previous_present": fs::symlink_metadata(self.home.launcher_previous()).is_ok(),
                 "promoted": fsio::read_optional(&self.home.promoted()).ok().flatten(),
             },
-            "runtime": {
-                "keep": settings.keep,
-                "gate_s": settings.gate_s,
-                "ready_timeout_s": settings.ready_timeout_s,
-                "max_failures": settings.max_failures,
-                "held_max": settings.held_max,
-                "frame_evidence": {"in_process": settings.frame_evidence_in_process},
-                "rollout": {
-                    "pull": settings.rollout_pull,
-                    "max_unavailable": settings.rollout_max_unavailable,
-                },
-                "launcher": {
-                    "poll_s": settings.launcher_poll_s,
-                    "stop_grace_s": settings.launcher_stop_grace_s,
-                    "backoff_s": settings.launcher_backoff_s,
-                    "backoff_max_s": settings.launcher_backoff_max_s,
-                },
-                "warnings": settings.warnings,
-            },
+            "crash_loop": self.crash_loop_status(&snap, &settings),
+            "runtime": runtime_status(&settings),
         }))
     }
+}
+
+impl Context<'_> {
+    /// `status`'s `crash_loop`: what the start history says about the daemon of the
+    /// release `current` names under the record's nonce, outside a switch. Read only.
+    fn crash_loop_status(&self, snap: &Snapshot, settings: &RuntimeSettings) -> Value {
+        let read = self.start_history();
+        let nonce = match &snap.record {
+            RecordRead::Record(rec) => Some(rec.nonce.as_str()),
+            _ => None,
+        };
+        let release = snap.current.release();
+        let now = self.clock.now_unix();
+        let (history, why) = match &read {
+            HistoryRead::Absent => ("absent", None),
+            HistoryRead::Unreadable(why) => ("unreadable", Some(why.clone())),
+            HistoryRead::History(_) => ("ok", None),
+        };
+        let mut obj = Map::new();
+        obj.insert("history".into(), Value::from(history));
+        if let Some(why) = why {
+            obj.insert("unreadable_because".into(), Value::from(why));
+        }
+        let h = read.history().filter(|h| h.same_run(release, nonce));
+        obj.insert(
+            "crash_looping".into(),
+            Value::from(h.is_some_and(|h| crash_looping(h, release, nonce, now, settings))),
+        );
+        obj.insert(
+            "quick_exits".into(),
+            Value::from(h.map_or(0, |h| h.quick_exits)),
+        );
+        obj.insert(
+            "last_exec".into(),
+            h.map_or(Value::Null, |h| Value::from(timestamp(h.last_exec_unix))),
+        );
+        obj.insert(
+            "backoff_until".into(),
+            h.and_then(|h| h.backoff_until_unix)
+                .filter(|until| now < *until)
+                .map_or(Value::Null, |until| Value::from(timestamp(until))),
+        );
+        Value::Object(obj)
+    }
+}
+
+/// `status`'s `runtime`: every setting as read, and the warnings.
+fn runtime_status(settings: &RuntimeSettings) -> Value {
+    json!({
+        "keep": settings.keep,
+        "gate_s": settings.gate_s,
+        "ready_timeout_s": settings.ready_timeout_s,
+        "max_failures": settings.max_failures,
+        "held_max": settings.held_max,
+        "frame_evidence": {"in_process": settings.frame_evidence_in_process},
+        "rollout": {
+            "pull": settings.rollout_pull,
+            "max_unavailable": settings.rollout_max_unavailable,
+        },
+        "launcher": {
+            "poll_s": settings.launcher_poll_s,
+            "stop_grace_s": settings.launcher_stop_grace_s,
+            "backoff_s": settings.launcher_backoff_s,
+            "backoff_max_s": settings.launcher_backoff_max_s,
+            "burst_window_s": settings.launcher_burst_window_s,
+            "burst_threshold": settings.launcher_burst_threshold,
+            "burst_backoff_s": settings.launcher_burst_backoff_s,
+            "burst_backoff_max_s": settings.launcher_burst_backoff_max_s,
+        },
+        "warnings": settings.warnings,
+    })
 }
 
 /// The releases prune never deletes: `current`, `previous`, an unconfirmed (or
