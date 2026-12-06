@@ -16,8 +16,8 @@ use super::record::{
     StartHistory, State, SwitchRecord,
 };
 use super::store::{
-    plan, protected_set, read_pointer, timestamp, Context, Entropy, Error, Expect, Faults, Home,
-    NoFaults, Outcome, Pointer, Row, Sealing, Step, WallClock,
+    parse_timestamp, plan, protected_set, read_pointer, timestamp, Context, Entropy, Error, Expect,
+    Faults, Home, NoFaults, Outcome, Pointer, Row, Sealing, Step, WallClock,
 };
 
 pub(super) const NONCE: &str = "0123456789abcdef0123456789abcdef";
@@ -385,6 +385,24 @@ fn timestamps_are_rfc_3339_utc_whole_seconds() {
     assert_eq!(timestamp(0), "1970-01-01T00:00:00Z");
     assert_eq!(timestamp(1_796_412_600), "2026-12-04T19:30:00Z");
     assert_eq!(timestamp(951_782_400), "2000-02-29T00:00:00Z");
+}
+
+#[test]
+fn parse_timestamp_inverts_timestamp() {
+    for secs in [0, 59, 86_399, 951_782_400, 1_796_412_600, 4_102_444_799] {
+        assert_eq!(parse_timestamp(&timestamp(secs)), Some(secs));
+    }
+    assert_eq!(parse_timestamp("2026-12-04T19:30:00Z"), Some(1_796_412_600));
+    for bad in [
+        "",
+        "2026-12-04 19:30:00Z",
+        "2026-13-04T19:30:00Z",
+        "2026-12-04T24:00:00Z",
+        "1969-12-31T23:59:59Z",
+        "2026-12-04T19:30:00Z ",
+    ] {
+        assert_eq!(parse_timestamp(bad), None, "{bad}");
+    }
 }
 
 // ---- the reconcile table

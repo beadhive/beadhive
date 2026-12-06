@@ -118,11 +118,13 @@ class _InProcessServer:
         self.app = app
         self.options = options
         self.should_exit = False
+        self.started = False
         self.record = record
 
     def run(self) -> None:
         base = f"http://{self.options['host']}:{self.options['port']}"
         with TestClient(self.app, base_url=base, client=("127.0.0.1", 5000)) as client:
+            self.started = True  # the lifespan started, as uvicorn.Server sets it
             self.record["health"] = client.get("/health").json()
             other = client.get("/api/v1/status")
             self.record["other"] = (other.status_code, other.json()["error"]["code"])
@@ -376,9 +378,10 @@ def test_the_refresh_runs_in_every_mode_on_a_period_below_ready_timeout(
 
 
 class _FakeServer:
-    def __init__(self, config: Any, on_run: Any) -> None:
+    def __init__(self, config: Any, on_run: Any, *, started: bool = True) -> None:
         self.config = config
         self.should_exit = False
+        self.started = started
         self.on_run = on_run
 
     def run(self) -> None:
@@ -491,3 +494,170 @@ def test_ready_listeners_run_when_readiness_is_published() -> None:
     runtime.add_ready_listener(lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     runtime.mark_ready()  # a failing listener never blocks readiness
     assert heard == [True] and runtime.ready
+
+
+# ---------------------------------------------------------------- uvicorn.run's ending
+
+
+def _gated_serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_run: Any, started: bool):
+    key = _key(tmp_path)
+    monkeypatch.setattr(host_daemon.DaemonKey, "current", classmethod(lambda _cls: key))
+    monkeypatch.setattr(host_daemon, "_switch_context", lambda _home: _switch_context(tmp_path))
+    section = _daemon_section(tmp_path)
+    monkeypatch.setattr(host_daemon.config, "load", lambda: {"host": {"daemon": section}})
+    monkeypatch.setattr(
+        host_daemon,
+        "build_product_application",
+        lambda **kw: host_daemon.build_application(runtime=kw["runtime"]),
+    )
+    import uvicorn
+
+    monkeypatch.setattr(uvicorn, "Config", lambda app, **kwargs: (app, kwargs))
+    monkeypatch.setattr(
+        uvicorn, "Server", lambda config: _FakeServer(config, on_run, started=started)
+    )
+    return key
+
+
+def test_a_gated_daemon_whose_startup_failed_exits_3_not_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = _gated_serve(tmp_path, monkeypatch, lambda _server: None, started=False)
+    with pytest.raises(SystemExit) as ended:
+        host_daemon.serve(state_broker_factory=daemon_state_broker.DaemonStateBroker.for_host)
+    assert ended.value.code == host_daemon.EXIT_STARTUP_FAILURE == 3
+    assert host_daemon.daemon_status(key).state == "stopped"
+
+
+def test_ctrl_c_on_the_gated_path_ends_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(_server: Any) -> None:
+        raise KeyboardInterrupt
+
+    key = _gated_serve(tmp_path, monkeypatch, interrupted, started=True)
+    host_daemon.serve(state_broker_factory=daemon_state_broker.DaemonStateBroker.for_host)
+    assert host_daemon.daemon_status(key).state == "stopped"
+
+
+def test_a_load_inconclusive_daemon_whose_startup_failed_exits_3(tmp_path: Path) -> None:
+    key = _key(tmp_path)
+    singleton = host_daemon.DaemonSingleton.acquire(
+        key, listener_host="127.0.0.1", listener_port=8737
+    )
+
+    class NeverStarted:
+        should_exit = False
+        started = False
+
+        def run(self) -> None:
+            raise KeyboardInterrupt  # Ctrl-C during startup: quiet, and still a failure
+
+    try:
+        with pytest.raises(SystemExit) as ended:
+            host_daemon._serve_load_inconclusive(
+                singleton=singleton,
+                settings=HostDaemonConfig(**_daemon_section(tmp_path)),
+                home=tmp_path / "bh-home",
+                context=None,
+                frame=False,
+                shutdown_budget=1.0,
+                retry_load=lambda: {"loaded": True},
+                server_factory=lambda _app, _options: NeverStarted(),
+            )
+    finally:
+        singleton.release()
+    assert ended.value.code == 3
+
+
+def test_serve_removes_the_launchers_attempt_from_its_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(host_runtime_gate.ATTEMPT_NONCE_ENV, "0123456789abcdef0123456789abcdef")
+    monkeypatch.setenv(host_runtime_gate.ATTEMPT_ENV, "1")
+    seen: dict[str, Any] = {}
+    real_gate = host_daemon._gate
+
+    def gate(context: Any, **kwargs: Any) -> Any:
+        seen["attempt"] = kwargs["attempt"]
+        seen["env"] = {
+            name: os.environ.get(name)
+            for name in (host_runtime_gate.ATTEMPT_NONCE_ENV, host_runtime_gate.ATTEMPT_ENV)
+        }
+        return real_gate(context, **kwargs)
+
+    monkeypatch.setattr(host_daemon, "_gate", gate)
+    _gated_serve(tmp_path, monkeypatch, lambda _server: None, started=True)
+    host_daemon.serve(state_broker_factory=daemon_state_broker.DaemonStateBroker.for_host)
+    assert seen["attempt"] == ("0123456789abcdef0123456789abcdef", 1)
+    assert seen["env"] == {
+        host_runtime_gate.ATTEMPT_NONCE_ENV: None,
+        host_runtime_gate.ATTEMPT_ENV: None,
+    }
+
+
+def test_a_held_max_raised_in_the_hold_clears_when_the_full_daemon_has_no_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HQ down -> load-inconclusive -> held past held_max -> the operator confirms -> the load
+    succeeds: the hold's gate was cancelled before it saw the confirm, and the full daemon has
+    no gate, so it is the full daemon that clears the alert (bh-7r6859.4 review)."""
+    from beadhive import host_runtime_alerts as alerts_mod
+    from beadhive import host_runtime_reader as reader
+
+    key = _key(tmp_path)
+    monkeypatch.setattr(host_daemon.DaemonKey, "current", classmethod(lambda _cls: key))
+    held = reader.parse_record(
+        json.dumps(
+            {
+                "format": 1,
+                "nonce": "0123456789abcdef0123456789abcdef",
+                "from": "1.0.0",
+                "to": "2.0.0",
+                "started_at": "2026-12-04T19:40:00Z",
+                "gate_s": 600,
+                "attempt": {"n": 1, "ready": "load-inconclusive"},
+                "failures": 0,
+                "state": "held",
+                "reason": "gate-timeout",
+                "held_since": "2026-12-04T19:50:00Z",
+            }
+        )
+    )
+    contexts = [host_runtime_gate.SwitchContext(tmp_path / "bh-home", held), None]
+    monkeypatch.setattr(host_daemon, "_switch_context", lambda _home: contexts.pop(0))
+    section = _daemon_section(tmp_path)
+    loaded = {"host": {"daemon": section}}
+
+    def down() -> dict:
+        raise HqPlaneUnavailable("hq down")
+
+    monkeypatch.setattr(host_daemon.config, "load", down)
+    monkeypatch.setattr(host_daemon.config, "load_host", lambda: {"host": {"daemon": section}})
+    seen: dict[str, Any] = {}
+
+    def hold(**kwargs: Any) -> dict:
+        # The hold's gate raises held-max (injected clock: past held_max), then is cancelled.
+        alert = alerts_mod.held_max_alert(
+            held,
+            now=host_runtime_gate.parse_timestamp("2026-12-04T19:50:00Z") + 3601,
+            held_max=3600,
+        )
+        assert alert is not None
+        kwargs["alerts"].raise_alert(alert)
+        seen["alerts"] = kwargs["alerts"]
+        seen["during"] = [a.code for a in kwargs["alerts"].active()]
+        return loaded  # the operator confirmed; the load then succeeded
+
+    monkeypatch.setattr(host_daemon, "_serve_load_inconclusive", hold)
+    monkeypatch.setattr(
+        host_daemon,
+        "build_product_application",
+        lambda **kw: host_daemon.build_application(runtime=kw["runtime"]),
+    )
+    import uvicorn
+
+    monkeypatch.setattr(uvicorn, "run", lambda *_a, **_k: None)
+    host_daemon.serve(state_broker_factory=daemon_state_broker.DaemonStateBroker.for_host)
+    assert seen["during"] == [alerts_mod.HELD_MAX]
+    assert seen["alerts"].active() == ()

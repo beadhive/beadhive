@@ -270,6 +270,18 @@ gate](HOST-RUNTIME.md#the-health-gate)):
   switch a load failure still fails startup.
 - **Control record refresh.** In every mode the daemon rewrites its control record every
   `min(30, ready_timeout_s / 4)` seconds, which the launcher's liveness rule reads.
+- **Runtime alerts.** The daemon raises `held-max` (a `held` switch past `held_max`, once per
+  held episode, cleared by confirm, rollback or a new switch), `crash-looping` (read only from
+  the launcher's `start-history.json`; unreadable is reported as unknown and never fails health),
+  and `sync-loop-unavailable` / `tenure-loop-unavailable` (a configured loop that could not be
+  built). They change nothing; each is logged once, shown in `/health`'s additive `runtime` member
+  (codes and times only) and in the control record's `runtime` member (outside its HMAC), and
+  `bh host runtime status` shows a held switch's `held` time and the `held_max` alert; see
+  [HOST-RUNTIME.md, Runtime alerts](HOST-RUNTIME.md#runtime-alerts).
+- **Startup failure and Ctrl-C.** On the gated paths the daemon runs its own `uvicorn.Server`
+  and ends as `uvicorn.run` does: a lifespan startup failure exits 3, never 0, and Ctrl-C ends
+  it without a traceback. It reads `BH_HOST_LAUNCH_NONCE` and `BH_HOST_LAUNCH_ATTEMPT` once at
+  start and removes them, so no subprocess it runs inherits them.
 - **Config freeze.** `bh config set`/`unset` of the host partition refuse while the switch is
   `pending` or `held`, except under `rollback-refused`, where a write lands only if `from`'s
   `bh config validate` exits 0 on the result.

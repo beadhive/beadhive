@@ -381,6 +381,8 @@ class Snapshot:
     current: Pointer
     previous: Pointer
     locked: bool = False  # read under the shared ``switch.lock``
+    #: A pointer exists but could not be read; the record then reads as unreadable.
+    pointer_unreadable: bool = False
 
 
 def snapshot(home: Path, *, locked: bool = False) -> Snapshot:
@@ -394,7 +396,11 @@ def snapshot(home: Path, *, locked: bool = False) -> Snapshot:
     except OSError as exc:
         why = f"a pointer cannot be read: {exc}"
         return Snapshot(
-            RecordRead("unreadable", why=why), Pointer("absent"), Pointer("absent"), locked
+            RecordRead("unreadable", why=why),
+            Pointer("absent"),
+            Pointer("absent"),
+            locked,
+            pointer_unreadable=True,
         )
     return Snapshot(read_record(home), current, previous, locked)
 
@@ -651,7 +657,8 @@ _INT_KNOBS = (
 # The ``launcher`` section, each an integer of at least 1; the backoff and burst seconds are
 # at most ``MAX_BACKOFF_S`` (one day), and the Rust launcher saturates every use besides.
 # The ``burst_*`` keys drive the crash-loop backoff outside a switch;
-# the launcher's start history file is its own, never read or written by Python.
+# the launcher's start history file is its own: Python never writes it (the daemon's runtime
+# alerts only read it, :mod:`beadhive.host_runtime_alerts`).
 _LAUNCHER_KNOBS = (
     "poll_s",
     "stop_grace_s",

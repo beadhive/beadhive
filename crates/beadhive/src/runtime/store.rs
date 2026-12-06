@@ -421,6 +421,33 @@ pub fn timestamp(secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
+/// `YYYY-MM-DDTHH:MM:SSZ` as seconds since the epoch: the inverse of [`timestamp`].
+/// `None` for text that is not such a timestamp, or names a time before the epoch.
+#[must_use]
+pub fn parse_timestamp(text: &str) -> Option<u64> {
+    if !super::record::is_timestamp(text) {
+        return None;
+    }
+    let field = |range: std::ops::Range<usize>| text.get(range)?.parse::<u64>().ok();
+    let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
+    let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    if second > 59 || year < 1970 {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil, the inverse of the civil_from_days above.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = (era * 146_097 + doe).checked_sub(719_468)?;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
 /// Why an operation did not do what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -1629,12 +1656,35 @@ impl Context<'_> {
                 "promoted": fsio::read_optional(&self.home.promoted()).ok().flatten(),
             },
             "crash_loop": self.crash_loop_status(&snap, &settings),
+            "held": self.held_status(&snap, &settings),
             "runtime": runtime_status(&settings),
         }))
     }
 }
 
 impl Context<'_> {
+    /// `status`'s `held`: how long a `held` switch has been held, from `held_since`, and
+    /// whether that is past `held_max` (the daemon's `held-max` alert: more than
+    /// `held_max` seconds). `null` when the switch is not `held`. Read only; nothing
+    /// changes.
+    fn held_status(&self, snap: &Snapshot, settings: &RuntimeSettings) -> Value {
+        let RecordRead::Record(rec) = &snap.record else {
+            return Value::Null;
+        };
+        let Some(since) = rec.held_since.as_deref() else {
+            return Value::Null;
+        };
+        // A wall clock that stepped back counts as no time.
+        let held_for = parse_timestamp(since).map(|at| self.clock.now_unix().saturating_sub(at));
+        json!({
+            "since": since,
+            "reason": rec.reason,
+            "for_s": held_for,
+            "held_max": settings.held_max,
+            "past_held_max": held_for.is_some_and(|s| s > settings.held_max),
+        })
+    }
+
     /// `status`'s `crash_loop`: what the start history says about the daemon of the
     /// release `current` names under the record's nonce, outside a switch. Read only.
     fn crash_loop_status(&self, snap: &Snapshot, settings: &RuntimeSettings) -> Value {

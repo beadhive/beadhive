@@ -457,16 +457,39 @@ def _without_known_home_entries(text: str) -> str:
     return text[:start] + text[end:]
 
 
+_WRITE_PRIMITIVES = (
+    "write_text",
+    "write_bytes",
+    "os.replace",
+    "os.rename",
+    ".rename(",
+    "unlink",
+    "open(",
+    "os.open",
+    "mkstemp",
+    "NamedTemporaryFile",
+)
+
+
 def test_python_never_writes_the_start_history() -> None:
-    # The launcher's start history is bh-host-launch's alone: no Python module names it, except
-    # doctor's read-only list of known home entries (it must not report the file as drift).
+    # The launcher's start history is bh-host-launch's alone. Only two Python modules name it:
+    # doctor's read-only list of known home entries (it must not report the file as drift),
+    # and the daemon's runtime alerts, which read it for `crash-looping` (bh-7r6859.4) and
+    # hold no write primitive at all.
     src = Path(reader.__file__).resolve().parent
     for path in src.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         if path.name == "doctor.py":
             assert '"start-history.json",' in text
             text = _without_known_home_entries(text)
+        if path.name == "host_runtime_alerts.py":
+            assert 'START_HISTORY = "start-history.json"' in text
+            for primitive in _WRITE_PRIMITIVES:
+                assert primitive not in text, primitive
+            continue
         assert "start-history" not in text, path
+        # Nor through the constant: no other module can name the file by START_HISTORY.
+        assert "START_HISTORY" not in text, path
 
 
 @pytest.mark.parametrize("path", _examples("runtime-", "valid"), ids=lambda p: p.name)
