@@ -86,7 +86,10 @@ The operator decisions of 2026-10-10 add six decisions to the list:
    (section 3).
 
 Every key, verb and predicate named below has shipped, with the deviations listed under
-[Landing](#landing) and one gap: top-level create under `open` is still refused (section 9).
+[Landing](#landing) and three gaps: top-level create under `open` is still refused (section 9);
+the profile does not enforce `attested`'s finite `--duration`; and the profile does not turn on
+`attested`'s failover loop (both under
+[Deviations from the proposal](#deviations-from-the-proposal)).
 The user-facing description is in [HQ](../HQ.md#trust-profiles),
 [FRAME-FLEET-MEMBERSHIP](../FRAME-FLEET-MEMBERSHIP.md#host-roles),
 [FORWARD-WRITE-PATH](../FORWARD-WRITE-PATH.md) and [CONFIGURATION](../CONFIGURATION.md); those
@@ -149,7 +152,7 @@ who uses them.
 | `open` | unsigned; any host with HQ write access holds `admin` (single-operator lab posture, printed by `bh doctor`) | on registration (`hq.admission_policy: open`) | self-place on a hive with no live writer session; no director fallback (a live writer is waited out to tenure or failover) | `open`, forwarding disabled: replicas write their own data, published to `refs/dolt/frame/<id>` and merged by the writer; child create refused | bounded by `hq.tenure`, a configurable ceiling, default 24 h | next successful refresh | nothing |
 | `trusted` | unsigned, content honoured (today's `trusted`) | open via `bh hq authority join` | self-place when the hive has no live writer session; otherwise director | `forward` through per-frame pinned TLS accounts, as `verified` | = the hive's `failover_after` | one refresh interval | nothing |
 | `verified` | signed, non-expiring (today's `signed`) | operator-granted | director CAS only | `forward` through per-frame pinned TLS accounts (option A) | bounded by `hq.tenure` | one refresh interval | `admin` from hosts without the operator key; self-placement |
-| `attested` | signed with finite `--duration` | granted plus three fresh heartbeats | director CAS, failover loop on | `forward` only; `author` needs a fresh heartbeat | TTL only, no offline grace | immediate on the next command | `admin` from hosts without the operator key; self-placement |
+| `attested` | signed with finite `--duration` (not enforced; see [Deviations](#deviations-from-the-proposal)) | granted plus three fresh heartbeats | director CAS, failover loop on (not turned on by the profile; see [Deviations](#deviations-from-the-proposal)) | `forward` only; `author` needs a fresh heartbeat | TTL only, no offline grace | immediate on the next command | `admin` from hosts without the operator key; self-placement |
 
 ### The six dimensions
 
@@ -162,7 +165,9 @@ signed and any host with HQ write access holds `admin`: the single-operator lab 
 `bh doctor` prints so it is never adopted by accident. Under `trusted` rows are unsigned but their
 content is honoured, as in 0.24.0's `trusted` mode, and `admin` follows the host's roles. Under
 `verified` rows are signed and do not expire (today's `signed`). Under `attested` they are signed
-with a finite `--duration`, so a binding lapses unless it is renewed.
+with a finite `--duration`, so a binding lapses unless it is renewed; as shipped the profile
+does not enforce the finite duration, which stays operator practice
+([Deviations](#deviations-from-the-proposal)).
 
 **Admission** controls how a registered host becomes `admitted_active`, the predicate every
 capability consults. Under `open` registration alone admits (`hq.admission_policy: open`). Under
@@ -178,7 +183,9 @@ fallback: a hive with a live writer is waited out until that writer's tenure end
 fires, and the refusal says which and when. Under `trusted` a frame self-places on a hive with no
 live writer session and otherwise needs the director, whose command the refusal prints. Under
 `verified` placement is the director CAS only. Under `attested` it is the director CAS with the
-failover loop on.
+failover loop on; as shipped the profile does not turn the loop on, which runs only where
+`host.daemon.failover.enabled` is set on the director host
+([Deviations](#deviations-from-the-proposal)).
 
 **Off-primary write policy** controls what a host that is not a hive's writer may do with bead
 writes (section 4). Under `open` the `open` policy applies with forwarding disabled: the write
@@ -430,7 +437,9 @@ fleet key changes shape: `hq.default_authority_mode` stays valid as the profile'
    `capability_adds`); no profile carries an advisory-with-warning form. The only advisory path
    is the transitional, host-wide `BH_FRAME_HEARTBEAT=advisory` escape (`bh-qlgmm`;
    `src/beadhive/frame_eligibility.py`, `_heartbeat_advisory`), which waives a stale beat with a
-   warning for every capability under every profile and is not a profile setting.
+   warning for every capability under every profile and is not a profile setting. It does not
+   apply on a data-switched frame (the session-row carrier, `bh-owqdg`), where the variable is
+   a logged no-op and a stale beat is never waived (`_heartbeat_advisory`, `session_carrier`).
 
 ## 10. Rollout
 
@@ -499,4 +508,14 @@ Settled in `bh-sfp9o.6` so that a fleet that names no profile behaves as `main` 
   is not part of this molecule.
 - **`project_id` is carried over only on a matching prefix.** A re-register keeps an entry's
   recorded store identity only when the prefix is unchanged.
+- **`attested` does not enforce a finite `--duration`.** The profile's authority column,
+  `signed-expiring`, runs the plain `signed` mode (`src/beadhive/trust_profiles.py`,
+  `authority_mode`), and nothing else reads it. A binding does not expire unless the operator
+  rebinds or renews it with a finite `--duration` (`bh hq authority`); that is operator
+  practice, not something the profile checks.
+- **`attested` does not turn on the failover loop.** `ResolvedProfile.failover_loop`
+  (`src/beadhive/trust_profiles.py`) is not read anywhere. The director's unattended failover
+  loop runs only when `host.daemon.failover.enabled` is set on the director host (off by
+  default; `src/beadhive/host_daemon.py`, `_failover_loop`), whatever the profile, and
+  `src/beadhive/director_failover.py` does not consult the profile.
 - **Wire release.** The contract changes of the molecule ship as wire release v2.42.0.

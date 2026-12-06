@@ -191,7 +191,10 @@ through this path (`bh-7yuny`, absorbing `bh-hy2hp` and `bh-0tjiq`):
   asks for, narrowed exactly as on every other path (`author` to its row; `claim`, `execute` and
   `publish` keep every predicate with no trust profile). The hive lease is never asked, because a
   forwarder never holds it, and a host with no frame enrollment has no eligibility decision to
-  fail. Claim fencing tokens are minted and checked against
+  fail. On the `bh work` path such an unenrolled host still takes main's local-only owner rule:
+  a local-only hive's beads are written only by its owning host
+  (`guard.forwarder_eligibility_refusal` calls `_refuse_local_only_legacy`); the passthrough
+  skips that rule, as main's passthrough does. Claim fencing tokens are minted and checked against
   the primary's epoch from the marker. `bh bd dolt push|sync` and the break-glass forms are
   refused in a forwarded checkout: the primary owns and publishes the store.
 - **A pulled replica gets its identity on demand.** `bh_local_ident` is `dolt_ignore`'d, so a

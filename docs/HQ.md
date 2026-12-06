@@ -930,7 +930,7 @@ most.
 | `open` | `trusted` mode, and any host with HQ write access holds `admin` | on registration | self-place, no director fallback | `open` | `hq.tenure` ceiling, default 24 h | next successful refresh | nothing |
 | `trusted` | `trusted` mode | `bh hq authority join` | self-place, else the director | `forward` | the hive's `failover_after` | one refresh interval | nothing |
 | `verified` (default) | `signed` mode | operator-granted | director CAS only | `forward` | `min(hq.tenure, failover_after)` | one refresh interval | `admin` without the operator key; self-placement |
-| `attested` | `signed` mode, finite `--duration` | granted plus three fresh heartbeats | director CAS, failover loop on | `forward`; `author` needs a fresh heartbeat | heartbeat TTL, no offline grace | immediate | `admin` without the operator key; self-placement |
+| `attested` | `signed` mode; a finite `--duration` is operator practice, not enforced | granted plus three fresh heartbeats | director CAS; the failover loop is `host.daemon.failover.enabled` on the director host, not the profile | `forward`; `author` needs a fresh heartbeat | heartbeat TTL, no offline grace | immediate | `admin` without the operator key; self-placement |
 
 What ships with the key:
 
@@ -977,9 +977,9 @@ that names none keeps one HQ read per command.
 
 | Dimension | `open` | `trusted` | `verified` (default) | `attested` |
 |---|---|---|---|---|
-| **Authority**: are authority rows signed, and who can administer | unsigned; any host with HQ write access holds `admin`; `bh doctor` prints the lab posture | unsigned, content honoured; `admin` follows roles | signed, non-expiring | signed, finite `--duration` |
+| **Authority**: are authority rows signed, and who can administer | unsigned; any host with HQ write access holds `admin`; `bh doctor` prints the lab posture | unsigned, content honoured; `admin` follows roles | signed, non-expiring | signed; the profile does not enforce a finite `--duration` (rebind or renew with one by hand) |
 | **Admission**: how a host becomes `admitted_active` | registration alone (`hq.admission_policy: open`) | `bh hq authority join` | operator grant | grant plus three fresh authenticated heartbeats |
-| **Placement**: who may make a frame a hive's writer | self-place on a hive with no live writer; no director fallback | self-place on a hive with no live writer, else the director | director CAS only | director CAS, failover loop on |
+| **Placement**: who may make a frame a hive's writer | self-place on a hive with no live writer; no director fallback | self-place on a hive with no live writer, else the director | director CAS only | director CAS; the profile does not turn on the failover loop (set `host.daemon.failover.enabled` on the director host, off by default) |
 | **Off-primary writes** | `open`: replica data to `refs/dolt/frame/<id>`, never forwards | `forward` | `forward` | `forward` only; `author` needs a fresh heartbeat |
 | **Tenure**: how long the cache works without a refresh | `hq.tenure` ceiling, default 24 h | the hive's `failover_after` | `min(hq.tenure, failover_after)` | heartbeat TTL, no offline grace |
 | **Revocation latency**: cordon, retire or quarantine reaching a frame | next successful refresh | one `hq.tenure_refresh` interval | one `hq.tenure_refresh` interval | immediate (fresh authoritative reread) |
@@ -1152,13 +1152,17 @@ self-placement and prints the director command. A fleet that names no profile (a
 ### Elected-tenure cache {#tenure-cache}
 
 The host daemon keeps a verified snapshot of the HQ configuration and the per-capability
-`author` / `claim` decisions for the hives this host is placed on, and refreshes them every
+`author` / `claim` decisions for every hive registered on this host (the registry's hives, not
+only those it is placed on), and refreshes them every
 `hq.tenure_refresh` (default a quarter of the shorter of `failover_after` and the tenure) and
 after each successful heartbeat; a command never refreshes synchronously. A command reads the
 cache instead of HQ, keeps working while HQ is unreachable until the tenure lapses (one warning
 per hour), and after the lapse continues only `author` / `claim` under `open` and `trusted`. With
 no current record (fresh host, daemon down) it reads HQ once and seeds it. The placement CAS,
-state pushes, authority writes and fleet-config publications always read HQ.
+state pushes, authority writes and fleet-config publications always read HQ. `claim` under
+`verified` and `attested`, like `execute` and `publish` everywhere, reads HQ live on every
+command; under `verified` the cached decision serves it only while HQ is unreachable, within
+tenure. Under `attested` every capability reads live and there is no offline grace.
 
 **When it is on.** The cache is off for a host that has never learned a trust profile, so a
 fleet that names none keeps one HQ read per command, with its bounded retry and hive-local
@@ -1171,17 +1175,19 @@ and an api host reads through hq-service). See `hq.tenure_cache`, `hq.tenure` an
 ### Batch bead sync {#hive-sync}
 
 `hive.sync.*` (`bh-midl0`; fleet default, per-hive override) gives the host daemon a sync loop.
-With the defaults nothing changes:
+With the defaults nothing changes: `auto_commit` is `on`, and `auto_push.enabled` and
+`auto_pull.enabled` are `false`. Each setting below is opt-in:
 
-- `auto_commit: batch` keeps bh's local bd writes in the working set until the next flush (bh
-  runs bd with `BD_DOLT_AUTO_COMMIT=batch`; no tracked `.beads/config.yaml` is rewritten).
-- `auto_push.enabled` pushes on `auto_push.interval` (default `5m`) while anything is pending,
-  and at once after `auto_push.max_pending` commits (default 50), backing off within
-  `auto_push.retry_backoff` (default `30s..10m`). Only the writer pushes `main`; a replica under
-  `open` publishes only its `refs/dolt/frame/<id>`, and any other non-writer records a
-  `skipped` outcome.
-- `auto_pull.enabled` pulls on `auto_pull.interval` (default `15m`); on the writer under `open`
-  it runs the [frame-ref merge](#write-policies) instead.
+- `auto_commit: batch` (default `on`) keeps bh's local bd writes in the working set until the
+  next flush (bh runs bd with `BD_DOLT_AUTO_COMMIT=batch`; no tracked `.beads/config.yaml` is
+  rewritten).
+- `auto_push.enabled: true` (default `false`) pushes on `auto_push.interval` (default `5m`)
+  while anything is pending, and at once after `auto_push.max_pending` commits (default 50),
+  backing off within `auto_push.retry_backoff` (default `30s..10m`). Only the writer pushes
+  `main`; a replica under `open` publishes only its `refs/dolt/frame/<id>`, and any other
+  non-writer records a `skipped` outcome.
+- `auto_pull.enabled: true` (default `false`) pulls on `auto_pull.interval` (default `15m`);
+  on the writer under `open` it runs the [frame-ref merge](#write-policies) instead.
 - `durable_verbs` (default `[submit, finish]`) push synchronously: `submit` and `finish` always
   do (partitioning ADR condition 18), and `close` may be added. `bh work close --await-sync`
   waits for the daemon's flush that publishes the close.
