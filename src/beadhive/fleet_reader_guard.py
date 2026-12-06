@@ -11,6 +11,11 @@ the processes that actually read the document:
   conformance job published (:func:`beadhive.local_only_rollout.measured_frames`, the reader
   evidence ``release-policy`` already reads, bh-lc2rv).
 
+A second rule (host runtime ADR Decision 12) refuses a new key while **any** frame's release
+switch is ``pending`` or ``held``: during an unconfirmed switch the frame's beat attests ``to``, so
+a key ``from`` cannot read could be published mid-gate and break the rollback. See
+:func:`switch_refusal`.
+
 A key listed in :data:`KEY_MIN_READER` has a known minimum: a reader below it is refused (or only
 warned about, per :data:`MODE_ENV`). A key not listed has no recorded minimum, so a reader older
 than the publishing CLI is a warning, never a refusal. A reader whose version is unknown (an
@@ -25,6 +30,9 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
+
+from . import host_runtime_reader
 
 #: ``refuse`` (default) | ``warn`` | ``off``.
 MODE_ENV = "BH_FLEET_READER_GUARD"
@@ -34,6 +42,17 @@ MODES = ("refuse", "warn", "off")
 #: every new fleet key; ``managed_repos[].local_only`` has its own floor (``local_only_rollout``).
 KEY_MIN_READER: dict[str, str] = {
     "work.state_push": "0.42.6",
+    # Keys of the 0.45.0 cycle (absent from the v0.44.4 config schema; the next release is 0.45.0,
+    # the first with the host-runtime contract, docs/HOST-RUNTIME.md).
+    "hq.trust_profile": "0.45.0",
+    # The key exists since 0.21.0 but only as ``manual``; ``open`` (bh-sfp9o.4) is 0.45.0.
+    "hq.admission_policy": "0.45.0",
+    "hq.placement_mode": "0.45.0",
+    "hq.tenure": "0.45.0",
+    "hq.tenure_cache": "0.45.0",
+    "hq.tenure_refresh": "0.45.0",
+    # The whole ``hive`` section is new: write_policy, sync.*, adopt_existing, readiness_*.
+    "hive": "0.45.0",
 }
 
 Reader = tuple[str, str | None]
@@ -43,6 +62,15 @@ Reader = tuple[str, str | None]
 class Verdict:
     refusal: str | None
     warnings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Switch:
+    """One frame's unconfirmed (or unreadable) release switch."""
+
+    frame: str
+    state: str  # ``pending`` | ``held`` | ``unreadable``
+    detail: str  # ``from -> to`` and any reason, or why it is unreadable
 
 
 def mode(environ: Mapping[str, str] | None = None) -> str:
@@ -92,6 +120,59 @@ def local_readers() -> list[Reader]:
         return process_versions.live_reader_versions()
     except Exception:  # noqa: BLE001 — unreadable local state names no reader
         return []
+
+
+def local_switches(
+    home: Path | None = None, *, runner: host_runtime_reader.Runner | None = None
+) -> list[Switch]:
+    """This host's switch, read through the reconcile rule
+    (:func:`beadhive.host_runtime_reader.read`; Python never writes switch state). Only an
+    unconfirmed (``pending`` / ``held``) or unreadable record is returned; ``confirmed``,
+    ``rolled-back`` and ``aborted`` (a ``rolled-back`` record) are settled."""
+    try:
+        home = home or host_runtime_reader.default_home()
+        if not (home / "switch.json").exists() and not (home / "switch.json").is_symlink():
+            return []
+        kwargs = {} if runner is None else {"runner": runner}
+        found = host_runtime_reader.read(home, **kwargs).classification
+    except Exception as exc:  # noqa: BLE001 — an unreadable state fails closed, like the freeze
+        return [Switch("this host", "unreadable", f"the switch state could not be read: {exc}")]
+    if not found.frozen:
+        return []
+    rec = found.record
+    if rec is None:
+        return [Switch("this host", "unreadable", found.detail or "switch.json is unreadable")]
+    why = f" ({rec.reason})" if rec.reason else ""
+    return [Switch("this host", rec.state, f"{rec.from_version} -> {rec.to_version}{why}")]
+
+
+def rollout_switches() -> list[Switch]:
+    """Other frames' switches from their rollout reports (Decision 7).
+
+    The rollout record is served by hq-service and has no Python reader yet, so no other frame is
+    seen until it lands; a manual switch on another host is never seen (Decision 12)."""
+    return []
+
+
+def switches() -> list[Switch]:
+    return [*local_switches(), *rollout_switches()]
+
+
+def switch_refusal(found: Iterable[Switch], *, environ: Mapping[str, str] | None = None):
+    """``(refusal, warnings)`` for publishing a new fleet key while ``found`` switches are open."""
+    found = list(found)
+    if not found or mode(environ) == "off":
+        return None, []
+    named = "; ".join(f"{s.frame}: {s.state} {s.detail}" for s in found)
+    message = (
+        f"a new fleet key is frozen while a frame's release switch is unconfirmed ({named}): "
+        "the frame attests the new release, so a key its previous release cannot read would "
+        "break the rollback. One held frame freezes new-key publishing fleet-wide. Finish the "
+        "switch on that frame with `bh host runtime confirm` or `bh host runtime rollback`"
+    )
+    if mode(environ) == "warn":
+        return None, [f"{message} ({MODE_ENV}=warn: publishing anyway)"]
+    return f"{message}, or set {MODE_ENV}=warn to publish anyway", []
 
 
 def check(
@@ -165,8 +246,10 @@ def preflight(
     new = [key for key in _new_leaves(dotted, value) if not exists(key)]
     if not new:
         return None, []
+    refusal, warnings = switch_refusal(switches(), environ=environ)
+    if refusal is not None:
+        return refusal, warnings
     listed = [*local_readers(), *fleet_readers()]
-    warnings: list[str] = []
     for key in new:
         verdict = check(_schema_key(key), readers=lambda: listed, environ=environ)
         warnings.extend(verdict.warnings)
