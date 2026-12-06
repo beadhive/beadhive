@@ -92,12 +92,27 @@ def test_no_direct_guard_primary_or_require_intake_outside_the_guard_layer():
     assert offenders == [], "call guard.guard_capability / guard.require_capability instead"
 
 
+def _on_guard(node: ast.Call) -> bool:
+    """Whether `node` calls the guard module's function (``guard.<name>`` / ``x.guard.<name>``).
+
+    Main's HQ storage port (bh-sfp9o.6 merge) has a homonym,
+    ``beadhive_hq_storage.require_capability(host, Protocol)``, called as a bare name; it looks
+    up a storage capability and is not a write guard, so it is not classified here."""
+    func = node.func
+    if not isinstance(func, ast.Attribute):
+        return False
+    owner = func.value
+    return (isinstance(owner, ast.Name) and owner.id == "guard") or (
+        isinstance(owner, ast.Attribute) and owner.attr == "guard"
+    )
+
+
 def test_every_capability_guard_call_names_one_write_capability_literally():
     found: dict[str, set[tuple[str, str]]] = {}
     for path in SOURCES:
         relative = _relative(path)
         for name, node in _calls(path):
-            if name not in CAPABILITY_GUARDS:
+            if name not in CAPABILITY_GUARDS or not _on_guard(node):
                 continue
             first = node.args[0] if node.args else None
             assert isinstance(first, ast.Constant) and isinstance(first.value, str), (

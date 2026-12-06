@@ -704,7 +704,7 @@ def require_capability(capability: str, hive: str = "", *, cfg=None, hive_dir=No
     from . import frame_eligibility
 
     return frame_eligibility.require_intake(
-        hive, cfg=cfg, hive_dir=hive_dir, capability=_write_capability(capability)
+        hive=hive, cfg=cfg, hive_dir=hive_dir, capability=_write_capability(capability)
     )
 
 

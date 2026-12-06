@@ -62,7 +62,9 @@ class World:
             return None
         return PREFIX, THIS, WriterRow(self.holder, WRITER_EPOCH, "r")
 
-    def require_local(self, hive="", *, cfg=None, hive_dir=None):
+    def require_local(self, hive="", *, cfg=None, hive_dir=None, capability=None):
+        # `capability` (bh-sfp9o's capability guard) narrows real eligibility; this fake's
+        # decision is the same for every capability.
         self.reads["local"] += 1
         return SimpleNamespace(admission={}) if self.kind == "frame" else None
 

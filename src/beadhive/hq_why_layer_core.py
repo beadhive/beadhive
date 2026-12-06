@@ -51,6 +51,9 @@ PREDICATE_FIXES: dict[str, str] = {
     "conformance_pass": "{bh} host release-upgrade check {frame}",
     "capabilities_match_admission": "{bh} host admit plan {frame}",
     "hive_requirements": "{bh} host eligible {host} --hive {hive}",
+    # main's bh-sj2bf: only the owning host writes a local-only hive; its owner publishes it
+    # with `bh hive replicate` (docs/design/local-only-hives.md).
+    "local_only_owner": "{bh} hive replicate {hive}",
     "executor_role": "{bh} host show {host}",
     "available_capacity": "{bh} host dispatch status {hive}",
     "dispatch_enabled": "{bh} host dispatch enable {hive}",

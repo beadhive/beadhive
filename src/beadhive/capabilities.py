@@ -11,7 +11,7 @@ This module is pure data: it imports nothing from bh and decides nothing on its 
 :func:`frame_predicates` which predicates to consult and :mod:`beadhive.frame_eligibility`
 filters its decision to them.
 
-Three predicates the eligibility code evaluates are not named in the ADR's table. They are
+Four predicates the eligibility code evaluates are not named in the ADR's table. They are
 consulted *implicitly* (:data:`IMPLIED`), never dropped, so no capability is weaker than the
 table says:
 
@@ -23,6 +23,9 @@ table says:
   membership: the asked capability is in the frame's effective set (the union of its role
   bundles, then the trust profile's ceiling), so a ``viewer`` is read-only and a ``planner``
   holds ``author`` alone.
+* ``local_only_owner`` — every capability: a local-only hive's beads are written only by its
+  owning host (bh-sj2bf, which landed on main after the ADR; bh-sfp9o.6 keeps it on every
+  capability, as main applies it to every write).
 
 Predicates in a row that are not frame-eligibility predicates (``writer_reachable``,
 ``bh_writer``, ``placement_rights``, ``hq_write_access``) are decided by another layer — the
@@ -41,7 +44,7 @@ PUBLISH = "publish"
 PLACE = "place"
 ADMIN = "admin"
 
-#: The fourteen frame-eligibility predicates, in :func:`beadhive.frame_eligibility.eligible`'s
+#: The fifteen frame-eligibility predicates, in :func:`beadhive.frame_eligibility.eligible`'s
 #: order. Any other predicate name in a decision is unknown here and is never filtered away.
 FRAME_PREDICATES: tuple[str, ...] = (
     "authority_available",
@@ -55,6 +58,7 @@ FRAME_PREDICATES: tuple[str, ...] = (
     "conformance_pass",
     "capabilities_match_admission",
     "hive_requirements",
+    "local_only_owner",
     "executor_role",
     "available_capacity",
     "dispatch_enabled",
@@ -155,6 +159,7 @@ IMPLIED: dict[str, str] = {
     "authority_available": "every capability",
     "reviewed_admission_or_emergency": "with admitted_active",
     "executor_role": "every capability, as membership of the frame's effective set",
+    "local_only_owner": "every capability: a local-only hive is written by its owner only",
 }
 
 
@@ -195,6 +200,7 @@ def frame_predicates(name: str, *, adds=()) -> tuple[str, ...]:
             consulted.update(predicates)
     consulted.add("authority_available")
     consulted.add("executor_role")
+    consulted.add("local_only_owner")
     if "admitted_active" in consulted:
         consulted.add("reviewed_admission_or_emergency")
     return tuple(name for name in FRAME_PREDICATES if name in consulted)

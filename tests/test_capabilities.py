@@ -86,6 +86,7 @@ def test_author_consults_identity_admission_and_cordon_only():
         "reviewed_admission_or_emergency",
         "current_frame_incarnation",
         "beadyard_binding",
+        "local_only_owner",  # main's bh-sj2bf owner rule, on every capability (bh-sfp9o.6)
         "executor_role",
     )
     assert capabilities.frame_predicates("claim") == capabilities.frame_predicates("author")
