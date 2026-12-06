@@ -403,6 +403,25 @@ fn human_status(v: &Value) -> String {
             .map(|n| format!(", promoted for {n}"))
             .unwrap_or_default()
     ));
+    if flag(v, "/crash_loop/crash_looping") {
+        lines.push(format!(
+            "daemon    CRASH-LOOPING: {} quick exits in a row (last start {}){}",
+            v.pointer("/crash_loop/quick_exits")
+                .map(Value::to_string)
+                .unwrap_or_default(),
+            s("/crash_loop/last_exec"),
+            v.pointer("/crash_loop/backoff_until")
+                .and_then(Value::as_str)
+                .map(|u| format!(", backing off until {u}"))
+                .unwrap_or_default()
+        ));
+    }
+    if s("/crash_loop/history") == "unreadable" {
+        lines.push(format!(
+            "warning   start-history.json {} (read as empty; the launcher rewrites it)",
+            s("/crash_loop/unreadable_because")
+        ));
+    }
     lines.push("releases".to_string());
     let list = |p: &str| {
         v.pointer(p)
@@ -468,6 +487,39 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn human_status_reports_crash_looping_and_an_unreadable_history() {
+        let v = json!({
+            "record_status": "absent",
+            "crash_loop": {
+                "history": "ok",
+                "crash_looping": true,
+                "quick_exits": 5,
+                "last_exec": "2026-12-04T19:30:00Z",
+                "backoff_until": "2026-12-04T19:30:32Z",
+            },
+        });
+        let text = human_status(&v);
+        assert!(
+            text.contains("daemon    CRASH-LOOPING: 5 quick exits in a row (last start 2026-12-04T19:30:00Z), backing off until 2026-12-04T19:30:32Z"),
+            "{text}"
+        );
+        let v = json!({
+            "record_status": "absent",
+            "crash_loop": {
+                "history": "unreadable",
+                "unreadable_because": "is not a JSON object",
+                "crash_looping": false,
+            },
+        });
+        let text = human_status(&v);
+        assert!(!text.contains("CRASH-LOOPING"), "{text}");
+        assert!(
+            text.contains("start-history.json is not a JSON object"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn root_is_refused_and_any_other_account_is_not() {

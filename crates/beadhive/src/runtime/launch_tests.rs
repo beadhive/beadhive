@@ -16,8 +16,11 @@ use std::{fs, io};
 
 use super::check::{CheckRun, ConfigCheck, CONTRACT_SINCE};
 use super::launch::{Child, End, Launcher, Liveness, Spawner, Stop, Timings};
-use super::record::{read_record, RecordRead, RuntimeSettings, State, SwitchRecord};
-use super::store::{Faults, NoFaults, Step};
+use super::record::{
+    capped_backoff, read_record, BurstStart, RecordRead, RuntimeSettings, StartHistory, State,
+    SwitchRecord, MAX_BACKOFF_S,
+};
+use super::store::{Faults, NoFaults, Step, WallClock};
 use super::tests::{ctx, fx, guard, rel, Counter, Fx};
 use crate::payload::Clock;
 use crate::process::Outcome;
@@ -47,7 +50,7 @@ impl Clock for FakeClock {
     }
 
     fn sleep(&self, d: Duration) {
-        let now = self.now.get() + d;
+        let now = self.now.get().saturating_add(d);
         self.now.set(now);
         let due: Vec<Event> = {
             let mut events = self.events.borrow_mut();
@@ -232,9 +235,19 @@ impl ConfigCheck for FakeCheck {
     }
 }
 
+/// The wall clock a launcher start reads (one value per start: a test sets it).
+struct Wall(Cell<u64>);
+
+impl WallClock for Wall {
+    fn now_unix(&self) -> u64 {
+        self.0.get()
+    }
+}
+
 struct H {
     f: Fx,
     clock: Rc<FakeClock>,
+    wall: Wall,
     spawner: FakeSpawner,
     check: FakeCheck,
     liveness: FakeLiveness,
@@ -263,6 +276,7 @@ impl H {
             },
             f,
             clock,
+            wall: Wall(Cell::new(super::tests::CLOCK.now_unix())),
             liveness: FakeLiveness::default(),
             stop: FakeStop::default(),
             logs: RefCell::new(Vec::new()),
@@ -291,7 +305,8 @@ impl H {
 
     fn launch_with(&self, faults: &dyn Faults) -> End {
         let entropy = Counter::default();
-        let c = ctx(&self.f, faults, &entropy);
+        let mut c = ctx(&self.f, faults, &entropy);
+        c.clock = &self.wall;
         let log = |line: &str| self.logs.borrow_mut().push(line.to_string());
         let launcher = Launcher {
             ctx: &c,
@@ -1118,4 +1133,543 @@ fn file_errors_name_the_path() {
         .hold("gate-timeout", &super::store::Expect::default())
         .unwrap_err();
     assert!(err.to_string().contains("switch.json.new"), "{err}");
+}
+
+// ---- outside a switch: the crash-loop backoff and the start history
+// --------------------
+
+impl H {
+    /// One launcher start at wall time `wall`; returns how it ended and how long it
+    /// waited (fake monotonic seconds) before ending.
+    fn start_at(&self, wall: u64) -> (End, u64) {
+        self.wall.0.set(wall);
+        let before = self.clock.now();
+        let end = self.launch();
+        (end, self.clock.now().saturating_sub(before).as_secs())
+    }
+
+    fn history(&self) -> StartHistory {
+        let text = fs::read_to_string(self.f.h().start_history()).unwrap();
+        StartHistory::parse(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
+    }
+
+    fn status_at(&self, wall: u64) -> serde_json::Value {
+        let entropy = Counter::default();
+        let mut c = ctx(&self.f, &NoFaults, &entropy);
+        let clock = Wall(Cell::new(wall));
+        c.clock = &clock;
+        c.status().unwrap()
+    }
+
+    /// A confirmed 1.0.0 -> 2.0.0 switch: rule 1 runs 2.0.0 by `exec`.
+    fn confirmed(name: &str) -> Self {
+        let h = Self::switched(name, "confirmed", None, 1);
+        h.f.link("previous", "1.0.0");
+        h
+    }
+
+    /// Starts the launcher `n` times, each time the supervisor restarting it `restart`
+    /// seconds after the daemon it `exec`ed died `run` seconds in. Returns each start's
+    /// wait and the wall time of the last `exec`.
+    fn burst(&self, mut wall: u64, n: usize, run: u64, restart: u64) -> (Vec<u64>, u64) {
+        let mut waits = Vec::new();
+        let mut exec_at = wall;
+        for _ in 0..n {
+            let (end, waited) = self.start_at(wall);
+            assert_eq!(end, self.exec("2.0.0"));
+            waits.push(waited);
+            exec_at = wall + waited;
+            wall = exec_at + run + restart;
+        }
+        (waits, exec_at)
+    }
+}
+
+const T0: u64 = 1_796_420_000;
+
+#[test]
+fn a_restart_burst_of_a_confirmed_release_backs_off_exponentially_to_the_cap_before_exec() {
+    let _guard = guard();
+    let h = H::confirmed("burst-backoff");
+    h.settings(
+        r#"{"launcher": {"burst_window_s": 60, "burst_threshold": 2, "burst_backoff_s": 5, "burst_backoff_max_s": 40}}"#,
+    );
+    // The daemon dies 1 s after each exec and the supervisor restarts the launcher 2 s
+    // later (systemd RestartSec=2): every run is far shorter than the window.
+    let (waits, exec_at) = h.burst(T0, 10, 1, 2);
+    // Two quick exits are tolerated; from the second on the wait doubles to the cap.
+    assert_eq!(waits, vec![0, 0, 5, 10, 20, 40, 40, 40, 40, 40]);
+    // Never a child: outside a switch the launcher only execs.
+    assert_eq!(h.spawns(), 0);
+    assert!(h.logged("crash-looping: 2.0.0 has exited 9 times in a row"));
+    let hist = h.history();
+    assert_eq!(
+        hist,
+        StartHistory {
+            release: Some("2.0.0".into()),
+            nonce: Some(super::tests::NONCE.into()),
+            last_exec_unix: exec_at,
+            quick_exits: 9,
+            backoff_until_unix: None,
+        }
+    );
+    // status reports it while the latest run is younger than the window.
+    let v = h.status_at(exec_at + 1);
+    assert_eq!(v.pointer("/crash_loop/crash_looping"), Some(&true.into()));
+    assert_eq!(v.pointer("/crash_loop/quick_exits"), Some(&9.into()));
+    assert_eq!(v.pointer("/crash_loop/history"), Some(&"ok".into()));
+    assert_eq!(
+        v.pointer("/runtime/launcher/burst_threshold"),
+        Some(&2.into())
+    );
+}
+
+#[test]
+fn with_restart_always_there_is_no_hot_loop_and_the_cap_holds() {
+    let _guard = guard();
+    let h = H::confirmed("burst-always");
+    // The defaults; the daemon dies at once and the supervisor restarts at once
+    // (launchd KeepAlive: true, or Restart=always with no RestartSec): 30 starts.
+    let s = RuntimeSettings::default();
+    assert_eq!(
+        (
+            s.launcher_burst_window_s,
+            s.launcher_burst_threshold,
+            s.launcher_burst_backoff_s,
+            s.launcher_burst_backoff_max_s
+        ),
+        (60, 3, 2, 300)
+    );
+    let (waits, _) = h.burst(T0, 30, 0, 0);
+    let head: Vec<u64> = waits.iter().copied().take(13).collect();
+    assert_eq!(head, vec![0, 0, 0, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+    assert!(waits.iter().skip(11).all(|w| *w == 300), "{waits:?}");
+    assert_eq!(h.spawns(), 0);
+}
+
+#[test]
+fn a_run_that_lasts_past_the_window_resets_the_history() {
+    let _guard = guard();
+    let h = H::confirmed("burst-reset-run");
+    h.settings(r#"{"launcher": {"burst_window_s": 60, "burst_threshold": 1}}"#);
+    let (waits, exec_at) = h.burst(T0, 4, 0, 1);
+    assert_eq!(waits, vec![0, 2, 4, 8]);
+    // The fourth run lasts the whole window: no longer a loop, even before the restart.
+    let v = h.status_at(exec_at + 60);
+    assert_eq!(v.pointer("/crash_loop/crash_looping"), Some(&false.into()));
+    // The next start begins a new history: no wait, no quick exit.
+    let (end, waited) = h.start_at(exec_at + 60);
+    assert_eq!((end, waited), (h.exec("2.0.0"), 0));
+    assert_eq!(h.history().quick_exits, 0);
+    assert_eq!(h.history().last_exec_unix, exec_at + 60);
+    // And it counts from one again.
+    assert_eq!(h.start_at(exec_at + 61).1, 2);
+}
+
+#[test]
+fn a_new_switch_or_another_release_resets_the_history() {
+    let _guard = guard();
+    let h = H::confirmed("burst-reset-switch");
+    h.settings(r#"{"launcher": {"burst_threshold": 1}}"#);
+    let (_, exec_at) = h.burst(T0, 5, 0, 0);
+    assert_eq!(h.history().quick_exits, 4);
+    // A new switch (another nonce) was confirmed: its daemon starts with a clean slate.
+    let other = "fedcba9876543210fedcba9876543210";
+    edit(&h.f.home, |r| r.nonce = other.to_string());
+    assert_eq!(
+        h.status_at(exec_at).pointer("/crash_loop/crash_looping"),
+        Some(&false.into())
+    );
+    let (end, waited) = h.start_at(exec_at);
+    assert_eq!((end, waited), (h.exec("2.0.0"), 0));
+    let hist = h.history();
+    assert_eq!((hist.nonce.as_deref(), hist.quick_exits), (Some(other), 0));
+    // Quick exits build up again, then `current` names another release (an unrecorded
+    // flip, or the first pointer): it starts over too.
+    let (_, exec_at) = h.burst(exec_at, 3, 0, 0);
+    assert_eq!(h.history().quick_exits, 3);
+    fs::remove_file(h.f.h().switch_json()).unwrap();
+    h.f.link("current", "1.0.0");
+    let (end, waited) = h.start_at(exec_at);
+    assert_eq!((end, waited), (h.exec("1.0.0"), 0));
+    let hist = h.history();
+    assert_eq!(
+        (hist.release.as_deref(), hist.nonce, hist.quick_exits),
+        (Some("1.0.0"), None, 0)
+    );
+}
+
+#[test]
+fn a_corrupt_or_unreadable_history_is_empty_rewritten_and_never_blocks_exec() {
+    let _guard = guard();
+    let h = H::confirmed("burst-corrupt");
+    h.settings(r#"{"launcher": {"burst_threshold": 1}}"#);
+    let path = h.f.h().start_history();
+    for bad in [
+        "{not json",
+        "[]",
+        r#"{"format": 2, "release": null, "nonce": null, "last_exec_unix": 0, "quick_exits": 9, "backoff_until_unix": null}"#,
+        r#"{"format": 1, "release": "../x", "nonce": null, "last_exec_unix": 0, "quick_exits": 9, "backoff_until_unix": null}"#,
+        r#"{"format": 1, "release": "2.0.0", "nonce": null, "last_exec_unix": -1, "quick_exits": 9, "backoff_until_unix": null}"#,
+    ] {
+        fs::write(&path, bad).unwrap();
+        let v = h.status_at(T0);
+        assert_eq!(v.pointer("/crash_loop/history"), Some(&"unreadable".into()));
+        assert_eq!(v.pointer("/crash_loop/crash_looping"), Some(&false.into()));
+        let (end, waited) = h.start_at(T0);
+        assert_eq!((end, waited), (h.exec("2.0.0"), 0), "{bad}");
+        // Rewritten as a valid history that starts over.
+        assert_eq!(h.history().quick_exits, 0, "{bad}");
+        assert_eq!(h.history().last_exec_unix, T0, "{bad}");
+    }
+    assert!(h.logged("reading it as empty and rewriting it"));
+    // A history that cannot be opened or written (a directory in its place): exec all
+    // the same, logged.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let (end, waited) = h.start_at(T0);
+    assert_eq!((end, waited), (h.exec("2.0.0"), 0));
+    assert!(h.logged("cannot record the start history"));
+    assert!(path.is_dir());
+}
+
+#[test]
+fn a_stop_during_the_crash_loop_backoff_ends_the_launcher_with_exit_0() {
+    let _guard = guard();
+    let h = H::confirmed("burst-stop");
+    let hist = StartHistory {
+        release: Some("2.0.0".into()),
+        nonce: Some(super::tests::NONCE.into()),
+        last_exec_unix: T0,
+        quick_exits: 6,
+        backoff_until_unix: None,
+    };
+    fs::write(h.f.h().start_history(), hist.to_json()).unwrap();
+    let stop = Rc::clone(&h.stop.received);
+    h.clock.at(3, move || stop.set(true));
+    // Seventh quick exit: the wait is 2 * 2^4 = 32 s; the stop arrives 3 s in.
+    let (end, waited) = h.start_at(T0 + 1);
+    assert_eq!((end, waited), (End::Exit(Outcome::Exited(0)), 3));
+    assert_eq!(h.spawns(), 0);
+    assert!(h.logged("stopped during the crash-loop backoff"));
+    // The wait was on record while it lasted, so status said so.
+    let hist = h.history();
+    assert_eq!(
+        (
+            hist.quick_exits,
+            hist.last_exec_unix,
+            hist.backoff_until_unix
+        ),
+        (7, T0, Some(T0 + 1 + 32))
+    );
+    let v = h.status_at(T0 + 2);
+    assert_eq!(v.pointer("/crash_loop/crash_looping"), Some(&true.into()));
+    assert_eq!(
+        v.pointer("/crash_loop/backoff_until"),
+        Some(&super::store::timestamp(T0 + 33).into())
+    );
+}
+
+#[test]
+fn extreme_backoff_keys_never_overflow() {
+    let _guard = guard();
+    let max = u64::MAX;
+    let day = MAX_BACKOFF_S;
+    // The backoff and burst seconds stop at one day: past it, the default applies, named.
+    for key in [
+        "backoff_s",
+        "backoff_max_s",
+        "burst_window_s",
+        "burst_backoff_s",
+        "burst_backoff_max_s",
+    ] {
+        let settings =
+            RuntimeSettings::parse(Some(&format!(r#"{{"launcher": {{"{key}": {max}}}}}"#)));
+        assert_eq!(
+            settings
+                .warnings
+                .iter()
+                .filter(|w| w.contains(&format!(
+                    "`launcher.{key}` must be an integer from 1 to 86400"
+                )))
+                .count(),
+            1,
+            "{key}: {:?}",
+            settings.warnings
+        );
+        let settings =
+            RuntimeSettings::parse(Some(&format!(r#"{{"launcher": {{"{key}": {day}}}}}"#)));
+        assert!(settings.warnings.is_empty(), "{key}");
+    }
+    // The other keys have no maximum; every use of every key saturates besides.
+    let settings = RuntimeSettings::parse(Some(&format!(
+        r#"{{"launcher": {{"poll_s": {max}, "stop_grace_s": {max}, "burst_threshold": {max}}}}}"#
+    )));
+    assert!(settings.warnings.is_empty(), "{:?}", settings.warnings);
+    let timings = Timings {
+        poll: Duration::from_secs(max),
+        stop_grace: Duration::from_secs(max),
+        backoff: Duration::from_secs(max),
+        backoff_max: Duration::from_secs(max),
+    };
+    assert_eq!(timings.backoff(u32::MAX), Duration::from_secs(max));
+    assert_eq!(capped_backoff(max, max, max), max);
+    assert_eq!(capped_backoff(2, 300, max), 300);
+    assert_eq!(capped_backoff(max, 300, 0), 300);
+    let mut wide = RuntimeSettings::default();
+    (
+        wide.launcher_burst_window_s,
+        wide.launcher_burst_threshold,
+        wide.launcher_burst_backoff_s,
+        wide.launcher_burst_backoff_max_s,
+    ) = (max, max, max, max);
+    let prior = StartHistory {
+        last_exec_unix: max,
+        quick_exits: max,
+        ..StartHistory::default()
+    };
+    let burst = BurstStart::decide(Some(&prior), None, None, 0, &wide);
+    assert_eq!((burst.quick_exits, burst.wait_s), (max, max));
+    let resumed = StartHistory {
+        backoff_until_unix: Some(max),
+        ..prior
+    };
+    let burst = BurstStart::decide(Some(&resumed), None, None, 0, &wide);
+    assert_eq!((burst.quick_exits, burst.wait_s), (max, max));
+    // The rollback-refused hold at the largest backoff (it used to panic adding the wait
+    // to the clock): it waits, and a stop ends it.
+    let h = H::switched("max-refused", "held", Some("rollback-refused"), 2);
+    h.settings(&format!(
+        r#"{{"launcher": {{"backoff_s": {day}, "backoff_max_s": {day}}}}}"#
+    ));
+    h.script(&[exits(0, 1)]);
+    let stop = Rc::clone(&h.stop.received);
+    h.clock.at(4, move || stop.set(true));
+    assert_eq!(h.launch(), End::Exit(Outcome::Exited(0)));
+    // Outside a switch at the largest burst keys, at the end of the wall clock: the end
+    // of the wait on record saturates, and a stop ends the wait.
+    let h = H::confirmed("max-burst");
+    h.settings(&format!(
+        r#"{{"launcher": {{"burst_window_s": {day}, "burst_threshold": 1, "burst_backoff_s": {day}, "burst_backoff_max_s": {day}}}}}"#
+    ));
+    let hist = StartHistory {
+        release: Some("2.0.0".into()),
+        nonce: Some(super::tests::NONCE.into()),
+        last_exec_unix: max - 1,
+        quick_exits: 1,
+        backoff_until_unix: None,
+    };
+    fs::write(h.f.h().start_history(), hist.to_json()).unwrap();
+    let stop = Rc::clone(&h.stop.received);
+    h.clock.at(4, move || stop.set(true));
+    assert_eq!(h.start_at(max).0, End::Exit(Outcome::Exited(0)));
+    assert_eq!(h.history().backoff_until_unix, Some(max));
+    let v = h.status_at(max - 1);
+    assert_eq!(v.pointer("/crash_loop/crash_looping"), Some(&true.into()));
+    // The unbounded keys at u64::MAX at once, the poll included: no panic either.
+    let h = H::confirmed("max-all");
+    h.settings(&format!(
+        r#"{{"launcher": {{"poll_s": {max}, "stop_grace_s": {max}, "burst_threshold": {max}}}}}"#
+    ));
+    assert_eq!(h.start_at(T0), (h.exec("2.0.0"), 0));
+}
+
+/// A history at `quick_exits` for 2.0.0 under the fixture's nonce, last `exec` at `T0`.
+fn looping(h: &H, quick_exits: u64, backoff_until_unix: Option<u64>) {
+    let hist = StartHistory {
+        release: Some("2.0.0".into()),
+        nonce: Some(super::tests::NONCE.into()),
+        last_exec_unix: T0,
+        quick_exits,
+        backoff_until_unix,
+    };
+    fs::write(h.f.h().start_history(), hist.to_json()).unwrap();
+}
+
+#[test]
+fn after_the_wait_with_nothing_changed_the_same_exec_goes_ahead_once() {
+    let _guard = guard();
+    let h = H::confirmed("redecide-same");
+    looping(&h, 4, None);
+    // Fifth quick exit: 2 * 2^2 = 8 s, waited once, then exec'd.
+    let (end, waited) = h.start_at(T0 + 1);
+    assert_eq!((end, waited), (h.exec("2.0.0"), 8));
+    assert_eq!(h.spawns(), 0);
+    let hist = h.history();
+    assert_eq!(
+        (
+            hist.quick_exits,
+            hist.last_exec_unix,
+            hist.backoff_until_unix
+        ),
+        (5, T0 + 1 + 8, None)
+    );
+    assert_eq!(
+        h.logs
+            .borrow()
+            .iter()
+            .filter(|l| l.contains("crash-looping"))
+            .count(),
+        1,
+        "no second wait"
+    );
+}
+
+#[test]
+fn a_switch_during_the_wait_is_decided_again_and_opens_an_attempt() {
+    let _guard = guard();
+    // 2.0.0 is confirmed and crash-looping; during the wait the operator switches to a
+    // fixed 3.0.0.
+    let h = H::confirmed("redecide-switch");
+    h.f.sealed("3.0.0");
+    looping(&h, 4, None);
+    let home = h.f.home.clone();
+    h.clock.at(3, move || {
+        edit(&home, |r| {
+            r.nonce = "fedcba9876543210fedcba9876543210".into();
+            r.from = "2.0.0".into();
+            r.to = "3.0.0".into();
+            r.state = State::Pending;
+            r.attempt.n = 0;
+            r.failures = 0;
+        });
+        let current = home.join("current");
+        fs::remove_file(&current).unwrap();
+        std::os::unix::fs::symlink("releases/3.0.0", &current).unwrap();
+    });
+    h.script(&[exits(20, 4)]);
+    let (end, _) = h.start_at(T0 + 1);
+    // Rule 3: 3.0.0 runs as the launcher's child under attempt 1, not 2.0.0 by exec.
+    assert_eq!(end, End::Exit(Outcome::Exited(4)));
+    let spawned = h.spawner.spawned.borrow();
+    assert_eq!(spawned.len(), 1);
+    assert_eq!(spawned.first().unwrap().program, h.daemon("3.0.0"));
+    assert_eq!(spawned.first().unwrap().at, secs(8), "after the whole wait");
+    assert_eq!(
+        spawned.first().unwrap().attempt,
+        Some(("fedcba9876543210fedcba9876543210".to_string(), 1))
+    );
+    assert_eq!(h.f.rec().attempt.n, 1);
+}
+
+#[test]
+fn current_moving_during_the_wait_is_decided_again_and_execs_with_a_new_history() {
+    let _guard = guard();
+    let h = H::confirmed("redecide-current");
+    looping(&h, 4, None);
+    // During the wait the record goes and current is put back on 1.0.0 by hand.
+    let home = h.f.home.clone();
+    h.clock.at(3, move || {
+        fs::remove_file(home.join("switch.json")).unwrap();
+        let current = home.join("current");
+        fs::remove_file(&current).unwrap();
+        std::os::unix::fs::symlink("releases/1.0.0", &current).unwrap();
+    });
+    let (end, waited) = h.start_at(T0 + 1);
+    assert_eq!((end, waited), (h.exec("1.0.0"), 8));
+    let hist = h.history();
+    assert_eq!(
+        (
+            hist.release.as_deref(),
+            hist.nonce,
+            hist.quick_exits,
+            hist.backoff_until_unix
+        ),
+        (Some("1.0.0"), None, 0, None)
+    );
+    // A fresh decision reads the wall clock afresh (this fake one does not move).
+    assert_eq!(hist.last_exec_unix, T0 + 1);
+}
+
+#[test]
+fn a_launcher_killed_during_the_wait_resumes_it_instead_of_resetting() {
+    let _guard = guard();
+    let h = H::confirmed("resume-wait");
+    // The last start waited 32 s from T0 + 100 for its seventh quick exit and was killed
+    // (SIGKILL: nothing recorded after the wait began); its last exec is long past the
+    // window. The supervisor starts the launcher again 10 s into that wait.
+    looping(&h, 7, Some(T0 + 100 + 32));
+    let (end, waited) = h.start_at(T0 + 110);
+    assert_eq!((end, waited), (h.exec("2.0.0"), 22), "the rest of the wait");
+    let hist = h.history();
+    assert_eq!(
+        (
+            hist.quick_exits,
+            hist.last_exec_unix,
+            hist.backoff_until_unix
+        ),
+        (7, T0 + 132, None),
+        "no run happened: not counted, not reset"
+    );
+    // Started again after that wait would have ended: no wait, still the same count, and
+    // the next quick exit keeps doubling.
+    looping(&h, 7, Some(T0 + 132));
+    assert_eq!(h.start_at(T0 + 500), (h.exec("2.0.0"), 0));
+    assert_eq!(h.history().quick_exits, 7);
+    assert_eq!(h.start_at(T0 + 501).1, 64);
+}
+
+#[test]
+fn only_the_start_mode_writes_the_start_history() {
+    let _guard = guard();
+    // status, reconcile and the switch verbs never create it.
+    let h = H::confirmed("history-writer");
+    let entropy = Counter::default();
+    let c = ctx(&h.f, &NoFaults, &entropy);
+    c.status().unwrap();
+    c.reconcile().unwrap();
+    assert!(!h.f.h().start_history().exists());
+    // Nor does a switch in flight: rule 3 supervises its child and counts failures in
+    // the record instead.
+    let p = H::switched("history-attempt", "pending", None, 0);
+    p.script(&[exits(5, 3)]);
+    assert_eq!(p.launch(), End::Exit(Outcome::Exited(3)));
+    assert!(!p.f.h().start_history().exists());
+    // The start mode's exec does.
+    assert_eq!(h.launch(), h.exec("2.0.0"));
+    assert!(h.f.h().start_history().is_file());
+    // No temporary is left behind.
+    assert!(!h.f.home.join("start-history.json.new").exists());
+}
+
+#[test]
+fn the_burst_keys_fall_back_to_their_defaults_with_a_warning_naming_them() {
+    for key in [
+        "burst_window_s",
+        "burst_threshold",
+        "burst_backoff_s",
+        "burst_backoff_max_s",
+    ] {
+        for bad in ["0", "\"5\"", "-1", "1.5", "null"] {
+            let s = RuntimeSettings::parse(Some(&format!(r#"{{"launcher": {{"{key}": {bad}}}}}"#)));
+            let d = RuntimeSettings::default();
+            assert_eq!(
+                (
+                    s.launcher_burst_window_s,
+                    s.launcher_burst_threshold,
+                    s.launcher_burst_backoff_s,
+                    s.launcher_burst_backoff_max_s
+                ),
+                (
+                    d.launcher_burst_window_s,
+                    d.launcher_burst_threshold,
+                    d.launcher_burst_backoff_s,
+                    d.launcher_burst_backoff_max_s
+                ),
+                "{key}={bad}"
+            );
+            assert!(
+                s.warnings
+                    .iter()
+                    .any(|w| w.contains(&format!("`launcher.{key}`"))),
+                "{key}={bad}: {:?}",
+                s.warnings
+            );
+        }
+    }
+    // Unknown keys are ignored.
+    let s = RuntimeSettings::parse(Some(
+        r#"{"launcher": {"burst_window_s": 9, "burst_future": 1}}"#,
+    ));
+    assert_eq!((s.launcher_burst_window_s, s.warnings.len()), (9, 0));
 }
