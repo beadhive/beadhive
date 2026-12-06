@@ -173,7 +173,7 @@ A JSON object, `format: 1`, written last and atomically (temporary file in the s
 | `artifact_sha256` | 64 hex digits | sha256 of the installed artifact (the platform wheel), equal to the catalog's digest for that artifact. |
 | `target` | string | Platform target of the artifact. |
 | `artifact_verified` | boolean | `false` while per-artifact catalog rows do not exist. Frame adoption and rollout refuse `false`. |
-| `allow_unverified_launcher` | boolean, optional | `true` when a non-frame host adopted with `--allow-unverified-launcher`. Absent means `false`. |
+| `allow_unverified_launcher` | boolean, optional | `true` when a non-frame host adopted with `--allow-unverified-launcher`. Absent means `false`. `stage` carries it, like `extras`, from the seal `current` names into each new seal on a non-frame host; it never adds it on a frame or when `current`'s seal lacks it. |
 | `extras` | array of strings | Sorted, unique pip extras installed; carried to the next release's install. |
 | `catalog_row` | object or `null` | The catalog row the staging check matched, as the stager recorded it; `null` on a host with no catalog. |
 | `sealed_at` | timestamp | When the seal was written. |
@@ -813,7 +813,11 @@ native front door (Rust ADR A13); until then the catalog marks every `bh host ru
    platform wheel is unverified and staging warns.
 6. `uv venv --python 3.12 releases/<v>`, then `.inuse`, then `uv pip install` of
    `beadhive[<extras>] @ <the wheel>` with `UV_COMPILE_BYTECODE=1`. The extras are the current
-   seal's plus any `--extra`.
+   seal's plus any `--extra`. On a non-frame host whose current seal has
+   `allow_unverified_launcher: true` (set by `adopt --allow-unverified-launcher`), the new seal
+   carries it too, so confirm keeps promoting the launcher; a frame, or a current seal without
+   the flag, never gets it. `bh doctor`'s repair advice for an overwritten unit then names
+   `--allow-unverified-launcher`, which a repair adopt needs again.
 7. The measured digest of the staged `beadhive/` files, computed by the running (current)
    release's code from the staged dist-info's `RECORD`, must equal the catalog row's. Nothing
    staged has run yet.

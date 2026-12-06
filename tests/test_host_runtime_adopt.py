@@ -989,7 +989,7 @@ def test_a_lost_record_never_deletes_the_unit_backup(host):
 def test_a_record_less_adopt_dir_of_temporaries_is_removed(host):
     leftover = host.home / "adopt"
     leftover.mkdir()
-    (leftover / "adopt.json.abc123").write_text("{")
+    (leftover / "adopt.json.abc123_x").write_text("{")
     assert host_runtime_adopt.unadopt(host.home, host.seams()).action == "not-adopted"
     assert not leftover.exists()
 
@@ -1000,3 +1000,181 @@ def test_cli_unadopt_refuses_a_record_less_adopt_dir_with_units(host, monkeypatc
     result = CliRunner().invoke(host_cli.app, ["runtime", "unadopt"])
     assert result.exit_code == 1 and "units" in result.output
     assert (host.home / "adopt" / "units" / "x.service").exists()
+
+
+@pytest.mark.parametrize("name", ["adopt.json.bak", "adopt.json.abc123", "adopt.json.ABCDEFGH"])
+def test_unadopt_refuses_a_hand_made_record_copy(host, name):
+    leftover = host.home / "adopt"
+    leftover.mkdir()
+    (leftover / name).write_text("{}")
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match=name):
+        host_runtime_adopt.unadopt(host.home, host.seams())
+    assert (leftover / name).exists()
+
+
+def test_unadopt_refuses_a_directory_with_the_temporary_prefix(host):
+    leftover = host.home / "adopt"
+    (leftover / "adopt.json.abc123_x").mkdir(parents=True)
+    with pytest.raises(host_runtime_adopt.AdoptRefused):
+        host_runtime_adopt.unadopt(host.home, host.seams())
+    assert (leftover / "adopt.json.abc123_x").is_dir()
+
+
+def _flag_current(host, allow: bool) -> None:
+    seal_path = host.home / "releases" / VERSION / ".bh-release"
+    seal = json.loads(seal_path.read_text())
+    seal["allow_unverified_launcher"] = allow
+    seal_path.write_text(json.dumps(seal))
+
+
+def test_doctor_repair_advice_names_the_flag_when_the_seal_carries_it(host):
+    host.legacy()
+    _adopt(host)
+    host.unit_path().unlink()
+    plain = host_runtime_adopt.unit_warnings(host.home)
+    assert plain and "bh host runtime adopt --allow-unverified-launcher" in plain[0]
+    _flag_current(host, False)
+    (warning,) = host_runtime_adopt.unit_warnings(host.home)
+    assert "--allow-unverified-launcher" not in warning
+    assert "`bh host runtime adopt`" in warning
+
+
+@pytest.mark.skipif(_built_bh() is None, reason="set BH_HOST_LAUNCH_BIN to a built bh")
+@pytest.mark.parametrize("frame_at_stage", [False, True])
+def test_real_stage_switch_confirm_on_an_adopted_host(tmp_path, monkeypatch, frame_at_stage):
+    """A real ``stage`` after adopt: non-frame carries the flag and the real confirm promotes
+    the new launcher; frame at stage adds no flag and promotion is skipped."""
+    import test_host_runtime_stage as ts
+    from beadhive import host_runtime_stage as stage_mod
+
+    built = _built_bh()
+    assert built is not None
+    h = Host(tmp_path, monkeypatch, "systemd")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(h.root / "xdg"))
+    monkeypatch.delenv("BH_CONFIG", raising=False)
+    h.legacy()
+
+    def adopt_stage(version: str) -> None:
+        h.stage(version)
+        shutil.copy(built, h.home / "releases" / version / "bin" / "bh")
+
+    seams = h.seams()
+    seams.stage = adopt_stage
+    seams.launch = host_runtime_adopt._launch(h.home)
+    host_runtime_adopt.adopt(h.home, seams, allow_unverified_launcher=True)
+
+    next_bytes = built.read_bytes() + b"\0next"
+    installer = ts.FakeInstaller()
+    plain_install = installer.install
+
+    def install(env, requirement):
+        plain_install(env, requirement)
+        (env / "bin" / "bh").write_bytes(next_bytes)
+        (env / "bin" / "bh").chmod(0o755)
+        for name in NAMES[1:]:
+            entry = env / "bin" / name
+            if not entry.exists():
+                entry.write_text("#!/bin/sh\n")
+                entry.chmod(0o755)
+
+    installer.install = install
+    wheel = ts.make_wheel(tmp_path / "wheels", "0.46.0")
+
+    def fetch(version, dest):
+        copy = dest / wheel.name
+        copy.write_bytes(wheel.read_bytes())
+        return copy
+
+    stage_seams = stage_mod.Seams(
+        catalog=lambda v: stage_mod.CatalogAnswer(None),
+        fetch=fetch,
+        installer=installer,
+        config_check=lambda d: 0,
+        disk_free=lambda p: 10**12,
+        clock=lambda: 1.8e9,
+        contract_since=None,
+        frame=lambda: frame_at_stage,
+    )
+    stage_mod.stage(h.home, "0.46.0", stage_seams, warn=lambda line: None)
+    seal = json.loads((h.home / "releases" / "0.46.0" / ".bh-release").read_text())
+
+    launch = host_runtime_adopt._launch(h.home)
+    assert launch("switch", ["0.46.0"], "0.46.0")[0] == 0
+    nonce = json.loads((h.home / "switch.json").read_text())["nonce"]
+    assert launch("confirm", ["--nonce", nonce, "--state", "pending"], None)[0] == 0
+    promoted = (h.home / "launcher" / "bh-host-launch").read_bytes() == next_bytes
+    if frame_at_stage:
+        assert "allow_unverified_launcher" not in seal
+        assert not promoted
+    else:
+        assert seal["allow_unverified_launcher"] is True
+        assert promoted
+
+
+# ---------------------------------------------------------------- review round 2
+
+
+def test_unadopt_refuses_a_hand_made_complete_record_copy(host):
+    leftover = host.home / "adopt"
+    leftover.mkdir()
+    record = {"format": host_runtime_adopt.RECORD_FORMAT, "links": [], "unit": None}
+    (leftover / "adopt.json.20261206").write_text(json.dumps(record))
+    with pytest.raises(host_runtime_adopt.AdoptRefused, match="adopt.json.20261206"):
+        host_runtime_adopt.unadopt(host.home, host.seams())
+    assert (leftover / "adopt.json.20261206").exists()
+
+
+@pytest.mark.parametrize("frame", [False, True])
+def test_doctor_names_the_flag_only_on_a_non_frame_host(host, monkeypatch, frame):
+    host.legacy()
+    _adopt(host)
+    host.unit_path().unlink()
+    monkeypatch.setattr(host_runtime_adopt, "_frame", lambda: frame)
+    (warning,) = host_runtime_adopt.unit_warnings(host.home)
+    assert ("--allow-unverified-launcher" in warning) is (not frame)
+
+
+def test_the_default_stage_seams_treat_a_host_as_a_frame_unless_proven_otherwise():
+    from beadhive import host_runtime_stage as stage_mod
+
+    plain = stage_mod.Seams(
+        catalog=None,
+        fetch=None,
+        installer=None,
+        config_check=None,  # type: ignore[arg-type]
+    )
+    assert plain.frame() is True
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("host:\n  frame_id: f-1\n", True),
+        ("host: [unclosed\n", True),
+        ("bogus_key: 1\n", True),
+        ("host: null\n", True),
+        ("unreadable", True),
+        (None, False),
+    ],
+)
+def test_default_stage_seams_frame_is_fail_closed(tmp_path, monkeypatch, content, expected):
+    from beadhive import host_runtime_stage as stage_mod
+
+    scratch = tmp_path / "bhhome"
+    scratch.mkdir()
+    monkeypatch.setenv("BH_HOME", str(scratch))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    path = tmp_path / "cfg" / "config.yaml"
+    path.parent.mkdir()
+    monkeypatch.setenv("BH_CONFIG", str(path))
+    if content == "unreadable":
+        path.write_text("host:\n  frame_id: f-1\n")
+        path.chmod(0)
+    elif content is not None:
+        path.write_text(content)
+    try:
+        assert stage_mod.default_seams().frame() is expected
+    finally:
+        if content == "unreadable":
+            path.chmod(0o600)

@@ -550,6 +550,13 @@ Hosts with no catalog may stage with `--verify-attestation` (an external `gh att
 or `cosign verify-blob --bundle`, as Rust ADR Decision 8 item 3.8 does). Frames never verify
 Sigstore.
 
+> **Amendment 2026-12-06 (operator ruling, `bh-7r6859.5`).** On a non-frame host, `stage`
+> carries `allow_unverified_launcher: true` from the seal `current` names into the seal of the
+> release it builds, like extras, so confirm keeps promoting the launcher after the first
+> switch. It is written before the new seal is sealed, so it is not a further exception to
+> Decision 1's "never modified after it is sealed". It is never added on a frame, or when
+> `current`'s seal lacks it.
+
 ## Decision 11 — no updater library
 
 No updater library is adopted: the switch is a rename, a JSON record and a uv install, and the
