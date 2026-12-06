@@ -24,6 +24,10 @@ naming the profile, and replicas write their own data and publish it only to
 `refs/dolt/frame/<id>`; under an explicit `fenced` override only the writer frame writes. See
 [Write policies](HQ.md#write-policies).
 
+Shared integration for `open` hives (several frames running `check`, `submit`, `merge` and
+`finish` and pushing the integration branch) is decided, not yet implemented; see the
+[2026-12-05 amendment](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives).
+
 **The `open` profile never forwards.** Under `open` a non-primary write lands on the replica's own
 data and is published only to `refs/dolt/frame/<id>`; the hive's writer merges it into `main`
 without `--strategy`. Every such write prints one **readiness warning** per command: it names the
