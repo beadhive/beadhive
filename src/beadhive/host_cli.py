@@ -87,6 +87,7 @@ from . import (
     jsonout,
     otel,
     registry,
+    self_placement,
 )
 from . import fleet_roster as hosts
 from .heartbeat_report import register as _register_heartbeat_reports
@@ -842,6 +843,7 @@ def frame_manifest_fields(*, instance_ref: str = "", arch: str) -> dict[str, obj
 def ensure_manifest(
     *,
     role: str,
+    roles: list[str] | None = None,
     label: str = "",
     identity_kind: str = "none",
     identity_value: str = "",
@@ -857,8 +859,9 @@ def ensure_manifest(
     `role`/identity are the caller's explicit choice (no default role — asymmetric TTL renewal
     reads it, so a silent guess would be wrong more often than it's right). Refuses to overwrite
     an existing manifest unless `force`. Callers own `role`/`identity_kind` validation against
-    :data:`hosts.HOST_ROLES` / :data:`hosts.IDENTITY_MECHANISM_KINDS` — this assumes both are
-    already-valid members.
+    :data:`hosts.ROLE_NAMES` / :data:`hosts.IDENTITY_MECHANISM_KINDS` — this assumes both are
+    already-valid members. `roles` (bh-t1xwp) records a composable role set; `role` is then
+    one of its members (the set's highest-tenure role, as `bh host init` passes it).
 
     A frame role (``host.frame_id`` set) also carries the fields open admission needs; see
     :func:`frame_manifest_fields`. Its missing inputs are refused (:class:`FrameManifestError`)
@@ -890,6 +893,7 @@ def ensure_manifest(
             os=os_name,
             arch=arch,
             role=role,
+            roles=list(roles) if roles else None,
             identity=hosts.IdentityMechanism(kind=identity_kind, value=identity_value),
             remote_only_hives=(
                 list(remote_only_hives)
@@ -904,7 +908,14 @@ def ensure_manifest(
 @app.command("init", help="mint/write THIS host's own manifest into HQ (hosts/<host_id>.yaml).")
 @otel.trace_verb("host.init")
 def init_cmd(
-    role: str = typer.Option(..., "--role", help=f"host role: one of {list(hosts.HOST_ROLES)}"),
+    role: str = typer.Option(
+        ...,
+        "--role",
+        help=(
+            f"host role, or a comma-separated role set (host.roles): each one of "
+            f"{list(hosts.ROLE_NAMES)}"
+        ),
+    ),
     label: str = typer.Option(
         "", "--label", help="override the manifest label (default: host.yaml's label)"
     ),
@@ -931,10 +942,19 @@ def init_cmd(
     A deprecated role spelling is RESOLVED (with a warning) rather than refused: an operator
     re-running a command from a v0.8.0 runbook should land on the right role, not on a "must be
     one of" list that does not contain the word they were told to type (bh-7ztwe)."""
-    role = hosts.canonical_role(role)
-    if role not in hosts.HOST_ROLES:
-        typer.echo(f"✗ --role must be one of {list(hosts.HOST_ROLES)} (got {role!r})", err=True)
+    from . import host_roles
+
+    names = [hosts.canonical_role(name.strip()) for name in role.split(",") if name.strip()]
+    unknown = [name for name in names if name not in hosts.ROLE_NAMES]
+    if not names or unknown:
+        typer.echo(
+            f"✗ --role must be one of {list(hosts.ROLE_NAMES)}, or a comma-separated set of "
+            f"them (got {role!r})",
+            err=True,
+        )
         raise typer.Exit(1)
+    role_set = list(host_roles.role_set(names))
+    role = host_roles.tenure_role(role_set)
     if identity_kind not in hosts.IDENTITY_MECHANISM_KINDS:
         typer.echo(
             f"✗ --identity-kind must be one of {list(hosts.IDENTITY_MECHANISM_KINDS)} "
@@ -946,6 +966,7 @@ def init_cmd(
     try:
         target, wrote = ensure_manifest(
             role=role,
+            roles=role_set if len(role_set) > 1 else None,
             label=label,
             identity_kind=identity_kind,
             identity_value=identity_value,
@@ -1207,6 +1228,8 @@ def show_cmd(
     typer.echo(f"host_id:    {manifest.host_id}")
     typer.echo(f"label:      {manifest.label}")
     typer.echo(f"role:       {manifest.role}")
+    if manifest.roles is not None:
+        typer.echo(f"roles:      {', '.join(manifest.roles)}")
     typer.echo(f"frame_id:   {manifest.frame_id or '(none)'}")
     typer.echo(f"state:      {manifest.state}")
     typer.echo(f"release:    {manifest.release.model_dump() if manifest.release else '(none)'}")
@@ -1349,9 +1372,15 @@ def adopt_one(hive: str, *, force: bool = False):
     hq_dir = _require_hq_dir()
     host_id = _require_host_id()
     manifest = _require_manifest(hq_dir, host_id)
-    ttl = host_lease.ttl_for_role(manifest.role, config.host_lease_ttl(cfg))
+    ttl = host_lease.ttl_for_role(
+        getattr(manifest, "roles", None) or manifest.role, config.host_lease_ttl(cfg)
+    )
+    prefix = str(entry["prefix"])
+    decision = self_placement.evaluate(prefix, host_id=host_id, hq_dir=hq_dir)
+    if not decision.allowed:
+        raise host_lease.HostLeaseRejected(decision.message)
     return host_adopt.adopt(
-        prefix=str(entry["prefix"]),
+        prefix=prefix,
         hive_remote="origin",
         hq_remote="origin",
         hive_cwd=registry.hive_dir(entry),
@@ -1359,12 +1388,43 @@ def adopt_one(hive: str, *, force: bool = False):
         host_id=host_id,
         label=manifest.label,
         ttl=ttl,
-        force=force,
+        **_placement_kwargs(decision, force=force),
     )
 
 
+def _placement_kwargs(decision, *, force: bool) -> dict:
+    """What a :mod:`beadhive.self_placement` decision adds to the adopt: a self-placement is
+    pinned to the placement revision it read (one winner of a concurrent pair), and a
+    ``takeover`` CASes over the stale holder's unexpired record."""
+    if decision.mode != self_placement.SELF:
+        return {"force": force}
+    return {"force": force or decision.takeover, "expected_placement": decision.revision}
+
+
+_SELF_PLACED = {
+    "seed": lambda d: (
+        f"self-placed under the {d.profile} trust profile: seeded the never-placed "
+        "placement, CAS and fence bump in one step"
+    ),
+    "place": lambda d: (
+        f"self-placed under the {d.profile} trust profile: the previous placement "
+        "was released or its tenure ended"
+    ),
+    "resume": lambda d: (
+        f"self-placed under the {d.profile} trust profile: placement already named this host"
+    ),
+    "takeover": lambda d: (
+        f"self-placed under the {d.profile} trust profile: {d.holder}'s session "
+        f"was stale past failover_after (failover would have fired at {d.failover_at})"
+    ),
+    "evict": lambda d: f"self-placed under the {d.profile} trust profile: {d.holder} was evictable",
+}
+
+
 @lease_app.command(
-    "adopt", help="become primary for <hive> — fence the hive's remote, then lease it in HQ."
+    "adopt",
+    help="become primary for <hive> — fence the hive's remote, then lease it in HQ; under the "
+    "open/trusted trust profiles a frame self-places on a hive with no live writer session.",
 )
 @app.command("adopt", hidden=True)
 @otel.trace_verb("host.adopt")
@@ -1393,7 +1453,16 @@ def adopt_cmd(
 
     ``--force`` cannot help on an ``hq.route: api`` host (bh-lnd5t): hq-service decides every
     hive-lease request unforced, so it is refused before either remote is touched, naming the
-    recovery that works there (retire or quarantine the dead holder, then adopt unforced)."""
+    recovery that works there (retire or quarantine the dead holder, then adopt unforced).
+
+    Self-placement (bh-vl0r3): the ``place`` capability is checked first
+    (:func:`beadhive.guard.guard_capability`, :mod:`beadhive.self_placement`). Under the
+    ``open`` and ``trusted`` trust profiles (or ``hq.placement_mode: self``) a frame places
+    itself on a hive with no live writer session in this one command — seeding a never-placed
+    record, CASing placement at the revision it read and running the fence bump — and a live
+    writer is refused naming the holder, when its tenure ends and when failover fires (with the
+    director command under ``trusted``). Under ``verified`` / ``attested`` it refuses and prints
+    the director command."""
     cfg = config.load()
     entry = registry.resolve_hive(cfg, hive)
     prefix = str(entry["prefix"])
@@ -1403,11 +1472,14 @@ def adopt_cmd(
     manifest = _require_manifest(hq_dir, host_id)
 
     try:
-        ttl = host_lease.ttl_for_role(manifest.role, config.host_lease_ttl(cfg))
+        ttl = host_lease.ttl_for_role(
+            getattr(manifest, "roles", None) or manifest.role, config.host_lease_ttl(cfg)
+        )
     except host_lease.HostLeaseRejected as exc:
         typer.echo(f"✗ {exc}", err=True)
         raise typer.Exit(1) from None
 
+    decision = guard.guard_capability("place", prefix, cfg=cfg, verb="host lease adopt")
     try:
         outcome = host_adopt.adopt(
             prefix=prefix,
@@ -1418,7 +1490,7 @@ def adopt_cmd(
             host_id=host_id,
             label=manifest.label,
             ttl=ttl,
-            force=force,
+            **_placement_kwargs(decision, force=force),
         )
     except (
         host_lease.HostLeaseRejected,
@@ -1439,6 +1511,8 @@ def adopt_cmd(
         typer.echo(
             f"✓ adopted {prefix} — epoch {outcome.epoch}, expires {outcome.lease.expires_at}"
         )
+    if decision.mode == self_placement.SELF:
+        typer.echo(f"  {_SELF_PLACED[decision.action](decision)}")
     plan = outcome.coexistence.step2.reclaim if outcome.coexistence is not None else None
     for line in plan.describe() if plan is not None else ():
         typer.echo(f"  {line}")
@@ -2580,6 +2654,7 @@ def eligible_cmd(
             "reason": "legacy lease policy",
         }
     )
+    held = None
     if hive:
         payload["candidate_eligible"] = payload["eligible"]
         try:
@@ -2607,6 +2682,7 @@ def eligible_cmd(
         from . import process_versions
 
         payload["stale_processes"] = process_versions.stale_warnings()
+    payload["capabilities"] = capability_decisions(decision, held)
     # BH_HQ_AUTHORITY_ENFORCE=false (UNSUPPORTED, bh-6pqul) marks each waived predicate.
     waived = set(payload.get("waived", ()))
     if as_json:
@@ -2622,6 +2698,26 @@ def eligible_cmd(
                     for key, value in payload["predicates"].items()
                 ],
                 (("predicate", "PREDICATE"), ("result", "RESULT")),
+            )
+        )
+        typer.echo("")
+        typer.echo(
+            render_table(
+                [
+                    {
+                        "capability": name,
+                        "result": "allow" if row["allowed"] else "refuse",
+                        "reason": row["reason"],
+                        "deferred": ", ".join(row.get("deferred", {})),
+                    }
+                    for name, row in payload["capabilities"].items()
+                ],
+                (
+                    ("capability", "CAPABILITY"),
+                    ("result", "RESULT"),
+                    ("reason", "REASON"),
+                    ("deferred", "DECIDED ELSEWHERE"),
+                ),
             )
         )
     if not as_json:
@@ -2643,6 +2739,51 @@ def eligible_cmd(
             typer.echo(f"  caution: {binding['repair_caveat']}", err=True)
     if not payload["eligible"]:
         raise typer.Exit(1)
+
+
+def capability_decisions(decision, held: bool | None) -> dict:
+    """`bh host eligible`'s per-capability report (trust-profiles ADR section 1, bh-b3ebg).
+
+    For each capability in :data:`beadhive.capabilities.REGISTRY`: whether the frame's
+    predicates for THAT capability hold, the predicates consulted, and — under ``deferred`` —
+    the predicates another layer decides (the in-data writer fence, the placement CAS, HQ write
+    access). `held` is the hive-lease reading when ``--hive`` was given (``None`` otherwise);
+    under the ``fenced`` write policy every bead-write capability also needs it.
+    `decision` ``None`` is an unenrolled host under the legacy lease policy."""
+    from . import capabilities
+
+    report = {}
+    for name in capabilities.REGISTRY:
+        if decision is None:
+            row = {
+                "allowed": True,
+                "predicates": {"legacy_lease_policy": True},
+                "reason": "legacy lease policy",
+            }
+        else:
+            narrowed = decision.for_capability(name).as_dict()
+            row = {
+                "allowed": narrowed.pop("eligible"),
+                "predicates": narrowed.pop("predicates"),
+                **narrowed,
+            }
+        if held is not None and name in capabilities.WRITE_CAPABILITIES:
+            row["predicates"]["current_hive_lease_holder"] = held
+            if not held:
+                row["allowed"] = False
+                row["reason"] = (
+                    "current_hive_lease_holder"
+                    if row["reason"] in ("eligible", "legacy lease policy")
+                    else f"{row['reason']}, current_hive_lease_holder"
+                )
+        deferred = {
+            predicate: capabilities.LAYER_PREDICATES[predicate]
+            for predicate in capabilities.layer_predicates(name)
+        }
+        if deferred:
+            row["deferred"] = deferred
+        report[name] = row
+    return report
 
 
 # ---------------------------------------------------------------- bh host runtime (bh-vukgy5)

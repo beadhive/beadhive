@@ -106,7 +106,7 @@ def file_report(
     if pushed:
         push = engine.get_engine(cfg).push_state(target, actor=actor, message=f"report: {title}")
         if push.returncode:
-            msg = f"filed {new_id} in the cache but push to its hive failed: {bd.err_line(push)}"
+            msg = f"filed {new_id} in the cache but push to its hive failed: {bd.err_detail(push)}"
             return push.returncode, msg, new_id
 
     return 0, "", new_id

@@ -118,6 +118,7 @@ hive disable|feature:string:r,hive_id:string:o
 hive enable|feature:string:r,hive_id:string:o
 hive fence|action:string:r,hive_id:string:r,others_published:boolean:o,branch:string:o,as_json:boolean:o
 hive forward|action:string:r,hive_id:string:r,account:string:o,password_stdin:boolean:o,as_json:boolean:o
+hive frames|action:string:r,hive_id:string:r,frame:string:o,bead:string:o,take:string:o,as_json:boolean:o
 hive hook install|hive_id:string:o
 hive hook pre-push|hive_id:string:o
 hive hook push-main|rev:string:r,gate:string:o,hive_id:string:o
@@ -213,6 +214,7 @@ hq push|dry_run:boolean:o
 hq release-catalog|action:string:r,version:string:o,reason:string:o,all_:boolean:o,bundle:string:o,wheel:string:o,trusted_root:string:o,operator_settings:string:o
 hq restore|list_only:boolean:o,from_dir:string:o,level:string:o,dry_run:boolean:o,confirm:boolean:o
 hq status|as_json:boolean:o
+hq why|hive:string:r,capability:string:o,as_json:boolean:o
 hub|
 label allowed|
 label docs|
@@ -292,6 +294,7 @@ work bounce|bead:string:r,message:string:o,as_:string:o,hive:string:o
 work brief|bead:string:r,hive:string:o
 work check|bead:string:r,hive:string:o
 work claim|bead:string:o,as_:string:o,group:string:o,collapse:string:o,hive:string:o,preview:boolean:o,as_json:boolean:o
+work close|bead:string:r,reason:string:o,await_sync:boolean:o,await_timeout:integer:o,as_:string:o,hive:string:o
 work delivery blocked|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
 work delivery deprioritised|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
 work delivery release|tag:string:r,as_:string:o,hive:string:o,as_json:boolean:o
@@ -445,13 +448,13 @@ _HIDDEN_PATHS = {
     "hive context",
     "hive fence",
     "hive forward",
+    "hive frames",
     "hive sync-remote",
     "host adopt",
     "host daemon remove",
     "host dispatch run",
     "host packup",
     "host release",
-    "hq placement",
     "hq release-catalog",
     "statusline",
 }
