@@ -1681,6 +1681,7 @@ BD_READ_VERBS = frozenset(
         "history",
         "lint",
         "list",
+        "merge-slot",  # only `merge-slot check` reads; see _BD_READ_SUBCOMMANDS
         "query",
         "ready",
         "search",
@@ -1689,6 +1690,7 @@ BD_READ_VERBS = frozenset(
         "state",
         "statuses",
         "status",
+        "swarm",  # only `swarm list` reads; see _BD_READ_SUBCOMMANDS
         "types",
         "version",
     }
@@ -1696,7 +1698,11 @@ BD_READ_VERBS = frozenset(
 
 # Read verbs whose own subcommands are not all reads — `dep list` reads, `dep add` writes. Only
 # the listed subcommands stay reads; anything else under that verb is a write.
-_BD_READ_SUBCOMMANDS = {"dep": frozenset({"list", "show", "tree"})}
+_BD_READ_SUBCOMMANDS = {
+    "dep": frozenset({"list", "show", "tree"}),
+    "merge-slot": frozenset({"check"}),
+    "swarm": frozenset({"list"}),
+}
 
 # Read verbs with a WRITING subcommand whose read form takes an issue id rather than a
 # subcommand (`bd comments <id>` reads, `bd comments add <id> ...` writes; bh-phghi).

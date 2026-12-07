@@ -3954,9 +3954,9 @@ def test_concurrent_remerge_after_first_run_closed_is_a_noop(hive, fakebd, capsy
     real_slot = work.work_group.merge_slot
 
     @contextlib.contextmanager
-    def first_run_finishes(main, attrs):
+    def first_run_finishes(main, attrs, **kwargs):
         fakebd.beads["mr-1.1"].update(status="closed", close_reason="merged")
-        with real_slot(main, attrs):
+        with real_slot(main, attrs, **kwargs):
             yield
 
     monkeypatch.setattr(work.work_group, "merge_slot", first_run_finishes)
