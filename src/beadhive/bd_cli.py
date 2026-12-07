@@ -83,6 +83,12 @@ def gate_operations(main: Path) -> Any:
     return package().CliGateOperations(transport(), main)
 
 
+def review_session(main: Path) -> Any:
+    """The review cohort's ``bd`` route for the issue read, the stale-label cleanup and the
+    feedback comment (``CliReviewSession``), selected by ``work.beads.route`` (bh-vx6qni.6)."""
+    return package().CliReviewSession(transport(), main)
+
+
 def molecule_filer(main: Path) -> Any:
     """``plan.batch-apply.atomic``'s CLI-compatibility route (``CliMoleculeFiler``)."""
     return package().CliMoleculeFiler(transport(), main)

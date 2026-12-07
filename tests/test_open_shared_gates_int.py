@@ -19,7 +19,6 @@ import json
 import re
 import shutil
 import subprocess
-import types
 
 import pytest
 import typer
@@ -36,7 +35,6 @@ from beadhive import (
     hq_trust_profile,
     work,
     work_logic,
-    work_review,
     write_policy,
 )
 from harness.writer_fencing import BD_EMBEDDED, Cluster
@@ -262,38 +260,6 @@ def _event_children(node, bead: str) -> list[str]:
     return [r["id"] for r in node.query(f"SELECT id FROM issues WHERE id LIKE '{bead}.%'")]
 
 
-def _fake_review_session(monkeypatch):
-    """``bh work approve`` / ``bounce`` open a Beads API session, which an embedded fixture
-    replica cannot serve (on a real frame it needs the frame's Beads service: NEW-1). Substitute
-    the documented seam with a session whose reads and writes run through the frame's bd."""
-
-    def factory(main, entry):
-        class Session:
-            def get_issue(self, bead):
-                row = bd.json(["show", bead], main)
-                row = row[0] if isinstance(row, list) else row
-                return types.SimpleNamespace(
-                    status=row.get("status", ""),
-                    assignee=row.get("assignee", "") or "",
-                    labels=row.get("labels") or [],
-                    revision=None,
-                )
-
-            def update_issue(self, bead, request):
-                args = ["update", bead]
-                for label in request.patch.remove_labels or []:
-                    args += ["--remove-label", label]
-                assert bd.run(args, main, capture=True).returncode == 0
-
-            def add_comment(self, bead, request):
-                args = ["comments", "add", bead, request.text]
-                assert bd.run(args, main, capture=True).returncode == 0
-
-        return contextlib.nullcontext(Session())
-
-    monkeypatch.setattr(work_review, "session_factory", factory)
-
-
 def test_a_non_writer_drives_review_off_the_writer_and_the_writer_merges_it(tmp_path, monkeypatch):
     """Rows: writer offline — ``bh work submit`` end to end; review state off the writer as a
     label swap plus a comment event (no set-state, no child event bead); gate list / show as
@@ -312,7 +278,6 @@ def test_a_non_writer_drives_review_off_the_writer_and_the_writer_merges_it(tmp_
         writer.provision_ident("w")
         w.push().check()
         _replica(a)
-        _fake_review_session(monkeypatch)
 
         # -- the writer is offline from here on: frame a drives x through review --
         with _as_frame(cluster, a, monkeypatch) as frame_id:
@@ -383,3 +348,63 @@ def test_a_non_writer_drives_review_off_the_writer_and_the_writer_merges_it(tmp_
         assert _state_events(w, x) == ["pending", "changes-requested", "pending"]
         assert _event_children(writer, x) == []
         assert _row(writer, x)["priority"] == 0 and {sha1, sha2} <= set(_linked(writer, x))
+
+
+def test_a_non_writer_runs_submit_bounce_resume_resubmit_and_approve_over_the_bd_route(
+    tmp_path, monkeypatch, capfd
+):
+    """bh-vx6qni.6: ``work.beads.route: cli`` on a non-writer frame under open + shared — no
+    Beads service, no session substitute — runs the whole review loop through bd and the open
+    allow-list: bounce records changes-requested (label swap + comment event + the feedback
+    comment), resume sees it, the resubmit re-opens one gate, and approve resolves it and swaps
+    the label to approved. No set-state, no child event bead, and the writer merges it cleanly."""
+    names = ("w", "a")
+    with Cluster(tmp_path / "cluster", [(n, BD_EMBEDDED) for n in names]) as cluster:
+        w, a = (cluster[n] for n in names)
+        x = _create(w, "bead x")
+        epoch = cluster.hq.place("w").epoch
+        writer = _node(w)
+        writer.install("w", epoch)
+        writer.provision_ident("w")
+        w.push().check()
+        _replica(a)
+
+        with _as_frame(cluster, a, monkeypatch) as frame_id:
+            assert _bh("work", "claim", x, "--as", "dev/a").exit_code == 0
+            _commit(a, x, "a.txt", "feat(a): frame a work")
+            submitted = _bh("work", "submit", x, "--as", "dev/a")
+            assert submitted.exit_code == 0, submitted.output
+
+            write_policy.reset_warned()  # each command is its own process: warn once per command
+            bounced = _bh("work", "bounce", x, "-m", "add a test", "--as", "rev/zed")
+            assert bounced.exit_code == 0, bounced.output
+            assert bounced.output.count("Accepted merge risk") == 1
+            assert _open_review_gates(a, x) == []
+            assert "review:changes-requested" in _labels(a, x)
+            assert "review:pending" not in _labels(a, x)
+            comments = [str(c["text"]) for c in _json(a, "comments", x)]
+            assert "changes requested by rev/zed: add a test" in comments
+
+            capfd.readouterr()
+            resumed = _bh("work", "resume", x, "--as", "dev/a")
+            assert resumed.exit_code == 0, resumed.output
+            # resume streams the bead's comments: it sees the bounce's feedback and state event
+            streamed = capfd.readouterr().out
+            assert "changes requested by rev/zed: add a test" in streamed
+            _commit(a, x, "b.txt", "test(a): cover frame a work")
+            resubmitted = _bh("work", "submit", x, "--as", "dev/a")
+            assert resubmitted.exit_code == 0, resubmitted.output
+            [gate] = _open_review_gates(a, x)
+
+            write_policy.reset_warned()
+            approved = _bh("work", "approve", x, "--as", "rev/zed")
+            assert approved.exit_code == 0, approved.output
+            assert f"resolved review gate(s) {gate['id']}" in approved.output
+            assert approved.output.count("Accepted merge risk") == 1
+            assert _open_review_gates(a, x) == []
+            labels = _labels(a, x)
+            assert "review:approved" in labels
+            assert not {"review:pending", "review:changes-requested"} & set(labels)
+            assert _state_events(a, x) == ["pending", "changes-requested", "pending", "approved"]
+            assert _event_children(_node(a), x) == []  # no set-state, no child event bead
+        assert frame_id in frame_merge.list_frames(writer)

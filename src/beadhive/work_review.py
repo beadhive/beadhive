@@ -20,7 +20,7 @@ from typing import Any
 
 import typer
 
-from . import bd_cli, host_beads, identity, log, otel, worktree
+from . import bd_cli, beads_routing, host_beads, identity, log, otel, worktree, write_policy
 from .config_consumer_ports import work_settings as config
 from .work_logic import opt_str
 
@@ -67,14 +67,68 @@ def hive_session(main: Path, entry: Any) -> Any:
 session_factory: Callable[[Path, Any], Any] = hive_session
 
 
+#: Appended to the fail-closed refusal under the default ``api`` route: how the hive opts in.
+_API_ONLY_HINT = (
+    f" ({beads_routing.CONFIG_KEY} is {beads_routing.ROUTE_API!r}, so the bd route is not "
+    f"selected; set it to {beads_routing.ROUTE_API_CLI_FALLBACK!r} or "
+    f"{beads_routing.ROUTE_CLI!r} for this hive to run it through bd)"
+)
+
+
+class _RouteSession:
+    """The review session of a hive whose route still allows the API (not ``cli``).
+
+    The API session is entered first, before the first Beads operation. When none opens — an
+    error that means "no capable session" — ``api+cli-fallback`` selects the ``bd`` route for
+    the whole command (never a retry: once the API session is entered, a failing call is the
+    core's to report) and ``api`` fails closed as before, naming how to opt in."""
+
+    def __init__(self, main: Path, entry: Any, *, fallback: bool) -> None:
+        self._main = main
+        self._entry = entry
+        self._fallback = fallback
+        self._active: Any = None
+
+    def __enter__(self) -> Any:
+        try:
+            manager = session_factory(self._main, self._entry)
+            session = manager.__enter__()
+        except beads_routing.unavailable_errors() as exc:
+            if not self._fallback:
+                raise _core().SessionUnavailable(f"{exc}{_API_ONLY_HINT}") from exc
+            log.get_logger("beadhive.work").info(
+                "route_selected", operation="work.review", route="cli", detail=str(exc)
+            )
+            manager = bd_cli.review_session(self._main)
+            session = manager.__enter__()
+        self._active = manager
+        return session
+
+    def __exit__(self, *exc: object) -> bool | None:
+        return self._active.__exit__(*exc)
+
+
+def open_session(main: Path, entry: Any) -> Any:
+    """The review session for ``entry``'s hive, selected by ``work.beads.route`` (bh-vx6qni.6).
+
+    ``api`` (default): the supervised service only, failing closed. ``cli``: the ``bd`` route,
+    without resolving the service. ``api+cli-fallback``: the API when a session opens, else the
+    ``bd`` route for the whole command. Decided before the first Beads operation."""
+    mode = beads_routing.route(entry)
+    if mode == beads_routing.ROUTE_CLI:
+        return bd_cli.review_session(main)
+    return _RouteSession(main, entry, fallback=mode == beads_routing.ROUTE_API_CLI_FALLBACK)
+
+
 def review_commands(main: Path, cfg: Any, entry: Any) -> Any:
     core = _core()
     policy = core.ReviewPolicy(
         cli_name=config.BINARY_ALIAS,
         self_review=config.dispatch_reviewer_cross_seat(cfg, entry),
+        record_approval=write_policy.records_state_as_comment(main),
     )
     return core.ReviewCommands(
-        lambda: session_factory(main, entry),
+        lambda: open_session(main, entry),
         bd_cli.gate_operations(main),
         bd_cli.state_operations(main),
         observer=TelemetryReviewObserver(),

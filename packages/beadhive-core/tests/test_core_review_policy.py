@@ -603,3 +603,14 @@ def test_approve_off_the_writer_clears_changes_requested_as_a_label_swap_and_com
     assert [what for what, _, _ in labels.writes] == ["label add", "label remove", "comment"]
     assert "State change: review → approved" in labels.writes[2][1]
     assert world.beads.writes == []
+
+
+def test_record_approval_records_approved_whatever_review_label_the_bead_carries() -> None:
+    """bh-vx6qni.6: where review state is a label swap plus a comment event, an approval is
+    always an event (the swap drops the stale review:pending), with no label PATCH."""
+    world = World(policy=ReviewPolicy(record_approval=True))
+
+    world.commands().approve(BEAD, "rev/bob")
+
+    assert world.states.calls == [(BEAD, "review", "approved", "approved by rev/bob", "rev/bob")]
+    assert world.beads.writes == []

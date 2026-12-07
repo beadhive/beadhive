@@ -388,6 +388,11 @@ class ReviewPolicy:
 
     cli_name: str = "bh"
     self_review: SelfReviewPolicy = "hard"
+    #: Record ``review:approved`` on every approval, not only when it clears a
+    #: changes-requested bounce. The shell sets it where review state is a label swap plus a
+    #: comment event (a non-writer frame under open + shared, bh-vx6qni.6), so the approval is
+    #: an event and the stale ``review:pending`` label is swapped out with it.
+    record_approval: bool = False
 
 
 SessionFactory = Callable[[], AbstractContextManager[BeadsSession]]
@@ -592,6 +597,9 @@ class ReviewCommands:
         if review_state(labels) == CHANGES_REQUESTED:
             reason = f"approved by {actor} (clears stale changes-requested)"
             self._set_state(run, bead, APPROVED, reason, actor)
+            return
+        if self._policy.record_approval:
+            self._set_state(run, bead, APPROVED, f"approved by {actor}", actor)
             return
         stale = [label for label in labels if label.startswith(f"{REVIEW_DIMENSION}:")]
         if not stale:
