@@ -700,6 +700,14 @@ refuse, write nothing and say which switch to finish: `from` must still be able 
 config for a rollback. The fleet partition is the fleet reader guard's (ADR Decision 12). There is
 no native `config set`/`unset` yet; the native M3 versions must apply the same rule when they land.
 
+**The fleet guard's rule.** `fleet_reader_guard` refuses a new fleet key (`bh config set --scope
+fleet`) while any frame's switch is `pending` or `held`, read through the same reconcile rule. The
+refusal names the frame (its enrolled id, else the hostname), its exits (`confirm`, `rollback`; for
+an inconsistent or unrepaired-aborted row, that row's recovery instead) and the
+`BH_FLEET_READER_GUARD=warn` escape. One held frame freezes new-key publishing fleet-wide. Today it
+reads this host's own `switch.json`; other frames' rollout reports are read when the rollout record
+lands. A manual switch on another host is invisible to the guard.
+
 **The one exception is `held`, `rollback-refused`.** Then a host-partition write is allowed only
 if `releases/<from>/bin/bh config validate` exits **0** on the resulting config: the candidate is
 written to a temporary file beside the host config, checked with `BH_CONFIG` naming it (bounded by

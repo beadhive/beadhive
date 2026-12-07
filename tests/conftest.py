@@ -71,6 +71,7 @@ def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_fact
         lambda: Path(os.environ["BH_HOME"]) if os.environ.get("BH_HOME") else scratch / "home",
     )
     monkeypatch.setattr(fleet_reader_guard, "fleet_readers", lambda: [])
+    monkeypatch.setattr(fleet_reader_guard, "switches", lambda: [])
 
 
 @pytest.fixture(autouse=True)
