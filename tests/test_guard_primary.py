@@ -337,6 +337,8 @@ def _gated_calls(monkeypatch):
         ("work claim", "claim", lambda: work.claim(bead="tt-1", hive="h")),
         ("work submit", "publish", lambda: work.submit(bead="tt-1", hive="h")),
         ("work merge", "publish", lambda: work.merge(bead="tt-1", hive="h")),
+        # `finish` is a publish verb (ADR section 1), gated like `merge --molecule` (bh-ktyvw6).
+        ("work finish", "publish", lambda: work.finish(epic="tt-1", hive="h")),
     ],
 )
 def test_each_write_verb_calls_guard_capability(verb, capability, call, monkeypatch):

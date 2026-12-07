@@ -4,7 +4,8 @@ Trust-profiles ADR section 1: "a new ``guard_capability(name)`` sits in front of
 verb". Asserted on the source, so a new write verb cannot reach frame eligibility around the
 capability model:
 
-* ``guard_primary`` and ``require_intake`` are called only inside the guard layer
+* ``guard_primary``, ``require_intake`` and ``require_eligibility`` (its lease-free half for
+  open + ``work.integration.mode: shared``, bh-ktyvw6) are called only inside the guard layer
   (``guard.py``, and ``frame_eligibility.py`` where intake is defined);
 * every ``guard_capability`` / ``require_capability`` call names one write capability as a
   literal (or ``place`` for ``guard_capability``: ``bh host lease adopt``, bh-vl0r3), so the
@@ -30,7 +31,7 @@ SOURCES = sorted(
 )
 
 GUARD_LAYER = {"src/beadhive/guard.py", "src/beadhive/frame_eligibility.py"}
-FORBIDDEN = {"guard_primary", "require_intake"}
+FORBIDDEN = {"guard_primary", "require_intake", "require_eligibility"}
 CAPABILITY_GUARDS = {"guard_capability", "require_capability"}
 
 #: module -> (guard, capability) for every capability-guarded write site.

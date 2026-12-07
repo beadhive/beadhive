@@ -33,6 +33,9 @@ MODES = ("refuse", "warn", "off")
 #: First release whose config reader accepts each fleet key (a dotted prefix). Add an entry with
 #: every new fleet key; ``managed_repos[].local_only`` has its own floor (``local_only_rollout``).
 KEY_MIN_READER: dict[str, str] = {
+    # ``work.integration`` (bh-ktyvw6) is absent from the v0.44.4 config schema; it ships in the
+    # next release, 0.45.0.
+    "work.integration": "0.45.0",
     "work.state_push": "0.42.6",
 }
 

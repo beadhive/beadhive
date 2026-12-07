@@ -352,6 +352,9 @@ class OpenWrite:
     where: OffPrimary
     #: The entry's ``hive`` section, for the per-hive readiness switch.
     entry: Mapping | None = None
+    #: Allowed only because the hive runs ``work.integration.mode: shared`` (``execute`` or a
+    #: git ``publish`` off the writer, bh-ktyvw6): the warning names the accepted merge risk.
+    shared: bool = False
 
 
 def open_write(hive_dir, cfg=None) -> OpenWrite | None:
@@ -536,8 +539,10 @@ def open_refusal(args, where: OffPrimary) -> str:
 # The readiness warning
 # =============================================================================================
 
-#: Hives warned in this process: exactly one warning (and one counted event) per command.
-_warned: set[str] = set()
+#: ``(hive, shared)`` pairs warned in this process: exactly one warning (and one counted event)
+#: per command and kind, so a plain ``open`` warning (a claim) cannot swallow the merge-risk
+#: line of a later ``work.integration.mode: shared`` allow in the same command (bh-ktyvw6).
+_warned: set[tuple[str, bool]] = set()
 
 
 def reset_warned() -> None:
@@ -579,6 +584,20 @@ def warning_text(prefix: str, writer: str, this_frame: str) -> str:
         f"⚠ {prefix}: write policy open — this write lands on this replica's own data and is "
         f"published only to {ref}; the hive's writer frame {writer or '?'} merges it. Under "
         f"the trusted trust profile and above it would be forwarded to {writer or '?'}. "
+        "(Readiness warning, never a refusal: hive.readiness_warning: off silences it.)"
+    )
+
+
+def shared_warning_text(prefix: str, writer: str, this_frame: str, verb: str = "") -> str:
+    """The readiness warning for a command allowed only by ``work.integration.mode: shared``:
+    it names the merge risk the operator accepted by opting in (bh-ktyvw6)."""
+    mode = importlib.import_module("beadhive.integration_mode")
+    ref = FRAME_REF.format(frame=this_frame or "<frame>")
+    what = f"`{_bh()} {verb}`" if verb else "this command"
+    return (
+        f"⚠ {prefix}: write policy open with {mode.KEY} shared — {what} runs off the hive's "
+        f"writer frame {writer or '?'}. Accepted merge risk: {mode.MERGE_RISK}. Bead data is "
+        f"still published only to {ref}, and the writer merges it into main. "
         "(Readiness warning, never a refusal: hive.readiness_warning: off silences it.)"
     )
 
@@ -630,29 +649,34 @@ def readiness(
     echo: Callable[[str], None] | None = None,
 ) -> bool:
     """Print the readiness warning for `write` and count it — once per hive per process
-    (command). Returns whether this call was the one that counted. The warning is suppressed
+    (command), and once more for the ``work.integration.mode: shared`` merge-risk warning
+    (`write.shared`). Returns whether this call was the one that counted. The warning is suppressed
     by ``hive.readiness_warning: off``; the event is counted either way, so ``bh doctor`` still
     measures how much the fleet relies on ``open``."""
     where = write.where
-    if where.prefix in _warned:
+    key = (where.prefix, bool(write.shared))
+    if key in _warned:
         return False
-    _warned.add(where.prefix)
+    _warned.add(key)
     cfg = cfg if cfg is not None else _safe_cfg()
     enabled = readiness_enabled(write.entry, cfg)
     if enabled:
-        text = warning_text(where.prefix, where.writer, where.this_frame)
+        if write.shared:
+            text = shared_warning_text(where.prefix, where.writer, where.this_frame, verb)
+        else:
+            text = warning_text(where.prefix, where.writer, where.this_frame)
         (echo or _stderr)(text)
-    record_event(
-        {
-            "at": now(),
-            "hive": where.prefix,
-            "writer": where.writer,
-            "frame": where.this_frame,
-            "verb": verb,
-            "warned": enabled,
-        },
-        window_s=readiness_window_s(cfg),
-    )
+    event = {
+        "at": now(),
+        "hive": where.prefix,
+        "writer": where.writer,
+        "frame": where.this_frame,
+        "verb": verb,
+        "warned": enabled,
+    }
+    if write.shared:
+        event["integration"] = "shared"
+    record_event(event, window_s=readiness_window_s(cfg))
     return True
 
 
@@ -668,9 +692,14 @@ def _safe_cfg():
 
 
 def readiness_counts(
-    window_s: int, *, now: Callable[[], float] = time.time, path: Path | None = None
+    window_s: int,
+    *,
+    now: Callable[[], float] = time.time,
+    path: Path | None = None,
+    shared_only: bool = False,
 ) -> dict[str, int]:
-    """Readiness events per hive in the last `window_s` seconds."""
+    """Readiness events per hive in the last `window_s` seconds (`shared_only`: only those
+    counted for a command ``work.integration.mode: shared`` allowed)."""
     path = path or _events_path()
     if path is None:
         return {}
@@ -678,6 +707,8 @@ def readiness_counts(
     counts: dict[str, int] = {}
     for event in _read_events(path):
         if float(event.get("at") or 0) < cutoff:
+            continue
+        if shared_only and event.get("integration") != "shared":
             continue
         hive = str(event.get("hive") or "")
         if hive:
@@ -769,6 +800,8 @@ def doctor_data(
     profile = trust_profile(host) if profile is None else profile
     window = readiness_window_s(cfg)
     counts = readiness_counts(window, now=now, path=events)
+    shared_counts = readiness_counts(window, now=now, path=events, shared_only=True)
+    integration_mode = importlib.import_module("beadhive.integration_mode")
     locate = hive_dir or _hive_dir_on_disk
     hives = []
     for entry in (cfg.get("managed_repos") if isinstance(cfg, Mapping) else None) or []:
@@ -783,15 +816,22 @@ def doctor_data(
             forwarding_configured=forwarding_configured(cfg, locate(entry)),
             hive=prefix,
         )
+        mode = integration_mode.for_entry(entry, cfg=cfg, profile=profile, host=host)
         hives.append(
             {
                 **policy.as_dict(),
                 "readiness_warnings": counts.get(prefix, 0),
                 "readiness_warning": readiness_enabled(entry, cfg),
+                "integration_mode": {
+                    **mode.as_dict(policy),
+                    "readiness_warnings": shared_counts.get(prefix, 0),
+                },
             }
         )
     logins = forwarder_login_problems(cfg) if profile.name != "open" else []
-    refused = any(item["refused_overrides"] for item in hives)
+    refused = any(
+        item["refused_overrides"] or item["integration_mode"]["refused_overrides"] for item in hives
+    )
     frame_merges = importlib.import_module("beadhive.frame_merge").doctor_data(path=frame_state)
     sync = sync_doctor_data(cfg, path=sync_state)
     return {
@@ -847,6 +887,25 @@ def _hive_dir_on_disk(entry: Mapping) -> Path | None:
     return path if path.exists() else None
 
 
+def _integration_mode_lines(mode: Mapping, window: str) -> list[str]:
+    """The ``work.integration.mode`` line under a hive (bh-ktyvw6): the effective mode, whether
+    it is inert (``shared`` under a policy other than ``open``), its counted warnings, refusals."""
+    if not mode:
+        return []
+    tail = ""
+    if mode.get("active"):
+        count = int(mode.get("readiness_warnings") or 0)
+        tail = (
+            " · execute and publish (work submit, merge, finish) run off the writer; "
+            f"{count} merge-risk warning(s) in {window}"
+        )
+    elif mode.get("inert"):
+        tail = " · changes no decision"
+    lines = [f"      work.integration.mode {mode.get('line', mode.get('mode'))}{tail}"]
+    lines += [f"      refused: {message}" for message in mode.get("refused_overrides", ())]
+    return lines
+
+
 def doctor_lines(data: Mapping) -> list[str]:
     """The text render of :func:`doctor_data`, one line per hive."""
     window = data.get("window", "7d")
@@ -867,6 +926,7 @@ def doctor_lines(data: Mapping) -> list[str]:
                 tail += " (console warning off)"
         lines.append(f"  {glyph} {item['hive']}: {item['line']}{tail}")
         lines += [f"      refused: {message}" for message in item.get("refused_overrides", ())]
+        lines += _integration_mode_lines(item.get("integration_mode") or {}, window)
     lines += [
         f"  ✗ forwarder login not per-frame and pinned — {problem}"
         for problem in data.get("forwarder_logins", ())

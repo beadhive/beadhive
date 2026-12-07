@@ -243,7 +243,8 @@ The [trust profiles and capabilities ADR](design/hq-trust-profiles-and-capabilit
 (accepted): every key it names has shipped and is in the table above: `hq.trust_profile`,
 `hq.admission_policy`, `hq.placement_mode`, `hq.tenure`, `hq.tenure_refresh`, `hq.tenure_cache`,
 `hive.write_policy`, `hive.readiness_warning`, `hive.readiness_window`, `hive.adopt_existing`
-and the `hive.sync.*` family. `bh config schema --json` and the generated
+and the `hive.sync.*` family. Its 2026-12-05 amendment adds the per-hive
+[`work.integration.mode`](#work-integration-mode). `bh config schema --json` and the generated
 [`config-v1`](../src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json) artifact
 carry them. `host.roles` is a field of the host manifest (`hosts/<host_id>.yaml`,
 `bh host init --role operator,executor`), not of `config.yaml`; see
@@ -1631,6 +1632,27 @@ Dolt data only, but it is gated on this
 frame holding the hive lease and passing the writer fence, and can refuse there (bh-yfmxj6).
 Do not use `bh hive sync remotes <hive> --push` for this: it also pushes git code branches,
 including a `main` that is being held unpushed (bh-1upygq).
+
+## `work.integration.mode` — shared integration for open hives {#work-integration-mode}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.integration.mode` | `local` | `local`, `shared`; per hive (`managed_repos[].work.integration.mode`) or fleet | Who executes and publishes a hive's git integration ([trust-profiles ADR, amendment 2026-12-05](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives)). `local` keeps today's behaviour: under the `open` [write policy](HQ.md#write-policies) a frame that is not the hive's writer holds `author` and `claim` only. `shared`, honoured only when the hive's effective write policy is `open`, adds `execute` and `publish`: a non-writer frame's `bh work next`, `loop`, `submit`, `merge` and `finish` pass the guard (`bh work check` asks no capability), and for every capability the frame holds the guard and its in-process rechecks (including minting a claim's fencing token, under the writer's lease epoch) ask only the frame's eligibility, never a hive lease held by another frame; a hive with no lease at all still refuses. `publish` off the writer covers only the git verbs `submit`, `merge` and `finish`, granted only to those verbs' own publish check: a direct `bd dolt push` and the intake outbox stay with the writer, so a merge off the writer drafts no intake merge milestone (no `delivery:merged`, no outbox record; the merge itself still lands), `push_state` publishes only to `refs/dolt/frame/<id>`, and the in-data fence on Dolt `main` is untouched. Each such command prints the readiness warning once, naming the accepted merge risk, and counts the event; `hive.readiness_warning: off` silences the console line only. Under any other policy `shared` is **inert**: it changes no decision, and `bh doctor` and `bh hq why <hive>` say so. Rollback: `local`. |
+
+**Resolution**, as for `hive.write_policy`: the hive's own `managed_repos[].work.integration.mode`,
+else the fleet default `work.integration.mode`, honoured as-is when the fleet runs `trusted`
+authority and otherwise only able to tighten (`shared` -> `local`). A `work.integration.mode` in
+the host's own `host.yaml` may only tighten again: `local` there turns a `shared` hive back to
+`local` on that host, and `shared` there over a `local` fleet is refused and named in `bh doctor`.
+
+`bh doctor` prints the effective mode under each hive in the write-policy section, with `inert`
+when the policy is not `open` and, while it is active, the merge-risk warnings counted over
+`hive.readiness_window`. `bh hq why <hive> --capability execute|publish` decides a non-writer's
+`execute` and `publish` in the write-policy layer when the mode is active, and carries the mode
+as `detail.integration_mode`.
+
+This key changes the guard's decision only. The shared land itself (fetch, merge onto the fetched
+tip, a compare-and-swap push of the integration branch, retries) is not implemented yet.
 
 ## `work.runtime` — what wakes the lifecycle
 

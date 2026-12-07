@@ -129,7 +129,11 @@ FLEET_PREFIXES: frozenset[str] = frozenset(
 FLEET_HOST_OVERRIDE_ALLOWLIST: frozenset[str] = frozenset(
     # `hive.write_policy` in host.yaml is the bh-bc2rj host override: the trust-profile
     # resolution refuses it when it would loosen (beadhive.write_policy), so any value may sit.
-    {"worktrees.ephemeral", "hive.write_policy"}
+    # `work.integration.mode` is its bh-ktyvw6 sibling: the host may only tighten it (shared ->
+    # local); beadhive.integration_mode refuses a loosening value, so any value may sit.
+    # The host value merges into cfg unchecked: only integration_mode.for_entry enforces
+    # tighten-only, so consumers read the mode through it, never cfg["work"]["integration"].
+    {"worktrees.ephemeral", "hive.write_policy", "work.integration.mode"}
 )
 
 assert HOST_PREFIXES.isdisjoint(FLEET_PREFIXES), (

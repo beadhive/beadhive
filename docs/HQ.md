@@ -1062,9 +1062,19 @@ forwarder configured on this host (no forward marker, no `host.forward` endpoint
   `bh bd` passthrough asks that eligibility only, never the hive lease, so a non-writer authors
   and claims on its own replica there. `bh work`'s own open allow and its in-process claim
   recheck still ask the hive lease as well, so on a frame that does not hold it those verbs are
-  refused (`current_hive_lease_holder`) for now.
-  Opt-in shared integration for `open` hives (`work.integration.mode: shared`, which would let a
-  non-writer frame also `execute` and `publish`) is decided but not yet implemented; see the
+  refused (`current_hive_lease_holder`) for now, unless the hive runs shared integration.
+  With [`work.integration.mode: shared`](CONFIGURATION.md#work-integration-mode) (opt-in, per
+  hive) a non-writer frame also holds `execute` and `publish`, so `bh work next`, `loop`,
+  `submit`, `merge` and `finish` pass the guard (`bh work check` asks no capability), each
+  warning once with the accepted merge risk. Under `shared`, `bh work`'s open allow and its
+  in-process rechecks (a claim, `next`'s claim, the loop's lease renewal) ask this frame's
+  eligibility only, never a hive lease held by another frame, for every capability the frame
+  holds; a hive with no lease at all still refuses. `publish` off the writer covers those git
+  verbs only: a direct `bd dolt push` and the intake outbox stay with the writer (a merge off the
+  writer drafts no intake merge milestone), and `push_state` publishes only to
+  `refs/dolt/frame/<id>`. Under any other policy
+  the key is inert (`bh doctor` and `bh hq why` say so). The shared land itself is not
+  implemented yet; see the
   [2026-12-05 amendment](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives).
 - bh runs bd against the replica's own data. On a cut-over hive the replica's node-local
   `bh_local_ident` is switched to `role = 'branch'`, which the in-data guard accepts on its own
