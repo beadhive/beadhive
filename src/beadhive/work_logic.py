@@ -376,6 +376,19 @@ def _is_ancestor_of(entry, ancestor: str, ref: str) -> bool:
     return bool(ancestor and ref and worktree.base_of(entry, ancestor, ref) == ancestor)
 
 
+def _is_upstream_ancestral(entry, sha: str, upstream: str) -> bool:
+    """`sha` is reachable from `upstream` — or, on a shared-integration hive, from the fetched
+    `origin/<upstream>` a shared refresh merges (bh-fk2xdd), which may be ahead of local main."""
+    if _is_ancestor_of(entry, sha, upstream):
+        return True
+    remote = f"{worktree.SHARED_REMOTE}/{upstream}"
+    return (
+        worktree.shared_integration_active(config.load(), entry)
+        and worktree.base_of(entry, sha, remote) == sha
+        and bool(sha)
+    )
+
+
 def _refresh_identity_errors(entry, row: dict, branch: str, upstream: str) -> list[str]:
     """Validate one claimed container-refresh merge without treating it as child provenance."""
     sha = str(row.get("sha") or "")
@@ -411,7 +424,7 @@ def _refresh_identity_errors(entry, row: dict, branch: str, upstream: str) -> li
         errors.append(
             f"unsafe container refresh {short} must keep the prior container as first parent"
         )
-    if not _is_ancestor_of(entry, parents[1], upstream):
+    if not _is_upstream_ancestral(entry, parents[1], upstream):
         errors.append(
             f"unsafe container refresh {short} must use an upstream-ancestral second parent"
         )
@@ -1459,14 +1472,22 @@ def ensure_container(cfg, hive, epic, main) -> None:
     if bd.state(epic, "kickoff", main) != "approved":
         return
     entry, _seat, container = worktree.ensure(cfg, hive, bead=epic, kind="epic")
-    upstream = worktree.integration_base(entry, epic, config.integration_branch(cfg, entry))
+    integration = config.integration_branch(cfg, entry)
+    upstream = worktree.integration_base(entry, epic, integration)
+    # Shared integration (bh-fk2xdd): a top-level container refreshes from the freshly fetched
+    # origin tip, not a stale local main; the lifecycle subject still names `upstream`.
+    source = (
+        worktree.shared_remote_ref(cfg, entry)
+        if upstream == integration and worktree.shared_integration_active(cfg, entry)
+        else ""
+    )
     guard_container_refresh(
         entry,
         container,
         config.integration_branch(cfg, entry),
         action="dispatch into the container",
     )
-    worktree.refresh_container(entry, container, upstream)
+    worktree.refresh_container(entry, container, upstream, source)
 
 
 def _stamp(cfg, entry, target, actor):
