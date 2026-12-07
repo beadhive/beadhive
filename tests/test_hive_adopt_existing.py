@@ -492,3 +492,23 @@ def test_bd_init_bootstraps_instead_of_minting_when_origin_has_data(tmp_path, mo
     onboard._act_bd_init(ctx)
 
     assert calls == ["adopt"]
+
+
+def test_new_project_id_meets_the_fleet_reader_guard(world, monkeypatch, capsys):
+    """bh-q2tud6: project_id is a key readers below 0.45.0 reject; registering a NEW one into the
+    fleet document (`hive add` / `onboard`) is refused like `bh config set --scope fleet`."""
+    from beadhive import fleet_reader_guard as guard
+
+    cfg = config.load()
+    monkeypatch.setattr(guard, "local_readers", lambda: [("frame f1", "0.44.4")])
+    monkeypatch.setattr(registry, "registry_scope", lambda: config.SCOPE_HOST)
+    guard.guard_new_project_id(cfg, "github", "acme", "widget", "nvhack", "pid-1")  # host: no-op
+    monkeypatch.setattr(registry, "registry_scope", lambda: config.SCOPE_FLEET)
+    with pytest.raises(typer.Exit):
+        guard.guard_new_project_id(cfg, "github", "acme", "widget", "nvhack", "pid-1")
+    assert "project_id needs readers on 0.45.0" in capsys.readouterr().err
+    # No project id, or one the entry already records: nothing new, nothing read.
+    monkeypatch.setattr(guard, "local_readers", lambda: pytest.fail("nothing new"))
+    guard.guard_new_project_id(cfg, "github", "acme", "widget", "nvhack", "")
+    monkeypatch.setattr(registry, "find_entry", lambda *a: {"project_id": "pid-1"})
+    guard.guard_new_project_id(cfg, "github", "acme", "widget", "nvhack", "pid-1")

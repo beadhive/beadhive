@@ -1274,7 +1274,20 @@ without one warns about readers older than the publishing CLI. A reader whose ve
 never refuses. `BH_FLEET_READER_GUARD` (env, per host; deliberately not a config key) selects
 `refuse` (default), `warn` (publish with a warning) or `off`.
 
-**Switch freeze (host runtime ADR Decision 12):** a key new to the fleet document is also refused
+**Value floors (bh-q2tud6):** a value can be the new thing too. A key that already exists keeps
+its older readers only while its value stays one they accept: the v0.44.4 schema accepts only
+`hq.admission_policy: manual` (`const`), so setting `open` over an existing `manual` makes every
+0.44.x reader reject the whole fleet document although the key is not new. A release that widens
+an enum or const records the floor of each widened value in `fleet_reader_guard.VALUE_MIN_READER`;
+a publish that sets such a value over a different one (or onto an absent key) is checked against
+the readers like a new key, in the fleet form (`--scope fleet`) and the per-hive override form
+(`hives.<id>.<key>`), and is refused or warned about by the same `BH_FLEET_READER_GUARD` mode.
+Today the only entry is `hq.admission_policy: open`, which needs **0.45.0**; `manual` has no
+floor, and rewriting the value already in the document reads no readers. The other fleet writers
+that bypass `bh config set` are covered in [HOST-RUNTIME.md](HOST-RUNTIME.md) (fleet config writers).
+
+**Switch freeze (host runtime ADR Decision 12):** a key new to the fleet document, or a value with a
+floor (above), is also refused
 while **any** frame's release switch is `pending` or `held` (or unreadable, which fails closed).
 This host's `switch.json` is read through the reconcile rule
 (`host_runtime_reader.read`; Python never writes switch state), and other frames' rollout reports

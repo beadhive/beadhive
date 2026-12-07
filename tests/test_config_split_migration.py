@@ -253,3 +253,21 @@ def test_split_flat_config_merges_onto_an_existing_fleet_base(bh_home):
     fleet = config.load_fleet()
     assert fleet["release"]["strategy"] == "stable-versioning"  # preserved, not clobbered
     assert fleet["delimiter"] == ":"  # this host's own fleet key still lands
+
+
+def test_split_refuses_a_fleet_key_a_stale_reader_would_reject(bh_home, monkeypatch, capsys):
+    """bh-q2tud6: the split publishes through the fleet reader guard."""
+    import typer
+
+    from beadhive import fleet_reader_guard as guard
+
+    monkeypatch.setattr(guard, "local_readers", lambda: [("frame f1", "0.44.4")])
+    host = bh_home / "config.yaml"
+    host.write_text(FLAT_YAML + "hive:\n  write_policy: forward\n")
+    before = host.read_text()
+    with pytest.raises(typer.Exit):
+        config_split_migration.split_flat_config()
+    assert "hive.write_policy needs readers on 0.45.0" in capsys.readouterr().err
+    assert host.read_text() == before and not _backup_path(bh_home).exists()
+    # Dry-run writes nothing and so is not refused.
+    config_split_migration.split_flat_config(dry_run=True)

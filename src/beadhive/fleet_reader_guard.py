@@ -16,6 +16,12 @@ switch is ``pending`` or ``held``: during an unconfirmed switch the frame's beat
 a key ``from`` cannot read could be published mid-gate and break the rollback. See
 :func:`switch_refusal`.
 
+A value can be the new thing too: a key that already exists with an older value
+(``hq.admission_policy`` was ``manual`` only until 0.45.0) is rejected by older readers once it
+carries a widened value. :data:`VALUE_MIN_READER` records those floors; a publish that sets
+such a value over a different existing one is refused like a new key and meets the same switch
+freeze.
+
 A key listed in :data:`KEY_MIN_READER` has a known minimum: a reader below it is refused (or only
 warned about, per :data:`MODE_ENV`). A key not listed has no recorded minimum, so a reader older
 than the publishing CLI is a warning, never a refusal. A reader whose version is unknown (an
@@ -45,14 +51,24 @@ KEY_MIN_READER: dict[str, str] = {
     # Keys of the 0.45.0 cycle (absent from the v0.44.4 config schema; the next release is 0.45.0,
     # the first with the host-runtime contract, docs/HOST-RUNTIME.md).
     "hq.trust_profile": "0.45.0",
-    # The key exists since 0.21.0 but only as ``manual``; ``open`` (bh-sfp9o.4) is 0.45.0.
-    "hq.admission_policy": "0.45.0",
     "hq.placement_mode": "0.45.0",
     "hq.tenure": "0.45.0",
     "hq.tenure_cache": "0.45.0",
     "hq.tenure_refresh": "0.45.0",
+    # ``managed_repos[].project_id`` (bh-m2irb), written by ``registry.register`` under
+    # ``hive.adopt_existing``; reached as ``hives.<id>.project_id``.
+    "project_id": "0.45.0",
     # The whole ``hive`` section is new: write_policy, sync.*, adopt_existing, readiness_*.
     "hive": "0.45.0",
+}
+
+#: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key
+#: then value. Derived from the config schema: ``git diff v0.44.4 HEAD`` of
+#: ``config-v1.schema.json`` removes exactly one constraint on an existing key,
+#: ``hq.admission_policy`` ``const: manual`` -> ``enum: [manual, open]`` (bh-sfp9o.4); that is the
+#: only enum/const widening. Add an entry with every enum member or const that a release widens.
+VALUE_MIN_READER: dict[str, dict[str, str]] = {
+    "hq.admission_policy": {"open": "0.45.0"},
 }
 
 Reader = tuple[str, str | None]
@@ -68,6 +84,11 @@ _EXITS = (
     "the frame attests the new release, so a key its previous release cannot read would break "
     "the rollback. Finish the switch on that frame with `bh host runtime confirm` or "
     "`bh host runtime rollback`"
+)
+_UNRECORDED = (
+    "an attempt opened and then `current` went back to `from` with no rollback recorded (the "
+    "switch did not finish and its record was not repaired). Run `$BH_HOME/launcher/bh-host-launch "
+    "reconcile` on that frame to record the rollback"
 )
 _REPAIR = (
     "`current` is still `from` and no attempt opened, so the switch never ran and its record "
@@ -89,7 +110,10 @@ def _label() -> str:
 
         return host.enrolled_frame_id() or socket.gethostname()
     except Exception:  # noqa: BLE001
-        return socket.gethostname()
+        try:
+            return socket.gethostname()
+        except OSError:
+            return "this host"
 
 
 @dataclass(frozen=True)
@@ -117,6 +141,23 @@ def minimum_for(key: str) -> str | None:
         if found:
             return found
     return None
+
+
+def value_minimum_for(key: str, value) -> str | None:
+    """The recorded minimum reader of ``value`` for ``key`` (longest matching prefix), if any."""
+    if not isinstance(value, str):
+        return None
+    parts = key.split(".")
+    for end in range(len(parts), 0, -1):
+        found = VALUE_MIN_READER.get(".".join(parts[:end]), {}).get(value)
+        if found:
+            return found
+    return None
+
+
+def _has_value_floor(key: str) -> bool:
+    parts = key.split(".")
+    return any(".".join(parts[:end]) in VALUE_MIN_READER for end in range(len(parts), 0, -1))
 
 
 def fleet_readers() -> list[Reader]:
@@ -186,7 +227,9 @@ def local_switches(
     why = f" ({rec.reason})" if rec.reason else ""
     if found.row == host_runtime_reader.INCONSISTENT:
         advice = _INCONSISTENT
-    elif found.row in (host_runtime_reader.ABORTED, host_runtime_reader.UNRECORDED_ROLLBACK):
+    elif found.row == host_runtime_reader.UNRECORDED_ROLLBACK:
+        advice = _UNRECORDED
+    elif found.row == host_runtime_reader.ABORTED:
         advice = _REPAIR
     else:
         advice = _EXITS
@@ -212,13 +255,15 @@ def switches() -> list[Switch]:
 
 
 def switch_refusal(found: Iterable[Switch], *, environ: Mapping[str, str] | None = None):
-    """``(refusal, warnings)`` for publishing a new fleet key while ``found`` switches are open."""
+    """``(refusal, warnings)`` for publishing a new fleet key (or a value-floored value) while
+    ``found`` switches are open."""
     found = list(found)
     if not found or mode(environ) == "off":
         return None, []
     named = "; ".join(f"{s.frame}: {s.state} {s.detail}. {s.advice}" for s in found)
     message = (
-        f"a new fleet key is frozen while a frame's release switch is unconfirmed ({named}). "
+        "a new fleet key or widened value is frozen while a frame's release switch is "
+        f"unconfirmed ({named}). "
         "One held frame freezes new-key publishing fleet-wide"
     )
     if mode(environ) == "warn":
@@ -232,8 +277,11 @@ def check(
     publisher: str | None = None,
     readers: Callable[[], Iterable[Reader]] | None = None,
     environ: Mapping[str, str] | None = None,
+    minimum: str | None = None,
+    what: str | None = None,
 ) -> Verdict:
-    """Whether publishing NEW fleet key ``key`` is safe for every live reader."""
+    """Whether publishing NEW fleet key ``key`` (or, with ``minimum`` and ``what``, a widened
+    value of it) is safe for every live reader."""
     from .process_versions import installed_version, older
 
     chosen = mode(environ)
@@ -241,7 +289,8 @@ def check(
         return Verdict(None, ())
     publisher = publisher or installed_version()
     found = list(readers()) if readers is not None else [*local_readers(), *fleet_readers()]
-    minimum = minimum_for(key)
+    minimum = minimum or minimum_for(key)
+    what = what or key
     reference = minimum or publisher
     behind = [(name, version) for name, version in found if older(version, reference)]
     if not behind:
@@ -251,13 +300,13 @@ def check(
         return Verdict(
             None,
             (
-                f"{key} is new to the fleet document and these readers run a release older than "
+                f"{what} is new to the fleet document and these readers run a release older than "
                 f"this CLI ({publisher}): {named}; if the key is newer than they are they will "
                 "reject the document. Upgrade or restart them first.",
             ),
         )
     message = (
-        f"{key} needs readers on {minimum} or newer; {named} would reject the fleet document. "
+        f"{what} needs readers on {minimum} or newer; {named} would reject the fleet document. "
         "Upgrade or restart them first"
     )
     if chosen == "warn":
@@ -265,13 +314,13 @@ def check(
     return Verdict(f"{message}, or set {MODE_ENV}=warn to publish anyway", ())
 
 
-def _new_leaves(dotted: str, value) -> list[str]:
-    """``dotted`` and, for a mapping value, every leaf under it: all new to the document."""
+def _leaves(dotted: str, value) -> list[tuple[str, object]]:
+    """``(dotted, value)`` and, for a mapping value, every leaf under it."""
     if not isinstance(value, Mapping) or not value:
-        return [dotted]
-    leaves = []
+        return [(dotted, value)]
+    leaves: list[tuple[str, object]] = []
     for name, child in value.items():
-        leaves.extend(_new_leaves(f"{dotted}.{name}", child))
+        leaves.extend(_leaves(f"{dotted}.{name}", child))
     return leaves
 
 
@@ -286,24 +335,65 @@ def preflight(
     value,
     *,
     exists: Callable[[str], bool] = lambda _key: False,
+    current: Callable[[str], object] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[str | None, list[str]]:
     """``(refusal, warnings)`` for publishing ``dotted`` = ``value`` (``bh config set --scope
     fleet``). Every leaf the write introduces is checked, a mapping value leaf by leaf, so
     setting a parent that already exists cannot carry a new key past the guard; a leaf
-    ``exists`` reports already in the fleet document is skipped. Readers are read once."""
+    ``exists`` reports already in the fleet document is skipped, unless its value has a floor in
+    :data:`VALUE_MIN_READER` and ``current`` (the document's value for a leaf) differs from the
+    written one: a widened value is checked like a new key. Readers are read once."""
     if mode(environ) == "off":
         return None, []
-    new = [key for key in _new_leaves(dotted, value) if not exists(key)]
+    new: list[tuple[str, str | None]] = []  # (key, value-floor minimum or None for a new key)
+    for key, leaf in _leaves(dotted, value):
+        floor = value_minimum_for(_schema_key(key), leaf)
+        if not exists(key):
+            # A key with value floors has existed for older readers (``hq.admission_policy``
+            # since 0.21.0): only its floored values are new to them.
+            if floor is not None or not _has_value_floor(_schema_key(key)):
+                new.append((key, floor))
+        elif floor is not None and (current is None or current(key) != leaf):
+            new.append((key, floor))
     if not new:
         return None, []
     refusal, warnings = switch_refusal(switches(), environ=environ)
     if refusal is not None:
         return refusal, warnings
     listed = [*local_readers(), *fleet_readers()]
-    for key in new:
-        verdict = check(_schema_key(key), readers=lambda: listed, environ=environ)
+    leaf_values = dict(_leaves(dotted, value))
+    for key, floor in new:
+        verdict = check(
+            _schema_key(key),
+            readers=lambda: listed,
+            environ=environ,
+            minimum=floor,
+            what=f"{_schema_key(key)}: {leaf_values[key]}" if floor else None,
+        )
         warnings.extend(verdict.warnings)
         if verdict.refusal is not None:
             return verdict.refusal, warnings
     return None, warnings
+
+
+def guard_new_project_id(cfg, provider: str, org: str, repo: str, prefix: str, project_id: str):
+    """Refuse (or warn about) registering a NEW ``managed_repos[].project_id`` into the fleet
+    document while a reader below its floor would reject it. ``registry.register`` writes the key
+    (it cannot import this module: registry sits in a cycle with it), so ``bh hive add`` and
+    ``bh hive onboard`` call this first. Raises ``typer.Exit(1)`` on a refusal."""
+    import typer
+
+    from . import registry
+
+    if not project_id or registry.registry_scope() != "fleet":
+        return
+    prior = registry.find_entry(cfg, provider, org, repo)
+    if prior is not None and prior.get("project_id"):
+        return
+    refusal, warnings = preflight(f"hives.{prefix}.project_id", project_id)
+    for warning in warnings:
+        typer.echo(f"\u26a0 {warning}", err=True)
+    if refusal is not None:
+        typer.echo(f"\u2717 {refusal}", err=True)
+        raise typer.Exit(1)
