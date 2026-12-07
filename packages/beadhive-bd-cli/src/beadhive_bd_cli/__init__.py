@@ -23,7 +23,7 @@ from __future__ import annotations
 from . import coordination, reads
 from .lifecycle import CliIssues, CliLeases, CliStateReads
 from .planning import KICKOFF_REASON, RELEASE_HOLD_MARKER, CliMoleculeFiler, CliPlanningGates
-from .review import CliGateOperations, CliStateLabels, CliStateOperations
+from .review import CliGateOperations, CliReviewSession, CliStateLabels, CliStateOperations
 from .routes import CliRoutes, github_pull_only_argv, github_repull_argv, public_snapshot_argv
 from .transport import (
     BdResult,
@@ -47,6 +47,7 @@ __all__ = [
     "CliLeases",
     "CliMoleculeFiler",
     "CliPlanningGates",
+    "CliReviewSession",
     "CliRoutes",
     "CliStateLabels",
     "CliStateOperations",

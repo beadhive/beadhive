@@ -21,11 +21,13 @@ from beadhive_bd_cli import (
     CliLeases,
     CliMoleculeFiler,
     CliPlanningGates,
+    CliReviewSession,
     CliStateLabels,
     CliStateOperations,
     CliStateReads,
     names_bead,
 )
+from beads_v1_3.models import AddCommentRequest, IssuePatchBody, UpdateIssueRequest
 
 BEAD = "mr-7"
 MAIN = Path("/hive/main")
@@ -381,3 +383,38 @@ def test_planning_gate_conventions_are_attributed_bd_calls():
             ],
         ),
     ]
+
+
+def test_review_session_reads_and_writes_over_attributed_bd_calls():
+    """bh-vx6qni.6: the bd route of the core's three review session operations."""
+    bd = FakeBd(
+        show=[{"id": BEAD, "status": "in_progress", "assignee": "dev/a", "labels": ["x:1"]}]
+    )
+    session = CliReviewSession(bd, MAIN)
+    with session as opened:
+        issue = opened.get_issue(BEAD)
+        assert (issue.status, issue.assignee, issue.labels) == ("in_progress", "dev/a", ["x:1"])
+        request = UpdateIssueRequest(
+            actor="rev/z", patch=IssuePatchBody(remove_labels=["review:pending"])
+        )
+        opened.update_issue(BEAD, request)
+        opened.add_comment(BEAD, AddCommentRequest(author="rev/z", text="fix it"))
+    assert [_argv(c) for c in bd.calls] == [
+        ("", ["show", BEAD, "--json"]),
+        ("rev/z", ["label", "remove", BEAD, "review:pending"]),
+        ("rev/z", ["comments", "add", BEAD, "fix it"]),
+    ]
+
+
+def test_review_session_failures_are_runtime_errors_the_core_reports():
+    bd = FakeBd(fail={"label remove": 3, "comments add": 4})
+    session = CliReviewSession(bd, MAIN)
+    request = UpdateIssueRequest(
+        actor="rev/z", patch=IssuePatchBody(remove_labels=["review:pending"])
+    )
+    with pytest.raises(RuntimeError, match="label remove failed"):
+        session.update_issue(BEAD, request)
+    with pytest.raises(RuntimeError, match="comments add failed"):
+        session.add_comment(BEAD, AddCommentRequest(author="rev/z", text="t"))
+    with pytest.raises(RuntimeError, match="returned no issue"):
+        CliReviewSession(FakeBd(show=None), MAIN).get_issue(BEAD)
