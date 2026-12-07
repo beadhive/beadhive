@@ -80,6 +80,7 @@ __all__ = [
     "load",
     "merge_frame",
     "merge_hive",
+    "report_double_claims",
     "resolve",
     "why_summary",
 ]
@@ -889,6 +890,8 @@ class WriterContext:
     hive: str
     node: FenceNode
     writer_frame: str
+    #: The hive's directory, where a double claim's bead comment is written (bh-s295ru).
+    hive_dir: Path | None = None
 
 
 def writer_context(hive_dir: Path, *, cfg=None) -> WriterContext:
@@ -917,7 +920,7 @@ def writer_context(hive_dir: Path, *, cfg=None) -> WriterContext:
             f"{prefix}: only the hive's writer ({writer.frame or '?'}) merges frame refs; this "
             f"frame is {this_frame or '?'}"
         )
-    return WriterContext(str(prefix), node, this_frame)
+    return WriterContext(str(prefix), node, this_frame, Path(hive_dir))
 
 
 def merge_hive(
@@ -927,6 +930,8 @@ def merge_hive(
     now: Callable[[], float] = time.time,
     path: Path | None = None,
     lister: Callable[[FenceNode], list[str]] | None = None,
+    comment: Callable[[str, str], None] | None = None,
+    ledger: Path | None = None,
 ) -> list[FrameMergeOutcome]:
     """Merge every published frame ref (or `frames`) of the hive, each on its own, and record
     each outcome. A conflicting or failing ref never stops the next one; recorded operator sides
@@ -952,7 +957,37 @@ def merge_hive(
             outcome = FrameMergeOutcome(ctx.hive, frame, Status.FAILED, now(), error=str(exc))
         record(outcome, path=path)
         outcomes.append(outcome)
+    # one report per pass, so a bead claimed by three frames gets one comment naming all three
+    report_double_claims(ctx, outcomes, comment=comment, now=now, ledger=ledger)
     return outcomes
+
+
+def report_double_claims(
+    ctx: WriterContext,
+    outcomes: Iterable[FrameMergeOutcome],
+    *,
+    comment: Callable[[str, str], None] | None = None,
+    now: Callable[[], float] = time.time,
+    ledger: Path | None = None,
+) -> list[str]:
+    """Comment on and count the double claims `outcomes` found (bh-s295ru, D4: reported, never
+    refused). Idempotent per bead and frame set; never raises."""
+    claims = [claim for outcome in outcomes for claim in outcome.double_claims]
+    if not claims:
+        return []
+    double_claims_mod = importlib.import_module("beadhive.double_claims")
+    if comment is None and ctx.hive_dir is None:
+        # never fall back to the cwd: a comment goes to a known hive's data or nowhere
+        log.get_logger(__name__).warning(
+            "double_claim_unreported", hive=ctx.hive, error="no hive_dir"
+        )
+        return []
+    try:
+        post = comment or double_claims_mod.bd_commenter(Path(ctx.hive_dir))
+        return double_claims_mod.report(ctx.hive, claims, comment=post, now=now, path=ledger)
+    except Exception as exc:  # noqa: BLE001 - reporting never fails the merge
+        log.get_logger(__name__).warning("double_claim_unreported", hive=ctx.hive, error=str(exc))
+        return []
 
 
 def after_pull(
@@ -1016,6 +1051,7 @@ def resolve(
         ctx.node, frame, hive=ctx.hive, writer_frame=ctx.writer_frame, resolutions=sides, now=now
     )
     record(outcome, path=path)
+    report_double_claims(ctx, [outcome], now=now)
     return outcome
 
 

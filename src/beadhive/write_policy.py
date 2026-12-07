@@ -791,6 +791,7 @@ def doctor_data(
     hive_dir: Callable[[Mapping], Path | None] | None = None,
     frame_state: Path | None = None,
     sync_state: Path | None = None,
+    double_claims: Path | None = None,
 ) -> dict:
     """The doctor section: the effective write policy per hive, its readiness warnings over
     ``hive.readiness_window``, — under every profile that forwards — any forwarder login
@@ -801,6 +802,9 @@ def doctor_data(
     window = readiness_window_s(cfg)
     counts = readiness_counts(window, now=now, path=events)
     shared_counts = readiness_counts(window, now=now, path=events, shared_only=True)
+    double = importlib.import_module("beadhive.double_claims").counts(
+        window, now=now, path=double_claims
+    )
     integration_mode = importlib.import_module("beadhive.integration_mode")
     locate = hive_dir or _hive_dir_on_disk
     hives = []
@@ -822,6 +826,7 @@ def doctor_data(
                 **policy.as_dict(),
                 "readiness_warnings": counts.get(prefix, 0),
                 "readiness_warning": readiness_enabled(entry, cfg),
+                "double_claims": double.get(prefix, 0),
                 "integration_mode": {
                     **mode.as_dict(policy),
                     "readiness_warnings": shared_counts.get(prefix, 0),
@@ -926,6 +931,11 @@ def doctor_lines(data: Mapping) -> list[str]:
                 tail += " (console warning off)"
         lines.append(f"  {glyph} {item['hive']}: {item['line']}{tail}")
         lines += [f"      refused: {message}" for message in item.get("refused_overrides", ())]
+        if item.get("double_claims"):
+            lines.append(
+                f"      {item['double_claims']} double claim(s) in {window}: a bead claimed by "
+                "more than one frame (see the bead comment)"
+            )
         lines += _integration_mode_lines(item.get("integration_mode") or {}, window)
     lines += [
         f"  ✗ forwarder login not per-frame and pinned — {problem}"
