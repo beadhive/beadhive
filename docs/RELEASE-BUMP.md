@@ -13,6 +13,36 @@ A version together with flags is refused. The resolved version and any operator 
 printed before anything changes (`cz overrides (operator): --increment PATCH`).
 `just bump-preview [flags]` shows the same prediction read-only.
 
+## Releasing from a hive whose main frames push continuously (bh-ox5obz)
+
+A hive in shared integration mode (`work.integration.mode: shared` under the `open` write policy;
+the same predicate the shared land uses, failing closed to "not shared") keeps `main` on origin,
+pushed by every frame. A release from a stale or diverged local `main` would go out over commits
+other frames pushed. So `bh release preflight` (the first step of `just bump`) and `just release`
+(just before its push) FETCH `origin/main` first, through the shared land's one remote helper
+(`work.push_remote`, never `upstream`), and compare it with the local tip:
+
+| origin/main vs local `main` (before the bump) | Result |
+|---|---|
+| fetch fails | refuse: origin cannot be verified; nothing is pushed |
+| equal | proceed: bump, then ONE `git push --atomic origin main refs/tags/vX.Y.Z` |
+| origin ahead (local is an ancestor) | refuse: fast-forward local `main` (`git merge --ff-only origin/main`), re-attest (`just attest`), re-run |
+| diverged | refuse: land the local commits through `bh work`, fast-forward, re-run |
+| local ahead by non-bump commits | refuse: unpushed landed work must reach origin through the shared land (`bh work merge`) first |
+| local ahead by the release's own `bump:` commit only | proceed (a re-run after a failed push) |
+
+If origin moves between the preflight and the push, the atomic push is rejected as
+non-fast-forward and NOTHING leaves, neither `main` nor the tag. `scripts/push-main.sh` says so,
+never forces and never retries; the bump is still local, so `bh release recover` undoes it, then
+fast-forward, re-attest the new tip and bump again. With origin equal to the local tip, the push
+carries only the bump/changelog commit and the tag. Attestation is keyed on the exact tree, so a
+verdict for the old tip never covers a moved one: after the fast-forward `just attest` runs the
+gate again.
+
+A hive NOT in shared mode is unchanged: nothing is fetched, and local `main` ahead of origin by
+many landed commits is the normal hold-main flow. The `just release` check runs this tree's
+`scripts/release_origin_check.py <hive>` (exit 0 clear, 1 refused); it is not a `bh` verb.
+
 ## Exact-version rule
 
 The version must be an immediate successor of the current version (PEP 440, as the repo's

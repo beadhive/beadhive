@@ -624,6 +624,14 @@ _await-bump-gate:
         just _require "release await" bh-ku9n9.7 warn "a PENDING BUMP GATE IS NOT CHECKED"; \
     fi
 
+# Shared-integration hives only (bh-ox5obz): fetch origin and refuse a release cut over commits
+# other frames pushed (origin ahead / diverged / unpushed non-bump work). A hive not in shared mode
+# fetches nothing and passes. Runs this tree's own script, not the installed `bh`: it
+# is not a CLI verb (a new verb or flag is a wire-catalog change), and an older installed `bh` has
+# none of it. `just bump` gets the same check through `bh release preflight`.
+_release-origin:
+    uv run python scripts/release_origin_check.py
+
 # `just push`'s pre-flight (bh-8c2yo): REFUSE, don't wait, when a bump-gate marker still names
 # HEAD's tree — `release await` (above) answers "is it green yet"; this answers "is a release in
 # flight at all", which is the question `just push` (not `just release`) needs to ask.
@@ -1294,6 +1302,7 @@ release-preview *flags:
 release tag="" remote="origin":
     @just _await-bump-gate
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
+    @just _release-origin
     ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
 
 # ---- local builds are STAMPED (bh-7hacm) ----------------------------------------------------
