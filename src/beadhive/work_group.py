@@ -21,7 +21,16 @@ from contextlib import contextmanager
 
 import typer
 
-from . import bd_cli, host, identity, otel, selective_validation, validation_bypass, worktree
+from . import (
+    bd_cli,
+    host,
+    identity,
+    otel,
+    selective_validation,
+    validation_bypass,
+    work_local_lock,
+    worktree,
+)
 from .config_consumer_ports import work_settings as config
 
 BATCH_PREFIX = "batch/"  # a work-group's shared worktree branch is wt/batch/<group>
@@ -142,7 +151,7 @@ def _restore_signal_handlers(prev: dict) -> None:
 
 
 @contextmanager
-def merge_slot(main, slot_attrs=None):
+def merge_slot(main, slot_attrs=None, *, cfg=None, entry=None):
     """Hold the hive's exclusive merge slot for the block: create (idempotent) -> acquire -> yield
     -> release, crash-safe on every exit path INCLUDING a mid-hold signal. The one merge-slot
     skeleton shared by the bead / molecule / batch land sites. When `slot_attrs` is given, also
@@ -154,12 +163,25 @@ def merge_slot(main, slot_attrs=None):
     now fix that: (1) signal handlers release the slot before the process dies, and (2) the acquire
     reclaims a holder whose owning process is gone (or that blew a generous TTL), so even an
     uncatchable SIGKILL self-heals on the next attempt."""
-    routes = bd_cli.routes(main)
-    routes.merge_slot_create()  # idempotent: no-op once the hive's slot bead exists
-    slot_mark = time.perf_counter()
-    if not _acquire_slot(routes, main, _slot_holder(identity.resolve_actor())):
-        typer.echo("✗ could not acquire merge slot — another merge holds it", err=True)
-        raise typer.Exit(1)
+    actor = identity.resolve_actor()
+    local = None
+    routes = None
+    if cfg is not None and work_local_lock.applies(cfg, entry):
+        # bh-vx6qni.5: a non-writer frame under open + shared cannot write the bd slot row; the
+        # host-local flock keeps two merges on this host apart and the CAS push serializes the rest.
+        slot_mark = time.perf_counter()
+        try:
+            local = work_local_lock.acquire(entry, actor)
+        except work_local_lock.LockHeld as exc:
+            typer.echo(f"✗ could not acquire the merge lock — {exc}", err=True)
+            raise typer.Exit(1) from None
+    else:
+        routes = bd_cli.routes(main)
+        routes.merge_slot_create()  # idempotent: no-op once the hive's slot bead exists
+        slot_mark = time.perf_counter()
+        if not _acquire_slot(routes, main, _slot_holder(actor)):
+            typer.echo("✗ could not acquire merge slot — another merge holds it", err=True)
+            raise typer.Exit(1)
     slot_acquired = time.perf_counter()
     if slot_attrs is not None:
         otel.record_merge_slot_wait(slot_acquired - slot_mark, slot_attrs)
@@ -170,7 +192,10 @@ def merge_slot(main, slot_attrs=None):
         nonlocal released
         if not released:
             released = True
-            routes.merge_slot_release()
+            if local is not None:
+                local.release()
+            else:
+                routes.merge_slot_release()
 
     prev_handlers = _install_slot_signal_release(_release)
     try:
@@ -584,7 +609,7 @@ def _reconcile_landed_group(
 
     datas = {m: bd.show(m, main) for m in members}
     reason = f"merged in batch {group}"
-    with merge_slot(main, {"bh.merge.kind": "batch", "bh.batch": group}):
+    with merge_slot(main, {"bh.merge.kind": "batch", "bh.batch": group}, cfg=cfg, entry=entry):
         if cfg is not None:
             from . import work_backup
 
@@ -753,7 +778,7 @@ def merge_group(cfg, group_arg, hive, rm):
             raise typer.Exit(1)
 
     started = time.perf_counter()
-    with merge_slot(main):
+    with merge_slot(main, cfg=cfg, entry=entry):
         # Landing-boundary reuse on exact tree match (ADR Decision 4, bh-ku9n9.17): the ledger is
         # keyed on (TREE, cmd_hash), so a hit here means this exact content already passed this
         # exact command — the batch branch is unchanged since its submit. A changed tree or

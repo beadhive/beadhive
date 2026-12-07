@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from . import validation_bypass, work_backup, work_shared_land
+from . import validation_bypass, work_backup, work_local_lock, work_shared_land
 
 
 def impl__delete_branch(api, main, branch):
@@ -500,7 +500,7 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
     the container — and exits 0."""
     origin_reports = api._guard_molecule_children(epic, main)
     with api.work_group.merge_slot(
-        main, {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)}
+        main, {"bh.merge.kind": "molecule", "bh.hive": api._hive(entry)}, cfg=cfg, entry=entry
     ):
         _pair_container_or_exit(api, cfg, entry, main, epic, base)
         closed = api.work_logic.close_merged(epic, main, "molecule landed", data=epic_data)
@@ -544,12 +544,25 @@ def _durable_push(api, cfg, main, message):
     api._push_state(cfg, main, "", message)
 
 
+def _publish_nonwriter_merge(api, cfg, entry, main, bead):
+    """A non-writer frame's merge (open + shared, bh-vx6qni.5; write audit NEW-2) closed the bead
+    and recorded its linkage on this frame's own replica only. Publish them to the frame ref now,
+    after the land's push is confirmed (condition 18: never ahead of the commits they describe),
+    as submit and finish do, so the writer's frame-ref merge does not see main landed with the
+    bead still open. Best-effort like ``_push_state``; a writer frame or any other mode publishes
+    exactly as before (nothing)."""
+    if work_local_lock.applies(cfg, entry):
+        api._push_state(cfg, main, "", f"merge {bead}", entry=entry)
+
+
 def _sync_shared_base(api, cfg, entry, main, base, kind):
     """Shared integration (bh-4nozqp): before the land guards measure anything against `base`,
     bring the local integration branch to the freshly fetched remote tip under the merge slot,
     so the history budget, the already-landed check and the epic audit see what other frames
     already pushed rather than a stale local `main`."""
-    with api.work_group.merge_slot(main, {"bh.merge.kind": kind, "bh.hive": api._hive(entry)}):
+    with api.work_group.merge_slot(
+        main, {"bh.merge.kind": kind, "bh.hive": api._hive(entry)}, cfg=cfg, entry=entry
+    ):
         work_shared_land.sync_base(api, cfg, entry, base)
 
 
@@ -727,7 +740,7 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
             raise api.typer.Exit(mrc)
 
     started = api.time.perf_counter()
-    with api.work_group.merge_slot(main, slot_attrs):
+    with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
         if override is not None:
             api._validate_molecule_checkout(entry, mol_branch, cfg, mode, override)
         else:
@@ -1182,7 +1195,7 @@ def impl__reconcile_landed_bead(api, cfg, entry, main, bead, bead_data, branch, 
     operator would use to spot this failure. The merge slot is still held around the close so a
     concurrent merger cannot interleave with the reconcile."""
     slot_attrs = {"bh.merge.kind": "bead", "bh.hive": api._hive(entry)}
-    with api.work_group.merge_slot(main, slot_attrs):
+    with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
         # Re-read under the slot: a concurrent run that landed this bead may have closed it while
         # we waited, or rolled its bubble back on a red post-land gate.
         fresh = api.bd.show(bead, main) or bead_data
@@ -1622,7 +1635,7 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
         )
         raise api.typer.Exit(1)
     pre = api.worktree._ref_sha(main, base) if revalidate else ""
-    with api.work_group.merge_slot(main, slot_attrs):
+    with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
         if shared:
             # The push is confirmed before any linkage or close below (condition 18 ordering).
             landed = _land_shared_bead(
@@ -1707,6 +1720,7 @@ def impl__merge_bead(api, cfg, bead, hive, rm, override_reason="", override_acto
     except Exception:
         pass
     api.otel.count_bead_transition("merged")
+    _publish_nonwriter_merge(api, cfg, entry, main, bead)
     note = ""
     if how == "rebased":
         note = " (rebased onto a newer base first)"
