@@ -240,18 +240,25 @@ def _push_state(cfg, main, actor, message, entry=None) -> None:
         typer.echo(f"⚠ state push failed: {bd.err_line(res)}", err=True)
 
 
-def _pull_state(cfg, main) -> None:
+def _pull_state(cfg, main) -> str:
     """Best-effort refresh of local bead state from the hive's remote (bh-dw3e.6) — `claim`/
     `resume` pull first so they act on the latest assignment/feedback rather than only the local
     DB. A hive with no Dolt remote configured is a normal single-host setup (`bd dolt pull`
     errors 'no remote' there) and is skipped without noise; any other pull failure is a warning,
     not a hard stop, so a flaky remote can't block a developer from claiming/resuming their own
-    bead."""
+    bead.
+
+    Returns why the pull failed (``""`` when it succeeded or there was no remote), so a caller
+    that needs the outcome (the open-hive overlap check, bh-s295ru) reuses it instead of
+    pulling a second time."""
     from . import engine
 
     res = engine.get_engine(cfg).pull_state(main)
     if res.returncode != 0 and "no remote" not in bd.err_line(res).lower():
-        typer.echo(f"⚠ state pull failed: {bd.err_line(res)}", err=True)
+        reason = bd.err_line(res) or f"exit {res.returncode}"
+        typer.echo(f"⚠ state pull failed: {reason}", err=True)
+        return "timed out" if res.returncode == 124 else reason
+    return ""
 
 
 def _work_preview(cfg, hive, bead, stamp_actor, op) -> dict:
