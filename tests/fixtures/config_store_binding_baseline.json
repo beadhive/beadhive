@@ -1464,6 +1464,9 @@
               "name": "crew/workspace",
               "sign": false
             },
+            "integration": {
+              "mode": "local"
+            },
             "integration_branch": "main",
             "junk_globs": [
               ".beads/backup/**",

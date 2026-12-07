@@ -705,6 +705,10 @@ def impl_finish(api, epic, hive, override_validation="", override_actor=""):
     branch. `merge --molecule <epic>` remains the equivalent."""
     api.otel.set_bead(epic)
     cfg = api.config.load()
+    # The same publish check `merge --molecule` takes (trust-profiles ADR section 1 names
+    # `work finish` a publish verb); under open + work.integration.mode shared it is one of the
+    # git verbs a non-writer may run (bh-ktyvw6).
+    api.guard.guard_capability("publish", hive, cfg=cfg, verb="work finish")
     if override_actor and not override_validation:
         api.typer.echo("✗ --override-as requires --override-validation REASON", err=True)
         raise api.typer.Exit(1)

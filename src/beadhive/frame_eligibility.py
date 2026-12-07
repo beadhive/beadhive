@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import math
 import os
 import sys
@@ -18,6 +19,23 @@ from .hq_authority_enforce import enforced as authority_enforced
 
 class EligibilityError(ValueError):
     """A frame cannot accept new work under the selected authority."""
+
+
+class LeaseHeldElsewhere(EligibilityError):
+    """:func:`require_intake`'s lease half refused: the frame is eligible, but another frame holds
+    the hive lease (:func:`held_elsewhere`). The ``open`` write policy under
+    ``work.integration.mode: shared`` waives exactly this refusal
+    (:func:`beadhive.guard.require_capability`, bh-ktyvw6). No lease at all, or a released one,
+    refuses with the plain :class:`EligibilityError`: nothing waives it."""
+
+
+def held_elsewhere(lease, identity) -> bool:
+    """Whether `lease` exists and names a holder other than `identity`: the one lease refusal
+    ``open`` + ``work.integration.mode: shared`` waives (bh-ktyvw6). ``False`` for no lease at
+    all, for a released (tombstone) lease, and for a lease that names no holder at all, which
+    stay refused everywhere."""
+    holder = getattr(lease, "host_id", None) if lease is not None else None
+    return bool(holder) and not lease.held_by(identity)
 
 
 # Transitional operator escape while the heartbeat/receiver model is removed (bh-qlgmm):
@@ -1046,13 +1064,33 @@ def require_intake(hive="", *, cfg=None, hive_dir=None, capability=None):
         primary = authoritative_primary(hive, cfg=cfg, hive_dir=hive_dir)
         _prefix, identity, lease = primary
         if lease is None or not lease.held_by(identity):
-            raise EligibilityError("frame ineligible: current_hive_lease_holder")
+            refusal = LeaseHeldElsewhere if held_elsewhere(lease, identity) else EligibilityError
+            raise refusal("frame ineligible: current_hive_lease_holder")
         # Ownership reads cannot mask a concurrent admission or receipt revocation.
         decision = require_local(hive, cfg=cfg, hive_dir=hive_dir, capability=capability)
         if decision is not None and decision.admission:
             _ADMISSION.update(decision.admission)
             _ADMISSION["admitted_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         _PRIMARY.value = (call, (hive, hive_dir), primary)
+    return decision
+
+
+def require_eligibility(hive="", *, cfg=None, hive_dir=None, capability=None):
+    """:func:`require_intake` without its hive-lease half: this frame's eligibility for
+    `capability` only, recording the admission stamps the claim record carries exactly as
+    :func:`require_intake` does.
+
+    For the ``open`` write policy's non-writer allow on a hive that runs
+    ``work.integration.mode: shared`` (bh-ktyvw6), where the writer holds the lease by design;
+    reached only through :mod:`beadhive.guard`, which decides when it applies."""
+    from .hq_authority_expiry import warn_if_expiring
+
+    warn_if_expiring()
+    _ADMISSION.clear()
+    decision = require_local(hive, cfg=cfg, hive_dir=hive_dir, capability=capability)
+    if decision is not None and decision.admission:
+        _ADMISSION.update(decision.admission)
+        _ADMISSION["admitted_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return decision
 
 
@@ -1068,10 +1106,17 @@ class GuardedClaimSession:
     def __getattr__(self, name):
         return getattr(self.session, name)
 
+    def _recheck(self):
+        # The guard's recheck (bh-ktyvw6): open + work.integration.mode shared waives the lease
+        # half for a non-writer; every other policy and mode is :func:`require_intake`.
+        importlib.import_module("beadhive.guard").require_capability(
+            self.capability, hive_dir=self.main
+        )
+
     def claim_issue(self, *args, **kwargs):
-        require_intake(hive_dir=self.main, capability=self.capability)
+        self._recheck()
         return self.session.claim_issue(*args, **kwargs)
 
     def claim_next(self, *args, **kwargs):
-        require_intake(hive_dir=self.main, capability=self.capability)
+        self._recheck()
         return self.session.claim_next(*args, **kwargs)

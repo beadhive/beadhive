@@ -1054,6 +1054,9 @@ class LeaseStatus:
     held: bool
     renewed: bool = False
     detail: str = ""
+    #: Not held because the lease exists and names another frame (not because it is gone or
+    #: released): the one case ``open`` + ``work.integration.mode: shared`` waives (bh-ktyvw6).
+    foreign: bool = False
 
 
 class NullLeaseKeeper:
@@ -1123,7 +1126,7 @@ class HostLeaseKeeper:
         self.backend = backend
 
     def renew(self, *, active: bool) -> LeaseStatus:
-        from . import host_lease
+        from . import frame_eligibility, host_lease
 
         renewed = False
         if active and self.liveness_renewal:
@@ -1157,6 +1160,7 @@ class HostLeaseKeeper:
             held=held,
             renewed=renewed,
             detail=f"held (liveness hint until {lease.expires_at})" if held else lease.describe(),
+            foreign=frame_eligibility.held_elsewhere(lease, self.host_id),
         )
 
 
@@ -1180,7 +1184,24 @@ class EligibilityLeaseKeeper:
             return LeaseStatus(False, detail=str(exc))
         except Exception:  # noqa: BLE001 - authority failure cannot renew a lease
             return LeaseStatus(False, detail="intake authority unavailable")
-        return self.keeper.renew(active=active)
+        status = self.keeper.renew(active=active)
+        if (
+            status.held
+            or not status.foreign
+            or not guard.shared_integration(
+                "execute", self.hive, cfg=current, hive_dir=self.hive_dir
+            )
+        ):
+            return status
+        # Open + work.integration.mode shared (bh-ktyvw6): a non-writer executes off the writer,
+        # which holds the lease by design, so a lease held by another frame does not stop the
+        # loop. A lease record that is gone (or released) still does.
+        return LeaseStatus(
+            held=True,
+            renewed=status.renewed,
+            detail=f"{status.detail}; open + work.integration.mode shared: execute runs off "
+            "the writer",
+        )
 
 
 def lease_keeper_for(

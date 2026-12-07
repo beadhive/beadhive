@@ -791,14 +791,14 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "indirect-adapter",
-        "line": 344,
+        "line": 346,
         "path": "tests/test_guard_primary.py",
         "target": "beadhive.work.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 630,
+        "line": 632,
         "path": "tests/test_guard_primary.py",
         "target": "beadhive.config.load"
       },
