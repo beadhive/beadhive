@@ -24,6 +24,7 @@ from pathlib import Path
 
 from beadhive import host
 from beadhive.run import ps_argv, run
+from harness.dolt_root import seed_dolt_root
 
 
 def free_port() -> int:
@@ -443,6 +444,10 @@ class World:
         for k in (*_prefixed, "BH_CREW", "BH_DEV", "WS_CREW", "WS_DEV"):
             monkeypatch.delenv(k, raising=False)
         self.shared_server.mkdir(parents=True, exist_ok=True)
+        # The scrub above also dropped DOLT_ROOT_PATH, which would send bd/dolt back to the
+        # shared `$HOME/.dolt` the whole parallel run uses (bh-m3bp1q). Give this World its own.
+        self.dolt_root = seed_dolt_root(self.tmp / "dolt-root")
+        monkeypatch.setenv("DOLT_ROOT_PATH", str(self.dolt_root))
         monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(self.shared_server))
         monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(self.shared_port))
         self._monkeypatch = monkeypatch

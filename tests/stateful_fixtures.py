@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from harness import duration_order
+from harness.dolt_root import seed_dolt_root
 
 if TYPE_CHECKING:
     from harness.world import World
@@ -677,6 +678,23 @@ def _sandbox_shared_server(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture
+def _sandbox_dolt_root(tmp_path_factory, monkeypatch):
+    """Every test gets its OWN Dolt root with an identity seeded in it (bh-m3bp1q).
+
+    bd and dolt keep their global config at ``$DOLT_ROOT_PATH/.dolt/config_global.json`` (default
+    ``$HOME``). Under ``scripts/hermetic.sh`` every xdist worker shares ONE tmpfs ``$HOME``, so
+    that file is shared mutable state across workers. The 0.45.0 attest failure ("empty ident
+    name not allowed" from ``bd init``) is consistent with a race on it, but the exact
+    interleaving is UNCONFIRMED: bd writes the identity only when ``user.name`` is missing, and
+    no torn read was reproduced. The likelier shape is a first-writer clobber while the file is
+    missing (embedded bd creating ``{}`` racing ``dolt config --add user.name``). Isolation is
+    the fix regardless of which: a private, pre-seeded root. A test that needs its own root
+    overrides ``DOLT_ROOT_PATH`` after this fixture."""
+    root = seed_dolt_root(tmp_path_factory.mktemp("bh-dolt-root"))
+    monkeypatch.setenv("DOLT_ROOT_PATH", str(root))
+
+
+@pytest.fixture
 def _telemetry_neutral_env(monkeypatch):
     """Scrub telemetry config from the process env for every test so results never depend on — nor
     are skewed by — the operator's otel setup. Without this, a parent ``ws`` running the suite as
@@ -793,6 +811,7 @@ def dolt_test_scope(
     _bound_concurrent_dolt_servers,
     _fresh_bd_version_memo,
     _sandbox_shared_server,
+    _sandbox_dolt_root,
 ):
     """Request isolated and bounded Dolt access with deterministic cleanup."""
 
