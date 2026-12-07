@@ -13,11 +13,13 @@ fixtures are local — this package never imports the root test harness.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
 import signal
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -42,10 +44,25 @@ pytestmark = [
 ]
 
 _TIMEOUT = 60
+
+
+def _private_dolt_root() -> str:
+    """A seeded, private Dolt root per process, so these tests never share `$HOME/.dolt`'s
+    global config with other parallel workers (bh-m3bp1q)."""
+    root = Path(tempfile.mkdtemp(prefix="bh-dolt-root-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    (root / ".dolt").mkdir()
+    (root / ".dolt" / "config_global.json").write_text(
+        json.dumps({"user.email": "beads@localhost", "user.name": "beads"})
+    )
+    return str(root)
+
+
 _SHARED_SERVER_ENV = frozenset(
     {"BEADS_DOLT_SHARED_SERVER", "BEADS_SHARED_SERVER_DIR", "BEADS_DOLT_SERVER_PORT"}
 )
 _ENV = {key: value for key, value in os.environ.items() if key not in _SHARED_SERVER_ENV}
+_ENV.setdefault("DOLT_ROOT_PATH", _private_dolt_root())
 
 BD = SubprocessBd(timeout=_TIMEOUT, env=_ENV)
 
