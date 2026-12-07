@@ -3,13 +3,22 @@
 ``hq.release_catalog.auto_import`` (default ``false``; ADR section 3, "Automation"). With it on,
 a release needs no manual HQ step: every ``interval_seconds`` the daemon lists PyPI, and for each
 version NEWER than the newest one already in the catalog it runs the same
-:func:`beadhive.hq_release_catalog.import_release` the CLI verb runs, with the same verification
+:func:`beadhive.hq_release_artifact.import_release` the CLI verb runs, with the same verification
 and the same INSERT-only credential. It adds no trust: a version whose bundle does not verify is
 logged and skipped, never imported.
 
 It deliberately does nothing on an empty catalog (the first entry is a manual, reviewed
 ``bh hq release-catalog import``), never imports an older version, never imports a pre-release,
 and gives a failing version up after :data:`MAX_ATTEMPTS` ticks until the daemon restarts.
+
+With the separate opt-in ``hq.release_catalog.backfill`` (HOST-local, default ``false``) it also
+BACKFILLS: a catalogued, unrevoked version from 0.44.0 on that lacks its per-artifact rows (one
+imported before bh-crgwa7, or an api-route import interrupted between rows) is re-imported, at
+most ``backfill_max_versions`` per tick, oldest first. Re-importing is idempotent for the rows
+already there, and a refused backfill never blocks a newer release.
+
+A rate limit from GitHub's unauthenticated API (403/429) is transient: it ends the tick, and the
+version it hit keeps its attempt count, so a busy hour never uses up :data:`MAX_ATTEMPTS`.
 """
 
 from __future__ import annotations
@@ -25,13 +34,14 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
+from .hq_release_artifact import import_release, needs_artifacts
 from .hq_release_catalog import (
     BundleVerifier,
     CatalogError,
+    CatalogRateLimited,
     HttpSource,
     ReleaseCatalogStore,
     ReleaseSource,
-    import_release,
 )
 
 __all__ = ["MAX_ATTEMPTS", "AutoImportRefused", "AutoImporter", "build_loop", "pypi_versions"]
@@ -64,6 +74,9 @@ class AutoImporter:
     listing: Callable[[], list[str]]
     interval: float
     trusted_root: Path | None = None
+    #: ``hq.release_catalog.backfill`` (opt-in) and ``backfill_max_versions`` (per tick).
+    backfill_enabled: bool = False
+    backfill_max_versions: int = 1
     attempts: dict[str, int] = field(default_factory=dict)
     imported: list[str] = field(default_factory=list)
     ticks: int = 0
@@ -92,9 +105,47 @@ class AutoImporter:
                 found.append(version)
         return [str(v) for v in sorted(found)]
 
+    def backfill(self) -> list[str]:
+        """Up to ``backfill_max_versions`` catalogued versions whose per-artifact rows are
+        missing, oldest first; ``[]`` unless the backfill is turned on."""
+        if not self.backfill_enabled:
+            return []
+        known = sorted({row.version for row in self.store.rows()})
+        due = [
+            version
+            for version in needs_artifacts(self.store, known)
+            if self.attempts.get(version, 0) < MAX_ATTEMPTS
+        ]
+        return due[: self.backfill_max_versions]
+
+    def _import(self, version: str) -> str:
+        """``"imported"``, ``"refused"`` (one attempt used) or ``"limited"`` (rate limited:
+        transient, no attempt used)."""
+        self.attempts[version] = self.attempts.get(version, 0) + 1
+        try:
+            result = import_release(
+                version,
+                source=self.source,
+                verifier=self.verifier,
+                store=self.store,
+                trusted_root=self.trusted_root,
+            )
+        except CatalogRateLimited as exc:
+            self.attempts[version] -= 1
+            _log.warning("release catalog auto-import of %s deferred: %s", version, exc)
+            return "limited"
+        except (CatalogError, OSError, ValueError) as exc:
+            self.errors += 1
+            _log.warning("release catalog auto-import of %s refused: %s", version, exc)
+            return "refused"
+        self.imported.append(version)
+        _log.warning("release catalog auto-import %s: %s", version, result["result"])
+        return "imported"
+
     def tick(self) -> list[str]:
         try:
             todo = self.pending()
+            fill = self.backfill()
         except Exception:  # noqa: BLE001 - one failed tick never stops the loop
             self.errors += 1
             _log.exception("release catalog auto-import listing failed")
@@ -102,22 +153,18 @@ class AutoImporter:
         self.ticks += 1
         done = []
         for version in todo:
-            self.attempts[version] = self.attempts.get(version, 0) + 1
-            try:
-                result = import_release(
-                    version,
-                    source=self.source,
-                    verifier=self.verifier,
-                    store=self.store,
-                    trusted_root=self.trusted_root,
-                )
-            except (CatalogError, OSError, ValueError) as exc:
-                self.errors += 1
-                _log.warning("release catalog auto-import of %s refused: %s", version, exc)
+            outcome = self._import(version)
+            if outcome == "limited":
+                return done  # back off: the next tick retries, with no attempt used
+            if outcome == "refused":
                 break  # never import a later version past a refused earlier one
             done.append(version)
-            self.imported.append(version)
-            _log.warning("release catalog auto-import %s: %s", version, result["result"])
+        for version in fill:  # after the new releases: a refused backfill blocks none of them
+            outcome = self._import(version)
+            if outcome == "limited":
+                return done
+            if outcome == "imported":
+                done.append(version)
         return done
 
     async def run(self) -> None:
@@ -203,4 +250,6 @@ def build_loop(
         listing,
         float(section.get("interval_seconds", 3600.0)),
         Path(root) if root else None,
+        backfill_enabled=bool(section.get("backfill", False)),
+        backfill_max_versions=int(section.get("backfill_max_versions", 1)),
     )
