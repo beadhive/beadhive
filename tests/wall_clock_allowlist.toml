@@ -176,18 +176,6 @@ kind = "elapsed-assert"
 reason = "generous hang ceiling (a bound far above the expected time, there to name a hang rather than measure speed); not a latency budget"
 
 [[allow]]
-path = "tests/test_daemon_factory.py"
-anchor = "test_factory_hq_probe_is_bounded_redacted_and_reaps_the_child"
-kind = "elapsed-assert"
-reason = "generous hang ceiling (a bound far above the expected time, there to name a hang rather than measure speed); not a latency budget"
-
-[[allow]]
-path = "tests/test_daemon_factory.py"
-anchor = "test_cancelled_factory_request_reaps_slow_hq_probe_before_returning.exercise"
-kind = "sleep"
-reason = "in-process event-loop yield or short poll inside a bounded async exercise; waits for another task to reach a state, with no wall-clock assertion"
-
-[[allow]]
 path = "tests/test_daemon_live_contract.py"
 anchor = "_wait_for_rendezvous"
 kind = "sleep"
