@@ -13,6 +13,70 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.45.0 (2026-12-07)
+
+### Feat
+
+- **config**: fleet_reader_guard refuses a new fleet key while a switch is pending or held (bh-l1jpac)
+- **host-runtime**: runtime alerts in /health and the control record
+- **host-runtime**: status shows held-for and the held_max alert
+- **sync**: hive.sync batch auto-commit, daemon auto-push and auto-pull, bh work close --await-sync (bh-midl0)
+- **hive**: bh hive frames status|merge|resolve; doctor and hq why report held frame refs (bh-sfp9o.5)
+- **hive**: merge open-policy frame refs into main without --strategy (bh-sfp9o.5)
+- **hive**: hive.write_policy fenced|forward|open with profile defaults; open writes on the replica (bh-sxhnq)
+- **hq**: elected-tenure cache in the host daemon, commands read it instead of HQ (bh-ofszz)
+- **wire**: exempt only the hq.placement hidden-to-visible flip from the same-major catalog gate (bh-vl0r3)
+- **hq**: self-placement for bh host lease adopt under the open and trusted trust profiles (bh-vl0r3)
+- **hq**: enforce each trust profile's admission rule; hq.admission_policy manual|open (bh-sfp9o.4)
+- **hq**: bh hq why profile layer reports a refused trust-profile override (bh-bc2rj)
+- **hq**: hq.trust_profile fleet key with open, trusted, verified and attested profiles (bh-bc2rj)
+- **hq**: bh hq why <hive> names the refusing layer and its fix (bh-4pki5)
+- **fleet**: host.roles as a composable set of capability bundles (bh-t1xwp)
+- **hive**: hive.adopt_existing reads the store's own prefix and project id on add and onboard (bh-m2irb)
+- **hq**: guard_capability in front of every write verb, author consulting identity, admission and cordon only
+- **host**: bh host runtime adopt and unadopt; install refuses a launcher-fronted unit
+- **runtime**: crash-loop backoff before exec outside a switch
+- **host**: health gate, load-inconclusive hold, control-record refresh and host config freeze
+- **runtime**: bh-host-launch ready, the compare-and-set attempt.ready writer the daemon calls
+- **host**: bh host runtime launcher-restore, launcher timings in runtime.json, and wire release 2.41.0
+- **runtime**: bh-host-launch start mode: start-time reconcile, start rules, attempts, unplanned-exit counting and rollback
+- **host**: bh host runtime stage, and status/switch/confirm/rollback/prune as thin wrappers over bh-host-launch
+- **runtime**: status and reconcile read an unopenable switch.json or pointer as unreadable
+- **runtime**: read-only Python reader of switch.json and runtime.json, repaired through bh-host-launch reconcile
+- **runtime**: add the release pointer primitive and bh-host-launch subcommands
+- **config**: make `config validate` exit codes distinguish outage from refusal
+- **host**: units resolve through a stable path and every long-running bh process reports its own version
+
+### Fix
+
+- **config**: floor null admission_policy and keys inside list entries (bh-q2tud6)
+- **config**: fleet reader guard floors widened values, not only new keys (bh-q2tud6)
+- **config**: row-specific recovery and a frame label in the fleet switch refusal (bh-l1jpac)
+- **guard**: ask only frame eligibility, not the lease, on the open passthrough
+- **guard**: consult frame eligibility before the open-policy and forwarded allows
+- **guard**: keep main's full claim checks when no trust profile grants the narrowing
+- **onboard**: seed the attach-case config.yaml after an adopted bootstrap
+- **guard**: consult main's local_only_owner predicate for every capability
+- **hq**: keep the elected-tenure cache off for a fleet with no trust profile
+- **config**: read bh hq why and self-placement config through a consumer port
+- **hive**: keep metadata.last_import_time frame-local in the frame-ref merge (bh-midl0)
+- **hq**: flush the trusted-mode banner so it always precedes command output (bh-ofszz)
+- **hq**: trusted-mode frames honour the committed trust profile as-is, raises included (bh-bc2rj)
+- **forward**: passthrough writes and forwarded claims reach the primary
+- **fence**: provision a pulled replica's bh_local_ident on demand
+- **forward**: grant forwarders SELECT on bd's recursive CTE names
+- **report**: surface bd's whole error instead of the first line of its JSON
+- **config**: host.forward is a host-local key
+- **host**: gate carry advice on frame, harden adopt temporaries and test the stage wiring
+- **host**: stage carries allow_unverified_launcher into later seals on non-frame hosts
+- **host**: unadopt never removes a unit backup when the adoption record is lost
+- **host**: unadopt restarts the restored unit once its pre-adopt links are back
+- **host**: finish an interrupted adopt, reload on repair, keep an existing launcher, guard unadopt
+- **runtime**: harden the release pointer against hostile layouts and root
+- **docs**: wrap the config validate exit-code paragraph
+- **config**: treat an unrecognized SQL document path as a schema refusal
+- **config**: classify SQL-route document refusals as schema refusals in config validate
+
 ## v0.44.4 (2026-12-04)
 
 ### Fix
