@@ -365,19 +365,34 @@ def _settings_port():
     return config
 
 
-def live_hives() -> list[SyncHive]:
-    """Every registered hive (HQ excluded) with ``hive.sync`` auto-push or auto-pull on and a
-    checkout on this host."""
+def _active_entries(cfg: Mapping) -> list[tuple[Mapping, hive_sync_settings.SyncSettings]]:
     from . import registry
 
-    cfg = _settings_port().load()
     found = []
     for entry in registry.hives(cfg):
         if not isinstance(entry, Mapping) or not entry.get("prefix"):
             continue
         settings = hive_sync_settings.for_entry(entry, cfg)
-        if not settings.active:
-            continue
+        if settings.active:
+            found.append((entry, settings))
+    return found
+
+
+def configured(cfg: Mapping | None = None) -> bool:
+    """Whether any registered hive has ``hive.sync`` auto-push or auto-pull on in *cfg* (the
+    merged config; loaded when ``None``), whether or not it has a checkout here."""
+    return bool(_active_entries(_settings_port().load() if cfg is None else cfg))
+
+
+def live_hives(cfg: Mapping | None = None) -> list[SyncHive]:
+    """Every registered hive (HQ excluded) with ``hive.sync`` auto-push or auto-pull on and a
+    checkout on this host, under *cfg* (the merged config; loaded when ``None``)."""
+    from . import registry
+
+    if cfg is None:
+        cfg = _settings_port().load()
+    found = []
+    for entry, settings in _active_entries(cfg):
         try:
             hive_dir = Path(registry.hive_dir(entry))
         except Exception:  # noqa: BLE001 - no checkout here: nothing to sync
@@ -458,10 +473,14 @@ def live_merge_frames(hive: SyncHive) -> list:
     return frame_merge.after_pull(hive.hive_dir, cfg=_settings_port().load())
 
 
-def build_loop(*, clock: Callable[[], float] = time.time) -> SyncLoop | None:
+def build_loop(
+    *, cfg: Mapping | None = None, clock: Callable[[], float] = time.time
+) -> SyncLoop | None:
     """The daemon's loop when any registered hive has ``hive.sync`` auto-push or auto-pull on;
-    ``None`` otherwise (no thread at all)."""
-    if not live_hives():
+    ``None`` otherwise (no thread at all). *cfg* is the config the daemon already loaded, so
+    deciding costs no second load; without it the config is loaded here. Each round of the loop
+    then reads the hives afresh."""
+    if not live_hives(cfg):
         return None
     return SyncLoop(
         hives=live_hives,

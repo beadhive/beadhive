@@ -310,6 +310,20 @@ def load_host():
     return _config_store.load_host(_facade())
 
 
+def _host_runtime_freeze(candidate) -> str | None:
+    """Why a host-partition write of *candidate* is refused while a release switch is
+    unconfirmed (host runtime ADR Decision 13), or ``None``. See
+    :mod:`beadhive.host_runtime_freeze`."""
+    from . import host_runtime_freeze
+
+    return host_runtime_freeze.refusal(
+        candidate,
+        home=home(),
+        config_file=config_path(),
+        dump=lambda data, path: _config_store.atomic_dump(_facade(), data, path),
+    )
+
+
 def load_host_raw_for_repair():
     """Opaque HOST source for explicit repair only; never a usable config view."""
     return _config_store.load_host_raw_for_repair(_facade())

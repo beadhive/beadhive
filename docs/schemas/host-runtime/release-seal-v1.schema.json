@@ -49,7 +49,7 @@
     "allow_unverified_launcher": {
       "type": "boolean",
       "default": false,
-      "description": "True when a non-frame host adopted with --allow-unverified-launcher. Absent means false."
+      "description": "True when a non-frame host adopted with --allow-unverified-launcher. Absent means false. stage also carries it from the seal current names into a new seal on a non-frame host, before sealing; it is never added on a frame."
     },
     "extras": {
       "type": "array",

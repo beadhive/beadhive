@@ -1,1 +1,1 @@
-{"format": 1, "keep": 3, "gate_s": 600, "ready_timeout_s": 120, "max_failures": 3, "held_max": 3600, "frame_evidence": {"in_process": false}, "rollout": {"pull": false, "max_unavailable": 1}}
+{"format": 1, "keep": 3, "gate_s": 600, "ready_timeout_s": 120, "max_failures": 3, "held_max": 3600, "frame_evidence": {"in_process": false}, "rollout": {"pull": false, "max_unavailable": 1}, "launcher": {"poll_s": 1, "stop_grace_s": 10, "backoff_s": 2, "backoff_max_s": 300, "burst_window_s": 60, "burst_threshold": 3, "burst_backoff_s": 2, "burst_backoff_max_s": 300}}

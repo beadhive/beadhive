@@ -4156,15 +4156,30 @@ def config_schema_cmd(as_json: bool = typer.Option(False, "--json", help="machin
         typer.echo(f"{row}  {f.description}" if f.description else row)
 
 
+#: `config validate` exit-code contract (ADR host-runtime-release-pointer Decision 13): 0 passes,
+#: 1 is a schema refusal ONLY, 75 (EX_TEMPFAIL) is a load/transport failure or a missing config
+#: (nothing was validated), 70 (EX_SOFTWARE) is an uncaught internal error. Scoped to validate.
+VALIDATE_EXIT_INCONCLUSIVE = 75
+VALIDATE_EXIT_INTERNAL = 70
+
+
+def _load_failure_types() -> tuple[type[BaseException], ...]:
+    # One list with the host daemon's load-inconclusive (host runtime ADR Decision 5).
+    from .host_runtime_gate import load_failure_types
+
+    return load_failure_types()
+
+
 def _load_config_or_exit():
     """Return (usable or diagnostic-only source, rejection) for config validate."""
     try:
         return config.load(), None
     except FileNotFoundError:
+        # No config to refuse: inconclusive (75), not a schema refusal (1).
         typer.echo(
             f"no config found — scaffold it with `{config.BINARY_ALIAS} config init`.", err=True
         )
-        raise typer.Exit(1) from None
+        raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
     except config.ConfigError as exc:
         # Validation is an explicit repair-only diagnostic. A rejected source
         # cannot become a usable settings view, but its raw keys must remain
@@ -4222,9 +4237,65 @@ def config_validate(
 ):
     """Run the schema validator over the resolved config: print problems plus the legacy-name
     migration table, exit 1 on any error (a wrong-type value or an unknown/renamed key), else 0.
+    Exit 75 = config could not be loaded (HQ/SQL outage, I/O error, no config file): inconclusive.
+    Exit 70 = unexpected internal error: inconclusive. Exit 1 is a schema refusal only.
     When the config is stale (missing/old schema_version or a renamed key), append a paste-ready
     agentic-update offer. `--fix` prints just that prompt. A missing config file prints
     `bh config init` guidance rather than a traceback."""
+    try:
+        _run_config_validate(fix)
+    except typer.Exit:
+        raise
+    except _schema_refusal_type() as exc:
+        # A SQL-route document refusal is a schema refusal, same as ConfigError (exit 1).
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
+    except _load_failure_types() as exc:
+        typer.echo(
+            f"config could not be loaded ({_failure_detail(exc)}); validation is inconclusive.",
+            err=True,
+        )
+        raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
+    except Exception as exc:  # noqa: BLE001 - contract: never a bare traceback/exit 1
+        typer.echo(
+            f"config validation failed unexpectedly ({type(exc).__name__}); inconclusive.",
+            err=True,
+        )
+        raise typer.Exit(VALIDATE_EXIT_INTERNAL) from None
+
+
+def _schema_refusal_type() -> type[BaseException]:
+    from .hq_sql_config import SqlConfigDocumentInvalid
+
+    return SqlConfigDocumentInvalid
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """Value-free detail for an inconclusive load: layer, class, plus an errno name or a refusal
+    code (never message text)."""
+    import errno
+    import re
+
+    from .hq_control_plane import ControlPlaneError
+    from .hq_port import HqError, HqRefused
+    from .hq_sql_config import SqlConfigError
+
+    if isinstance(exc, SqlConfigError):
+        layer = "SQL config"
+    elif isinstance(exc, (HqError, ControlPlaneError)):
+        layer = "HQ plane"
+    else:
+        layer = "config file I/O"
+    detail = f"{layer}: {type(exc).__name__}"
+    if isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        detail += f", {errno.errorcode[exc.errno]}"
+    code = getattr(exc, "code", None) if isinstance(exc, HqRefused) else None
+    if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+        detail += f": {code}"
+    return detail
+
+
+def _run_config_validate(fix: bool) -> None:
     from . import config_validate as cv
 
     cfg, rejection = _load_config_or_exit()
@@ -4334,6 +4405,15 @@ def _fleet_key_exists(key: str) -> bool:
         return True
 
 
+def _fleet_key_value(key: str):
+    """The fleet document's current value of ``key``; ``None`` when absent or unreadable."""
+    try:
+        res = config.get_value(key, scope=config.SCOPE_FLEET)
+        return res["value"] if res["ok"] else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _fleet_reader_preflight(key: str, raw: str, as_json: bool, scope: str | None) -> None:
     """Refuse (or warn about) any key the write makes NEW to the fleet document while a live
     reader runs a release that would reject it (bh-3n5p1h, :mod:`beadhive.fleet_reader_guard`)."""
@@ -4348,7 +4428,9 @@ def _fleet_reader_preflight(key: str, raw: str, as_json: bool, scope: str | None
     except ValueError:
         return  # set_value reports the unparseable value itself
     # Leaf by leaf: a parent that already exists must not carry a new key past the guard.
-    refusal, warnings = fleet_reader_guard.preflight(key, value, exists=_fleet_key_exists)
+    refusal, warnings = fleet_reader_guard.preflight(
+        key, value, exists=_fleet_key_exists, current=_fleet_key_value
+    )
     for warning in warnings:
         typer.echo(f"⚠ {warning}", err=True)
     if refusal is not None:

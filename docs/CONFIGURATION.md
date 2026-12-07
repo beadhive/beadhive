@@ -1275,6 +1275,35 @@ without one warns about readers older than the publishing CLI. A reader whose ve
 never refuses. `BH_FLEET_READER_GUARD` (env, per host; deliberately not a config key) selects
 `refuse` (default), `warn` (publish with a warning) or `off`.
 
+**Value floors (bh-q2tud6):** a value can be the new thing too. A key that already exists keeps
+its older readers only while its value stays one they accept: the v0.44.4 schema accepts only
+`hq.admission_policy: manual` (`const`), so setting `open` over an existing `manual` makes every
+0.44.x reader reject the whole fleet document although the key is not new. A release that widens
+an enum or const records the floor of each widened value in `fleet_reader_guard.VALUE_MIN_READER`;
+a publish that sets such a value over a different one (or onto an absent key) is checked against
+the readers like a new key, in the fleet form (`--scope fleet`) and the per-hive override form
+(`hives.<id>.<key>`), and is refused or warned about by the same `BH_FLEET_READER_GUARD` mode.
+Today the only entries are `hq.admission_policy: open` and `hq.admission_policy: null` (the
+schema default; v0.44.4 rejects it, so the `{"admission_policy": null}` mapping form is floored),
+both **0.45.0**; `manual` has no floor, and rewriting the value already in the document reads no
+readers. Keys inside `managed_repos[]` entries (`project_id`, `hive.*`) are floored too, whether set
+with `--json` or moved by `bh config split`. The other fleet writers
+that bypass `bh config set` are covered in [HOST-RUNTIME.md](HOST-RUNTIME.md) (fleet config writers).
+
+**Switch freeze (host runtime ADR Decision 12):** a key new to the fleet document, or a value with a
+floor (above), is also refused
+while **any** frame's release switch is `pending` or `held` (or unreadable, which fails closed).
+This host's `switch.json` is read through the reconcile rule
+(`host_runtime_reader.read`; Python never writes switch state), and other frames' rollout reports
+are read when the rollout record lands. The refusal names the frame, its exits (`bh host runtime
+confirm`, `bh host runtime rollback`) and the `BH_FLEET_READER_GUARD=warn` escape. **One held frame
+freezes new-key publishing fleet-wide**, deliberately: during an unconfirmed switch the frame's beat
+attests `to`, so a key `from` cannot read could break the rollback. **A manual switch on another
+host is invisible** to the guard (only rollout reports and this host's own `switch.json` are read);
+an operator switching a host by hand outside a rollout owns that risk. `confirmed`, `rolled-back`
+and `aborted` records do not freeze. Releases older than the one that ships this rule cannot
+honour it.
+
 **Validation:** `otel.protocol` is validated against `grpc | http/protobuf` (error + no
 write on mismatch). Any `*.enabled` key must receive a boolean (error otherwise), and a JSON
 write to `work.routing.tiers` validates every model, bound, and endpoint before persisting.

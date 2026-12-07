@@ -117,6 +117,7 @@ class Fx:
         self.wheel: Path | None = None
         self.warnings: list[str] = []
         self.contract_since: str | None = None
+        self.frame = False
 
     def fetch(self, version: str, dest: Path) -> Path:
         assert self.wheel is not None
@@ -137,6 +138,7 @@ class Fx:
             disk_free=lambda path: self.free,
             clock=lambda: _CLOCK,
             contract_since=self.contract_since,
+            frame=lambda: self.frame,
         )
 
     def stage(self, version: str, **kwargs):
@@ -299,10 +301,37 @@ def test_exit_1_from_a_target_older_than_the_contract_is_inconclusive(fx: Fx) ->
 
 
 def test_while_the_contract_is_unset_exit_1_is_inconclusive(fx: Fx) -> None:
-    assert stage_mod.CONTRACT_SINCE is None
+    fx.contract_since = None
     fx.wheel = make_wheel(fx.wheels, "1.0.0")
     fx.check_code = 1
     assert fx.stage("1.0.0").outcome == "staged"
+
+
+def test_the_shipped_contract_starts_at_0_45_0() -> None:
+    assert stage_mod.CONTRACT_SINCE == "0.45.0"
+    assert stage_mod.Seams.__dataclass_fields__["contract_since"].default == "0.45.0"
+
+
+def test_exit_1_from_a_contract_era_target_refuses_under_the_shipped_constant(fx: Fx) -> None:
+    """A target at or after the real ``CONTRACT_SINCE`` that exits 1 is a schema refusal."""
+    fx.contract_since = stage_mod.CONTRACT_SINCE
+    fx.wheel = make_wheel(fx.wheels, "0.45.0")
+    fx.check_code = 1
+
+    with pytest.raises(StageRefused, match="refuses this host's config"):
+        fx.stage("0.45.0")
+    assert not (fx.home / "releases" / "0.45.0").exists(), "the built tree is removed"
+
+
+def test_exit_1_from_a_pre_contract_target_stays_inconclusive_under_the_shipped_constant(
+    fx: Fx,
+) -> None:
+    fx.contract_since = stage_mod.CONTRACT_SINCE
+    fx.wheel = make_wheel(fx.wheels, "0.44.4")
+    fx.check_code = 1
+
+    assert fx.stage("0.44.4").outcome == "staged"
+    assert any("older than the exit-code contract" in w for w in fx.warnings)
 
 
 def test_the_contract_since_value_mirrors_the_rust_constant() -> None:
@@ -717,3 +746,51 @@ def test_the_stage_command_reports_an_os_error_as_a_json_refusal(
     assert payload["outcome"] == "refused"
     assert payload["version"] == "1.0.0"
     assert "Permission denied" in payload["reason"]
+
+
+def _adopted_current(fx: Fx, *, allow: bool | None) -> None:
+    """1.0.0 staged and pointed at, its seal as adopt leaves it (flag set, or absent/false)."""
+    fx.wheel = make_wheel(fx.wheels, "1.0.0")
+    fx.stage("1.0.0")
+    if allow is not None:
+        seal = fx.seal("1.0.0")
+        stage_mod.write_seal(
+            fx.home / "releases" / "1.0.0", {**seal, "allow_unverified_launcher": allow}
+        )
+    os.symlink("releases/1.0.0", fx.home / "current")
+    fx.wheel = make_wheel(fx.wheels, "2.0.0")
+
+
+def test_allow_unverified_launcher_is_carried_on_a_non_frame_host(fx: Fx) -> None:
+    from beadhive import host_runtime_adopt
+
+    _adopted_current(fx, allow=True)
+    fx.stage("2.0.0")
+    seal = fx.seal("2.0.0")
+    jsonschema.Draft202012Validator(_SEAL_SCHEMA).validate(seal)
+    assert seal["allow_unverified_launcher"] is True
+    # What confirm's launcher rule then decides: the unverified new seal is admitted.
+    assert seal["artifact_verified"] is False
+    assert host_runtime_adopt.admits_launcher(seal, frame=False)
+
+
+def test_allow_unverified_launcher_is_never_added_on_a_frame(fx: Fx) -> None:
+    _adopted_current(fx, allow=True)
+    fx.frame = True
+    fx.stage("2.0.0")
+    assert "allow_unverified_launcher" not in fx.seal("2.0.0")
+
+
+@pytest.mark.parametrize("allow", [None, False])
+def test_allow_unverified_launcher_is_not_added_when_current_lacks_it(
+    fx: Fx, allow: bool | None
+) -> None:
+    _adopted_current(fx, allow=allow)
+    fx.stage("2.0.0")
+    assert "allow_unverified_launcher" not in fx.seal("2.0.0")
+
+
+def test_allow_unverified_launcher_is_not_carried_without_a_current(fx: Fx) -> None:
+    fx.wheel = make_wheel(fx.wheels, "1.0.0")
+    fx.stage("1.0.0")
+    assert "allow_unverified_launcher" not in fx.seal("1.0.0")

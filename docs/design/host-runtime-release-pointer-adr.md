@@ -190,6 +190,13 @@ $BH_HOME/
 - **Disk.** Staging requires free space of at least twice the previous release's size before it
   starts, and refuses otherwise.
 
+> **Amendment 2026-12-06 (operator ruling, `bh-2x5kma` review).** The one exception to "never
+> modified after it is sealed": `bh host runtime adopt --allow-unverified-launcher` on a non-frame
+> host records `allow_unverified_launcher: true` in the adopted release's `.bh-release`. The
+> rewrite is atomic (a temporary in the same directory, `fsync`, rename), runs under that
+> release's `<v>.lock`, and keeps every other field as staged. The seal is not part of the
+> measured digest. Nothing else in a sealed directory ever changes.
+
 ## Decision 2 — one `current` pointer; the switch is a rename
 
 **Decision.** `$BH_HOME/current` is a relative symlink to `releases/<v>`. Outside `releases/`
@@ -417,10 +424,29 @@ without it: `bh host runtime unadopt` re-renders the unit to run `<bin>/bh-host-
 and `bh host runtime launcher-restore` puts `bh-host-launch.previous` back. Both are plain CLI
 verbs.
 
+> **Amendment 2026-12-06 (operator ruling (a), `bh-2x5kma` review).** The way out of a bad
+> launcher is `bh host runtime launcher-restore`, which puts `bh-host-launch.previous` back; a
+> later `adopt` repair never replaces an existing launcher, so it cannot undo the restore.
+> `unadopt` does **not** render a plain unit: it restores the pre-adopt unit and links exactly
+> from adopt's backups ([HOST-RUNTIME.md, Adoption](../HOST-RUNTIME.md#adoption)), and refuses
+> while that pre-adopt install is incomplete unless forced.
+
 **Outside a switch** a confirmed release that crash-loops is an incident, not a bad switch: the
 launcher never rolls it back. systemd's start limit stops it; on launchd, which has none, the
 launcher backs off exponentially before each `exec` after the same burst and reports
 `crash-looping`.
+
+> **Amendment 2026-12-06 (operator ruling, `bh-7r6859.3`).** The backoff before each `exec` runs
+> on **systemd as well as launchd**, not only where the supervisor has no start limit. With the
+> default cap (`launcher.burst_backoff_max_s`, 300 s) systemd's `StartLimitBurst` practically never
+> trips: the unit stays active and keeps retrying slowly, so `bh host runtime status`'s
+> `crash_loop` (`crash_looping`, `quick_exits`, `backoff_until`) is the signal to act on, not a
+> failed unit. Why: a slow backoff beats a dead unit. A unit stopped by the start limit stays down
+> after the cause (a full disk, a missing dependency, a peer that was down) is gone, until an
+> operator starts it again; the backoff recovers by itself and still never hot-loops. After a wait
+> the launcher decides again before it runs anything, so a switch that lands during the wait is
+> started as an attempt. The burst is detected from a launcher-owned start history,
+> `start-history.json` ([HOST-RUNTIME.md](../HOST-RUNTIME.md#crash-loop-backoff-outside-a-switch)).
 
 **No ping-pong.** No rollback is followed by an automatic re-switch to the same target
 (Decision 7), except `aborted`, where the switch never ran and pull may simply try it again.
@@ -523,6 +549,13 @@ provenance alone. **Frame** adoption and the rollout refuse it; a non-frame host
 Hosts with no catalog may stage with `--verify-attestation` (an external `gh attestation verify`
 or `cosign verify-blob --bundle`, as Rust ADR Decision 8 item 3.8 does). Frames never verify
 Sigstore.
+
+> **Amendment 2026-12-06 (operator ruling, `bh-7r6859.5`).** On a non-frame host, `stage`
+> carries `allow_unverified_launcher: true` from the seal `current` names into the seal of the
+> release it builds, like extras, so confirm keeps promoting the launcher after the first
+> switch. It is written before the new seal is sealed, so it is not a further exception to
+> Decision 1's "never modified after it is sealed". It is never added on a frame, or when
+> `current`'s seal lacks it.
 
 ## Decision 11 — no updater library
 

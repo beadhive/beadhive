@@ -2058,6 +2058,11 @@ def _act_register(ctx: Ctx) -> None:
     if ctx.reconfigure:
         reason = _local_only_reason(ctx)
         marker = {"owner_host": host.host_id_or_none() or "", "reason": reason} if reason else None
+        from . import fleet_reader_guard
+
+        fleet_reader_guard.guard_new_project_id(
+            config.load(), ctx.provider, ctx.org, ctx.repo, ctx.prefix, ctx.project_id
+        )
         registry.register(
             ctx.provider,
             ctx.org,

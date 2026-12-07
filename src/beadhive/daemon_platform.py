@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import os
+import plistlib
 import re
 import shlex
 import subprocess
@@ -306,6 +307,132 @@ def _environment(key: DaemonKey) -> dict[str, str]:
     return values
 
 
+#: The release-pointer launcher's program name (``$BH_HOME/launcher/bh-host-launch``). A daemon
+#: unit whose program has this name is **launcher-fronted** (``bh host runtime adopt``, host
+#: runtime ADR "Migration"), and a plain ``install`` refuses to overwrite it.
+LAUNCHER_NAME = "bh-host-launch"
+
+#: The ``<bin>`` directory a launcher-fronted unit names for its entry points
+#: (:mod:`beadhive.service_launcher`).
+UNIT_BIN_DIR_ENV = "BH_UNIT_BIN_DIR"
+
+
+class LauncherFrontedUnit(daemon_supervisor.SupervisorError):
+    """A plain ``install`` would overwrite a unit ``bh host runtime adopt`` fronted with the
+    release-pointer launcher."""
+
+    def __init__(self, path: Path):
+        super().__init__(
+            f"{path} runs the release-pointer launcher ({LAUNCHER_NAME}; bh host runtime "
+            "adopt): refusing to overwrite it. Repair it with bh host runtime adopt, or go back "
+            "to a plain unit with bh host runtime unadopt"
+        )
+        self.path = path
+
+
+def systemd_program(text: str) -> str | None:
+    """The program a systemd unit's first ``ExecStart=`` runs, or ``None``. systemd's
+    executable prefixes (``-``, ``@``, ``+``, ``!``, ``!!``, ``:``) are not part of the path."""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("ExecStart=") and stripped != "ExecStart=":
+            try:
+                words = shlex.split(stripped.partition("=")[2])
+            except ValueError:
+                return None
+            program = words[0].lstrip("-@+!:") if words else ""
+            return program or None
+    return None
+
+
+def _systemd_restart(text: str) -> str | None:
+    """The unit's effective ``Restart=`` value (the last one wins, as systemd reads it)."""
+    value = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Restart="):
+            value = stripped.partition("=")[2].strip()
+    return value
+
+
+def launchd_payload(data: bytes) -> dict | None:
+    """A plist's top-level dictionary, or ``None`` when it does not read as one."""
+    try:
+        payload = plistlib.loads(data)
+    except Exception:  # noqa: BLE001 - an unreadable plist names no program
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def launchd_program(data: bytes) -> str | None:
+    """The program a LaunchAgent plist runs (``ProgramArguments[0]``, else ``Program``)."""
+    payload = launchd_payload(data)
+    if payload is None:
+        return None
+    argv = payload.get("ProgramArguments")
+    if isinstance(argv, list) and argv and isinstance(argv[0], str):
+        return argv[0]
+    program = payload.get("Program")
+    return program if isinstance(program, str) else None
+
+
+def unit_launcher_fronted(path: Path, data: bytes) -> bool:
+    """Whether the unit file at *path* (a ``.plist``, else a systemd unit) runs the launcher."""
+    if path.suffix == ".plist":
+        program = launchd_program(data)
+    else:
+        program = systemd_program(data.decode(errors="replace"))
+    return program is not None and Path(program).name == LAUNCHER_NAME
+
+
+def unit_restarts_unconditionally(path: Path, data: bytes) -> bool:
+    """Whether the unit restarts after every exit: systemd ``Restart=always``, launchd
+    ``KeepAlive`` true (ADR Decision 4). After the health gate's own rollback the daemon exits
+    75 and the launcher may end by ``SIGTERM``, which systemd counts as clean, so a conditional
+    policy (``on-failure``, ``SuccessfulExit: false``) would leave the host without a daemon."""
+    if path.suffix == ".plist":
+        payload = launchd_payload(data)
+        return payload is not None and payload.get("KeepAlive") is True
+    return _systemd_restart(data.decode(errors="replace")) == "always"
+
+
+def _read_unit(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes() if path.is_file() else None
+    except OSError:
+        return None
+
+
+class _UnitFile:
+    """What both platform backends share for ``bh host runtime adopt`` (bh-2x5kma)."""
+
+    launcher: str | None
+    unit_bin_dir: str | None
+
+    def _path(self, key: DaemonKey) -> Path:  # pragma: no cover - each backend defines it
+        raise NotImplementedError
+
+    def path(self, key: DaemonKey) -> Path:
+        """The unit file this backend writes for *key*."""
+        return self._path(key)
+
+    def _environment(self, key: DaemonKey) -> dict[str, str]:
+        values = _environment(key)
+        if self.launcher and self.unit_bin_dir:
+            values[UNIT_BIN_DIR_ENV] = service_units.safe_value(UNIT_BIN_DIR_ENV, self.unit_bin_dir)
+        return values
+
+    def installed_fronted(self, key: DaemonKey) -> bool:
+        """Whether the installed unit for *key* runs the launcher (``False`` when absent)."""
+        path = self._path(key)
+        data = _read_unit(path)
+        return data is not None and unit_launcher_fronted(path, data)
+
+    def _refuse_fronted(self, key: DaemonKey) -> None:
+        if not self.launcher and self.installed_fronted(key):
+            raise LauncherFrontedUnit(self._path(key))
+
+
 def _merged(merge, *args) -> bytes:
     """Regenerate over an installed unit, keeping operator values (``service_units``)."""
     try:
@@ -314,8 +441,14 @@ def _merged(merge, *args) -> bytes:
         raise daemon_supervisor.SupervisorError(str(exc)) from None
 
 
-class SystemdUserSupervisorBackend:
-    """One persistent ``systemd --user`` service for one exact daemon singleton key."""
+class SystemdUserSupervisorBackend(_UnitFile):
+    """One persistent ``systemd --user`` service for one exact daemon singleton key.
+
+    With *launcher* (``bh host runtime adopt``) the unit is **launcher-fronted**: it runs that
+    program, carries ``BH_UNIT_BIN_DIR`` = *unit_bin_dir* and restarts unconditionally
+    (``Restart=always``, ADR Decision 4). Without it, ``install`` refuses to overwrite a
+    launcher-fronted unit (:class:`LauncherFrontedUnit`).
+    """
 
     name = "systemd-user"
 
@@ -327,9 +460,16 @@ class SystemdUserSupervisorBackend:
         uid: int | None = None,
         shutdown_budget: float | None = None,
         run: CommandRunner = _run_command,
+        launcher: str | None = None,
+        unit_bin_dir: str | None = None,
     ) -> None:
         self.unit_dir = unit_dir or _systemd_user_dir()
-        self.daemon_argv = [daemon_binary] if daemon_binary else _default_daemon_argv()
+        self.launcher = launcher
+        self.unit_bin_dir = unit_bin_dir
+        if launcher:
+            self.daemon_argv = [launcher]
+        else:
+            self.daemon_argv = [daemon_binary] if daemon_binary else _default_daemon_argv()
         self.uid = uid if uid is not None else os.getuid()
         self.shutdown_budget = (
             _default_shutdown_budget() if shutdown_budget is None else float(shutdown_budget)
@@ -378,7 +518,7 @@ class SystemdUserSupervisorBackend:
         self, key: DaemonKey, env: dict[str, str] | None = None, directory: str | None = None
     ) -> str:
         binary = " ".join(shlex.quote(part) for part in self.daemon_argv)
-        env = _environment(key) if env is None else env
+        env = self._environment(key) if env is None else env
         if directory is None:
             directory = service_units.working_directory(env)
         environment = (
@@ -397,7 +537,7 @@ class SystemdUserSupervisorBackend:
             "Type=simple\n"
             f"{environment}\n"
             f"ExecStart={binary}\n"
-            "Restart=on-failure\n"
+            f"Restart={'always' if self.launcher else 'on-failure'}\n"
             "RestartSec=2\n"
             "KillSignal=SIGTERM\n"
             "KillMode=control-group\n"
@@ -416,23 +556,47 @@ class SystemdUserSupervisorBackend:
         if not manager:
             raise daemon_supervisor.SupervisorUnavailableError(detail)
 
-    def install(self, key: DaemonKey) -> daemon_supervisor.SupervisorState:
-        self._require_manageable(key)
-        self.unit_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    def render(self, key: DaemonKey) -> bytes:
+        """The unit ``install`` would write, merged over the installed one (operator values
+        kept, ``service_units``)."""
         path = self._path(key)
-        env = _environment(key)
-        text = _merged(
+        env = self._environment(key)
+        return _merged(
             service_units.merge_systemd,
             self._unit(key),
             path.read_bytes() if path.is_file() else None,
             lambda e, d: self._unit_text(key, e, d).encode(),
             env,
             service_units.working_directory(env),
-        ).decode()
+        )
+
+    def install(self, key: DaemonKey, *, force: bool = False) -> daemon_supervisor.SupervisorState:
+        """Write the unit, reload and restart it when it changed. *force* reloads and restarts
+        an unchanged unit too (``adopt``'s repair: an earlier run may have written the file
+        and failed before the reload)."""
+        self._require_manageable(key)
+        self._refuse_fronted(key)
+        return self._apply(key, self.render(key), force=force)
+
+    def apply_unit(
+        self, key: DaemonKey, content: bytes, *, force: bool = False
+    ) -> daemon_supervisor.SupervisorState:
+        """Install exactly *content* as the unit (``unadopt`` restoring its backup), then
+        reload, restart a changed active unit and enable it, as ``install`` does."""
+        self._require_manageable(key)
+        return self._apply(key, content, force=force)
+
+    def _apply(
+        self, key: DaemonKey, content: bytes, *, force: bool = False
+    ) -> daemon_supervisor.SupervisorState:
+        self.unit_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = self._path(key)
         previously_installed = path.exists()
-        if not previously_installed or path.read_text(encoding="utf-8") != text:
-            path.write_text(text, encoding="utf-8")
-            path.chmod(0o600)
+        changed = not previously_installed or path.read_bytes() != content
+        if changed or force:
+            if changed:
+                path.write_bytes(content)
+                path.chmod(0o600)
             reload_result = self._command("systemctl", "--user", "daemon-reload")
             if reload_result.returncode != 0:
                 raise daemon_supervisor.SupervisorError(
@@ -455,6 +619,16 @@ class SystemdUserSupervisorBackend:
                 _result_detail(enabled, f"could not enable {self._unit(key)}")
             )
         return self.status(key)
+
+    def restart(self, key: DaemonKey) -> None:
+        """Restart the unit if it is active (``try-restart``), so it re-resolves its program:
+        ``unadopt`` calls it once the pre-adopt links are back."""
+        self._require_manageable(key)
+        restarted = self._command("systemctl", "--user", "try-restart", self._unit(key))
+        if restarted.returncode != 0:
+            raise daemon_supervisor.SupervisorError(
+                _result_detail(restarted, f"could not restart {self._unit(key)}")
+            )
 
     def start(self, key: DaemonKey) -> daemon_supervisor.SupervisorState:
         self._require_manageable(key)
@@ -540,8 +714,14 @@ def _systemd_user_dir() -> Path:
     return base.expanduser() / "systemd" / "user"
 
 
-class LaunchAgentSupervisorBackend:
-    """A per-user LaunchAgent for one exact daemon singleton key."""
+class LaunchAgentSupervisorBackend(_UnitFile):
+    """A per-user LaunchAgent for one exact daemon singleton key.
+
+    With *launcher* (``bh host runtime adopt``) the agent is **launcher-fronted**: it runs that
+    program, carries ``BH_UNIT_BIN_DIR`` = *unit_bin_dir* and has ``KeepAlive: true`` (ADR
+    Decision 4), so ``stop`` boots it out instead of signalling it and ``start`` bootstraps it
+    again. Without it, ``install`` refuses to overwrite a launcher-fronted agent.
+    """
 
     name = "launchagent"
 
@@ -553,9 +733,16 @@ class LaunchAgentSupervisorBackend:
         uid: int | None = None,
         shutdown_budget: float | None = None,
         run: CommandRunner = _run_command,
+        launcher: str | None = None,
+        unit_bin_dir: str | None = None,
     ) -> None:
         self.agent_dir = agent_dir or Path.home() / "Library" / "LaunchAgents"
-        self.daemon_argv = [daemon_binary] if daemon_binary else _default_daemon_argv()
+        self.launcher = launcher
+        self.unit_bin_dir = unit_bin_dir
+        if launcher:
+            self.daemon_argv = [launcher]
+        else:
+            self.daemon_argv = [daemon_binary] if daemon_binary else _default_daemon_argv()
         self.uid = uid if uid is not None else os.getuid()
         self.shutdown_budget = (
             _default_shutdown_budget() if shutdown_budget is None else float(shutdown_budget)
@@ -584,7 +771,7 @@ class LaunchAgentSupervisorBackend:
         self, key: DaemonKey, env: dict[str, str] | None = None, directory: str | None = None
     ) -> dict:
         paths = DaemonPaths.for_key(key)
-        environment = _environment(key) if env is None else env
+        environment = self._environment(key) if env is None else env
         if directory is None:
             directory = service_units.working_directory(environment)
         payload = {
@@ -592,7 +779,7 @@ class LaunchAgentSupervisorBackend:
             "ProgramArguments": list(self.daemon_argv),
             "EnvironmentVariables": environment,
             "RunAtLoad": True,
-            "KeepAlive": {"SuccessfulExit": False},
+            "KeepAlive": True if self.launcher else {"SuccessfulExit": False},
             "ProcessType": "Background",
             "ExitTimeOut": max(1, math.ceil(self.shutdown_budget)),
             "StandardOutPath": str(paths.directory / "stdout.log"),
@@ -606,8 +793,8 @@ class LaunchAgentSupervisorBackend:
         """The plist to write: regenerated over an installed one without dropping operator
         values (``service_units``)."""
         path = self._path(key)
-        env = _environment(key)
-        return _merged(
+        env = self._environment(key)
+        merged = _merged(
             service_units.merge_launchd,
             path.name,
             path.read_bytes() if path.is_file() else None,
@@ -615,13 +802,39 @@ class LaunchAgentSupervisorBackend:
             env,
             service_units.working_directory(env),
         )
+        if self.launcher:
+            # A kept `Program` key would win over ProgramArguments and bypass the launcher.
+            payload = launchd_payload(merged)
+            if payload is not None and "Program" in payload:
+                del payload["Program"]
+                merged = plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
+        return merged
 
-    def install(self, key: DaemonKey) -> daemon_supervisor.SupervisorState:
+    def render(self, key: DaemonKey) -> bytes:
+        """The plist ``install`` would write (see :meth:`_plist`)."""
+        return self._plist(key)
+
+    def install(self, key: DaemonKey, *, force: bool = False) -> daemon_supervisor.SupervisorState:
+        """Write the agent and (re)load it when it changed; *force* reloads an unchanged one
+        too (``adopt``'s repair)."""
         _account_uid(key, self.uid)
+        self._refuse_fronted(key)
+        return self._apply(key, self._plist(key), force=force)
+
+    def apply_unit(
+        self, key: DaemonKey, content: bytes, *, force: bool = False
+    ) -> daemon_supervisor.SupervisorState:
+        """Install exactly *content* as the agent (``unadopt`` restoring its backup), reloading
+        a changed loaded job and starting it, as ``install`` does."""
+        _account_uid(key, self.uid)
+        return self._apply(key, content, force=force)
+
+    def _apply(
+        self, key: DaemonKey, payload: bytes, *, force: bool = False
+    ) -> daemon_supervisor.SupervisorState:
         self.agent_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         DaemonPaths.for_key(key).directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = self._path(key)
-        payload = self._plist(key)
         installed = path.exists()
         changed = not installed or path.read_bytes() != payload
         loaded = False
@@ -639,7 +852,7 @@ class LaunchAgentSupervisorBackend:
         # launchd retains the loaded job definition independently from the plist on disk.
         # Unload the old definition before replacing a changed file, then bootstrap exactly
         # the new bytes. An identical loaded job needs neither operation.
-        if changed and loaded:
+        if (changed or force) and loaded:
             bootout = self._command("launchctl", "bootout", self._domain(), str(path))
             if bootout.returncode != 0:
                 raise daemon_supervisor.SupervisorError(
@@ -650,20 +863,38 @@ class LaunchAgentSupervisorBackend:
         if changed:
             path.write_bytes(payload)
             path.chmod(0o600)
+        bootstrapped = False
         if not loaded:
             bootstrap = self._command("launchctl", "bootstrap", self._domain(), str(path))
             if bootstrap.returncode != 0:
                 raise daemon_supervisor.SupervisorError(
                     _result_detail(bootstrap, f"could not bootstrap {self._label(key)}")
                 )
+            bootstrapped = True
             running = False
         if not running:
-            kickstart = self._command("launchctl", "kickstart", "-k", self._target(key))
+            # After a fresh bootstrap (RunAtLoad may already have started it) a plain kickstart
+            # starts it if needed; `-k` would kill a daemon that just started.
+            kill = () if bootstrapped else ("-k",)
+            kickstart = self._command("launchctl", "kickstart", *kill, self._target(key))
             if kickstart.returncode != 0:
                 raise daemon_supervisor.SupervisorError(
                     _result_detail(kickstart, f"could not kickstart {self._label(key)}")
                 )
         return self.status(key)
+
+    def restart(self, key: DaemonKey) -> None:
+        """Restart a loaded agent (``kickstart -k``), so it re-resolves its program: ``unadopt``
+        calls it once the pre-adopt links are back. An agent that is not loaded is left."""
+        _account_uid(key, self.uid)
+        loaded = self._command("launchctl", "print", self._target(key))
+        if loaded.returncode != 0:
+            return
+        result = self._command("launchctl", "kickstart", "-k", self._target(key))
+        if result.returncode != 0:
+            raise daemon_supervisor.SupervisorError(
+                _result_detail(result, f"could not restart {self._label(key)}")
+            )
 
     def start(self, key: DaemonKey) -> daemon_supervisor.SupervisorState:
         _account_uid(key, self.uid)
@@ -671,7 +902,23 @@ class LaunchAgentSupervisorBackend:
             raise daemon_supervisor.SupervisorUnavailableError(
                 f"{self._label(key)} is not installed; run bh host daemon install"
             )
-        result = self._command("launchctl", "kickstart", "-k", self._target(key))
+        if self.installed_fronted(key):
+            # A launcher-fronted agent (KeepAlive: true) is stopped by `bootout` (ADR
+            # Decision 4), so starting it bootstraps the job again first.
+            loaded = self._command("launchctl", "print", self._target(key))
+            if loaded.returncode != 0:
+                bootstrap = self._command(
+                    "launchctl", "bootstrap", self._domain(), str(self._path(key))
+                )
+                if bootstrap.returncode != 0:
+                    raise daemon_supervisor.SupervisorError(
+                        _result_detail(bootstrap, f"could not bootstrap {self._label(key)}")
+                    )
+                result = self._command("launchctl", "kickstart", self._target(key))
+            else:
+                result = self._command("launchctl", "kickstart", "-k", self._target(key))
+        else:
+            result = self._command("launchctl", "kickstart", "-k", self._target(key))
         if result.returncode != 0:
             raise daemon_supervisor.SupervisorError(
                 _result_detail(result, f"could not kickstart {self._label(key)}")
@@ -681,8 +928,21 @@ class LaunchAgentSupervisorBackend:
     def stop(self, key: DaemonKey) -> daemon_supervisor.SupervisorState:
         _account_uid(key, self.uid)
         if self._path(key).exists():
-            result = self._command("launchctl", "kill", "SIGTERM", self._target(key))
-            if result.returncode != 0 and "could not find service" not in result.stderr.lower():
+            if self.installed_fronted(key):
+                # KeepAlive: true restarts a job that exits for any reason, a SIGTERM'd one
+                # included, so a launcher-fronted agent is stopped by unloading it (ADR
+                # Decision 4); `start` bootstraps it again.
+                argv = ("launchctl", "bootout", self._domain(), str(self._path(key)))
+            else:
+                argv = ("launchctl", "kill", "SIGTERM", self._target(key))
+            result = self._command(*argv)
+            # Already unloaded (a second stop): launchctl answers 3 or 113, "not found".
+            absent = argv[1] == "bootout" and result.returncode in {3, 113}
+            if (
+                result.returncode != 0
+                and not absent
+                and "could not find service" not in result.stderr.lower()
+            ):
                 raise daemon_supervisor.SupervisorError(
                     _result_detail(result, f"could not stop {self._label(key)}")
                 )

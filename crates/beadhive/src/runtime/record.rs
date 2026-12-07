@@ -1,6 +1,7 @@
-//! The three JSON documents of the host runtime contract (docs/HOST-RUNTIME.md): the
-//! switch record (`switch.json`), the release seal (`releases/<v>/.bh-release`) and the
-//! runtime settings (`runtime.json`). Each reader checks what the schema under
+//! The four JSON documents of the host runtime contract (docs/HOST-RUNTIME.md): the
+//! switch record (`switch.json`), the release seal (`releases/<v>/.bh-release`), the
+//! runtime settings (`runtime.json`) and the launcher's start history
+//! (`start-history.json`). Each reader checks what the schema under
 //! `docs/schemas/host-runtime/` checks, and its tests load that directory's examples.
 //!
 //! - A switch record that does not parse, is not an object, has a `format` this reader
@@ -8,6 +9,8 @@
 //! - A seal that fails the same way makes its release **unsealed**.
 //! - A bad `runtime.json` never blocks anything: a bad key falls back to its default, a
 //!   bad file to every default, each with a warning naming it.
+//! - A bad start history never blocks anything either: it reads as empty (no burst) and
+//!   the launcher rewrites it.
 
 use serde_json::{Map, Value};
 
@@ -79,6 +82,12 @@ pub mod reason {
     /// `failures` reached `max_failures` by ready timeouts or hangs.
     pub const STARTUP_HANG: &str = "startup-hang";
 }
+
+/// `attempt.ready`: the open attempt's daemon reached ready.
+pub const READY: &str = "ready";
+/// `attempt.ready`: the open attempt's daemon is up but could not load its config during
+/// the switch (host runtime ADR Decision 5); its ready timeout is not counted.
+pub const LOAD_INCONCLUSIVE: &str = "load-inconclusive";
 
 /// The open attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,7 +254,7 @@ impl SwitchRecord {
         let n = integer(attempt, "n", 0).map_err(|e| format!("attempt: {e}"))?;
         let ready = match attempt.get("ready") {
             Some(Value::Null) => None,
-            Some(Value::String(s)) if s == "ready" || s == "load-inconclusive" => Some(s.clone()),
+            Some(Value::String(s)) if s == READY || s == LOAD_INCONCLUSIVE => Some(s.clone()),
             Some(_) => return Err("`attempt.ready` is not null, ready or load-inconclusive".into()),
             None => return Err("`attempt.ready` is missing".to_string()),
         };
@@ -500,6 +509,24 @@ pub struct RuntimeSettings {
     pub rollout_pull: bool,
     /// Frames the rollout loop takes out of service at a time.
     pub rollout_max_unavailable: u64,
+    /// `launcher.poll_s`: seconds between the launcher's looks at its child, the record
+    /// and the control record.
+    pub launcher_poll_s: u64,
+    /// `launcher.stop_grace_s`: seconds a hung child has between TERM and KILL.
+    pub launcher_stop_grace_s: u64,
+    /// `launcher.backoff_s`: the first backoff of the `rollback-refused` hold.
+    pub launcher_backoff_s: u64,
+    /// `launcher.backoff_max_s`: the longest backoff of the `rollback-refused` hold.
+    pub launcher_backoff_max_s: u64,
+    /// `launcher.burst_window_s`: outside a switch, a run of the daemon shorter than this
+    /// is a quick exit.
+    pub launcher_burst_window_s: u64,
+    /// `launcher.burst_threshold`: quick exits in a row that make a crash loop.
+    pub launcher_burst_threshold: u64,
+    /// `launcher.burst_backoff_s`: the first backoff before an `exec` in a crash loop.
+    pub launcher_burst_backoff_s: u64,
+    /// `launcher.burst_backoff_max_s`: the longest one.
+    pub launcher_burst_backoff_max_s: u64,
     /// One line per ignored value or file, naming it.
     pub warnings: Vec<String>,
 }
@@ -515,6 +542,14 @@ impl Default for RuntimeSettings {
             frame_evidence_in_process: false,
             rollout_pull: false,
             rollout_max_unavailable: 1,
+            launcher_poll_s: 1,
+            launcher_stop_grace_s: 10,
+            launcher_backoff_s: 2,
+            launcher_backoff_max_s: 300,
+            launcher_burst_window_s: 60,
+            launcher_burst_threshold: 3,
+            launcher_burst_backoff_s: 2,
+            launcher_burst_backoff_max_s: 300,
             warnings: Vec::new(),
         }
     }
@@ -550,6 +585,7 @@ impl RuntimeSettings {
         };
         let evidence = section("frame_evidence", &mut warnings);
         let rollout = section("rollout", &mut warnings);
+        settings.launcher_knobs(section("launcher", &mut warnings), &mut warnings);
         integer_knob(&obj, "keep", "keep", 0, &mut settings.keep, &mut warnings);
         integer_knob(
             &obj,
@@ -614,6 +650,31 @@ impl RuntimeSettings {
         settings
     }
 
+    /// The `launcher` section's knobs, each at least 1. The backoff and burst seconds are
+    /// at most [`MAX_BACKOFF_S`] (a larger value falls back to its default, named); every
+    /// use of every knob saturates besides, so no value can overflow a clock.
+    fn launcher_knobs(&mut self, launcher: &Map<String, Value>, warnings: &mut Vec<String>) {
+        for (key, slot) in [
+            ("poll_s", &mut self.launcher_poll_s),
+            ("stop_grace_s", &mut self.launcher_stop_grace_s),
+            ("burst_threshold", &mut self.launcher_burst_threshold),
+        ] {
+            integer_knob(launcher, key, &format!("launcher.{key}"), 1, slot, warnings);
+        }
+        for (key, slot) in [
+            ("backoff_s", &mut self.launcher_backoff_s),
+            ("backoff_max_s", &mut self.launcher_backoff_max_s),
+            ("burst_window_s", &mut self.launcher_burst_window_s),
+            ("burst_backoff_s", &mut self.launcher_burst_backoff_s),
+            (
+                "burst_backoff_max_s",
+                &mut self.launcher_burst_backoff_max_s,
+            ),
+        ] {
+            bounded_knob(launcher, key, &format!("launcher.{key}"), slot, warnings);
+        }
+    }
+
     fn whole_file_ignored(mut self, why: &str) -> Self {
         self.warnings
             .push(format!("runtime.json {why}; every setting is its default"));
@@ -639,6 +700,28 @@ fn integer_knob(
     }
 }
 
+/// The largest `launcher.backoff_s`, `launcher.backoff_max_s`, `launcher.burst_window_s`,
+/// `launcher.burst_backoff_s` and `launcher.burst_backoff_max_s`: one day.
+pub const MAX_BACKOFF_S: u64 = 86_400;
+
+/// An integer knob from 1 to [`MAX_BACKOFF_S`].
+fn bounded_knob(
+    obj: &Map<String, Value>,
+    key: &str,
+    path: &str,
+    slot: &mut u64,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(value) = obj.get(key) {
+        match whole(value) {
+            Some(n) if (1..=MAX_BACKOFF_S).contains(&n) => *slot = n,
+            _ => warnings.push(format!(
+                "runtime.json: `{path}` must be an integer from 1 to {MAX_BACKOFF_S}; using the default {slot}"
+            )),
+        }
+    }
+}
+
 fn bool_knob(
     obj: &Map<String, Value>,
     key: &str,
@@ -654,4 +737,218 @@ fn bool_knob(
             )),
         }
     }
+}
+
+/// The one start-history format this reader and writer know.
+pub const START_HISTORY_FORMAT: u64 = 1;
+
+/// `start-history.json`: the launcher's record of its last `exec` outside a switch and of
+/// the quick exits in a row before it (docs/HOST-RUNTIME.md, "The start history"). Only
+/// `bh-host-launch`'s start mode writes it. Times are wall-clock seconds since the epoch,
+/// because they compare one launcher process with the next.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartHistory {
+    /// The release the launcher ran (`current`'s), `None` when `current` named none.
+    pub release: Option<String>,
+    /// The switch record's nonce at that start, `None` without a readable record.
+    pub nonce: Option<String>,
+    /// When it last `exec`ed the daemon.
+    pub last_exec_unix: u64,
+    /// Runs in a row, ending with the one before that `exec`, shorter than
+    /// `launcher.burst_window_s`.
+    pub quick_exits: u64,
+    /// While it waits before an `exec`, when the wait ends; `None` otherwise.
+    pub backoff_until_unix: Option<u64>,
+}
+
+/// What reading `start-history.json` found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryRead {
+    /// No file: no `exec` recorded yet.
+    Absent,
+    /// A file this reader cannot use (the text says why); it reads as empty.
+    Unreadable(String),
+    /// A valid history.
+    History(StartHistory),
+}
+
+impl HistoryRead {
+    /// The history, when there is a usable one.
+    #[must_use]
+    pub const fn history(&self) -> Option<&StartHistory> {
+        match self {
+            Self::History(h) => Some(h),
+            _ => None,
+        }
+    }
+}
+
+/// Reads `start-history.json` text (`None`: the file is absent).
+#[must_use]
+pub fn read_history(text: Option<&str>) -> HistoryRead {
+    match text {
+        None => HistoryRead::Absent,
+        Some(text) => match StartHistory::parse(text) {
+            Ok(h) => HistoryRead::History(h),
+            Err(why) => HistoryRead::Unreadable(why),
+        },
+    }
+}
+
+fn nullable<'a>(
+    obj: &'a Map<String, Value>,
+    key: &str,
+    ok: impl Fn(&str) -> bool,
+    what: &str,
+) -> Result<Option<&'a str>, String> {
+    match obj.get(key) {
+        None => Err(format!("`{key}` is missing")),
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if ok(s) => Ok(Some(s)),
+        Some(_) => Err(format!("`{key}` is not null or {what}")),
+    }
+}
+
+impl StartHistory {
+    /// Parses and checks one history against `start-history-v1.schema.json`. Unknown
+    /// keys are ignored.
+    ///
+    /// # Errors
+    ///
+    /// Why the text is unusable.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let value: Value =
+            serde_json::from_str(text).map_err(|e| format!("does not parse as JSON: {e}"))?;
+        let Value::Object(obj) = value else {
+            return Err("is not a JSON object".to_string());
+        };
+        match obj.get("format").map(whole) {
+            Some(Some(START_HISTORY_FORMAT)) => {}
+            Some(_) => return Err("`format` is not 1".to_string()),
+            None => return Err("`format` is missing".to_string()),
+        }
+        let release = nullable(&obj, "release", is_version, "a release version")?;
+        let nonce = nullable(&obj, "nonce", is_nonce, "a nonce")?;
+        let backoff_until_unix = match obj.get("backoff_until_unix") {
+            None => return Err("`backoff_until_unix` is missing".to_string()),
+            Some(Value::Null) => None,
+            Some(v) => {
+                Some(whole(v).ok_or("`backoff_until_unix` is not null or a non-negative integer")?)
+            }
+        };
+        Ok(Self {
+            release: release.map(str::to_string),
+            nonce: nonce.map(str::to_string),
+            last_exec_unix: integer(&obj, "last_exec_unix", 0)?,
+            quick_exits: integer(&obj, "quick_exits", 0)?,
+            backoff_until_unix,
+        })
+    }
+
+    /// The history as `start-history.json` text.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::json!({
+            "format": START_HISTORY_FORMAT,
+            "release": self.release,
+            "nonce": self.nonce,
+            "last_exec_unix": self.last_exec_unix,
+            "quick_exits": self.quick_exits,
+            "backoff_until_unix": self.backoff_until_unix,
+        })
+        .to_string()
+    }
+
+    /// True when this history is about `release` under the switch `nonce`: a new switch
+    /// (another nonce) or another release starts a new history.
+    #[must_use]
+    pub fn same_run(&self, release: Option<&str>, nonce: Option<&str>) -> bool {
+        self.release.as_deref() == release && self.nonce.as_deref() == nonce
+    }
+}
+
+/// `min(first * 2^k, max)`, saturating: no value of the three can overflow.
+#[must_use]
+pub fn capped_backoff(first: u64, max: u64, k: u64) -> u64 {
+    u32::try_from(k)
+        .ok()
+        .and_then(|k| 2_u64.checked_pow(k))
+        .and_then(|factor| first.checked_mul(factor))
+        .map_or(max, |d| d.min(max))
+}
+
+/// What one launcher start outside a switch decides from the start history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BurstStart {
+    /// Quick exits in a row, ending with the run that just ended.
+    pub quick_exits: u64,
+    /// Seconds to wait before the `exec` (0 outside a crash loop).
+    pub wait_s: u64,
+}
+
+impl BurstStart {
+    /// The decision at wall time `now` for `release` under `nonce`, given the prior
+    /// history. When that history records a wait (`backoff_until_unix`), the start that
+    /// wrote it never `exec`ed: the count stays and the rest of the wait is resumed.
+    /// Otherwise the run since its last `exec` was a quick exit when it lasted less than
+    /// `launcher.burst_window_s` (a wall clock stepped back counts as no time); from
+    /// `launcher.burst_threshold` quick exits on, the wait doubles from
+    /// `launcher.burst_backoff_s` to `launcher.burst_backoff_max_s`.
+    #[must_use]
+    pub fn decide(
+        prior: Option<&StartHistory>,
+        release: Option<&str>,
+        nonce: Option<&str>,
+        now: u64,
+        settings: &RuntimeSettings,
+    ) -> Self {
+        let threshold = settings.launcher_burst_threshold;
+        let backoff = |quick_exits: u64| {
+            if quick_exits >= threshold {
+                capped_backoff(
+                    settings.launcher_burst_backoff_s,
+                    settings.launcher_burst_backoff_max_s,
+                    quick_exits - threshold,
+                )
+            } else {
+                0
+            }
+        };
+        let prior = prior.filter(|h| h.same_run(release, nonce));
+        if let Some((h, until)) = prior.and_then(|h| h.backoff_until_unix.map(|u| (h, u))) {
+            // The last start was stopped or killed during its wait: no run happened since,
+            // so nothing is counted and nothing resets; the rest of that wait is resumed
+            // (never more than the wait itself, if the wall clock stepped back).
+            return Self {
+                quick_exits: h.quick_exits,
+                wait_s: until.saturating_sub(now).min(backoff(h.quick_exits)),
+            };
+        }
+        let quick_exits = prior
+            .filter(|h| now.saturating_sub(h.last_exec_unix) < settings.launcher_burst_window_s)
+            .map_or(0, |h| h.quick_exits.saturating_add(1));
+        Self {
+            quick_exits,
+            wait_s: backoff(quick_exits),
+        }
+    }
+}
+
+/// True when `history` says the daemon of `release` under `nonce` is crash-looping at
+/// wall time `now`: at least `launcher.burst_threshold` quick exits in a row, and the
+/// launcher is waiting before an `exec` or the run since the last one is still shorter
+/// than `launcher.burst_window_s`. A run that lasted past the window is not a loop any
+/// more, and the next start resets the history.
+#[must_use]
+pub fn crash_looping(
+    history: &StartHistory,
+    release: Option<&str>,
+    nonce: Option<&str>,
+    now: u64,
+    settings: &RuntimeSettings,
+) -> bool {
+    history.same_run(release, nonce)
+        && history.quick_exits >= settings.launcher_burst_threshold
+        && (history.backoff_until_unix.is_some_and(|until| now < until)
+            || now.saturating_sub(history.last_exec_unix) < settings.launcher_burst_window_s)
 }

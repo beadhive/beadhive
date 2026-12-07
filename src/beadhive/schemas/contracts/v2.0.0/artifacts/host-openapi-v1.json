@@ -1118,9 +1118,54 @@
         ],
         "type": "object"
       },
+      "HealthCrashLoop": {
+        "additionalProperties": false,
+        "description": "The launcher's start history as the daemon read it. ``crash_looping`` is ``None``\n(unknown) when the history cannot be read; that never fails health.",
+        "properties": {
+          "backoffUntil": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "crashLooping": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history": {
+            "enum": [
+              "absent",
+              "ok",
+              "unreadable"
+            ],
+            "type": "string"
+          },
+          "quickExits": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "history",
+          "crashLooping",
+          "quickExits",
+          "backoffUntil"
+        ],
+        "type": "object"
+      },
       "HealthResponse": {
         "additionalProperties": false,
-        "description": "Public, deliberately minimal response.  No identity or dependency details.",
+        "description": "Public, deliberately minimal response: no identity, no release names and no dependency\nstatus. The additive ``runtime`` member's alert codes do reveal host configuration:\n``sync-loop-unavailable`` says ``hive.sync`` is configured and ``tenure-loop-unavailable``\nthat the SQL-HQ elected-tenure cache is (an accepted disclosure, bh-7r6859.4).",
         "properties": {
           "contract": {
             "default": "beadhive.host-daemon/v1",
@@ -1128,6 +1173,18 @@
           },
           "ready": {
             "type": "boolean"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthRuntime"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-beadhive-additive": true
           },
           "schemaVersion": {
             "const": 1,
@@ -1143,6 +1200,66 @@
           "status",
           "ready",
           "contract"
+        ],
+        "type": "object"
+      },
+      "HealthRuntime": {
+        "additionalProperties": false,
+        "description": "The host runtime's alerts: nothing in it changes state.",
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/HealthRuntimeAlert"
+            },
+            "type": "array"
+          },
+          "crashLoop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthCrashLoop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "alerts",
+          "crashLoop"
+        ],
+        "type": "object"
+      },
+      "HealthRuntimeAlert": {
+        "additionalProperties": false,
+        "description": "One active host-runtime alert (docs/HOST-RUNTIME.md, \"Runtime alerts\"): its code,\nseverity and since when. The wording, which names releases, is only in the control record.",
+        "properties": {
+          "code": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "warning",
+              "error"
+            ],
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "since"
         ],
         "type": "object"
       },

@@ -26,6 +26,7 @@ import platform
 import secrets
 import ssl
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
@@ -131,6 +132,13 @@ class DaemonRuntime:
         self.accepting = False
         self.shutdown_started = False
         self.shutdown_results: tuple[CallbackResult, ...] = ()
+        #: Why a daemon that is up refuses work although it is not draining (the
+        #: ``load-inconclusive`` hold); ``None`` otherwise.
+        self.not_ready_reason: str | None = None
+        #: The host runtime's alerts (:class:`~beadhive.host_runtime_alerts.RuntimeAlerts`),
+        #: shown in ``/health``; ``None`` when this daemon keeps none.
+        self.alerts: Any = None
+        self._ready_listeners: list[Callable[[], None]] = []
         self._startup: list[_RegisteredCallback] = []
         self._drain: list[_RegisteredCallback] = []
         self._order = 0
@@ -159,11 +167,21 @@ class DaemonRuntime:
         for item in sorted(self._startup, key=lambda value: (value.phase, value.order)):
             await item.callback()
 
+    def add_ready_listener(self, listener: Callable[[], None]) -> None:
+        """Call *listener* (synchronously, on the event loop) right after readiness is
+        published: the health gate's immediate ready report."""
+        self._ready_listeners.append(listener)
+
     def mark_ready(self) -> None:
         if self.shutdown_started:
             raise RuntimeError("a draining daemon cannot become ready")
         self.accepting = True
         self.ready = True
+        for listener in self._ready_listeners:
+            try:
+                listener()
+            except Exception:  # noqa: BLE001 - a listener never blocks readiness
+                _log().exception("ready listener failed")
 
     def begin_shutdown(self) -> None:
         """Close admission synchronously, before any potentially-blocking drain work."""
@@ -458,6 +476,11 @@ class DaemonSingleton:
         self.record = record
         self.verification_key = verification_key
         self._released = False
+        #: The host runtime's alerts, written beside the authenticated fields (``runtime``):
+        #: advisory, outside the HMAC, so a reader of another release still verifies the
+        #: record. ``None``: no ``runtime`` member.
+        self.runtime: dict[str, Any] | None = None
+        self._write_lock = threading.Lock()
 
     @classmethod
     def acquire(cls, key: DaemonKey, *, listener_host: str, listener_port: int) -> DaemonSingleton:
@@ -509,10 +532,45 @@ class DaemonSingleton:
             verification_key=verification_key,
         )
 
+    def refresh(self) -> None:
+        """Rewrite this incarnation's control record unchanged, so its modification time moves.
+
+        The launcher's liveness rule (docs/HOST-RUNTIME.md, "The launcher") reads that time: a
+        daemon whose control record stops changing for ``ready_timeout_s`` is a hang. The record
+        is replaced atomically (a fresh temporary and a rename), and recreated if it was removed.
+        """
+        with self._write_lock:
+            if not self._released:
+                _write_control(self.paths.control, self.record, self.runtime)
+
+    def set_runtime(self, runtime: dict[str, Any] | None) -> None:
+        """Record the host runtime's alerts in the control record, now, when they changed."""
+        with self._write_lock:
+            if runtime == self.runtime:
+                return
+            self.runtime = runtime
+            if not self._released:
+                _write_control(self.paths.control, self.record, self.runtime)
+
+    def relisten(self, listener_host: str, listener_port: int) -> None:
+        """Record a listener the loaded config moved (after a ``load-inconclusive`` start)."""
+        if (listener_host, listener_port) == (
+            self.record.listener_host,
+            self.record.listener_port,
+        ):
+            return
+        with self._write_lock:
+            self.record = replace(
+                self.record, listener_host=listener_host, listener_port=listener_port
+            ).authenticated(self.verification_key)
+            _write_control(self.paths.control, self.record, self.runtime)
+
     def release(self) -> None:
         """Remove only this incarnation's record, then release its lock; idempotent."""
-        if self._released:
-            return
+        with self._write_lock:
+            if self._released:
+                return
+            self._released = True
         import fcntl
 
         try:
@@ -522,7 +580,6 @@ class DaemonSingleton:
         finally:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
             os.close(self.fd)
-            self._released = True
 
     def __enter__(self) -> DaemonSingleton:
         return self
@@ -531,7 +588,9 @@ class DaemonSingleton:
         self.release()
 
 
-def _write_control(path: Path, record: ControlRecord) -> None:
+def _write_control(
+    path: Path, record: ControlRecord, runtime: dict[str, Any] | None = None
+) -> None:
     temporary = path.with_name(f".{path.name}.{record.instance_id}.tmp")
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     if hasattr(os, "O_CLOEXEC"):
@@ -539,7 +598,10 @@ def _write_control(path: Path, record: ControlRecord) -> None:
     fd = os.open(temporary, flags, 0o600)
     try:
         try:
-            payload = (json.dumps(asdict(record), sort_keys=True, indent=2) + "\n").encode()
+            document: dict[str, Any] = asdict(record)
+            if runtime is not None:
+                document["runtime"] = runtime  # advisory; not covered by `authentication`
+            payload = (json.dumps(document, sort_keys=True, indent=2) + "\n").encode()
             with os.fdopen(fd, "wb", closefd=False) as stream:
                 stream.write(payload)
                 stream.flush()
@@ -650,6 +712,7 @@ class _DrainGateMiddleware:
             and scope.get("path") != "/health"
             and not self.runtime.accepting
         ):
+            holding = self.runtime.not_ready_reason is not None
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1013})
             else:
@@ -657,8 +720,12 @@ class _DrainGateMiddleware:
                     {
                         "schemaVersion": WIRE_SCHEMA_VERSION,
                         "error": {
-                            "code": "daemon_draining",
-                            "message": "The daemon is draining and cannot accept new work.",
+                            "code": "daemon_not_ready" if holding else "daemon_draining",
+                            "message": (
+                                f"The daemon is up but not ready ({self.runtime.not_ready_reason})."
+                                if holding
+                                else "The daemon is draining and cannot accept new work."
+                            ),
                             "retryable": True,
                             "action": "retry",
                             "requestId": None,
@@ -1055,6 +1122,36 @@ def _mcp_component(
     )
 
 
+def _health_runtime(alerts: Any) -> Any:
+    """``/health``'s ``runtime`` member from the daemon's alerts: codes, severities and times,
+    never their wording (it names releases). ``None`` without alerts, or if they cannot be
+    shown: an alert never fails health."""
+    if alerts is None:
+        return None
+    from .daemon_contract import HealthCrashLoop, HealthRuntime, HealthRuntimeAlert
+
+    try:
+        payload = alerts.payload()
+        loop = payload.get("crash_loop")
+        return HealthRuntime(
+            alerts=tuple(
+                HealthRuntimeAlert(code=a["code"], severity=a["severity"], since=a["since"])
+                for a in payload.get("alerts", ())
+            ),
+            crash_loop=None
+            if loop is None
+            else HealthCrashLoop(
+                history=loop["history"],
+                crash_looping=loop["crash_looping"],
+                quick_exits=loop["quick_exits"],
+                backoff_until=loop["backoff_until"],
+            ),
+        )
+    except Exception:  # noqa: BLE001 - health is answered whatever the alerts hold
+        _log().exception("runtime alerts cannot be shown in /health")
+        return None
+
+
 def build_application(
     *,
     runtime: DaemonRuntime | None = None,
@@ -1066,8 +1163,12 @@ def build_application(
     mcp_session_lifecycle: _McpSessionLifecycle | None = None,
     middleware: Sequence[Middleware] = (),
     network_policy: NetworkAdmissionPolicy | None = None,
+    publish_ready: bool = True,
 ) -> Starlette:
     """Build the one host application and its one outer lifespan.
+
+    ``publish_ready=False`` never publishes readiness: ``/health`` answers ``ready: false`` and
+    every other route is refused, the ``load-inconclusive`` hold (host runtime ADR Decision 5).
 
     Phase one intentionally leaves ``enable_mcp_http`` false.  The explicit switch proves the
     composition needed by the later MCP-HTTP bead without accidentally exposing control tools in
@@ -1094,6 +1195,7 @@ def build_application(
             HealthResponse(
                 status="stopping" if daemon_runtime.shutdown_started else "live",
                 ready=daemon_runtime.ready,
+                runtime=_health_runtime(daemon_runtime.alerts),
             ).to_wire()
         )
 
@@ -1107,7 +1209,8 @@ def build_application(
                 context = component.lifespan(app)
                 await context.__aenter__()
                 entered.append((component, context))
-            daemon_runtime.mark_ready()
+            if publish_ready:
+                daemon_runtime.mark_ready()
             yield
         finally:
             daemon_runtime.begin_shutdown()
@@ -1165,6 +1268,7 @@ def build_product_application(
     failover_loop: Any = None,
     release_catalog_loop: Any = None,
     intake_discovery_loop: Any = None,
+    host_runtime_components: Sequence[LifespanComponent] = (),
     tenure_loop: Any = None,
     sync_loop: Any = None,
 ) -> Starlette:
@@ -1316,6 +1420,9 @@ def build_product_application(
         # The hive.sync loop (bh-midl0): only when some hive has auto-push or auto-pull on,
         # built in `serve`. Verbs never wait on it unless they pass --await-sync.
         product_components.append(sync_loop.component())
+    # The control-record refresh and, during an unconfirmed switch, the health gate (bh-gb9kb7),
+    # first in the list: the refresh (TELEMETRY phase) then starts before every other component.
+    product_components[:0] = host_runtime_components
     network_policy = None
     credential_sessions = None
     mcp_sessions = None
@@ -1475,28 +1582,401 @@ def _intake_discovery_loop(cfg: dict) -> Any:
         raise DaemonError(str(exc)) from None
 
 
-def _tenure_loop() -> Any:
+def _host_runtime_home() -> Path:
+    """The release pointer's ``$BH_HOME`` (the daemon's own home)."""
+    return Path(config.home()).expanduser()
+
+
+def _switch_context(home: Path) -> Any:
+    """The unconfirmed switch this daemon is the gate of, or ``None`` (never raises: a
+    daemon outside the release-pointer layout, or one whose state cannot be read, runs as
+    before)."""
+    from . import host_runtime_gate
+
+    try:
+        return host_runtime_gate.detect(home)
+    except Exception:  # noqa: BLE001 - the gate is additive; the daemon still starts
+        _log().exception("cannot read the release switch record; no health gate")
+        return None
+
+
+def _log() -> Any:
+    import logging
+
+    return logging.getLogger(__name__)
+
+
+def _host_layer_settings(host_document: dict | None) -> HostDaemonConfig:
+    """``host.daemon`` from the HOST layer alone: what a ``load-inconclusive`` daemon runs with
+    (no fleet layer, no HQ). A section that does not validate on its own refuses startup."""
+    from .daemon_config import HostDaemonConfig
+
+    section = ((host_document or {}).get("host") or {}).get("daemon") or {}
+    return HostDaemonConfig.model_validate(dict(section))
+
+
+class _Restart:
+    """The gate's request to end the daemon after its own rollback.
+
+    It stops the running server gracefully (``should_exit``, no signal), and :func:`serve`
+    then exits with :data:`~beadhive.host_runtime_gate.EXIT_RESTART` (75): a real non-zero
+    exit, never death by a signal. The launcher, as the attempt's parent, does not count it
+    (the record is ``rolled-back`` by then) and ends with that same status. Restarting onto
+    ``from`` is the supervisor's job: the adopted unit must use ``Restart=always`` (systemd)
+    or ``KeepAlive: true`` (launchd), host runtime ADR Decision 4.
+    """
+
+    def __init__(self) -> None:
+        self.requested = False
+        self.server: Any = None
+
+    def __call__(self) -> None:
+        self.requested = True
+        if self.server is not None:
+            self.server.should_exit = True
+
+
+def _is_frame(cfg: dict | None) -> bool:
+    return bool(((cfg or {}).get("host") or {}).get("frame_id"))
+
+
+def _watch_runtime(
+    singleton: DaemonSingleton,
+    alerts: Any,
+    *,
+    home: Path,
+    wall: Callable[[], float] = time.time,
+) -> Callable[[], None]:
+    """Show *alerts* in the control record from now on, and read the crash loop once.
+
+    Returns the periodic look: read the launcher's start history (read only) and refresh the
+    control record, which then carries the alerts as they are.
+    """
+    from . import host_runtime_alerts
+
+    alerts.add_listener(lambda: singleton.set_runtime(alerts.payload()))
+
+    def look() -> None:
+        alerts.observe_crash_loop(host_runtime_alerts.read_crash_loop(home, now=wall()))
+
+    look()
+    singleton.set_runtime(alerts.payload())
+
+    def step() -> None:
+        try:
+            look()
+        finally:
+            singleton.refresh()
+
+    return step
+
+
+def _runtime_components(
+    singleton: DaemonSingleton,
+    *,
+    home: Path,
+    gate: Any = None,
+    step: Callable[[], None] | None = None,
+) -> list[LifespanComponent]:
+    """The control-record refresh (always; *step*, from :func:`_watch_runtime`, also reads the
+    crash loop) and the health gate (during a switch)."""
+    from . import host_runtime_gate, host_runtime_reader
+
+    # The refresh starts first (the earliest startup phase, first in its phase), so no other
+    # component's startup delays it.
+    components = [
+        host_runtime_gate.periodic_component(
+            "control-record-refresh",
+            step or singleton.refresh,
+            lambda: host_runtime_gate.refresh_period(
+                host_runtime_reader.read_runtime(home).ready_timeout_s
+            ),
+            startup_phase=StartupPhase.TELEMETRY,
+        )
+    ]
+    if gate is not None:
+        components.append(gate.component())
+    return components
+
+
+def _gate(
+    context: Any,
+    *,
+    is_ready: Callable[[], bool],
+    load_inconclusive: Callable[[], bool],
+    frame: bool,
+    restart: _Restart,
+    attempt: tuple[str, int] | None = None,
+    alerts: Any = None,
+) -> Any:
+    from . import host_runtime_gate
+
+    if context is None:
+        return None
+    return host_runtime_gate.GateRunner(
+        context,
+        launch=host_runtime_gate.Launch(context.home),
+        is_ready=is_ready,
+        load_inconclusive=load_inconclusive,
+        beat=host_runtime_gate.no_in_daemon_beat if frame else None,
+        request_exit=restart,
+        attempt=attempt,
+        alerts=alerts,
+    )
+
+
+#: uvicorn's exit status when its application did not start (``uvicorn.main.STARTUP_FAILURE``).
+EXIT_STARTUP_FAILURE = 3
+
+
+def _run_server(server: Any) -> None:
+    """Run a ``uvicorn.Server`` the daemon holds itself and end the way ``uvicorn.run`` does:
+    Ctrl-C ends it without a traceback, and a server whose startup failed (``started`` false,
+    a lifespan startup error) exits :data:`EXIT_STARTUP_FAILURE`, never 0."""
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+
+
+def _exit_unless_started(server: Any) -> None:
+    if not server.started:
+        raise SystemExit(EXIT_STARTUP_FAILURE)
+
+
+def _uvicorn_options(
+    settings: HostDaemonConfig, listener_host: str, listener_port: int, shutdown_budget: float
+) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "host": listener_host,
+        "port": listener_port,
+        "log_level": "info",
+        "limit_concurrency": settings.http.max_connections,
+        "timeout_graceful_shutdown": shutdown_budget,
+        # The shared ASGI boundary must see the socket peer before any forwarded identity
+        # rewrite.  It validates trusted proxy source + scheme itself.
+        "proxy_headers": False,
+        "timeout_keep_alive": min(5.0, settings.http.request_timeout_seconds),
+        "backlog": min(settings.http.max_connections, 2_048),
+        "ws_max_size": settings.terminal.client_queue_bytes,
+        "ws_max_queue": min(settings.terminal.max_sessions, 32),
+    }
+    if settings.tls.enabled:
+        options["ssl_certfile"] = str(settings.tls.certificate_file)
+        options["ssl_keyfile"] = str(settings.tls.private_key_file)
+        options["ssl_context_factory"] = partial(
+            _secure_ssl_context, minimum_version=settings.tls.minimum_version
+        )
+    return options
+
+
+def build_load_inconclusive_application(
+    *,
+    runtime: DaemonRuntime,
+    components: Sequence[LifespanComponent],
+    retry_load: Callable[[], dict],
+    on_done: Callable[[dict | None, BaseException | None], None],
+    retry_seconds: float | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    network_policy: NetworkAdmissionPolicy | None = None,
+) -> Starlette:
+    """The ``load-inconclusive`` daemon (host runtime ADR Decision 5, D6).
+
+    During an unconfirmed switch a config **load** failure (HQ or SQL unreachable, transport,
+    file I/O; not a schema refusal) does not end the daemon. It runs on the HOST layer only: no
+    fleet layer, no HQ, no product routes, no loops. ``/health`` answers ``ready: false`` and
+    everything else is refused (503). The control-record refresh and the health gate run as
+    *components*. Every *retry_seconds* it retries the full load: success calls
+    ``on_done(config, None)``; a failure that is not a load failure (a schema refusal) calls
+    ``on_done(None, exc)``; a load failure is retried.
+    """
+    from . import host_runtime_gate
+
+    retry_s = host_runtime_gate.LOAD_RETRY_S if retry_seconds is None else retry_seconds
+
+    async def retry() -> None:
+        while True:
+            await sleep(retry_s)
+            try:
+                loaded = await asyncio.to_thread(retry_load)
+            except Exception as exc:  # noqa: BLE001 - classified below
+                if host_runtime_gate.is_load_failure(exc):
+                    _log().warning(
+                        "config still cannot be loaded (%s); load-inconclusive",
+                        type(exc).__name__,
+                    )
+                    continue
+                on_done(None, exc)
+                return
+            on_done(loaded, None)
+            return
+
+    @asynccontextmanager
+    async def retry_lifespan(_app: Starlette):
+        task = asyncio.create_task(retry(), name="config-load-retry")
+        try:
+            yield
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    return build_application(
+        runtime=runtime,
+        components=[
+            *components,
+            LifespanComponent(
+                name="config-load-retry",
+                lifespan=retry_lifespan,
+                shutdown_phase=ShutdownPhase.CANCEL_PROCESSES,
+            ),
+        ],
+        network_policy=network_policy,
+        publish_ready=False,
+    )
+
+
+def _serve_load_inconclusive(
+    *,
+    singleton: DaemonSingleton,
+    settings: HostDaemonConfig,
+    home: Path,
+    context: Any,
+    frame: bool,
+    shutdown_budget: float,
+    retry_load: Callable[[], dict],
+    restart: _Restart | None = None,
+    server_factory: Callable[[Starlette, dict[str, Any]], Any] | None = None,
+    attempt: tuple[str, int] | None = None,
+    alerts: Any = None,
+    step: Callable[[], None] | None = None,
+) -> dict | None:
+    """Run the ``load-inconclusive`` daemon until the config loads (its result) or the daemon
+    is stopped or rolled back (``None``; *restart* says which). A schema refusal on a retry is
+    raised."""
+    from .daemon_network import SecureNetworkAdmissionPolicy
+
+    restart = restart if restart is not None else _Restart()
+    runtime = DaemonRuntime(shutdown_budget=shutdown_budget)
+    runtime.not_ready_reason = "load-inconclusive: its config could not be loaded"
+    runtime.alerts = alerts
+    outcome: dict[str, Any] = {}
+    server: dict[str, Any] = {}
+
+    def on_done(loaded: dict | None, error: BaseException | None) -> None:
+        outcome.update(config=loaded, error=error)
+        if "server" in server:
+            server["server"].should_exit = True
+
+    gate = _gate(
+        context,
+        is_ready=lambda: False,
+        load_inconclusive=lambda: True,
+        frame=frame,
+        restart=restart,
+        attempt=attempt,
+        alerts=alerts,
+    )
+    application = build_load_inconclusive_application(
+        runtime=runtime,
+        components=_runtime_components(singleton, home=home, gate=gate, step=step),
+        retry_load=retry_load,
+        on_done=on_done,
+        network_policy=SecureNetworkAdmissionPolicy(settings),
+    )
+    options = _uvicorn_options(settings, settings.bind, settings.port, shutdown_budget)
+    if server_factory is None:
+        import uvicorn
+
+        def server_factory(app: Starlette, kwargs: dict[str, Any]) -> Any:
+            return uvicorn.Server(uvicorn.Config(app, **kwargs))
+
+    server["server"] = server_factory(application, options)
+    restart.server = server["server"]
+    _run_server(server["server"])
+    restart.server = None
+    if outcome.get("error") is not None:
+        raise outcome["error"]
+    if restart.requested:
+        return None
+    _exit_unless_started(server["server"])
+    return outcome.get("config")
+
+
+def _loop_unavailable(
+    alerts: Any, code: str, what: str, exc: BaseException, configured: bool | None
+) -> None:
+    """A loop that could not be built: logged always; alerted unless it was not configured."""
+    _log().warning(
+        "%s could not be built (%s: %s); the daemon runs without it", what, type(exc).__name__, exc
+    )
+    if alerts is None or configured is False:
+        return
+    from .host_runtime_alerts import WARNING, Alert
+
+    known = "" if configured else " (whether it is configured could not be read either)"
+    alerts.raise_alert(
+        Alert(
+            code=code,
+            severity=WARNING,
+            message=f"{what} is configured but could not be built ({type(exc).__name__}){known}; "
+            "the daemon runs without it until it restarts",
+        )
+    )
+
+
+def _tenure_configured(cfg: dict | None) -> bool | None:
+    """Whether *cfg* turns the elected-tenure cache on for a SQL-HQ host (``None``: unknown)."""
+    try:
+        from .hq_tenure_cache import enabled
+
+        hq = (cfg or {}).get("hq") or {}
+        return bool((hq.get("sql") or {}).get("enabled") is True and enabled(cfg or {}))
+    except Exception:  # noqa: BLE001 - unknown, alerted as if configured
+        return None
+
+
+def _tenure_loop(cfg: dict | None = None, alerts: Any = None) -> Any:
     """The elected-tenure cache refresher (trust-profiles ADR section 3, bh-ofszz) when this
     host reads SQL HQ with ``hq.tenure_cache`` on; ``None`` otherwise. Never refuses startup:
-    without it commands fall back to one HQ read each."""
+    without it commands fall back to one HQ read each. A refresher that is configured (by the
+    loaded *cfg*) but cannot be built is logged and raises ``tenure-loop-unavailable``."""
+    from .host_runtime_alerts import TENURE_LOOP_UNAVAILABLE
     from .hq_tenure_refresh import TenureLoop, build_refresher
 
     try:
         refresher = build_refresher()
-    except Exception:  # noqa: BLE001 - the cache is an optimisation, never a startup gate
+    except Exception as exc:  # noqa: BLE001 - the cache is an optimisation, never a startup gate
+        _loop_unavailable(
+            alerts,
+            TENURE_LOOP_UNAVAILABLE,
+            "the elected-tenure cache refresher",
+            exc,
+            _tenure_configured(cfg),
+        )
         return None
     return None if refresher is None else TenureLoop(refresher)
 
 
-def _sync_loop() -> Any:
+def _sync_loop(cfg: dict | None = None, alerts: Any = None) -> Any:
     """The ``hive.sync`` loop (trust-profiles ADR section 5, bh-midl0) when any registered hive
     has auto-push or auto-pull on; ``None`` otherwise. Never refuses startup: without it state
-    moves only inside verbs, as before."""
-    from .hive_sync_loop import SyncLoopComponent, build_loop
+    moves only inside verbs, as before. It is decided from the already-loaded *cfg* (no second
+    load); a loop that is configured but cannot be built is logged and raises
+    ``sync-loop-unavailable``."""
+    from .hive_sync_loop import SyncLoopComponent, build_loop, configured
+    from .host_runtime_alerts import SYNC_LOOP_UNAVAILABLE
 
     try:
-        loop = build_loop()
-    except Exception:  # noqa: BLE001 - background sync is never a startup gate
+        loop = build_loop(cfg=cfg)
+    except Exception as exc:  # noqa: BLE001 - background sync is never a startup gate
+        try:
+            known: bool | None = configured(cfg)
+        except Exception:  # noqa: BLE001 - unknown, alerted as if configured
+            known = None
+        _loop_unavailable(alerts, SYNC_LOOP_UNAVAILABLE, "the hive.sync loop", exc, known)
         return None
     return None if loop is None else SyncLoopComponent(loop)
 
@@ -1509,58 +1989,136 @@ def serve(
     listener_port: int | None = None,
     shutdown_budget: float | None = None,
 ) -> None:
-    """Run the configured daemon, acquiring its singleton before Uvicorn can bind."""
+    """Run the configured daemon, acquiring its singleton before Uvicorn can bind.
+
+    During an unconfirmed release switch whose ``to`` this daemon runs (host runtime ADR
+    Decision 5), a config load failure keeps the daemon up but not ready (``load-inconclusive``,
+    :func:`build_load_inconclusive_application`) until the config loads, and the health gate
+    (:mod:`beadhive.host_runtime_gate`) judges the release. The control record is refreshed
+    periodically in every mode, for the launcher's liveness rule.
+    """
+    from . import host_runtime_gate
+    from .config_schema import BeadhiveConfig
     from .daemon_config import HostDaemonConfig, validate_for_listener_startup
+    from .host_runtime_alerts import RuntimeAlerts
 
+    # Read once and removed, so no subprocess inherits the launcher's attempt; kept for the
+    # gate of the full daemon after a load-inconclusive hold too.
+    attempt = host_runtime_gate.take_launched_attempt()
+    alerts = RuntimeAlerts()
     raw_config: dict[str, Any] | None = None
+    load_failure: BaseException | None = None
+    home = _host_runtime_home()
+    context = None
     if settings is None:
-        from .config_schema import BeadhiveConfig
-
-        raw_config = config.load()
-        settings = BeadhiveConfig.model_validate(raw_config).host.daemon
+        context = _switch_context(home)
+        try:
+            raw_config = config.load()
+        except Exception as exc:
+            if context is None or not host_runtime_gate.is_load_failure(exc):
+                raise
+            load_failure = exc
+            # The HOST layer only (D6). If even it cannot be read, the daemon fails as before.
+            raw_config = config.load_host()
+            settings = _host_layer_settings(raw_config)
+        else:
+            settings = BeadhiveConfig.model_validate(raw_config).host.daemon
     if not isinstance(settings, HostDaemonConfig):
         raise TypeError("settings must be a HostDaemonConfig")
 
-    if listener_host is not None or listener_port is not None:
-        effective = settings.model_dump()
+    def effective(base: HostDaemonConfig) -> HostDaemonConfig:
+        if listener_host is None and listener_port is None:
+            return base
+        values = base.model_dump()
         if listener_host is not None:
-            effective["bind"] = listener_host
+            values["bind"] = listener_host
         if listener_port is not None:
-            effective["port"] = listener_port
-        settings = HostDaemonConfig.model_validate(effective)
-    validate_for_listener_startup(settings)
-    failover_loop = _failover_loop(settings, raw_config)
-    # Programmatic callers that pass typed settings carry no HQ config section: nothing to run.
-    release_catalog_loop = _release_catalog_loop(raw_config or {})
-    intake_discovery_loop = _intake_discovery_loop(raw_config or {})
-    tenure_loop = _tenure_loop()
-    sync_loop = _sync_loop()
+            values["port"] = listener_port
+        return HostDaemonConfig.model_validate(values)
 
-    listener_host = settings.bind
-    listener_port = settings.port
-    shutdown_budget = (
-        settings.shutdown.graceful_seconds if shutdown_budget is None else shutdown_budget
-    )
-    if not 0 < shutdown_budget < float("inf"):
+    settings = effective(settings)
+    validate_for_listener_startup(settings)
+    budget = settings.shutdown.graceful_seconds if shutdown_budget is None else shutdown_budget
+    if not 0 < budget < float("inf"):
         raise ListenerConfigurationError("shutdown budget must be finite and greater than zero")
+    loops: tuple[Any, Any, Any, Any, Any] = (None, None, None, None, None)
+    if load_failure is None:
+        loops = _loops(settings, raw_config, alerts)
     key = DaemonKey.current()
     singleton = DaemonSingleton.acquire(
-        key, listener_host=listener_host, listener_port=listener_port
+        key, listener_host=settings.bind, listener_port=settings.port
     )
     from . import process_versions
 
     # The release this daemon actually runs, for `bh doctor` / `bh host eligible` (bh-3n5p1h).
     process_versions.record("host-daemon", home=Path(key.bh_home))
+    restart = _Restart()
     try:
+        step = _watch_runtime(singleton, alerts, home=home)
+        if load_failure is not None:
+            _log().warning(
+                "config could not be loaded during an unconfirmed release switch (%s): "
+                "running on the HOST layer only, not ready (load-inconclusive)",
+                type(load_failure).__name__,
+            )
+            loaded = _serve_load_inconclusive(
+                singleton=singleton,
+                settings=settings,
+                home=home,
+                context=context,
+                frame=_is_frame(raw_config),
+                shutdown_budget=budget,
+                retry_load=config.load,
+                restart=restart,
+                attempt=attempt,
+                alerts=alerts,
+                step=step,
+            )
+            if loaded is None:  # stopped, or rolled back by the gate
+                _exit_if_restart(restart)
+                return
+            raw_config = loaded
+            settings = effective(BeadhiveConfig.model_validate(raw_config).host.daemon)
+            validate_for_listener_startup(settings)
+            budget = (
+                settings.shutdown.graceful_seconds if shutdown_budget is None else shutdown_budget
+            )
+            # No refresh gap while the full daemon starts: refresh now, and the refresh
+            # component is the first to start in the full daemon too.
+            singleton.relisten(settings.bind, settings.port)
+            singleton.refresh()
+            loops = _loops(settings, raw_config, alerts)
+            context = _switch_context(home)
+        failover_loop, release_catalog_loop, intake_discovery_loop, tenure_loop, sync_loop = loops
         # Lazy so importing/running ordinary CLI and stdio paths remains daemon-independent.
         import uvicorn
 
-        runtime = DaemonRuntime(shutdown_budget=shutdown_budget)
+        runtime = DaemonRuntime(shutdown_budget=budget)
+        runtime.alerts = alerts
+        gate = _gate(
+            context,
+            is_ready=lambda: runtime.ready,
+            load_inconclusive=lambda: False,
+            frame=_is_frame(raw_config),
+            restart=restart,
+            attempt=attempt,
+            alerts=alerts,
+        )
+        if gate is None:
+            # No unconfirmed switch for this daemon to judge (for example confirmed while the
+            # load-inconclusive hold ran, whose gate was cancelled before it could see that):
+            # a held-max alert from the hold is over.
+            from .host_runtime_alerts import HELD_MAX
+
+            alerts.clear(HELD_MAX)
+        if gate is not None:
+            # Report `ready` the moment it is published, not at the gate's next look.
+            runtime.add_ready_listener(gate.on_ready)
         application = build_product_application(
             runtime=runtime,
             control_record=singleton.record,
-            listener_host=listener_host,
-            listener_port=listener_port,
+            listener_host=settings.bind,
+            listener_port=settings.port,
             allowed_origin=os.environ.get("BH_OPERATOR_UI_ORIGIN") or None,
             cfg=raw_config,
             settings=settings,
@@ -1568,37 +2126,47 @@ def serve(
             failover_loop=failover_loop,
             release_catalog_loop=release_catalog_loop,
             intake_discovery_loop=intake_discovery_loop,
+            host_runtime_components=_runtime_components(singleton, home=home, gate=gate, step=step),
             tenure_loop=tenure_loop,
             sync_loop=sync_loop,
         )
         if failover_loop is not None:
             application.state.director_failover = failover_loop
-        uvicorn_options: dict[str, Any] = {
-            "host": listener_host,
-            "port": listener_port,
-            "log_level": "info",
-            "limit_concurrency": settings.http.max_connections,
-            "timeout_graceful_shutdown": shutdown_budget,
-            # The shared ASGI boundary must see the socket peer before any forwarded identity
-            # rewrite.  It validates trusted proxy source + scheme itself.
-            "proxy_headers": False,
-            "timeout_keep_alive": min(5.0, settings.http.request_timeout_seconds),
-            "backlog": min(settings.http.max_connections, 2_048),
-            "ws_max_size": settings.terminal.client_queue_bytes,
-            "ws_max_queue": min(settings.terminal.max_sessions, 32),
-        }
-        if settings.tls.enabled:
-            uvicorn_options["ssl_certfile"] = str(settings.tls.certificate_file)
-            uvicorn_options["ssl_keyfile"] = str(settings.tls.private_key_file)
-            uvicorn_options["ssl_context_factory"] = partial(
-                _secure_ssl_context, minimum_version=settings.tls.minimum_version
-            )
-        uvicorn.run(
-            application,
-            **uvicorn_options,
-        )
+        options = _uvicorn_options(settings, settings.bind, settings.port, budget)
+        if gate is None:
+            uvicorn.run(application, **options)
+        else:
+            # A handle on the server, so the gate's restart request can stop it.
+            server = uvicorn.Server(uvicorn.Config(application, **options))
+            restart.server = server
+            _run_server(server)
+            _exit_if_restart(restart)
+            _exit_unless_started(server)
     finally:
         # Outer lifespan normally completes first.  This idempotent fallback also covers bind,
         # import, startup, and signal failures before/around lifespan entry.
         singleton.release()
         process_versions.forget("host-daemon", home=Path(key.bh_home))
+
+
+def _exit_if_restart(restart: _Restart) -> None:
+    """End with :data:`~beadhive.host_runtime_gate.EXIT_RESTART` (75) after the gate's own
+    rollback; ``serve``'s ``finally`` still releases the singleton first."""
+    if restart.requested:
+        from .host_runtime_gate import EXIT_RESTART
+
+        raise SystemExit(EXIT_RESTART)
+
+
+def _loops(
+    settings: HostDaemonConfig, raw_config: dict | None, alerts: Any = None
+) -> tuple[Any, Any, Any, Any, Any]:
+    """The opt-in product loops. Built only once the full config has loaded: a
+    ``load-inconclusive`` daemon runs none of them."""
+    failover_loop = _failover_loop(settings, raw_config)
+    # Programmatic callers that pass typed settings carry no HQ config section: nothing to run.
+    release_catalog_loop = _release_catalog_loop(raw_config or {})
+    intake_discovery_loop = _intake_discovery_loop(raw_config or {})
+    tenure_loop = _tenure_loop(raw_config, alerts)
+    sync_loop = _sync_loop(raw_config, alerts)
+    return failover_loop, release_catalog_loop, intake_discovery_loop, tenure_loop, sync_loop

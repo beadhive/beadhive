@@ -61,7 +61,7 @@
       "id": "urn:beadhive:wire-catalog:cli-projections:1",
       "kind": "catalog",
       "path": "artifacts/cli-projections-v1.json",
-      "sha256": "sha256:09b5b4e82acba413577a39c2ba9f2431e62a34c76b85f6c315164ec639dde87f",
+      "sha256": "sha256:861822efa6b01ae20457e3fc563eaa0912f9abed09109a3c04fb2011dbf562ab",
       "source_owner": "beadhive.transport_inventory.document",
       "version": 2
     },
@@ -100,7 +100,7 @@
       "id": "urn:beadhive:wire-contract:host-openapi:1",
       "kind": "openapi",
       "path": "artifacts/host-openapi-v1.json",
-      "sha256": "sha256:106e82d8c4722bda8503febfb7ff355b6bca3b82f1c23cf609f1ea40799fb0b3",
+      "sha256": "sha256:643b9857292fbdddfc32c943b019145a5fc84704108f4d02dcd499dfd65cec66",
       "source_owner": "beadhive.daemon_openapi.generate_openapi_document",
       "version": 2
     },
@@ -152,7 +152,7 @@
       "id": "urn:beadhive:wire-catalog:operations:1",
       "kind": "catalog",
       "path": "artifacts/operation-catalog-v1.json",
-      "sha256": "sha256:52e94b6bc12ba4b63d025eb21731fad85d201ae59b21387061b53695c8f53995",
+      "sha256": "sha256:75b473f6322bd4c58ebe208b8898d6b0ce10f7f56ff4179a567aa9bf6990b012",
       "source_owner": "beadhive.kernel.operations.document",
       "version": 2
     },

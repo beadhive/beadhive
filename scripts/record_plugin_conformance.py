@@ -102,7 +102,7 @@ ARTIFACT_ID = "urn:beadhive:wire-fixtures:plugin-conformance:1"
 FILENAME = "plugin-conformance-v1.json"
 
 #: The scripted host's identity in every recorded ``initialize`` (fixture constants).
-FIXTURE_HOST = {"beadhive": "0.42.6", "plugin_kernel": "1.0.0", "wire_release": "2.42.0"}
+FIXTURE_HOST = {"beadhive": "0.42.6", "plugin_kernel": "1.0.0", "wire_release": "2.43.0"}
 ROOT_TOKEN = "${ROOT}"
 TEXT_TOKEN = "<text>"
 #: How long one in-process channel waits before declaring the peer hung (a deadlock guard).

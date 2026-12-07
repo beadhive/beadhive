@@ -81,6 +81,46 @@ def delegate(
     return int(done.returncode)
 
 
+#: The subcommands the daemon's health gate runs (:mod:`beadhive.host_runtime_gate`).
+GATE_SUBCOMMANDS = ("ready", "confirm", "hold", "rollback")
+
+
+def run_captured(
+    home: Path,
+    subcommand: str,
+    args: Sequence[str] = (),
+    *,
+    runner: Runner | None = None,
+    timeout: float | None = None,
+) -> tuple[int, str]:
+    """Run ``bh-host-launch <subcommand> <args>`` for *home* with its output captured.
+
+    The daemon's gate calls it (it has no terminal to inherit). Returns the exit code and the
+    output, stderr first. Like :func:`delegate` it decides nothing and writes nothing itself;
+    with no program to run it returns :data:`EXIT_NO_LAUNCHER`.
+    """
+    if subcommand not in GATE_SUBCOMMANDS:
+        raise ValueError(f"not a gate bh-host-launch subcommand: {subcommand}")
+    found = reader.launcher_command(home)
+    if found is None:
+        return EXIT_NO_LAUNCHER, "no launcher and no release to run it from"
+    program, argv0 = found
+    try:
+        done = (runner or subprocess.run)(
+            [argv0, subcommand, *args],
+            executable=program,
+            env={**os.environ, "BH_HOME": str(home)},
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return EXIT_NO_LAUNCHER, f"cannot run {program}: {type(exc).__name__}: {exc}"
+    output = "\n".join(part.strip() for part in (done.stderr, done.stdout) if part and part.strip())
+    return int(done.returncode), output
+
+
 def _classification_json(home: Path, found: reader.Classification) -> dict[str, Any]:
     """What the reader saw, for a home with nothing that can run ``bh-host-launch status``."""
     return {

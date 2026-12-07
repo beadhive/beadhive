@@ -76,9 +76,10 @@ ARTIFACT_VERIFIED = False
 CONFIG_CHECK_TIMEOUT_S = 120
 #: The first release whose ``bh config validate`` has the exit-code contract (0 valid, 1 schema
 #: refusal, 75 load or transport failure; ADR Decision 13). Mirrors the Rust
-#: ``runtime::check::CONTRACT_SINCE`` (a test holds the two equal). Unset until sub-epic B ships
-#: the contract, so until then exit 1 is inconclusive, as it is before a rollback.
-CONTRACT_SINCE: str | None = None
+#: ``runtime::check::CONTRACT_SINCE`` (a test holds the two equal). 0.45.0 is the release that
+#: ships sub-epic B with ``bh config validate``'s exit codes (bh-z2526a); exit 1 from an older
+#: target stays inconclusive, as it is before a rollback.
+CONTRACT_SINCE: str | None = "0.45.0"
 
 EXIT_OK, EXIT_REFUSED = 0, 1
 
@@ -151,6 +152,8 @@ class Seams:
     disk_free: Callable[[Path], int] = lambda path: shutil.disk_usage(path).free
     clock: Callable[[], float] = time.time
     contract_since: str | None = CONTRACT_SINCE
+    # Whether this host is a frame. Conservative default: a frame, so nothing is carried.
+    frame: Callable[[], bool] = lambda: True
 
 
 def has_contract(version: str, since: str | None) -> bool:
@@ -217,6 +220,19 @@ def carried_extras(home: Path) -> list[str]:
     seal = read_seal(home, named) if named else None
     extras = (seal or {}).get("extras") or []
     return sorted({str(e) for e in extras if isinstance(e, str)})
+
+
+def carried_allow_unverified_launcher(home: Path, *, frame: Callable[[], bool]) -> bool:
+    """Whether ``current``'s seal carries ``allow_unverified_launcher: true`` and this is a
+    non-frame host (ADR Decision 1 amendment 2026-12-06; never on a frame, where the rule
+    ignores the flag anyway)."""
+    try:
+        named = reader.read_pointer(home / "current").release
+    except OSError:
+        return False
+    seal = read_seal(home, named) if named else None
+    # The host config is read only when there is something to carry.
+    return (seal or {}).get("allow_unverified_launcher") is True and not frame()
 
 
 def check_extras(extras: Sequence[str]) -> list[str]:
@@ -436,6 +452,7 @@ def stage(
                 f"(twice the size of release {previous})"
             )
     wanted_extras = check_extras([*carried_extras(home), *extras])
+    carry_allow = carried_allow_unverified_launcher(home, frame=seams.frame)
 
     with install_lock(releases, version):
         if read_seal(home, version) is not None:
@@ -461,7 +478,7 @@ def stage(
             marker.write_bytes(b"")
             _fsync_dir(releases)
         try:
-            seal = _build(home, version, seams, wanted_extras, note)
+            seal = _build(home, version, seams, wanted_extras, note, carry_allow=carry_allow)
         except BaseException:
             # Nothing half-built is left behind: the tree this stage made is removed, and with
             # it the marker (no interrupted build remains to start over).
@@ -482,6 +499,8 @@ def _build(
     seams: Seams,
     wanted_extras: list[str],
     note: Callable[[str], None],
+    *,
+    carry_allow: bool = False,
 ) -> dict[str, Any]:
     """Steps 4 to 9 of the module docstring; returns the seal it wrote."""
     directory = home / "releases" / version
@@ -557,6 +576,9 @@ def _build(
         "catalog_row": None if answer.row is None else dict(answer.row),
         "sealed_at": _timestamp(seams.clock()),
     }
+    if carry_allow:
+        # Carried from current's seal on a non-frame host, like extras (see stage()).
+        seal["allow_unverified_launcher"] = True
     write_seal(directory, seal)
     return seal
 
@@ -766,10 +788,20 @@ def host_catalog(version: str) -> CatalogAnswer:
     return CatalogAnswer(recorded, digest, {_pure_wheel_name(version): row.wheel_sha256})
 
 
+def _host_is_frame() -> bool:
+    from . import host
+
+    try:
+        return host.frame_enrolled()
+    except Exception:  # noqa: BLE001 - a host config that cannot be read counts as a frame
+        return True
+
+
 def default_seams(*, wheel: Path | None = None) -> Seams:
     return Seams(
         catalog=host_catalog,
         fetch=local_wheel(wheel) if wheel is not None else pypi_wheel(),
         installer=UvInstaller(),
         config_check=release_config_check(),
+        frame=_host_is_frame,
     )
