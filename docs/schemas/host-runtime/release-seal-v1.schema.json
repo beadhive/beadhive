@@ -44,7 +44,7 @@
     },
     "artifact_verified": {
       "type": "boolean",
-      "description": "False until per-artifact catalog rows exist; frame adoption and rollout refuse false."
+      "description": "True only when staging found the platform wheel's sha256 equal to its active per-artifact catalog row and the version's manifest row active; false otherwise. Frame adoption and rollout refuse false."
     },
     "allow_unverified_launcher": {
       "type": "boolean",
