@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from beadhive.run import run
+from harness.dolt_root import process_dolt_root
 
 skip_if_no_bd = pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed")
 
@@ -32,7 +33,11 @@ def embedded_env() -> dict[str, str]:
     Strip every shared-server control so a fixture cannot accidentally inherit a caller's
     deliberate shared-server setup or its endpoint.
     """
-    return {key: value for key, value in os.environ.items() if key not in _SHARED_SERVER_ENV}
+    env = {key: value for key, value in os.environ.items() if key not in _SHARED_SERVER_ENV}
+    # An explicit DOLT_ROOT_PATH (the per-test sandbox, or a test's own) wins; otherwise never
+    # fall back to the shared $HOME/.dolt (bh-m3bp1q).
+    env.setdefault("DOLT_ROOT_PATH", str(process_dolt_root()))
+    return env
 
 
 def env_for_repo(repo: Path) -> dict[str, str]:
