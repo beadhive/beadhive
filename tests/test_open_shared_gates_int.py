@@ -18,18 +18,25 @@ import contextlib
 import json
 import re
 import shutil
+import subprocess
+import types
 
 import pytest
 import typer
+from typer.testing import CliRunner
 
 from beadhive import (
+    bd,
+    cli,
     config_store,
     engine,
     frame_merge,
     git_linkage,
     host,
     hq_trust_profile,
+    work,
     work_logic,
+    work_review,
     write_policy,
 )
 from harness.writer_fencing import BD_EMBEDDED, Cluster
@@ -60,7 +67,9 @@ managed_repos:
     hive:
       write_policy: open
     work:
+      validate_cmd: "true"
       review_gate: human
+      integration_branch: main
       integration:
         mode: shared
       beads:
@@ -82,6 +91,7 @@ def _as_frame(cluster, frame, monkeypatch):
             m.setenv(key, value)
         m.setenv("BH_HOME", str(home))
         m.setenv("BH_CONFIG", str(config))
+        m.setenv("BH_WORKTREES", str(frame.dir / "wts"))
         m.setenv("GIT_WORKSPACE", str(cluster.root))
         m.setenv("BH_HQ_AUTHORITY_MODE", "trusted")
         m.chdir(frame.hive)
@@ -199,3 +209,177 @@ def test_review_gates_and_commit_linkage_from_two_frames_merge_on_the_writer(
         err = capsys.readouterr().err
         assert "issue_id_mode is counter" in err and "bh-xwy5x" in err
         assert _gates(_node(a), y) == []
+
+
+# ---- bh work end to end off the writer (amendments 1 and 2) ----------------------------------
+
+
+def _bh(*args: str):
+    return CliRunner().invoke(cli.app, list(args))
+
+
+def _commit(frame, bead: str, name: str, subject: str) -> str:
+    tree = frame.dir / "wts" / "frames" / frame.name / "hive" / bead
+    (tree / name).write_text(f"{name}\n")
+    subprocess.run(["git", "add", "-A"], cwd=tree, check=True)
+    subprocess.run(["git", "commit", "-qm", subject], cwd=tree, check=True)
+    out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, check=True, capture_output=True)
+    return out.stdout.decode().strip()
+
+
+def _json(frame, *args: str):
+    out = frame.bd(*args, "--json").check().stdout
+    return json.loads(out[min(i for i in (out.find("["), out.find("{")) if i >= 0) :])
+
+
+def _open_review_gates(frame, bead: str) -> list[dict]:
+    rows = _json(frame, "gate", "list", "--all", "--limit", "0")
+    return [
+        g
+        for g in rows
+        if g.get("status") == "open"
+        and bd.names_bead(g.get("description"), bead)
+        and work_logic.is_review_gate_desc(str(g.get("description") or ""))
+    ]
+
+
+def _labels(frame, bead: str) -> list[str]:
+    row = _json(frame, "show", bead)
+    return list((row[0] if isinstance(row, list) else row).get("labels") or [])
+
+
+def _state_events(frame, bead: str) -> list[str]:
+    """The review values the bead's ``bh:state-event`` comments record, oldest first."""
+    comments = _json(frame, "comments", bead)
+    return [
+        str(c["text"]).split("\n", 1)[0].split("=", 1)[1]
+        for c in comments
+        if str(c.get("text") or "").startswith("bh:state-event review=")
+    ]
+
+
+def _event_children(node, bead: str) -> list[str]:
+    return [r["id"] for r in node.query(f"SELECT id FROM issues WHERE id LIKE '{bead}.%'")]
+
+
+def _fake_review_session(monkeypatch):
+    """``bh work approve`` / ``bounce`` open a Beads API session, which an embedded fixture
+    replica cannot serve (on a real frame it needs the frame's Beads service: NEW-1). Substitute
+    the documented seam with a session whose reads and writes run through the frame's bd."""
+
+    def factory(main, entry):
+        class Session:
+            def get_issue(self, bead):
+                row = bd.json(["show", bead], main)
+                row = row[0] if isinstance(row, list) else row
+                return types.SimpleNamespace(
+                    status=row.get("status", ""),
+                    assignee=row.get("assignee", "") or "",
+                    labels=row.get("labels") or [],
+                    revision=None,
+                )
+
+            def update_issue(self, bead, request):
+                args = ["update", bead]
+                for label in request.patch.remove_labels or []:
+                    args += ["--remove-label", label]
+                assert bd.run(args, main, capture=True).returncode == 0
+
+            def add_comment(self, bead, request):
+                args = ["comments", "add", bead, request.text]
+                assert bd.run(args, main, capture=True).returncode == 0
+
+        return contextlib.nullcontext(Session())
+
+    monkeypatch.setattr(work_review, "session_factory", factory)
+
+
+def test_a_non_writer_drives_review_off_the_writer_and_the_writer_merges_it(tmp_path, monkeypatch):
+    """Rows: writer offline — ``bh work submit`` end to end; review state off the writer as a
+    label swap plus a comment event (no set-state, no child event bead); gate list / show as
+    reads (an intake-hold gate refuses claim and merge); a resubmit leaves exactly one open
+    review gate; a submit refused midway leaves no orphan open gate and says what it wrote; and
+    the writer's frame-ref merge takes the gates, labels, comments and linkage cleanly."""
+    names = ("w", "a")
+    with Cluster(tmp_path / "cluster", [(n, BD_EMBEDDED) for n in names]) as cluster:
+        w, a = (cluster[n] for n in names)
+        x, y, z = _create(w, "bead x"), _create(w, "bead y"), _create(w, "report z")
+        reason = "intake-hold: bound report"
+        w.bd("gate", "create", "--blocks", z, "--type", "human", "--reason", reason).check()
+        epoch = cluster.hq.place("w").epoch
+        writer = _node(w)
+        writer.install("w", epoch)
+        writer.provision_ident("w")
+        w.push().check()
+        _replica(a)
+        _fake_review_session(monkeypatch)
+
+        # -- the writer is offline from here on: frame a drives x through review --
+        with _as_frame(cluster, a, monkeypatch) as frame_id:
+            # gate list is a read: the intake hold is seen and refuses the claim and the merge
+            held = _bh("work", "claim", z, "--as", "dev/a")
+            assert held.exit_code != 0 and "intake-hold" in held.output, held.output
+            with pytest.raises(typer.Exit):
+                work._guard_bead_merge_gates(z, a.hive, False)
+
+            assert _bh("work", "claim", x, "--as", "dev/a").exit_code == 0
+            sha1 = _commit(a, x, "a.txt", "feat(a): frame a work")
+            submitted = _bh("work", "submit", x, "--as", "dev/a")
+            assert submitted.exit_code == 0, submitted.output
+            assert submitted.output.count("Accepted merge risk") == 1
+            [gate1] = _open_review_gates(a, x)
+            assert HASH_ID.fullmatch(gate1["id"]) and f"review {sha1[:7]}" in gate1["description"]
+            assert "review:pending" in _labels(a, x) and _state_events(a, x) == ["pending"]
+
+            bounced = _bh("work", "bounce", x, "-m", "add a test", "--as", "rev/zed")
+            assert bounced.exit_code == 0, bounced.output
+            assert "review:changes-requested" in _labels(a, x)
+            assert "review:pending" not in _labels(a, x)
+            assert _state_events(a, x) == ["pending", "changes-requested"]
+            assert _open_review_gates(a, x) == []
+
+            resumed = _bh("work", "resume", x, "--as", "dev/a")
+            assert resumed.exit_code == 0, resumed.output
+            sha2 = _commit(a, x, "b.txt", "test(a): cover frame a work")
+            resubmitted = _bh("work", "submit", x, "--as", "dev/a")
+            assert resubmitted.exit_code == 0, resubmitted.output
+            [gate2] = _open_review_gates(a, x)  # exactly one open review gate
+            assert gate2["id"] != gate1["id"] and f"review {sha2[:7]}" in gate2["description"]
+            assert _labels(a, x).count("review:pending") == 1
+            assert "review:changes-requested" not in _labels(a, x)
+            assert _state_events(a, x) == ["pending", "changes-requested", "pending"]
+            assert _event_children(_node(a), x) == []  # no set-state, no child event bead
+            linked = json.loads(_json(a, "show", x)[0]["metadata"][git_linkage.METADATA_KEY])
+            assert {sha1, sha2} <= set(linked)
+
+            # -- a submit refused midway: the review state is refused after its gate opened --
+            assert _bh("work", "claim", y, "--as", "dev/a").exit_code == 0
+            _commit(a, y, "c.txt", "feat(c): frame a work on y")
+            with monkeypatch.context() as m:
+                m.setattr(write_policy, "records_state_as_comment", lambda *_a, **_k: False)
+                refused = _bh("work", "submit", y, "--as", "dev/a")
+            assert refused.exit_code != 0
+            assert "nothing submitted" not in refused.output
+            assert "failed to set review state — not submitted" in refused.output
+            assert "resolved again — no open review gate is left" in refused.output
+            assert _open_review_gates(a, y) == []
+            assert git_linkage.read_commits(y, a.hive) == []
+            assert not any(label.startswith("review:") for label in _labels(a, y))
+
+        assert frame_id in frame_merge.list_frames(writer)
+        assert _open_review_gates(w, x) == [] and _state_events(w, x) == []
+
+        # -- the writer returns, re-prioritises x itself, then merges the frame ref --
+        w.bd("update", x, "--priority", "0").check()
+        [outcome] = frame_merge.merge_hive(
+            frame_merge.WriterContext(cluster.prefix, writer, "w"),
+            now=Clock(),
+            path=tmp_path / "frame-merge.json",
+        )
+        assert outcome.status == frame_merge.Status.MERGED, outcome.describe()
+        assert outcome.conflicts == ()
+        assert [g["id"] for g in _open_review_gates(w, x)] == [gate2["id"]]
+        assert "review:pending" in _labels(w, x)
+        assert _state_events(w, x) == ["pending", "changes-requested", "pending"]
+        assert _event_children(writer, x) == []
+        assert _row(writer, x)["priority"] == 0 and {sha1, sha2} <= set(_linked(writer, x))
