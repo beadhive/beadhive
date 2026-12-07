@@ -13,7 +13,7 @@ from beadhive_core import Gate, GateLookupFailed, GateResolveFailed, StateUpdate
 
 from .transport import BdTransport, err_line, names_bead
 
-__all__ = ["CliGateOperations", "CliStateOperations"]
+__all__ = ["CliGateOperations", "CliStateLabels", "CliStateOperations"]
 
 
 class CliGateOperations:
@@ -61,6 +61,38 @@ class CliStateOperations:
 
     def set_state(self, bead: str, dimension: str, value: str, *, reason: str, actor: str) -> None:
         args = ["set-state", bead, f"{dimension}={value}", "--reason", reason]
+        result = self._bd.run(args, self._main, actor=actor)
+        if result.returncode != 0:
+            raise StateUpdateFailed(result.returncode, err_line(result))
+
+
+class CliStateLabels:
+    """``StateLabels`` over ``bd``: the label cache and comment writes
+    :class:`beadhive_core.CommentEventStates` records a transition with when ``bd set-state``'s
+    child event bead may not be written (bh-vx6qni.4). Streamed like :class:`CliStateOperations`,
+    so a refusal reads the same."""
+
+    def __init__(self, bd: BdTransport, main: Any) -> None:
+        self._bd = bd
+        self._main = main
+
+    def labels(self, bead: str) -> list[str]:
+        data = self._bd.json(["show", bead], self._main)
+        row = data[0] if isinstance(data, list) and data else data
+        if not isinstance(row, dict):
+            raise StateUpdateFailed(1, f"could not read {bead}'s labels")
+        return [str(label) for label in row.get("labels") or ()]
+
+    def add_label(self, bead: str, label: str, *, actor: str) -> None:
+        self._write(["label", "add", bead, label], actor)
+
+    def remove_label(self, bead: str, label: str, *, actor: str) -> None:
+        self._write(["label", "remove", bead, label], actor)
+
+    def add_comment(self, bead: str, text: str, *, actor: str) -> None:
+        self._write(["comments", "add", bead, text], actor)
+
+    def _write(self, args: list[str], actor: str) -> None:
         result = self._bd.run(args, self._main, actor=actor)
         if result.returncode != 0:
             raise StateUpdateFailed(result.returncode, err_line(result))

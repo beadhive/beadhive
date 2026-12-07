@@ -1700,8 +1700,21 @@ released lease refuses, as for the guard. A review gate is a top-level bead, so 
 ids: on a hive whose `issue_id_mode` is `counter` (or unreadable) the gate is refused (bh-xwy5x).
 Everything else stays refused off the writer: any other metadata key or update field, a gate that
 is not a review gate, top-level create, and child create (until gastownhall/beads#4796).
-`bd set-state` is also refused: it records the change as a child event bead (`<bead>.N`), so
-`bh work submit` off the writer still stops at its `review=pending` state.
+
+`bd set-state` stays refused too: it records each change as a child event bead (`<bead>.N`). So
+on such a frame `bh work submit`, `approve` and `bounce` record review state without it, as a
+`review:*` label swap plus a bead comment carrying the event (`bh:state-event review=<value>`,
+then the reason, sha, actor and time). Both writes are plain `open` operations. `bh work resume`
+and `bd state` read the label; `bh work next` and the flow metrics read the comment events as
+well as the event beads. A writer frame, and every other mode, keeps `bd set-state`. (`approve`
+and `bounce` also open a Beads API session, which a frame has only while its `bh host beads`
+service runs; see [BEADS-SERVICE.md](BEADS-SERVICE.md).)
+
+`bd gate list` and `bd gate show` are reads, allowed on any host; `bd gate check` stays a write.
+They let a non-writer's claim and merge see an intake-hold gate, and let a resubmit supersede its
+previous review gate, leaving exactly one open. A submit refused after its review gate opened
+resolves that gate again and says what it wrote; commit linkage is recorded only after the
+review state.
 
 The writer's frame-ref merge takes these rows. Gates arrive as new rows under their own hash ids.
 When a frame and `main` changed different cells of one bead (the frame linked commits, the writer

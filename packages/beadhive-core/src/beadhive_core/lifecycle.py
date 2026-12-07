@@ -767,13 +767,16 @@ class LifecycleCommands:
 
     def mark_submitted(self, bead: str, sha: str, actor: str) -> None:
         """Move review to pending once the review gate is open (never before: a bead must not
-        read review=pending with nothing blocking it)."""
+        read review=pending with nothing blocking it).
+
+        A refusal says the bead was not submitted, never that nothing was written: the review
+        gate is already open by now, and the shell reports what it did with it (bh-vx6qni.4)."""
         try:
             self._states.set_state(
                 bead, REVIEW_DIMENSION, "pending", reason=f"submitted {sha}", actor=actor
             )
         except StateUpdateFailed as exc:
-            self._fail("✗ failed to set review state — nothing submitted", exc.exit_code)
+            self._fail("✗ failed to set review state — not submitted", exc.exit_code)
 
     # -- shared steps --
 

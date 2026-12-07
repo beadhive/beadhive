@@ -18,6 +18,7 @@ narration). The module is looked up at call time, so a test patching ``bd.run`` 
 
 from __future__ import annotations
 
+import datetime
 import importlib
 from pathlib import Path
 from typing import Any
@@ -56,8 +57,25 @@ def state_reads(main: Path) -> Any:
 
 
 def state_operations(main: Path) -> Any:
-    """``work.state.update`` over ``bd`` (``CliStateOperations``)."""
+    """``work.state.update`` over ``bd``: ``CliStateOperations`` (``bd set-state``), or — on a
+    non-writer frame under ``open`` + ``work.integration.mode: shared`` while another frame
+    holds the hive — ``beadhive_core.CommentEventStates`` over ``CliStateLabels``: a label swap
+    plus a comment carrying the event, since set-state's child event bead is a child create no
+    replica may write (bh-vx6qni.4; :func:`beadhive.write_policy.records_state_as_comment`)."""
+    if importlib.import_module("beadhive.write_policy").records_state_as_comment(main):
+        return importlib.import_module("beadhive_core").CommentEventStates(
+            package().CliStateLabels(transport(), main),
+            clock=_utc_now,
+            sha_of=lambda bead: importlib.import_module("beadhive.work_logic").review_sha(
+                bead, main
+            ),
+        )
     return package().CliStateOperations(transport(), main)
+
+
+def _utc_now() -> str:
+    """The event time a comment-recorded transition carries (ISO 8601, UTC)."""
+    return datetime.datetime.now(datetime.UTC).isoformat()
 
 
 def gate_operations(main: Path) -> Any:

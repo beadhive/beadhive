@@ -1103,6 +1103,20 @@ def review_gates(bead, cwd) -> tuple[list[dict], list[dict]]:
     return open_, resolved
 
 
+def review_sha(bead, cwd) -> str:
+    """The revision under review: the newest open review gate's sha, else the newest resolved
+    one's, else ``""``. Context for a comment-recorded review event (bh-vx6qni.4), whose
+    approve / bounce reason names no sha."""
+    from . import work_next
+
+    open_, resolved = review_gates(bead, cwd)
+    for gates in (open_, resolved):
+        newest = work_next.chronological_rows(gates)
+        if newest:
+            return review_gate_sha(str(newest[-1].get("description") or ""))
+    return ""
+
+
 def _gate_opened_despite_dep_refusal(bead, sha, cwd) -> bool:
     """True iff `bd gate create` opened the review gate but exited non-zero on the blocking dep.
     bd creates the gate bead BEFORE wiring the dep and refuses blocks edges onto epics ("epics
@@ -1128,7 +1142,7 @@ def _resolve_stale_review_gates(main, stale: list[dict], sha: str) -> None:
         res = bd_cli.routes(main).gate_resolve(old_id, reason=f"superseded by resubmit {sha}")
         if res.returncode != 0:
             typer.echo(
-                f"✗ failed to resolve superseded review gate {old_id} — nothing submitted",
+                f"✗ failed to resolve superseded review gate {old_id} — not submitted",
                 err=True,
             )
             raise typer.Exit(1)
@@ -1164,7 +1178,10 @@ def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bo
         return True
     g = bd_cli.routes(main).gate_create(bead, gate_type, reason, await_id=await_id)
     if g.returncode != 0 and not _gate_opened_despite_dep_refusal(bead, sha, main):
-        typer.echo("✗ failed to open review gate — nothing submitted", err=True)
+        # Honest about what was written (bh-vx6qni.4): only the superseded gates, if any.
+        superseded = ", ".join(str(g.get("id") or "?") for g in stale)
+        written = f"; superseded review gate(s) {superseded} stay resolved" if stale else ""
+        typer.echo(f"✗ failed to open review gate — not submitted{written}", err=True)
         raise typer.Exit(1)
     if g.returncode != 0:
         typer.echo(

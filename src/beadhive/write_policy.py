@@ -407,13 +407,50 @@ def shared_mode(write: OpenWrite, cfg=None) -> bool:
     """Whether `write`'s hive runs ``work.integration.mode: shared`` under its ``open`` policy
     (:mod:`beadhive.integration_mode`), so :data:`SHARED_OPERATIONS` are allowed too. ``False``
     when the mode cannot be resolved: ``local``, refused as before."""
+    return _shared_active(write.policy, write.entry, cfg)
+
+
+def _shared_active(policy: EffectivePolicy, entry, cfg=None) -> bool:
     try:
         mode = importlib.import_module("beadhive.integration_mode").for_entry(
-            write.entry or {}, cfg=_safe_cfg() if cfg is None else cfg
+            entry or {}, cfg=_safe_cfg() if cfg is None else cfg
         )
     except Exception:  # noqa: BLE001 - an unresolvable mode is local
         return False
-    return mode.active(write.policy)
+    return mode.active(policy)
+
+
+def runs_shared(hive_dir, cfg=None) -> bool:
+    """Whether the hive at `hive_dir` runs ``open`` + ``work.integration.mode: shared`` here,
+    whichever frame writes it: the only hives on which a transition can have been recorded as a
+    comment event (:func:`records_state_as_comment`), so the only ones whose event readers read
+    comments too. ``False`` when the hive or its policy cannot be resolved."""
+    try:
+        cfg = _config().load() if cfg is None else cfg
+        entry = importlib.import_module("beadhive.registry").entry_for_dir(cfg, Path(hive_dir))
+        if not entry or not entry.get("prefix"):
+            return False
+        policy = for_entry(entry, cfg=cfg, hive_dir=hive_dir)
+    except Exception:  # noqa: BLE001 - unresolvable: no comment events to read
+        return False
+    return policy.open and _shared_active(policy, entry, cfg)
+
+
+def records_state_as_comment(hive_dir, cfg=None) -> bool:
+    """Whether a state transition on `hive_dir` is recorded as a label swap plus a comment
+    event instead of ``bd set-state`` (bh-vx6qni.4, amendment 1): this host is not the hive's
+    writer, the hive runs ``open`` + ``work.integration.mode: shared``, and another frame holds
+    it. ``bd set-state`` writes its event as a child event bead, a child create no replica may
+    make (gastownhall/beads#4796); the label and the comment are allowed :data:`OPEN_OPERATIONS`.
+
+    ``False`` everywhere else (a writer, another mode or policy, a missing or released lease, a
+    fence that cannot be read): set-state exactly as before, whose write the open decision then
+    allows or refuses as it always has."""
+    try:
+        write = open_write(hive_dir, cfg)
+    except Exception:  # noqa: BLE001 - an unreadable fence: set-state, refused by the guard
+        return False
+    return write is not None and write.where.held_elsewhere and shared_mode(write, cfg)
 
 
 # ---- the allowed operations -----------------------------------------------------------------

@@ -428,6 +428,10 @@ class CliRoutes:
     def comments(self, bead: str) -> Any:
         return self._bd.run(["comments", bead], self._cwd)
 
+    def comment_rows(self, bead: str) -> Any:
+        """``bd comments <bead> --json``'s rows, or ``None`` when the read failed."""
+        return self._bd.json(["comments", bead], self._cwd)
+
     def comment_add(self, bead: str, body: str, *, actor: str = "") -> Any:
         return self._bd.run(["comments", "add", bead, body], self._cwd, actor=actor)
 
