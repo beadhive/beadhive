@@ -767,6 +767,8 @@ jobs:
   # The subject is the PURE wheel only (the catalog takes that one from PyPI): the platform wheels
   # carry the same `beadhive/` bytes, so the same measured digest, and the shim's own files are
   # covered by attest-artifacts' build provenance. No v2 predicate (decision recorded in ADR A12).
+  # The catalog's per-artifact rows take each published file's sha256 from that build provenance,
+  # so keep attest-artifacts signing every wheel and the sdist (A12 amendment, bh-crgwa7).
   attest:
     needs: [build, publish]
     if: startsWith(github.ref, 'refs/tags/v')

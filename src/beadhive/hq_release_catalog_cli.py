@@ -123,8 +123,8 @@ def release_catalog_cmd(
 
     artifacts [VERSION]: list the per-artifact rows (version, kind, target, sha256, status).
 
-    On an ``hq.route: api`` host, import and verify go through hq-service (import is signed with
-    the key named by $BH_HQ_OPERATOR_KEY); revoke and provision are not routed there.
+    On an ``hq.route: api`` host, import, verify and artifacts go through hq-service (import is
+    signed with the key named by $BH_HQ_OPERATOR_KEY); revoke and provision are not routed there.
 
     provision: one-time, idempotent creation of the empty catalog table, run with the SERVER-LOCAL
     administrative operator settings (authority_writer with CREATE; not the catalog writer)."""
