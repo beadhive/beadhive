@@ -1282,8 +1282,11 @@ an enum or const records the floor of each widened value in `fleet_reader_guard.
 a publish that sets such a value over a different one (or onto an absent key) is checked against
 the readers like a new key, in the fleet form (`--scope fleet`) and the per-hive override form
 (`hives.<id>.<key>`), and is refused or warned about by the same `BH_FLEET_READER_GUARD` mode.
-Today the only entry is `hq.admission_policy: open`, which needs **0.45.0**; `manual` has no
-floor, and rewriting the value already in the document reads no readers. The other fleet writers
+Today the only entries are `hq.admission_policy: open` and `hq.admission_policy: null` (the
+schema default; v0.44.4 rejects it, so the `{"admission_policy": null}` mapping form is floored),
+both **0.45.0**; `manual` has no floor, and rewriting the value already in the document reads no
+readers. Keys inside `managed_repos[]` entries (`project_id`, `hive.*`) are floored too, whether set
+with `--json` or moved by `bh config split`. The other fleet writers
 that bypass `bh config set` are covered in [HOST-RUNTIME.md](HOST-RUNTIME.md) (fleet config writers).
 
 **Switch freeze (host runtime ADR Decision 12):** a key new to the fleet document, or a value with a

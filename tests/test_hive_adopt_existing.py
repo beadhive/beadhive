@@ -512,3 +512,45 @@ def test_new_project_id_meets_the_fleet_reader_guard(world, monkeypatch, capsys)
     guard.guard_new_project_id(cfg, "github", "acme", "widget", "nvhack", "")
     monkeypatch.setattr(registry, "find_entry", lambda *a: {"project_id": "pid-1"})
     guard.guard_new_project_id(cfg, "github", "acme", "widget", "nvhack", "pid-1")
+
+
+def _stale_fleet(monkeypatch):
+    from beadhive import fleet_reader_guard as guard
+
+    monkeypatch.setattr(guard, "local_readers", lambda: [("frame f1", "0.44.4")])
+    monkeypatch.setattr(registry, "registry_scope", lambda: config.SCOPE_FLEET)
+
+
+def test_hive_add_refusal_registers_nothing(world, monkeypatch, capsys):
+    """bh-q2tud6 wiring: `hive add` runs guard_new_project_id before `register`."""
+    _enable(world)
+    _stale_fleet(monkeypatch)
+    monkeypatch.setattr(store_identity, "resolve", lambda *a, **k: _identity())
+    monkeypatch.setattr(registry, "register", lambda *a, **k: pytest.fail("registered"))
+    with pytest.raises(typer.Exit):
+        hive.add("github/acme/widget", kind="personal")
+    assert "project_id needs readers on 0.45.0" in capsys.readouterr().err
+    assert _entry() is None
+
+
+def test_onboard_register_refusal_registers_nothing(world, monkeypatch, capsys):
+    """bh-q2tud6 wiring: `_act_register` runs guard_new_project_id before `register`."""
+    _enable(world)
+    _stale_fleet(monkeypatch)
+    monkeypatch.setattr(registry, "register", lambda *a, **k: pytest.fail("registered"))
+    ctx = onboard.Ctx(
+        hive="github/acme/widget",
+        target="/x",
+        provider="github",
+        org="acme",
+        repo="widget",
+        prefix="nvhack",
+        kind="personal",
+        project_id="pid-1",
+        reconfigure=True,
+        cfg=config.load(),
+    )
+    with pytest.raises(typer.Exit):
+        onboard._act_register(ctx)
+    assert "project_id needs readers on 0.45.0" in capsys.readouterr().err
+    assert _entry() is None

@@ -734,8 +734,10 @@ called the guard. Each other writer, audited:
   clear.
 - `config_split_migration.py` ~:155 (`bh config split`): moves host-file leaves into the fleet
   document, which can introduce a key or value, so it now runs each moved key through the guard
-  before the first write (a dry run is not guarded: it writes nothing).
- is `held`, `rollback-refused`.** Then a host-partition write is allowed only
+  before the first write, walking `managed_repos[]` entries so `project_id`, `hive.*` and any other
+  floored key or value inside an entry is checked (a dry run is not guarded: it writes nothing).
+  `bh config set managed_repos '[...]' --json --scope fleet` walks entries the same way.
+**The one exception is `held`, `rollback-refused`.** Then a host-partition write is allowed only
 if `releases/<from>/bin/bh config validate` exits **0** on the resulting config: the candidate is
 written to a temporary file beside the host config, checked with `BH_CONFIG` naming it (bounded by
 120 s), and removed. Any other exit (1, 75, 70), a signal, a timeout or an unsealed `from` refuses,

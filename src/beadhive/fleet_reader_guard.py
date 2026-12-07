@@ -63,12 +63,14 @@ KEY_MIN_READER: dict[str, str] = {
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key
-#: then value. Derived from the config schema: ``git diff v0.44.4 HEAD`` of
-#: ``config-v1.schema.json`` removes exactly one constraint on an existing key,
-#: ``hq.admission_policy`` ``const: manual`` -> ``enum: [manual, open]`` (bh-sfp9o.4); that is the
-#: only enum/const widening. Add an entry with every enum member or const that a release widens.
-VALUE_MIN_READER: dict[str, dict[str, str]] = {
-    "hq.admission_policy": {"open": "0.45.0"},
+#: then value (``None`` is the null value). Derived from the config schema: ``git diff v0.44.4
+#: HEAD`` of ``config-v1.schema.json`` removes exactly one constraint on an existing key,
+#: ``hq.admission_policy`` ``const: manual`` -> ``anyOf[enum [manual, open], null]``
+#: (bh-sfp9o.4), so both ``open`` and null are new to older readers; that is the only widening.
+#: Add an entry with every value a release widens (``tests/test_fleet_reader_guard.py`` diffs the
+#: schema against a pinned v0.44.4 copy and fails when one is missing).
+VALUE_MIN_READER: dict[str, dict[str | None, str]] = {
+    "hq.admission_policy": {"open": "0.45.0", None: "0.45.0"},
 }
 
 Reader = tuple[str, str | None]
@@ -145,8 +147,8 @@ def minimum_for(key: str) -> str | None:
 
 def value_minimum_for(key: str, value) -> str | None:
     """The recorded minimum reader of ``value`` for ``key`` (longest matching prefix), if any."""
-    if not isinstance(value, str):
-        return None
+    if value is not None and not isinstance(value, str):
+        return None  # a list, mapping, number or bool: no recorded floor
     parts = key.split(".")
     for end in range(len(parts), 0, -1):
         found = VALUE_MIN_READER.get(".".join(parts[:end]), {}).get(value)
@@ -315,17 +317,27 @@ def check(
 
 
 def _leaves(dotted: str, value) -> list[tuple[str, object]]:
-    """``(dotted, value)`` and, for a mapping value, every leaf under it."""
-    if not isinstance(value, Mapping) or not value:
-        return [(dotted, value)]
+    """``(dotted, value)`` and, for a mapping value, every leaf under it. A list is walked entry
+    by entry (``managed_repos[].project_id``) when its entries are mappings, so a key inside a
+    list entry is seen too."""
     leaves: list[tuple[str, object]] = []
-    for name, child in value.items():
-        leaves.extend(_leaves(f"{dotted}.{name}", child))
-    return leaves
+    if isinstance(value, Mapping) and value:
+        for name, child in value.items():
+            leaves.extend(_leaves(f"{dotted}.{name}", child))
+        return leaves
+    if isinstance(value, list) and any(isinstance(item, Mapping) and item for item in value):
+        for item in value:
+            leaves.extend(_leaves(f"{dotted}[]", item))
+        return leaves
+    return [(dotted, value)]
 
 
 def _schema_key(dotted: str) -> str:
-    """A per-hive override ``hives.<id>.<key>`` is read as ``<key>``."""
+    """A per-hive override ``hives.<id>.<key>``, or a ``managed_repos[].<key>`` entry key, is read
+    as ``<key>``."""
+    head, sep, tail = dotted.partition("[].")
+    if sep and "." not in head:
+        return tail
     parts = dotted.split(".")
     return ".".join(parts[2:]) if len(parts) > 2 and parts[0] == "hives" else dotted
 
@@ -346,30 +358,36 @@ def preflight(
     written one: a widened value is checked like a new key. Readers are read once."""
     if mode(environ) == "off":
         return None, []
-    new: list[tuple[str, str | None]] = []  # (key, value-floor minimum or None for a new key)
+    new: list[
+        tuple[str, object, str | None]
+    ] = []  # (key, value-floor minimum or None for a new key)
     for key, leaf in _leaves(dotted, value):
         floor = value_minimum_for(_schema_key(key), leaf)
-        if not exists(key):
+        if "[]" in key:
+            # A list entry key has no dotted address, so it is never "already present"; only a
+            # key or value with a recorded floor is checked (an ordinary entry key is not new).
+            if floor is not None or minimum_for(_schema_key(key)) is not None:
+                new.append((key, leaf, floor))
+        elif not exists(key):
             # A key with value floors has existed for older readers (``hq.admission_policy``
             # since 0.21.0): only its floored values are new to them.
             if floor is not None or not _has_value_floor(_schema_key(key)):
-                new.append((key, floor))
+                new.append((key, leaf, floor))
         elif floor is not None and (current is None or current(key) != leaf):
-            new.append((key, floor))
+            new.append((key, leaf, floor))
     if not new:
         return None, []
     refusal, warnings = switch_refusal(switches(), environ=environ)
     if refusal is not None:
         return refusal, warnings
     listed = [*local_readers(), *fleet_readers()]
-    leaf_values = dict(_leaves(dotted, value))
-    for key, floor in new:
+    for key, leaf, floor in new:
         verdict = check(
             _schema_key(key),
             readers=lambda: listed,
             environ=environ,
             minimum=floor,
-            what=f"{_schema_key(key)}: {leaf_values[key]}" if floor else None,
+            what=f"{_schema_key(key)}: {'null' if leaf is None else leaf}" if floor else None,
         )
         warnings.extend(verdict.warnings)
         if verdict.refusal is not None:

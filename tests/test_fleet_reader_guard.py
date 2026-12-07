@@ -333,8 +333,8 @@ def _manual_now(key):
     return "manual"
 
 
-@pytest.mark.parametrize("key", ["hq.admission_policy", "hives.bh.hq.admission_policy"])
-def test_open_over_existing_manual_is_refused_below_the_floor(monkeypatch, key):
+def test_open_over_existing_manual_is_refused_below_the_floor(monkeypatch):
+    key = "hq.admission_policy"  # fleet-only: a managed_repos entry has no hq override
     _value_env(monkeypatch, _OLD_READERS)
     refusal, _ = guard.preflight(key, "open", exists=lambda _k: True, current=_manual_now)
     assert refusal is not None
@@ -424,11 +424,132 @@ def test_cli_preflight_value_floor_reads_the_current_value(monkeypatch, capsys):
     cli._fleet_reader_preflight("hq.admission_policy", "open", False, "fleet")
 
 
-def test_value_floors_follow_the_schema_widening():
-    """The only enum/const widening between v0.44.4 and this schema is hq.admission_policy."""
-    assert guard.VALUE_MIN_READER == {"hq.admission_policy": {"open": "0.45.0"}}
+def _accepted(schema: dict, root: dict, path: str, seen: frozenset, out: dict, info=None) -> None:
+    """Fold every property path of ``schema`` into ``out[path] = {"types", "values"}``: the JSON
+    types it accepts and its const/enum values (``None`` when unconstrained), through $ref and
+    anyOf. ``managed_repos[]`` entry keys are reported without the list prefix, like the guard."""
+    if "$ref" in schema:
+        name = schema["$ref"].split("/")[-1]
+        if (path, name) in seen:
+            return
+        _accepted(root["$defs"][name], root, path, seen | {(path, name)}, out, info)
+        return
+    here = out.setdefault(path, {"types": set(), "values": None})
+    for branch in schema.get("anyOf", []):
+        _accepted(branch, root, path, seen, out, info)
+    if "type" in schema:
+        kinds = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        here["types"].update(kinds)
+    for key in ("const", "enum"):
+        if key in schema:
+            vals = {schema[key]} if key == "const" else set(schema[key])
+            here["values"] = (here["values"] or set()) | vals
+    for name, child in (schema.get("properties") or {}).items():
+        _accepted(child, root, f"{path}.{name}" if path else name, seen, out, info)
+    if isinstance(schema.get("items"), dict) and path == "managed_repos":
+        _accepted(schema["items"], root, "", seen, out, info)
+
+
+def _fold(schema: dict) -> dict:
+    out: dict = {}
+    _accepted(schema, schema, "", frozenset(), out)
+    out.pop("", None)
+    return out
+
+
+def test_every_widened_value_and_new_key_has_a_floor():
+    """bh-q2tud6: diff the fleet config schema against a pinned v0.44.4 copy. An existing key
+    that now accepts a value or type it did not (an enum member, null) needs a VALUE_MIN_READER
+    entry for it; a key v0.44.4 did not have needs a KEY_MIN_READER floor (or a floored
+    ancestor)."""
+    import json
+    from pathlib import Path
+
+    from beadhive import config_partition
+
+    root = Path(__file__).parent
+    old = _fold(json.loads((root / "fixtures/config-schema-v0.44.4.json").read_text()))
+    new_schema = json.loads(
+        (
+            root.parent / "src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json"
+        ).read_text()
+    )
+    new = _fold(new_schema)
+    missing = []
+    for path, now in sorted(new.items()):
+        if config_partition.partition_of(path) == config_partition.HOST:
+            continue
+        before = old.get(path)
+        if before is None:
+            if guard.minimum_for(path) is None:
+                missing.append(f"new key {path}")
+            continue
+        if before["values"] is not None:
+            added = (now["values"] or set()) - before["values"]
+            if now["values"] is None:
+                added = {"<unconstrained>"}
+        else:
+            added = set()
+        if "null" in now["types"] and "null" not in before["types"] and before["values"] is None:
+            added = added | {None}
+        if (
+            before["values"] is not None
+            and "null" in now["types"]
+            and "null" not in before["types"]
+        ):
+            added = added | {None}
+        for value in added:
+            if value == "<unconstrained>":
+                missing.append(f"{path} lost its value constraint")
+            elif guard.value_minimum_for(path, value) is None:
+                missing.append(f"widened value {path}: {value!r}")
+    assert not missing, f"no minimum-reader floor recorded for: {missing}"
+
+
+def test_value_floor_covers_null_and_the_mapping_form(monkeypatch):
+    assert guard.value_minimum_for("hq.admission_policy", None) == "0.45.0"
     assert guard.value_minimum_for("hq.admission_policy", "manual") is None
     assert guard.value_minimum_for("hq.admission_policy", True) is None
+    assert guard.value_minimum_for("hq.admission_policy", ["open"]) is None
+    _value_env(monkeypatch, _OLD_READERS)
+    for exists in (lambda _k: False, lambda _k: True):  # absent, and present over manual
+        refusal, _ = guard.preflight(
+            "hq", {"admission_policy": None}, exists=exists, current=_manual_now
+        )
+        assert refusal is not None and "hq.admission_policy: null" in refusal
+    # null over an existing null is not a change.
+    assert guard.preflight(
+        "hq", {"admission_policy": None}, exists=lambda _k: True, current=lambda _k: None
+    ) == (None, [])
+
+
+def test_keys_inside_list_entries_are_floored(monkeypatch):
+    _value_env(monkeypatch, _OLD_READERS)
+    entries = [{"prefix": "wid", "project_id": "pid-1", "hive": {"write_policy": "open"}}]
+    refusal, _ = guard.preflight("managed_repos", entries)
+    assert refusal is not None and "project_id needs readers on 0.45.0" in refusal
+    only_hive = [{"prefix": "wid", "hive": {"write_policy": "open"}}]
+    refusal, _ = guard.preflight("managed_repos", only_hive)
+    assert refusal is not None and "hive.write_policy" in refusal
+    # Ordinary entry keys are neither new nor floored: nothing is read.
+    monkeypatch.setattr(guard, "fleet_readers", lambda: pytest.fail("nothing floored"))
+    assert guard.preflight("managed_repos", [{"prefix": "wid", "kind": "personal"}]) == (None, [])
+    assert guard.preflight("managed_repos", [], exists=lambda _k: True) == (None, [])
+    assert guard._schema_key("managed_repos[].hive.write_policy") == "hive.write_policy"
+    assert guard._schema_key("hives.bh.work.x") == "work.x"
+
+
+def test_cli_set_of_managed_repos_json_is_guarded(monkeypatch, capsys):
+    import typer
+
+    from beadhive import cli
+
+    _value_env(monkeypatch, _OLD_READERS)
+    monkeypatch.setattr(cli, "_fleet_key_exists", lambda _key: True)
+    raw = '[{"prefix": "wid", "project_id": "pid-1"}]'
+    with pytest.raises(typer.Exit):
+        cli._fleet_reader_preflight("managed_repos", raw, True, "fleet")
+    assert "project_id needs readers on 0.45.0" in capsys.readouterr().err
 
 
 def test_unrecorded_rollback_has_its_own_advice(tmp_path):

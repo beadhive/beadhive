@@ -271,3 +271,25 @@ def test_split_refuses_a_fleet_key_a_stale_reader_would_reject(bh_home, monkeypa
     assert host.read_text() == before and not _backup_path(bh_home).exists()
     # Dry-run writes nothing and so is not refused.
     config_split_migration.split_flat_config(dry_run=True)
+
+
+def test_split_refuses_floored_keys_inside_managed_repos_entries(bh_home, monkeypatch, capsys):
+    """bh-q2tud6: list entries are walked, so project_id / hive inside managed_repos[] meet the
+    guard (the host file carries them when there was no fleet document at register time)."""
+    import typer
+
+    from beadhive import fleet_reader_guard as guard
+
+    monkeypatch.setattr(guard, "local_readers", lambda: [("frame f1", "0.44.4")])
+    host = bh_home / "config.yaml"
+    host.write_text(
+        FLAT_YAML.replace(
+            "managed_repos: []",
+            "managed_repos:\n- {provider: github, org: acme, repo: w, prefix: wid, kind: personal,"
+            " project_id: pid-1}",
+        )
+    )
+    with pytest.raises(typer.Exit):
+        config_split_migration.split_flat_config()
+    assert "project_id needs readers on 0.45.0" in capsys.readouterr().err
+    assert not _backup_path(bh_home).exists()
