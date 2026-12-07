@@ -66,6 +66,7 @@ def _bump(repo: Path, version: str = "0.1.1") -> str:
     """Stand in for `cz bump`: the release's own bump/changelog commit plus its local tag."""
     (repo / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
     (repo / "CHANGELOG.md").write_text(f"## {version}\n")
+    (repo / "uv.lock").write_text(f"# lock {version}\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", f"bump: version {version}")
     _git(repo, "tag", f"v{version}")
@@ -153,7 +154,9 @@ def test_not_shared_a_hive_ahead_and_behind_origin_is_unchanged_and_fetches_noth
     _commit(frames["other"], "b.txt", "feat: pushed by someone else")
     _git(frames["other"], "push", "-q", "origin", "main")
 
-    verdict = release_origin.check(frames["cfg"], frames["entry"])
+    verdict = release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    )
 
     assert verdict.ok and not verdict.shared
     assert frames["state"]["fetches"] == 0
@@ -178,7 +181,9 @@ def test_shared_a_failed_fetch_refuses_and_pushes_nothing(frames):
     _git(frames["repo"], "remote", "set-url", "origin", str(frames["remote"]) + "-missing")
     before = _remote_main(frames)
 
-    verdict = release_origin.check(frames["cfg"], frames["entry"])
+    verdict = release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    )
     res = _preflight_cli(frames["seed"])
 
     assert not verdict.ok and "cannot verify origin/main" in verdict.detail
@@ -190,7 +195,9 @@ def test_shared_a_failed_fetch_refuses_and_pushes_nothing(frames):
 def test_shared_upstream_remote_is_refused_like_the_land(frames, monkeypatch):
     """The one remote helper's `upstream` refusal applies to the release too."""
     monkeypatch.setattr(worktree, "shared_remote", lambda cfg, entry: "upstream")
-    verdict = release_origin.check(frames["cfg"], frames["entry"])
+    verdict = release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    )
     assert not verdict.ok and "pull-only" in verdict.detail
 
 
@@ -199,7 +206,9 @@ def test_shared_upstream_remote_is_refused_like_the_land(frames, monkeypatch):
 
 def test_shared_equal_proceeds_then_one_atomic_push_lands_only_the_bump_and_the_tag(frames):
     repo = frames["repo"]
-    assert release_origin.check(frames["cfg"], frames["entry"]).ok
+    assert release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    ).ok
     validation_ledger.record(frames["entry"], frames["seed"], GATE_CMD, 0)
     assert _preflight_cli(frames["seed"]).exit_code == 0
     before = _remote_main(frames)
@@ -218,7 +227,9 @@ def test_shared_equal_proceeds_then_one_atomic_push_lands_only_the_bump_and_the_
 def test_shared_local_ahead_by_only_the_bump_commit_still_proceeds(frames):
     """A re-run after a failed push: the local tip is origin plus the release's own bump."""
     _bump(frames["repo"])
-    verdict = release_origin.check(frames["cfg"], frames["entry"])
+    verdict = release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    )
     assert verdict.ok and "bump commit" in verdict.detail
 
 
@@ -229,7 +240,9 @@ def test_shared_origin_ahead_refuses_naming_the_fix(frames):
     new = _commit(frames["other"], "b.txt", "feat: another frame's land")
     _git(frames["other"], "push", "-q", "origin", "main")
 
-    verdict = release_origin.check(frames["cfg"], frames["entry"])
+    verdict = release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    )
     res = _preflight_cli(frames["seed"])
 
     assert not verdict.ok
@@ -247,7 +260,9 @@ def test_shared_origin_ahead_the_old_verdict_does_not_cover_the_new_tip(frames):
     validation_ledger.record(frames["entry"], old, GATE_CMD, 0)
     new = _commit(frames["other"], "b.txt", "feat: another frame's land")
     _git(frames["other"], "push", "-q", "origin", "main")
-    assert not release_origin.check(frames["cfg"], frames["entry"]).ok
+    assert not release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    ).ok
 
     _git(frames["repo"], "merge", "-q", "--ff-only", "origin/main")
 
@@ -268,7 +283,9 @@ def test_shared_diverged_refuses_naming_the_fix(frames):
     _commit(frames["other"], "b.txt", "feat: another frame's land")
     _git(frames["other"], "push", "-q", "origin", "main")
 
-    verdict = release_origin.check(frames["cfg"], frames["entry"])
+    verdict = release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    )
 
     assert not verdict.ok and "diverged" in verdict.detail
     assert "land the local commits through `bh work`" in verdict.detail
@@ -282,7 +299,9 @@ def test_shared_local_ahead_by_non_bump_commits_refuses(frames):
     landed = _commit(frames["repo"], "a.txt", "feat: landed locally, never pushed")
     _bump(frames["repo"])
 
-    verdict = release_origin.check(frames["cfg"], frames["entry"])
+    verdict = release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    )
     res = _preflight_cli("HEAD")
 
     assert not verdict.ok and landed[:12] in verdict.detail
@@ -294,14 +313,18 @@ def test_a_bump_subject_touching_other_files_is_not_a_bump_commit(frames):
     (frames["repo"] / "src.py").write_text("x = 1\n")
     _git(frames["repo"], "add", "-A")
     _git(frames["repo"], "commit", "-qm", "bump: version 9.9.9 (but also code)")
-    assert not release_origin.check(frames["cfg"], frames["entry"]).ok
+    assert not release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    ).ok
 
 
 # ---- row: shared, origin moves between the preflight and the push ----------------------------
 
 
 def test_shared_origin_moving_before_the_push_rejects_the_atomic_push_and_pushes_nothing(frames):
-    assert release_origin.check(frames["cfg"], frames["entry"]).ok  # equal at preflight
+    assert release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    ).ok  # equal at preflight
     bump = _bump(frames["repo"])
     moved = _commit(frames["other"], "b.txt", "feat: another frame's land")
     _git(frames["other"], "push", "-q", "origin", "main")
@@ -314,6 +337,118 @@ def test_shared_origin_moving_before_the_push_rejects_the_atomic_push_and_pushes
     assert _remote_main(frames) == moved and _remote_main(frames) != bump
     assert _remote_tags(frames) == ""  # the tag did not ride alone
     assert _git(frames["repo"], "tag", "--list") == "v0.1.1"  # the bump is still local
+
+
+def test_two_bump_commits_or_a_bump_that_is_not_at_the_tip_are_not_the_release_bump(frames):
+    repo = frames["repo"]
+    _bump(repo, "0.1.1")
+    assert release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    ).ok  # one tip bump: fine
+    _bump(repo, "0.1.2")  # a second bump commit: only ONE is the release's own
+    two = release_origin.check(frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok)
+    assert not two.ok and "bump: version 0.1.1" in two.detail
+
+    _git(repo, "reset", "-q", "--hard", frames["seed"])
+    _git(repo, "tag", "-d", "v0.1.1", "v0.1.2")
+    _bump(repo, "0.1.1")
+    _commit(repo, "late.txt", "feat: after the bump")
+    late = release_origin.check(frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok)
+    assert not late.ok and "bump: version 0.1.1" in late.detail
+
+
+def test_a_loose_bump_prefix_or_missing_release_files_is_not_a_bump_commit(frames):
+    repo = frames["repo"]
+    (repo / "pyproject.toml").write_text("x\n")
+    (repo / "CHANGELOG.md").write_text("x\n")
+    (repo / "uv.lock").write_text("x\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "bump-the-world: not a release")
+    assert not release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    ).ok
+    _git(repo, "reset", "-q", "--hard", frames["seed"])
+    (repo / "CHANGELOG.md").write_text("only the changelog\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "bump: version 1.0.0")
+    assert not release_origin.check(
+        frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
+    ).ok  # not a full bump
+
+
+def test_shared_a_push_remote_that_differs_from_the_checked_one_is_refused(frames):
+    other = release_origin.check(
+        frames["cfg"], frames["entry"], "fork", paths_ok=release._release_paths_ok
+    )
+    same = release_origin.check(
+        frames["cfg"], frames["entry"], "origin", paths_ok=release._release_paths_ok
+    )
+    assert not other.ok and "'fork'" in other.detail and "work.push_remote" in other.detail
+    assert frames["state"]["fetches"] == 1  # refused before fetching; only `same` fetched
+    assert same.ok
+    assert "_release-origin remote" in (ROOT / "justfile").read_text()
+
+
+def test_release_origin_script_passes_the_push_remote(frames, monkeypatch):
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "release_origin_check", ROOT / "scripts" / "release_origin_check.py"
+    )
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(sys, "argv", ["x", "mr", "fork"])
+    assert script.main() == 1
+    monkeypatch.setattr(sys, "argv", ["x", "mr", "origin"])
+    assert script.main() == 0
+
+
+def test_an_unresolvable_hive_or_config_proceeds_as_not_shared_and_fetches_nothing(
+    frames, monkeypatch
+):
+    def boom(*a, **k):
+        raise RuntimeError("no config")
+
+    monkeypatch.setattr(release.config, "load", boom)
+    verdict = release.origin_verdict("mr")
+    assert verdict.ok and not verdict.shared and frames["state"]["fetches"] == 0
+
+    monkeypatch.setattr(release.config, "load", lambda *a, **k: frames["cfg"])
+    unknown = release.origin_verdict("no-such-hive")
+    assert unknown.ok and not unknown.shared and frames["state"]["fetches"] == 0
+
+
+def test_a_failed_untagged_push_fetches_nothing_and_keeps_the_old_explanations(frames):
+    """S1: a plain `just push` (no tag) that fails must not fetch (refs/remotes/origin/main and
+    FETCH_HEAD stay as they were) and must not print release-only advice; the old 'git exited N'
+    explanation stays reachable."""
+    repo = frames["repo"]
+    tracking = "refs/remotes/origin/main"
+    before = _git(repo, "rev-parse", tracking)
+    _commit(frames["other"], "b.txt", "feat: another frame's land")
+    _git(frames["other"], "push", "-q", "origin", "main")
+    _commit(repo, "c.txt", "feat: local only")
+    fetch_head = repo / ".git" / "FETCH_HEAD"
+    fetch_head_before = fetch_head.read_text() if fetch_head.exists() else None
+
+    res = _push_script(frames, "origin", "main")
+
+    assert res.returncode != 0
+    assert _git(repo, "rev-parse", tracking) == before  # nothing fetched
+    assert (fetch_head.read_text() if fetch_head.exists() else None) == fetch_head_before
+    assert "THE PUSH DID NOT LAND" in res.stderr and "git exited" in res.stderr
+    for release_only in ("NON-FAST-FORWARD", "atomic", "bh release recover"):
+        assert release_only not in res.stderr.replace("--atomic", "")
+
+
+def test_a_moved_remote_message_does_not_contradict_itself(frames):
+    _bump(frames["repo"])
+    _commit(frames["other"], "b.txt", "feat: another frame's land")
+    _git(frames["other"], "push", "-q", "origin", "main")
+    res = _push_script(frames, "origin", "main", "v0.1.1")
+    assert "is still at" not in res.stderr
+    assert "was at" in res.stderr and "is now at" in res.stderr
 
 
 def test_the_push_never_forces_or_retries():

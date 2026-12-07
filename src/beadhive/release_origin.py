@@ -13,7 +13,7 @@ ok         equal                                           proceed
 ok         origin ahead (local is an ancestor)             refuse: fast-forward, re-attest
 ok         diverged                                        refuse: land local commits first
 ok         local ahead by non-bump commits                 refuse: land through the shared path
-ok         local ahead by bump/changelog commits only      proceed (a re-run after a failed push)
+ok         local ahead by ONE tip bump commit only         proceed (a re-run after a failed push)
 =========  ==============================================  =================================
 
 A hive NOT in shared mode is untouched: nothing is fetched and the hold-main flow (local ahead of
@@ -30,15 +30,11 @@ force, so a moved origin rejects the whole push as non-fast-forward and nothing 
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import config_work_settings, registry
-
-#: The files a release's bump/changelog commit may touch (as ``release._RELEASE_METADATA_PATHS``).
-_BUMP_PATHS = frozenset(
-    {"CHANGELOG.md", "pyproject.toml", "uv.lock", "server.json", "Cargo.toml", "Cargo.lock"}
-)
 
 PROCEED, REFUSE = "proceed", "refuse"
 
@@ -67,27 +63,53 @@ def _is_ancestor(main: Path, ancestor: str, descendant: str) -> bool:
     return _git(main, "merge-base", "--is-ancestor", ancestor, descendant).returncode == 0
 
 
-def _non_bump_commits(main: Path, base: str, tip: str) -> list[str]:
+def _non_bump_commits(
+    main: Path, base: str, tip: str, paths_ok: Callable[[set[str], bool], bool]
+) -> list[str]:
     """Short ``sha subject`` lines for the commits in ``base..tip`` that are not the release's
-    own bump/changelog commit (a ``bump:`` subject touching only release metadata files)."""
-    log = _git(main, "rev-list", "--reverse", f"{base}..{tip}")
+    own bump commit. At most ONE bump commit is allowed and only at the tip: a ``bump: version ``
+    subject touching exactly the files ``paths_ok`` (:func:`beadhive.release._release_paths_ok`,
+    injected by the caller so this module never imports ``release``, which imports it) accepts."""
+    shas = _git(main, "rev-list", "--reverse", f"{base}..{tip}").stdout.split()
     out: list[str] = []
-    for sha in log.stdout.split():
+    for sha in shas:
         subject = _git(main, "show", "-s", "--format=%s", sha).stdout.strip()
         files = set(
             _git(main, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).stdout.split()
         )
-        if not (subject.startswith("bump") and files and files <= _BUMP_PATHS):
+        parent_has_cargo = _git(main, "cat-file", "-e", f"{sha}^:Cargo.toml").returncode == 0
+        is_bump = (
+            sha == shas[-1]
+            and subject.startswith("bump: version ")
+            and paths_ok(files, parent_has_cargo)
+        )
+        if not is_bump:
             out.append(f"{sha[:12]} {subject}")
     return out
 
 
-def check(cfg, entry) -> OriginVerdict:
-    """The outcome table for ``entry`` (see the module docstring); fetches only in shared mode."""
+def check(
+    cfg, entry, push_remote: str | None = None, *, paths_ok: Callable[[set[str], bool], bool]
+) -> OriginVerdict:
+    """The outcome table for ``entry`` (see the module docstring); fetches only in shared mode.
+
+    ``push_remote`` is the remote the release will push to (``just release ... remote=``). In shared
+    mode the check verifies ``work.push_remote``, so a different push target is refused: the check
+    would otherwise vouch for a remote the release does not touch."""
     from . import worktree
 
     if not worktree.shared_integration_active(cfg, entry):
         return OriginVerdict(PROCEED, False)
+    shared = worktree.shared_remote(cfg, entry)
+    if push_remote and push_remote != shared:
+        return OriginVerdict(
+            REFUSE,
+            True,
+            f"✗ the release would push to {push_remote!r} but this hive's shared remote "
+            f"(work.push_remote) is {shared!r}: the origin check verified {shared!r}, not "
+            f"{push_remote!r}. Nothing was fetched or pushed.\n"
+            f"  Fix: release to {shared!r} (drop remote=), or change work.push_remote.",
+        )
     main = registry.hive_dir(entry)
     branch = config_work_settings.integration_branch(cfg, entry)
     fetched = worktree.shared_fetch(cfg, entry)
@@ -123,7 +145,7 @@ def check(cfg, entry) -> OriginVerdict:
             "  Fix: land the local commits through `bh work` (the shared land rebases them onto "
             f"{fetched.ref}), fast-forward local {branch}, then re-run the release.",
         )
-    extra = _non_bump_commits(main, fetched.sha, local)
+    extra = _non_bump_commits(main, fetched.sha, local, paths_ok)
     if extra:
         shown = "\n".join(f"    {line}" for line in extra[:10])
         return OriginVerdict(
@@ -135,5 +157,5 @@ def check(cfg, entry) -> OriginVerdict:
             "(`bh work merge`), not ride in on the release push.",
         )
     return OriginVerdict(
-        PROCEED, True, f"✓ local {branch} is {fetched.ref} plus the release bump commit(s) only"
+        PROCEED, True, f"✓ local {branch} is {fetched.ref} plus the release bump commit only"
     )

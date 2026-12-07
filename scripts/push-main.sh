@@ -219,34 +219,38 @@ if [ "${after}" = "${local_sha}" ]; then
     exit 0
 fi
 
-# A MOVED REMOTE (bh-ox5obz). On a hive whose main other frames push continuously (shared
-# integration), origin can move between the release preflight and this push. The push has no force
-# and no lease override, so git rejects it as non-fast-forward; with a tag it is --atomic, so the
-# tag was NOT pushed either. Say so by name, from the remote's own sha (never from git's exit code
-# alone), and neither force nor retry: a retry would release over commits nobody attested.
+# A MOVED REMOTE (bh-ox5obz), tagged release pushes only. On a hive whose main other frames push
+# continuously (shared integration), origin can move between the release preflight and this push.
+# The push has no force and no lease override, so git rejects it as non-fast-forward; with a tag it
+# is --atomic, so the tag was NOT pushed either. Say so by name, from the remote's own sha (never
+# from git's exit code alone), and neither force nor retry: a retry would release over commits
+# nobody attested. NOTHING is fetched here (a plain `just push` and every non-shared hive must
+# leave refs/remotes/* alone): the remote's tip is "not ours" when we do not have it locally, or
+# have it and it is not an ancestor of what we pushed.
 moved=0
-if [ "${after}" != "${local_sha}" ] && [ -n "${after}" ]; then
-    git fetch -q "${REMOTE}" "${BRANCH}" >/dev/null 2>&1 || true
-    if git cat-file -e "${after}^{commit}" 2>/dev/null \
-        && ! git merge-base --is-ancestor "${after}" "${local_sha}" 2>/dev/null; then
+if [ -n "${TAG}" ] && [ -n "${after}" ] && [ "${after}" != "${local_sha}" ]; then
+    if ! git cat-file -e "${after}^{commit}" 2>/dev/null \
+        || ! git merge-base --is-ancestor "${after}" "${local_sha}" 2>/dev/null; then
         moved=1
     fi
 fi
 
-# The ref did NOT move. Which of the two failures was it?
 echo "" >&2
-echo "✗ THE PUSH DID NOT LAND. ${REMOTE}/${BRANCH} is still at ${before_short}," >&2
-echo "  not the ${local_sha:0:12} this push was for. Verified with ls-remote." >&2
 if [ "${moved}" -eq 1 ]; then
-    echo "" >&2
-    echo "✗ PUSH REJECTED AS NON-FAST-FORWARD: ${REMOTE}/${BRANCH} moved to ${after:0:12}," >&2
-    echo "  which ${local_sha:0:12} does not contain — another frame pushed after the release" >&2
-    echo "  preflight. NOTHING WAS PUSHED${TAG:+ — not ${BRANCH}, not ${TAG}} (the push is atomic," >&2
-    echo "  no force, no automatic retry). The bump is still local and fully reversible." >&2
+    echo "✗ PUSH REJECTED AS NON-FAST-FORWARD: ${REMOTE}/${BRANCH} was at ${before_short} when this" >&2
+    echo "  push started and is now at ${after:0:12}, which ${local_sha:0:12} does not contain —" >&2
+    echo "  another frame pushed after the release preflight. NOTHING WAS PUSHED, not" >&2
+    echo "  ${BRANCH}, not ${TAG} (the push is atomic, no force, no automatic retry)." >&2
+    echo "  The bump is still local and fully reversible." >&2
     echo "  Fix: \`bh release recover\` to undo the local bump, fast-forward local ${BRANCH} to" >&2
-    echo "  ${REMOTE}/${BRANCH}, re-attest the new tip (\`just attest\`), then bump and release again." >&2
+    echo "  ${REMOTE}/${BRANCH} (fetch first), re-attest the new tip (\`just attest\`), then bump" >&2
+    echo "  and release again." >&2
     exit "${rc:-1}"
 fi
+
+# The ref did NOT move. Which of the two failures was it?
+echo "✗ THE PUSH DID NOT LAND. ${REMOTE}/${BRANCH} is still at ${before_short}," >&2
+echo "  not the ${local_sha:0:12} this push was for. Verified with ls-remote." >&2
 if [ "${rc}" -eq 141 ]; then
     echo "" >&2
     echo "  EXIT 141 = 128+13 = SIGPIPE: git wrote to a socket the remote had already closed." >&2

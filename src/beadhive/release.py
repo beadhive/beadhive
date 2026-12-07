@@ -514,7 +514,7 @@ def _still_running(marker: dict) -> bool | None:
     return True
 
 
-def origin_verdict(hive: str):
+def origin_verdict(hive: str, push_remote: str | None = None):
     """:func:`release_origin.check` for the hive named (or the cwd's). Anything unresolvable is
     "not shared", matching :func:`beadhive.worktree.shared_integration_active`'s fail-closed
     direction."""
@@ -527,7 +527,7 @@ def origin_verdict(hive: str):
         return release_origin.OriginVerdict(release_origin.PROCEED, False)
     if not entry:
         return release_origin.OriginVerdict(release_origin.PROCEED, False)
-    return release_origin.check(cfg, entry)
+    return release_origin.check(cfg, entry, push_remote, paths_ok=_release_paths_ok)
 
 
 def _require_origin(hive: str) -> None:

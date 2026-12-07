@@ -39,6 +39,11 @@ carries only the bump/changelog commit and the tag. Attestation is keyed on the 
 verdict for the old tip never covers a moved one: after the fast-forward `just attest` runs the
 gate again.
 
+`just release ... remote=X` is refused in shared mode when X differs from `work.push_remote`: the
+check verified that remote, not X. The preflight check inside `just bump` needs the INSTALLED `bh`
+to include this change (an older one skips it, with no error); `just release` always runs the check
+from this tree before the push, whatever `bh` is installed.
+
 A hive NOT in shared mode is unchanged: nothing is fetched, and local `main` ahead of origin by
 many landed commits is the normal hold-main flow. The `just release` check runs this tree's
 `scripts/release_origin_check.py <hive>` (exit 0 clear, 1 refused); it is not a `bh` verb.
