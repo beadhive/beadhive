@@ -25,7 +25,7 @@ from .daemon_contract import (
 from .transport_inventory import catalog_projection_extension, operator_projection
 
 OPENAPI_CONTRACT = "beadhive-host-openapi-v1.json"
-OPENAPI_COMPONENTS_SHA256 = "b54cd63eba4bfab08c274bfd7f2a4f5027ba9c49b8b3ac220ba5d9f3e812074d"
+OPENAPI_COMPONENTS_SHA256 = "497e7500130f7cf620b5abf614c7e6fa1c955f4d8317b5f82cb0652c4252b6a5"
 
 _ERROR_RESPONSES = {
     400: "BadRequest",

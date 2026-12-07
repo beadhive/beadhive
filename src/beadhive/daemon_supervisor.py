@@ -49,6 +49,10 @@ READINESS_TIMEOUT_ENV = "BH_HOST_DAEMON_READINESS_TIMEOUT"
 DEFAULT_READINESS_TIMEOUT_SECONDS = 2.0
 _PRODUCT_ERROR_STATES = {
     "daemon_draining": ("draining", "authenticated daemon is draining"),
+    "daemon_not_ready": (
+        "not-ready",
+        "authenticated daemon is up but not ready (its config could not be loaded)",
+    ),
     "factory_source_unavailable": (
         "factory-source-unavailable",
         "authenticated factory source is unavailable",

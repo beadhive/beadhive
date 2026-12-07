@@ -1274,6 +1274,19 @@ without one warns about readers older than the publishing CLI. A reader whose ve
 never refuses. `BH_FLEET_READER_GUARD` (env, per host; deliberately not a config key) selects
 `refuse` (default), `warn` (publish with a warning) or `off`.
 
+**Switch freeze (host runtime ADR Decision 12):** a key new to the fleet document is also refused
+while **any** frame's release switch is `pending` or `held` (or unreadable, which fails closed).
+This host's `switch.json` is read through the reconcile rule
+(`host_runtime_reader.read`; Python never writes switch state), and other frames' rollout reports
+are read when the rollout record lands. The refusal names the frame, its exits (`bh host runtime
+confirm`, `bh host runtime rollback`) and the `BH_FLEET_READER_GUARD=warn` escape. **One held frame
+freezes new-key publishing fleet-wide**, deliberately: during an unconfirmed switch the frame's beat
+attests `to`, so a key `from` cannot read could break the rollback. **A manual switch on another
+host is invisible** to the guard (only rollout reports and this host's own `switch.json` are read);
+an operator switching a host by hand outside a rollout owns that risk. `confirmed`, `rolled-back`
+and `aborted` records do not freeze. Releases older than the one that ships this rule cannot
+honour it.
+
 **Validation:** `otel.protocol` is validated against `grpc | http/protobuf` (error + no
 write on mismatch). Any `*.enabled` key must receive a boolean (error otherwise), and a JSON
 write to `work.routing.tiers` validates every model, bound, and endpoint before persisting.

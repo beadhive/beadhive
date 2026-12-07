@@ -16,7 +16,7 @@
     "successor_contracts": "beadhive.modules.config.contracts"
   },
   "current": {
-    "config_patch_point_count": 372,
+    "config_patch_point_count": 392,
     "config_patch_points": [
       {
         "facade_target": "beadhive.config.save_fleet",
@@ -465,6 +465,55 @@
         "line": 59,
         "path": "tests/test_config_validate_cli.py",
         "target": "beadhive.config.migrate_hive_keys_if_needed"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 138,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 148,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 155,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 186,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 246,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 255,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 267,
+        "path": "tests/test_config_validate_cli.py",
+        "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
@@ -1011,6 +1060,97 @@
         "line": 154,
         "path": "tests/test_hive_ready_schema_version.py",
         "target": "beadhive.config.hq_dir"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 192,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 232,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load_host",
+        "kind": "indirect-adapter",
+        "line": 233,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load_host"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 283,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load_host",
+        "kind": "indirect-adapter",
+        "line": 284,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load_host"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 301,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 400,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 445,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load_host",
+        "kind": "indirect-adapter",
+        "line": 446,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load_host"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 507,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "indirect-adapter",
+        "line": 635,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load_host",
+        "kind": "indirect-adapter",
+        "line": 636,
+        "path": "tests/test_host_daemon_runtime.py",
+        "target": "beadhive.host_daemon.config.load_host"
+      },
+      {
+        "facade_target": "beadhive.config._host_runtime_freeze",
+        "kind": "direct-facade",
+        "line": 176,
+        "path": "tests/test_host_runtime_freeze.py",
+        "target": "beadhive.config._host_runtime_freeze"
       },
       {
         "facade_target": "beadhive.config.load",
@@ -3200,7 +3340,7 @@
         "rationale": "retained legacy capability outside the work/telemetry/plugin migration batch; removal requires a separately bounded port and its reverse-dependent compatibility closure"
       }
     ],
-    "test_config_importer_count": 196,
+    "test_config_importer_count": 199,
     "test_config_importers": [
       "tests/contracts/test_config_contract_compatibility.py",
       "tests/contracts/test_config_resolution_compatibility.py",
@@ -3301,6 +3441,7 @@
       "tests/test_hive_sync.py",
       "tests/test_host.py",
       "tests/test_host_cli.py",
+      "tests/test_host_daemon_runtime.py",
       "tests/test_host_init_frame_fields.py",
       "tests/test_host_lease.py",
       "tests/test_host_lease_cli.py",
@@ -3308,6 +3449,8 @@
       "tests/test_host_real_home_guard.py",
       "tests/test_host_retire.py",
       "tests/test_host_rm_cli.py",
+      "tests/test_host_runtime_freeze.py",
+      "tests/test_host_runtime_gate.py",
       "tests/test_hq.py",
       "tests/test_hq_api_e2e.py",
       "tests/test_hq_api_join.py",

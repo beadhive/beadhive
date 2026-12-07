@@ -1,0 +1,1546 @@
+{
+  "$id": "urn:beadhive:wire-fixtures:plugin-conformance:1",
+  "description": "bh-plugin/1 conformance fixtures recorded from today's Python providers by scripts/record_plugin_conformance.py; do not edit. `sessions` are exchanges in the order the host sent and received them; a replayer sends each host message once it has received every plugin message recorded before it, and compares what it receives after the case's named normalizers. `setup` rebuilds the case: the exact manifest bytes the plugin was built with (their sha256 is in initialize) and the git repository recipe (fixed author and dates). `path_cases` pin the non-UTF-8 path escape. The rules are in docs/schemas/wire/README.md.",
+  "format_version": 1,
+  "host": {
+    "beadhive": "0.42.6",
+    "plugin_kernel": "1.0.0",
+    "wire_release": "2.43.0"
+  },
+  "normalizers": {
+    "error-text": "An error response's `error.message`, and its `error.data.fields.error` when that is a string, are <text>: errors match by `code` and `data.kind`, never by text (ADR Decision 9 rule 2), and the text is whatever git or the provider printed.",
+    "root": "Every occurrence of the case's scratch directory in a string is ${ROOT}. A replayer substitutes its own scratch directory for ${ROOT} in host messages and applies the same replacement to what it receives."
+  },
+  "path_cases": [
+    {
+      "name": "ascii",
+      "os_bytes_hex": "2f7265706f2f646f63732f612e6d64",
+      "wire_json": "\"/repo/docs/a.md\""
+    },
+    {
+      "name": "utf-8-non-ascii",
+      "os_bytes_hex": "2f7265706f2f636166c3a92fc3bc2e6d64",
+      "wire_json": "\"/repo/café/ü.md\""
+    },
+    {
+      "name": "latin-1-byte",
+      "os_bytes_hex": "2f7265706f2f636166e92e6d64",
+      "wire_json": "{\"bytes\":\"L3JlcG8vY2Fm6S5tZA==\"}"
+    },
+    {
+      "name": "truncated-utf-8",
+      "os_bytes_hex": "2f7265706f2fe282",
+      "wire_json": "{\"bytes\":\"L3JlcG8v4oI=\"}"
+    },
+    {
+      "name": "wtf-8-lone-surrogate",
+      "os_bytes_hex": "433a2f7265706f2feda080",
+      "wire_json": "{\"bytes\":\"QzovcmVwby/toIA=\"}"
+    },
+    {
+      "name": "refused-lone-surrogate-escape",
+      "refused": "not-unicode",
+      "wire_json": "\"/repo/caf\\udce9.md\""
+    },
+    {
+      "name": "refused-escaped-utf-8",
+      "refused": "not-canonical",
+      "wire_json": "{\"bytes\":\"L3JlcG8vYS5tZA==\"}"
+    },
+    {
+      "name": "refused-unpadded-base64",
+      "refused": "not-base64",
+      "wire_json": "{\"bytes\":\"L3JlcG8vY2Fm6S5tZA\"}"
+    },
+    {
+      "name": "refused-nul",
+      "refused": "nul",
+      "wire_json": "\"/repo/a\\u0000b\""
+    },
+    {
+      "name": "refused-empty",
+      "refused": "empty",
+      "wire_json": "\"\""
+    },
+    {
+      "name": "refused-extra-member",
+      "refused": "not-a-path",
+      "wire_json": "{\"bytes\":\"L3JlcG8vY2Fm6S5tZA==\",\"x\":1}"
+    }
+  ],
+  "protocol": "bh-plugin/1",
+  "recorded_with": {
+    "python": "3.12"
+  },
+  "sessions": [
+    {
+      "description": "worktree.manager@1 served by beadhive_worktrees.NativeGitWorktreeManager: create, a typed WorktreeManagerError (the branch exists), remove, attach of the existing branch, invalid params (-32602), an unknown method (-32005), shutdown. The repository is the recipe's; `effects` is `git worktree list` and the branches afterwards.",
+      "effects": {
+        "branches": [
+          "refs/heads/main",
+          "refs/heads/wt/demo"
+        ],
+        "worktrees": [
+          {
+            "branch": "refs/heads/main",
+            "path": "${ROOT}/repo"
+          },
+          {
+            "branch": "refs/heads/wt/demo",
+            "path": "${ROOT}/worktrees/demo-again"
+          }
+        ]
+      },
+      "exchange": [
+        {
+          "from": "host",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "method": "initialize",
+            "params": {
+              "config": {},
+              "host": {
+                "beadhive": "0.42.6",
+                "plugin_kernel": "1.0.0",
+                "wire_release": "2.43.0"
+              },
+              "plugin_id": "conformance-worktree-native",
+              "protocol": "bh-plugin/1"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "result": {
+              "manifest_sha256": "439210be92b1c34bc269a4928d6a1229e9fa7707f36f3427737393755a590869",
+              "plugin_id": "conformance-worktree-native",
+              "plugin_version": "1.0.0",
+              "protocol": "bh-plugin/1",
+              "serves": {
+                "capabilities": [
+                  {
+                    "attributes": {
+                      "binds": [],
+                      "remove_releases_bindings": false
+                    },
+                    "capability": "worktree.manager@1",
+                    "methods": [
+                      "attach",
+                      "create",
+                      "remove"
+                    ]
+                  }
+                ],
+                "readers": [],
+                "subscriptions": []
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {
+                "spec": {
+                  "base": "main",
+                  "branch": "wt/demo",
+                  "identity": "demo",
+                  "main": "${ROOT}/repo",
+                  "path": "${ROOT}/worktrees/demo"
+                }
+              },
+              "capability": "worktree.manager@1",
+              "method": "create"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "result": {
+              "value": {
+                "base": "main",
+                "bindings": {},
+                "branch": "wt/demo",
+                "identity": "demo",
+                "main": "${ROOT}/repo",
+                "path": "${ROOT}/worktrees/demo"
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {
+                "spec": {
+                  "base": "main",
+                  "branch": "wt/demo",
+                  "identity": "demo-twice",
+                  "main": "${ROOT}/repo",
+                  "path": "${ROOT}/worktrees/demo-twice"
+                }
+              },
+              "capability": "worktree.manager@1",
+              "method": "create"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "error": {
+              "code": -32001,
+              "data": {
+                "fields": {
+                  "error": "<text>",
+                  "path": "${ROOT}/worktrees/demo-twice",
+                  "returncode": 255
+                },
+                "kind": "WorktreeManagerError"
+              },
+              "message": "<text>"
+            },
+            "id": 3,
+            "jsonrpc": "2.0"
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 4,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {
+                "force": false,
+                "handle": {
+                  "base": "main",
+                  "bindings": {},
+                  "branch": "wt/demo",
+                  "identity": "demo",
+                  "main": "${ROOT}/repo",
+                  "path": "${ROOT}/worktrees/demo"
+                }
+              },
+              "capability": "worktree.manager@1",
+              "method": "remove"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 4,
+            "jsonrpc": "2.0",
+            "result": {
+              "value": {
+                "gaps": [],
+                "handle": {
+                  "base": "main",
+                  "bindings": {},
+                  "branch": "wt/demo",
+                  "identity": "demo",
+                  "main": "${ROOT}/repo",
+                  "path": "${ROOT}/worktrees/demo"
+                }
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 5,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {
+                "spec": {
+                  "base": "",
+                  "branch": "wt/demo",
+                  "identity": "demo-again",
+                  "main": "${ROOT}/repo",
+                  "path": "${ROOT}/worktrees/demo-again"
+                }
+              },
+              "capability": "worktree.manager@1",
+              "method": "attach"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 5,
+            "jsonrpc": "2.0",
+            "result": {
+              "value": {
+                "base": "",
+                "bindings": {},
+                "branch": "wt/demo",
+                "identity": "demo-again",
+                "main": "${ROOT}/repo",
+                "path": "${ROOT}/worktrees/demo-again"
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 6,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {
+                "spec": {
+                  "branch": "wt/no-main"
+                }
+              },
+              "capability": "worktree.manager@1",
+              "method": "create"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "error": {
+              "code": -32602,
+              "message": "<text>"
+            },
+            "id": 6,
+            "jsonrpc": "2.0"
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 7,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {},
+              "capability": "worktree.manager@1",
+              "method": "rename"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "error": {
+              "code": -32005,
+              "message": "<text>"
+            },
+            "id": 7,
+            "jsonrpc": "2.0"
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 8,
+            "jsonrpc": "2.0",
+            "method": "shutdown"
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 8,
+            "jsonrpc": "2.0",
+            "result": null
+          }
+        }
+      ],
+      "name": "worktree-manager-native",
+      "normalizers": [
+        "root",
+        "error-text"
+      ],
+      "provider": "beadhive_worktrees.adapters.native_git:NativeGitWorktreeManager",
+      "setup": {
+        "manifest_text": "{\n  \"capabilities\": {\n    \"provides\": [\n      {\n        \"api_version\": 1,\n        \"id\": \"worktree.manager\"\n      }\n    ]\n  },\n  \"compatibility\": {\n    \"beadhive\": {\n      \"maximum_exclusive\": \"1.0.0\",\n      \"minimum_inclusive\": \"0.42.0\"\n    },\n    \"plugin_kernel\": {\n      \"maximum_exclusive\": \"2.0.0\",\n      \"minimum_inclusive\": \"1.0.0\"\n    }\n  },\n  \"configuration\": {\n    \"legacy_namespaces\": [],\n    \"namespace\": \"plugins.conformance-worktree-native\",\n    \"schema_artifact\": null\n  },\n  \"lifecycle\": {\n    \"subscriptions\": []\n  },\n  \"manifest_version\": 1,\n  \"plugin_id\": \"conformance-worktree-native\",\n  \"plugin_version\": \"1.0.0\",\n  \"presentation\": {\n    \"cli\": []\n  },\n  \"runtime\": {\n    \"executable\": \"conformance-worktree-native\",\n    \"protocol\": \"bh-plugin/1\"\n  },\n  \"security\": {\n    \"credentials\": [],\n    \"executables\": [\n      {\n        \"name\": \"git\",\n        \"required\": true,\n        \"version\": {\n          \"maximum_exclusive\": \"999.0.0\",\n          \"minimum_inclusive\": \"2.0.0\"\n        }\n      }\n    ],\n    \"permissions\": [\n      {\n        \"id\": \"filesystem.workspace.write\",\n        \"purpose\": \"create and remove linked worktrees at the exact paths Beadhive computes\",\n        \"required\": true\n      }\n    ]\n  }\n}\n",
+        "repository": {
+          "author": {
+            "email": "ada@example.invalid",
+            "name": "Ada"
+          },
+          "branch": "main",
+          "commits": [
+            {
+              "date": "2026-03-01T10:00:00+00:00",
+              "files": {
+                "README.md": "# store\n\nAn append-only store.\n"
+              },
+              "message": "chore: start the store"
+            },
+            {
+              "date": "2026-03-02T10:00:00+00:00",
+              "files": {
+                "docs/design/log-layout.md": "---\nstatus: accepted\ndate: 2026-03-02\nowner: ada\n---\n# Log layout\n\nThe store keeps one segment per day. Tracked by bh-a1b2c.\n"
+              },
+              "message": "docs(design): propose the log layout (bh-a1b2c)",
+              "tag": "v0.1.0"
+            },
+            {
+              "date": "2026-03-03T10:00:00+00:00",
+              "files": {
+                "src/store.py": "SEGMENT_DAYS = 1\n"
+              },
+              "message": "feat(store)!: switch to append-only segments\n\nSee docs/design/log-layout.md.\n\nCloses: bh-a1b2c\nRefs: bh-d3e4f\nBREAKING CHANGE: the old file format is gone"
+            },
+            {
+              "date": "2026-03-04T10:00:00+00:00",
+              "files": {
+                "docs/decisions/0002-retention.md": "# 0002 Retention\n\nStatus: proposed\n\nSegments older than a year are archived (bh-d3e4f). Supersedes nothing.\n"
+              },
+              "message": "docs(decisions): record the retention decision (bh-d3e4f)"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "description": "The `docs` beadlog reader: header options, then one read in batches of 1 with a credit window of 2 (the host returns credit after every ceil(2 / 2) = 1 batch), then a read of a reader the plugin does not serve (-32005), shutdown.",
+      "exchange": [
+        {
+          "from": "host",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "method": "initialize",
+            "params": {
+              "config": {},
+              "host": {
+                "beadhive": "0.42.6",
+                "plugin_kernel": "1.0.0",
+                "wire_release": "2.43.0"
+              },
+              "plugin_id": "conformance-beadlog-docs",
+              "protocol": "bh-plugin/1"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "result": {
+              "manifest_sha256": "b6e050927b8a11ed7ce30000f930edb3d955a8713182427562148e232ecd7bfd",
+              "plugin_id": "conformance-beadlog-docs",
+              "plugin_version": "1.0.0",
+              "protocol": "bh-plugin/1",
+              "serves": {
+                "capabilities": [],
+                "readers": [
+                  {
+                    "categories": [
+                      "design-record"
+                    ],
+                    "header_options": true,
+                    "name": "docs",
+                    "version": "0.2.0"
+                  }
+                ],
+                "subscriptions": []
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "method": "reader/header-options",
+            "params": {
+              "options": {
+                "namespaces": "bh"
+              },
+              "reader": "docs"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "result": {
+              "namespaces": "bh",
+              "token_mode": "namespaces"
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "method": "reader/read",
+            "params": {
+              "batch": 1,
+              "options": {
+                "namespaces": "bh"
+              },
+              "reader": "docs",
+              "root": "${ROOT}/repo",
+              "window": 2
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
+                {
+                  "attrs": {
+                    "declared_date": null,
+                    "declared_status": "proposed",
+                    "owner": null,
+                    "superseded_by": [],
+                    "supersedes": []
+                  },
+                  "category": "design-record",
+                  "id": "sha256:8b2e8b1e8d8632b00c9a7f851b47c68d7ff7451ed8e5b453103c4533b5a6f37d",
+                  "key": "doc:docs/decisions/0002-retention.md",
+                  "kind": "doc",
+                  "occurred_at": "2026-03-04T10:00:00Z",
+                  "provenance": "observed",
+                  "raw_attrs": {
+                    "declared": {
+                      "status": {
+                        "raw": "proposed",
+                        "source": "line"
+                      }
+                    },
+                    "first_add": {
+                      "date": "2026-03-04T10:00:00Z",
+                      "sha": "eeda575bc0e22f1e7cab78e7da0a9204c73dec66"
+                    },
+                    "format": "markdown"
+                  },
+                  "reader": "docs",
+                  "reader_version": "0.2.0",
+                  "refs": [
+                    {
+                      "kind": "bead-token",
+                      "raw": "bh-d3e4f",
+                      "where": "body"
+                    },
+                    {
+                      "kind": "sha",
+                      "raw": "eeda575bc0e22f1e7cab78e7da0a9204c73dec66",
+                      "where": "git-add"
+                    }
+                  ],
+                  "title": "0002 Retention",
+                  "type": "artifact"
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/credit",
+            "params": {
+              "batches": 1,
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
+                {
+                  "attrs": {
+                    "declared_date": "2026-03-02",
+                    "declared_status": "accepted",
+                    "owner": "ada",
+                    "superseded_by": [],
+                    "supersedes": []
+                  },
+                  "category": "design-record",
+                  "id": "sha256:6f37658ead0a8e0b642dfbdb5de2e2cf70e16c3bb6027f741a8eb922a14b4ebd",
+                  "key": "doc:docs/design/log-layout.md",
+                  "kind": "doc",
+                  "occurred_at": "2026-03-02T10:00:00Z",
+                  "provenance": "observed",
+                  "raw_attrs": {
+                    "declared": {
+                      "date": "2026-03-02",
+                      "owner": "ada",
+                      "status": {
+                        "raw": "accepted",
+                        "source": "frontmatter"
+                      }
+                    },
+                    "first_add": {
+                      "date": "2026-03-02T10:00:00Z",
+                      "sha": "15dc6590d824cf08305365bdf653c52935d0ff38"
+                    },
+                    "format": "markdown",
+                    "frontmatter": {
+                      "date": "2026-03-02",
+                      "owner": "ada",
+                      "status": "accepted"
+                    }
+                  },
+                  "reader": "docs",
+                  "reader_version": "0.2.0",
+                  "refs": [
+                    {
+                      "kind": "bead-token",
+                      "raw": "bh-a1b2c",
+                      "where": "body"
+                    },
+                    {
+                      "kind": "sha",
+                      "raw": "15dc6590d824cf08305365bdf653c52935d0ff38",
+                      "where": "git-add"
+                    }
+                  ],
+                  "title": "Log layout",
+                  "type": "artifact"
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/credit",
+            "params": {
+              "batches": 1,
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "result": {
+              "count": 2
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 4,
+            "jsonrpc": "2.0",
+            "method": "reader/read",
+            "params": {
+              "batch": 1,
+              "options": {
+                "namespaces": "bh"
+              },
+              "reader": "planning",
+              "root": "${ROOT}/repo",
+              "window": 2
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "error": {
+              "code": -32005,
+              "message": "<text>"
+            },
+            "id": 4,
+            "jsonrpc": "2.0"
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 5,
+            "jsonrpc": "2.0",
+            "method": "shutdown"
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 5,
+            "jsonrpc": "2.0",
+            "result": null
+          }
+        }
+      ],
+      "name": "beadlog-reader-docs",
+      "normalizers": [
+        "root",
+        "error-text"
+      ],
+      "provider": "beadlog_sources.docs_reader:DocsReader",
+      "setup": {
+        "manifest_text": "{\n  \"capabilities\": {\n    \"provides\": [\n      {\n        \"api_version\": 1,\n        \"id\": \"beadlog.reader.docs\"\n      }\n    ]\n  },\n  \"compatibility\": {\n    \"beadhive\": {\n      \"maximum_exclusive\": \"1.0.0\",\n      \"minimum_inclusive\": \"0.42.0\"\n    },\n    \"plugin_kernel\": {\n      \"maximum_exclusive\": \"2.0.0\",\n      \"minimum_inclusive\": \"1.0.0\"\n    }\n  },\n  \"configuration\": {\n    \"legacy_namespaces\": [],\n    \"namespace\": \"plugins.conformance-beadlog-docs\",\n    \"schema_artifact\": null\n  },\n  \"lifecycle\": {\n    \"subscriptions\": []\n  },\n  \"manifest_version\": 1,\n  \"plugin_id\": \"conformance-beadlog-docs\",\n  \"plugin_version\": \"1.0.0\",\n  \"presentation\": {\n    \"cli\": []\n  },\n  \"runtime\": {\n    \"executable\": \"conformance-beadlog-docs\",\n    \"protocol\": \"bh-plugin/1\"\n  },\n  \"security\": {\n    \"credentials\": [],\n    \"executables\": [\n      {\n        \"name\": \"git\",\n        \"required\": true,\n        \"version\": {\n          \"maximum_exclusive\": \"999.0.0\",\n          \"minimum_inclusive\": \"2.0.0\"\n        }\n      }\n    ],\n    \"permissions\": [\n      {\n        \"id\": \"filesystem.workspace.read\",\n        \"purpose\": \"read the design documents and their first-add commits\",\n        \"required\": true\n      }\n    ]\n  }\n}\n",
+        "repository": {
+          "author": {
+            "email": "ada@example.invalid",
+            "name": "Ada"
+          },
+          "branch": "main",
+          "commits": [
+            {
+              "date": "2026-03-01T10:00:00+00:00",
+              "files": {
+                "README.md": "# store\n\nAn append-only store.\n"
+              },
+              "message": "chore: start the store"
+            },
+            {
+              "date": "2026-03-02T10:00:00+00:00",
+              "files": {
+                "docs/design/log-layout.md": "---\nstatus: accepted\ndate: 2026-03-02\nowner: ada\n---\n# Log layout\n\nThe store keeps one segment per day. Tracked by bh-a1b2c.\n"
+              },
+              "message": "docs(design): propose the log layout (bh-a1b2c)",
+              "tag": "v0.1.0"
+            },
+            {
+              "date": "2026-03-03T10:00:00+00:00",
+              "files": {
+                "src/store.py": "SEGMENT_DAYS = 1\n"
+              },
+              "message": "feat(store)!: switch to append-only segments\n\nSee docs/design/log-layout.md.\n\nCloses: bh-a1b2c\nRefs: bh-d3e4f\nBREAKING CHANGE: the old file format is gone"
+            },
+            {
+              "date": "2026-03-04T10:00:00+00:00",
+              "files": {
+                "docs/decisions/0002-retention.md": "# 0002 Retention\n\nStatus: proposed\n\nSegments older than a year are archived (bh-d3e4f). Supersedes nothing.\n"
+              },
+              "message": "docs(decisions): record the retention decision (bh-d3e4f)"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "description": "The `git` beadlog reader: header options, then one read in batches of 1 with a credit window of 4 (the host returns credit coalesced, 2 batches at a time), then a read of a reader the plugin does not serve (-32005), shutdown.",
+      "exchange": [
+        {
+          "from": "host",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "method": "initialize",
+            "params": {
+              "config": {},
+              "host": {
+                "beadhive": "0.42.6",
+                "plugin_kernel": "1.0.0",
+                "wire_release": "2.43.0"
+              },
+              "plugin_id": "conformance-beadlog-git",
+              "protocol": "bh-plugin/1"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "result": {
+              "manifest_sha256": "766767e7d372dd0970c4d1ab97bed0350c496377715bc56afa7958fc52f6b16a",
+              "plugin_id": "conformance-beadlog-git",
+              "plugin_version": "1.0.0",
+              "protocol": "bh-plugin/1",
+              "serves": {
+                "capabilities": [],
+                "readers": [
+                  {
+                    "categories": [
+                      "change",
+                      "release-marker"
+                    ],
+                    "header_options": true,
+                    "name": "git",
+                    "version": "0.1.0"
+                  }
+                ],
+                "subscriptions": []
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "method": "reader/header-options",
+            "params": {
+              "options": {
+                "namespaces": "bh"
+              },
+              "reader": "git"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "result": {
+              "namespaces": "bh",
+              "token_mode": "namespaces"
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "method": "reader/read",
+            "params": {
+              "batch": 1,
+              "options": {
+                "namespaces": "bh"
+              },
+              "reader": "git",
+              "root": "${ROOT}/repo",
+              "window": 4
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
+                {
+                  "attrs": {
+                    "author": "Ada <ada@example.invalid>",
+                    "breaking": false,
+                    "cc_scope": "decisions",
+                    "cc_type": "docs",
+                    "committed_at": "2026-03-04T10:00:00Z",
+                    "parents": [
+                      "7d0698828438531a0afb24d2bfde283eefe4f157"
+                    ],
+                    "paths": [
+                      "docs/decisions/0002-retention.md"
+                    ],
+                    "sha": "eeda575bc0e22f1e7cab78e7da0a9204c73dec66",
+                    "trailers": {}
+                  },
+                  "category": "change",
+                  "id": "sha256:f9b905005395ae9ecaaeda97b1809cb266fb73f46d1b80fc6a904a28d87d8fe6",
+                  "key": "git:commit/eeda575bc0e22f1e7cab78e7da0a9204c73dec66",
+                  "kind": "commit",
+                  "occurred_at": "2026-03-04T10:00:00Z",
+                  "provenance": "observed",
+                  "raw_attrs": {
+                    "committed_at": "2026-03-04T10:00:00Z",
+                    "subject": "docs(decisions): record the retention decision (bh-d3e4f)"
+                  },
+                  "reader": "git",
+                  "reader_version": "0.1.0",
+                  "refs": [
+                    {
+                      "kind": "bead-token",
+                      "raw": "bh-d3e4f",
+                      "where": "subject"
+                    }
+                  ],
+                  "title": "docs(decisions): record the retention decision (bh-d3e4f)",
+                  "type": "artifact"
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
+                {
+                  "attrs": {
+                    "author": "Ada <ada@example.invalid>",
+                    "breaking": true,
+                    "cc_scope": "store",
+                    "cc_type": "feat",
+                    "committed_at": "2026-03-03T10:00:00Z",
+                    "parents": [
+                      "15dc6590d824cf08305365bdf653c52935d0ff38"
+                    ],
+                    "paths": [
+                      "src/store.py"
+                    ],
+                    "sha": "7d0698828438531a0afb24d2bfde283eefe4f157",
+                    "trailers": {
+                      "BREAKING CHANGE": [
+                        "the old file format is gone"
+                      ],
+                      "Closes": [
+                        "bh-a1b2c"
+                      ],
+                      "Refs": [
+                        "bh-d3e4f"
+                      ]
+                    }
+                  },
+                  "category": "change",
+                  "id": "sha256:0326c341416813507abdae0b850d251e7c92e9ce82214d9f2b9ebb4504393b55",
+                  "key": "git:commit/7d0698828438531a0afb24d2bfde283eefe4f157",
+                  "kind": "commit",
+                  "occurred_at": "2026-03-03T10:00:00Z",
+                  "provenance": "observed",
+                  "raw_attrs": {
+                    "committed_at": "2026-03-03T10:00:00Z",
+                    "subject": "feat(store)!: switch to append-only segments"
+                  },
+                  "reader": "git",
+                  "reader_version": "0.1.0",
+                  "refs": [
+                    {
+                      "kind": "path",
+                      "raw": "docs/design/log-layout.md",
+                      "where": "body"
+                    },
+                    {
+                      "kind": "bead-token",
+                      "raw": "bh-a1b2c",
+                      "where": "trailer"
+                    },
+                    {
+                      "kind": "bead-token",
+                      "raw": "bh-d3e4f",
+                      "where": "trailer"
+                    }
+                  ],
+                  "title": "feat(store)!: switch to append-only segments",
+                  "type": "artifact"
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/credit",
+            "params": {
+              "batches": 2,
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
+                {
+                  "attrs": {
+                    "author": "Ada <ada@example.invalid>",
+                    "breaking": false,
+                    "cc_scope": "design",
+                    "cc_type": "docs",
+                    "committed_at": "2026-03-02T10:00:00Z",
+                    "parents": [
+                      "64e2d7a2264e05b8f3907ec5787c5c9695272b18"
+                    ],
+                    "paths": [
+                      "docs/design/log-layout.md"
+                    ],
+                    "sha": "15dc6590d824cf08305365bdf653c52935d0ff38",
+                    "trailers": {}
+                  },
+                  "category": "change",
+                  "id": "sha256:8e3ce6b20b686fbee2b60a526a538f82726f541787d16fc20460753f7364ce16",
+                  "key": "git:commit/15dc6590d824cf08305365bdf653c52935d0ff38",
+                  "kind": "commit",
+                  "occurred_at": "2026-03-02T10:00:00Z",
+                  "provenance": "observed",
+                  "raw_attrs": {
+                    "committed_at": "2026-03-02T10:00:00Z",
+                    "subject": "docs(design): propose the log layout (bh-a1b2c)"
+                  },
+                  "reader": "git",
+                  "reader_version": "0.1.0",
+                  "refs": [
+                    {
+                      "kind": "bead-token",
+                      "raw": "bh-a1b2c",
+                      "where": "subject"
+                    }
+                  ],
+                  "title": "docs(design): propose the log layout (bh-a1b2c)",
+                  "type": "artifact"
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
+                {
+                  "attrs": {
+                    "author": "Ada <ada@example.invalid>",
+                    "breaking": false,
+                    "cc_scope": null,
+                    "cc_type": "chore",
+                    "committed_at": "2026-03-01T10:00:00Z",
+                    "parents": [],
+                    "paths": [
+                      "README.md"
+                    ],
+                    "sha": "64e2d7a2264e05b8f3907ec5787c5c9695272b18",
+                    "trailers": {}
+                  },
+                  "category": "change",
+                  "id": "sha256:4e726e0f6cd82e74676b6ae04a388f3ab1416603d503ebb269de6a72ac5ffba8",
+                  "key": "git:commit/64e2d7a2264e05b8f3907ec5787c5c9695272b18",
+                  "kind": "commit",
+                  "occurred_at": "2026-03-01T10:00:00Z",
+                  "provenance": "observed",
+                  "raw_attrs": {
+                    "committed_at": "2026-03-01T10:00:00Z",
+                    "subject": "chore: start the store"
+                  },
+                  "reader": "git",
+                  "reader_version": "0.1.0",
+                  "refs": [],
+                  "title": "chore: start the store",
+                  "type": "artifact"
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/credit",
+            "params": {
+              "batches": 2,
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "jsonrpc": "2.0",
+            "method": "reader/items",
+            "params": {
+              "items": [
+                {
+                  "attrs": {
+                    "annotated": false,
+                    "commit_range": null,
+                    "message": "",
+                    "released_at": "2026-03-02T10:00:00Z",
+                    "target": "15dc6590d824cf08305365bdf653c52935d0ff38",
+                    "version": "v0.1.0"
+                  },
+                  "category": "release-marker",
+                  "id": "sha256:610f907cc300aa6667833bacb9fc09d6d0d61fc071469f6168644dd4169ac6f0",
+                  "key": "git:tag/v0.1.0",
+                  "kind": "tag",
+                  "occurred_at": "2026-03-02T10:00:00Z",
+                  "provenance": "observed",
+                  "raw_attrs": {
+                    "released_at": "2026-03-02T10:00:00Z"
+                  },
+                  "reader": "git",
+                  "reader_version": "0.1.0",
+                  "refs": [
+                    {
+                      "kind": "sha",
+                      "raw": "15dc6590d824cf08305365bdf653c52935d0ff38",
+                      "where": "target"
+                    }
+                  ],
+                  "title": "v0.1.0",
+                  "type": "artifact"
+                }
+              ],
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "result": {
+              "count": 5
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 4,
+            "jsonrpc": "2.0",
+            "method": "reader/read",
+            "params": {
+              "batch": 1,
+              "options": {
+                "namespaces": "bh"
+              },
+              "reader": "planning",
+              "root": "${ROOT}/repo",
+              "window": 4
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "error": {
+              "code": -32005,
+              "message": "<text>"
+            },
+            "id": 4,
+            "jsonrpc": "2.0"
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 5,
+            "jsonrpc": "2.0",
+            "method": "shutdown"
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 5,
+            "jsonrpc": "2.0",
+            "result": null
+          }
+        }
+      ],
+      "name": "beadlog-reader-git",
+      "normalizers": [
+        "root",
+        "error-text"
+      ],
+      "provider": "beadlog_sources.git_reader:GitReader",
+      "setup": {
+        "manifest_text": "{\n  \"capabilities\": {\n    \"provides\": [\n      {\n        \"api_version\": 1,\n        \"id\": \"beadlog.reader.git\"\n      }\n    ]\n  },\n  \"compatibility\": {\n    \"beadhive\": {\n      \"maximum_exclusive\": \"1.0.0\",\n      \"minimum_inclusive\": \"0.42.0\"\n    },\n    \"plugin_kernel\": {\n      \"maximum_exclusive\": \"2.0.0\",\n      \"minimum_inclusive\": \"1.0.0\"\n    }\n  },\n  \"configuration\": {\n    \"legacy_namespaces\": [],\n    \"namespace\": \"plugins.conformance-beadlog-git\",\n    \"schema_artifact\": null\n  },\n  \"lifecycle\": {\n    \"subscriptions\": []\n  },\n  \"manifest_version\": 1,\n  \"plugin_id\": \"conformance-beadlog-git\",\n  \"plugin_version\": \"1.0.0\",\n  \"presentation\": {\n    \"cli\": []\n  },\n  \"runtime\": {\n    \"executable\": \"conformance-beadlog-git\",\n    \"protocol\": \"bh-plugin/1\"\n  },\n  \"security\": {\n    \"credentials\": [],\n    \"executables\": [\n      {\n        \"name\": \"git\",\n        \"required\": true,\n        \"version\": {\n          \"maximum_exclusive\": \"999.0.0\",\n          \"minimum_inclusive\": \"2.0.0\"\n        }\n      }\n    ],\n    \"permissions\": [\n      {\n        \"id\": \"filesystem.workspace.read\",\n        \"purpose\": \"read the commit history and tags\",\n        \"required\": true\n      }\n    ]\n  }\n}\n",
+        "repository": {
+          "author": {
+            "email": "ada@example.invalid",
+            "name": "Ada"
+          },
+          "branch": "main",
+          "commits": [
+            {
+              "date": "2026-03-01T10:00:00+00:00",
+              "files": {
+                "README.md": "# store\n\nAn append-only store.\n"
+              },
+              "message": "chore: start the store"
+            },
+            {
+              "date": "2026-03-02T10:00:00+00:00",
+              "files": {
+                "docs/design/log-layout.md": "---\nstatus: accepted\ndate: 2026-03-02\nowner: ada\n---\n# Log layout\n\nThe store keeps one segment per day. Tracked by bh-a1b2c.\n"
+              },
+              "message": "docs(design): propose the log layout (bh-a1b2c)",
+              "tag": "v0.1.0"
+            },
+            {
+              "date": "2026-03-03T10:00:00+00:00",
+              "files": {
+                "src/store.py": "SEGMENT_DAYS = 1\n"
+              },
+              "message": "feat(store)!: switch to append-only segments\n\nSee docs/design/log-layout.md.\n\nCloses: bh-a1b2c\nRefs: bh-d3e4f\nBREAKING CHANGE: the old file format is gone"
+            },
+            {
+              "date": "2026-03-04T10:00:00+00:00",
+              "files": {
+                "docs/decisions/0002-retention.md": "# 0002 Retention\n\nStatus: proposed\n\nSegments older than a year are archived (bh-d3e4f). Supersedes nothing.\n"
+              },
+              "message": "docs(decisions): record the retention decision (bh-d3e4f)"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "description": "The reverse host/judge call. The host offers it in initialize; a conformance probe capability forwards each call's query to host/judge while the host's capability/call is outstanding, and the host, still waiting for that response, answers from beadlog_sources.judges.DeterministicJudge: a choice, a score, and a malformed query it refuses (-32602), which the probe reports as a port error of kind HostCallError. The probe's capability is conformance.judge-probe@1 with one method, `ask`, whose args are {query} and whose value is the host's result.",
+      "exchange": [
+        {
+          "from": "host",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "method": "initialize",
+            "params": {
+              "config": {},
+              "host": {
+                "beadhive": "0.42.6",
+                "plugin_kernel": "1.0.0",
+                "wire_release": "2.43.0"
+              },
+              "host_methods": [
+                "host/judge"
+              ],
+              "plugin_id": "conformance-judge-probe",
+              "protocol": "bh-plugin/1"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "result": {
+              "manifest_sha256": "d249771134610fa5e86765154678278958b1556de15760feb4c42817c907a134",
+              "plugin_id": "conformance-judge-probe",
+              "plugin_version": "1.0.0",
+              "protocol": "bh-plugin/1",
+              "serves": {
+                "capabilities": [
+                  {
+                    "attributes": {},
+                    "capability": "conformance.judge-probe@1",
+                    "methods": [
+                      "ask"
+                    ]
+                  }
+                ],
+                "readers": [],
+                "subscriptions": []
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {
+                "query": {
+                  "context": "log layout segments\nThe commit switches the store to day segments.",
+                  "family": "doc-match",
+                  "kind": "choice",
+                  "model": null,
+                  "options": {
+                    "bh-a1b2c": "log layout segments",
+                    "bh-d3e4f": "retention archive"
+                  },
+                  "question": "Which bead does this commit close?",
+                  "schema": "bh-judge/1",
+                  "type": "request"
+                }
+              },
+              "capability": "conformance.judge-probe@1",
+              "method": "ask"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "method": "host/judge",
+            "params": {
+              "query": {
+                "context": "log layout segments\nThe commit switches the store to day segments.",
+                "family": "doc-match",
+                "kind": "choice",
+                "model": null,
+                "options": {
+                  "bh-a1b2c": "log layout segments",
+                  "bh-d3e4f": "retention archive"
+                },
+                "question": "Which bead does this commit close?",
+                "schema": "bh-judge/1",
+                "type": "request"
+              },
+              "request": 2
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 1,
+            "jsonrpc": "2.0",
+            "result": {
+              "engine": "deterministic-lexical",
+              "engine_version": "1",
+              "model": null,
+              "outcome": "bh-a1b2c",
+              "probabilities": {
+                "bh-a1b2c": 1.0
+              },
+              "rationale": "lexical match 1.00 with option 'bh-a1b2c'",
+              "schema": "bh-judge/1",
+              "type": "response"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "result": {
+              "value": {
+                "engine": "deterministic-lexical",
+                "engine_version": "1",
+                "model": null,
+                "outcome": "bh-a1b2c",
+                "probabilities": {
+                  "bh-a1b2c": 1.0
+                },
+                "rationale": "lexical match 1.00 with option 'bh-a1b2c'",
+                "schema": "bh-judge/1",
+                "type": "response"
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {
+                "query": {
+                  "context": "Status: proposed. Segments older than a year are archived.",
+                  "criteria": [
+                    "accepted",
+                    "proposed",
+                    "draft"
+                  ],
+                  "family": "status",
+                  "kind": "score",
+                  "model": null,
+                  "question": "How far along is the decision?",
+                  "schema": "bh-judge/1",
+                  "type": "request"
+                }
+              },
+              "capability": "conformance.judge-probe@1",
+              "method": "ask"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "method": "host/judge",
+            "params": {
+              "query": {
+                "context": "Status: proposed. Segments older than a year are archived.",
+                "criteria": [
+                  "accepted",
+                  "proposed",
+                  "draft"
+                ],
+                "family": "status",
+                "kind": "score",
+                "model": null,
+                "question": "How far along is the decision?",
+                "schema": "bh-judge/1",
+                "type": "request"
+              },
+              "request": 3
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "result": {
+              "engine": "deterministic-lexical",
+              "engine_version": "1",
+              "model": null,
+              "outcome": "proposed",
+              "probabilities": {
+                "proposed": 1.0
+              },
+              "rationale": "criterion 'proposed' named in the context",
+              "schema": "bh-judge/1",
+              "type": "response"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "result": {
+              "value": {
+                "engine": "deterministic-lexical",
+                "engine_version": "1",
+                "model": null,
+                "outcome": "proposed",
+                "probabilities": {
+                  "proposed": 1.0
+                },
+                "rationale": "criterion 'proposed' named in the context",
+                "schema": "bh-judge/1",
+                "type": "response"
+              }
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 4,
+            "jsonrpc": "2.0",
+            "method": "capability/call",
+            "params": {
+              "args": {
+                "query": {
+                  "kind": "guess",
+                  "schema": "bh-judge/1",
+                  "type": "request"
+                }
+              },
+              "capability": "conformance.judge-probe@1",
+              "method": "ask"
+            }
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "method": "host/judge",
+            "params": {
+              "query": {
+                "kind": "guess",
+                "schema": "bh-judge/1",
+                "type": "request"
+              },
+              "request": 4
+            }
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "error": {
+              "code": -32602,
+              "message": "<text>"
+            },
+            "id": 3,
+            "jsonrpc": "2.0"
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "error": {
+              "code": -32001,
+              "data": {
+                "kind": "HostCallError"
+              },
+              "message": "<text>"
+            },
+            "id": 4,
+            "jsonrpc": "2.0"
+          }
+        },
+        {
+          "from": "host",
+          "message": {
+            "id": 5,
+            "jsonrpc": "2.0",
+            "method": "shutdown"
+          }
+        },
+        {
+          "from": "plugin",
+          "message": {
+            "id": 5,
+            "jsonrpc": "2.0",
+            "result": null
+          }
+        }
+      ],
+      "name": "host-judge-deterministic",
+      "normalizers": [
+        "root",
+        "error-text"
+      ],
+      "provider": "beadlog_sources.judges:DeterministicJudge (host side)",
+      "setup": {
+        "manifest_text": "{\n  \"capabilities\": {\n    \"provides\": [\n      {\n        \"api_version\": 1,\n        \"id\": \"conformance.judge-probe\"\n      }\n    ]\n  },\n  \"compatibility\": {\n    \"beadhive\": {\n      \"maximum_exclusive\": \"1.0.0\",\n      \"minimum_inclusive\": \"0.42.0\"\n    },\n    \"plugin_kernel\": {\n      \"maximum_exclusive\": \"2.0.0\",\n      \"minimum_inclusive\": \"1.0.0\"\n    }\n  },\n  \"configuration\": {\n    \"legacy_namespaces\": [],\n    \"namespace\": \"plugins.conformance-judge-probe\",\n    \"schema_artifact\": null\n  },\n  \"lifecycle\": {\n    \"subscriptions\": []\n  },\n  \"manifest_version\": 1,\n  \"plugin_id\": \"conformance-judge-probe\",\n  \"plugin_version\": \"1.0.0\",\n  \"presentation\": {\n    \"cli\": []\n  },\n  \"runtime\": {\n    \"executable\": \"conformance-judge-probe\",\n    \"protocol\": \"bh-plugin/1\"\n  },\n  \"security\": {\n    \"credentials\": [],\n    \"executables\": [\n      {\n        \"name\": \"git\",\n        \"required\": true,\n        \"version\": {\n          \"maximum_exclusive\": \"999.0.0\",\n          \"minimum_inclusive\": \"2.0.0\"\n        }\n      }\n    ],\n    \"permissions\": [\n      {\n        \"id\": \"filesystem.workspace.read\",\n        \"purpose\": \"none: the probe only forwards judge queries to the host\",\n        \"required\": true\n      }\n    ]\n  }\n}\n"
+      }
+    }
+  ]
+}

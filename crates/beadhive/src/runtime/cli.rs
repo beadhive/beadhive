@@ -1,8 +1,11 @@
 //! `bh-host-launch <subcommand>`: the operator and wrapper surface of the pointer
-//! primitive (Rust ADR A13): `status`, `switch`, `rollback`, `confirm`, `hold`, `prune`
-//! and `reconcile`. The Python verbs `bh host runtime
-//! status|switch|rollback|confirm|prune` and the daemon's gate (`confirm`, `hold`,
-//! `rollback`) are thin wrappers over these; none of them writes `switch.json` itself.
+//! primitive (Rust ADR A13): `status`, `switch`, `rollback`, `confirm`, `hold`, `ready`,
+//! `prune` and `reconcile`. With no subcommand (or `--` and the daemon's arguments) it is
+//! the daemon unit's program: the launcher's start mode ([`super::launch`]), whose exit
+//! status is the daemon's. The Python verbs `bh host runtime
+//! status|switch|rollback|confirm|prune` and the daemon's gate (`ready`, `confirm`,
+//! `hold`, `rollback`) are thin wrappers over these; none of them writes `switch.json`
+//! itself.
 //!
 //! Exit codes (stable; wrappers branch on them):
 //!
@@ -45,8 +48,12 @@ pub const EXIT_FRAME: u8 = 5;
 pub const EXIT_IO: u8 = 74;
 
 const USAGE: &str = "usage: bh-host-launch <subcommand> [options]
+       bh-host-launch [-- <daemon arguments>...]
 
 The host runtime's release pointer (docs/HOST-RUNTIME.md). Acts on $BH_HOME only.
+With no subcommand it is the daemon unit's program: it reconciles, then runs
+current/bin/bh-host-daemon (as its parent while a switch is unconfirmed, counting
+unplanned exits and rolling back after runtime.json max_failures).
 
   status                      show current, previous, the switch record and the releases
   switch <version>            record a pending switch and point current at releases/<version>
@@ -55,6 +62,9 @@ The host runtime's release pointer (docs/HOST-RUNTIME.md). Acts on $BH_HOME only
   confirm                     confirm a pending or held switch (moves previous to from)
   hold [--reason gate-timeout|rollback-refused]
                               hold a pending switch
+  ready ready|load-inconclusive --nonce N --attempt A
+                              record what the open attempt's daemon reported (the
+                              daemon calls it; a stale nonce or attempt is exit 3)
   prune [--dry-run] [--reference-release V]...
                               delete unprotected, unused releases beyond runtime.json `keep`
   reconcile                   make current and previous agree with switch.json
@@ -77,6 +87,7 @@ struct Args {
     state: Option<String>,
     reason: Option<String>,
     check_timeout: Option<String>,
+    attempt: Option<String>,
     references: Vec<String>,
 }
 
@@ -99,6 +110,7 @@ fn parse(args: Vec<OsString>) -> Result<Args, String> {
             "--state" => out.state = Some(value("--state")?),
             "--reason" => out.reason = Some(value("--reason")?),
             "--check-timeout" => out.check_timeout = Some(value("--check-timeout")?),
+            "--attempt" => out.attempt = Some(value("--attempt")?),
             "--reference-release" => out.references.push(value("--reference-release")?),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             _ => out.positional.push(arg),
@@ -111,14 +123,13 @@ fn parse(args: Vec<OsString>) -> Result<Args, String> {
 #[must_use]
 pub fn main(args: Vec<OsString>) -> ExitCode {
     let name = crate::LAUNCHER_NAME;
+    let start_mode = args.first().is_none_or(|a| a == "--");
+    if start_mode {
+        let daemon_args = args.into_iter().skip(1).collect();
+        return with_context(|ctx, _, _| super::launch::start(ctx, daemon_args));
+    }
     let args = match parse(args) {
         Ok(args) => args,
-        Err(why) if why == "no subcommand" => {
-            eprintln!(
-                "{name}: no subcommand; the launcher's own start mode lands with bh-luz16s\n\n{USAGE}"
-            );
-            return ExitCode::from(EXIT_USAGE);
-        }
         Err(why) => {
             eprintln!("{name}: {why}\n\n{USAGE}");
             return ExitCode::from(EXIT_USAGE);
@@ -128,6 +139,14 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         println!("{USAGE}");
         return ExitCode::from(EXIT_OK);
     }
+    with_context(|ctx, frame, clock| run(ctx, &args, frame, clock))
+}
+
+/// Refuses root, finds `$BH_HOME` and the frame marker, and runs `f` on the context.
+fn with_context(
+    f: impl FnOnce(&Context<'_>, &frame::FrameCheck, &SystemClock) -> ExitCode,
+) -> ExitCode {
+    let name = crate::LAUNCHER_NAME;
     if let Some(why) = refuse_root(rustix::process::geteuid().as_raw()) {
         eprintln!("{name}: {why}");
         return ExitCode::from(EXIT_REFUSED);
@@ -146,7 +165,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         faults: &NoFaults,
     };
     let clock = SystemClock(Instant::now());
-    run(&ctx, &args, &frame, &clock)
+    f(&ctx, &frame, &clock)
 }
 
 /// The release pointer belongs to the account that runs the host daemon, never to root
@@ -177,6 +196,7 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
         "switch" | "confirm" => &["nonce", "state"],
         "rollback" => &["nonce", "state", "reason", "check_timeout"],
         "hold" => &["nonce", "state", "reason"],
+        "ready" => &["nonce", "attempt"],
         "prune" => &["dry_run", "references"],
         other => return usage_error(&format!("unknown subcommand {other:?}")),
     };
@@ -185,6 +205,7 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
         ("state", args.state.is_some()),
         ("reason", args.reason.is_some()),
         ("check_timeout", args.check_timeout.is_some()),
+        ("attempt", args.attempt.is_some()),
         ("dry_run", args.dry_run),
         ("references", !args.references.is_empty()),
     ];
@@ -195,15 +216,15 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
             bad.replace('_', "-")
         ));
     }
-    let wants = usize::from(args.sub == "switch");
+    let wants = usize::from(matches!(args.sub.as_str(), "switch" | "ready"));
     if args.positional.len() != wants {
         return usage_error(&format!(
             "{} takes {}",
             args.sub,
-            if wants == 1 {
-                "one release version"
-            } else {
-                "no arguments"
+            match args.sub.as_str() {
+                "switch" => "one release version",
+                "ready" => "one report (ready or load-inconclusive)",
+                _ => "no arguments",
             }
         ));
     }
@@ -228,6 +249,20 @@ fn run(ctx: &Context<'_>, args: &Args, frame: &frame::FrameCheck, clock: &System
             args.reason.as_deref().unwrap_or(reason::GATE_TIMEOUT),
             &expect,
         ),
+        "ready" => {
+            let (Some(nonce), Some(attempt)) = (args.nonce.as_deref(), args.attempt.as_deref())
+            else {
+                return usage_error("ready needs --nonce and --attempt");
+            };
+            let Ok(attempt) = attempt.parse::<u64>() else {
+                return usage_error("--attempt must be a whole number");
+            };
+            ctx.ready(
+                nonce,
+                attempt,
+                args.positional.first().map_or("", String::as_str),
+            )
+        }
         "prune" => ctx.prune(&args.references, args.dry_run),
         _ => ctx.reconcile(),
     };
@@ -342,6 +377,25 @@ fn human_status(v: &Value) -> String {
         ),
         record_line(v),
     ];
+    if let Some(held) = v.pointer("/held").filter(|h| h.is_object()) {
+        let held_max = held
+            .get("held_max")
+            .map(Value::to_string)
+            .unwrap_or_default();
+        lines.push(format!(
+            "held      for {}s since {} (held_max {held_max}s)",
+            held.get("for_s").map(Value::to_string).unwrap_or_default(),
+            held.get("since")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ));
+        if held.get("past_held_max").and_then(Value::as_bool) == Some(true) {
+            lines.push(format!(
+                "ALERT     held past held_max ({held_max}s): nothing changes until the operator \
+                 acts; bh host runtime confirm, or bh host runtime rollback"
+            ));
+        }
+    }
     let row = s("/reconcile/row");
     if flag(v, "/reconcile/inconsistent") {
         lines.push(format!(
@@ -368,6 +422,25 @@ fn human_status(v: &Value) -> String {
             .map(|n| format!(", promoted for {n}"))
             .unwrap_or_default()
     ));
+    if flag(v, "/crash_loop/crash_looping") {
+        lines.push(format!(
+            "daemon    CRASH-LOOPING: {} quick exits in a row (last start {}){}",
+            v.pointer("/crash_loop/quick_exits")
+                .map(Value::to_string)
+                .unwrap_or_default(),
+            s("/crash_loop/last_exec"),
+            v.pointer("/crash_loop/backoff_until")
+                .and_then(Value::as_str)
+                .map(|u| format!(", backing off until {u}"))
+                .unwrap_or_default()
+        ));
+    }
+    if s("/crash_loop/history") == "unreadable" {
+        lines.push(format!(
+            "warning   start-history.json {} (read as empty; the launcher rewrites it)",
+            s("/crash_loop/unreadable_because")
+        ));
+    }
     lines.push("releases".to_string());
     let list = |p: &str| {
         v.pointer(p)
@@ -433,6 +506,68 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn human_status_reports_crash_looping_and_an_unreadable_history() {
+        let v = json!({
+            "record_status": "absent",
+            "crash_loop": {
+                "history": "ok",
+                "crash_looping": true,
+                "quick_exits": 5,
+                "last_exec": "2026-12-04T19:30:00Z",
+                "backoff_until": "2026-12-04T19:30:32Z",
+            },
+        });
+        let text = human_status(&v);
+        assert!(
+            text.contains("daemon    CRASH-LOOPING: 5 quick exits in a row (last start 2026-12-04T19:30:00Z), backing off until 2026-12-04T19:30:32Z"),
+            "{text}"
+        );
+        let v = json!({
+            "record_status": "absent",
+            "crash_loop": {
+                "history": "unreadable",
+                "unreadable_because": "is not a JSON object",
+                "crash_looping": false,
+            },
+        });
+        let text = human_status(&v);
+        assert!(!text.contains("CRASH-LOOPING"), "{text}");
+        assert!(
+            text.contains("start-history.json is not a JSON object"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn human_status_reports_held_for_and_the_held_max_alert() {
+        let held = |for_s: u64, past: bool| {
+            json!({
+                "record_status": "absent",
+                "held": {
+                    "since": "2026-12-04T19:50:00Z",
+                    "reason": "gate-timeout",
+                    "for_s": for_s,
+                    "held_max": 3600,
+                    "past_held_max": past,
+                },
+            })
+        };
+        let text = human_status(&held(600, false));
+        assert!(
+            text.contains("held      for 600s since 2026-12-04T19:50:00Z (held_max 3600s)"),
+            "{text}"
+        );
+        assert!(!text.contains("ALERT"), "{text}");
+        let text = human_status(&held(3601, true));
+        assert!(
+            text.contains("ALERT     held past held_max (3600s): nothing changes until the operator acts; bh host runtime confirm, or bh host runtime rollback"),
+            "{text}"
+        );
+        let text = human_status(&json!({"record_status": "absent", "held": null}));
+        assert!(!text.contains("held "), "{text}");
+    }
 
     #[test]
     fn root_is_refused_and_any_other_account_is_not() {

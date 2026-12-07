@@ -220,9 +220,71 @@ accepted 2026-12-04). The on-disk contract (files, `switch.json` states, write o
 The manual half is in place on a non-frame host (`bh-vukgy5`): `bh host runtime stage <v>` builds
 and seals `$BH_HOME/releases/<v>`, and `bh host runtime switch`, `confirm`, `rollback`, `prune`
 and `status` run the release pointer (`$BH_HOME/launcher/bh-host-launch`); see
-[HOST-RUNTIME.md, Operator verbs](HOST-RUNTIME.md#operator-verbs). The daemon unit does not run
-through `current` yet: `adopt` and the automatic health gate are the next sub-epic. Until then a
-switch changes what `<bin>` links and the launcher run, not the installed daemon unit.
+[HOST-RUNTIME.md, Operator verbs](HOST-RUNTIME.md#operator-verbs).
+
+**Adoption** (`bh-2x5kma`; [HOST-RUNTIME.md, Adoption](HOST-RUNTIME.md#adoption)). The daemon
+unit runs through `current` only after `bh host runtime adopt`, which creates `current` (staging
+the running version when there is none), the `<bin>` and `~/.local/bin` links and the launcher,
+and rewrites the unit to run `$BH_HOME/launcher/bh-host-launch` with `BH_UNIT_BIN_DIR` and an
+unconditional restart: systemd `Restart=always`, launchd `KeepAlive: true` (a plain unit keeps
+`Restart=on-failure` and `KeepAlive: {SuccessfulExit: false}`). Until then a switch changes what
+`<bin>` links and the launcher run, not the installed daemon unit. Everything adopt replaces is
+kept, and `bh host runtime unadopt` restores the prior unit and links exactly; it depends on
+that pre-adopt install still being present and refuses, naming what is gone, unless
+`--force`. Non-frame hosts only: a frame refuses until per-artifact catalog rows exist, and a
+non-frame host whose release is sealed `artifact_verified: false` must pass
+`--allow-unverified-launcher`, recorded in the seal. Once adopted, `bh host daemon install`
+refuses to overwrite the launcher-fronted unit;
+`bh doctor` warns when an older binary's install verb overwrote it, and `adopt` repairs it. On
+launchd, `bh host daemon stop` boots a launcher-fronted agent out (a signalled `KeepAlive: true`
+job would be restarted) and `start` bootstraps it again.
+
+The launcher itself is in place (`bh-luz16s`): `$BH_HOME/launcher/bh-host-launch` with no
+subcommand is the program `adopt` will put in the daemon unit. On every start it reconciles the
+switch record, then execs `current`'s `bin/bh-host-daemon`, or, while a switch is unconfirmed,
+runs the new release's daemon as its child, counts its unplanned exits and hangs, and rolls the
+switch back after `max_failures`; see [HOST-RUNTIME.md, The launcher](HOST-RUNTIME.md#the-launcher).
+Its exit status is the daemon's. When the launcher itself cannot start, `bh host runtime
+launcher-restore` (Python) puts `launcher/bh-host-launch.previous` back; adopt never replaces
+an existing launcher, so its repair does not undo that.
+
+The daemon carries the rest of the switch (`bh-gb9kb7`; [HOST-RUNTIME.md, The health
+gate](HOST-RUNTIME.md#the-health-gate)):
+
+- **The health gate.** While a switch is unconfirmed and the daemon runs its `to`, it confirms
+  when it is ready, one conformance run of `to` is no worse than `from`'s and, on a frame, HQ
+  accepted a beat; it rolls back only on an explicit verdict (HQ refused the beat: `hq-refused`; a
+  conformance regression: `conformance-regression`), then exits 75 so the supervisor starts
+  `from` (the adopted unit must use systemd `Restart=always` or launchd
+  `KeepAlive: true`); anything inconclusive holds the switch at `gate_s`. It reports `ready`
+  only for the attempt the launcher started it for (`BH_HOST_LAUNCH_NONCE`,
+  `BH_HOST_LAUNCH_ATTEMPT`). An HQ outage, however long, holds
+  and never rolls back; so does a release whose own HQ client is broken, which looks the same from
+  inside (the documented blind spot). Every write is a `bh-host-launch` subcommand
+  (`ready`, `confirm`, `hold`, `rollback`) with compare-and-set; the daemon writes no switch
+  state itself.
+- **Not ready on a config load failure.** During such a switch a config load failure (HQ or SQL
+  unreachable, transport, I/O; not a schema refusal) keeps the daemon up on the HOST layer only,
+  `/health` `ready: false` and every other route refused, reporting `load-inconclusive` and
+  retrying the load every 10 s; when it loads, the same process starts the full daemon. Outside a
+  switch a load failure still fails startup.
+- **Control record refresh.** In every mode the daemon rewrites its control record every
+  `min(30, ready_timeout_s / 4)` seconds, which the launcher's liveness rule reads.
+- **Runtime alerts.** The daemon raises `held-max` (a `held` switch past `held_max`, once per
+  held episode, cleared by confirm, rollback or a new switch), `crash-looping` (read only from
+  the launcher's `start-history.json`; unreadable is reported as unknown and never fails health),
+  and `sync-loop-unavailable` / `tenure-loop-unavailable` (a configured loop that could not be
+  built). They change nothing; each is logged once, shown in `/health`'s additive `runtime` member
+  (codes and times only) and in the control record's `runtime` member (outside its HMAC), and
+  `bh host runtime status` shows a held switch's `held` time and the `held_max` alert; see
+  [HOST-RUNTIME.md, Runtime alerts](HOST-RUNTIME.md#runtime-alerts).
+- **Startup failure and Ctrl-C.** On the gated paths the daemon runs its own `uvicorn.Server`
+  and ends as `uvicorn.run` does: a lifespan startup failure exits 3, never 0, and Ctrl-C ends
+  it without a traceback. It reads `BH_HOST_LAUNCH_NONCE` and `BH_HOST_LAUNCH_ATTEMPT` once at
+  start and removes them, so no subprocess it runs inherits them.
+- **Config freeze.** `bh config set`/`unset` of the host partition refuse while the switch is
+  `pending` or `held`, except under `rollback-refused`, where a write lands only if `from`'s
+  `bh config validate` exits 0 on the result.
 
 ## Rollback
 

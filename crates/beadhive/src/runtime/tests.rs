@@ -11,15 +11,18 @@ use std::sync::RwLockReadGuard;
 
 use super::check::{CheckRun, ConfigCheck};
 use super::fsio::{is_close_on_exec, try_exclusive_existing, Exclusive};
-use super::record::{read_record, reason, RecordRead, RuntimeSettings, Seal, State, SwitchRecord};
+use super::record::{
+    read_history, read_record, reason, HistoryRead, RecordRead, RuntimeSettings, Seal,
+    StartHistory, State, SwitchRecord,
+};
 use super::store::{
-    plan, protected_set, read_pointer, timestamp, Context, Entropy, Error, Expect, Faults, Home,
-    NoFaults, Outcome, Pointer, Row, Sealing, Step, WallClock,
+    parse_timestamp, plan, protected_set, read_pointer, timestamp, Context, Entropy, Error, Expect,
+    Faults, Home, NoFaults, Outcome, Pointer, Row, Sealing, Step, WallClock,
 };
 
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
-struct FixedClock(u64);
+pub(super) struct FixedClock(pub(super) u64);
 
 impl WallClock for FixedClock {
     fn now_unix(&self) -> u64 {
@@ -29,7 +32,7 @@ impl WallClock for FixedClock {
 
 /// Nonces 000...01, 000...02, ...
 #[derive(Default)]
-struct Counter(Cell<u8>);
+pub(super) struct Counter(Cell<u8>);
 
 impl Entropy for Counter {
     fn bytes16(&self) -> std::io::Result<[u8; 16]> {
@@ -43,7 +46,7 @@ impl Entropy for Counter {
 }
 
 /// Dies once, right after `step`.
-struct CrashAfter(Cell<Option<Step>>);
+pub(super) struct CrashAfter(pub(super) Cell<Option<Step>>);
 
 impl Faults for CrashAfter {
     fn after(&self, step: Step) -> std::io::Result<()> {
@@ -57,10 +60,10 @@ impl Faults for CrashAfter {
     }
 }
 
-struct Fx {
-    root: PathBuf,
-    home: PathBuf,
-    own: PathBuf,
+pub(super) struct Fx {
+    pub(super) root: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) own: PathBuf,
 }
 
 impl Drop for Fx {
@@ -70,15 +73,15 @@ impl Drop for Fx {
 }
 
 /// 2026-12-04T19:30:00Z.
-const CLOCK: FixedClock = FixedClock(1_796_412_600);
+pub(super) const CLOCK: FixedClock = FixedClock(1_796_412_600);
 
 /// Taken once at the top of every test that locks files (a test makes several fixtures,
 /// and a second read of the shared guard behind a waiting writer would deadlock).
-fn guard() -> RwLockReadGuard<'static, ()> {
+pub(super) fn guard() -> RwLockReadGuard<'static, ()> {
     crate::testing::holding_locks()
 }
 
-fn fx(name: &str) -> Fx {
+pub(super) fn fx(name: &str) -> Fx {
     let root = std::env::temp_dir().join(format!("bh-rt-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let home = root.join("home");
@@ -96,12 +99,12 @@ fn seal_json(v: &str, verified: bool, allow: bool) -> String {
 }
 
 impl Fx {
-    fn h(&self) -> Home {
+    pub(super) fn h(&self) -> Home {
         Home::new(&self.home)
     }
 
     /// A release directory with `bin/bh` and `.inuse`, sealed unless `seal` is `None`.
-    fn release(&self, v: &str, seal: Option<(bool, bool)>) {
+    pub(super) fn release(&self, v: &str, seal: Option<(bool, bool)>) {
         let dir = self.h().release(v);
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::write(dir.join("bin").join("bh"), format!("bh {v}")).unwrap();
@@ -111,18 +114,18 @@ impl Fx {
         }
     }
 
-    fn sealed(&self, v: &str) {
+    pub(super) fn sealed(&self, v: &str) {
         self.release(v, Some((false, false)));
     }
 
-    fn link(&self, name: &str, v: &str) {
+    pub(super) fn link(&self, name: &str, v: &str) {
         let path = self.home.join(name);
         let _ = fs::remove_file(&path);
         symlink(Path::new("releases").join(v), path).unwrap();
     }
 
     /// A 1.0.0 -> 2.0.0 record.
-    fn record(&self, state: &str, reason: Option<&str>, n: u64) {
+    pub(super) fn record(&self, state: &str, reason: Option<&str>, n: u64) {
         let held = if state == "held" {
             r#", "held_since": "2026-12-04T19:50:00Z""#
         } else {
@@ -138,38 +141,38 @@ impl Fx {
         .unwrap();
     }
 
-    fn read(&self) -> RecordRead {
+    pub(super) fn read(&self) -> RecordRead {
         read_record(fs::read_to_string(self.h().switch_json()).ok().as_deref())
     }
 
-    fn rec(&self) -> SwitchRecord {
+    pub(super) fn rec(&self) -> SwitchRecord {
         match self.read() {
             RecordRead::Record(r) => r,
             other => panic!("no record: {other:?}"),
         }
     }
 
-    fn raw(&self) -> Option<Vec<u8>> {
+    pub(super) fn raw(&self) -> Option<Vec<u8>> {
         fs::read(self.h().switch_json()).ok()
     }
 
-    fn current(&self) -> Pointer {
+    pub(super) fn current(&self) -> Pointer {
         read_pointer(&self.h().current()).unwrap()
     }
 
-    fn previous(&self) -> Pointer {
+    pub(super) fn previous(&self) -> Pointer {
         read_pointer(&self.h().previous()).unwrap()
     }
 
     /// The usual starting point: 1.0.0 and 2.0.0 sealed, `current` on 1.0.0.
-    fn two(&self) {
+    pub(super) fn two(&self) {
         self.sealed("1.0.0");
         self.sealed("2.0.0");
         self.link("current", "1.0.0");
     }
 }
 
-fn ctx<'a>(fx: &Fx, faults: &'a dyn Faults, entropy: &'a Counter) -> Context<'a> {
+pub(super) fn ctx<'a>(fx: &Fx, faults: &'a dyn Faults, entropy: &'a Counter) -> Context<'a> {
     Context {
         home: fx.h(),
         frame: false,
@@ -180,7 +183,7 @@ fn ctx<'a>(fx: &Fx, faults: &'a dyn Faults, entropy: &'a Counter) -> Context<'a>
     }
 }
 
-fn rel(v: &str) -> Pointer {
+pub(super) fn rel(v: &str) -> Pointer {
     Pointer::Release(v.to_string())
 }
 
@@ -356,10 +359,50 @@ fn runtime_examples_never_block_and_bad_values_are_named() {
 }
 
 #[test]
+fn every_start_history_example_reads_as_the_schema_says() {
+    let mut seen = 0;
+    for (name, text) in examples("valid") {
+        if name.starts_with("start-history-") {
+            let h = StartHistory::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(StartHistory::parse(&h.to_json()).unwrap(), h, "{name}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 3);
+    for (name, text) in examples("invalid") {
+        if name.starts_with("start-history-") {
+            assert!(
+                matches!(read_history(Some(&text)), HistoryRead::Unreadable(_)),
+                "{name} must be unreadable"
+            );
+        }
+    }
+    assert_eq!(read_history(None), HistoryRead::Absent);
+}
+
+#[test]
 fn timestamps_are_rfc_3339_utc_whole_seconds() {
     assert_eq!(timestamp(0), "1970-01-01T00:00:00Z");
     assert_eq!(timestamp(1_796_412_600), "2026-12-04T19:30:00Z");
     assert_eq!(timestamp(951_782_400), "2000-02-29T00:00:00Z");
+}
+
+#[test]
+fn parse_timestamp_inverts_timestamp() {
+    for secs in [0, 59, 86_399, 951_782_400, 1_796_412_600, 4_102_444_799] {
+        assert_eq!(parse_timestamp(&timestamp(secs)), Some(secs));
+    }
+    assert_eq!(parse_timestamp("2026-12-04T19:30:00Z"), Some(1_796_412_600));
+    for bad in [
+        "",
+        "2026-12-04 19:30:00Z",
+        "2026-13-04T19:30:00Z",
+        "2026-12-04T24:00:00Z",
+        "1969-12-31T23:59:59Z",
+        "2026-12-04T19:30:00Z ",
+    ] {
+        assert_eq!(parse_timestamp(bad), None, "{bad}");
+    }
 }
 
 // ---- the reconcile table
@@ -1012,6 +1055,99 @@ fn hold_enters_held_once_and_keeps_held_since() {
         c.hold("crash-loop", &Expect::default()),
         Err(Error::Refused(_))
     ));
+}
+
+#[test]
+fn ready_writes_only_for_the_open_attempt_of_the_same_switch() {
+    let _guard = guard();
+    let f = fx("ready");
+    f.two();
+    f.link("current", "2.0.0");
+    f.record("pending", None, 2);
+    let entropy = Counter::default();
+    let c = ctx(&f, &NoFaults, &entropy);
+    let before = f.raw();
+    // A stale nonce, an attempt that is not the open one: nothing written.
+    let stale = "ffffffffffffffffffffffffffffffff";
+    assert!(matches!(
+        c.ready(stale, 2, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        c.ready(NONCE, 1, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        c.ready(NONCE, 3, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(c.ready(NONCE, 0, "ready"), Err(Error::Refused(_))));
+    assert!(matches!(c.ready(NONCE, 2, "up"), Err(Error::Refused(_))));
+    assert_eq!(f.raw(), before);
+    // The right nonce and attempt: load-inconclusive, then ready; state and nonce stay,
+    // so the launcher never reads the report as a transition.
+    let out = c.ready(NONCE, 2, "load-inconclusive").unwrap();
+    assert_eq!(out.action, "ready");
+    assert_eq!(f.rec().attempt.ready.as_deref(), Some("load-inconclusive"));
+    c.ready(NONCE, 2, "ready").unwrap();
+    let rec = f.rec();
+    assert_eq!(rec.attempt.ready.as_deref(), Some("ready"));
+    assert_eq!(
+        (rec.state, rec.nonce.as_str(), rec.attempt.n),
+        (State::Pending, NONCE, 2)
+    );
+    let same = f.raw();
+    assert_eq!(c.ready(NONCE, 2, "ready").unwrap().action, "none");
+    assert_eq!(f.raw(), same);
+    // Held (either reason) still takes the report; a settled switch does not.
+    f.record("held", Some("gate-timeout"), 2);
+    c.ready(NONCE, 2, "ready").unwrap();
+    f.record("confirmed", None, 2);
+    let settled = f.raw();
+    assert!(matches!(
+        c.ready(NONCE, 2, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(f.raw(), settled);
+    // `current` is `from` under an unconfirmed record: a repair row, refused.
+    f.record("pending", None, 2);
+    f.link("current", "1.0.0");
+    assert!(matches!(c.ready(NONCE, 2, "ready"), Err(Error::Refused(_))));
+    // No record, an unreadable one.
+    fs::remove_file(f.h().switch_json()).unwrap();
+    assert!(matches!(
+        c.ready(NONCE, 2, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    fs::write(f.h().switch_json(), "{").unwrap();
+    assert!(matches!(c.ready(NONCE, 2, "ready"), Err(Error::Refused(_))));
+}
+
+#[test]
+fn a_ready_report_and_a_new_attempt_cannot_both_win() {
+    let _guard = guard();
+    // The launcher opened attempt 3 after the daemon of attempt 2 read the record: the
+    // late report of attempt 2 is refused and attempt 3's `ready: null` stands.
+    let f = fx("ready-cas");
+    f.two();
+    f.link("current", "2.0.0");
+    f.record("pending", None, 3);
+    let entropy = Counter::default();
+    let c = ctx(&f, &NoFaults, &entropy);
+    assert!(matches!(
+        c.ready(NONCE, 2, "ready"),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(f.rec().attempt.ready, None);
+    // The writer holds switch.lock: while another writer holds it, nothing is written
+    // until it is released, and then the compare runs on what that writer left.
+    let lock = c.lock().unwrap();
+    assert!(try_exclusive_existing(&f.h().switch_lock())
+        .unwrap()
+        .is_none());
+    drop(lock);
+    c.ready(NONCE, 3, "ready").unwrap();
+    assert_eq!(f.rec().attempt.ready.as_deref(), Some("ready"));
 }
 
 // ---- frames

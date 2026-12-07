@@ -23,7 +23,8 @@ use serde_json::{json, Map, Value};
 use super::check::{classify, has_contract, ConfigCheck, Verdict};
 use super::fsio::{self, Exclusive};
 use super::record::{
-    is_reason, read_record, reason, Attempt, RecordRead, RuntimeSettings, Seal, State, SwitchRecord,
+    crash_looping, is_reason, read_history, read_record, reason, Attempt, HistoryRead, RecordRead,
+    RuntimeSettings, Seal, StartHistory, State, SwitchRecord, LOAD_INCONCLUSIVE, READY,
 };
 use super::version::Version;
 
@@ -112,6 +113,13 @@ impl Home {
         self.root.join("runtime.json")
     }
 
+    /// `start-history.json`, the launcher's start history (written only by its start
+    /// mode).
+    #[must_use]
+    pub fn start_history(&self) -> PathBuf {
+        self.root.join("start-history.json")
+    }
+
     /// `launcher/`.
     #[must_use]
     pub fn launcher_dir(&self) -> PathBuf {
@@ -189,12 +197,12 @@ pub fn read_pointer(path: &Path) -> io::Result<Pointer> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Pointer::Absent),
-        Err(e) => return Err(e),
+        Err(e) => return Err(fsio::at(path, &e)),
     };
     if !meta.file_type().is_symlink() {
         return Ok(Pointer::Other("not a symlink".to_string()));
     }
-    let text = fs::read_link(path)?;
+    let text = fs::read_link(path).map_err(fsio::on(path))?;
     let release = text
         .to_str()
         .and_then(|t| t.strip_prefix("releases/"))
@@ -330,6 +338,17 @@ pub trait Faults {
     ///
     /// The simulated crash.
     fn after(&self, step: Step) -> io::Result<()>;
+
+    /// Called before promotion hard-links the installed launcher to `.previous`: an error
+    /// here stands in for a filesystem without hard links, which promotion survives by
+    /// copying instead.
+    ///
+    /// # Errors
+    ///
+    /// The simulated `link(2)` failure.
+    fn before_hard_link(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// No faults: production.
@@ -400,6 +419,33 @@ pub fn timestamp(secs: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + u64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` as seconds since the epoch: the inverse of [`timestamp`].
+/// `None` for text that is not such a timestamp, or names a time before the epoch.
+#[must_use]
+pub fn parse_timestamp(text: &str) -> Option<u64> {
+    if !super::record::is_timestamp(text) {
+        return None;
+    }
+    let field = |range: std::ops::Range<usize>| text.get(range)?.parse::<u64>().ok();
+    let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
+    let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    if second > 59 || year < 1970 {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil, the inverse of the civil_from_days above.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = (era * 146_097 + doe).checked_sub(719_468)?;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
 /// Why an operation did not do what it was asked.
@@ -511,6 +557,15 @@ impl Outcome {
 /// The recovery for an unreadable record (docs/HOST-RUNTIME.md, "Unreadable record").
 pub const UNREADABLE_RECOVERY: &str = "check which release `current` names, then move switch.json aside (for example to switch.json.bad) to mean \"no switch\", or run `$BH_HOME/launcher/bh-host-launch reconcile` once `launcher-restore` has put a launcher there that understands the format";
 
+/// A rollback's result and, when `from`'s check ran, its verdict.
+#[derive(Debug)]
+pub struct RollbackRun {
+    /// The check's verdict; `None` when the rollback stopped before the check ran.
+    pub verdict: Option<Verdict>,
+    /// What the rollback did.
+    pub result: Result<Outcome, Error>,
+}
+
 /// What one read of the state found (no lock: a reader's view).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
@@ -618,6 +673,34 @@ impl Context<'_> {
         }
     }
 
+    /// Reads the launcher's start history. An unopenable file is unreadable, which reads
+    /// as empty: it never blocks anything.
+    #[must_use]
+    pub fn start_history(&self) -> HistoryRead {
+        match fsio::read_optional(&self.home.start_history()) {
+            Ok(text) => read_history(text.as_deref()),
+            Err(e) => HistoryRead::Unreadable(format!("cannot be read: {e}")),
+        }
+    }
+
+    /// Replaces the start history (a temporary in `$BH_HOME`, flushed, renamed over it,
+    /// the directory flushed) under `switch.lock`, held for this write only, so two
+    /// launchers never share the temporary. Only the launcher's start mode calls this.
+    ///
+    /// # Errors
+    ///
+    /// The lock cannot be taken, or a step failed; the file is then unchanged or wholly
+    /// replaced.
+    pub(crate) fn write_start_history(&self, history: &StartHistory) -> io::Result<()> {
+        let _lock = self.lock().map_err(|e| io::Error::other(e.to_string()))?;
+        fsio::replace_file(
+            &self.home.tmp("start-history.json.new"),
+            &self.home.start_history(),
+            history.to_json().as_bytes(),
+            0o644,
+        )
+    }
+
     /// Whether release `v` is sealed.
     #[must_use]
     pub fn sealing(&self, v: &str) -> Sealing {
@@ -718,7 +801,7 @@ impl Context<'_> {
             .launcher_dir()
             .join(format!("{}.new", crate::LAUNCHER_NAME));
         fsio::copy_executable(source, &tmp)?;
-        fs::rename(&tmp, &launcher)?;
+        fsio::rename(&tmp, &launcher)?;
         fsio::sync_dir(&self.home.launcher_dir())?;
         self.faults.after(Step::LauncherInstalled)?;
         out.notes.push(format!(
@@ -790,12 +873,27 @@ impl Context<'_> {
                     .launcher_dir()
                     .join(format!("{}.previous.new", crate::LAUNCHER_NAME));
                 fsio::remove_if_present(&previous_tmp)?;
-                fs::hard_link(&launcher, &previous_tmp)?;
-                fs::rename(&previous_tmp, self.home.launcher_previous())?;
+                if let Err(link_err) = self
+                    .faults
+                    .before_hard_link()
+                    .and_then(|()| fs::hard_link(&launcher, &previous_tmp))
+                {
+                    // A filesystem without hard links: copy instead, as crash-safe (a
+                    // fresh temporary, flushed, then renamed). The installed launcher
+                    // stays in place throughout either way.
+                    fsio::remove_if_present(&previous_tmp)?;
+                    fsio::copy_executable(&launcher, &previous_tmp)?;
+                    out.notes.push(format!(
+                        "{} could not be hard-linked ({}); copied instead",
+                        launcher.display(),
+                        fsio::at(&previous_tmp, &link_err)
+                    ));
+                }
+                fsio::rename(&previous_tmp, &self.home.launcher_previous())?;
                 fsio::sync_dir(&self.home.launcher_dir())?;
                 self.faults.after(Step::PreviousLinked)?;
             }
-            fs::rename(&tmp, &launcher)?;
+            fsio::rename(&tmp, &launcher)?;
             fsio::sync_dir(&self.home.launcher_dir())?;
             self.faults.after(Step::LauncherPromoted)?;
         }
@@ -820,9 +918,37 @@ impl Context<'_> {
                 "{} is not a real directory; refusing to write the launcher through it",
                 dir.display()
             ))),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(fs::create_dir(&dir)?),
-            Err(e) => Err(e.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(fs::create_dir(&dir).map_err(fsio::on(&dir))?)
+            }
+            Err(e) => Err(fsio::at(&dir, &e).into()),
         }
+    }
+
+    /// Replaces `switch.json` with `rec` (record first, then pointer) for a caller that
+    /// holds `switch.lock` and has compared the record it read under it (the launcher's
+    /// attempt and failure counts).
+    ///
+    /// # Errors
+    ///
+    /// The write failed ([`Error::Io`]): the unwritable-state path.
+    pub(crate) fn write_record_locked(
+        &self,
+        _lock: &Exclusive,
+        rec: &SwitchRecord,
+    ) -> Result<(), Error> {
+        self.write_record(rec)
+    }
+
+    /// The unwritable-state flip (docs/HOST-RUNTIME.md, "Unwritable state"): `current` :=
+    /// `from` with no record written, because the record cannot be written. Only for a
+    /// caller holding `switch.lock`; refuses an unsealed `from`.
+    ///
+    /// # Errors
+    ///
+    /// `from` is not sealed, or the pointer cannot be replaced either.
+    pub(crate) fn flip_unrecorded(&self, _lock: &Exclusive, from: &str) -> Result<(), Error> {
+        self.point("current", from)
     }
 
     fn unreadable(why: &str) -> Error {
@@ -967,6 +1093,28 @@ impl Context<'_> {
         expect: &Expect,
         check: &dyn ConfigCheck,
     ) -> Result<Outcome, Error> {
+        self.rollback_run(why, expect, check).result
+    }
+
+    /// [`Context::rollback`], also returning the check's verdict when the check ran, so
+    /// the launcher can tell a write that failed after a refusal (never flip `current`)
+    /// from one that failed after a pass (the unwritable-state flip).
+    pub fn rollback_run(&self, why: &str, expect: &Expect, check: &dyn ConfigCheck) -> RollbackRun {
+        let verdict = std::cell::RefCell::new(None);
+        let result = self.rollback_inner(why, expect, check, &verdict);
+        RollbackRun {
+            verdict: verdict.into_inner(),
+            result,
+        }
+    }
+
+    fn rollback_inner(
+        &self,
+        why: &str,
+        expect: &Expect,
+        check: &dyn ConfigCheck,
+        verdict_out: &std::cell::RefCell<Option<Verdict>>,
+    ) -> Result<Outcome, Error> {
         if !is_reason(why)
             || matches!(
                 why,
@@ -997,6 +1145,7 @@ impl Context<'_> {
         // Check, with the lock released.
         let run = check.run(&self.home.release_bh(&decided.from));
         let verdict = classify(&run, has_contract(&decided.from, check.contract_since()));
+        verdict_out.replace(Some(verdict.clone()));
         out.details
             .insert("check".into(), Value::from(format!("{run:?}")));
         // Write, under the lock, only if nothing moved.
@@ -1119,6 +1268,86 @@ impl Context<'_> {
         Ok(out)
     }
 
+    /// `ready`: record what attempt `attempt` of the switch `nonce` reported
+    /// (`attempt.ready`: `ready` or `load-inconclusive`), the writer the daemon calls
+    /// (docs/HOST-RUNTIME.md, "The ready report"). Compare-and-set on the nonce **and**
+    /// the attempt: a report from another switch, an attempt that is no longer the open
+    /// one, or a switch that is no longer `pending` or `held` is stale and writes
+    /// nothing ([`Error::Conflict`]). The same value again is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn ready(&self, nonce: &str, attempt: u64, value: &str) -> Result<Outcome, Error> {
+        if !matches!(value, READY | LOAD_INCONCLUSIVE) {
+            return Err(Error::Refused(format!(
+                "{value:?} is not a ready report (ready or load-inconclusive)"
+            )));
+        }
+        if attempt == 0 {
+            return Err(Error::Refused(
+                "attempt 0 is not an attempt: no launcher opened one, so there is nothing to report on"
+                    .to_string(),
+            ));
+        }
+        let _lock = self.lock()?;
+        let snap = self.snapshot()?;
+        let mut rec = match &snap.record {
+            RecordRead::Absent => {
+                return Err(Error::Conflict(
+                    "no switch is recorded any more; the report is stale".to_string(),
+                ))
+            }
+            RecordRead::Unreadable(why) => return Err(Self::unreadable(why)),
+            RecordRead::Record(rec) => rec.clone(),
+        };
+        if rec.nonce != nonce {
+            return Err(Error::Conflict(format!(
+                "the switch record's nonce is {}, not {nonce}; the report is stale",
+                rec.nonce
+            )));
+        }
+        if !rec.state.unconfirmed() {
+            return Err(Error::Conflict(format!(
+                "the switch is `{}`; the report is stale",
+                rec.state
+            )));
+        }
+        if rec.attempt.n != attempt {
+            return Err(Error::Conflict(format!(
+                "the open attempt is {}, not {attempt}; the report is stale",
+                rec.attempt.n
+            )));
+        }
+        match plan(&snap.record, &snap.current, &snap.previous) {
+            Row::InProgress => {}
+            Row::Inconsistent(why) => return Err(Error::Refused(why)),
+            row => {
+                return Err(Error::Refused(format!(
+                    "`current` is not `to` under this `{}` record (row `{}`); run `bh-host-launch reconcile`",
+                    rec.state,
+                    row.name()
+                )))
+            }
+        }
+        let mut out = Outcome::new(
+            "ready",
+            format!(
+                "attempt {attempt} of {} -> {} reported {value}",
+                rec.from, rec.to
+            ),
+        );
+        if rec.attempt.ready.as_deref() == Some(value) {
+            out.action = "none".into();
+            out.message = format!("attempt {attempt} already reported {value}");
+            return Ok(out);
+        }
+        self.bootstrap_launcher(None, &mut out)?;
+        rec.attempt.ready = Some(value.to_string());
+        self.write_record(&rec)?;
+        Ok(out)
+    }
+
     /// `reconcile`: make the pointers agree with the record (the table in [`plan`]), and
     /// promote the launcher for a `confirmed` record whose promotion did not land.
     ///
@@ -1127,7 +1356,17 @@ impl Context<'_> {
     /// [`Error::Refused`] for an unreadable record or the inconsistent row, which are
     /// reported and never repaired.
     pub fn reconcile(&self) -> Result<Outcome, Error> {
-        let _lock = self.lock()?;
+        let lock = self.lock()?;
+        self.reconcile_locked(&lock)
+    }
+
+    /// [`Context::reconcile`] for a caller that already holds `switch.lock` (the
+    /// launcher, which reconciles and decides in one critical section).
+    ///
+    /// # Errors
+    ///
+    /// As [`Context::reconcile`].
+    pub fn reconcile_locked(&self, _lock: &Exclusive) -> Result<Outcome, Error> {
         let snap = self.snapshot()?;
         let row = plan(&snap.record, &snap.current, &snap.previous);
         let mut out = Outcome::new(row.name(), String::new());
@@ -1290,10 +1529,12 @@ impl Context<'_> {
         else {
             return Ok(false);
         };
-        fs::remove_file(self.home.seal_path(v))?;
+        let seal = self.home.seal_path(v);
+        fs::remove_file(&seal).map_err(fsio::on(&seal))?;
         fsio::sync_dir(&self.home.release(v))?;
         self.faults.after(Step::SealRemoved)?;
-        fs::remove_dir_all(self.home.release(v))?;
+        let dir = self.home.release(v);
+        fs::remove_dir_all(&dir).map_err(fsio::on(&dir))?;
         fsio::sync_dir(&self.home.releases())?;
         Ok(true)
     }
@@ -1304,15 +1545,16 @@ impl Context<'_> {
     ///
     /// `releases/` exists but cannot be listed.
     pub fn list_releases(&self) -> Result<Vec<(Version, Sealing)>, Error> {
-        let entries = match fs::read_dir(self.home.releases()) {
+        let releases = self.home.releases();
+        let entries = match fs::read_dir(&releases) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(fsio::at(&releases, &e).into()),
         };
         let mut out = Vec::new();
         for entry in entries {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
+            let entry = entry.map_err(fsio::on(&releases))?;
+            if !entry.file_type().map_err(fsio::on(&entry.path()))?.is_dir() {
                 continue;
             }
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -1413,21 +1655,104 @@ impl Context<'_> {
                 "previous_present": fs::symlink_metadata(self.home.launcher_previous()).is_ok(),
                 "promoted": fsio::read_optional(&self.home.promoted()).ok().flatten(),
             },
-            "runtime": {
-                "keep": settings.keep,
-                "gate_s": settings.gate_s,
-                "ready_timeout_s": settings.ready_timeout_s,
-                "max_failures": settings.max_failures,
-                "held_max": settings.held_max,
-                "frame_evidence": {"in_process": settings.frame_evidence_in_process},
-                "rollout": {
-                    "pull": settings.rollout_pull,
-                    "max_unavailable": settings.rollout_max_unavailable,
-                },
-                "warnings": settings.warnings,
-            },
+            "crash_loop": self.crash_loop_status(&snap, &settings),
+            "held": self.held_status(&snap, &settings),
+            "runtime": runtime_status(&settings),
         }))
     }
+}
+
+impl Context<'_> {
+    /// `status`'s `held`: how long a `held` switch has been held, from `held_since`, and
+    /// whether that is past `held_max` (the daemon's `held-max` alert: more than
+    /// `held_max` seconds). `null` when the switch is not `held`. Read only; nothing
+    /// changes.
+    fn held_status(&self, snap: &Snapshot, settings: &RuntimeSettings) -> Value {
+        let RecordRead::Record(rec) = &snap.record else {
+            return Value::Null;
+        };
+        let Some(since) = rec.held_since.as_deref() else {
+            return Value::Null;
+        };
+        // A wall clock that stepped back counts as no time.
+        let held_for = parse_timestamp(since).map(|at| self.clock.now_unix().saturating_sub(at));
+        json!({
+            "since": since,
+            "reason": rec.reason,
+            "for_s": held_for,
+            "held_max": settings.held_max,
+            "past_held_max": held_for.is_some_and(|s| s > settings.held_max),
+        })
+    }
+
+    /// `status`'s `crash_loop`: what the start history says about the daemon of the
+    /// release `current` names under the record's nonce, outside a switch. Read only.
+    fn crash_loop_status(&self, snap: &Snapshot, settings: &RuntimeSettings) -> Value {
+        let read = self.start_history();
+        let nonce = match &snap.record {
+            RecordRead::Record(rec) => Some(rec.nonce.as_str()),
+            _ => None,
+        };
+        let release = snap.current.release();
+        let now = self.clock.now_unix();
+        let (history, why) = match &read {
+            HistoryRead::Absent => ("absent", None),
+            HistoryRead::Unreadable(why) => ("unreadable", Some(why.clone())),
+            HistoryRead::History(_) => ("ok", None),
+        };
+        let mut obj = Map::new();
+        obj.insert("history".into(), Value::from(history));
+        if let Some(why) = why {
+            obj.insert("unreadable_because".into(), Value::from(why));
+        }
+        let h = read.history().filter(|h| h.same_run(release, nonce));
+        obj.insert(
+            "crash_looping".into(),
+            Value::from(h.is_some_and(|h| crash_looping(h, release, nonce, now, settings))),
+        );
+        obj.insert(
+            "quick_exits".into(),
+            Value::from(h.map_or(0, |h| h.quick_exits)),
+        );
+        obj.insert(
+            "last_exec".into(),
+            h.map_or(Value::Null, |h| Value::from(timestamp(h.last_exec_unix))),
+        );
+        obj.insert(
+            "backoff_until".into(),
+            h.and_then(|h| h.backoff_until_unix)
+                .filter(|until| now < *until)
+                .map_or(Value::Null, |until| Value::from(timestamp(until))),
+        );
+        Value::Object(obj)
+    }
+}
+
+/// `status`'s `runtime`: every setting as read, and the warnings.
+fn runtime_status(settings: &RuntimeSettings) -> Value {
+    json!({
+        "keep": settings.keep,
+        "gate_s": settings.gate_s,
+        "ready_timeout_s": settings.ready_timeout_s,
+        "max_failures": settings.max_failures,
+        "held_max": settings.held_max,
+        "frame_evidence": {"in_process": settings.frame_evidence_in_process},
+        "rollout": {
+            "pull": settings.rollout_pull,
+            "max_unavailable": settings.rollout_max_unavailable,
+        },
+        "launcher": {
+            "poll_s": settings.launcher_poll_s,
+            "stop_grace_s": settings.launcher_stop_grace_s,
+            "backoff_s": settings.launcher_backoff_s,
+            "backoff_max_s": settings.launcher_backoff_max_s,
+            "burst_window_s": settings.launcher_burst_window_s,
+            "burst_threshold": settings.launcher_burst_threshold,
+            "burst_backoff_s": settings.launcher_burst_backoff_s,
+            "burst_backoff_max_s": settings.launcher_burst_backoff_max_s,
+        },
+        "warnings": settings.warnings,
+    })
 }
 
 /// The releases prune never deletes: `current`, `previous`, an unconfirmed (or

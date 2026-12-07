@@ -25,6 +25,7 @@ _SCHEMAS = {
     "switch": "switch-v1.schema.json",
     "release-seal": "release-seal-v1.schema.json",
     "runtime": "runtime-v1.schema.json",
+    "start-history": "start-history-v1.schema.json",
 }
 
 # The defaults the ADR's open-question answers fix (Decision 13).
@@ -91,13 +92,44 @@ def test_runtime_defaults_match_the_adr() -> None:
     assert props["frame_evidence"]["properties"]["in_process"]["default"] is False
     assert props["rollout"]["properties"]["pull"]["default"] is False
     assert props["rollout"]["properties"]["max_unavailable"]["default"] == 1
+    launcher = props["launcher"]["properties"]
+    assert {k: v["default"] for k, v in launcher.items()} == {
+        "poll_s": 1,
+        "stop_grace_s": 10,
+        "backoff_s": 2,
+        "backoff_max_s": 300,
+        "burst_window_s": 60,
+        "burst_threshold": 3,
+        "burst_backoff_s": 2,
+        "burst_backoff_max_s": 300,
+    }
 
 
 def test_spec_documents_every_knob_with_its_default() -> None:
     for key, default in _DEFAULTS.items():
         assert re.search(rf"\| `{key}` \|[^\n]*\| `{default}` \|", _SPEC), key
-    for key in ("frame_evidence.in_process", "rollout.pull", "rollout.max_unavailable"):
+    for key in (
+        "frame_evidence.in_process",
+        "rollout.pull",
+        "rollout.max_unavailable",
+        "launcher.poll_s",
+        "launcher.stop_grace_s",
+        "launcher.backoff_s",
+        "launcher.backoff_max_s",
+    ):
         assert f"`{key}`" in _SPEC, key
+    launcher = _schema("runtime")["properties"]["launcher"]["properties"]
+    for key, prop in launcher.items():
+        assert re.search(rf"\| `launcher\.{key}` \|[^\n]*\| `{prop['default']}` \|", _SPEC), key
+
+
+def test_start_history_fields_in_spec_match_schema() -> None:
+    for field in _schema("start-history")["properties"]:
+        assert f"| `{field}` |" in _SPEC, field
+    assert "Python never writes `start-history.json`" in _SPEC
+    assert "start-history.json.new" in _SPEC
+    assert "`start-history.json`" in _LAYOUT
+    assert "`crash-looping`" in _SPEC
 
 
 def test_spec_names_every_state_reason_and_path() -> None:
@@ -115,6 +147,7 @@ def test_spec_names_every_state_reason_and_path() -> None:
     ):
         assert f"`{reason}`" in _SPEC, reason
     for token in (
+        "start-history.json",
         "<v>.lock",
         "<v>.installing",
         ".bh-release",

@@ -21,11 +21,11 @@ use std::time::Duration;
 use crate::payload::Clock;
 
 /// The first release whose `bh config validate` follows the exit-code contract (exit 75
-/// on a load failure, 1 only on a schema refusal). `None` until the release that ships it
-/// (sub-epic B, `bh-7r6859`) is known: until then every `from` is older than the
-/// contract, so exit 1 is inconclusive too and only the contract's own release can
-/// refuse.
-pub const CONTRACT_SINCE: Option<&str> = None;
+/// on a load failure, 1 only on a schema refusal): 0.45.0, the release that ships
+/// sub-epic B (`bh-7r6859`) with the contract (`bh-z2526a`). A `from` older than it is
+/// read as pre-contract, so its exit 1 stays inconclusive. The Python mirror is
+/// `beadhive.host_runtime_stage.CONTRACT_SINCE`; a test holds the two equal.
+pub const CONTRACT_SINCE: Option<&str> = Some("0.45.0");
 
 /// The default bound on the check, seconds.
 pub const DEFAULT_TIMEOUT_S: u64 = 120;
@@ -180,6 +180,15 @@ mod tests {
                 Verdict::Inconclusive(_)
             ));
         }
+    }
+
+    #[test]
+    fn the_shipped_contract_starts_at_0_45_0() {
+        assert_eq!(CONTRACT_SINCE, Some("0.45.0"));
+        assert!(has_contract("0.45.0", CONTRACT_SINCE));
+        assert!(has_contract("0.45.1", CONTRACT_SINCE));
+        assert!(!has_contract("0.44.4", CONTRACT_SINCE));
+        assert!(!has_contract("0.45.0rc1", CONTRACT_SINCE));
     }
 
     #[test]
