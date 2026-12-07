@@ -657,6 +657,18 @@ def merge_group(cfg, group_arg, hive, rm):
         raise typer.Exit(1)
 
     base = worktree.integration_base(entry, members[0], config.integration_branch(cfg, entry))
+    if base == config.integration_branch(cfg, entry) and worktree.shared_integration_active(
+        cfg, entry
+    ):
+        # A batch land onto the integration branch would merge locally without the shared land's
+        # fetch and lease push (bh-4nozqp), leaving local and remote diverged: refuse it.
+        typer.echo(
+            f"✗ shared integration lands onto {base} through `merge <id>` / `finish <epic>` "
+            f"only; `merge --group` onto {base} is not supported — nothing landed. Parent the "
+            "batch under an epic so it lands into the molecule container, then finish the epic",
+            err=True,
+        )
+        raise typer.Exit(1)
     work_logic.guard_container_refresh(
         entry,
         base,

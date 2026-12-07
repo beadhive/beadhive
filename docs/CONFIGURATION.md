@@ -244,7 +244,8 @@ The [trust profiles and capabilities ADR](design/hq-trust-profiles-and-capabilit
 `hq.admission_policy`, `hq.placement_mode`, `hq.tenure`, `hq.tenure_refresh`, `hq.tenure_cache`,
 `hive.write_policy`, `hive.readiness_warning`, `hive.readiness_window`, `hive.adopt_existing`
 and the `hive.sync.*` family. Its 2026-12-05 amendment adds the per-hive
-[`work.integration.mode`](#work-integration-mode). `bh config schema --json` and the generated
+[`work.integration.mode`](#work-integration-mode) and
+[`work.integration.max_retries`](#work-integration-shared-land). `bh config schema --json` and the generated
 [`config-v1`](../src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json) artifact
 carry them. `host.roles` is a field of the host manifest (`hosts/<host_id>.yaml`,
 `bh host init --role operator,executor`), not of `config.yaml`; see
@@ -1680,8 +1681,50 @@ when the policy is not `open` and, while it is active, the merge-risk warnings c
 `execute` and `publish` in the write-policy layer when the mode is active, and carries the mode
 as `detail.integration_mode`.
 
-This key changes the guard's decision only. The shared land itself (fetch, merge onto the fetched
-tip, a compare-and-swap push of the integration branch, retries) is not implemented yet.
+### The shared land {#work-integration-shared-land}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.integration.max_retries` | `3` | integer `>= 0`; per hive or fleet | How many times a shared land retries after losing the push race (another frame pushed the integration branch first). `0` gives up at the first lost race. |
+
+While the mode is active, `bh work merge <id>` and `bh work finish <epic>` land onto the
+integration branch (`work.integration_branch`, default `main`) by publishing it; a land into a
+molecule container stays local. For each land, holding the local merge slot:
+
+1. Fetch `<remote>/<integration_branch>` with an explicit refspec, where the remote is
+   `work.push_remote` (default `origin`), and fast-forward the local branch to it. The land
+   refuses, and nothing lands, when the fetch fails or the local branch has commits the remote
+   does not have (when those are only unpublished `chore(merge): bead|molecule <id>` bubbles, the
+   message says how to drop them). `work.push_remote: upstream` is refused: shared integration
+   fetches from and pushes to the same remote, and `upstream` is pull-only. The land guards
+   (history budget, already-landed check, epic audit) measure against that fetched tip.
+2. Merge `--no-ff` onto the fetched tip, with the same rebase-retry and conflict handling as a
+   local land. A textual conflict bounces the bead (or epic) to `review=changes-requested`
+   naming the conflicting paths, and pushes nothing.
+3. Validate exactly as a local land does under `work.validation`
+   ([validation modes](WORK.md#validation-modes--keeping-the-integration-branch-green)): a
+   bead's combined tip under `relaxed` and `conservative`, a molecule's post-land run under
+   `conservative` or when the tip moved. A red result resets the unpushed merge and bounces the
+   bead; the epic stays open.
+4. Run the secret scan (`bh.pairing.secret_scan.*`) over the new commits. A finding refuses the
+   push. So does a missing scanner: when `bh.pairing.secret_scan.command` is not installed,
+   every shared land is refused (nothing pushed) until you install it or set
+   `bh.pairing.secret_scan.enabled=false`.
+5. Push with `--force-with-lease=refs/heads/<branch>:<fetched sha>` and read git's per-ref
+   status. A lost race resets the unpushed merge, refetches, re-merges and revalidates (a moved
+   target misses the validation ledger and runs in full), up to `max_retries` times. A
+   receiving-side ref-transaction loss (`cannot lock ref ... but expected`, `failed to update
+   ref`) counts as a lost race too. Any other refusal stops at once. A push with no per-ref
+   verdict (the remote was unreachable mid-push) has an unknown outcome: the bead stays
+   unclosed, and re-running the verb reconciles it, recording the land if the merge did reach
+   the remote.
+
+Only the local, unpushed merge is ever reset; a pushed tip is never rewritten and nothing is
+force-pushed. The bead is closed (and its commit linkage written) only after the push is
+confirmed, so a refused or exhausted land leaves it approved and unlanded with a message saying
+why; re-run the same verb. With the pairing backup on, the backup is still pushed before that
+state. `bh work merge --group` onto the integration branch is refused in shared mode; land a batch
+through its molecule container instead.
 
 ## `work.runtime` — what wakes the lifecycle
 

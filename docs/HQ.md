@@ -1073,8 +1073,10 @@ forwarder configured on this host (no forward marker, no `host.forward` endpoint
   verbs only: a direct `bd dolt push` and the intake outbox stay with the writer (a merge off the
   writer drafts no intake merge milestone), and `push_state` publishes only to
   `refs/dolt/frame/<id>`. Under any other policy
-  the key is inert (`bh doctor` and `bh hq why` say so). The shared land itself is not
-  implemented yet; see the
+  the key is inert (`bh doctor` and `bh hq why` say so). `merge` and `finish` then publish the
+  integration branch with a lease push onto the freshly fetched tip, retrying a lost race up to
+  `work.integration.max_retries` ([the shared land](CONFIGURATION.md#work-integration-shared-land));
+  see the
   [2026-12-05 amendment](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives).
 - bh runs bd against the replica's own data. On a cut-over hive the replica's node-local
   `bh_local_ident` is switched to `role = 'branch'`, which the in-data guard accepts on its own

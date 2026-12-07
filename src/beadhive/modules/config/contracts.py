@@ -1359,6 +1359,16 @@ class WorkIntegrationConfig(_Section):
             "host.yaml override may only tighten."
         ),
     )
+    max_retries: int = Field(
+        3,
+        ge=0,
+        description=(
+            "Shared mode only: how many times `work merge` / `finish` refetch, re-merge, "
+            "revalidate and re-push after losing the lease race on the integration branch "
+            "(another frame pushed first). On exhaustion nothing lands and the bead stays "
+            "approved. 0 = no retry."
+        ),
+    )
 
 
 class WorkConfig(_Section):

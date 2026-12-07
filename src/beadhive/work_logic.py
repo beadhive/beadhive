@@ -381,12 +381,11 @@ def _is_upstream_ancestral(entry, sha: str, upstream: str) -> bool:
     `origin/<upstream>` a shared refresh merges (bh-fk2xdd), which may be ahead of local main."""
     if _is_ancestor_of(entry, sha, upstream):
         return True
-    remote = f"{worktree.SHARED_REMOTE}/{upstream}"
-    return (
-        worktree.shared_integration_active(config.load(), entry)
-        and worktree.base_of(entry, sha, remote) == sha
-        and bool(sha)
-    )
+    cfg = config.load()
+    if not (sha and worktree.shared_integration_active(cfg, entry)):
+        return False
+    remote = f"{worktree.shared_remote(cfg, entry)}/{upstream}"
+    return worktree.base_of(entry, sha, remote) == sha
 
 
 def _refresh_identity_errors(entry, row: dict, branch: str, upstream: str) -> list[str]:
