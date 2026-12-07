@@ -47,9 +47,6 @@ MODES = ("refuse", "warn", "off")
 #: First release whose config reader accepts each fleet key (a dotted prefix). Add an entry with
 #: every new fleet key; ``managed_repos[].local_only`` has its own floor (``local_only_rollout``).
 KEY_MIN_READER: dict[str, str] = {
-    # ``work.integration`` (bh-ktyvw6) is absent from the v0.44.4 config schema; it ships in the
-    # next release, 0.45.0.
-    "work.integration": "0.45.0",
     "work.state_push": "0.42.6",
     # Keys of the 0.45.0 cycle (absent from the v0.44.4 config schema; the next release is 0.45.0,
     # the first with the host-runtime contract, docs/HOST-RUNTIME.md).
@@ -63,6 +60,10 @@ KEY_MIN_READER: dict[str, str] = {
     "project_id": "0.45.0",
     # The whole ``hive`` section is new: write_policy, sync.*, adopt_existing, readiness_*.
     "hive": "0.45.0",
+    # Keys of the 0.46.0 cycle (absent from the v0.45.0 config schema; the multi-writer open mode
+    # epic bh-vx6qni ships in 0.46.0). ``work.integration`` covers ``mode`` (bh-ktyvw6) and
+    # ``max_retries`` (bh-4nozqp).
+    "work.integration": "0.46.0",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key

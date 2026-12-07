@@ -35,6 +35,7 @@ import subprocess  # noqa: F401 - compatibility patch seam
 import tempfile  # noqa: F401 - compatibility patch seam
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: F401 - facade seam
+from dataclasses import dataclass
 from pathlib import Path
 
 import typer
@@ -920,8 +921,28 @@ def pr_base_ref(cfg, entry) -> str:
     return f"{UPSTREAM_REMOTE}/{base}"
 
 
-#: The remote a shared-integration hive publishes its integration branch to (bh-fk2xdd).
+#: The default remote a shared-integration hive publishes its integration branch to (bh-fk2xdd);
+#: :func:`shared_remote` honours ``work.push_remote`` over it.
 SHARED_REMOTE = "origin"
+
+# Outcomes of :func:`shared_push` (bh-4nozqp).
+SHARED_PUSHED = "pushed"
+#: The remote moved past the leased sha: another frame won the race (retryable).
+SHARED_STALE = "stale"
+#: The remote refused the update for any other reason (a hook, a protected branch, a rewrite).
+SHARED_REFUSED = "refused"
+#: No per-ref verdict: the remote could not be reached or the status is unverifiable.
+SHARED_UNREACHABLE = "unreachable"
+
+#: ``git push --porcelain`` rejections that mean the remote moved under the lease, keyed by the
+#: summary's verdict tag: the client-side check (``[rejected]``) and the receiving side's ref
+#: transaction losing to a concurrent update (``[remote rejected]``). Each entry is a tuple of
+#: substrings that must ALL appear, so ``cannot lock ref`` only counts when git says the ref "is
+#: at X but expected Y" (not a stale ``.lock`` file) and a hook's refusal never reads as a race.
+_LOST_RACE_REASONS = {
+    "[rejected]": (("stale info",), ("fetch first",), ("non-fast-forward",)),
+    "[remote rejected]": (("cannot lock ref", "but expected"), ("failed to update ref",)),
+}
 
 
 def shared_integration_active(cfg, entry) -> bool:
@@ -936,6 +957,152 @@ def shared_integration_active(cfg, entry) -> bool:
         return False
 
 
+def shared_remote(cfg, entry) -> str:
+    """The ONE remote shared integration fetches from, leases against and pushes to (bh-4nozqp):
+    ``work.push_remote`` (default :data:`SHARED_REMOTE`). Provisioning, the refresh audit's
+    ancestry probe and the land all name it through here, so fetch and push cannot diverge.
+    :func:`shared_remote_refusal` says whether shared integration may use it at all."""
+    return str(config.push_remote(cfg, entry) or SHARED_REMOTE)
+
+
+def shared_remote_refusal(remote: str) -> str:
+    """Why shared integration refuses `remote`, or ``""``. ``upstream`` is pull-only (a
+    contribution hive's source repo), so both :func:`shared_fetch` and :func:`shared_push` refuse
+    it: fetching the integration tip from one remote and pushing it to another would lease
+    against a tip the push target never had."""
+    if remote == UPSTREAM_REMOTE:
+        return (
+            f"shared integration never fetches from or pushes to {UPSTREAM_REMOTE!r} "
+            "(work.push_remote): it is pull-only"
+        )
+    return ""
+
+
+@dataclass(frozen=True)
+class SharedFetch:
+    """One fetch of the integration branch: ``ref`` is the remote-tracking name
+    (``origin/main``) and ``sha`` its tip; ``ok`` is false with git's ``detail`` on failure."""
+
+    ok: bool
+    ref: str
+    sha: str = ""
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class SharedPush:
+    """One lease push of the integration branch: a ``SHARED_*`` status and git's own line."""
+
+    status: str
+    remote: str
+    detail: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == SHARED_PUSHED
+
+
+def shared_fetch(cfg, entry) -> SharedFetch:
+    """Fetch ``<remote>/<integration_branch>`` with an explicit refspec
+    (``+refs/heads/<b>:refs/remotes/<remote>/<b>``), so the tracking ref moves whatever the clone's
+    configured fetch refspecs say, and return its tip. Never touches a local branch."""
+    branch = config.integration_branch(cfg, entry)
+    remote = shared_remote(cfg, entry)
+    refusal = shared_remote_refusal(remote)
+    if refusal:
+        return SharedFetch(False, f"{remote}/{branch}", detail=refusal)
+    main = registry.hive_dir(entry)
+    tracking = f"refs/remotes/{remote}/{branch}"
+    res = _run_git(
+        ["git", "-C", str(main), "fetch", remote, f"+refs/heads/{branch}:{tracking}"],
+        check=False,
+        capture=True,
+    )
+    ref = f"{remote}/{branch}"
+    if res.returncode != 0:
+        return SharedFetch(False, ref, detail=((res.stderr or "") + (res.stdout or "")).strip())
+    sha = worktree_merge._ref_sha(main, tracking)
+    if not sha:
+        return SharedFetch(False, ref, detail=f"{tracking} did not resolve after the fetch")
+    return SharedFetch(True, ref, sha)
+
+
+def _push_verdict(stdout: str, ref: str) -> tuple[str, str] | None:
+    """``(flag, summary)`` for ``ref`` from ``git push --porcelain`` output, if reported."""
+    for line in (stdout or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[1].endswith(":" + ref):
+            return parts[0][:1], parts[2].strip()
+    return None
+
+
+def _lost_race(summary: str) -> bool:
+    """Whether a rejected ref's porcelain `summary` (``[rejected] (stale info)``) means the remote
+    moved under the lease (:data:`_LOST_RACE_REASONS`), as opposed to any other refusal."""
+    for tag, reasons in _LOST_RACE_REASONS.items():
+        if summary.startswith(tag):
+            return any(all(part in summary for part in reason) for reason in reasons)
+    return False
+
+
+def shared_push(cfg, entry, sha: str, expected: str) -> SharedPush:
+    """Publish `sha` as the integration branch under a lease (bh-4nozqp)::
+
+        git push --porcelain --force-with-lease=refs/heads/<b>:<expected> \
+            <remote> <sha>:refs/heads/<b>
+
+    The lease is the compare-and-swap that serializes frames: the update lands only while the
+    remote still points at `expected`, the tip this frame fetched and merged onto. The refspec
+    carries no ``+``, and `sha` must descend from `expected`, so this never rewrites a pushed tip.
+    The verdict is read from git's per-ref porcelain status: a lost race is
+    :data:`SHARED_STALE`, any other rejection :data:`SHARED_REFUSED`, no verdict
+    :data:`SHARED_UNREACHABLE`. Never retries; the caller owns the retry budget."""
+    branch = config.integration_branch(cfg, entry)
+    remote = shared_remote(cfg, entry)
+    refusal = shared_remote_refusal(remote)
+    if refusal:
+        return SharedPush(SHARED_REFUSED, remote, refusal)
+    main = registry.hive_dir(entry)
+    ref = f"refs/heads/{branch}"
+    descends = _run_git(
+        ["git", "-C", str(main), "merge-base", "--is-ancestor", expected, sha],
+        check=False,
+        capture=True,
+    )
+    if not expected or descends.returncode != 0:
+        return SharedPush(
+            SHARED_REFUSED,
+            remote,
+            f"{sha[:12]} does not descend from the leased tip {expected[:12]}",
+        )
+    res = _run_git(
+        [
+            "git",
+            "-C",
+            str(main),
+            "push",
+            "--porcelain",
+            f"--force-with-lease={ref}:{expected}",
+            remote,
+            f"{sha}:{ref}",
+        ],
+        check=False,
+        capture=True,
+    )
+    verdict = _push_verdict(res.stdout or "", ref)
+    lines = [ln.strip() for ln in ((res.stderr or "") + "\n" + (res.stdout or "")).splitlines()]
+    detail = next((ln for ln in reversed(lines) if ln), f"exit {res.returncode}")
+    if verdict is None:
+        return SharedPush(SHARED_UNREACHABLE, remote, detail)
+    flag, summary = verdict
+    if flag == "!":
+        status = SHARED_STALE if _lost_race(summary) else SHARED_REFUSED
+        return SharedPush(status, remote, summary or detail)
+    if res.returncode == 0 and flag in (" ", "*", "="):
+        return SharedPush(SHARED_PUSHED, remote, summary)
+    return SharedPush(SHARED_UNREACHABLE, remote, summary or detail)
+
+
 def shared_remote_ref(cfg, entry) -> str:
     """Fetch ``origin/<integration_branch>`` and return that remote-tracking ref (bh-fk2xdd).
 
@@ -943,21 +1110,17 @@ def shared_remote_ref(cfg, entry) -> str:
     freshly fetched origin tip. A failed fetch REFUSES provisioning (exit 1) — unlike
     :func:`pr_base_ref`'s external-hive fallback there is no degraded local base to fall back on,
     because a stale base is exactly what shared mode exists to prevent."""
-    branch = config.integration_branch(cfg, entry)
-    main = registry.hive_dir(entry)
-    fetched = _run_git(
-        ["git", "-C", str(main), "fetch", SHARED_REMOTE, branch], check=False, capture=True
-    )
-    if fetched.returncode != 0:
-        detail = ((fetched.stderr or "") + (fetched.stdout or "")).strip()
+    fetched = shared_fetch(cfg, entry)
+    if not fetched.ok:
+        branch = config.integration_branch(cfg, entry)
         typer.echo(
-            f"✗ shared integration: fetching {SHARED_REMOTE}/{branch} failed, so no worktree was "
+            f"✗ shared integration: fetching {fetched.ref} failed, so no worktree was "
             f"provisioned (it would start from a stale local {branch})"
-            + (f":\n  {detail}" if detail else ""),
+            + (f":\n  {fetched.detail}" if fetched.detail else ""),
             err=True,
         )
         raise typer.Exit(1)
-    return f"{SHARED_REMOTE}/{branch}"
+    return fetched.ref
 
 
 def _refuse_if_codex_unreachable(cfg, entry, main: Path, target: Path) -> None:
