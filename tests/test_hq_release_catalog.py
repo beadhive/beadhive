@@ -451,7 +451,8 @@ def test_http_source_gets_the_bundle_from_the_attestation_api_by_wheel_sha():
     assert source.wheel(VERSION) == wheel
     assert json.loads(source.bundle(VERSION, sha))["tag"] == "manifest"
     assert all(url.startswith("https://") for url in seen)
-    with pytest.raises(CatalogError, match="fetch failed"):
+    # A 404 from the attestation service means nothing attests the digest (bh-crgwa7 review).
+    with pytest.raises(CatalogError, match="no release-manifest attestation"):
         source.bundle(VERSION, "0" * 64)
     with pytest.raises(CatalogError, match="malformed"):
         source.bundle(VERSION, "xyz")

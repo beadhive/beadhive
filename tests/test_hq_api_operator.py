@@ -18,6 +18,7 @@ from beadhive import (
     hq_authority_enforce,
     hq_control_plane,
     hq_operator_settings,
+    hq_release_artifact,
     hq_release_catalog,
     hq_release_catalog_cli,
     hq_sql_transport,
@@ -477,7 +478,7 @@ def test_cli_catalog_import_and_verify_use_the_port(api_host, fake, key, monkeyp
         assert version == "0.29.1"
         return {"version": version, "result": store.add(entry)}
 
-    monkeypatch.setattr(hq_release_catalog, "import_release", import_release)
+    monkeypatch.setattr(hq_release_artifact, "import_release", import_release)
     monkeypatch.setattr(hq_release_catalog_cli, "_verifier", lambda: _Verifier())
     monkeypatch.setattr(hq_release_catalog, "_reverify", lambda row, *_a: None)
     monkeypatch.setenv(hq_release_catalog_cli.OPERATOR_KEY_ENV, key[0])
