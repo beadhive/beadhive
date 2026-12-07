@@ -13,6 +13,12 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.45.1 (2026-12-07)
+
+### Fix
+
+- **tests**: give every test its own seeded Dolt root (bh-m3bp1q)
+
 ## v0.45.0 (2026-12-07)
 
 ### Feat
