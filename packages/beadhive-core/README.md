@@ -73,9 +73,11 @@ stop at the first failure, and an ambiguous HTTP write is reported, never replay
 The installed `beadhive` shell selects these handlers at one seam, `src/beadhive/work_review.py`,
 which resolves the hive's one supervised Beads service (`bh host beads`, see
 [`docs/BEADS-SERVICE.md`](../../docs/BEADS-SERVICE.md)). Neither the core nor the shell ever
-starts `bd serve`: with no verified service running, approve and bounce fail closed and name
-`bh host beads start --hive <hive>`. Session factories signal that with the client's
-`ServiceError` or the core's `SessionUnavailable` (embedded-Dolt hives cannot be served).
+starts `bd serve`: with no verified service running, approve and bounce fail closed under the
+default `work.beads.route: api` and name `bh host beads start --hive <hive>` and the key
+(bh-vx6qni.6); a hive on `api+cli-fallback` or `cli` runs them through `bd` instead. Session
+factories signal that with the client's `ServiceError` or the core's `SessionUnavailable`
+(embedded-Dolt hives cannot be served).
 
 ## Ready selection and claim-next (bh-l5sxi.2)
 
@@ -528,8 +530,9 @@ already deleted theirs in place, and bh-sy36q.5 and bh-p76tk.1 had deleted nothi
 `bd` forwards *are* the compatibility route. So the rollback forces that existing route. It does
 not preserve dead code.
 
-`approve` / `bounce` (`work_review`, bh-bwnys.1) are deliberately outside the switch. They have no
-`bd` implementation to fall back to and still fail closed without a service.
+`approve` / `bounce` (`work_review`, bh-bwnys.1) were outside the switch, with no `bd` route.
+bh-vx6qni.6 gave them one: they now follow `work.beads.route` like the rest of the cohort, and fail
+closed without a service only under the default `api`.
 
 ### Decision: keep the pre-execution `bd` route for assign / claim / resume / abandon
 

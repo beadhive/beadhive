@@ -7,7 +7,8 @@ and the capability ceiling per profile, `open` never forwards and warns, frame-r
 `--strategy`, and open question 1 narrowed.
 **Amended:** 2026-10-11 by `bh-xwy5x`: open question 1 answered (GO with conditions; section 9).
 **Amended:** 2026-12-05 by `bh-x9vnw6` (epic `bh-vx6qni`): shared integration for `open` hives, decided
-and not yet implemented ([amendment](#amendment-2026-12-05-shared-integration-for-open-hives)).
+([amendment](#amendment-2026-12-05-shared-integration-for-open-hives)); its "What the code does
+today" section was brought up to date by `bh-pgh1d1` once the code beads of the epic landed.
 **Accepted:** by `bh-qj2x0`: the status moves to accepted, the beads that landed each part are
 named ([Landing](#landing)), and the open questions record a decision where the shipped code makes
 one (section 9). Where the shipped behaviour differs from the original proposal, the text says so
@@ -536,9 +537,9 @@ already writes its own replica (as `role = 'branch'`, see
 (section 4). With `shared`, it also runs `check`, `submit`, `merge` and `finish` and pushes code
 to the git integration branch.
 
-**Status.** Everything under "Decisions" and "Shared integration" is decided and **not yet
-implemented**. Later beads of `bh-vx6qni` deliver it. "What the code does today" lists what the
-source does now.
+**Status.** Everything under "Decisions" and "Shared integration" is decided. The code beads of
+`bh-vx6qni` have delivered it, with the known gaps listed under "What the code does today". The
+operator guide and rollout runbook are in [MULTI-WRITER.md](../MULTI-WRITER.md).
 
 ### Decisions
 
@@ -613,24 +614,62 @@ they land, and the warnings and reports make them visible.
 
 ### What the code does today
 
-As of this amendment, the shared behaviour is not implemented, apart from the double-claim
-report in the last bullet. On the base of this bead:
+The shared behaviour is implemented, off by default, by the code beads of `bh-vx6qni`. What the
+source does now:
 
-- `OPEN_CAPABILITIES = frozenset({"author", "claim"})` (`src/beadhive/guard.py`).
-  `_open_allows` returns false for any other capability, so `execute` and `publish` stay with the
-  writer, and `bh hq why` reads the same set
-  (`src/beadhive/hq_why_layer_write_policy.py`). There is no `work.integration.mode` key.
+- `OPEN_CAPABILITIES = frozenset({"author", "claim"})` (`src/beadhive/guard.py`). Since
+  `bh-ktyvw6` the key `work.integration.mode` exists (`src/beadhive/integration_mode.py`): with
+  `shared` under `open`, `_open_allows` also allows `execute`, and `publish` for the verbs
+  `work submit`, `work merge` and `work finish` only, printing the merge-risk warning once per
+  command; with `local`, or under any other policy, it returns false for any capability outside
+  that set, as before. `bh doctor` and `bh hq why` show the mode and name `shared` inert outside
+  `open` (`src/beadhive/hq_why_layer_write_policy.py`). `bh work finish` asks for `publish` like
+  `merge --molecule`; `bh work check` asks for no capability. Only a hive lease held by another
+  frame is waived: a missing or released lease still refuses.
+- The shared land is implemented (`bh-4nozqp`, `src/beadhive/work_shared_land.py`,
+  called from `src/beadhive/work_merge.py`): fetch, `--no-ff`
+  merge onto the fetched tip, validation, the secret scan, then `--force-with-lease` onto the
+  fetched sha, retrying a lost race up to `work.integration.max_retries` (default `3`) and
+  bouncing a textual conflict. Bead state that asserts the land is written after the push.
+  `work.push_remote` is honoured and `upstream` is refused. Worktrees fork from the freshly
+  fetched `origin/<integration_branch>` and a failed fetch refuses (`bh-fk2xdd`); the measuring
+  verbs read `origin/<branch>` (`bh-vx6qni.3`). `just bump` and `just release` fetch first and
+  push `main` and the tag atomically in shared mode (`bh-ox5obz`, `docs/RELEASE-BUMP.md`).
+- Review off the writer (`bh-vx6qni.4`, `bh-vx6qni.5`, `bh-vx6qni.6`): review gates carry hash
+  ids, gate resolve and `git.commits` linkage are the only extra bd writes, review state is a
+  `review:*` label swap plus a comment event (never `set-state`, except the gaps below), the merge
+  lock is host-local, a non-writer merge publishes to its frame ref, and `approve` / `bounce`
+  follow `work.beads.route`. The writer's frame-ref merge takes a row that both sides changed in
+  *different* cells without holding the ref (listed as `cell_merged`); this silent combination,
+  for example `status` on one side and `assignee` on the other, is accepted pending the
+  operator's confirmation.
 - Top-level create under `open` is still **refused**: `write_policy.open_refusal` refuses the
   `create` operation and points at `bh-xwy5x` (`src/beadhive/write_policy.py`; asserted in
   `tests/test_write_policy.py`, `test_open_refuses_top_level_create_pointing_at_the_decision`).
   `bh-xwy5x` is a GO decision only.
-- On a bound frame, `bh work claim` under `open` is still lease-gated: `bh work`'s own open
-  allow (`guard._open_allows`) asks `frame_eligibility.require_intake`, which includes the hive
-  lease. On an unbound legacy host `require_intake` returns `None`. Only the `bh bd`
-  passthrough is eligibility-only (`frame_eligibility.require_local`).
-- With `work.landing: local` (the default), landing code still merges onto the local
-  integration branch. With `work.landing: pr` it pushes the bead branch for a pull request and
-  never pushes the integration branch (`src/beadhive/work_merge.py`, `impl__open_landing_pr`).
-- Double claims are already reported: the frame-ref merge (`src/beadhive/frame_merge.py`,
-  `bh-sfp9o.5`) reports them naming both holders. The claim-time warning is not implemented.
-- The "hold `main` unpushed until a release" rule is operator practice, not enforced in code.
+- On a bound frame, `bh work claim` under `open` with `work.integration.mode: local` is still
+  lease-gated: `bh work`'s own open allow (`guard._open_allows`) asks
+  `frame_eligibility.require_intake`, which includes the hive lease. On an unbound legacy host
+  `require_intake` returns `None`. Only the `bh bd` passthrough is eligibility-only
+  (`frame_eligibility.require_local`). Under `open` plus `shared`, a bound frame's `bh work`
+  verbs ask the frame's eligibility only when another frame holds the lease (a missing or
+  released lease still refuses).
+- With `work.landing: local` (the default) and `work.integration.mode: local`, landing code
+  merges onto the local integration branch; `shared` publishes it as above. With
+  `work.landing: pr` it pushes the bead branch for a pull request and never pushes the
+  integration branch (`src/beadhive/work_merge.py`, `impl__open_landing_pr`).
+- Double claims are reported: the frame-ref merge (`src/beadhive/frame_merge.py`, `bh-sfp9o.5`)
+  names both holders, and `bh-s295ru` adds one bead comment and a ledger entry per bead and frame
+  set, counted by `bh doctor` over `hive.readiness_window` (`src/beadhive/double_claims.py`). The
+  claim-time module-overlap warning maps the bead's `path:` and `component:` labels through the
+  module inventory and prints a warning, never a refusal (`src/beadhive/open_overlap.py`); it is
+  printed only, not counted.
+- Known gaps, not fixed: two off-writer bounces on the shared land record their state with a raw
+  `set-state` and leave `review:approved`: the merge-conflict bounce (`record_merge_conflict`,
+  `src/beadhive/work_logic.py`, which still appends its conflict note) and the validation-red
+  bounce (`on_red` in `src/beadhive/work_merge.py`, result ignored, no note). Other off-writer
+  `set-state` sites are `bh work submit --group`, the pairing `claim-frame` record,
+  `work_metrics.record_dispatch_failure` and the recovery `resumable` mark in `work_lifecycle`.
+  The two-frame end-to-end tests run only under the `integration` attest key.
+- The "hold `main` unpushed until a release" rule is operator practice, not enforced in code; it no
+  longer applies to a hive that opts in (D2).

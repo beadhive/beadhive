@@ -1567,7 +1567,10 @@ Resolves per-hive `entry.work.beads.route` > global `work.beads.route` > `api`.
 | `work.beads.route` | `api` | `api` \| `api+cli-fallback` \| `cli` | `api`: fail closed, naming `bh host beads start --hive <hive>` and this key. `api+cli-fallback`: select the `bd` route before execution when no capable session opens. `cli`: always the `bd` route. An unknown value is refused (exit 2), never defaulted. |
 
 See [BEADS-SERVICE.md](BEADS-SERVICE.md) for the full behavior table.
-`bh work approve` / `bounce` are outside this key and always fail closed without a service.
+`bh work approve` / `bounce` (bh-vx6qni.6) are in this key's cohort: on `cli` they take their `bd`
+route, on `api+cli-fallback` when no capable session opens, and on the default `api` they fail
+closed without a service, naming this key. Review gates are hash-id beads, so off the writer they
+need a hive whose `issue_id_mode` is not `counter`.
 
 ### bd's own routing keys (`routing.mode`, `routing.default`) {#bd-routing-keys}
 
@@ -1668,6 +1671,17 @@ including a `main` that is being held unpushed (bh-1upygq).
 | Key | Default | Values | Effect |
 |---|---|---|---|
 | `work.integration.mode` | `local` | `local`, `shared`; per hive (`managed_repos[].work.integration.mode`) or fleet | Who executes and publishes a hive's git integration ([trust-profiles ADR, amendment 2026-12-05](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives)). `local` keeps today's behaviour: under the `open` [write policy](HQ.md#write-policies) a frame that is not the hive's writer holds `author` and `claim` only. `shared`, honoured only when the hive's effective write policy is `open`, adds `execute` and `publish`: a non-writer frame's `bh work next`, `loop`, `submit`, `merge` and `finish` pass the guard (`bh work check` asks no capability), and for every capability the frame holds the guard and its in-process rechecks (including minting a claim's fencing token, under the writer's lease epoch) ask only the frame's eligibility, never a hive lease held by another frame; a hive with no lease at all still refuses. `publish` off the writer covers only the git verbs `submit`, `merge` and `finish`, granted only to those verbs' own publish check: a direct `bd dolt push` and the intake outbox stay with the writer, so a merge off the writer drafts no intake merge milestone (no `delivery:merged`, no outbox record; the merge itself still lands), `push_state` publishes only to `refs/dolt/frame/<id>`, and the in-data fence on Dolt `main` is untouched. Each such command prints the readiness warning once, naming the accepted merge risk, and counts the event; `hive.readiness_warning: off` silences the console line only. Under any other policy `shared` is **inert**: it changes no decision, and `bh doctor` and `bh hq why <hive>` say so. Rollback: `local`. |
+
+Opting in accepts a merge risk: textual and semantic conflicts, lost push races and double
+claims between frames. Nothing prevents them; validation, the secret scan and the lease on the
+push catch what would break the integration branch, and the warnings and reports make the rest
+visible. Keep concurrent beads on separate modules with `path:` and `component:` labels (the
+claim-time overlap warning reads them through `docs/design/module-inventory-v1.json`). The
+operator guide and the rollout runbook, with rollback and how to read the double-claim counts
+after a week, are in [MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
+`work.integration.max_retries` (below), `work.integration_branch` (default `main`),
+`work.push_remote` (default `origin`; `upstream` is refused in shared mode) and, for review,
+[`work.beads.route`](#work-beads).
 
 **Resolution**, as for `hive.write_policy`: the hive's own `managed_repos[].work.integration.mode`,
 else the fleet default `work.integration.mode`, honoured as-is when the fleet runs `trusted`
