@@ -2117,9 +2117,10 @@ class LocalLoop:
         independently before falling back to the `bd` forward — one route being unavailable does
         not force the others onto the CLI path too.
         """
-        from . import dispatch_state
+        from . import dispatch_state, work_metrics, write_policy
 
         entry = self._hive_entry()
+        shared = write_policy.runs_shared(self.hive_dir)
         epic_row = dispatch_state.open_molecule_progress(self.hive_dir, entry, self.epic)
         if epic_row is None:
             epic_row = bd_mod.show(self.epic, self.hive_dir) or {}
@@ -2140,10 +2141,16 @@ class LocalLoop:
                     ["--include-infra"],
                     include_closed=True,
                 )
+            # Comment-recorded transitions (bh-vx6qni.4) count like the event beads.
             events[bead] = work_next.chronological_rows(
-                r
-                for r in (child_rows or [])
-                if isinstance(r, dict) and str(r.get("issue_type") or "") == "event"
+                [
+                    *(
+                        r
+                        for r in (child_rows or [])
+                        if isinstance(r, dict) and str(r.get("issue_type") or "") == "event"
+                    ),
+                    *work_metrics.comment_events(bead, self.hive_dir, shared=shared),
+                ]
             )
         return work_next.Molecule(
             epic=self.epic,

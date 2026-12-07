@@ -60,7 +60,11 @@ narrow ports the compatibility shell implements over its named `bd` CLI routes:
 
 - `GateOperations` — `work.gate.lookup`, `work.gate.resolve`
 - `StateOperations` — `work.state.update` (`bd set-state` writes the transition event that rework
-  metrics read, plus the `review:<value>` label)
+  metrics read, plus the `review:<value>` label). Off the writer under `open` +
+  `work.integration.mode: shared` the shell passes `CommentEventStates` instead (bh-vx6qni.4): a
+  `review:<value>` label swap plus a `bh:state-event` comment carrying the event, written through
+  the `StateLabels` port, because set-state's event is a child bead no replica may create.
+  `state_event_from_comment` reads such a comment back as an event-bead-shaped row.
 
 Gate semantics are never fabricated from generic issue operations: no generic close stands in for a
 gate resolution, and nothing here creates a gate. Every read happens before the first write; writes

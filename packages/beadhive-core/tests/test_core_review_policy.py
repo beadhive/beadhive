@@ -19,6 +19,7 @@ from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
 from beadhive_beads_client.service import ServiceError
 from beadhive_core import (
     REVIEW_CAPABILITIES,
+    CommentEventStates,
     Gate,
     GateLookupFailed,
     GateResolveFailed,
@@ -27,6 +28,7 @@ from beadhive_core import (
     ReviewPolicy,
     SessionUnavailable,
     StateUpdateFailed,
+    state_event_from_comment,
 )
 
 BEAD = "bh-7"
@@ -533,3 +535,71 @@ def test_an_unavailable_service_fails_closed_without_touching_gates(refusal: Exc
             action(BEAD, "rev/bob")
         assert _texts(failure) == [f"✗ Beads service unavailable: {refusal}"]
     assert world.gates.resolved == [] and world.states.calls == []
+
+
+# ---- review state off the writer: a label swap plus a comment event (bh-vx6qni.4) ----------
+
+
+@dataclass
+class EventLabels:
+    """The ``StateLabels`` port :class:`CommentEventStates` writes through (never set-state)."""
+
+    current: list[str] = field(default_factory=lambda: ["review:pending"])
+    writes: list[tuple[str, str, str]] = field(default_factory=list)
+
+    def labels(self, bead: str) -> list[str]:
+        return list(self.current)
+
+    def add_label(self, bead: str, label: str, *, actor: str) -> None:
+        self.writes.append(("label add", label, actor))
+        self.current.append(label)
+
+    def remove_label(self, bead: str, label: str, *, actor: str) -> None:
+        self.writes.append(("label remove", label, actor))
+        self.current.remove(label)
+
+    def add_comment(self, bead: str, text: str, *, actor: str) -> None:
+        self.writes.append(("comment", text, actor))
+
+
+def _event_world(labels: EventLabels, beads: Beads | None = None) -> World:
+    world = World(beads=beads or Beads())
+    world.states = CommentEventStates(  # type: ignore[assignment]
+        labels, clock=lambda: "2026-12-07T12:00:00+00:00", sha_of=lambda bead: "abc1234"
+    )
+    return world
+
+
+def test_bounce_off_the_writer_records_review_state_as_a_label_swap_and_comment_event() -> None:
+    labels = EventLabels()
+    world = _event_world(labels)
+
+    world.commands().bounce(BEAD, "rev/bob", "add a test")
+
+    assert world.gates.resolved == [("g1", "changes requested by rev/bob: add a test", "rev/bob")]
+    assert [(what, value) for what, value, _ in labels.writes[:2]] == [
+        ("label add", "review:changes-requested"),
+        ("label remove", "review:pending"),
+    ]
+    what, text, actor = labels.writes[2]
+    event = state_event_from_comment({"id": "c", "issue_id": BEAD, "text": text})
+    assert what == "comment" and actor == "rev/bob" and event is not None
+    assert event["title"] == "State change: review → changes-requested"
+    assert event["sha"] == "abc1234" and event["actor"] == "rev/bob"
+    assert labels.current == ["review:changes-requested"]
+    # the feedback comment still goes over the Beads session, unchanged
+    assert [w[:2] for w in world.beads.writes] == [("POST", f"/v0/beads/issues/{BEAD}/comments")]
+
+
+def test_approve_off_the_writer_clears_changes_requested_as_a_label_swap_and_comment_event() -> (
+    None
+):
+    labels = EventLabels(["review:changes-requested"])
+    world = _event_world(labels, Beads(labels=["review:changes-requested"]))
+
+    world.commands().approve(BEAD, "rev/bob")
+
+    assert labels.current == ["review:approved"]
+    assert [what for what, _, _ in labels.writes] == ["label add", "label remove", "comment"]
+    assert "State change: review → approved" in labels.writes[2][1]
+    assert world.beads.writes == []

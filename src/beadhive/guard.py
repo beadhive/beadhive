@@ -1676,6 +1676,7 @@ BD_READ_VERBS = frozenset(
         "duplicates",
         "export",
         "find-duplicates",
+        "gate",  # only `gate list` / `gate show` read; every other subcommand is gated below
         "graph",
         "help",
         "history",
@@ -1700,6 +1701,9 @@ BD_READ_VERBS = frozenset(
 # the listed subcommands stay reads; anything else under that verb is a write.
 _BD_READ_SUBCOMMANDS = {
     "dep": frozenset({"list", "show", "tree"}),
+    # `gate list` / `gate show` read (bh-vx6qni.4): the lifecycle verbs' intake-hold and
+    # review-gate lookups. `gate check` evaluates and resolves gates, so it stays a write.
+    "gate": frozenset({"list", "show"}),
     "merge-slot": frozenset({"check"}),
     "swarm": frozenset({"list"}),
 }

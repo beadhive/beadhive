@@ -66,10 +66,17 @@ def test_existing_policy_and_ledger_boundaries_remain_executable_owners():
     open_gate = inspect.getsource(work_submission.impl__open_submit_gate)
     assert "api.work_logic.ensure_review_gate" in open_gate
     # review=pending only after the gate is open, through the core's submit-state transition.
-    assert open_gate.index("ensure_review_gate") < open_gate.index(
-        "api.work_lifecycle.mark_submitted"
-    )
+    assert open_gate.index("ensure_review_gate") < open_gate.index("_mark_submitted(")
+    assert "api.work_lifecycle.mark_submitted" in inspect.getsource(work_submission._mark_submitted)
     assert "set-state" not in open_gate
+
+
+def test_submit_links_commits_only_after_the_gate_and_review_state():
+    """bh-vx6qni.4: a submit refused on its way to review=pending leaves no commit linkage."""
+    implementation = inspect.getsource(work_submission.impl_submit)
+    assert implementation.index("api._open_submit_gate(") < implementation.index(
+        "api._record_submit_commits("
+    )
 
 
 def test_submit_shares_one_authoritative_pre_mutation_bead_read_across_policy_checks():

@@ -1108,10 +1108,14 @@ bh hive frames resolve <hive> --frame <id> --bead <bead> --take main|frame
   `bh: merge frame/<id> …`, made in one SQL session that re-stamps the frame's write marks at
   the live epoch (the subject the fence audit sanctions). A merge that does not land as exactly
   that commit is rolled back to the pre-merge `main`.
-- A ref with any conflict is held unmerged, and its rows are recorded: the table, the bead, and
-  both sides' values for the columns that differ. Two frames claiming one bead is reported as a
-  **double claim** naming both holders. A held ref never stops the other frames' refs, and no
-  verb waits on it.
+- A row the frame and `main` both changed in different cells (the frame linked commits, the
+  writer re-prioritised the bead) is not a conflict: it takes the frame's cells, keeps `main`'s
+  and the later `updated_at`, and is listed under `cell_merged` (bh-vx6qni.4). Only the
+  bookkeeping cells every bd write moves (`updated_at`, `row_lock`) may differ on both sides.
+- A ref with any other conflict is held unmerged, and its rows are recorded: the table, the
+  bead, and both sides' values for the columns that differ. Two frames claiming one bead is
+  reported as a **double claim** naming both holders. A held ref never stops the other frames'
+  refs, and no verb waits on it.
 - `resolve` takes `main`'s side (keep main's rows) or the frame's side for one recorded bead;
   without `--take` it is refused, so nothing is resolved by default. Once every recorded bead of
   that frame has a side, the merge completes with those sides; until then the sides are kept

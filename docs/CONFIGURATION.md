@@ -1681,6 +1681,48 @@ when the policy is not `open` and, while it is active, the merge-risk warnings c
 `execute` and `publish` in the write-policy layer when the mode is active, and carries the mode
 as `detail.integration_mode`.
 
+### Bead writes off the writer {#work-integration-shared-bead-writes}
+
+Under plain `open` a non-writer's bd writes are limited to comments, labels, notes, status,
+dependencies, claims and close. While the mode is active the same frame may also make the
+review lifecycle's gate and linkage writes (bh-vx6qni.4), and only those:
+
+| Operation | bd write | Written by |
+|---|---|---|
+| review-gate create | `bd gate create --blocks <bead>` with the review reason `bh:review <sha>` | `bh work submit` |
+| gate resolve | `bd gate resolve <gate>` | `bh work approve`, `bounce`, a resubmit superseding its old gate |
+| commit linkage | `bd update <bead> --set-metadata git.commits=<json>`, no other key or field | `bh work submit`, `merge` |
+
+Each lands on the frame's own replica and is published only to `refs/dolt/frame/<id>`, with the
+readiness warning (naming the accepted merge risk) once per command and a counted event, like the
+other `open` writes. They are allowed only while another frame holds the hive: a missing or
+released lease refuses, as for the guard. A review gate is a top-level bead, so it needs bd's hash
+ids: on a hive whose `issue_id_mode` is `counter` (or unreadable) the gate is refused (bh-xwy5x).
+Everything else stays refused off the writer: any other metadata key or update field, a gate that
+is not a review gate, top-level create, and child create (until gastownhall/beads#4796).
+
+`bd set-state` stays refused too: it records each change as a child event bead (`<bead>.N`). So
+on such a frame `bh work submit`, `approve` and `bounce` record review state without it, as a
+`review:*` label swap plus a bead comment carrying the event (`bh:state-event review=<value>`,
+then the reason, sha, actor and time). Both writes are plain `open` operations. `bh work resume`
+and `bd state` read the label; `bh work next` and the flow metrics read the comment events as
+well as the event beads. A writer frame, and every other mode, keeps `bd set-state`. (`approve`
+and `bounce` also open a Beads API session, which a frame has only while its `bh host beads`
+service runs; see [BEADS-SERVICE.md](BEADS-SERVICE.md).)
+
+`bd gate list` and `bd gate show` are reads, allowed on any host; `bd gate check` stays a write.
+They let a non-writer's claim and merge see an intake-hold gate, and let a resubmit supersede its
+previous review gate, leaving exactly one open. A submit refused after its review gate opened
+resolves that gate again and says what it wrote; commit linkage is recorded only after the
+review state.
+
+The writer's frame-ref merge takes these rows. Gates arrive as new rows under their own hash ids.
+When a frame and `main` changed different cells of one bead (the frame linked commits, the writer
+re-prioritised it), the merge takes the frame's cells and keeps `main`'s; the outcome lists the
+bead under `cell_merged`. Only the bookkeeping cells every write moves (`updated_at`, `row_lock`)
+may differ on both sides; the later `updated_at` is kept. The same cell changed on both sides is a
+real conflict: the frame ref is held and reported, and nothing is forced.
+
 ### The shared land {#work-integration-shared-land}
 
 | Key | Default | Values | Effect |
