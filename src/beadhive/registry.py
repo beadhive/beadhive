@@ -908,6 +908,16 @@ def local_only_marker(owner_host: str, reason: str):
     return m
 
 
+def registry_scope() -> str:
+    """The config layer ``register`` / ``unregister`` / ``set_local_only`` write: the fleet
+    document when this host has one, else the host file."""
+    return (
+        config.SCOPE_FLEET
+        if config.fleet_sql_selected() or config.fleet_path().is_file()
+        else config.SCOPE_HOST
+    )
+
+
 def set_local_only(group, org, repo, marker) -> None:
     """Write (``marker`` a ``{owner_host, reason}`` mapping) or delete (``marker`` None) the
     ``local_only`` key of one registered entry, under the same director registry guard and
@@ -918,11 +928,7 @@ def set_local_only(group, org, repo, marker) -> None:
 
     guard.guard_hq_registry_write(guard.HQ_FLEET, resolve_actor())
     key = f"{group}/{org}/{repo}"
-    scope = (
-        config.SCOPE_FLEET
-        if config.fleet_sql_selected() or config.fleet_path().is_file()
-        else config.SCOPE_HOST
-    )
+    scope = registry_scope()
     with config._write_transaction(scope):
         base = _managed_repos_base()
         entry = next((e for e in base if _key(e) == key), None)
@@ -964,11 +970,7 @@ def register(
     # Fleet/managed_repos membership is the director's partition (§2.1); controller is read-only.
     guard.guard_hq_registry_write(guard.HQ_FLEET, resolve_actor())
     key = f"{group}/{org}/{repo}"
-    scope = (
-        config.SCOPE_FLEET
-        if config.fleet_sql_selected() or config.fleet_path().is_file()
-        else config.SCOPE_HOST
-    )
+    scope = registry_scope()
     with config._write_transaction(scope):
         base = _managed_repos_base()
         prior = next((e for e in base if _key(e) == key), None)
@@ -1002,11 +1004,7 @@ def unregister(group, org, repo):
     # Fleet/managed_repos membership is the director's partition (§2.1); controller is read-only.
     guard.guard_hq_registry_write(guard.HQ_FLEET, resolve_actor())
     key = f"{group}/{org}/{repo}"
-    scope = (
-        config.SCOPE_FLEET
-        if config.fleet_sql_selected() or config.fleet_path().is_file()
-        else config.SCOPE_HOST
-    )
+    scope = registry_scope()
     with config._write_transaction(scope):
         kept = [e for e in _managed_repos_base() if _key(e) != key]
         _save_managed_repos(kept)

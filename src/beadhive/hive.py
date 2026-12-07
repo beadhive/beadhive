@@ -1338,6 +1338,9 @@ def add(hive_id, prefix="", kind="", upstream=""):
         prefix, warns = registry.derive_prefix(provider, org, repo, kind, cfg)
         for w in warns:
             typer.echo(w, err=True)
+    from . import fleet_reader_guard
+
+    fleet_reader_guard.guard_new_project_id(cfg, provider, org, repo, prefix, project_id)
     registry.register(provider, org, repo, prefix, kind, upstream, project_id=project_id)
 
 

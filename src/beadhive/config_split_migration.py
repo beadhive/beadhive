@@ -107,6 +107,35 @@ def _render_yaml(data) -> str:
     return buf.getvalue()
 
 
+def _dotted_get(node, path: str):
+    """``(present, value)`` of dotted ``path`` in a nested mapping."""
+    for part in path.split("."):
+        if not isinstance(node, Mapping) or part not in node:
+            return False, None
+        node = node[part]
+    return True, node
+
+
+def _guard_fleet_portion(fleet_portion: Mapping) -> None:
+    """Publish the moved keys through the fleet reader guard (bh-q2tud6): the host file may carry
+    a key or value no other frame's release reads, and the split would make it fleet-wide."""
+    from . import fleet_reader_guard
+
+    current = config.load_fleet_raw_for_repair()
+    for key, value in fleet_portion.items():
+        refusal, warnings = fleet_reader_guard.preflight(
+            key,
+            value,
+            exists=lambda dotted: _dotted_get(current, dotted)[0],
+            current=lambda dotted: _dotted_get(current, dotted)[1],
+        )
+        for warning in warnings:
+            typer.echo(f"⚠ {warning}", err=True)
+        if refusal is not None:
+            typer.echo(f"✗ {refusal}", err=True)
+            raise typer.Exit(1)
+
+
 def split_flat_config(*, dry_run: bool = False) -> None:
     """Split the host's flat `config.yaml` into `fleet.yaml` + a reduced `config.yaml`, per
     the fleet/host partition.
@@ -141,6 +170,9 @@ def split_flat_config(*, dry_run: bool = False) -> None:
     # merely because this migration can split its keys.
     validate_settings_mapping(merged_fleet, scope="fleet")
     validate_settings_mapping(host_portion, scope="host")
+
+    if not dry_run:
+        _guard_fleet_portion(fleet_portion)
 
     if dry_run:
         typer.echo(f"DRY-RUN would split {config.config_path()}:\n")

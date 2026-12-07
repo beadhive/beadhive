@@ -706,8 +706,37 @@ refusal names the frame (its enrolled id, else the hostname), its exits (`confir
 an inconsistent or unrepaired-aborted row, that row's recovery instead) and the
 `BH_FLEET_READER_GUARD=warn` escape. One held frame freezes new-key publishing fleet-wide. Today it
 reads this host's own `switch.json`; other frames' rollout reports are read when the rollout record
-lands. A manual switch on another host is invisible to the guard.
+lands. A manual switch on another host is invisible to the guard. The freeze also covers a value-floored
+change (`hq.admission_policy: open` over an existing `manual`, `fleet_reader_guard.VALUE_MIN_READER`),
+not only a new key. The `UNRECORDED_ROLLBACK` row (an attempt opened and `current` went back to
+`from` with no rollback recorded) has its own explanation, still pointing at `reconcile`.
 
+**Fleet config writers (bh-q2tud6).** Only `bh config set` (fleet scope, and `hives.<id>.<key>`)
+called the guard. Each other writer, audited:
+
+- `config_edit.set_hive_value` (`config_edit.py:387`): reached only from `config.set_value` for
+  `hives.<id>.<key>`, i.e. through `bh config set`, which has already passed the guard.
+- `config_edit.set_hive_feature_flag` (`config_edit.py:514`): its callers `bh hive enable/disable`
+  (`cli.py`) write `config.save(load_host())`, the host partition, never the fleet document.
+- `fleet_roster.py` (`save`/`remove`, :113/:139): publish `hosts/<id>.yaml` manifest documents,
+  not `config.yaml` keys; the content is `HostManifest.model_dump`, a different schema from the
+  config schema the guard floors.
+- `host_provision.py` ~:367 (`_step_git_workspace_update`): takes the fleet write transaction only
+  to pin the revision it reads; it writes nothing to the fleet document. `host_provision.py:467`
+  sets `hq.remote` at host scope.
+- `registry.py` `register`/`unregister`/`set_local_only` (~:922): write `managed_repos[]` entries
+  with the keys `provider org repo prefix kind upstream furnish contribution`, which v0.44.4
+  already has, plus `project_id`, which it does **not** (0.45.0; `KEY_MIN_READER["project_id"]`).
+  `bh hive add` and `bh hive onboard` now route a new `project_id` through the guard
+  (`fleet_reader_guard.guard_new_project_id`) before `register` writes the fleet document.
+  `set_local_only` only adds or deletes `local_only`, which has its own floor
+  (`local_only_rollout.refusal`, called by `hive_local_only` before it writes) and is a removal on
+  clear.
+- `config_split_migration.py` ~:155 (`bh config split`): moves host-file leaves into the fleet
+  document, which can introduce a key or value, so it now runs each moved key through the guard
+  before the first write, walking `managed_repos[]` entries so `project_id`, `hive.*` and any other
+  floored key or value inside an entry is checked (a dry run is not guarded: it writes nothing).
+  `bh config set managed_repos '[...]' --json --scope fleet` walks entries the same way.
 **The one exception is `held`, `rollback-refused`.** Then a host-partition write is allowed only
 if `releases/<from>/bin/bh config validate` exits **0** on the resulting config: the candidate is
 written to a temporary file beside the host config, checked with `BH_CONFIG` naming it (bounded by

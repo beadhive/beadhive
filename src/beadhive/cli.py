@@ -4405,6 +4405,15 @@ def _fleet_key_exists(key: str) -> bool:
         return True
 
 
+def _fleet_key_value(key: str):
+    """The fleet document's current value of ``key``; ``None`` when absent or unreadable."""
+    try:
+        res = config.get_value(key, scope=config.SCOPE_FLEET)
+        return res["value"] if res["ok"] else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _fleet_reader_preflight(key: str, raw: str, as_json: bool, scope: str | None) -> None:
     """Refuse (or warn about) any key the write makes NEW to the fleet document while a live
     reader runs a release that would reject it (bh-3n5p1h, :mod:`beadhive.fleet_reader_guard`)."""
@@ -4419,7 +4428,9 @@ def _fleet_reader_preflight(key: str, raw: str, as_json: bool, scope: str | None
     except ValueError:
         return  # set_value reports the unparseable value itself
     # Leaf by leaf: a parent that already exists must not carry a new key past the guard.
-    refusal, warnings = fleet_reader_guard.preflight(key, value, exists=_fleet_key_exists)
+    refusal, warnings = fleet_reader_guard.preflight(
+        key, value, exists=_fleet_key_exists, current=_fleet_key_value
+    )
     for warning in warnings:
         typer.echo(f"⚠ {warning}", err=True)
     if refusal is not None:
