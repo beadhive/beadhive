@@ -909,6 +909,8 @@ def pr_base_ref(cfg, entry) -> str:
     claim."""
     base = config.pr_base(cfg, entry)
     if str((entry or {}).get("kind", "")) != "external":
+        if shared_integration_active(cfg, entry):
+            return shared_remote_ref(cfg, entry)
         return base
     main = registry.hive_dir(entry)
     fetched = _run_git(["git", "-C", str(main), "fetch", UPSTREAM_REMOTE, base], check=False)
@@ -916,6 +918,46 @@ def pr_base_ref(cfg, entry) -> str:
         typer.echo(f"⚠ fetch {UPSTREAM_REMOTE} failed — basing off local {base} instead", err=True)
         return base
     return f"{UPSTREAM_REMOTE}/{base}"
+
+
+#: The remote a shared-integration hive publishes its integration branch to (bh-fk2xdd).
+SHARED_REMOTE = "origin"
+
+
+def shared_integration_active(cfg, entry) -> bool:
+    """True iff this hive runs shared integration on this host (``open`` write policy AND the
+    effective ``work.integration.mode`` is ``shared``, bh-ktyvw6). Decided by
+    :func:`beadhive.guard.shared_integration` — the one resolver that applies tighten-only layering
+    — and fails closed to ``False`` (local) when the policy or mode cannot be resolved."""
+    guard = importlib.import_module("beadhive.guard")
+    try:
+        return bool(guard.shared_integration("author", cfg=cfg, hive_dir=registry.hive_dir(entry)))
+    except Exception:  # noqa: BLE001 - unresolvable means local, never shared
+        return False
+
+
+def shared_remote_ref(cfg, entry) -> str:
+    """Fetch ``origin/<integration_branch>`` and return that remote-tracking ref (bh-fk2xdd).
+
+    A shared-integration frame never forks from a stale local ``main``: provisioning uses the
+    freshly fetched origin tip. A failed fetch REFUSES provisioning (exit 1) — unlike
+    :func:`pr_base_ref`'s external-hive fallback there is no degraded local base to fall back on,
+    because a stale base is exactly what shared mode exists to prevent."""
+    branch = config.integration_branch(cfg, entry)
+    main = registry.hive_dir(entry)
+    fetched = _run_git(
+        ["git", "-C", str(main), "fetch", SHARED_REMOTE, branch], check=False, capture=True
+    )
+    if fetched.returncode != 0:
+        detail = ((fetched.stderr or "") + (fetched.stdout or "")).strip()
+        typer.echo(
+            f"✗ shared integration: fetching {SHARED_REMOTE}/{branch} failed, so no worktree was "
+            f"provisioned (it would start from a stale local {branch})"
+            + (f":\n  {detail}" if detail else ""),
+            err=True,
+        )
+        raise typer.Exit(1)
+    return f"{SHARED_REMOTE}/{branch}"
 
 
 def _refuse_if_codex_unreachable(cfg, entry, main: Path, target: Path) -> None:
@@ -1011,7 +1053,7 @@ def ensure(cfg, hive, bead="", branch="", base_bead="", kind=""):
     return entry, target, br
 
 
-def refresh_container(entry, branch: str, upstream: str) -> None:
+def refresh_container(entry, branch: str, upstream: str, source: str = "") -> None:
     """Refresh a container branch from `upstream` (its own integration base, e.g. `main`) so a
     child provisioned mid-molecule forks from CURRENT upstream work, not the container's stale
     open-time base (: the container opens on the FIRST child dispatch and was
@@ -1019,15 +1061,21 @@ def refresh_container(entry, branch: str, upstream: str) -> None:
     seat worktree holding the branch: `git merge` fast-forwards a strictly-behind container and
     otherwise records a merge commit ON THE CONTAINER — fine, since submit's history rules judge
     `base..child` only. NEVER blocks dispatch: a dirty seat or a conflicting merge warns loudly
-    (merge aborted, seat left clean) and provisioning proceeds from the stale base."""
+    (merge aborted, seat left clean) and provisioning proceeds from the stale base.
+
+    `source` (bh-fk2xdd, shared integration): the ref actually merged — the freshly fetched
+    `origin/<upstream>` — while `upstream` still names the refresh in its lifecycle-owned subject
+    (`chore(merge): refresh <branch> from <upstream>`). The local-vs-tracking divergence check is
+    skipped: the source is the fetched remote tip itself, not a local branch."""
     main = registry.hive_dir(entry)
+    merge_ref = source or upstream
     tracking = _run_git(
         ["git", "-C", str(main), "rev-parse", "--abbrev-ref", f"{upstream}@{{upstream}}"],
         check=False,
         capture=True,
     )
     tracking_ref = (tracking.stdout or "").strip() if tracking.returncode == 0 else ""
-    if tracking_ref:
+    if tracking_ref and not source:
         local = _run_git(["git", "-C", str(main), "rev-parse", upstream], check=False, capture=True)
         tracked = _run_git(
             ["git", "-C", str(main), "rev-parse", tracking_ref], check=False, capture=True
@@ -1058,7 +1106,7 @@ def refresh_container(entry, branch: str, upstream: str) -> None:
                 )
                 return
     res = _run_git(
-        ["git", "-C", str(main), "rev-list", "--count", f"{branch}..{upstream}"],
+        ["git", "-C", str(main), "rev-list", "--count", f"{branch}..{merge_ref}"],
         check=False,
         capture=True,
     )
@@ -1089,7 +1137,7 @@ def refresh_container(entry, branch: str, upstream: str) -> None:
             "merge",
             "-m",
             refresh_subject,
-            upstream,
+            merge_ref,
         ],
         check=False,
         capture=True,
