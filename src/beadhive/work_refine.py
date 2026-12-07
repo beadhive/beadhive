@@ -97,7 +97,7 @@ def impl__resolve_refine_base(api, cfg, entry, bead, branch):
     base = api.worktree.base_of(
         entry,
         branch,
-        api.worktree.integration_base(entry, bead, api.config.integration_branch(cfg, entry)),
+        api.worktree.measuring_base(cfg, entry, bead),
     )
     if not base:
         raise api.WorkError(["✗ cannot compute base (is the integration branch present locally?)"])

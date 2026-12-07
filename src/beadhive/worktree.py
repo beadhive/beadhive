@@ -787,8 +787,7 @@ def preview(cfg, hive, bead="", branch="", kind="", op="add") -> dict:
     would = "reuse" if path_exists else "attach" if branch_exists else "create"
     start_point = ""
     if would == "create":
-        integration = config.integration_branch(cfg, entry)
-        start_point = integration_base(entry, bead, integration)
+        start_point = measuring_base(cfg, entry, bead)
     return {
         "op": op,
         "hive": registry.hive_key(entry),
@@ -879,8 +878,7 @@ def _repoint_if_stale(cfg, entry, main, branch, target, base_bead) -> None:
     container tip, fast-forward it (`reset --hard`) to the refreshed tip — a lossless move, since it
     has no work of its own. A child with real commits is NEVER re-pointed (its work is preserved),
     and a dirty / elsewhere-checked-out worktree is left untouched with a warning."""
-    integration = config.integration_branch(cfg, entry)
-    base = integration_base(entry, base_bead, integration)
+    base = measuring_base(cfg, entry, base_bead)
     count, _subjects = history(entry, branch, base)
     if count != 0:
         return  # real work on the child branch — never re-point it
@@ -1123,6 +1121,65 @@ def shared_remote_ref(cfg, entry) -> str:
     return fetched.ref
 
 
+def measuring_base(
+    cfg,
+    entry,
+    bead: str,
+    bead_data: dict | None = None,
+    *,
+    fetch: bool = False,
+    strict: bool = False,
+    fork_of: str = "",
+) -> str:
+    """The ref a bead is MEASURED against (bh-vx6qni.3): ``integration_base``, except that a
+    shared-integration hive whose bead forks from the integration branch itself measures against
+    the remote-tracking ``<remote>/<b>`` instead of local ``<b>``, which lags whenever other
+    frames push. The merge-base with the remote-tracking ref is the bead's real fork point (the
+    shared claim forked it from that ref, and tracking refs only move forward), so ``base..bead``
+    holds only the bead's own commits. A nested container base is a local branch and is returned
+    unchanged, as is everything in local mode (same mode predicate as provisioning; an
+    unresolvable mode fails closed to local).
+
+    ``fetch`` refreshes the tracking ref first (submit); a failed fetch keeps the existing ref
+    with a one-line note. Read verbs leave it False. When the tracking ref is absent, ``strict``
+    (submit) refuses with the fix; otherwise local ``<b>`` is used with a one-line warning.
+    ``fork_of`` (a branch or sha) narrows the shared answer to the merge-base of the tracking ref
+    and that rev: the bead's own fork point, for tree-diffing callers (selective validation) that
+    must not see commits other frames pushed after the bead forked."""
+    integration = config.integration_branch(cfg, entry)
+    base = (
+        integration_base(entry, bead, integration)
+        if bead_data is None
+        else integration_base(entry, bead, integration, bead_data)
+    )
+    if base != integration or not shared_integration_active(cfg, entry):
+        return base
+    remote = shared_remote(cfg, entry)
+    ref = f"{remote}/{integration}"
+    if shared_remote_refusal(remote):
+        return base  # upstream is pull-only: no shared tracking ref exists for it
+    if fetch:
+        fetched = shared_fetch(cfg, entry)
+        if not fetched.ok:
+            typer.echo(
+                f"· {ref} not refreshed (fetch failed); measuring against the existing "
+                f"remote-tracking ref" + (f": {fetched.detail}" if fetched.detail else ""),
+                err=True,
+            )
+    if worktree_merge._ref_sha(registry.hive_dir(entry), f"refs/remotes/{ref}"):
+        return (base_of(entry, fork_of, ref) or ref) if fork_of else ref
+    if strict:
+        typer.echo(
+            f"✗ shared integration: {ref} is absent, so {bead} cannot be measured and nothing "
+            f"was submitted; run `git fetch {remote} +refs/heads/{integration}:"
+            f"refs/remotes/{ref}` in the hive clone",
+            err=True,
+        )
+        raise typer.Exit(1)
+    typer.echo(f"⚠ {ref} is absent; measuring against local {integration} instead", err=True)
+    return base
+
+
 def _refuse_if_codex_unreachable(cfg, entry, main: Path, target: Path) -> None:
     """bh-rpzaj: refuse to (re)provision `target` when THIS invocation is itself running as a
     Codex tool call (`config.codex_sandbox_active`) and `target` sits outside Codex's own
@@ -1276,7 +1333,7 @@ def refresh_container(entry, branch: str, upstream: str, source: str = "") -> No
     behind = int((res.stdout or "0").strip() or "0") if res.returncode == 0 else 0
     if behind == 0:
         return  # container already contains upstream's tip (or the range is unresolvable)
-    stale = f"WARNING: container {branch} is {behind} commit(s) behind {upstream}"
+    stale = f"WARNING: container {branch} is {behind} commit(s) behind {merge_ref}"
     workdir = clone_for_branch(entry, branch)
     if current_branch(workdir) != branch:
         typer.echo(f"{stale} and checked out nowhere — provisioning from the stale base", err=True)

@@ -1726,6 +1726,15 @@ why; re-run the same verb. With the pairing backup on, the backup is still pushe
 state. `bh work merge --group` onto the integration branch is refused in shared mode; land a batch
 through its molecule container instead.
 
+**Measuring verbs.** In shared mode a bead that forks from the integration branch itself is
+measured against the remote-tracking `origin/<branch>`, not local `<branch>`, which lags when
+other frames push: the submit history budget, the selective-validation base (the bead's fork
+point), `bh work show`, `bh work refine`, the claim preview and the stale-child re-point. Read
+verbs never fetch (the shared claim already did) and fall back to local `<branch>` with a
+one-line warning if the ref is absent. `bh work submit` fetches first; if the fetch fails it
+keeps the existing ref with a note, and if the ref is absent it refuses and prints the
+`git fetch` that fixes it. Local mode is unchanged.
+
 ## `work.runtime` — what wakes the lifecycle
 
 | Key | Default | Values | Meaning |

@@ -424,6 +424,7 @@ def _parallel_check_worker(slot_root, hive_root, cohort, results):
             head_full_sha=lambda *_args: "a" * 40,
             clean_checkout=worktree_verify.impl_clean_checkout,
             integration_base=lambda *_args: "main",
+            measuring_base=lambda *_args, **_kwargs: "main",
         ),
         validation_admission=validation_admission,
         validation_ledger=worktree_verify.validation_ledger,

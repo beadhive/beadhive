@@ -75,7 +75,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
         api.typer.echo(f"✗ {exc}", err=True)
         raise api.typer.Exit(2) from None
     if clean_sha and api.selective_validation.configured(cfg, entry):
-        base = api.worktree.integration_base(entry, bead, api.config.integration_branch(cfg, entry))
+        base = api.worktree.measuring_base(cfg, entry, bead, fork_of=sha)
         from .validation_key_runner import CheckoutKeyRunner
 
         rc = api.selective_validation.run(
@@ -463,9 +463,7 @@ def impl__guard_submit_ready(api, entry, target, branch, bead, cfg, data=None):
     if cur != branch:
         api.typer.echo(f"✗ on branch {cur or '(detached)'}, expected {branch}", err=True)
         raise api.typer.Exit(1)
-    base = api.worktree.integration_base(
-        entry, bead, api.config.integration_branch(cfg, entry), data
-    )
+    base = api.worktree.measuring_base(cfg, entry, bead, data, fetch=True, strict=True)
     data = data if data is not None else api.bd.show(bead, api.registry.hive_dir(entry))
     # Leaf budget counts only the child's own first-parent line (bh-sl7w0); an epic is audited
     # over its whole reviewed graph by epic_history_policy, so it keeps the full range.
@@ -604,7 +602,7 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
     v_start = api.time.perf_counter()
     selective = getattr(api, "selective_validation", None)
     if selective is not None and selective.configured(cfg, entry):
-        base = api.worktree.integration_base(entry, bead, api.config.integration_branch(cfg, entry))
+        base = api.worktree.measuring_base(cfg, entry, bead, fork_of=branch)
         rc = selective.run(
             entry,
             cfg,
