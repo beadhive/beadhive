@@ -84,7 +84,7 @@ def test_submit_shares_one_authoritative_pre_mutation_bead_read_across_policy_ch
     assert "api._guard_submit_ready(entry, target, branch, bead, cfg, data)" in implementation
     assert "api._warn_submit_release_hint(bead, main, entry, branch, base, data)" in implementation
     guard = inspect.getsource(work_submission.impl__guard_submit_ready)
-    assert "integration_branch(cfg, entry), data" in guard
+    assert "measuring_base(cfg, entry, bead, data," in guard
 
 
 def test_read_only_review_presentation_remains_outside_submission_boundary():
