@@ -515,13 +515,33 @@ def _replica_ident_refusal(cwd, args) -> str | None:
     if open_write is not None:
         # Under `open` a non-primary write lands on this replica's own data (bh-sxhnq): only
         # the allowed operations, a `branch` guard role, and one readiness warning per command.
-        refusal = write_policy.open_refusal(args, open_write.where)
+        # `work.integration.mode: shared` adds the review lifecycle's gate and
+        # commit-linkage writes (bh-vx6qni.4), warned with the accepted merge risk.
+        kind = write_policy.classify(args).kind
+        shared = kind in write_policy.SHARED_OPERATIONS and write_policy.shared_mode(open_write)
+        refusal = write_policy.open_refusal(args, open_write.where, shared=shared)
+        if not refusal and kind in write_policy.ALLOCATES_IDS:
+            refusal = write_policy.counter_id_refusal(args, open_write.where, _id_mode(cwd))
         if refusal:
             return refusal
         role = "branch" if open_write.where.cut_over else role
+        if shared:
+            open_write = write_policy.OpenWrite(
+                open_write.policy, open_write.where, open_write.entry, shared=True
+            )
         write_policy.readiness(open_write, verb=f"bd {guard.bd_verb(args)}")
     fence_data = importlib.import_module("beadhive.fence_data")
     return fence_data.ensure_replica_ident(Path(cwd), role=role)
+
+
+def _id_mode(cwd) -> str | None:
+    """The hive's bd ``issue_id_mode`` at `cwd` (``""``: bd's default, hash ids), or ``None``
+    when it cannot be read. A ``config`` read: no identity, no open decision, no warning."""
+    key = importlib.import_module("beadhive.write_policy").ID_MODE_KEY
+    data = importlib.import_module("beadhive.bd_cli").routes(cwd).config_get(key)
+    if not isinstance(data, dict):
+        return None
+    return str(data.get("value") or "")
 
 
 def _forward_noop(cwd, args):

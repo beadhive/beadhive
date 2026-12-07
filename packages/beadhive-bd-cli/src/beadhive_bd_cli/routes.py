@@ -270,6 +270,10 @@ class CliRoutes:
         """Every hive config row (``bd config list --json``) as a flat key -> value map."""
         return self._bd.json(["config", "list"], self._cwd)
 
+    def config_get(self, key: str) -> Any:
+        """One hive config row (``bd config get <key> --json``), or ``None`` when unreadable."""
+        return self._bd.json(["config", "get", key], self._cwd)
+
     def config_set(self, key: str, value: str, *, actor: str = "") -> Any:
         """Store one hive config row (versioned with the hive's data)."""
         return self._bd.run(["config", "set", key, value], self._cwd, actor=actor, capture=True)
