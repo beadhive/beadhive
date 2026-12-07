@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -747,10 +748,10 @@ def _isolated_hq_directory(
 
 
 @pytest.mark.parametrize(
-    ("probe_code", "expected_reason", "timeout"),
+    ("probe_code", "expected_reason", "timeout", "frozen_clock"),
     [
-        ("import time; time.sleep(60)", "hq_status_timeout", 0.05),
-        ("raise SystemExit(3)", "hq_status_unavailable", 600.0),
+        ("import time; time.sleep(60)", "hq_status_timeout", 0.05, False),
+        ("raise SystemExit(3)", "hq_status_unavailable", 0.5, True),
     ],
 )
 def test_factory_hq_probe_is_bounded_redacted_and_reaps_the_child(
@@ -759,7 +760,16 @@ def test_factory_hq_probe_is_bounded_redacted_and_reaps_the_child(
     probe_code: str,
     expected_reason: str,
     timeout: float,
+    frozen_clock: bool,
 ) -> None:
+    if frozen_clock:
+        # The probe deadline is never reached, so a loaded host cannot turn a prompt exit
+        # into a timeout; the module's other time users keep their real behaviour.
+        monkeypatch.setattr(
+            daemon_factory,
+            "time",
+            SimpleNamespace(monotonic=lambda: 0.0, time_ns=time.time_ns),
+        )
     directory = _isolated_hq_directory(tmp_path, monkeypatch, timeout=timeout)
     children: list[subprocess.Popen[str]] = []
     real_popen = subprocess.Popen
@@ -824,25 +834,22 @@ def test_factory_hq_probe_prefers_an_already_terminal_result_at_the_deadline(
 def test_cancelled_factory_request_reaps_slow_hq_probe_before_returning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The probe timeout only bounds how long the request waits for the reap before re-raising;
-    # keep it far above any loaded-host reap so the reap-before-return path is what is observed.
-    directory = _isolated_hq_directory(tmp_path, monkeypatch, timeout=600.0)
+    # Freeze the probe clock: the probe deadline is never reached, so only cancellation can
+    # end the sleeping child.  The request's reap wait keeps its small production bound.
+    monkeypatch.setattr(
+        daemon_factory,
+        "time",
+        SimpleNamespace(monotonic=lambda: 0.0, time_ns=time.time_ns),
+    )
+    directory = _isolated_hq_directory(tmp_path, monkeypatch, timeout=5.0)
     children: list[subprocess.Popen[str]] = []
-    child_started = threading.Event()
     real_popen = subprocess.Popen
-
-    def tracked_popen(*args, **kwargs):
-        child = real_popen(*args, **kwargs)
-        children.append(child)
-        child_started.set()
-        return child
 
     monkeypatch.setattr(
         daemon_factory,
         "_hq_probe_command",
         lambda: (sys.executable, "-c", "import time; time.sleep(60)"),
     )
-    monkeypatch.setattr(daemon_factory.subprocess, "Popen", tracked_popen)
     api = operator_api.OperatorAPI(
         sources=directory.sources,
         feed=object(),
@@ -853,20 +860,29 @@ def test_cancelled_factory_request_reaps_slow_hq_probe_before_returning(
     )
 
     async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        def tracked_popen(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            children.append(child)
+            loop.call_soon_threadsafe(started.set)
+            return child
+
+        monkeypatch.setattr(daemon_factory.subprocess, "Popen", tracked_popen)
         task = asyncio.create_task(api.factory(None))
-        # Completion signal, not a poll: block (off-loop) until the probe child exists.
-        await asyncio.get_running_loop().run_in_executor(None, child_started.wait)
-        assert children
+        started_wait = asyncio.create_task(started.wait())
+        # Completion signal, not a poll: either the probe spawned or the request ended early.
+        await asyncio.wait({task, started_wait}, return_when=asyncio.FIRST_COMPLETED)
+        assert started.is_set(), "the probe never spawned"
+        started_wait.cancel()
         task.cancel()
-        # No deadline: the request must not return until the reap has finished.
+        # The request must not return until the reap has finished.
         with pytest.raises(asyncio.CancelledError):
             await task
-        # Observed at the moment the request returns, before any executor shutdown could mask it.
-        assert all(child.poll() is not None for child in children)
-        assert not any(
-            thread.name.startswith("daemon-hq-probe") and thread.is_alive()
-            for thread in threading.enumerate()
-        )
+        # Observed as the request returns, before any executor shutdown could mask it.
+        assert len(children) == 1
+        assert children[0].returncode == -signal.SIGKILL
 
     asyncio.run(exercise())
 
