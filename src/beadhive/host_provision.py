@@ -99,6 +99,7 @@ from . import (
     hq,
     registry,
     store_locator,
+    sync_policy,
 )
 from . import fleet_roster as hosts
 from .bd import err_line
@@ -699,15 +700,26 @@ def _bootstrap_hive(cfg, entry: dict) -> str:
     return "" if res.returncode == 0 else (err_line(res) or f"exit {res.returncode}")
 
 
+def _status_probe_prefixes(entries: list[dict]) -> list[str]:
+    """The ready hives the dry-run status pass asks about: the live pass skips a pull-only
+    hive (``sync_policy.pull_only``) as non-offending, so the preview must not probe it."""
+    return [
+        str(e["prefix"])
+        for e in entries
+        if not sync_policy.resolve(e, registry.hive_dir(e)).pull_only
+    ]
+
+
 def _bead_sync_failed(
     did: str, offending: list[str], total: int, note: str, *, verb: str = "failed or paused"
 ) -> StepResult:
     """The ONE failed-result shape for live and dry-run bead sync, so offender aggregation
     cannot drift between them (bh-vyklw). Each offender keeps its own reason."""
+    why = " (per-hive reasons printed above)" if verb == "unverifiable" else ""
     return StepResult(
         "bead sync",
         "failed",
-        f"{did}{len(offending)}/{total} hive(s) {verb}: {', '.join(offending)}{note}",
+        f"{did}{len(offending)}/{total} hive(s) {verb}: {', '.join(offending)}{why}{note}",
     )
 
 
@@ -796,7 +808,7 @@ def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepRes
         # READ-ONLY PREFLIGHT (bh-vyklw): the same federation-status seam `bh hive sync peers
         # --dry-run` uses, over the hives a live run would sync in place. Unbootstrapped hives
         # have no database to ask, so they stay a plan line; nothing here bootstraps or syncs.
-        ready = [str(e["prefix"]) for e in by_state[STORE_READY]]
+        ready = _status_probe_prefixes(by_state[STORE_READY])
         offending = hive_sync.hive_sync(hive_ids=ready, dry_run=True) if ready else []
         plan = f"would sync {len(prefixes)} hive(s): {', '.join(prefixes)}"
         if to_bootstrap:
