@@ -1815,6 +1815,20 @@ class HqReleaseCatalogConfig(_Section):
         le=86_400,
         description="Seconds between PyPI listings while auto_import is on.",
     )
+    backfill: StrictBool = Field(
+        False,
+        description=(
+            "With auto_import on, also re-import catalogued, unrevoked versions from 0.44.0 on "
+            "that lack their per-artifact rows (bh-crgwa7), oldest first. Off by default. "
+            "Re-importing is idempotent and never blocks a newer release."
+        ),
+    )
+    backfill_max_versions: int = Field(
+        1,
+        ge=1,
+        le=50,
+        description="Most versions the backfill re-imports per auto-import tick.",
+    )
     operator_settings: str = Field(
         "",
         description=(

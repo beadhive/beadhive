@@ -971,8 +971,50 @@ decisions they change carry an "amended, A*n*" note in place.
     shim forwards every command; the archives, installer and platform wheels carry build
     provenance from the same run, verified in it, and the catalog imports the pure wheel.
     Revisit when the first command is ported to Rust and the binary executes frame behaviour.
+    **Reopened and amended 2026-12-07**; see the amendment below.
   - the standalone installer's path is `~/.beadhive/bin`, not cargo-dist's `~/.cargo/bin`
     (operator, 2026-12-03; `install-path`, overridable per install with `BEADHIVE_INSTALL_DIR`).
+
+> **Amendment 2026-12-07 (`bh-crgwa7`, sub-epic `bh-geecpt`; host runtime ADR Decision 10 and
+> D14).** The revisit trigger has fired: a platform wheel's shim now runs the launcher
+> (`bh-host-launch`), which the pure-wheel catalog row does not cover. The predicate decision
+> stands: the release manifest stays v1, signed over the pure wheel, and no v2 with shim digests
+> is introduced. "The catalog imports the pure wheel" is amended: **the catalog also holds one
+> row per published distribution** (the pure wheel, each platform wheel and the sdist), each
+> `(version, target, kind, sha256)`.
+>
+> - **Source.** The sha256 is the one the release run's `attest-artifacts` build provenance
+>   (`https://slsa.dev/provenance/v1`) names for that file. `bh hq release-catalog import`
+>   looks the provenance up by each sha256 PyPI lists; the attestation service's 404 means
+>   nothing attests it. It verifies the provenance with the catalog's identity policy, and
+>   requires:
+>   - the certificate's source digest to equal the manifest's `commit`;
+>   - the certificate's workflow run (Run Invocation URI, attempt ignored) to be the run that
+>     signed the release manifest, so a rehearsal of `release.yml` on the same tag never counts;
+>   - the statement to name that file at that sha256, and the pure wheel's sha256 to equal the
+>     manifest row's.
+>
+>   PyPI only says which files exist. A file whose kind or target the importing `bh` does not
+>   know (a future target), or two files for one artifact, is skipped with a warning in the
+>   result and the log; staging fails closed on the missing row. A release before 0.44.0, the
+>   first with `attest-artifacts`, has no build provenance and imports its manifest row only. From
+>   0.44.0 on, missing or unverifiable provenance refuses the import, and so does any other
+>   mismatch. Every check runs before the first write.
+> - **Writes.** On the SQL route the manifest row and every artifact row are one commit, so a
+>   failure leaves neither. On the api route each row is one signed import through hq-service's
+>   existing route: manifest first, the pure wheel's artifact row last, so that row marks a
+>   complete set. A re-run of `import`, or the auto-import's opt-in backfill
+>   (`hq.release_catalog.backfill`, host-local, default off, capped per tick) of catalogued,
+>   unrevoked versions from 0.44.0 that lack it, fills in what an interrupted import left out.
+>   A provenance bundle above hq-service's 16 KiB limit (real bundles are about 13 KB) is
+>   imported without its bundle on that route, reported as `inserted-without-bundle` with a
+>   warning.
+> - **Use.** Staging verifies the installed artifact against its row and seals
+>   `artifact_verified` (`bh-do0bcq`). Frame adoption waits for that, as Decision 10 of the host
+>   runtime ADR says.
+> - **Not covered yet.** The standalone archives, installer, checksum list and Homebrew bottles
+>   keep build provenance only, because staging installs wheels. `verify` and `revoke` act on the
+>   manifest row only.
 
 ### A13 — local release-pointer operations are exempt from the privileged clause
 

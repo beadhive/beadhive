@@ -3472,6 +3472,20 @@
           "title": "Auto Import",
           "type": "boolean"
         },
+        "backfill": {
+          "default": false,
+          "description": "With auto_import on, also re-import catalogued, unrevoked versions from 0.44.0 on that lack their per-artifact rows (bh-crgwa7), oldest first. Off by default. Re-importing is idempotent and never blocks a newer release.",
+          "title": "Backfill",
+          "type": "boolean"
+        },
+        "backfill_max_versions": {
+          "default": 1,
+          "description": "Most versions the backfill re-imports per auto-import tick.",
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Backfill Max Versions",
+          "type": "integer"
+        },
         "interval_seconds": {
           "default": 3600.0,
           "description": "Seconds between PyPI listings while auto_import is on.",

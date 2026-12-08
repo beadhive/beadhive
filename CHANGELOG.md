@@ -13,6 +13,13 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.45.2 (2026-12-08)
+
+### Feat
+
+- **runtime**: staging verifies the installed artifact against its per-artifact catalog row and seals artifact_verified (bh-do0bcq)
+- **hq**: per-artifact release catalog rows from the release run's build provenance (bh-crgwa7)
+
 ## v0.45.1 (2026-12-07)
 
 ### Fix

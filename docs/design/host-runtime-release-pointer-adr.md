@@ -546,6 +546,13 @@ verifies the payload only and seals `artifact_verified: false`; such a launcher 
 provenance alone. **Frame** adoption and the rollout refuse it; a non-frame host may adopt with
 `--allow-unverified-launcher`, recorded in the seal.
 
+> **Amendment 2026-12-07 (`bh-crgwa7`).** The per-artifact rows exist. They are
+> `hq_release_catalog` rows in the namespaces `beadhive-artifact-<kind>[-<target>]`, not a new
+> `hq_release_artifact` table, because older restore floors accept only catalog appends.
+> `bh hq release-catalog import` writes them from the `attest-artifacts` build provenance. See
+> [Rust ADR A12](rust-front-end-python-payload-adr.md#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim).
+> Staging's check against them is `bh-do0bcq`.
+
 Hosts with no catalog may stage with `--verify-attestation` (an external `gh attestation verify`
 or `cosign verify-blob --bundle`, as Rust ADR Decision 8 item 3.8 does). Frames never verify
 Sigstore.

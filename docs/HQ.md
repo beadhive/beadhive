@@ -1679,6 +1679,37 @@ without the table behaves exactly as before.
 - **Auto-import**: `hq.release_catalog.auto_import` (default `false`) runs a host-daemon timer
   that imports each PyPI release newer than the newest catalogued one, with the same
   verification. It does nothing until the first entry was imported by hand.
+- **Per-artifact rows** (bh-crgwa7, [Rust ADR A12 amendment](design/rust-front-end-python-payload-adr.md#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim)):
+  `import` also appends one row per file PyPI publishes for the version (the pure wheel, each
+  platform wheel and the sdist), holding its `version`, `kind`, `target` and `sha256`. The
+  sha256 comes from the build provenance the release run's `attest-artifacts` job signed. That
+  provenance is verified with the identity policy above. Its source digest must equal the
+  manifest's `commit`, its workflow run must be the run that signed the manifest (a rehearsal
+  on the same tag does not count), and its statement must name the file at that sha256.
+  - **Storage.** The rows are `hq_release_catalog` rows in the namespaces
+    `beadhive-artifact-<kind>[-<target>]` (for example
+    `beadhive-artifact-wheel-aarch64-apple-darwin`), not a new table. The restore floor of every
+    0.44.x and 0.45.0 reader accepts them as catalog appends, and readers of the `beadhive`
+    namespace never see them.
+  - **Writes.** On the SQL route the manifest row and the artifact rows of a release are one
+    commit. On the api route each row is one signed import through hq-service's existing
+    catalog route, the pure wheel's artifact row last. Re-running `import` fills in rows an
+    interrupted import did not write. With the opt-in, host-local
+    `hq.release_catalog.backfill` (default off), the auto-import also re-imports catalogued,
+    unrevoked versions from 0.44.0 on that lack them, at most `backfill_max_versions` (default 1)
+    per tick. An artifact's provenance bundle above hq-service's 16 KiB limit is imported without
+    it on the api route, with a warning in the result.
+  - **GitHub rate limit.** The importer reads GitHub's attestation API unauthenticated (60
+    requests an hour; about six per version, the pure wheel's listing read once for both
+    predicates). A 403 or 429 is transient: the auto-import ends the tick and retries on the next
+    one without using up an attempt.
+  - **Skips and refusals.** A file whose target this `bh` does not know is skipped with a
+    warning (`artifact_warnings` in the result). A release before 0.44.0 has no build
+    provenance and imports its manifest row only; from 0.44.0 on, missing provenance refuses the
+    import. A fully air-gapped import (both `--bundle` and `--wheel`) has no PyPI listing and
+    imports the manifest row only.
+  - **Reading.** `bh hq release-catalog artifacts [<version>]` lists the rows. `verify` and
+    `revoke` still cover the manifest row only.
 
 ### Soak check: sender stall (Φ3, O4) {#sender-stall-soak}
 

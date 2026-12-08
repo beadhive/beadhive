@@ -2,15 +2,17 @@
 
 HIDDEN while frame release ranges are dormant (bh-vfrem): documented in ``docs/HQ.md``. One
 command with an action word (like ``bh hq placement``): ``import VERSION``, ``verify
-[VERSION|--all]``, ``revoke VERSION --reason`` and the one-time ``provision``. Every action but
-``provision`` is bound by the separately
+[VERSION|--all]``, ``revoke VERSION --reason``, ``artifacts [VERSION]`` and the one-time
+``provision``. Every action but ``provision`` is bound by the separately
 credentialed ``hq.sql.release_catalog`` binding (INSERT on ``hq_release_catalog`` only) in the
 operator settings file named by ``--operator-settings`` or ``$BH_HQ_OPERATOR_SETTINGS``.
 Verification needs the optional extra ``beadhive[release-verify]``; the rest of ``bh`` imports
 without it.
 
 ``import`` gets the bundle from GitHub's attestation API, keyed by the wheel's sha256, and the
-wheel from PyPI, unless ``--bundle`` / ``--wheel`` name local files (air-gapped imports).
+wheel from PyPI, unless ``--bundle`` / ``--wheel`` name local files (air-gapped imports). It also
+appends the release's per-artifact rows from the run's build provenance (bh-crgwa7), except when
+both are local; ``artifacts`` lists those rows.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from . import hq_operator_settings, hq_release_catalog
 
 __all__ = ["release_catalog_cmd"]
 
-ACTIONS = ("import", "verify", "revoke", "provision")
+ACTIONS = ("import", "verify", "revoke", "artifacts", "provision")
 
 #: Absolute path of the operator's Ed25519 key, which signs an import on an ``hq.route: api``
 #: host (hq-service verifies the signature; a parameter would change the published operation).
@@ -81,7 +83,7 @@ def _remote():
 
 
 def release_catalog_cmd(
-    action: Annotated[str, typer.Argument(help="import, verify, revoke or provision")],
+    action: Annotated[str, typer.Argument(help="import, verify, revoke, artifacts or provision")],
     version: Annotated[str, typer.Argument(metavar="[VERSION]", help="PEP 440 version")] = "",
     reason: Annotated[
         str, typer.Option("--reason", help="revoke: why (kept in the tombstone)")
@@ -119,8 +121,10 @@ def release_catalog_cmd(
 
     revoke VERSION --reason TEXT: append a revocation tombstone (a PyPI yank never revokes).
 
-    On an ``hq.route: api`` host, import and verify go through hq-service (import is signed with
-    the key named by $BH_HQ_OPERATOR_KEY); revoke and provision are not routed there.
+    artifacts [VERSION]: list the per-artifact rows (version, kind, target, sha256, status).
+
+    On an ``hq.route: api`` host, import, verify and artifacts go through hq-service (import is
+    signed with the key named by $BH_HQ_OPERATOR_KEY); revoke and provision are not routed there.
 
     provision: one-time, idempotent creation of the empty catalog table, run with the SERVER-LOCAL
     administrative operator settings (authority_writer with CREATE; not the catalog writer)."""
@@ -133,8 +137,10 @@ def release_catalog_cmd(
             result = _operator(operator_settings).provision_release_catalog()
             typer.echo(json.dumps(result, sort_keys=True))
             return
-        if action != "verify" and (all_ or not version):
+        if action in ("import", "revoke") and (all_ or not version):
             raise ValueError(f"{action} takes a VERSION" + (" and no --all" if all_ else ""))
+        if action == "artifacts" and (all_ or trusted_root):
+            raise ValueError("artifacts takes an optional VERSION only")
         if action != "import" and (bundle or wheel):
             raise ValueError("--bundle and --wheel apply to import only")
         if action != "revoke" and reason:
@@ -150,13 +156,24 @@ def release_catalog_cmd(
         if action == "import":
             verifier = _verifier()
             source = hq_release_catalog.ComposedSource(_remote, bundle, wheel)
-            result = hq_release_catalog.import_release(
+            from . import hq_release_artifact
+
+            result = hq_release_artifact.import_release(
                 version,
                 source=source,
                 verifier=verifier,
                 store=_api_store(operator_key) if api else _store(operator_settings),
                 trusted_root=trusted_root,
             )
+        elif action == "artifacts":
+            from . import hq_release_artifact
+
+            store = _api_store(None) if api else _store(operator_settings)
+            wanted = hq_release_catalog.normalise_version(version) if version else None
+            rows = hq_release_artifact.read_artifacts(
+                lambda name: store.rows(wanted, catalog=name), wanted
+            )
+            result = {"artifacts": [row.as_dict() for row in rows]}
         elif action == "revoke":
             result = hq_release_catalog.revoke_release(
                 version, reason, store=_api_store(None) if api else _store(operator_settings)

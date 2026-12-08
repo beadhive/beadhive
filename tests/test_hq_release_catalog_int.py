@@ -359,3 +359,77 @@ def test_release_rows_for_a_digest_are_read_as_of_the_head_not_the_working_set(
             ("0.28.5", measured["digest"], "revoked"),
         ]
         root.close()
+
+
+def test_artifact_rows_are_one_reviewed_append_and_frames_read_them_as_of_the_head(
+    tmp_path, fixture, monkeypatch
+):
+    """Per-artifact rows (bh-crgwa7) are catalog namespaces of ``hq_release_catalog``: the batch
+    is ONE commit that only adds rows, so the restore floor every 0.44.x/0.45.0 reader runs
+    (unchanged here) accepts it, and a frame reads each namespace AS OF the verified head."""
+    from beadhive.hq_release_artifact import (
+        active_artifact,
+        artifact_catalog,
+        plan_artifact,
+        read_artifacts,
+    )
+
+    with _server(tmp_path) as port:
+        root, cursor, reader, _created = _world(tmp_path, fixture, port, monkeypatch)
+        store = _store(port, tmp_path)
+        assert store.add(_entry()) == "inserted"
+        manifest = _head(cursor)
+        reader.verified_state_at(cursor, manifest)
+        targets = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
+        batch = [
+            CatalogEntry(
+                "0.28.5", "sha256:" + "1" * 64, ALGORITHM, str(n) * 64, "c" * 40, b"{}",
+                catalog=artifact_catalog("wheel", target),
+            )
+            for n, target in enumerate(targets, start=2)
+        ]  # fmt: skip
+        assert store.add_many(batch, plan=plan_artifact) == ["inserted", "inserted"]
+        head = _head(cursor)
+        assert _sql(root, "SELECT COUNT(*) FROM dolt_log")[0][0] == (
+            _sql(root, "SELECT COUNT(*) FROM dolt_log AS OF %s", (manifest,))[0][0] + 1
+        )  # one commit for the whole batch
+        reader.verified_state_at(cursor, head)  # the floor accepts it and follows
+        assert _floor(reader) == head
+        assert store.add_many(batch, plan=plan_artifact) == ["unchanged", "unchanged"]
+        assert _head(cursor) == head
+        # The pure-wheel namespace is unchanged for every older reader.
+        assert [r.wheel_sha256 for r in store.rows()] == ["a" * 64]
+
+        borrowed = types.SimpleNamespace(
+            cursor=lambda: contextlib.nullcontext(cursor), close=lambda: None
+        )
+        runtime = SqlRuntimeAuthority(
+            {"runtime": {"user": "root", "database": DB}}, broker=object()
+        )
+        monkeypatch.setattr(runtime, "_open", lambda **_: (borrowed, None))
+        rows = read_artifacts(lambda name: runtime.read_release_catalog_listing(head, name))
+        assert active_artifact(rows, "0.28.5", "wheel", "aarch64-apple-darwin").sha256 == "3" * 64
+
+        # A whole release, manifest row and artifact rows, is ONE reviewed commit.
+        release = [
+            _entry(version="0.45.0", digest="7"),
+            *(
+                CatalogEntry(
+                    "0.45.0", "sha256:" + "7" * 64, ALGORITHM, str(n) * 64, "c" * 40, b"{}",
+                    catalog=artifact_catalog("wheel", target),
+                )
+                for n, target in enumerate(targets, start=4)
+            ),
+        ]  # fmt: skip
+        commits = _sql(root, "SELECT COUNT(*) FROM dolt_log")[0][0]
+        assert store.add_many(release, plan=plan_artifact) == ["inserted"] * 3
+        assert _sql(root, "SELECT COUNT(*) FROM dolt_log")[0][0] == commits + 1
+        whole = _head(cursor)
+        reader.verified_state_at(cursor, whole)
+        assert _floor(reader) == whole
+        assert [r.version for r in store.rows("0.45.0")] == ["0.45.0"]
+        rows = read_artifacts(lambda name: runtime.read_release_catalog_listing(whole, name))
+        assert active_artifact(rows, "0.45.0", "wheel", "aarch64-apple-darwin").sha256 == "5" * 64
+        before = read_artifacts(lambda name: runtime.read_release_catalog_listing(manifest, name))
+        assert before == []
+        root.close()
