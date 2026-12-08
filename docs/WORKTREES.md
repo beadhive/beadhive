@@ -688,6 +688,11 @@ onboarding removes tracked exports from new branch history. For `wt/batch/<group
 member is closed and every member resolves to the same parent branch. Missing or contradictory
 evidence leaves the worktree in place.
 
+**Discovery failure.** If `git worktree list` fails for a hive, `status`/`prune` print a
+`could not list git worktrees` warning on stderr and that hive contributes no rows: an empty list
+plus that stderr warning means discovery failed, not that the hive has no worktrees. JSON stdout
+carries no failure field (the hub inventory snapshot reports such a hive as `unavailable`).
+
 #### `UNKNOWN` — a read failure is not a state
 
 `UNKNOWN` exists because `ACTIVE` used to absorb it (bh-167s0). Measured on

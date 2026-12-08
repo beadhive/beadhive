@@ -568,11 +568,11 @@ def _real_fresh_beads_hydration(tmp_path, monkeypatch, owner, config_settings):
         assert cfg["hq"]["mode"] == "dolt-server"
         assert config.fleet_snapshot().beadyard_id == owner
         assert not fresh_hq.exists()
-        assert host_provision._sql_store_state(target, cfg) == host_provision.STORE_UNBOOTSTRAPPED
+        assert host_provision._store_state(target, cfg) == host_provision.STORE_UNBOOTSTRAPPED
         entry = registry.resolve_hive(cfg, "bh")
         assert registry.hive_dir(entry) == target
         assert host_provision._bootstrap_hive(cfg, entry) == ""
-        assert host_provision._sql_store_state(target, cfg) == host_provision.STORE_READY
+        assert host_provision._store_state(target, cfg) == host_provision.STORE_READY
         metadata = json.loads((target / ".beads" / "metadata.json").read_text())
         assert metadata["dolt_mode"] == "embedded"
         assert metadata["dolt_database"] == "bh"

@@ -1661,6 +1661,10 @@ def provision_cmd(
 
     if dry_run:
         typer.echo("\nDRY-RUN — no changes made.")
+        # bh-vyklw: a failed preflight exits 1. `verify` reports the CURRENT state, which is
+        # expected to be unprovisioned before a real run, so it never fails a preview.
+        if any(r.status == "failed" and r.name != "verify" for r in results):
+            raise typer.Exit(1)
         return
 
     if any(r.status == "failed" for r in results):

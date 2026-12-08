@@ -1281,70 +1281,70 @@
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 196,
+        "line": 200,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.hq_dir"
       },
       {
         "facade_target": "beadhive.config.fleet_sql_selected",
         "kind": "direct-facade",
-        "line": 197,
+        "line": 201,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.fleet_sql_selected"
       },
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 218,
+        "line": 222,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.hq_dir"
       },
       {
         "facade_target": "beadhive.config.fleet_sql_selected",
         "kind": "direct-facade",
-        "line": 219,
+        "line": 223,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.fleet_sql_selected"
       },
       {
         "facade_target": "beadhive.config.fleet_sql_selected",
-        "kind": "direct-facade",
-        "line": 274,
-        "path": "tests/test_hq_bootstrap.py",
-        "target": "beadhive.config.fleet_sql_selected"
-      },
-      {
-        "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
         "line": 275,
+        "path": "tests/test_hq_bootstrap.py",
+        "target": "beadhive.config.fleet_sql_selected"
+      },
+      {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 276,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.hq_dir"
       },
       {
         "facade_target": "beadhive.config.fleet_snapshot",
         "kind": "direct-facade",
-        "line": 276,
+        "line": 277,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.fleet_snapshot"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 277,
+        "line": 278,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.fleet_sql_selected",
         "kind": "direct-facade",
-        "line": 379,
+        "line": 380,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.fleet_sql_selected"
       },
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 380,
+        "line": 381,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.hq_dir"
       },
@@ -2604,105 +2604,105 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "indirect-adapter",
-        "line": 1230,
+        "line": 1248,
         "path": "tests/test_worktree.py",
         "target": "beadhive.worktree.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3176,
+        "line": 3194,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3201,
+        "line": 3219,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3311,
+        "line": 3329,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3342,
+        "line": 3360,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3371,
+        "line": 3389,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3391,
+        "line": 3409,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3443,
+        "line": 3461,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.integration_branch",
         "kind": "indirect-adapter",
-        "line": 3454,
+        "line": 3472,
         "path": "tests/test_worktree.py",
         "target": "beadhive.worktree.config.integration_branch"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3486,
+        "line": 3504,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3869,
+        "line": 3887,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3889,
+        "line": 3907,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3906,
+        "line": 3924,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3920,
+        "line": 3938,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 3936,
+        "line": 3954,
         "path": "tests/test_worktree.py",
         "target": "beadhive.config.load"
       },

@@ -238,3 +238,17 @@ def test_a_rooted_grants_environ_keeps_the_root_and_the_run_overlay(source, root
         assert env["TMPDIR"] == str(run.tmp)
         assert env["BH_TEST_REPORT_DIR"] == str(run.reports)
         assert all(_inside(Path(env[name]), root) for name in ("TMPDIR", "BH_TEST_REPORT_DIR"))
+
+
+def test_a_materialised_run_directory_reclaims_its_pants_root_at_teardown(
+    source, root, monkeypatch
+):
+    from beadhive import validation_run_root as run_root
+
+    seen: list[Path] = []
+    monkeypatch.setattr(run_root, "reclaim_pants_cache", seen.append)
+
+    with run_directory(root, source=source, commit="HEAD~1", job_id="j") as run:
+        checkout = run.checkout
+
+    assert seen == [checkout]

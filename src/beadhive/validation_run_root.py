@@ -27,11 +27,13 @@ Nothing calls this yet: running keys through the broker is ``bh-qhrl6``. Git is 
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -176,9 +178,33 @@ def _read_owner(path: Path) -> tuple[Owner, Path, bool] | None:
         return None
 
 
+def reclaim_pants_cache(checkout: Path) -> None:
+    """Drop the Pants cache root an ephemeral verify checkout keyed by its own path (bh-nui9b.1).
+
+    Pants keys ``worktrees/<sha>`` by the checkout's absolute path, so a unique throwaway checkout
+    owns a root nothing can reuse; the shared ``local-store`` is never touched.
+
+    Assumption: no Pants/pantsd process of ``checkout`` is alive at teardown (the run has exited).
+    The orphan reaper (:func:`sweep_run_directories`, ``impl_sweep_verify_dirs``) calls this for an
+    already abandoned run and tolerates a live child: the removal is ``ignore_errors`` and a
+    straggler may recreate files, which age-based ``cleanup`` later collects.
+    ``BH_PANTS_SANDBOX_ROOT`` lives outside the cache root and is not reclaimed (known gap,
+    docs/PANTS.md).
+
+    Best effort: the pants package is optional and a failure must never fail validation, but it is
+    reported on stderr rather than swallowed silently."""
+    try:
+        importlib.import_module("beadhive_pants.cache").reclaim_worktree_root(checkout)
+    except ImportError:
+        return  # optional package absent: nothing to reclaim
+    except Exception as exc:  # noqa: BLE001 - cleanup only
+        print(f"bh: pants cache reclaim skipped for {checkout}: {exc}", file=sys.stderr)
+
+
 def _discard(path: Path, source: Path, materialised: bool, git: GitPort) -> None:
     if materialised:
         git.worktree_remove(source, path / "checkout")
+        reclaim_pants_cache(path / "checkout")
     _remove_tree(path)
 
 
