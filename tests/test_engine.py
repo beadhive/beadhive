@@ -170,6 +170,25 @@ def test_bootstrap_matches_hub_fetch_cache_shape(monkeypatch):
     }
 
 
+def test_bootstrap_plan_is_the_read_only_dry_run_of_the_same_store(monkeypatch):
+    """bh-oj5bw: the plan probe asks bd what `bootstrap` would do for the SAME store (same
+    process-cwd shape), read-only, bounded by the caller's timeout."""
+    calls = []
+    monkeypatch.setattr(bd, "_run", lambda cmd, **k: calls.append((cmd, k)) or Completed(0, "", ""))
+
+    engine.BdEngine().bootstrap_plan("/hive", env={"BEADS_DOLT_AUTO_START": "0"}, timeout=180)
+
+    cmd, kwargs = calls[0]
+    assert cmd == ["bd", "bootstrap", "--dry-run", "--json"]
+    assert kwargs == {
+        "cwd": "/hive",
+        "env": {"BEADS_DOLT_AUTO_START": "0"},
+        "check": False,
+        "capture": True,
+        "timeout": 180,
+    }
+
+
 def test_push_state_commits_then_pushes_matching_report_shape(monkeypatch):
     calls = []
     monkeypatch.setattr(bd, "_run", lambda cmd, **k: calls.append((cmd, k)) or Completed(0, "", ""))
