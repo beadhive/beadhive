@@ -27,6 +27,7 @@ _OID_REPOSITORY_URI = _FULCIO + "12"
 _OID_REPOSITORY_DIGEST = _FULCIO + "13"
 _OID_REPOSITORY_REF = _FULCIO + "14"
 _OID_REPOSITORY_ID = _FULCIO + "15"
+_OID_RUN_INVOCATION = _FULCIO + "21"
 _INSTALL_HINT = (
     "release verification needs the optional extra: install 'beadhive[release-verify]' "
     "(uv tool install 'beadhive[release-verify]')"
@@ -107,6 +108,9 @@ class SigstoreBundleVerifier:
                 repository_id=_der_utf8(claims[_OID_REPOSITORY_ID]),
                 ref=_der_utf8(claims[_OID_REPOSITORY_REF]),
                 source_digest=_der_utf8(claims[_OID_REPOSITORY_DIGEST]),
+                run_invocation=(
+                    _der_utf8(claims[_OID_RUN_INVOCATION]) if _OID_RUN_INVOCATION in claims else ""
+                ),
             )
         except KeyError:
             raise CatalogError("certificate lacks the GitHub repository claims") from None

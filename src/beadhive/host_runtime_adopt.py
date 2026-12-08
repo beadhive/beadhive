@@ -6,8 +6,9 @@ whose unit an older ``bh host daemon install`` overwrote:
 
 1. **Refusals first, before any write.** An unconfirmed or unreadable switch, and a ``current``
    that is not a ``releases/<v>`` link, refuse. On a **frame**, adoption needs ``current``
-   sealed ``artifact_verified: true``, which needs per-artifact catalog rows that do not exist
-   yet, so a frame refuses and the message names that prerequisite
+   sealed ``artifact_verified: true``, which staging sets only from a matching per-artifact
+   catalog row plus an active manifest row (bh-do0bcq); otherwise a frame refuses and the
+   message names that prerequisite
    (:data:`CATALOG_PREREQUISITE`); ``--allow-unverified-launcher`` is refused there too.
 2. **The release.** ``current``'s release when there is one; otherwise the running version,
    staged (a no-op when already sealed) and then made the first pointer by
@@ -76,7 +77,8 @@ ENTRY_NAMES = ("bh", "bh-mcp", "bh-host-daemon", "beadlog", "beadhive-frame-brid
 CATALOG_PREREQUISITE = (
     "a frame adopts the launcher only from a release sealed artifact_verified: true, and that "
     "needs per-artifact catalog rows (hq_release_artifact: version, target, kind, sha256; host "
-    "runtime ADR Decision 10, follow-up D14), which the catalog does not hold yet; "
+    "runtime ADR Decision 10, follow-up D14) with a row matching this host's wheel and an "
+    "active manifest row, checked by bh host runtime stage; "
     "--allow-unverified-launcher is for non-frame hosts only"
 )
 
@@ -430,8 +432,9 @@ def adopt(home: Path, seams: Seams, *, allow_unverified_launcher: bool = False) 
     if not admits_launcher(seal, frame=seams.frame):
         if not allow_unverified_launcher:
             raise AdoptRefused(
-                f"the seal of {version} is artifact_verified: false (per-artifact catalog rows "
-                "do not exist yet), so its launcher is trusted on build provenance alone; pass "
+                f"the seal of {version} is artifact_verified: false (staging found no matching "
+                "per-artifact catalog "
+                "row), so its launcher is trusted on build provenance alone; pass "
                 "--allow-unverified-launcher to adopt it on this non-frame host"
             )
         _allow_in_seal(home, version, seal)

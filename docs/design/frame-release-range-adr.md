@@ -148,6 +148,16 @@ Rules:
   bundle, and the rows only arrive through the INSERT-only binding behind the restore floor.
   Implementation must confirm this in the first SQL child; it is open question 1.
 
+> **Amendment 2026-12-07 (`bh-crgwa7`).** The table also holds **per-artifact rows**: one row per
+> published distribution of a version, in the namespace `catalog` =
+> `beadhive-artifact-<kind>[-<target>]`, with the artifact's sha256 in `wheel_sha256`. Their
+> sha256 comes from the release run's build provenance, verified under the identity policy of
+> section 3. Rows in the `beadhive` namespace, and everything sections 3 and 4 say about them, are
+> unchanged. The rows reuse this table, so the restore floor's append-only exception covers them
+> with no new rule. See
+> [Rust ADR A12](rust-front-end-python-payload-adr.md#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim)
+> for the decision and the rejected new table.
+
 ### 3. The release workflow signs each entry (trust anchor (a))
 
 The operator chose trust anchor (a) on 2026-10-21. A new `attest` job in `.github/workflows/release.yml`
