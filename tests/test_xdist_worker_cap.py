@@ -116,7 +116,7 @@ def test_grant_wrapper_is_transparent_to_the_worker_bound_policy() -> None:
 def test_live_integration_recipe_redistributes_unstarted_tests_with_fixed_worker_bound() -> None:
     text = JUSTFILE.read_text()
 
-    assert 'integration_workers := "16"' in text
+    assert 'integration_workers := "24"' in text
     assert 'test_dist := env_var_or_default("BH_TEST_DIST", "worksteal")' in text
     assert (
         "python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{integration_workers}}} tests "

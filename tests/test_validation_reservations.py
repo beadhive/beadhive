@@ -65,15 +65,20 @@ def test_measured_profiles_match_the_adr_table() -> None:
     assert DEFAULT_EXPECTED_SECONDS["integration"] == 519.0
 
 
-def test_integration_and_stateful_grants_match_the_recipe_worker_counts() -> None:
-    """bh-itn9m: cpu_max is the -n each runs under slots, and integration is the laggard."""
+def test_integration_and_stateful_grants_fit_a_24_cpu_budget() -> None:
+    """bh-itn9m, bh-rhedjj: the broker grants integration 16 while the slots path runs 24.
+
+    stateful's cpu_max is still its recipe's -n. integration's is not: the slots path runs the lane
+    alone at 24 workers, but under the broker integration plus stateful's cpu_min must fit this
+    factory's 24-CPU budget, or integration takes it whole and every other key waits.
+    """
     justfile = (ROOT / "justfile").read_text()
-    assert 'integration_workers := "16"' in justfile
+    assert 'integration_workers := "24"' in justfile
     assert 'stateful_workers := "16"' in justfile
     assert resolve_reservation("integration").cpu_max == 16
     assert resolve_reservation("stateful").cpu_max == 16
     assert (
-        resolve_reservation("integration").cpu_max + resolve_reservation("stateful").cpu_min <= 32
+        resolve_reservation("integration").cpu_max + resolve_reservation("stateful").cpu_min <= 24
     )
     assert max(DEFAULT_EXPECTED_SECONDS, key=DEFAULT_EXPECTED_SECONDS.__getitem__) == "integration"
 
@@ -185,7 +190,7 @@ def _shell_expand(expression: str, env: dict[str, str]) -> str:
     [
         ("stateful-native", "16"),
         ("root-composition-native", "16"),
-        ("test-integration-land", "16"),
+        ("test-integration-land", "24"),
         ("bd-cli-check", "auto"),
         ("packages-check", "auto"),
     ],

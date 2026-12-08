@@ -466,6 +466,32 @@ def test_laggard_first_gives_integration_16_and_stateful_at_least_8_on_32_cpus()
     assert int(cpus["stateful"]) >= 8
 
 
+def test_on_a_24_cpu_budget_integration_and_stateful_share_it_and_short_keys_follow() -> None:
+    """bh-rhedjj: this factory's broker budget is 24 CPUs, so integration's cpu_max stays 16.
+
+    integration 16 + stateful 8 fill the budget at t0, and the short keys are admitted once the
+    lanes release their CPUs. Only the two lanes wait at the rendezvous: the short keys cannot
+    start beside them. Had integration's cpu_max been 24, it would hold the whole budget alone.
+    """
+    engine = LocalEngine(Capacity(24, 64 << 30, {"dolt-servers": 28}), ManualClock())
+    lanes = threading.Barrier(2, timeout=GENEROUS)
+
+    def script(key, grant) -> int:
+        if key.name in {"integration", "stateful"}:
+            lanes.wait()
+        return 0
+
+    workspace = FakeWorkspace(script)
+    result, _, _ = _run(engine, _catalog_keys(*CATALOG_PREFIX), workspace)
+    assert {o.rc for o in result.outcomes.values()} == {0}
+    admitted = [e.job_id.split("/")[-1] for e in engine.events() if e.kind.value == "admitted"]
+    cpus = {k: g.env()["BH_GRANT_CPUS"] for k, g in workspace.grants.items()}
+
+    assert admitted[:2] == ["integration", "stateful"]
+    assert (cpus["integration"], cpus["stateful"]) == ("16", "8")
+    assert sorted(admitted[2:]) == ["docs", "root-composition", "unit"]
+
+
 def test_without_laggard_first_stateful_takes_the_flex_and_integration_stops_short() -> None:
     """The contrast: catalog order is what left integration short on 2026-10-13."""
     engine = LocalEngine(Capacity(32, 64 << 30, {"dolt-servers": 28}), ManualClock())
