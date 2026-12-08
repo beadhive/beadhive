@@ -1697,6 +1697,24 @@ when the policy is not `open` and, while it is active, the merge-risk warnings c
 `execute` and `publish` in the write-policy layer when the mode is active, and carries the mode
 as `detail.integration_mode`.
 
+### A staging integration branch {#work-integration-staging}
+
+`work.integration_branch` (default `main`) may name a **staging** branch that is not always green,
+for a hive in shared mode. Frames then fetch, merge, validate and push that branch exactly as
+they would `main`, and `main` is never pushed by a land. `main` moves only by an explicit
+fast-forward promotion of a staging tip that has a green attestation:
+
+```sh
+just promote-staging [hive]      # scripts/promote-staging.py
+```
+
+The promotion fetches `<remote>/<integration_branch>` and `<remote>/main`, refuses unless `main`
+is an ancestor of the staging tip (a fast-forward), refuses unless that exact tree has a green
+attestation (the same lookup the main-push gate and the release pre-flight use,
+`prepush.check_push_main`), then pushes `<tip>:main` with a lease on the fetched `main` and no
+force. With the key unset (or set to `main`) nothing changes and the promotion has nothing to do.
+It is a script, not a `bh work` verb, so it adds no operation to the wire catalog.
+
 ### Bead writes off the writer {#work-integration-shared-bead-writes}
 
 Under plain `open` a non-writer's bd writes are limited to comments, labels, notes, status,
