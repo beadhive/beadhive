@@ -13,6 +13,29 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.46.0 (2026-12-08)
+
+### Feat
+
+- **work**: approve and bounce join the work.beads.route cohort with a bd route (bh-vx6qni.6)
+- **hive**: open + shared records review state as a label swap and comment event off the writer (bh-vx6qni.4)
+- **hive**: frame-ref merge takes rows whose two sides changed different cells (bh-vx6qni.4)
+- **hive**: open + shared allows review-gate create, gate resolve and commit linkage off the writer (bh-vx6qni.4)
+- **work**: non-writer merge and finish under open + shared take a host-local lock, not the bd merge slot
+- **work**: overlap and double-claim warnings for open hives (bh-s295ru)
+- **work**: shared-mode land onto the fetched integration tip with a lease push and bounded retry (bh-4nozqp)
+- **worktrees**: shared-mode worktrees fork from the fetched origin integration branch (bh-fk2xdd)
+- **hive**: add work.integration.mode and let open + shared execute and publish off the writer
+- **arch**: generate a checked module inventory with a path-to-module helper and drift check
+
+### Fix
+
+- **work**: a non-writer merge bounce records review:changes-requested through the state port
+- **release**: no fetch in a failed push, scope release text to tagged pushes, tighten bump match and push-remote check (bh-ox5obz)
+- **release**: fetch and compare origin before a shared-mode release, reject a moved origin atomically (bh-ox5obz)
+- **work**: measure beads against origin/<integration_branch> in shared mode (bh-vx6qni.3)
+- **arch**: enforce inventory totality in the gate and run the drift check from the packages and rust keys
+
 ## v0.45.2 (2026-12-08)
 
 ### Feat
