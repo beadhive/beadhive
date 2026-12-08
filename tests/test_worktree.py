@@ -1202,10 +1202,13 @@ def test_managed_warns_when_git_registry_unreadable(tmp_path, monkeypatch, capsy
     (repo / ".git").mkdir(parents=True)  # present but not a valid repo: git exits non-zero
     monkeypatch.setenv("GIT_WORKSPACE", str(ws_root))
     monkeypatch.setenv("BH_WORKTREES", str(tmp_path / "wts"))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     entry = {"provider": "github", "org": "myorg", "repo": "myrepo", "prefix": "mr"}
 
     assert worktree.managed({"managed_repos": [entry]}) == []
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.out == ""  # the warning is stderr-only; stdout (JSON channel) stays clean
+    err = captured.err
     assert "could not list git worktrees for mr" in err
     assert "NOT shown" in err
 
