@@ -815,12 +815,12 @@ def merge_group(cfg, group_arg, hive, rm):
             # The merger has no write authority to hand-resolve this (bh-2p6w — merger is "not
             # implement" per docs/design/roles-rbac-matrix.md), so the escalation is made
             # RECORDED + ROUTABLE state on every member, not just this stderr transcript.
-            where = work_logic.record_merge_conflict(
+            where, bounced = work_logic.record_merge_conflict_outcome(
                 entry, branch, base, main, members, "batch merge"
             )
             typer.echo(
-                f"✗ batch merge failed — aborted, nothing landed; bounced "
-                f"{', '.join(members)} to review=changes-requested (conflict in: {where}) — "
+                f"✗ batch merge failed — aborted, nothing landed; "
+                f"{work_logic.bounce_text(members, bounced)} (conflict in: {where}) — "
                 f"resolve and re-submit the batch:\n{out}",
                 err=True,
             )

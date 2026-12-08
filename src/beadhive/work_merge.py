@@ -728,12 +728,13 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
             raise api.typer.Exit(1) from None
         if mrc != 0:
             api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "conflict"})
-            where = api.work_logic.record_merge_conflict(
+            where, bounced = api.work_logic.record_merge_conflict_outcome(
                 entry, mol_branch, base, main, [epic], "molecule land"
             )
             api.typer.echo(
-                f"✗ molecule merge failed — aborted, nothing landed; bounced {epic} to "
-                f"review=changes-requested (conflict in: {where}) — resolve in the {mol_branch} "
+                f"✗ molecule merge failed — aborted, nothing landed; "
+                f"{api.work_logic.bounce_text([epic], bounced)} "
+                f"(conflict in: {where}) — resolve in the {mol_branch} "
                 f"seat, then re-run `{api.config.BINARY_ALIAS} work finish {epic}`:\n{out}",
                 err=True,
             )
@@ -1167,11 +1168,14 @@ def impl__guard_bead_clean_history(
                 err=True,
             )
             raise api.typer.Exit(1)
-        api.work_logic.record_merge_conflict(entry, branch, base, main, [bead], "merge")
+        _where, bounced = api.work_logic.record_merge_conflict_outcome(
+            entry, branch, base, main, [bead], "merge"
+        )
         api.typer.echo(
             f"✗ zero-delta merge for {bead}: {branch} is reachable from {base}, but no "
             "bead-linked no-ff integration bubble attributes that history to this child; "
-            "bounced to review=changes-requested instead of closing another child's work",
+            f"{api.work_logic.bounce_text([bead], bounced)} instead of closing another "
+            "child's work",
             err=True,
         )
         raise api.typer.Exit(1)
@@ -1312,16 +1316,28 @@ def impl__merge_bead_no_ff(api, entry, branch, base, target, cfg, bead, main, sl
         raise api.typer.Exit(1) from None
     if rc != 0:
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "conflict"})
-        where = api.work_logic.record_merge_conflict(entry, branch, base, main, [bead], "merge")
+        where, bounced = api.work_logic.record_merge_conflict_outcome(
+            entry, branch, base, main, [bead], "merge"
+        )
         api.typer.echo(
             f"✗ real conflict merging {bead} — rebase retry failed, bead branch restored; "
-            f"bounced {bead} to review=changes-requested (conflict in: {where}) — "
+            f"{api.work_logic.bounce_text([bead], bounced)} (conflict in: {where}) — "
             f"`{api.config.BINARY_ALIAS} work resume {bead}`, rebase onto {base}, resolve, "
             f"resubmit:\n{out}",
             err=True,
         )
         raise api.typer.Exit(rc)
     return how
+
+
+def _bounce_tail(api, bead, bounced):
+    """The closing clause of a rolled-back-red message: "bounced" only when the write landed."""
+    if bounced:
+        return "bounced the bead to changes-requested."
+    return (
+        f"the bounce could not be recorded, so {bead} is still approved "
+        f"(run `{api.config.BINARY_ALIAS} work bounce {bead}`)."
+    )
 
 
 def _postland_bead_rc(
@@ -1435,7 +1451,7 @@ def impl__postland_revalidate_bead(
         return 0
     rolled = api._rollback_or_keep(entry, main, base, pre, slot_attrs)
     if rolled:
-        api.work_logic.bounce_review_state(
+        bounced = api.work_logic.bounce_review_state(
             main,
             bead,
             "combined-state red after merge — may be an interaction with "
@@ -1443,8 +1459,7 @@ def impl__postland_revalidate_bead(
         )
         api.typer.echo(
             f"✗ {bead} merged clean but the {base} tip is RED in combination (exit "
-            f"{vrc}) — rolled {base} back to {pre[:7]} and bounced the bead to "
-            "changes-requested.",
+            f"{vrc}) — rolled {base} back to {pre[:7]} and " + _bounce_tail(api, bead, bounced),
             err=True,
         )
         raise api.typer.Exit(vrc)
@@ -1531,7 +1546,7 @@ def _land_shared_bead(
 
     def on_red(fetched, vrc):
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "rolled_back"})
-        api.work_logic.bounce_review_state(
+        bounced = api.work_logic.bounce_review_state(
             main,
             bead,
             "combined-state red after merge onto the fetched integration tip — may be "
@@ -1539,8 +1554,8 @@ def _land_shared_bead(
         )
         api.typer.echo(
             f"✗ {bead} merged clean but the fetched {base} tip is RED in combination (exit "
-            f"{vrc}) — nothing pushed; reset {base} to {fetched[:7]} and bounced the bead to "
-            "changes-requested.",
+            f"{vrc}) — nothing pushed; reset {base} to {fetched[:7]} and "
+            + _bounce_tail(api, bead, bounced),
             err=True,
         )
         raise api.typer.Exit(vrc)
