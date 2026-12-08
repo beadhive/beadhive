@@ -699,6 +699,18 @@ def _bootstrap_hive(cfg, entry: dict) -> str:
     return "" if res.returncode == 0 else (err_line(res) or f"exit {res.returncode}")
 
 
+def _bead_sync_failed(
+    did: str, offending: list[str], total: int, note: str, *, verb: str = "failed or paused"
+) -> StepResult:
+    """The ONE failed-result shape for live and dry-run bead sync, so offender aggregation
+    cannot drift between them (bh-vyklw). Each offender keeps its own reason."""
+    return StepResult(
+        "bead sync",
+        "failed",
+        f"{did}{len(offending)}/{total} hive(s) {verb}: {', '.join(offending)}{note}",
+    )
+
+
 def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepResult:
     """BOOTSTRAP the hives that have no local database, then sync the hives this host carries.
 
@@ -781,9 +793,16 @@ def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepRes
     prefixes = [str(e["prefix"]) for e in syncable]
     to_bootstrap = [str(e["prefix"]) for e in by_state[STORE_UNBOOTSTRAPPED]]
     if dry_run:
+        # READ-ONLY PREFLIGHT (bh-vyklw): the same federation-status seam `bh hive sync peers
+        # --dry-run` uses, over the hives a live run would sync in place. Unbootstrapped hives
+        # have no database to ask, so they stay a plan line; nothing here bootstraps or syncs.
+        ready = [str(e["prefix"]) for e in by_state[STORE_READY]]
+        offending = hive_sync.hive_sync(hive_ids=ready, dry_run=True) if ready else []
         plan = f"would sync {len(prefixes)} hive(s): {', '.join(prefixes)}"
         if to_bootstrap:
             plan += f"; would bootstrap first (no local database): {', '.join(to_bootstrap)}"
+        if offending:
+            return _bead_sync_failed("", offending, len(ready), note, verb="unverifiable")
         return StepResult("bead sync", "would", plan + note)
 
     offending: list[str] = []
@@ -797,15 +816,9 @@ def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepRes
     failed_bootstrap = {o.split(" (bootstrap:", 1)[0] for o in offending}
     for prefix in (p for p in prefixes if p not in failed_bootstrap):
         offending.extend(hive_sync.hive_sync(hive_id=prefix))
-
     did = f"bootstrapped {len(bootstrapped)}: {', '.join(bootstrapped)}; " if bootstrapped else ""
     if offending:
-        return StepResult(
-            "bead sync",
-            "failed",
-            f"{did}{len(offending)}/{len(prefixes)} hive(s) failed or paused: "
-            f"{', '.join(offending)}{note}",
-        )
+        return _bead_sync_failed(did, offending, len(prefixes), note)
     # "up to date", not "synced" (bh-s0wj). `hive_sync` returns only an OFFENDING list, so this
     # step knows that nothing FAILED and cannot know that anything MOVED. It used to say
     # "synced 1 hive(s): bh" one line under a per-hive line reading "no federation peers —

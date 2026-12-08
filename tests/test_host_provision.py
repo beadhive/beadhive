@@ -560,7 +560,101 @@ def test_bead_sync_dry_run_makes_no_sync_call(world, monkeypatch):
     result = host_provision._step_bead_sync(dry_run=True)
 
     assert result.status == "would"
-    assert calls == []
+    # The ONLY call is the read-only federation-status seam (bh-vyklw), never a live sync.
+    assert calls == [{"hive_ids": ["app"], "dry_run": True}]
+
+
+class _StatusEngine:
+    """Federation-status only. Any mutating verb is a test failure (zero mutation)."""
+
+    def __init__(self, statuses):
+        self.statuses = statuses
+        self.mutations: list[str] = []
+
+    def federation_status(self, path, timeout=None):
+        return self.statuses[Path(path).name]
+
+    def sync_state(self, *a, **k):
+        self.mutations.append("sync_state")
+        raise AssertionError("dry run must not sync")
+
+    def bootstrap(self, *a, **k):
+        self.mutations.append("bootstrap")
+        raise AssertionError("dry run must not bootstrap")
+
+
+_AUTOSTART = "Dolt could not satisfy its auto-start path"
+_BOOTSTRAP = "the store required bd bootstrap"
+
+
+def _use_status_engine(monkeypatch, statuses):
+    eng = _StatusEngine(statuses)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    monkeypatch.setattr(host_provision.hive_sync.engine, "get_engine", lambda _cfg=None: eng)
+    return eng
+
+
+def test_bead_sync_dry_run_reports_unverifiable_hives_individually(world, monkeypatch, capsys):
+    """bh-vyklw: the beadhive-factory measurement — one auto-start and three bootstrap-required
+    diagnostics. The dry run used to say `would sync` for all of them."""
+    from beadhive.engine import FederationStatus
+
+    names = {"cp": _AUTOSTART, "infra": _BOOTSTRAP, "run": _BOOTSTRAP, "agf": _BOOTSTRAP}
+    for name in names:
+        _register_present_hive(world, prefix=name, repo=name)
+    eng = _use_status_engine(
+        monkeypatch, {n: FederationStatus(ok=False, error=e) for n, e in names.items()}
+    )
+
+    result = host_provision._step_bead_sync(dry_run=True)
+
+    captured = capsys.readouterr()
+    assert result.status == "failed"
+    assert result.detail.startswith("4/4 hive(s) unverifiable")
+    for name, error in names.items():
+        assert f"acme/{name}" in result.detail
+        assert f"unknown ({error})" in captured.out
+    assert eng.mutations == []
+
+
+def test_bead_sync_dry_run_no_peer_is_a_successful_noop(world, monkeypatch):
+    from beadhive.engine import FederationStatus
+
+    _register_present_hive(world, prefix="app", repo="app")
+    eng = _use_status_engine(monkeypatch, {"app": FederationStatus(ok=True, peers=())})
+
+    result = host_provision._step_bead_sync(dry_run=True)
+
+    assert result.status == "would"
+    assert eng.mutations == []
+
+
+def test_bead_sync_dry_run_honours_answers_file_selection(world, monkeypatch):
+    from beadhive.engine import FederationStatus
+
+    _register_present_hive(world, prefix="a", repo="a")
+    _register_present_hive(world, prefix="b", repo="b")
+    _use_status_engine(
+        monkeypatch,
+        {"a": FederationStatus(ok=True), "b": FederationStatus(ok=False, error=_BOOTSTRAP)},
+    )
+
+    result = host_provision._step_bead_sync(dry_run=True, hives=["a"])
+
+    assert result.status == "would"  # the unselected, unverifiable hive is not assessed
+
+
+def test_bead_sync_dry_run_unbootstrapped_hive_is_planned_not_probed(world, monkeypatch):
+    _register_present_hive(world, state="unbootstrapped")
+    calls = []
+    monkeypatch.setattr(host_provision.hive_sync, "hive_sync", lambda **k: calls.append(k) or [])
+    eng = _fake_engine(monkeypatch)
+
+    result = host_provision._step_bead_sync(dry_run=True)
+
+    assert result.status == "would"
+    assert "would bootstrap first" in result.detail
+    assert calls == [] and eng.calls == []
 
 
 def test_bead_sync_done_when_every_hive_syncs_clean(world, monkeypatch):
