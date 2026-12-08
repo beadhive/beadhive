@@ -1093,6 +1093,9 @@ forwarder configured on this host (no forward marker, no `host.forward` endpoint
   the same Git remote with its own data ref. The hive's `main` is never pushed; the writer
   merges the ref (see "Merging frame refs" below).
 
+The operator guide, the accepted merge risk and the rollout runbook for enabling `open` plus
+`shared` on a hive are in [MULTI-WRITER.md](MULTI-WRITER.md).
+
 **Merging frame refs** (`bh-sfp9o.5`). The writer merges each
 `refs/dolt/frame/<id>` into its local `main` and never passes `--strategy`, because
 `bd vc merge --strategy` resolves a conflict by silently dropping the losing side (a whole bead,
@@ -1133,6 +1136,13 @@ bh hive frames resolve <hive> --frame <id> --bead <bead> --take main|frame
   layer without refusing. The `hive.sync` loop (`bh-midl0`) calls the same merge
   (`frame_merge.after_pull`) when auto-pull runs on the writer.
 - The merge lands on the writer's local `main`; the writer's managed push publishes it.
+
+**The accepted risk.** An `open` hive with `work.integration.mode: shared` accepts textual and
+semantic merge conflicts, lost push races and double claims between frames (a double claim is
+warned at claim time where visible and reported by the frame-ref merge, never refused). Keep
+concurrent beads on separate modules with `path:` and `component:` labels; the claim-time overlap
+warning reads them through `docs/design/module-inventory-v1.json`. See
+[MULTI-WRITER.md](MULTI-WRITER.md#the-accepted-risk).
 
 **Readiness warning.** Every non-primary write under `open` prints exactly one warning per
 command, naming the hive and its writer frame and saying that under the `trusted` profile and
@@ -1311,6 +1321,8 @@ the copy.
 - [HUB](HUB.md) — the derived per-host cross-hive aggregate, and its contract.
 - [CONFIGURATION — Fleet + host config](CONFIGURATION.md#fleet-host) — how `fleet.yaml` merges
   with a host's own config, the override allowlist, `--scope`, and the flat-config migration.
+- [MULTI-WRITER](MULTI-WRITER.md) — opting a hive into `open` plus shared integration: the accepted
+  merge risk, keeping concurrent beads on separate modules, the rollout runbook and rollback.
 - [CONTROL-PLANE](CONTROL-PLANE.md) — `bh hub intake`, the fleet-wide untriaged-intake inbox.
 - [HQ lifecycle port](design/hq-lifecycle-port.md) — every place bh opens the HQ SQL server,
   and the port (liveness, admission, reads, operator publication) that maps each one onto an

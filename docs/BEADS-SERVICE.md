@@ -30,7 +30,9 @@ Beadhive host runtime owns it; commands never start, stop, or address `bd serve`
 Two behaviors, decided per command before its first Beads operation:
 
 - **Fail closed:** API-only commands. With no running service they refuse and name
-  `bh host beads start`; there is no `bd` fallback.
+  `bh host beads start`; there is no `bd` fallback. No `bh work` verb is API-only any
+  more: `approve` and `bounce`, the last two, joined the cutover cohort below in bh-vx6qni.6. A
+  hive that has not opted in sees the same refusal there by default.
 - **Core only by default; `bd` only when the hive opts in:** the work and planning cohorts cut
   over to `beadhive-core` (bh-sy36q) — `assign`, `claim`, `resume`, `abandon`, submit's bead-state
   half, `approve` / `bounce`, `next`, unbounded `ready --json`, `schedule`, `bh plan file`, and
