@@ -13,7 +13,8 @@ Sources, all read from the tracked tree so the output never depends on the host:
 * ``crates/*/Cargo.toml`` (crates, bins, workspace path dependencies).
 
 Ownership is by directory glob, so a new file that adds no module, import package, consumer
-import path or ledger entry does not change the document.  Every tracked ``.py`` / ``.rs`` file
+import path or ledger entry (or a new flat-root directory or layer-level file) does not change
+the document.  Every tracked ``.py`` / ``.rs`` file
 under ``src/``, ``packages/`` and ``crates/`` maps to exactly one module: ``build_inventory``
 raises ``InventoryError`` on any unowned or ambiguous path, so the drift check enforces it
 (``unowned_paths`` and ``ambiguous_paths`` name the offenders).  Cargo manifests are read for
@@ -148,7 +149,7 @@ def module_for_path(
     """Return the id of the one module owning repo-relative ``path``, or None if unowned.
 
     ``inventory`` is the loaded document or its ``modules`` list.  A path owned by more than
-    one module is an inventory defect and raises ``ValueError``.
+    one module is an inventory defect and raises ``InventoryError`` (a ``ValueError``).
     """
     owners = _owners(path.removeprefix("./"), _modules_of(inventory))
     if len(owners) > 1:
