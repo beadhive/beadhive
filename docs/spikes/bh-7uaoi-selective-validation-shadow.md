@@ -20,8 +20,14 @@ verdict.
 
 ### Sample, fixed before any comparison was run
 
-The number of real changes to shadow was fixed here, and committed, before any selection was
-compared with a full-lane result:
+What was pre-registered, and what was not. Only the sample size N (172 changes, 446 runs) was
+fixed and committed in `fb5a6c0f`, before any selection was compared with a full-lane result.
+The eligibility rule v1, the kernel and the floor regex were designed afterwards, in the
+results commit `4deaa1df`, and the floor was designed after reading the red-run list. Rule v1
+is therefore not pre-registered: its 4-of-4 catch of the real failures is a fit to known
+failures, not an out-of-sample result. Two pre-registered Method sentences were also reworded
+in the results commit: "every run" became "every mappable run", and "detached worktree" became
+"disposable clone". The sample:
 
 - **172 real changes.** Every `chore(merge): bead <id>` or `chore(merge): batch <group>`
   merge reachable from `main` at `f74aeff2` (2026-12-08T04:18Z) and committed on or after
@@ -74,7 +80,7 @@ Two candidates were examined before choosing.
   against a fake runtime in `tests/test_runtime_conformance.py` and against the real seat manager
   in `tests/test_seat_manager_conformance.py`. Three of the 172 changes were confined to it.
 
-### Closure and fallback (rule v1, fixed before comparison)
+### Closure and fallback (rule v1, designed after the sample was fixed; not pre-registered)
 
 Inputs are the change's paths that match the stateful key's existing path selectors
 (`src/*`, `tests/*`, `scripts/*`, `docs/{design,proof,schemas}/*.json`,
@@ -131,7 +137,9 @@ proposed mechanism. The scripts, every intermediate JSON file and the logs are i
 
 Per-file test cost comes from the JUnit report of the green stateful run
 `run-96b37238ea000c0fdd0fe251770a2320` (tree `dd527dac`): 671 test files, 15,653 cases, and
-5,763 s summed per-test time under 16 workers. Summed time is not wall time.
+5,763 s summed per-test time under 16 workers. Summed time is not wall time. This reference run
+is smaller than the current lane (about 19.2k cases), and files added since count as zero cost,
+so the cost figures describe that reference run, not the current lane.
 
 ## Evidence
 
@@ -149,8 +157,9 @@ Per-file test cost comes from the JUnit report of the green stateful run
    `UnownedDependencyError`: `src/beadhive/runtime/` has no `BUILD` owner, and
    `packages/beadhive-gascity/src/beadhive_gascity/runtime.py` imports it. With
    `--python-infer-unowned-dependency-behavior=warning` on the command line (no config change),
-   `pants peek ::` completes, but 84 targets have unowned imports. 88 of the unresolved import
-   names are `beadhive.runtime.*` and most of the rest are test-to-test imports. Three edges are
+   `pants peek ::` completes, but 84 targets have unowned imports. 98 of the unresolved import
+   names are `beadhive.runtime.*` (53 unique; 10 of the 98 are under
+   `packages/`) and most of the rest are test-to-test imports. Three edges are
    dropped with only a warning because two targets own the same module: the
    `harness.collection_prefilter`, `harness.worksteal_pack` and `harness.schedule_telemetry`
    imports of `test_collection_prefilter.py`, `test_duration_order.py` and
@@ -163,7 +172,12 @@ Per-file test cost comes from the JUnit report of the green stateful run
    1,832 indented `import` / `from` statements against 5,355 at module level. Counting only
    module-level imports would be unsound, because a fixture that calls into a module runs its
    lazy imports. Separately, 137 test modules start `bh` or `python -m beadhive...` as a
-   subprocess, and `src/beadhive/` has 10 `importlib.import_module` calls with computed names.
+   subprocess, and `src/beadhive/` has `importlib.import_module` calls with computed names. The
+   earlier figure of 10 came from a hand classification that no kept script reproduces, and a
+   rough grep gave about 16. An AST recount (`ast.Call` named `import_module` whose first
+   argument is not a string literal) finds 21 of 149 calls: 9 names, 9 f-strings, 2 attributes
+   and 1 subscript. Many of those names are module constants, so the true dynamic-target count
+   is between 10 and 21; either way the graph cannot resolve them.
    An import graph sees neither kind of edge.
 
 4. **Decisions over the sample (rule v1).** Of the 172 changes, 33 have no stateful input, 136
