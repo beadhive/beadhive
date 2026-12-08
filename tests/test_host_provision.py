@@ -23,6 +23,7 @@ never the operator's real `~/.beadhive`. Tests needing `$GIT_WORKSPACE` / real h
 
 from __future__ import annotations
 
+import json
 import stat
 from pathlib import Path
 
@@ -548,12 +549,13 @@ def _register_present_hive(world, *, prefix="app", repo="app", state="ready"):
         # database — the host knows both and still had no store (the beadhive-factory state).
         (beads / "metadata.json").write_text('{"dolt_mode": "embedded", "dolt_database": "beads"}')
     if state == "ready":
-        (beads / "embeddeddolt" / "beads").mkdir(parents=True, exist_ok=True)
+        (beads / "embeddeddolt" / "beads" / ".dolt").mkdir(parents=True, exist_ok=True)
     return hive_dir
 
 
 def test_bead_sync_dry_run_makes_no_sync_call(world, monkeypatch):
     _register_present_hive(world)
+    _fake_engine(monkeypatch)
     calls = []
     monkeypatch.setattr(host_provision.hive_sync, "hive_sync", lambda **k: calls.append(k) or [])
 
@@ -565,11 +567,17 @@ def test_bead_sync_dry_run_makes_no_sync_call(world, monkeypatch):
 
 
 class _StatusEngine:
-    """Federation-status only. Any mutating verb is a test failure (zero mutation)."""
+    """Federation-status plus the read-only store open probe, which answers for every hive
+    (store classification, bh-oj5bw, calls them ready). Any mutating verb is a test failure
+    (zero mutation)."""
 
     def __init__(self, statuses):
         self.statuses = statuses
         self.mutations: list[str] = []
+
+    def invoke(self, args, **_kw):
+        assert "--readonly" in args
+        return _Res(0, "[]")
 
     def federation_status(self, path, timeout=None):
         return self.statuses[Path(path).name]
@@ -682,6 +690,7 @@ def test_bead_sync_dry_run_unbootstrapped_hive_is_planned_not_probed(world, monk
 
 def test_bead_sync_done_when_every_hive_syncs_clean(world, monkeypatch):
     _register_present_hive(world)
+    _fake_engine(monkeypatch)
     monkeypatch.setattr(host_provision.hive_sync, "hive_sync", lambda **k: [])
 
     result = host_provision._step_bead_sync(dry_run=False)
@@ -691,6 +700,7 @@ def test_bead_sync_done_when_every_hive_syncs_clean(world, monkeypatch):
 
 def test_bead_sync_failed_when_a_hive_is_offending(world, monkeypatch):
     _register_present_hive(world, prefix="app")
+    _fake_engine(monkeypatch)
     monkeypatch.setattr(host_provision.hive_sync, "hive_sync", lambda **k: ["app"])
 
     result = host_provision._step_bead_sync(dry_run=False)
@@ -702,14 +712,38 @@ def test_bead_sync_failed_when_a_hive_is_offending(world, monkeypatch):
 # ---- step 6, bh-fxw6: a new host has no database to SYNC — bootstrap first ------------
 
 
+#: bd's own `bootstrap --dry-run --json` plan for a clone whose origin publishes a store.
+_SYNC_PLAN = {
+    "action": "sync",
+    "reason": "Found Dolt data on git origin (refs/dolt/data) — will clone from origin",
+    "has_existing": False,
+}
+
+
 class _FakeEngine:
-    def __init__(self, returncode=0, stderr=""):
+    """An embedded-mode engine: the read-only open answers once a database exists, and
+    `bootstrap_plan` answers with bd's plan. Records every call so tests can prove the probes
+    were read-only and bootstrap ran only where it should."""
+
+    def __init__(self, returncode=0, stderr="", plan=None):
         self.calls: list[str] = []
+        self.probes: list[tuple[str, ...]] = []
         self._res = _Res(returncode, "", stderr)
+        self.plan = _SYNC_PLAN if plan is None else plan
+
+    def invoke(self, args, **kwargs):
+        self.probes.append(tuple(args))
+        return _Res(0, "[]")
+
+    def bootstrap_plan(self, cwd, *, env=None, timeout=0):
+        self.probes.append(("bootstrap", "--dry-run", "--json"))
+        return _Res(0, json.dumps(self.plan))
 
     def bootstrap(self, cwd, *, env=None):
         self.calls.append(str(cwd))
-        (Path(cwd) / ".beads" / "embeddeddolt" / "beads").mkdir(parents=True, exist_ok=True)
+        if self._res.returncode == 0:
+            db = Path(cwd) / ".beads" / "embeddeddolt" / "beads" / ".dolt"
+            db.mkdir(parents=True, exist_ok=True)
         return self._res
 
 
@@ -805,6 +839,8 @@ def test_a_hive_with_no_committed_beads_is_reported_distinctly(world, monkeypatc
     found" and must not be flattened into a sync failure."""
     _register_present_hive(world, prefix="nvhack", state="unpublished")
     eng = _fake_engine(monkeypatch)
+    # VERIFIED unpublished: the origin answered, without refs/dolt/data (bh-oj5bw).
+    monkeypatch.setattr(host_provision, "run", lambda *_a, **_kw: _Res(0, ""))
     monkeypatch.setattr(
         host_provision.hive_sync, "hive_sync", lambda **k: pytest.fail("nothing to sync")
     )
@@ -1614,11 +1650,22 @@ def _clone_without_beads(tmp_path, name="fresh"):
     return d
 
 
+def _origin(monkeypatch, returncode=0, stdout="", stderr=""):
+    calls: list[tuple] = []
+
+    def fake_run(args, **kwargs):
+        calls.append(tuple(args))
+        return _Res(returncode, stdout, stderr)
+
+    monkeypatch.setattr(host_provision, "run", fake_run)
+    return calls
+
+
 def test_a_clone_with_no_beads_is_BOOTSTRAPPABLE_when_the_origin_publishes_one(
     tmp_path, monkeypatch
 ):
     """The nvhack case, and the whole bug: absent locally, present on the origin."""
-    monkeypatch.setattr(host_provision, "_origin_publishes_store", lambda _d: True)
+    _origin(monkeypatch, stdout="abc123\trefs/dolt/data\n")
     assert host_provision._store_state(_clone_without_beads(tmp_path)) == (
         host_provision.STORE_UNBOOTSTRAPPED
     )
@@ -1627,32 +1674,34 @@ def test_a_clone_with_no_beads_is_BOOTSTRAPPABLE_when_the_origin_publishes_one(
 def test_a_clone_with_no_beads_is_UNPUBLISHED_when_the_origin_has_nothing(tmp_path, monkeypatch):
     """The fix must not make every hive look bootstrappable — a genuinely unpublished hive
     still has to classify as such, or provisioning would attempt a bootstrap that cannot work."""
-    monkeypatch.setattr(host_provision, "_origin_publishes_store", lambda _d: False)
+    _origin(monkeypatch)
     assert host_provision._store_state(_clone_without_beads(tmp_path)) == (
         host_provision.STORE_UNPUBLISHED
     )
 
 
 def test_the_origin_is_not_consulted_when_a_local_store_already_answers(tmp_path, monkeypatch):
-    """One `git ls-remote`, and only on the branch that would otherwise be wrong. A hive with
-    a local .beads must not pay a network round trip per provisioning run."""
+    """One `git ls-remote`, and only on the branch that would otherwise be wrong. A hive whose
+    local store OPENS must not pay a network round trip per provisioning run."""
     monkeypatch.setattr(
-        host_provision,
-        "_origin_publishes_store",
-        lambda _d: pytest.fail("origin consulted despite a local .beads"),
+        host_provision, "run", lambda *_a, **_k: pytest.fail("origin consulted despite a store")
     )
+    _fake_engine(monkeypatch)
     d = _clone_without_beads(tmp_path, "has-beads")
     (d / ".beads").mkdir()
-    (d / ".beads" / "config.yaml").write_text("x: 1\n")
+    (d / ".beads" / "metadata.json").write_text('{"dolt_mode": "embedded"}')
+    (d / ".beads" / "embeddeddolt" / "has-beads" / ".dolt").mkdir(parents=True)
 
-    assert host_provision._store_state(d) == host_provision.STORE_UNBOOTSTRAPPED
+    assert host_provision._store_state(d) == host_provision.STORE_READY
 
 
-def test_an_unreachable_origin_does_not_claim_a_store_exists(tmp_path):
-    """`_origin_publishes_store` must fail closed: a clone with no origin at all (git errors)
-    reports False, so we skip rather than attempt a bootstrap we cannot know will work."""
-    d = _clone_without_beads(tmp_path, "no-origin")
-    assert host_provision._origin_publishes_store(d) is False
+def test_an_unreachable_origin_is_neither_published_nor_unpublished(tmp_path):
+    """A clone with no origin at all (git errors) is UNREACHABLE (bh-oj5bw): never a store we
+    would bootstrap, and never "unpublished", which would send the operator to publish a store
+    that may well exist."""
+    probe = host_provision._classify_store(_clone_without_beads(tmp_path, "no-origin"))
+    assert probe.state == host_provision.STORE_UNREACHABLE
+    assert "ls-remote" in probe.detail
 
 
 @pytest.mark.parametrize("via_answers", [False, True])
@@ -1674,3 +1723,586 @@ def test_cli_forwards_opt_in_publication(monkeypatch, tmp_path, via_answers):
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output
     assert calls[0]["push"] is True
+
+
+# ---- bh-oj5bw: directory presence is not database usability ---------------------------------
+#
+# Measured on beadhive-factory, 2026-08-28: three shared-server hives carried a non-empty
+# `.beads` AND an on-disk `store_locator.database_dir`, so `_store_state` called them ready. The
+# dry run said only "would sync"; the live run handed them to federation sync, which failed with
+# bd's "Run bd bootstrap to recover from the remote or confirm what bootstrap will do with
+# --dry-run". The server could not open the named databases. Every probe below is mocked.
+
+#: (org, repo, prefix) of the three measured bootstrap-required hives.
+_MEASURED = (
+    ("agentguides", "infra", "ag-infra"),
+    ("agentguides", "runtime", "ag-run"),
+    ("briancripe", "agentic-git-flow", "agf"),
+)
+
+#: bd's own open failure for a server database it cannot find (storage/dolt/errors.go).
+_NOT_FOUND = (
+    'Error: database "{db}" not found on Dolt server at 127.0.0.1:3308\n\n'
+    "Tip: sync.remote is configured (git+ssh://git@github.com/{org}/{repo}.git).\n"
+    "Run bd bootstrap to recover from the remote or confirm what bootstrap will do with --dry-run."
+)
+
+
+#: bd 1.3.4's own open failure for a server-mode hive whose Dolt server is not running, with
+#: auto-start off — captured verbatim from a real stopped server (127.0.0.1:39417).
+_SERVER_DOWN = (
+    "Warning: /x/.beads has permissions 0775 (recommended: 0700). Run: chmod 700 /x/.beads\n"
+    "Error: failed to open database: Dolt server unreachable at 127.0.0.1:39417: dial tcp "
+    "127.0.0.1:39417: connect: connection refused\n\n"
+    "Dolt server auto-start is disabled (dolt.auto-start: false).\n"
+    "Start the server manually:\n  bd dolt start\n"
+)
+#: ... and `bd bootstrap --dry-run --json` against the same stopped server (exit 1, no plan).
+_PLAN_SERVER_DOWN = (
+    "Error: failed to reconcile shared-server metadata: dial tcp 127.0.0.1:39417: connect: "
+    "connection refused\n"
+)
+
+
+class _ServerEngine:
+    """A shared-server engine. Hives in ``missing`` fail to open with ``error`` (bd's
+    bootstrap-required diagnostic by default) until bootstrapped. Every call lands in ``events``
+    so tests can check order, and every probe's ``(kind, env, forward)`` lands in ``envs`` so
+    tests can check what a dry run allowed bd to do.
+
+    ``stopped`` models a server that is not running: every open fails with bd's server-down
+    error unless bd was allowed to auto-start it (``env`` is None — the live probe), which then
+    brings it up for good."""
+
+    def __init__(
+        self, events: list, *, missing=(), error=None, plan=None, bootstrap_rc=0, stopped=False
+    ):
+        self.events = events
+        self.envs: list[tuple[str, dict | None, bool | None]] = []
+        self.missing = {str(d) for d in missing}
+        self.error = error
+        self.plan = _SYNC_PLAN if plan is None else plan
+        self.bootstrap_rc = bootstrap_rc
+        self.stopped = stopped
+
+    def _autostart(self, env) -> bool:
+        if self.stopped and (env is None or env.get("BEADS_DOLT_AUTO_START") != "0"):
+            self.stopped = False
+            self.events.append(("server-start", ""))
+        return not self.stopped
+
+    def invoke(self, args, *, cwd, env, forward=None, **_kw):
+        assert args == ["list", "--json", "--limit", "1", "--readonly"]
+        self.envs.append(("open", env, forward))
+        self.events.append(("open", Path(cwd).name))
+        if not self._autostart(env):
+            return _Res(1, "", _SERVER_DOWN)
+        if str(cwd) in self.missing:
+            if isinstance(self.error, Exception):
+                raise self.error
+            meta = json.loads((Path(cwd) / ".beads" / "metadata.json").read_text())
+            default = _NOT_FOUND.format(db=meta["dolt_database"], org="o", repo=Path(cwd).name)
+            return _Res(*(self.error or (1, "", default)))
+        return _Res(0, "[]")
+
+    def bootstrap_plan(self, cwd, *, env, timeout):
+        assert timeout == host_provision.BOOTSTRAP_PLAN_TIMEOUT
+        self.envs.append(("plan", env, None))
+        self.events.append(("plan", Path(cwd).name))
+        if not self._autostart(env):
+            return _Res(1, "", _PLAN_SERVER_DOWN)
+        plan = self.plan(cwd) if callable(self.plan) else self.plan
+        return _Res(0, plan if isinstance(plan, str) else json.dumps(plan))
+
+    def bootstrap(self, cwd, *, env=None):
+        self.events.append(("bootstrap", Path(cwd).name))
+        if self.bootstrap_rc == 0:
+            self.missing.discard(str(cwd))
+        return _Res(self.bootstrap_rc, "", "dial tcp: connection refused")
+
+
+def _server_hive(world, monkeypatch, *, org, repo, prefix, mode="server", db_present=True):
+    """A registered, cloned hive bound to the shared server, whose database directory is on
+    disk — exactly the residue the old classifier read as proof of a usable database."""
+    monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(world.tmp / "shared-server"))
+    config.hq_dir().mkdir(parents=True, exist_ok=True)
+    cfg = config.load()
+    entry = {"provider": "github", "org": org, "repo": repo, "prefix": prefix, "kind": "personal"}
+    cfg.setdefault("managed_repos", []).append(entry)
+    config.save(cfg)
+    hive_dir = registry.hive_dir(entry)
+    beads = hive_dir / ".beads"
+    beads.mkdir(parents=True, exist_ok=True)
+    database = prefix.replace("-", "_")
+    (beads / "metadata.json").write_text(json.dumps({"dolt_mode": mode, "dolt_database": database}))
+    if db_present:
+        database_dir = host_provision.store_locator.database_dir(hive_dir)
+        (database_dir / ".dolt").mkdir(parents=True, exist_ok=True)
+    return hive_dir
+
+
+def _measured(world, monkeypatch):
+    return [
+        _server_hive(world, monkeypatch, org=org, repo=repo, prefix=prefix)
+        for org, repo, prefix in _MEASURED
+    ]
+
+
+def _tree(*roots: Path) -> list[str]:
+    return sorted(str(p) for root in roots for p in root.rglob("*"))
+
+
+def _record_sync(monkeypatch, events):
+    """Live syncs land as ``("sync", prefix)``; the dry run's read-only peer status pass
+    (bh-vyklw) as ``("status", prefixes)``."""
+
+    def hive_sync(*, hive_id=None, hive_ids=None, dry_run=False, **_k):
+        events.append(("status", tuple(hive_ids)) if dry_run else ("sync", hive_id))
+        return []
+
+    monkeypatch.setattr(host_provision.hive_sync, "hive_sync", hive_sync)
+
+
+def test_the_three_measured_hives_are_bootstrap_required_not_ready(world, monkeypatch):
+    dirs = _measured(world, monkeypatch)
+    events: list = []
+    monkeypatch.setattr(
+        host_provision.engine,
+        "get_engine",
+        lambda _cfg=None: _ServerEngine(events, missing=dirs),
+    )
+
+    for hive_dir in dirs:
+        assert (host_provision.store_locator.database_dir(hive_dir) / ".dolt").is_dir()
+        probe = host_provision._classify_store(hive_dir)
+        assert probe.state == host_provision.STORE_UNBOOTSTRAPPED, probe
+        assert "will clone from origin" in probe.detail  # bd's own plan, not a guess
+
+
+def test_dry_run_says_would_bootstrap_per_hive_and_mutates_nothing(world, monkeypatch):
+    dirs = _measured(world, monkeypatch)
+    events: list = []
+    eng = _ServerEngine(events, missing=dirs)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    monkeypatch.setattr(
+        host_provision.hive_sync, "hive_sync", lambda **_k: pytest.fail("dry run must not sync")
+    )
+    shared = host_provision.store_locator.server_store_dir()
+    before = _tree(shared, *dirs)
+
+    result = host_provision._step_bead_sync(dry_run=True)
+
+    assert result.status == "would", result.detail
+    assert "would bootstrap first" in result.detail
+    for _org, _repo, prefix in _MEASURED:
+        assert f"would-bootstrap {prefix}:" in result.detail
+    assert [e for e in events if e[0] == "bootstrap"] == []
+    assert {e[0] for e in events} == {"open", "plan"}  # read-only probes only
+    # Every probe forbade a server start and the engine's re-pointing forward path.
+    assert all(env["BEADS_DOLT_AUTO_START"] == "0" for _k, env, _f in eng.envs)
+    assert {forward for kind, _e, forward in eng.envs if kind == "open"} == {False}
+    # Nothing under the shared-server root or the clones changed. (A real bd read also drops its
+    # gitignored gate locks; this mocked engine writes nothing, so that is not asserted here.)
+    assert _tree(shared, *dirs) == before
+
+
+def test_live_run_bootstraps_each_recoverable_store_once_then_syncs(world, monkeypatch):
+    dirs = _measured(world, monkeypatch)
+    events: list = []
+    eng = _ServerEngine(events, missing=dirs)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _record_sync(monkeypatch, events)
+
+    result = host_provision._step_bead_sync(dry_run=False)
+
+    assert result.status == "done", result.detail
+    assert "bootstrapped 3" in result.detail
+    # Live probes run with bd's ordinary environment and forward path (auto-start allowed).
+    assert {(env, forward) for _k, env, forward in eng.envs} == {(None, None)}
+    bootstraps = [name for kind, name in events if kind == "bootstrap"]
+    assert sorted(bootstraps) == sorted(d.name for d in dirs)  # each exactly once
+    for hive_dir, (_o, _r, prefix) in zip(dirs, _MEASURED, strict=True):
+        assert events.index(("bootstrap", hive_dir.name)) < events.index(("sync", prefix))
+
+    # Idempotent: the re-run finds every store ready, bootstraps nothing, and only syncs.
+    events.clear()
+    again = host_provision._step_bead_sync(dry_run=False)
+    assert again.status == "done", again.detail
+    assert [e for e in events if e[0] in ("bootstrap", "plan")] == []
+    assert sorted(name for kind, name in events if kind == "sync") == sorted(
+        p for *_x, p in _MEASURED
+    )
+
+
+@pytest.mark.parametrize("mode", ["server", "embedded"])
+def test_a_genuinely_ready_store_is_never_bootstrapped(world, monkeypatch, mode):
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app", mode=mode)
+    events: list = []
+    monkeypatch.setattr(
+        host_provision.engine, "get_engine", lambda _cfg=None: _ServerEngine(events)
+    )
+    _record_sync(monkeypatch, events)
+
+    assert host_provision._store_state(hive_dir) == host_provision.STORE_READY
+    assert host_provision._step_bead_sync(dry_run=False).status == "done"
+    assert ("bootstrap", hive_dir.name) not in events
+    assert ("sync", "app") in events
+
+
+def test_server_mode_asks_the_engine_even_when_no_database_dir_is_on_disk(world, monkeypatch):
+    """The server may serve another datadir (or another host): the filesystem proves neither
+    presence nor absence, so a store that opens is ready whatever the local directory says."""
+    hive_dir = _server_hive(
+        world, monkeypatch, org="acme", repo="app", prefix="app", db_present=False
+    )
+    events: list = []
+    monkeypatch.setattr(
+        host_provision.engine, "get_engine", lambda _cfg=None: _ServerEngine(events)
+    )
+
+    assert host_provision._store_state(hive_dir) == host_provision.STORE_READY
+    assert events == [("open", hive_dir.name)]
+
+
+def test_an_embedded_store_that_will_not_open_is_never_bootstrapped_over(world, monkeypatch):
+    """Mode difference: an existing EMBEDDED database lives inside the clone, so bootstrap is
+    never the remedy for one that will not open — even when bd's text names bootstrap."""
+    hive_dir = _server_hive(
+        world, monkeypatch, org="acme", repo="app", prefix="app", mode="embedded"
+    )
+    events: list = []
+    eng = _ServerEngine(events, missing=[hive_dir], error=(1, "", "no beads database found"))
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _record_sync(monkeypatch, events)
+
+    probe = host_provision._classify_store(hive_dir)
+    assert probe.state == host_provision.STORE_UNOPENABLE
+    assert "embedded database cannot be opened" in probe.detail
+    result = host_provision._step_bead_sync(dry_run=False)
+    assert result.status == "failed"
+    assert "blocked: app unopenable" in result.detail
+    assert [e for e in events if e[0] in ("plan", "bootstrap", "sync")] == []
+
+
+def test_an_embedded_hive_with_no_database_follows_bds_bootstrap_plan(world, monkeypatch):
+    hive_dir = _server_hive(
+        world, monkeypatch, org="acme", repo="app", prefix="app", mode="embedded", db_present=False
+    )
+    events: list = []
+    monkeypatch.setattr(
+        host_provision.engine, "get_engine", lambda _cfg=None: _ServerEngine(events)
+    )
+
+    assert host_provision._store_state(hive_dir) == host_provision.STORE_UNBOOTSTRAPPED
+    assert events == [("plan", hive_dir.name)]  # the filesystem proved absence; no open probe
+
+
+def test_a_server_open_failure_bd_does_not_tie_to_bootstrap_is_unopenable(world, monkeypatch):
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    events: list = []
+    denied = (1, "", "Error 1045 (28000): Access denied for user 'beads'@'localhost'")
+    eng = _ServerEngine(events, missing=[hive_dir], error=denied)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+
+    probe = host_provision._classify_store(hive_dir)
+    assert probe.state == host_provision.STORE_UNOPENABLE
+    assert "Access denied" in probe.detail
+    assert ("plan", hive_dir.name) not in events
+
+
+# ---- bh-oj5bw round 2: a stopped Dolt server is not an unopenable database -------------------
+
+
+def test_a_stopped_server_is_server_down_in_a_dry_run_with_the_start_advice(world, monkeypatch):
+    """bd's real "Dolt server unreachable … auto-start is disabled … bd dolt start": the remedy
+    is starting the server, so it is neither unopenable nor bootstrap-required, and the dry run
+    (which never starts one) says exactly that."""
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    events: list = []
+    eng = _ServerEngine(events, stopped=True)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _record_sync(monkeypatch, events)
+
+    probe = host_provision._classify_store(hive_dir)
+
+    assert probe.state == host_provision.STORE_SERVER_DOWN, probe
+    assert "a dry run never starts one" in probe.detail
+    assert f"`bd dolt start` in {hive_dir}" in probe.detail
+    assert "Dolt server unreachable at 127.0.0.1:39417" in probe.detail  # bd's own evidence
+    assert "permissions" not in probe.detail  # bd's advisory nag is not the failure
+    dry = host_provision._step_bead_sync(dry_run=True)
+    assert dry.status == "failed"
+    assert "blocked: app server-down:" in dry.detail
+    assert [e for e in events if e[0] in ("server-start", "plan", "bootstrap", "sync")] == []
+
+
+def test_a_live_run_lets_bd_auto_start_a_stopped_server_and_proceeds(world, monkeypatch):
+    """A fresh host's stopped server must not block the LIVE run: the live probe lets bd
+    auto-start it (as the bootstrap and sync that follow would), then classifies normally."""
+    _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    events: list = []
+    eng = _ServerEngine(events, stopped=True)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _record_sync(monkeypatch, events)
+
+    result = host_provision._step_bead_sync(dry_run=False)
+
+    assert result.status == "done", result.detail
+    assert events == [("open", "app"), ("server-start", ""), ("sync", "app")]
+
+
+def test_a_live_run_whose_server_will_not_start_is_server_down_not_unopenable(world, monkeypatch):
+    """dolt.auto-start off (or a failed start): the live run names the stopped server too."""
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    events: list = []
+    eng = _ServerEngine(events, missing=[hive_dir], error=(1, "", _SERVER_DOWN))
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _record_sync(monkeypatch, events)
+
+    probe = host_provision._classify_store(hive_dir, live=True)
+    assert probe.state == host_provision.STORE_SERVER_DOWN
+    assert "bd did not start it" in probe.detail
+    live = host_provision._step_bead_sync(dry_run=False)
+    assert live.status == "failed"
+    assert "blocked: app server-down:" in live.detail
+    assert [e for e in events if e[0] in ("plan", "bootstrap", "sync")] == []
+
+
+def test_a_bootstrap_plan_against_a_stopped_server_is_server_down(world, monkeypatch):
+    """An unbound hive goes straight to bd's plan; bd's plan against a stopped server exits 1
+    with "connect: connection refused" and no JSON — the same server-down, not indeterminate."""
+    hive_dir = _server_hive(
+        world, monkeypatch, org="acme", repo="app", prefix="app", db_present=False
+    )
+    (hive_dir / ".beads" / "metadata.json").unlink()
+    (hive_dir / ".beads" / "config.yaml").write_text("x: 1\n")
+    eng = _ServerEngine([], stopped=True)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+
+    probe = host_provision._classify_store(hive_dir)
+
+    assert probe.state == host_provision.STORE_SERVER_DOWN, probe
+    assert "failed to reconcile shared-server metadata" in probe.detail
+
+
+def test_a_failed_bootstrap_plan_surfaces_bds_own_error_as_indeterminate(world, monkeypatch):
+    """A non-zero plan that is not server-down is indeterminate with bd's text in the detail,
+    not a JSON-parse complaint."""
+    hive_dir = _server_hive(
+        world, monkeypatch, org="acme", repo="app", prefix="app", db_present=False
+    )
+    (hive_dir / ".beads" / "metadata.json").unlink()
+    (hive_dir / ".beads" / "config.yaml").write_text("x: 1\n")
+    eng = _ServerEngine([])
+    eng.bootstrap_plan = lambda cwd, *, env, timeout: _Res(
+        1, "", "Error: permission denied reading .beads/dolt\n"
+    )
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+
+    probe = host_provision._classify_store(hive_dir)
+
+    assert probe.state == host_provision.STORE_INDETERMINATE, probe
+    assert "Error: permission denied reading .beads/dolt" in probe.detail
+    assert "Expecting value" not in probe.detail
+
+
+class _Marker:
+    state = "forwarding"
+
+
+def _forwarded_checkout(monkeypatch, *, refused=False):
+    """A forwarded checkout whose CACHED marker is read; re-pointing it is a test failure."""
+    monkeypatch.setattr(host_provision.hive_forward, "read_marker", lambda _d: _Marker())
+    monkeypatch.setattr(host_provision.write_policy, "ignores_forwarding", lambda _d: False)
+    monkeypatch.setattr(
+        host_provision.hive_forward,
+        "ensure_current",
+        lambda *_a, **_k: pytest.fail("a dry run must not re-point the forward marker"),
+    )
+
+    def bd_env(_hive_dir, base=None):
+        if refused:
+            raise host_provision.hive_forward.ForwardRefused("app: forwarding refused (stale)")
+        return {**base, "BEADS_DOLT_SERVER_HOST": "primary.example"}
+
+    monkeypatch.setattr(host_provision.hive_forward, "bd_env", bd_env)
+
+
+def test_a_dry_run_probes_a_forwarded_checkout_from_its_cached_marker(world, monkeypatch):
+    """`ensure_current` may preflight a moved placement and REWRITE the marker, so the dry run
+    never takes the engine's forward path: it layers the cached marker read-only instead."""
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    _forwarded_checkout(monkeypatch)
+    eng = _ServerEngine([])
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+
+    assert host_provision._classify_store(hive_dir).state == host_provision.STORE_READY
+    [(kind, env, forward)] = eng.envs
+    assert (kind, forward) == ("open", False)
+    assert env["BEADS_DOLT_SERVER_HOST"] == "primary.example"
+    assert env["BEADS_DOLT_AUTO_START"] == "0"
+
+
+def test_a_dry_run_reports_a_refused_forward_marker_without_running_bd(world, monkeypatch):
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    _forwarded_checkout(monkeypatch, refused=True)
+    eng = _ServerEngine([])
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+
+    probe = host_provision._classify_store(hive_dir)
+
+    assert probe.state == host_provision.STORE_INDETERMINATE
+    assert "forwarding refused" in probe.detail
+    assert eng.envs == []
+
+
+def test_a_live_probe_keeps_the_engines_forward_path(world, monkeypatch):
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    _forwarded_checkout(monkeypatch)
+    eng = _ServerEngine([])
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+
+    assert host_provision._classify_store(hive_dir, live=True).state == host_provision.STORE_READY
+    assert eng.envs == [("open", None, None)]
+
+
+_BLOCKED_REMOTE = {
+    "action": "none",
+    "reason": 'could not verify refs/dolt/data on sync.remote "git+ssh://x": exit 128',
+    "blocked": True,
+    "blocked_remote": "git+ssh://x",
+    "has_existing": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("plan", "origin_rc", "state", "evidence"),
+    [
+        (_SYNC_PLAN, 0, host_provision.STORE_UNBOOTSTRAPPED, "will clone from origin"),
+        (
+            {"action": "restore", "reason": "Backup files found — will restore from b"},
+            0,
+            host_provision.STORE_UNBOOTSTRAPPED,
+            "will restore",
+        ),
+        (_BLOCKED_REMOTE, 0, host_provision.STORE_UNREACHABLE, "could not verify"),
+        (
+            {"action": "none", "reason": "Could not verify existing server database ag: EOF"},
+            0,
+            host_provision.STORE_UNOPENABLE,
+            "Could not verify existing server database",
+        ),
+        (
+            {"action": "none", "reason": "Database x already exists", "has_existing": True},
+            0,
+            host_provision.STORE_UNOPENABLE,
+            "bootstrap cannot fix this",
+        ),
+        (
+            {"action": "init", "reason": "fresh", "sync_remote": "git+ssh://x"},
+            0,
+            host_provision.STORE_UNPUBLISHED,
+            "no Dolt data yet",
+        ),
+        ({"action": "init", "reason": "fresh"}, 0, host_provision.STORE_UNPUBLISHED, "origin"),
+        ({"action": "init", "reason": "fresh"}, 128, host_provision.STORE_UNREACHABLE, "origin"),
+        ("not json", 0, host_provision.STORE_INDETERMINATE, "gave no plan"),
+        ({"action": "teleport"}, 0, host_provision.STORE_INDETERMINATE, "unrecognised"),
+    ],
+)
+def test_bootstrap_plan_outcomes_stay_distinct(
+    world, monkeypatch, plan, origin_rc, state, evidence
+):
+    """Unpublished, unreachable, unopenable and indeterminate each keep their own state and an
+    actionable line; only a plan that hydrates a database is called recoverable."""
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    events: list = []
+    eng = _ServerEngine(events, missing=[hive_dir], plan=plan)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _origin(monkeypatch, returncode=origin_rc, stderr="fatal: unreachable")
+
+    probe = host_provision._classify_store(hive_dir)
+
+    assert probe.state == state, probe
+    assert evidence in probe.detail
+
+
+def test_init_plan_despite_a_published_origin_is_indeterminate(world, monkeypatch):
+    """bd would mint an EMPTY store while the origin says one is published — never bootstrap."""
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    eng = _ServerEngine([], missing=[hive_dir], plan={"action": "init", "reason": "fresh"})
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _origin(monkeypatch, stdout="abc\trefs/dolt/data\n")
+
+    assert host_provision._store_state(hive_dir) == host_provision.STORE_INDETERMINATE
+
+
+@pytest.mark.parametrize(
+    "error", [(124, "", "bd list timed out after 15s"), OSError("bd: not found")]
+)
+def test_an_open_probe_that_gives_no_answer_is_indeterminate(world, monkeypatch, error):
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    eng = _ServerEngine([], missing=[hive_dir], error=error)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+
+    probe = host_provision._classify_store(hive_dir)
+    assert probe.state == host_provision.STORE_INDETERMINATE
+    assert "re-run" in probe.detail
+
+
+def test_a_blocked_hive_is_named_and_never_synced_while_the_rest_proceed(world, monkeypatch):
+    """The boundary with peer preflight: classification hands `hive_sync` only stores it called
+    ready (or verified after bootstrap); a blocked hive never reaches it, in either mode."""
+    blocked = _server_hive(world, monkeypatch, org="acme", repo="down", prefix="down")
+    _server_hive(world, monkeypatch, org="acme", repo="up", prefix="up")
+    events: list = []
+    eng = _ServerEngine(events, missing=[blocked], plan=_BLOCKED_REMOTE)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _record_sync(monkeypatch, events)
+
+    dry = host_provision._step_bead_sync(dry_run=True)
+    assert dry.status == "failed"
+    assert "blocked: down unreachable: bootstrap blocked: could not verify" in dry.detail
+    assert [e for e in events if e[0] in ("sync", "bootstrap")] == []
+    # The dry run's peer preflight (bh-vyklw) asks only about the hive classification READY.
+    assert [e for e in events if e[0] == "status"] == [("status", ("up",))]
+
+    live = host_provision._step_bead_sync(dry_run=False)
+    assert live.status == "failed"
+    assert "1 hive(s) up to date: up; 1 hive(s) blocked" in live.detail
+    assert [e for e in events if e[0] in ("sync", "bootstrap")] == [("sync", "up")]
+
+
+def test_a_failed_peer_preflight_keeps_the_would_bootstrap_lines(world, monkeypatch):
+    """A ready hive whose peer status is unverifiable fails the preview (bh-vyklw); a store the
+    live run would recover is still named per hive (bh-oj5bw)."""
+    recover = _server_hive(world, monkeypatch, org="acme", repo="new", prefix="new")
+    _server_hive(world, monkeypatch, org="acme", repo="up", prefix="up")
+    eng = _ServerEngine([], missing=[recover])
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    monkeypatch.setattr(
+        host_provision.hive_sync, "hive_sync", lambda *, hive_ids, dry_run: list(hive_ids)
+    )
+
+    dry = host_provision._step_bead_sync(dry_run=True)
+
+    assert dry.status == "failed"
+    assert "1/1 hive(s) unverifiable: up" in dry.detail
+    assert "would-bootstrap new: Found Dolt data on git origin" in dry.detail
+
+
+def test_a_bootstrap_that_leaves_the_store_unusable_is_reported_not_synced(world, monkeypatch):
+    """Bootstrap ONCE, then re-probe: a store the bootstrap did not make usable is named with
+    its state and never handed to sync, and the step does not retry it."""
+    hive_dir = _server_hive(world, monkeypatch, org="acme", repo="app", prefix="app")
+    events: list = []
+    eng = _ServerEngine(events, missing=[hive_dir])
+    eng.bootstrap = lambda cwd, *, env=None: events.append(("bootstrap", cwd.name)) or _Res(0)
+    monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg=None: eng)
+    _record_sync(monkeypatch, events)
+
+    result = host_provision._step_bead_sync(dry_run=False)
+
+    assert result.status == "failed"
+    assert "app (bootstrap: still unbootstrapped" in result.detail
+    assert [e for e in events if e[0] in ("bootstrap", "sync")] == [("bootstrap", "app")]

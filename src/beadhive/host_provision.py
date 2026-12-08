@@ -78,6 +78,7 @@ step ran once — a plugin removed later, or a host provisioned before this bead
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -93,6 +94,7 @@ from . import (
     engine,
     git_identity,
     gitworkspace,
+    hive_forward,
     hive_sync,
     host,
     host_cli,
@@ -100,6 +102,7 @@ from . import (
     registry,
     store_locator,
     sync_policy,
+    write_policy,
 )
 from . import fleet_roster as hosts
 from .bd import err_line
@@ -581,14 +584,34 @@ def _step_host_init(*, role: str, force: bool, dry_run: bool) -> StepResult:
 
 # ---- step 6: bead sync (per-hive bootstrap-then-pull) ---------------------------
 
-#: The three states a cloned hive's bead store can be in on a host, and the only three this
-#: step distinguishes (bh-fxw6). They need different verbs, and conflating the last two is the
-#: bug: `bd federation sync` moves state BETWEEN TWO EXISTING databases and is the wrong verb
-#: for a host that has none.
-STORE_READY = "ready"  # a local database exists — sync it
-STORE_UNBOOTSTRAPPED = "unbootstrapped"  # published config, no database yet — bootstrap first
-STORE_UNPUBLISHED = "unpublished"  # nothing to bootstrap FROM — the origin never committed one
-STORE_UNAVAILABLE = "unavailable"  # selected engine or origin cannot prove a usable store
+#: The states a cloned hive's bead store can be in on a host. They need different verbs, and
+#: conflating them is the recurring bug: `bd federation sync` moves state BETWEEN TWO EXISTING
+#: databases and is the wrong verb for a host that has none (bh-fxw6), and a store that cannot
+#: be opened is not one that bootstrap can recover (bh-oj5bw).
+STORE_READY = "ready"  # the engine opened it read-only — sync it
+STORE_UNBOOTSTRAPPED = "unbootstrapped"  # no usable database; `bd bootstrap` can recover one
+STORE_UNPUBLISHED = "unpublished"  # VERIFIED: the remote answered and holds no store
+STORE_UNREACHABLE = "unreachable"  # the remote that would supply a store did not answer
+STORE_SERVER_DOWN = "server-down"  # the hive's Dolt server is not running — start it, re-run
+STORE_UNOPENABLE = "unopenable"  # a database is there but cannot be opened; not bootstrap's to fix
+STORE_INDETERMINATE = "indeterminate"  # the probe itself gave no usable answer
+
+#: States that block a hive in bead sync: each needs an operator action this step cannot take,
+#: so the hive is neither bootstrapped nor synced and the step fails naming the blocker.
+BLOCKING_STATES: tuple[str, ...] = (
+    STORE_UNREACHABLE,
+    STORE_SERVER_DOWN,
+    STORE_UNOPENABLE,
+    STORE_INDETERMINATE,
+)
+
+
+@dataclass(frozen=True)
+class StoreProbe:
+    """One hive's store classification plus the evidence an operator acts on."""
+
+    state: str
+    detail: str = ""
 
 
 #: The ref a hive's bead store is published under on its origin. The store travels as this
@@ -596,95 +619,287 @@ STORE_UNAVAILABLE = "unavailable"  # selected engine or origin cannot prove a us
 #: `.beads` says nothing about whether the origin has a store to bootstrap from (bh-22z70).
 STORE_DATA_REF = "refs/dolt/data"
 
+#: Bound on the read-only open probe and on one `git ls-remote`.
+READINESS_PROBE_TIMEOUT = 15
+#: Bound on `bd bootstrap --dry-run`. One plan may connect to the server AND `git ls-remote`
+#: sync.remote or the origin, so it gets a wider bound than a single open probe.
+BOOTSTRAP_PLAN_TIMEOUT = 180
 
-def _origin_publishes_store(hive_dir: Path) -> bool:
-    """Whether `hive_dir`'s origin carries a bead store at :data:`STORE_DATA_REF`.
+#: Phrases bd uses when the hive's Dolt server is simply not running: "Dolt server unreachable
+#: at <host:port>: dial tcp …: connect: connection refused" from an open, with "Dolt server
+#: auto-start is disabled … bd dolt start" when it was not allowed to start one, and "failed to
+#: reconcile shared-server metadata: dial tcp …: connect: connection refused" from
+#: `bootstrap --dry-run` (bd 1.3.4). The remedy is starting the server, not repair or bootstrap.
+_SERVER_DOWN_SIGNALS = (
+    "dolt server unreachable",
+    "auto-start is disabled",
+    "connect: connection refused",
+)
 
-    ONE ``git ls-remote``, paid only on the branch that would otherwise answer "unpublished"
-    wrongly — never on the path where a local database already settles the question.
+#: Phrases bd uses when a store needs `bd bootstrap` rather than repair: the shared server's
+#: "database … not found on Dolt server" (whose hint names `bd bootstrap`), and the embedded
+#: "no beads database found". Anything else from a failed open is not bootstrap's to fix.
+_BOOTSTRAP_SIGNALS = ("not found on dolt server", "bd bootstrap", "no beads database found")
 
-    An unreachable or erroring origin returns ``False``, which preserves the pre-bh-22z70
-    behaviour for that case: skip, rather than attempt a bootstrap we cannot know will work."""
-    res = run(
-        ["git", "ls-remote", "origin", STORE_DATA_REF],
-        cwd=str(hive_dir),
-        check=False,
-        capture=True,
-    )
-    return res.returncode == 0 and bool((res.stdout or "").strip())
-
-
-def _store_state(hive_dir: Path) -> str:
-    """Which of the three states above ``hive_dir``'s bead store is in.
-
-    Local filesystem facts settle it whenever a `.beads` directory exists, via
-    :mod:`beadhive.store_locator` (mode-aware: an embedded hive keeps its database inside the
-    clone, a server-mode one under bd's shared-server root).
-
-    ``STORE_UNPUBLISHED`` is a fact about the ORIGIN repo, and it CANNOT be read off this
-    host's filesystem — conflating the two was bh-22z70. `.beads/` is gitignored by default
-    (bd ships that `.gitignore` itself), so a fresh clone of a perfectly well-published hive
-    has no `.beads` at all. This function used to call that "unpublished", so provisioning
-    skipped the bootstrap and left the new host with no store and `bd` reporting "no beads
-    database found" — with no signal that a working verb had simply never been attempted.
-
-    MEASURED on github/briancripe/nvidia-hackathon — the hive the previous docstring cited as
-    proof it could NOT be bootstrapped: `git ls-files .beads` is indeed empty, AND the origin
-    carries `refs/dolt/data` (a push from another host moved it adbf205 -> c1238c1). `bd
-    bootstrap` then hydrated it in one command, 27,905 chunks. "Are the files tracked" and "is
-    a store published" are different questions; only the second decides bootstrappability.
-
-    So with no local `.beads`, ask the ORIGIN (:func:`_origin_publishes_store`) rather than
-    inferring from its absence."""
-    beads = Path(hive_dir) / ".beads"
-    if not beads.is_dir() or not any(beads.iterdir()):
-        # No local store — the ORIGIN decides whether there is anything to bootstrap FROM.
-        return STORE_UNBOOTSTRAPPED if _origin_publishes_store(hive_dir) else STORE_UNPUBLISHED
-    has_db = store_locator.database_dir(beads.parent).is_dir()
-    return STORE_READY if has_db else STORE_UNBOOTSTRAPPED
+#: bd's own plan actions that hydrate a database without minting a fresh one.
+_RECOVER_ACTIONS = frozenset({"sync", "restore", "jsonl-import"})
 
 
-def _sql_store_state(hive_dir: Path, cfg: dict) -> str:
-    """Probe a selected-SQL host's existing Beads engine before calling it ready.
+def _probe_env(*, live: bool) -> dict[str, str] | None:
+    """The probe child's environment.
 
-    A directory alone can be an abandoned or mismatched shared-server database.
-    An unusable recorded store is never bootstrapped over. When there is no
-    database, the hive's own origin decides whether supported `bd bootstrap`
-    can hydrate it; an unreachable origin remains explicitly unavailable.
-    """
-    hive_dir = Path(hive_dir)
-    beads = hive_dir / ".beads"
-    metadata_present = (beads / "metadata.json").is_file()
-    database = store_locator.database_dir(hive_dir)
-    if metadata_present and database.exists():
-        if database.is_symlink() or not (database / ".dolt").is_dir():
-            return STORE_UNAVAILABLE
-        try:
-            probe = engine.get_engine(cfg).invoke(
-                ["list", "--json", "--limit", "1", "--readonly"],
-                cwd=hive_dir,
-                capture=True,
-                timeout=15,
-            )
-            payload = json.loads(probe.stdout or "") if probe.returncode == 0 else None
-            return STORE_READY if isinstance(payload, list) else STORE_UNAVAILABLE
-        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
-            return STORE_UNAVAILABLE
-    if database.exists():
-        return STORE_UNAVAILABLE  # database residue without bd's own binding
+    LIVE (``None``): bd's ordinary environment, so it may auto-start the hive's Dolt server
+    exactly as the bootstrap and sync that follow would — a live provision of a fresh host
+    must not call a merely stopped server blocked. DRY RUN: ``BEADS_DOLT_AUTO_START=0``, so the
+    probe never starts a server or creates a database to answer a read-only question."""
+    return None if live else {**os.environ, "BEADS_DOLT_AUTO_START": "0"}
+
+
+def _open_env(hive_dir: Path, *, live: bool) -> tuple[dict[str, str] | None, bool | None, str]:
+    """``(env, forward, refusal)`` for the read-only open probe in ``hive_dir``.
+
+    LIVE: the engine's own forward path (``forward=None``), which may re-point a forwarded
+    checkout whose cached placement moved, as every live bd call does.
+
+    DRY RUN: never that path. ``hive_forward.ensure_current`` is not cache-only — on a moved
+    placement it preflights the new primary and REWRITES the forward marker — so a dry run
+    passes ``forward=False`` and layers the checkout's CURRENT marker read-only
+    (:func:`beadhive.hive_forward.bd_env`, which only reads it). A refused marker is returned as
+    ``refusal``; the probe reports it rather than running bd against the wrong store."""
+    env = _probe_env(live=live)
+    if live:
+        return env, None, ""
+    if hive_forward.read_marker(hive_dir) is None or write_policy.ignores_forwarding(hive_dir):
+        return env, False, ""
     try:
-        source = run(
+        return hive_forward.bd_env(hive_dir, base=env) or env, False, ""
+    except hive_forward.ForwardError as exc:
+        return env, False, str(exc)
+
+
+def _server_down(hive_dir: Path, error: str, *, live: bool) -> StoreProbe:
+    """A stopped Dolt server: neither unopenable nor bootstrap-required — start it and re-run."""
+    if live:
+        why = "bd did not start it (dolt.auto-start is off, or the start failed)"
+    else:
+        why = "a dry run never starts one (a live provision lets bd auto-start it)"
+    return StoreProbe(
+        STORE_SERVER_DOWN,
+        f"the hive's Dolt server is not running and {why}: {error} — start it with "
+        f"`bd dolt start` in {hive_dir}, then re-run",
+    )
+
+
+def _is_server_down(text: str) -> bool:
+    folded = text.casefold()
+    return any(signal in folded for signal in _SERVER_DOWN_SIGNALS)
+
+
+def _origin_store_probe(hive_dir: Path) -> StoreProbe:
+    """Whether `hive_dir`'s origin carries a bead store at :data:`STORE_DATA_REF`, tri-state.
+
+    ONE ``git ls-remote``, paid only when no local binding settles the question. An origin
+    that answered with no ref is VERIFIED unpublished; one that did not answer is unreachable,
+    never "unpublished" (bh-oj5bw) — that would tell the operator to publish a store that may
+    well exist."""
+    try:
+        res = run(
             ["git", "ls-remote", "origin", STORE_DATA_REF],
             cwd=str(hive_dir),
             check=False,
             capture=True,
-            timeout=15,
+            timeout=READINESS_PROBE_TIMEOUT,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return STORE_UNAVAILABLE
-    if source.returncode != 0:
-        return STORE_UNAVAILABLE
-    return STORE_UNBOOTSTRAPPED if (source.stdout or "").strip() else STORE_UNPUBLISHED
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return StoreProbe(STORE_UNREACHABLE, f"`git ls-remote origin` did not answer: {exc}")
+    if res.returncode != 0:
+        why = err_line(res) or f"exit {res.returncode}"
+        return StoreProbe(
+            STORE_UNREACHABLE,
+            f"origin did not answer `git ls-remote` ({why}) — check the remote and credentials, "
+            "then re-run",
+        )
+    if (res.stdout or "").strip():
+        return StoreProbe(STORE_UNBOOTSTRAPPED, f"origin publishes {STORE_DATA_REF}")
+    return StoreProbe(
+        STORE_UNPUBLISHED,
+        f"origin answered without {STORE_DATA_REF} — publish from the hive's primary "
+        "(`bh hive sync-remote`) first",
+    )
+
+
+def _bootstrap_plan_probe(hive_dir: Path, cfg, opened: str = "", *, live: bool) -> StoreProbe:
+    """Classify a store with no usable database by the backend's OWN bootstrap plan
+    (:meth:`beadhive.engine.Engine.bootstrap_plan`, ``bd bootstrap --dry-run --json``) — so
+    "would bootstrap" is said only when the live bootstrap would actually recover the store,
+    and every other plan surfaces bd's exact blocker. ``opened`` is the failed open's error,
+    carried into the diagnostic."""
+    seen = f"; open failed: {opened}" if opened else ""
+    try:
+        res = engine.get_engine(cfg).bootstrap_plan(
+            hive_dir, env=_probe_env(live=live), timeout=BOOTSTRAP_PLAN_TIMEOUT
+        )
+        if res.returncode != 0:
+            failure = _joined(res)
+            if _is_server_down(failure):
+                return _server_down(hive_dir, failure, live=live)
+            return StoreProbe(
+                STORE_INDETERMINATE,
+                f"`bd bootstrap --dry-run` failed (exit {res.returncode}): "
+                f"{failure or 'no output'}{seen} — inspect it in {hive_dir}",
+            )
+        plan = json.loads(res.stdout or "")
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as exc:
+        return StoreProbe(
+            STORE_INDETERMINATE,
+            f"`bd bootstrap --dry-run` gave no plan ({exc}){seen} — inspect it in {hive_dir}",
+        )
+    if not isinstance(plan, dict):
+        return StoreProbe(STORE_INDETERMINATE, f"`bd bootstrap --dry-run` plan unreadable{seen}")
+    action = str(plan.get("action") or "")
+    reason = str(plan.get("reason") or "")
+    if action in _RECOVER_ACTIONS:
+        return StoreProbe(STORE_UNBOOTSTRAPPED, reason or f"bd bootstrap would {action}")
+    if action == "init":
+        # bd found nothing to hydrate FROM and would mint an EMPTY store — never a recovery.
+        if plan.get("sync_remote"):
+            return StoreProbe(
+                STORE_UNPUBLISHED,
+                "sync.remote holds no Dolt data yet — publish from the hive's primary first",
+            )
+        origin = _origin_store_probe(hive_dir)
+        if origin.state == STORE_UNBOOTSTRAPPED:
+            return StoreProbe(
+                STORE_INDETERMINATE,
+                f"bd would mint an EMPTY store although the origin publishes {STORE_DATA_REF} "
+                f"({reason}) — inspect `bd bootstrap --dry-run` in {hive_dir}",
+            )
+        return origin
+    if action == "none" and plan.get("has_existing"):
+        return StoreProbe(
+            STORE_UNOPENABLE,
+            f"bd reports the database exists ({reason}) but it cannot be opened{seen} — "
+            "bootstrap cannot fix this; run `bd doctor` in the hive",
+        )
+    if action == "none":
+        # bd's own Blocked derivation: no action AND no database (older bd omits the field).
+        remote = str(plan.get("blocked_remote") or "")
+        if remote or "refs/dolt/data" in reason:
+            return StoreProbe(STORE_UNREACHABLE, f"bootstrap blocked: {reason}{seen}")
+        return StoreProbe(STORE_UNOPENABLE, f"bootstrap blocked: {reason}{seen}")
+    return StoreProbe(STORE_INDETERMINATE, f"unrecognised bootstrap plan {action!r}{seen}")
+
+
+def _joined(res) -> str:
+    """bd's stderr and stdout on one line — its diagnostics span several — without its
+    advisory ``Warning:`` lines (e.g. the `.beads` permissions nag), which are not the failure."""
+    text = f"{getattr(res, 'stderr', '') or ''}\n{getattr(res, 'stdout', '') or ''}"
+    kept = (line for line in text.splitlines() if not line.lstrip().startswith("Warning:"))
+    return " ".join(" ".join(kept).split())
+
+
+def _open_probe(hive_dir: Path, cfg, *, live: bool) -> tuple[bool | None, str]:
+    """Open ``hive_dir``'s store READ-ONLY through the engine: ``(True, "")`` when it answers,
+    ``(False, error)`` when bd refused, ``(None, error)`` when the probe itself gave no answer."""
+    env, forward, refusal = _open_env(hive_dir, live=live)
+    if refusal:
+        return None, refusal
+    try:
+        res = engine.get_engine(cfg).invoke(
+            ["list", "--json", "--limit", "1", "--readonly"],
+            cwd=hive_dir,
+            capture=True,
+            timeout=READINESS_PROBE_TIMEOUT,
+            env=env,
+            forward=forward,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, str(exc)
+    if res.returncode == 124:  # Engine.invoke's bounded-timeout result
+        return None, err_line(res) or "timed out"
+    if res.returncode == 0:
+        try:
+            payload = json.loads(res.stdout or "")
+        except ValueError:
+            payload = None
+        return (True, "") if isinstance(payload, list) else (False, "unexpected list output")
+    return False, _joined(res)
+
+
+def _store_state(hive_dir: Path, cfg=None, *, live: bool = False) -> str:
+    """Which of the states above ``hive_dir``'s bead store is in — see :func:`_classify_store`."""
+    return _classify_store(hive_dir, cfg, live=live).state
+
+
+def _classify_store(hive_dir: Path, cfg=None, *, live: bool = False) -> StoreProbe:
+    """Classify ``hive_dir``'s bead store, READ-ONLY: no bead state is written.
+
+    ``live=False`` (the dry run, and the default) additionally starts no Dolt server and
+    re-points no forwarded checkout (:func:`_probe_env`, :func:`_open_env`), so it creates no
+    server and no database. bd itself may still drop its gitignored gate locks
+    (``.beads.gate.lock``, ``.beads/dolt.gate.lock``) as any bd read does. ``live=True`` lets bd
+    auto-start the hive's server, as the live bootstrap and sync that follow would.
+
+    READY comes only from the engine opening the store (bh-oj5bw). Directory presence is not
+    database usability: on beadhive-factory three shared-server hives (agentguides/infra,
+    agentguides/runtime, agf) had a non-empty `.beads` AND an on-disk
+    :func:`~beadhive.store_locator.database_dir`, were called ready, skipped the bootstrap the
+    dry run never mentioned, and failed inside federation sync with bd's "Run bd bootstrap to
+    recover from the remote". So:
+
+    * **No local `.beads`** (gitignored, bh-22z70): the ORIGIN decides
+      (:func:`_origin_store_probe`) — published, verified unpublished, or unreachable.
+    * **A database path that is not a direct Dolt store**, or one with no ``metadata.json``
+      binding it: unopenable — never bootstrapped over.
+    * **Embedded mode**: the filesystem proves absence (the store lives inside the clone), so a
+      missing database goes straight to bd's bootstrap plan; a present one must open, and if it
+      does not it is unopenable — bootstrap never runs over an existing embedded store.
+    * **Server mode**: the filesystem proves neither presence nor absence (the server may serve
+      another datadir, or another host), so the engine is always asked. A server that is not
+      running is SERVER-DOWN (start it, re-run); a failed open that bd says needs bootstrap goes
+      to bd's bootstrap plan; any other failure is unopenable.
+    * **No binding at all** (tracked `.beads` scaffolding only): bd's bootstrap plan decides,
+      honouring a committed ``sync.remote`` the origin probe alone would miss.
+    """
+    hive_dir = Path(hive_dir)
+    beads = hive_dir / ".beads"
+    if not beads.is_dir() or not any(beads.iterdir()):
+        return _origin_store_probe(hive_dir)
+    bound = (beads / "metadata.json").is_file()
+    database = store_locator.database_dir(hive_dir)
+    present = database.is_symlink() or database.exists()
+    if present and (database.is_symlink() or not (database / ".dolt").is_dir()):
+        return StoreProbe(
+            STORE_UNOPENABLE,
+            f"{database} is not a direct Dolt database — move it aside, then re-run",
+        )
+    if present and not bound:
+        return StoreProbe(
+            STORE_UNOPENABLE,
+            f"{database} exists but {beads / 'metadata.json'} does not bind it — restore the "
+            "hive's metadata.json, then re-run",
+        )
+    if not bound:
+        return _bootstrap_plan_probe(hive_dir, cfg, live=live)
+    embedded = store_locator.is_embedded_mode(hive_dir)
+    if embedded and not present:
+        return _bootstrap_plan_probe(hive_dir, cfg, live=live)
+    opened, error = _open_probe(hive_dir, cfg, live=live)
+    if opened:
+        return StoreProbe(STORE_READY)
+    if opened is None:
+        return StoreProbe(
+            STORE_INDETERMINATE, f"read-only open probe gave no answer ({error}) — re-run"
+        )
+    if not embedded and _is_server_down(error):
+        return _server_down(hive_dir, error, live=live)
+    if not embedded and any(signal in error.casefold() for signal in _BOOTSTRAP_SIGNALS):
+        return _bootstrap_plan_probe(hive_dir, cfg, error, live=live)
+    return StoreProbe(
+        STORE_UNOPENABLE,
+        f"{'embedded' if embedded else 'server'} database cannot be opened: {error or 'no output'}"
+        " — bootstrap cannot fix this; run `bd doctor` in the hive",
+    )
 
 
 def _bootstrap_hive(cfg, entry: dict) -> str:
@@ -735,6 +950,11 @@ def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepRes
     that host's hives. It does now, and only when the database is absent — a host that already
     has one is untouched, so the step stays the no-op on re-run that it already promises.
 
+    "ABSENT" IS DECIDED BY THE ENGINE, NOT A DIRECTORY (bh-oj5bw). :func:`_classify_store` calls a
+    store ready only when it opens read-only; a store bd says needs bootstrap is bootstrapped
+    ONCE, re-probed, and only then synced. Classification is the boundary: it never calls
+    ``hive_sync``, and no store it did not call ready (or verify after bootstrap) reaches it.
+
     BOOTSTRAP IS THE ONLY UPSTREAM MOVEMENT THIS STEP MAKES (bh-libi, settled deliberately —
     federation is hive-to-hive and moves nothing upstream, so the question had to be answered
     on its own terms). ``bd bootstrap`` hydrates the full remote state, so a hive it just ran
@@ -772,23 +992,23 @@ def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepRes
             return StepResult("bead sync", "skipped", f"no hives selected by `hives:`{note}")
 
     by_state: dict[str, list[dict]] = {
-        STORE_READY: [],
-        STORE_UNBOOTSTRAPPED: [],
-        STORE_UNPUBLISHED: [],
-        STORE_UNAVAILABLE: [],
+        state: []
+        for state in (STORE_READY, STORE_UNBOOTSTRAPPED, STORE_UNPUBLISHED, *BLOCKING_STATES)
     }
+    probes: dict[str, StoreProbe] = {}
     for entry in selected:
-        state = (
-            _sql_store_state(registry.hive_dir(entry), cfg)
-            if config.fleet_sql_selected()
-            else _store_state(registry.hive_dir(entry))
-        )
-        by_state[state].append(entry)
-    if by_state[STORE_UNAVAILABLE]:
-        prefixes = ", ".join(str(entry["prefix"]) for entry in by_state[STORE_UNAVAILABLE])
-        return StepResult(
-            "bead sync", "failed", f"Beads engine or hive origin unavailable: {prefixes}"
-        )
+        probe = _classify_store(registry.hive_dir(entry), cfg, live=not dry_run)
+        probes[str(entry["prefix"])] = probe
+        by_state[probe.state].append(entry)
+    # bh-oj5bw: an unreachable remote, a stopped server, an unopenable database and an
+    # indeterminate probe each name their own blocker; the hive is neither bootstrapped nor
+    # synced, the rest proceed.
+    blockers = [
+        f"{entry['prefix']} {state}: {probes[str(entry['prefix'])].detail}"
+        for state in BLOCKING_STATES
+        for entry in by_state[state]
+    ]
+    blocked = "".join(f"{_DETAIL_INDENT}blocked: {line}" for line in blockers)
     unpublished = [str(e["prefix"]) for e in by_state[STORE_UNPUBLISHED]]
     # REPORTED, never bootstrapped or synced: there is nothing on the origin to hydrate from,
     # and calling that a sync failure would send the operator looking at this host.
@@ -800,6 +1020,10 @@ def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepRes
     )
     syncable = by_state[STORE_READY] + by_state[STORE_UNBOOTSTRAPPED]
     if not syncable:
+        if blockers:
+            return StepResult(
+                "bead sync", "failed", f"{len(blockers)} hive(s) blocked{note}{blocked}"
+            )
         return StepResult("bead sync", "skipped", (note or "; nothing to sync").lstrip("; "))
 
     prefixes = [str(e["prefix"]) for e in syncable]
@@ -812,10 +1036,18 @@ def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepRes
         offending = hive_sync.hive_sync(hive_ids=ready, dry_run=True) if ready else []
         plan = f"would sync {len(prefixes)} hive(s): {', '.join(prefixes)}"
         if to_bootstrap:
-            plan += f"; would bootstrap first (no local database): {', '.join(to_bootstrap)}"
+            plan += f"; would bootstrap first (no usable database): {', '.join(to_bootstrap)}"
+        # Per-hive would-bootstrap lines survive a failed preview too, so the operator still
+        # sees which stores the live run would recover.
+        would = "".join(
+            f"{_DETAIL_INDENT}would-bootstrap {p}: {probes[p].detail}" for p in to_bootstrap
+        )
         if offending:
-            return _bead_sync_failed("", offending, len(ready), note, verb="unverifiable")
-        return StepResult("bead sync", "would", plan + note)
+            return _bead_sync_failed(
+                "", offending, len(ready), note + would + blocked, verb="unverifiable"
+            )
+        status = "failed" if blockers else "would"
+        return StepResult("bead sync", status, plan + note + would + blocked)
 
     offending: list[str] = []
     bootstrapped: list[str] = []
@@ -823,14 +1055,26 @@ def _step_bead_sync(*, dry_run: bool, hives: list[str] | None = None) -> StepRes
         prefix = str(entry["prefix"])
         if problem := _bootstrap_hive(cfg, entry):
             offending.append(f"{prefix} (bootstrap: {problem})")
+            continue
+        after = _classify_store(registry.hive_dir(entry), cfg, live=True)
+        if after.state != STORE_READY:
+            # Bootstrap ONCE; a store it did not make usable is reported, never synced or retried.
+            offending.append(f"{prefix} (bootstrap: still {after.state}: {after.detail})")
         else:
             bootstrapped.append(prefix)
     failed_bootstrap = {o.split(" (bootstrap:", 1)[0] for o in offending}
     for prefix in (p for p in prefixes if p not in failed_bootstrap):
         offending.extend(hive_sync.hive_sync(hive_id=prefix))
     did = f"bootstrapped {len(bootstrapped)}: {', '.join(bootstrapped)}; " if bootstrapped else ""
+    tail = f"; {len(blockers)} hive(s) blocked" if blockers else ""
     if offending:
-        return _bead_sync_failed(did, offending, len(prefixes), note)
+        return _bead_sync_failed(did, offending, len(prefixes), f"{tail}{note}{blocked}")
+    if blockers:
+        return StepResult(
+            "bead sync",
+            "failed",
+            f"{did}{len(prefixes)} hive(s) up to date: {', '.join(prefixes)}{tail}{note}{blocked}",
+        )
     # "up to date", not "synced" (bh-s0wj). `hive_sync` returns only an OFFENDING list, so this
     # step knows that nothing FAILED and cannot know that anything MOVED. It used to say
     # "synced 1 hive(s): bh" one line under a per-hive line reading "no federation peers —

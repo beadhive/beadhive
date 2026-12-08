@@ -56,13 +56,17 @@ canonical `hq.beadyard_id` pin, and broker access. It can read the seeded fleet
 document, selected workspace documents, hive catalog, and prospective
 shared-server database name without an HQ Git checkout or HQ GitHub credential.
 Source repository access still follows the normal provider rules. `bh host
-provision --dry-run` probes the existing selected Beads engine: a usable store,
-published origin that can be bootstrapped, unpublished origin, and unavailable
-store/origin are different outcomes. Apply uses the existing `bd bootstrap` and
-sync ports, never reinitializes an existing store, and does not infer readiness
-from a directory alone. A CONFIG_READY host without bound signed runtime remains
-`AUTHORITY_NOT_READY` for lease/admission operations; it cannot fall back to raw
-Git HQ lease refs.
+provision --dry-run` probes the existing selected Beads engine read-only and
+reports each hive as one of `ready` (the store opened), `unbootstrapped` (bd's
+own bootstrap plan can recover it), `unpublished` (the remote answered with no
+store), `unreachable` (the remote did not answer), `server-down` (the hive's
+Dolt server is not running; a dry run never starts one, a live run lets bd
+auto-start it), `unopenable` (a database bootstrap cannot fix) or
+`indeterminate` (the probe gave no answer). Apply uses the existing `bd
+bootstrap` and sync ports, never reinitializes an existing store, and does not
+infer readiness from a directory alone. A CONFIG_READY host without bound
+signed runtime remains `AUTHORITY_NOT_READY` for lease/admission operations; it
+cannot fall back to raw Git HQ lease refs.
 
 ## Latest-authority return to Git
 

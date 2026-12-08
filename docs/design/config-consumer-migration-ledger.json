@@ -1281,70 +1281,70 @@
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 196,
+        "line": 200,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.hq_dir"
       },
       {
         "facade_target": "beadhive.config.fleet_sql_selected",
         "kind": "direct-facade",
-        "line": 197,
+        "line": 201,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.fleet_sql_selected"
       },
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 218,
+        "line": 222,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.hq_dir"
       },
       {
         "facade_target": "beadhive.config.fleet_sql_selected",
         "kind": "direct-facade",
-        "line": 219,
+        "line": 223,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.fleet_sql_selected"
       },
       {
         "facade_target": "beadhive.config.fleet_sql_selected",
-        "kind": "direct-facade",
-        "line": 274,
-        "path": "tests/test_hq_bootstrap.py",
-        "target": "beadhive.config.fleet_sql_selected"
-      },
-      {
-        "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
         "line": 275,
+        "path": "tests/test_hq_bootstrap.py",
+        "target": "beadhive.config.fleet_sql_selected"
+      },
+      {
+        "facade_target": "beadhive.config.hq_dir",
+        "kind": "direct-facade",
+        "line": 276,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.hq_dir"
       },
       {
         "facade_target": "beadhive.config.fleet_snapshot",
         "kind": "direct-facade",
-        "line": 276,
+        "line": 277,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.fleet_snapshot"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 277,
+        "line": 278,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.fleet_sql_selected",
         "kind": "direct-facade",
-        "line": 379,
+        "line": 380,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.fleet_sql_selected"
       },
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 380,
+        "line": 381,
         "path": "tests/test_hq_bootstrap.py",
         "target": "beadhive.config.hq_dir"
       },
