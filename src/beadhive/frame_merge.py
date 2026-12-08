@@ -20,6 +20,12 @@ The hive's writer merges each such ref into its local ``main`` here:
   second the clone last imported, whenever two replicas imported in different seconds). They
   are frame-local: the merge always keeps the writer's values and the outcome says so; they are
   bd's per-clone bookkeeping, not bead data (``bh-xwy5x`` decision, condition 2).
+* **Different cells of one row merge cell by cell** (bh-vx6qni.4): every bd write moves a bead's
+  ``updated_at`` and ``row_lock``, so Dolt holds a row both sides touched even when they changed
+  different cells (a frame links commits on a bead the writer re-prioritised). When only those
+  bookkeeping cells changed on both sides, the row takes the frame's changed cells and the later
+  ``updated_at`` and keeps ``main``'s other cells; the outcome lists it under ``cell_merged``. A
+  cell both sides changed is a real conflict and holds the ref, as below.
 * **An id collision is never resolved by taking a side** (``bh-xwy5x`` decision, condition 3):
   when ``main`` and the frame each created a different bead under one id, either side would drop
   a bead. The conflict is recorded as a collision naming both beads, and :func:`resolve` refuses
@@ -80,6 +86,7 @@ __all__ = [
     "load",
     "merge_frame",
     "merge_hive",
+    "report_double_claims",
     "resolve",
     "why_summary",
 ]
@@ -151,6 +158,15 @@ class ConflictRow:
     #: ``True`` when ``main`` and the frame each ADDED a different bead under this id: taking
     #: either side would drop a bead, so no side is ever taken (``bh-xwy5x`` condition 3).
     collision: bool = False
+    #: ``True`` when the two sides changed different cells of the row and only bookkeeping
+    #: columns (:data:`_NOISE_COLUMNS`) on both: merged cell by cell, never held (bh-vx6qni.4).
+    mergeable: bool = False
+    #: For a :attr:`mergeable` row, the cells taken from the frame (the ones only it changed,
+    #: and ``updated_at`` when the frame's is later); every other cell keeps ``main``'s value.
+    frame_cells: tuple[str, ...] = ()
+    #: The row's primary-key values joined by ``/``, read for every data row: what addresses
+    #: this one row even where ``key`` is its bead and the table holds several rows per bead.
+    row_key: str = ""
 
     def describe_collision(self) -> str:
         ours, theirs = self.main.get("title"), self.frame.get("title")
@@ -251,6 +267,8 @@ class FrameMergeOutcome:
     resolutions: Mapping[str, str] = field(default_factory=dict)
     #: Clone-local rows the frame changed; main's value was kept.
     kept_main: tuple[str, ...] = ()
+    #: Rows both sides changed in different cells, merged cell by cell (bh-vx6qni.4).
+    cell_merged: tuple[str, ...] = ()
     #: Write marks the merge re-stamped at the live epoch.
     restamped: int = 0
     error: str = ""
@@ -315,6 +333,7 @@ class FrameMergeOutcome:
             "resolutions": dict(self.resolutions),
             "unresolved": list(self.unresolved),
             "kept_main": list(self.kept_main),
+            "cell_merged": list(self.cell_merged),
             "restamped": self.restamped,
             "error": self.error,
             "summary": self.describe(),
@@ -335,6 +354,7 @@ class FrameMergeOutcome:
             double_claims=tuple(DoubleClaim.from_dict(c) for c in data.get("double_claims") or ()),
             resolutions={str(k): str(v) for k, v in (data.get("resolutions") or {}).items()},
             kept_main=tuple(str(k) for k in data.get("kept_main") or ()),
+            cell_merged=tuple(str(k) for k in data.get("cell_merged") or ()),
             restamped=int(data.get("restamped") or 0),
             error=str(data.get("error") or ""),
         )
@@ -548,12 +568,10 @@ def _conflict_row(node: FenceNode, table: str, row: Mapping, pk_cache: dict) -> 
     columns = _columns(row)
     bead_column = _bead_column(table, columns)
     bead = str(_side_value(row, bead_column) or "") if bead_column else ""
-    if bead:
-        key = bead
-    else:
-        if table not in pk_cache:
-            pk_cache[table] = _primary_key(node, table) or columns[:1]
-        key = "/".join(str(_side_value(row, c)) for c in pk_cache[table])
+    if table not in pk_cache:
+        pk_cache[table] = _primary_key(node, table) or columns[:1]
+    row_key = "/".join(str(_side_value(row, c)) for c in pk_cache[table])
+    key = bead or row_key
     differ = [
         c
         for c in columns
@@ -566,6 +584,7 @@ def _conflict_row(node: FenceNode, table: str, row: Mapping, pk_cache: dict) -> 
     )
     if collision and "title" in columns and "title" not in differ:
         differ.insert(0, "title")  # name both beads, even when only other fields differ
+    mergeable, frame_cells = _cell_merge(row, columns)
     return ConflictRow(
         table=table,
         bead=bead,
@@ -575,7 +594,44 @@ def _conflict_row(node: FenceNode, table: str, row: Mapping, pk_cache: dict) -> 
         main_change=str(row.get("our_diff_type") or ""),
         frame_change=str(row.get("their_diff_type") or ""),
         collision=collision,
+        mergeable=mergeable,
+        frame_cells=frame_cells,
+        row_key=row_key,
     )
+
+
+def _later(theirs: Any, ours: Any) -> bool:
+    """The frame's ``updated_at`` is later than ``main``'s (both render as ISO timestamps)."""
+    return theirs is not None and (ours is None or str(theirs) > str(ours))
+
+
+def _cell_merge(row: Mapping, columns: Sequence[str]) -> tuple[bool, tuple[str, ...]]:
+    """Whether a conflicting row merges cell by cell, and the cells taken from the frame.
+
+    Dolt holds a row whose two sides both modified it when ANY cell differs on both, and every
+    bd write moves ``updated_at`` (and ``row_lock``), so a frame that links commits on a bead the
+    writer re-prioritised conflicts on those bookkeeping cells alone. Such a row is not a
+    conflict about the bead: each real cell changed on at most one side. A cell both sides
+    changed to different values (other than :data:`_NOISE_COLUMNS`) is a real conflict and the
+    row is held, as is any row a side added or removed."""
+    if row.get("our_diff_type") != "modified" or row.get("their_diff_type") != "modified":
+        return False, ()
+    taken: list[str] = []
+    for column in columns:
+        base = row.get(f"base_{column}")
+        ours, theirs = row.get(f"our_{column}"), row.get(f"their_{column}")
+        if column in _NOISE_COLUMNS:
+            if column == "updated_at" and _later(theirs, ours):
+                taken.append(column)
+            continue
+        if theirs in (base, ours):
+            continue
+        if ours != base:
+            return False, ()  # the same cell changed on both sides
+        taken.append(column)
+    if not all(_TABLE.fullmatch(column) for column in taken):
+        return False, ()
+    return True, tuple(taken)
 
 
 def _is_clone_local(row: ConflictRow) -> bool:
@@ -638,9 +694,10 @@ def merge_message(frame: str, epoch: int, resolutions: Mapping[str, str] | None 
     return message
 
 
-def _key_filter(row: ConflictRow, pk: Sequence[str]) -> str:
-    """A ``dolt_conflicts_<table>`` WHERE clause selecting a non-bead row by its primary key."""
-    values = row.key.split("/")
+def _key_filter(row: ConflictRow, pk: Sequence[str], key: str | None = None) -> str:
+    """A ``dolt_conflicts_<table>`` WHERE clause selecting one row by its primary key: `key`
+    (``/``-joined values), else :attr:`ConflictRow.key` (a non-bead row's primary key)."""
+    values = (row.key if key is None else key).split("/")
     if not pk or len(values) != len(pk):
         raise FrameMergeRefused(f"cannot address {row.subject}: its key does not match {pk}")
     return " AND ".join(
@@ -655,6 +712,36 @@ def _bead_column_for(node: FenceNode, table: str) -> str:
         f"table_schema = database() AND table_name = {quote(table)}"
     )
     return _bead_column(table, [str(r.get("c") or r.get("COLUMN_NAME") or "") for r in rows])
+
+
+def _row_filter(node: FenceNode, row: ConflictRow, bead_column: str, pk: Sequence[str]) -> str:
+    """The ``dolt_conflicts_<table>`` WHERE clause selecting `row`: by its bead, else its key."""
+    if row.bead and bead_column:
+        where = f"COALESCE(our_{bead_column}, their_{bead_column}, base_{bead_column}) = "
+        return where + quote(row.bead)
+    return _key_filter(row, pk)
+
+
+def _cell_merge_statements(node: FenceNode, rows: Sequence[ConflictRow]) -> list[str]:
+    """Statements that merge every :attr:`ConflictRow.mergeable` row cell by cell, in the open
+    merge's session: the frame's cells are written into the row's ``our_`` columns through
+    ``dolt_conflicts_<table>`` (never DML on the guarded table itself), then the conflict row is
+    dropped, so ``main``'s other cells stay. Run before any ``--theirs`` resolve of the table.
+
+    Each row is addressed by its full primary key, never by its bead: in a table holding several
+    rows per bead, a bead filter would write this row's cells onto its siblings' conflicts."""
+    statements: list[str] = []
+    for row in rows:
+        if not _TABLE.fullmatch(row.table):
+            raise FrameMergeRefused(f"cannot merge a row of table {row.table!r}")
+        if not row.row_key:
+            raise FrameMergeRefused(f"cannot address {row.subject}: its primary key was not read")
+        where = _key_filter(row, _primary_key(node, row.table), row.row_key)
+        if row.frame_cells:
+            cells = ", ".join(f"`our_{c}` = `their_{c}`" for c in row.frame_cells)
+            statements.append(f"UPDATE dolt_conflicts_{row.table} SET {cells} WHERE {where}")
+        statements.append(f"DELETE FROM dolt_conflicts_{row.table} WHERE {where}")
+    return statements
 
 
 def _resolution_statements(
@@ -683,11 +770,7 @@ def _resolution_statements(
             if side == FRAME:
                 theirs = True
                 continue
-            if row.bead and bead_column:
-                where = f"COALESCE(our_{bead_column}, their_{bead_column}, base_{bead_column}) = "
-                where += quote(row.bead)
-            else:
-                where = _key_filter(row, pk)
+            where = _row_filter(node, row, bead_column, pk)
             statements.append(f"DELETE FROM dolt_conflicts_{table} WHERE {where}")
         if theirs:
             statements.append(f"CALL DOLT_CONFLICTS_RESOLVE('--theirs', {quote(table)})")
@@ -799,6 +882,8 @@ def merge_frame(
     except SqlFailed as exc:
         return replace(base, error=f"cannot preview the merge: {exc}")
     kept = tuple(f"{row.table}.{row.key}" for row in rows if _is_clone_local(row))
+    cells = tuple(row for row in rows if row.mergeable and not _is_clone_local(row))
+    rows = [row for row in rows if _is_clone_local(row) or not row.mergeable]
     conflicts = tuple(row for row in rows if not _is_clone_local(row))
     claims = double_claims(conflicts, frame)
     subjects = {row.subject for row in conflicts}
@@ -821,6 +906,7 @@ def merge_frame(
         return held
     message = merge_message(frame, live, resolutions)
     try:
+        cell_statements = _cell_merge_statements(node, cells)
         resolve_statements = _resolution_statements(node, rows, resolutions)
         marks_before = _mark_count(node, prev)
     except (FrameMergeRefused, SqlFailed) as exc:
@@ -834,6 +920,7 @@ def merge_frame(
         f"CALL DOLT_MERGE('--no-ff', '--no-commit', {quote(rev)})",
         "SET @bh_merging = (SELECT COUNT(*) FROM dolt_merge_status WHERE is_merging)",
         *_clone_local_statements(),
+        *cell_statements,
         *resolve_statements,
         f"UPDATE bh_write_mark SET epoch = {live} WHERE epoch <> {live} AND @bh_merging > 0",
         "DELETE FROM dolt_constraint_violations_bh_write_mark WHERE @bh_merging > 0",
@@ -852,6 +939,7 @@ def merge_frame(
         problems.append(_restore(node, prev))
         detail = "; ".join(problems) + (f" (session: {error})" if error else "")
         failed = held if conflicts else replace(base, kept_main=kept)
+        failed = replace(failed, cell_merged=tuple(row.subject for row in cells))
         return replace(failed, status=Status.FAILED, error=f"the merge did not land: {detail}")
     commit = _hashof(node, node.branch)
     restamped = max(_mark_count(node, commit) - marks_before, 0)
@@ -864,6 +952,7 @@ def merge_frame(
         commit=commit,
         resolutions=resolutions,
         kept_main=kept,
+        cell_merged=tuple(row.subject for row in cells),
         restamped=restamped,
     )
 
@@ -889,6 +978,8 @@ class WriterContext:
     hive: str
     node: FenceNode
     writer_frame: str
+    #: The hive's directory, where a double claim's bead comment is written (bh-s295ru).
+    hive_dir: Path | None = None
 
 
 def writer_context(hive_dir: Path, *, cfg=None) -> WriterContext:
@@ -917,7 +1008,7 @@ def writer_context(hive_dir: Path, *, cfg=None) -> WriterContext:
             f"{prefix}: only the hive's writer ({writer.frame or '?'}) merges frame refs; this "
             f"frame is {this_frame or '?'}"
         )
-    return WriterContext(str(prefix), node, this_frame)
+    return WriterContext(str(prefix), node, this_frame, Path(hive_dir))
 
 
 def merge_hive(
@@ -927,6 +1018,8 @@ def merge_hive(
     now: Callable[[], float] = time.time,
     path: Path | None = None,
     lister: Callable[[FenceNode], list[str]] | None = None,
+    comment: Callable[[str, str], None] | None = None,
+    ledger: Path | None = None,
 ) -> list[FrameMergeOutcome]:
     """Merge every published frame ref (or `frames`) of the hive, each on its own, and record
     each outcome. A conflicting or failing ref never stops the next one; recorded operator sides
@@ -952,7 +1045,37 @@ def merge_hive(
             outcome = FrameMergeOutcome(ctx.hive, frame, Status.FAILED, now(), error=str(exc))
         record(outcome, path=path)
         outcomes.append(outcome)
+    # one report per pass, so a bead claimed by three frames gets one comment naming all three
+    report_double_claims(ctx, outcomes, comment=comment, now=now, ledger=ledger)
     return outcomes
+
+
+def report_double_claims(
+    ctx: WriterContext,
+    outcomes: Iterable[FrameMergeOutcome],
+    *,
+    comment: Callable[[str, str], None] | None = None,
+    now: Callable[[], float] = time.time,
+    ledger: Path | None = None,
+) -> list[str]:
+    """Comment on and count the double claims `outcomes` found (bh-s295ru, D4: reported, never
+    refused). Idempotent per bead and frame set; never raises."""
+    claims = [claim for outcome in outcomes for claim in outcome.double_claims]
+    if not claims:
+        return []
+    double_claims_mod = importlib.import_module("beadhive.double_claims")
+    if comment is None and ctx.hive_dir is None:
+        # never fall back to the cwd: a comment goes to a known hive's data or nowhere
+        log.get_logger(__name__).warning(
+            "double_claim_unreported", hive=ctx.hive, error="no hive_dir"
+        )
+        return []
+    try:
+        post = comment or double_claims_mod.bd_commenter(Path(ctx.hive_dir))
+        return double_claims_mod.report(ctx.hive, claims, comment=post, now=now, path=ledger)
+    except Exception as exc:  # noqa: BLE001 - reporting never fails the merge
+        log.get_logger(__name__).warning("double_claim_unreported", hive=ctx.hive, error=str(exc))
+        return []
 
 
 def after_pull(
@@ -1016,6 +1139,7 @@ def resolve(
         ctx.node, frame, hive=ctx.hive, writer_frame=ctx.writer_frame, resolutions=sides, now=now
     )
     record(outcome, path=path)
+    report_double_claims(ctx, [outcome], now=now)
     return outcome
 
 

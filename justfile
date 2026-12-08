@@ -204,6 +204,9 @@ attest-stateful:
 # Root tests that compose public workspace-package surfaces plus every compatibility contract.
 # The registry is independent of Pants' optional proven-tests manifest.
 attest-root-composition:
+    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, pants) do not select
+    # architecture-contracts; keep the generated module inventory honest here too (pure local check).
+    uv run python scripts/render_module_inventory.py --check
     just root-composition-native
     just root-workspace-check
 
@@ -220,6 +223,9 @@ attest-architecture-contracts:
 # own whole-tree recipe (no Pants CAS reuse in native mode). beadhive-bd-cli has its own key
 # below (bh-vq34o).
 attest-packages:
+    # A packages-only change selects this key but not architecture-contracts; keep the generated
+    # module inventory honest here too (pure local check, no network).
+    uv run python scripts/render_module_inventory.py --check
     just packages-check
     just beads-client-check
 
@@ -239,6 +245,12 @@ attest-hq-storage:
 attest-rust:
     #!/usr/bin/env bash
     set -euo pipefail
+    # A crates-only change selects this key but not architecture-contracts, so the generated module
+    # inventory is checked here too (a local check, no network). A tree without the generator (a
+    # throwaway workspace) has no inventory to check.
+    if [ -f scripts/render_module_inventory.py ]; then
+        uv run python scripts/render_module_inventory.py --check
+    fi
     if [ ! -f Cargo.toml ]; then
         # A check that cannot run fails (ADR Decision 9 rule 4): Rust sources without a root manifest.
         if [ -e crates ] || [ -e Cargo.lock ]; then
@@ -347,6 +359,10 @@ architecture-check:
     uv run python scripts/check_pants_ownership.py
     uv run python scripts/pants_ci.py verify
 
+# regenerate the checked-in module inventory (docs/design/module-inventory-v1.json)
+module-inventory:
+    uv run python scripts/render_module_inventory.py
+
 # Lifecycle gates cannot require the full-gate receipt they are in the process of establishing.
 # This explicit entry point checks the same structural evidence and freshness invariants for
 # check, check-all, and selective CI. architecture-check remains the explicit post-receipt audit.
@@ -368,6 +384,7 @@ architecture-structural-check:
         "uv run python scripts/check_test_wall_clock.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
         "uv run python scripts/render_transport_inventory.py --check" \
+        "uv run python scripts/render_module_inventory.py --check" \
         "uv run python -m beadhive.daemon_openapi --check" \
         "uv run python -m beadhive.gateway_contract --check" \
         "uv run python scripts/render_telemetry_schema.py --check" \
@@ -606,6 +623,14 @@ _await-bump-gate:
     else \
         just _require "release await" bh-ku9n9.7 warn "a PENDING BUMP GATE IS NOT CHECKED"; \
     fi
+
+# Shared-integration hives only (bh-ox5obz): fetch origin and refuse a release cut over commits
+# other frames pushed (origin ahead / diverged / unpushed non-bump work). A hive not in shared mode
+# fetches nothing and passes. Runs this tree's own script, not the installed `bh`: it
+# is not a CLI verb (a new verb or flag is a wire-catalog change), and an older installed `bh` has
+# none of it. `just bump` gets the same check through `bh release preflight`.
+_release-origin remote="origin":
+    uv run python scripts/release_origin_check.py '' {{ remote }}
 
 # `just push`'s pre-flight (bh-8c2yo): REFUSE, don't wait, when a bump-gate marker still names
 # HEAD's tree — `release await` (above) answers "is it green yet"; this answers "is a release in
@@ -1277,6 +1302,7 @@ release-preview *flags:
 release tag="" remote="origin":
     @just _await-bump-gate
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
+    @just _release-origin {{ remote }}
     ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
 
 # ---- local builds are STAMPED (bh-7hacm) ----------------------------------------------------

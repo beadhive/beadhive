@@ -129,14 +129,19 @@ class SelectedIssues:
 class ShellWorkspace:
     """Worktree, identity, claim-record, state-sync and dispatch-gate capabilities."""
 
-    def __init__(self, cfg: Any, hive: str, main: Path, entry: Any) -> None:
+    def __init__(
+        self, cfg: Any, hive: str, main: Path, entry: Any, refreshed: list[str] | None = None
+    ) -> None:
         self._cfg = cfg
         self._hive = hive
         self._main = main
         self._entry = entry
+        self._refreshed = refreshed
 
     def refresh(self) -> None:
-        _work()._pull_state(self._cfg, self._main)
+        failure = _work()._pull_state(self._cfg, self._main)
+        if self._refreshed is not None:  # the caller's copy of the outcome (bh-s295ru)
+            self._refreshed.append(failure if isinstance(failure, str) else "")
 
     def publish(self, actor: str, message: str) -> None:
         _work()._push_state(self._cfg, self._main, actor, message, entry=self._entry)
@@ -249,8 +254,11 @@ class GuardedFrameLease:
 
 
 @contextmanager
-def commands(cfg: Any, hive: str, main: Path, entry: Any) -> Iterator[Any]:
-    """One command's ``LifecycleCommands`` with every port bound; closes any session it opened."""
+def commands(
+    cfg: Any, hive: str, main: Path, entry: Any, refreshed: list[str] | None = None
+) -> Iterator[Any]:
+    """One command's ``LifecycleCommands`` with every port bound; closes any session it opened.
+    `refreshed`, when given, collects why each state refresh failed (``""``: it did not)."""
     core = _core()
     main = Path(main)
     with ExitStack() as stack:
@@ -260,7 +268,7 @@ def commands(cfg: Any, hive: str, main: Path, entry: Any) -> Iterator[Any]:
             bd_cli.state_operations(main),
             bd_cli.state_reads(main),
             bd_cli.gate_operations(main),
-            ShellWorkspace(cfg, hive, main, entry),
+            ShellWorkspace(cfg, hive, main, entry, refreshed),
             TyperOutput(main),
             observer=TelemetryLifecycleObserver(cfg, entry),
             policy=core.LifecyclePolicy(cli_name=config.BINARY_ALIAS),
@@ -370,13 +378,22 @@ def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str) -> Any:
     otel.set_bead(bead)
     entry, main, _target, _branch = work.worktree.locate(cfg, hive, bead)
     actor = _actor(cfg, entry, as_)
-    with _failing_closed(), commands(cfg, hive, main, entry) as lifecycle:
+    refreshed: list[str] = []
+    with _failing_closed(), commands(cfg, hive, main, entry, refreshed) as lifecycle:
         outcome = lifecycle.claim(bead, actor)
     checkout = outcome.checkout
     entry = checkout.handle or entry
     if outcome.disposition == "claimed":  # a re-attach of a held claim is not a first claim
         # the started milestone (bh-dev42): free unless opted in, never fails the claim
         work.work_intake.on_work_claimed(cfg, entry, Path(main), [bead], actor, hive)
+        # open hives only (bh-s295ru, D4): warn about other frames' claims on the same modules
+        importlib.import_module("beadhive.open_overlap").after_claim(
+            cfg,
+            Path(main),
+            bead,
+            outcome.issue.get("labels") or [],
+            refresh_failure=next((reason for reason in refreshed if reason), ""),
+        )
     return work.ClaimResult(
         entry=entry,
         main=Path(main),

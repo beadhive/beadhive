@@ -874,7 +874,7 @@ def test_mark_submitted_moves_review_to_pending_as_the_submitter(world: World) -
     assert world.states.calls == [("review", "pending", "submitted abc1234", "dev/alice")]
     world.states.fail = 4
     assert world.refused(lambda c: c.mark_submitted(BEAD, "abc1234", "dev/alice")).exit_code == 4
-    assert world.output.errors == ["✗ failed to set review state — nothing submitted"]
+    assert world.output.errors == ["✗ failed to set review state — not submitted"]
 
 
 def test_the_issue_route_maps_not_found_and_failures_distinctly(world: World) -> None:

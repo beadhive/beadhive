@@ -245,7 +245,9 @@ The [trust profiles and capabilities ADR](design/hq-trust-profiles-and-capabilit
 (accepted): every key it names has shipped and is in the table above: `hq.trust_profile`,
 `hq.admission_policy`, `hq.placement_mode`, `hq.tenure`, `hq.tenure_refresh`, `hq.tenure_cache`,
 `hive.write_policy`, `hive.readiness_warning`, `hive.readiness_window`, `hive.adopt_existing`
-and the `hive.sync.*` family. `bh config schema --json` and the generated
+and the `hive.sync.*` family. Its 2026-12-05 amendment adds the per-hive
+[`work.integration.mode`](#work-integration-mode) and
+[`work.integration.max_retries`](#work-integration-shared-land). `bh config schema --json` and the generated
 [`config-v1`](../src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json) artifact
 carry them. `host.roles` is a field of the host manifest (`hosts/<host_id>.yaml`,
 `bh host init --role operator,executor`), not of `config.yaml`; see
@@ -1567,7 +1569,10 @@ Resolves per-hive `entry.work.beads.route` > global `work.beads.route` > `api`.
 | `work.beads.route` | `api` | `api` \| `api+cli-fallback` \| `cli` | `api`: fail closed, naming `bh host beads start --hive <hive>` and this key. `api+cli-fallback`: select the `bd` route before execution when no capable session opens. `cli`: always the `bd` route. An unknown value is refused (exit 2), never defaulted. |
 
 See [BEADS-SERVICE.md](BEADS-SERVICE.md) for the full behavior table.
-`bh work approve` / `bounce` are outside this key and always fail closed without a service.
+`bh work approve` / `bounce` (bh-vx6qni.6) are in this key's cohort: on `cli` they take their `bd`
+route, on `api+cli-fallback` when no capable session opens, and on the default `api` they fail
+closed without a service, naming this key. Review gates are hash-id beads, so off the writer they
+need a hive whose `issue_id_mode` is not `counter`.
 
 ### bd's own routing keys (`routing.mode`, `routing.default`) {#bd-routing-keys}
 
@@ -1662,6 +1667,131 @@ Dolt data only, but it is gated on this
 frame holding the hive lease and passing the writer fence, and can refuse there (bh-yfmxj6).
 Do not use `bh hive sync remotes <hive> --push` for this: it also pushes git code branches,
 including a `main` that is being held unpushed (bh-1upygq).
+
+## `work.integration.mode` — shared integration for open hives {#work-integration-mode}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.integration.mode` | `local` | `local`, `shared`; per hive (`managed_repos[].work.integration.mode`) or fleet | Who executes and publishes a hive's git integration ([trust-profiles ADR, amendment 2026-12-05](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives)). `local` keeps today's behaviour: under the `open` [write policy](HQ.md#write-policies) a frame that is not the hive's writer holds `author` and `claim` only. `shared`, honoured only when the hive's effective write policy is `open`, adds `execute` and `publish`: a non-writer frame's `bh work next`, `loop`, `submit`, `merge` and `finish` pass the guard (`bh work check` asks no capability), and for every capability the frame holds the guard and its in-process rechecks (including minting a claim's fencing token, under the writer's lease epoch) ask only the frame's eligibility, never a hive lease held by another frame; a hive with no lease at all still refuses. `publish` off the writer covers only the git verbs `submit`, `merge` and `finish`, granted only to those verbs' own publish check: a direct `bd dolt push` and the intake outbox stay with the writer, so a merge off the writer drafts no intake merge milestone (no `delivery:merged`, no outbox record; the merge itself still lands), `push_state` publishes only to `refs/dolt/frame/<id>`, and the in-data fence on Dolt `main` is untouched. Each such command prints the readiness warning once, naming the accepted merge risk, and counts the event; `hive.readiness_warning: off` silences the console line only. Under any other policy `shared` is **inert**: it changes no decision, and `bh doctor` and `bh hq why <hive>` say so. Rollback: `local`. |
+
+Opting in accepts a merge risk: textual and semantic conflicts, lost push races and double
+claims between frames. Nothing prevents them; validation, the secret scan and the lease on the
+push catch what would break the integration branch, and the warnings and reports make the rest
+visible. Keep concurrent beads on separate modules with `path:` and `component:` labels (the
+claim-time overlap warning reads them through `docs/design/module-inventory-v1.json`). The
+operator guide and the rollout runbook, with rollback and how to read the double-claim counts
+after a week, are in [MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
+`work.integration.max_retries` (below), `work.integration_branch` (default `main`),
+`work.push_remote` (default `origin`; `upstream` is refused in shared mode) and, for review,
+[`work.beads.route`](#work-beads).
+
+**Resolution**, as for `hive.write_policy`: the hive's own `managed_repos[].work.integration.mode`,
+else the fleet default `work.integration.mode`, honoured as-is when the fleet runs `trusted`
+authority and otherwise only able to tighten (`shared` -> `local`). A `work.integration.mode` in
+the host's own `host.yaml` may only tighten again: `local` there turns a `shared` hive back to
+`local` on that host, and `shared` there over a `local` fleet is refused and named in `bh doctor`.
+
+`bh doctor` prints the effective mode under each hive in the write-policy section, with `inert`
+when the policy is not `open` and, while it is active, the merge-risk warnings counted over
+`hive.readiness_window`. `bh hq why <hive> --capability execute|publish` decides a non-writer's
+`execute` and `publish` in the write-policy layer when the mode is active, and carries the mode
+as `detail.integration_mode`.
+
+### Bead writes off the writer {#work-integration-shared-bead-writes}
+
+Under plain `open` a non-writer's bd writes are limited to comments, labels, notes, status,
+dependencies, claims and close. While the mode is active the same frame may also make the
+review lifecycle's gate and linkage writes (bh-vx6qni.4), and only those:
+
+| Operation | bd write | Written by |
+|---|---|---|
+| review-gate create | `bd gate create --blocks <bead>` with the review reason `bh:review <sha>` | `bh work submit` |
+| gate resolve | `bd gate resolve <gate>` | `bh work approve`, `bounce`, a resubmit superseding its old gate |
+| commit linkage | `bd update <bead> --set-metadata git.commits=<json>`, no other key or field | `bh work submit`, `merge` |
+
+Each lands on the frame's own replica and is published only to `refs/dolt/frame/<id>`, with the
+readiness warning (naming the accepted merge risk) once per command and a counted event, like the
+other `open` writes. They are allowed only while another frame holds the hive: a missing or
+released lease refuses, as for the guard. A review gate is a top-level bead, so it needs bd's hash
+ids: on a hive whose `issue_id_mode` is `counter` (or unreadable) the gate is refused (bh-xwy5x).
+Everything else stays refused off the writer: any other metadata key or update field, a gate that
+is not a review gate, top-level create, and child create (until gastownhall/beads#4796).
+
+`bd set-state` stays refused too: it records each change as a child event bead (`<bead>.N`). So
+on such a frame `bh work submit`, `approve` and `bounce` record review state without it, as a
+`review:*` label swap plus a bead comment carrying the event (`bh:state-event review=<value>`,
+then the reason, sha, actor and time). Both writes are plain `open` operations. `bh work resume`
+and `bd state` read the label; `bh work next` and the flow metrics read the comment events as
+well as the event beads. A writer frame, and every other mode, keeps `bd set-state`. (`approve`
+and `bounce` also open a Beads API session, which a frame has only while its `bh host beads`
+service runs; see [BEADS-SERVICE.md](BEADS-SERVICE.md).)
+
+`bd gate list` and `bd gate show` are reads, allowed on any host; `bd gate check` stays a write.
+They let a non-writer's claim and merge see an intake-hold gate, and let a resubmit supersede its
+previous review gate, leaving exactly one open. A submit refused after its review gate opened
+resolves that gate again and says what it wrote; commit linkage is recorded only after the
+review state.
+
+The writer's frame-ref merge takes these rows. Gates arrive as new rows under their own hash ids.
+When a frame and `main` changed different cells of one bead (the frame linked commits, the writer
+re-prioritised it), the merge takes the frame's cells and keeps `main`'s; the outcome lists the
+bead under `cell_merged`. Only the bookkeeping cells every write moves (`updated_at`, `row_lock`)
+may differ on both sides; the later `updated_at` is kept. The same cell changed on both sides is a
+real conflict: the frame ref is held and reported, and nothing is forced.
+
+### The shared land {#work-integration-shared-land}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.integration.max_retries` | `3` | integer `>= 0`; per hive or fleet | How many times a shared land retries after losing the push race (another frame pushed the integration branch first). `0` gives up at the first lost race. |
+
+While the mode is active, `bh work merge <id>` and `bh work finish <epic>` land onto the
+integration branch (`work.integration_branch`, default `main`) by publishing it; a land into a
+molecule container stays local. For each land, holding the local merge slot:
+
+1. Fetch `<remote>/<integration_branch>` with an explicit refspec, where the remote is
+   `work.push_remote` (default `origin`), and fast-forward the local branch to it. The land
+   refuses, and nothing lands, when the fetch fails or the local branch has commits the remote
+   does not have (when those are only unpublished `chore(merge): bead|molecule <id>` bubbles, the
+   message says how to drop them). `work.push_remote: upstream` is refused: shared integration
+   fetches from and pushes to the same remote, and `upstream` is pull-only. The land guards
+   (history budget, already-landed check, epic audit) measure against that fetched tip.
+2. Merge `--no-ff` onto the fetched tip, with the same rebase-retry and conflict handling as a
+   local land. A textual conflict bounces the bead (or epic) to `review=changes-requested`
+   naming the conflicting paths, and pushes nothing.
+3. Validate exactly as a local land does under `work.validation`
+   ([validation modes](WORK.md#validation-modes--keeping-the-integration-branch-green)): a
+   bead's combined tip under `relaxed` and `conservative`, a molecule's post-land run under
+   `conservative` or when the tip moved. A red result resets the unpushed merge and bounces the
+   bead; the epic stays open.
+4. Run the secret scan (`bh.pairing.secret_scan.*`) over the new commits. A finding refuses the
+   push. So does a missing scanner: when `bh.pairing.secret_scan.command` is not installed,
+   every shared land is refused (nothing pushed) until you install it or set
+   `bh.pairing.secret_scan.enabled=false`.
+5. Push with `--force-with-lease=refs/heads/<branch>:<fetched sha>` and read git's per-ref
+   status. A lost race resets the unpushed merge, refetches, re-merges and revalidates (a moved
+   target misses the validation ledger and runs in full), up to `max_retries` times. A
+   receiving-side ref-transaction loss (`cannot lock ref ... but expected`, `failed to update
+   ref`) counts as a lost race too. Any other refusal stops at once. A push with no per-ref
+   verdict (the remote was unreachable mid-push) has an unknown outcome: the bead stays
+   unclosed, and re-running the verb reconciles it, recording the land if the merge did reach
+   the remote.
+
+Only the local, unpushed merge is ever reset; a pushed tip is never rewritten and nothing is
+force-pushed. The bead is closed (and its commit linkage written) only after the push is
+confirmed, so a refused or exhausted land leaves it approved and unlanded with a message saying
+why; re-run the same verb. With the pairing backup on, the backup is still pushed before that
+state. `bh work merge --group` onto the integration branch is refused in shared mode; land a batch
+through its molecule container instead.
+
+**Measuring verbs.** In shared mode a bead that forks from the integration branch itself is
+measured against the remote-tracking `origin/<branch>`, not local `<branch>`, which lags when
+other frames push: the submit history budget, the selective-validation base (the bead's fork
+point), `bh work show`, `bh work refine`, the claim preview and the stale-child re-point. Read
+verbs never fetch (the shared claim already did) and fall back to local `<branch>` with a
+one-line warning if the ref is absent. `bh work submit` fetches first; if the fetch fails it
+keeps the existing ref with a note, and if the ref is absent it refuses and prints the
+`git fetch` that fixes it. Local mode is unchanged.
 
 ## `work.runtime` — what wakes the lifecycle
 

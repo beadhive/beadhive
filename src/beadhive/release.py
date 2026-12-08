@@ -514,6 +514,35 @@ def _still_running(marker: dict) -> bool | None:
     return True
 
 
+def origin_verdict(hive: str, push_remote: str | None = None):
+    """:func:`release_origin.check` for the hive named (or the cwd's). Anything unresolvable is
+    "not shared", matching :func:`beadhive.worktree.shared_integration_active`'s fail-closed
+    direction."""
+    from . import release_origin
+
+    try:
+        cfg = config.load()
+        entry = registry.resolve_hive(cfg, hive) if hive else registry.current_hive(cfg)
+    except Exception:  # noqa: BLE001 - unresolvable hive: nothing to fetch, not shared
+        return release_origin.OriginVerdict(release_origin.PROCEED, False)
+    if not entry:
+        return release_origin.OriginVerdict(release_origin.PROCEED, False)
+    return release_origin.check(cfg, entry, push_remote, paths_ok=_release_paths_ok)
+
+
+def _require_origin(hive: str) -> None:
+    """Shared integration only (bh-ox5obz): refuse unless the fetched origin tip equals the local
+    tip, so the release never goes out over commits other frames pushed. A hive not in shared mode
+    is untouched — nothing is fetched. See :mod:`beadhive.release_origin`."""
+    verdict = origin_verdict(hive)
+    if verdict.ok:
+        if verdict.shared:
+            typer.echo(verdict.detail)
+        return
+    typer.echo(verdict.detail, err=True)
+    raise typer.Exit(REFUSED)
+
+
 @app.command("preflight")
 def preflight(rev: str = _REV, gate: str = _GATE, hive: str = _HIVE):
     """PROVE this tree is already green, then let the bump happen. Exit 0 = proven; refuse other.
@@ -532,6 +561,7 @@ def preflight(rev: str = _REV, gate: str = _GATE, hive: str = _HIVE):
     unconfigured or mismatched `work.validate.push-main`, no hive, an unresolvable rev, any
     exception. There is no flag that turns a refusal into a pass; the way to bump without proof
     is to not call this verb, which is a visible choice rather than a silent one."""
+    _require_origin(hive)
     ok, detail = _check_release(rev, hive, gate, "THE BUMP IS REFUSED")
     typer.echo(detail, err=not ok)
     if ok:

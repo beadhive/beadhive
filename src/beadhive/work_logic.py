@@ -376,6 +376,18 @@ def _is_ancestor_of(entry, ancestor: str, ref: str) -> bool:
     return bool(ancestor and ref and worktree.base_of(entry, ancestor, ref) == ancestor)
 
 
+def _is_upstream_ancestral(entry, sha: str, upstream: str) -> bool:
+    """`sha` is reachable from `upstream` — or, on a shared-integration hive, from the fetched
+    `origin/<upstream>` a shared refresh merges (bh-fk2xdd), which may be ahead of local main."""
+    if _is_ancestor_of(entry, sha, upstream):
+        return True
+    cfg = config.load()
+    if not (sha and worktree.shared_integration_active(cfg, entry)):
+        return False
+    remote = f"{worktree.shared_remote(cfg, entry)}/{upstream}"
+    return worktree.base_of(entry, sha, remote) == sha
+
+
 def _refresh_identity_errors(entry, row: dict, branch: str, upstream: str) -> list[str]:
     """Validate one claimed container-refresh merge without treating it as child provenance."""
     sha = str(row.get("sha") or "")
@@ -411,7 +423,7 @@ def _refresh_identity_errors(entry, row: dict, branch: str, upstream: str) -> li
         errors.append(
             f"unsafe container refresh {short} must keep the prior container as first parent"
         )
-    if not _is_ancestor_of(entry, parents[1], upstream):
+    if not _is_upstream_ancestral(entry, parents[1], upstream):
         errors.append(
             f"unsafe container refresh {short} must use an upstream-ancestral second parent"
         )
@@ -1091,6 +1103,20 @@ def review_gates(bead, cwd) -> tuple[list[dict], list[dict]]:
     return open_, resolved
 
 
+def review_sha(bead, cwd) -> str:
+    """The revision under review: the newest open review gate's sha, else the newest resolved
+    one's, else ``""``. Context for a comment-recorded review event (bh-vx6qni.4), whose
+    approve / bounce reason names no sha."""
+    from . import work_next
+
+    open_, resolved = review_gates(bead, cwd)
+    for gates in (open_, resolved):
+        newest = work_next.chronological_rows(gates)
+        if newest:
+            return review_gate_sha(str(newest[-1].get("description") or ""))
+    return ""
+
+
 def _gate_opened_despite_dep_refusal(bead, sha, cwd) -> bool:
     """True iff `bd gate create` opened the review gate but exited non-zero on the blocking dep.
     bd creates the gate bead BEFORE wiring the dep and refuses blocks edges onto epics ("epics
@@ -1116,7 +1142,7 @@ def _resolve_stale_review_gates(main, stale: list[dict], sha: str) -> None:
         res = bd_cli.routes(main).gate_resolve(old_id, reason=f"superseded by resubmit {sha}")
         if res.returncode != 0:
             typer.echo(
-                f"✗ failed to resolve superseded review gate {old_id} — nothing submitted",
+                f"✗ failed to resolve superseded review gate {old_id} — not submitted",
                 err=True,
             )
             raise typer.Exit(1)
@@ -1152,7 +1178,10 @@ def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bo
         return True
     g = bd_cli.routes(main).gate_create(bead, gate_type, reason, await_id=await_id)
     if g.returncode != 0 and not _gate_opened_despite_dep_refusal(bead, sha, main):
-        typer.echo("✗ failed to open review gate — nothing submitted", err=True)
+        # Honest about what was written (bh-vx6qni.4): only the superseded gates, if any.
+        superseded = ", ".join(str(g.get("id") or "?") for g in stale)
+        written = f"; superseded review gate(s) {superseded} stay resolved" if stale else ""
+        typer.echo(f"✗ failed to open review gate — not submitted{written}", err=True)
         raise typer.Exit(1)
     if g.returncode != 0:
         typer.echo(
@@ -1356,8 +1385,33 @@ def record_merge_conflict(entry, branch, base, main, bead_ids, action) -> str:
     for bead in bead_ids:
         routes = bd_cli.routes(main)
         routes.issue_note(bead, f"{action} conflict: rebase onto {base} and resolve — {where}")
-        routes.issue_set_state(bead, "review=changes-requested", reason=reason)
+        bounce_review_state(main, bead, reason)
     return where
+
+
+def bounce_review_state(main, bead, reason, actor="") -> bool:
+    """Record `review=changes-requested` on a bead a merge just bounced, through the state port
+    (`bd_cli.state_operations`) so a non-writer frame under `open` + shared records it as a
+    label swap + comment instead of a refused `bd set-state` child create (bh-vx6qni.7). The
+    writer and every other policy keep `bd set-state`. Best-effort by contract: a failed write
+    never raises (the caller is already raising the merge failure) but prints a loud `⚠` line
+    saying the bead is STILL approved and must be bounced by hand. Returns whether it recorded."""
+    try:
+        bd_cli.state_operations(main).set_state(
+            bead,
+            "review",
+            "changes-requested",
+            reason=reason,
+            actor=actor or identity.resolve_actor(),
+        )
+    except Exception as exc:  # noqa: BLE001 - never mask the merge failure the caller raises
+        typer.echo(
+            f"⚠ could not record review=changes-requested on {bead} ({exc}) — it is STILL "
+            f"marked approved; bounce it by hand: `{config.BINARY_ALIAS} work bounce {bead}`",
+            err=True,
+        )
+        return False
+    return True
 
 
 def _history_ok(count, subjects, limit):
@@ -1459,14 +1513,22 @@ def ensure_container(cfg, hive, epic, main) -> None:
     if bd.state(epic, "kickoff", main) != "approved":
         return
     entry, _seat, container = worktree.ensure(cfg, hive, bead=epic, kind="epic")
-    upstream = worktree.integration_base(entry, epic, config.integration_branch(cfg, entry))
+    integration = config.integration_branch(cfg, entry)
+    upstream = worktree.integration_base(entry, epic, integration)
+    # Shared integration (bh-fk2xdd): a top-level container refreshes from the freshly fetched
+    # origin tip, not a stale local main; the lifecycle subject still names `upstream`.
+    source = (
+        worktree.shared_remote_ref(cfg, entry)
+        if upstream == integration and worktree.shared_integration_active(cfg, entry)
+        else ""
+    )
     guard_container_refresh(
         entry,
         container,
         config.integration_branch(cfg, entry),
         action="dispatch into the container",
     )
-    worktree.refresh_container(entry, container, upstream)
+    worktree.refresh_container(entry, container, upstream, source)
 
 
 def _stamp(cfg, entry, target, actor):

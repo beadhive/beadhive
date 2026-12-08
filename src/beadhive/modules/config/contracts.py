@@ -1341,6 +1341,36 @@ def gate_reference_errors(
     return errors
 
 
+class WorkIntegrationConfig(_Section):
+    """`work.integration` — who executes and publishes the hive's git integration (bh-ktyvw6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["local", "shared"] = Field(
+        "local",
+        description=(
+            "local (the default) keeps execute and publish with the hive's writer frame. shared, "
+            "honoured only under an effective `open` write policy, lets a non-writer frame also "
+            "run `work check`, `next`, `loop`, `submit`, `merge` and `finish` (publish covers the "
+            "git verbs only; push_state still publishes only to refs/dolt/frame/<id>), each "
+            "command warning once with the accepted merge risk. Under any other policy shared is "
+            "inert. Per hive (`managed_repos[].work.integration.mode`) or fleet; honoured as-is "
+            "under trusted authority, otherwise it may only tighten (shared -> local), and a "
+            "host.yaml override may only tighten."
+        ),
+    )
+    max_retries: int = Field(
+        3,
+        ge=0,
+        description=(
+            "Shared mode only: how many times `work merge` / `finish` refetch, re-merge, "
+            "revalidate and re-push after losing the lease race on the integration branch "
+            "(another frame pushed first). On exhaustion nothing lands and the bead stays "
+            "approved. 0 = no retry."
+        ),
+    )
+
+
 class WorkConfig(_Section):
     """Integration-plane driver (`bh work`) settings — drives a bead assigned -> merged."""
 
@@ -1494,6 +1524,13 @@ class WorkConfig(_Section):
     )
     integration_branch: str = Field(
         "main", description="Base the bead branch merges back to / is measured against."
+    )
+    integration: WorkIntegrationConfig = Field(
+        default_factory=WorkIntegrationConfig,
+        description=(
+            "Integration mode (trust-profiles ADR, amendment 2026-12-05): local | shared, "
+            "honoured only under the open write policy."
+        ),
     )
     max_commits: int = Field(
         10, description="submit rejects a branch with more commits than this over the base."

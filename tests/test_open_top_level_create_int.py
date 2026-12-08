@@ -89,8 +89,10 @@ def hive(tmp_path, monkeypatch):
             monkeypatch.setattr(
                 write_policy,
                 "open_refusal",
-                lambda args, where: (
-                    "" if write_policy.classify(args).kind == "create" else refuse(args, where)
+                lambda args, where, **kw: (
+                    ""
+                    if write_policy.classify(args).kind == "create"
+                    else refuse(args, where, **kw)
                 ),
             )
 

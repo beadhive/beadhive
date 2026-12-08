@@ -75,7 +75,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
         api.typer.echo(f"✗ {exc}", err=True)
         raise api.typer.Exit(2) from None
     if clean_sha and api.selective_validation.configured(cfg, entry):
-        base = api.worktree.integration_base(entry, bead, api.config.integration_branch(cfg, entry))
+        base = api.worktree.measuring_base(cfg, entry, bead, fork_of=sha)
         from .validation_key_runner import CheckoutKeyRunner
 
         rc = api.selective_validation.run(
@@ -370,8 +370,10 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
         api, cfg, entry, main, [bead], api.worktree._branch_sha(entry, branch), target, "submitted"
     )
     sha = api.worktree.head_sha(target)
-    api._record_submit_commits(bead, main, entry, branch, base)
     gate, reuse = api._open_submit_gate(cfg, entry, bead, branch, main, sha, actor, hive)
+    # Commit linkage follows the gate and review state (bh-vx6qni.4): a submit refused on the
+    # way to review=pending then leaves no linkage behind, only what its refusal names.
+    api._record_submit_commits(bead, main, entry, branch, base)
     # The gate + local review state above are submit's acceptance boundary. Reap before the
     # best-effort remote state push so a remote warning cannot retain already-accepted backups.
     _reap_accepted_safety_refs(api, entry, branch, labels=("refine",), boundary="submit")
@@ -463,9 +465,7 @@ def impl__guard_submit_ready(api, entry, target, branch, bead, cfg, data=None):
     if cur != branch:
         api.typer.echo(f"✗ on branch {cur or '(detached)'}, expected {branch}", err=True)
         raise api.typer.Exit(1)
-    base = api.worktree.integration_base(
-        entry, bead, api.config.integration_branch(cfg, entry), data
-    )
+    base = api.worktree.measuring_base(cfg, entry, bead, data, fetch=True, strict=True)
     data = data if data is not None else api.bd.show(bead, api.registry.hive_dir(entry))
     # Leaf budget counts only the child's own first-parent line (bh-sl7w0); an epic is audited
     # over its whole reviewed graph by epic_history_policy, so it keeps the full range.
@@ -604,7 +604,7 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
     v_start = api.time.perf_counter()
     selective = getattr(api, "selective_validation", None)
     if selective is not None and selective.configured(cfg, entry):
-        base = api.worktree.integration_base(entry, bead, api.config.integration_branch(cfg, entry))
+        base = api.worktree.measuring_base(cfg, entry, bead, fork_of=branch)
         rc = selective.run(
             entry,
             cfg,
@@ -717,7 +717,7 @@ def impl__open_submit_gate(api, cfg, entry, bead, branch, main, sha, actor="", h
             raise api.typer.Exit(1)
     if not opens_pr:
         reuse = api.work_logic.ensure_review_gate(main, bead, sha, gate)
-        api.work_lifecycle.mark_submitted(cfg, hive, entry, main, bead, sha, actor)
+        _mark_submitted(api, cfg, hive, entry, main, bead, sha, actor, reuse)
         return (gate, reuse)
     pr = impl__open_submit_pr(api, cfg, entry, main, bead, branch)
     ref = api._pr_ref(pr)
@@ -733,5 +733,72 @@ def impl__open_submit_gate(api, cfg, entry, bead, branch, main, sha, actor="", h
         api.typer.echo(
             "⚠ PR opened but failed to record landing=pr-pending — set it by hand", err=True
         )
-    api.work_lifecycle.mark_submitted(cfg, hive, entry, main, bead, sha, actor)
+    _mark_submitted(api, cfg, hive, entry, main, bead, sha, actor, reuse)
     return (gate, reuse)
+
+
+def _mark_submitted(api, cfg, hive, entry, main, bead, sha, actor, reuse):
+    """``review=pending`` behind the now-open review gate; when that write is refused, resolve
+    the gate THIS submit opened, so no orphan open gate is left behind a bead that never reached
+    review, and say what was written (bh-vx6qni.4). A gate reused from an earlier submit of the
+    same sha was not written by this one and stays open (a resubmit reuses it again)."""
+    try:
+        api.work_lifecycle.mark_submitted(cfg, hive, entry, main, bead, sha, actor)
+    except api.typer.Exit:
+        _report_refused_review_state(api, main, bead, sha, reuse)
+        raise
+
+
+def _report_refused_review_state(api, main, bead, sha, reuse):
+    """Say what the refused submit left written: the gate it opened (resolved again when it can
+    be), or the reused one, and the gates it superseded for `sha`, which stay resolved."""
+    open_gates, resolved = api.work_logic.review_gates(bead, main)
+    opened = [
+        str(g.get("id") or "?")
+        for g in open_gates
+        if f"review {sha}" in str(g.get("description") or "")
+    ]
+    names = ", ".join(opened)
+    superseded = ", ".join(
+        str(g.get("id") or "?")
+        for g in resolved
+        if str(g.get("close_reason") or "").strip() == f"superseded by resubmit {sha}"
+    )
+    none_linked = "this submit recorded no commit linkage"
+    if superseded:
+        none_linked = (
+            f"superseded review gate(s) {superseded} stay resolved for {sha}; {none_linked}"
+        )
+    if reuse:
+        api.typer.echo(
+            f"  review gate {names or '?'} was already open for {sha} before this submit and "
+            f"stays open (a resubmit reuses it); {none_linked}",
+            err=True,
+        )
+        return
+    if not opened:
+        api.typer.echo(
+            f"  written: a review gate for {sha}, which could not be listed again, so it may "
+            f"still be open (a resubmit of the same sha reuses it); {none_linked}",
+            err=True,
+        )
+        return
+    left = []
+    for gate_id in opened:
+        res = api.bd_cli.routes(main).gate_resolve(
+            gate_id, reason=f"submit {sha} refused before review=pending"
+        )
+        if res.returncode != 0:
+            left.append(gate_id)
+    if left:
+        api.typer.echo(
+            f"  written: review gate {names} for {sha}; could not resolve {', '.join(left)} "
+            f"again, so it stays open (a resubmit of the same sha reuses it); {none_linked}",
+            err=True,
+        )
+    else:
+        api.typer.echo(
+            f"  written: review gate {names} for {sha}, resolved again — no open review gate "
+            f"is left; {none_linked}",
+            err=True,
+        )

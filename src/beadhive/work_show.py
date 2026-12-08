@@ -33,7 +33,7 @@ def show_payload(cfg, entry, bead: str, branch: str, main) -> dict:
     returns an empty commits list and base string when the branch or integration base cannot be
     resolved.
     """
-    integration = worktree.integration_base(entry, bead, config.integration_branch(cfg, entry))
+    integration = worktree.measuring_base(cfg, entry, bead)
     base = worktree.base_of(entry, branch, integration)
     rows = flag_rows(worktree.commit_rows(entry, base, branch)) if base else []
     payload = {
@@ -193,7 +193,7 @@ def show(
     if json_out:
         typer.echo(json.dumps(show_payload(cfg, entry, bead, branch, main)))
         return
-    integration = worktree.integration_base(entry, bead, config.integration_branch(cfg, entry))
+    integration = worktree.measuring_base(cfg, entry, bead)
     base = worktree.base_of(entry, branch, integration)
     rows = flag_rows(worktree.commit_rows(entry, base, branch)) if base else []
     policy = (
@@ -204,7 +204,7 @@ def show(
             branch,
             base,
             config.max_commits(cfg, entry),
-            integration,
+            worktree.integration_base(entry, bead, config.integration_branch(cfg, entry)),
         )
         if base and branch.startswith(f"{worktree._BEAD_PREFIX}epic/")
         else None
@@ -249,7 +249,7 @@ def _legacy_review(
     cfg = config.load()
     entry, main, _target, bead_branch = worktree.locate(cfg, hive, bead)
     mol_branch = f"{worktree._BEAD_PREFIX}epic/{bead}"
-    integration = worktree.integration_base(entry, bead, config.integration_branch(cfg, entry))
+    integration = worktree.measuring_base(cfg, entry, bead)
     # A batch member's work lives on the ONE shared wt/batch/<group> branch, never on the
     # never-advanced wt/bead/issue/<id> `locate` resolves above — the same redirect
     # work_group.py's submit_group/merge_group (and work._batch_worktree for resume/check)
@@ -299,7 +299,7 @@ def _legacy_review(
                     branch,
                     base,
                     config.max_commits(cfg, entry),
-                    integration,
+                    worktree.integration_base(entry, bead, config.integration_branch(cfg, entry)),
                 )
                 if molecule
                 else None

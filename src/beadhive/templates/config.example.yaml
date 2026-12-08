@@ -320,6 +320,12 @@ worktrees:
 #                                  # single-host or forwarded hives: other hosts may see an
 #                                  # assignment 5-10 min late (docs/CONFIGURATION.md)
 #   integration_branch: "main"     # base the bead branch merges back to / is measured against
+#   integration:
+#     mode: local                  # local | shared. shared, under the open write policy only,
+#                                  # lets a non-writer frame check/submit/merge/finish (warns
+#                                  # with the merge risk); inert under any other policy. A
+#                                  # host.yaml value may only tighten it (docs/CONFIGURATION.md)
+#     max_retries: 3               # shared mode: lost push races merge/finish retry (0 = none)
 #   max_commits: 10                # submit rejects a branch with more commits than this over base
 #   enforce_signing: false         # true: merge refuses a branch unless EVERY commit in the range
 #                                  # verifies as trusted (`git log --format=%G?` = G), naming the

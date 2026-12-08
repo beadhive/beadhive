@@ -105,6 +105,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_work_queue.py",
         "tests/test_work_reads.py",
         "tests/test_work_review_shell.py",
+        "tests/test_work_review_route.py",
     ),
     "beadhive-core": (
         "tests/test_beads_routing.py",
@@ -116,6 +117,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_work_queue.py",
         "tests/test_work_reads.py",
         "tests/test_work_review_shell.py",
+        "tests/test_work_review_route.py",
     ),
     # Root tests that compose the HQ storage port (bh-wnhkn scaffold; bh-xxkf7.7 registration).
     "beadhive-hq-storage": (

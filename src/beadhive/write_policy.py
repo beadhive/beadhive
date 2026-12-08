@@ -12,7 +12,9 @@ bh-sxhnq. What a host that is not a hive's writer may do with bead writes:
   replica's own Dolt data (its ``bh_local_ident`` carries ``role = 'branch'`` so the in-data
   guard accepts it) and is published only to the frame-private ref ``refs/dolt/frame/<id>``,
   never ``main`` (:mod:`beadhive.write_policy_publish`); the writer merges it (bh-sfp9o.5).
-  Only :data:`OPEN_OPERATIONS` are allowed. Child create is refused until
+  Only :data:`OPEN_OPERATIONS` are allowed, and :data:`SHARED_OPERATIONS` (the review gate and
+  commit linkage) when the hive also runs ``work.integration.mode: shared`` and another frame
+  holds it (bh-vx6qni.4). Child create is refused until
   gastownhall/beads#4796 gives frame-scoped child ids — a correctness limit no profile lifts —
   and top-level create is refused until the ``bh-xwy5x`` decision confirms hash ids merge
   cleanly. Every such write prints one **readiness warning** per command and appends a counted
@@ -72,6 +74,23 @@ OPEN_OPERATIONS: tuple[str, ...] = (
     "claim",
     "close",
 )
+
+#: What ``work.integration.mode: shared`` adds to :data:`OPEN_OPERATIONS` for a non-writer
+#: (bh-vx6qni.4): the review-gate and commit-linkage writes ``bh work submit``, ``approve`` /
+#: ``bounce`` and ``merge`` make, and only those. ``review-gate``: ``bd gate create --blocks
+#: <bead>`` with the submit's review reason (``bh:review <sha>``), on a hive with hash ids
+#: (:data:`ID_MODE_KEY`, ``bh-xwy5x`` condition 1); ``gate-resolve``: ``bd gate resolve``;
+#: ``commit-linkage``: ``bd update --set-metadata`` of :data:`COMMIT_LINKAGE_KEYS` and nothing
+#: else. Allowed only while another frame holds the hive (:attr:`OffPrimary.held_elsewhere`): a
+#: missing or released lease refuses, as for the guard's shared allow (bh-ktyvw6).
+SHARED_OPERATIONS: tuple[str, ...] = ("review-gate", "gate-resolve", "commit-linkage")
+#: The :data:`SHARED_OPERATIONS` whose bd write allocates a top-level id (the gate bead).
+ALLOCATES_IDS = frozenset({"review-gate"})
+#: The metadata keys the lifecycle writes as commit linkage (``beadhive.git_linkage``).
+COMMIT_LINKAGE_KEYS: tuple[str, ...] = ("git.commits",)
+#: bd's id allocation mode; ``counter`` ids collide across replicas (``bh-xwy5x``).
+ID_MODE_KEY = "issue_id_mode"
+COUNTER_IDS = "counter"
 
 #: ``hive.readiness_window`` when unset or unreadable: 7 days.
 DEFAULT_WINDOW_S = 7 * 86400
@@ -323,6 +342,12 @@ class OffPrimary:
     #: Decided from the in-data ``bh_writer`` (cut over) or the host lease (legacy).
     cut_over: bool
 
+    @property
+    def held_elsewhere(self) -> bool:
+        """Another frame holds the hive: ``bh_writer`` or the lease names a frame that is not
+        this one. ``False`` for a released lease (a tombstone names nobody)."""
+        return bool(self.writer) and self.writer != self.this_frame
+
 
 def off_primary(*, cfg=None, hive_dir=None, hive: str = "") -> OffPrimary | None:
     """``None`` when this host is the hive's writer, or no writer is configured at all (a
@@ -352,6 +377,9 @@ class OpenWrite:
     where: OffPrimary
     #: The entry's ``hive`` section, for the per-hive readiness switch.
     entry: Mapping | None = None
+    #: Allowed only because the hive runs ``work.integration.mode: shared`` (``execute`` or a
+    #: git ``publish`` off the writer, bh-ktyvw6): the warning names the accepted merge risk.
+    shared: bool = False
 
 
 def open_write(hive_dir, cfg=None) -> OpenWrite | None:
@@ -373,6 +401,56 @@ def open_write(hive_dir, cfg=None) -> OpenWrite | None:
         return None
     where = off_primary(cfg=cfg, hive_dir=Path(hive_dir))
     return OpenWrite(policy, where, entry) if where is not None else None
+
+
+def shared_mode(write: OpenWrite, cfg=None) -> bool:
+    """Whether `write`'s hive runs ``work.integration.mode: shared`` under its ``open`` policy
+    (:mod:`beadhive.integration_mode`), so :data:`SHARED_OPERATIONS` are allowed too. ``False``
+    when the mode cannot be resolved: ``local``, refused as before."""
+    return _shared_active(write.policy, write.entry, cfg)
+
+
+def _shared_active(policy: EffectivePolicy, entry, cfg=None) -> bool:
+    try:
+        mode = importlib.import_module("beadhive.integration_mode").for_entry(
+            entry or {}, cfg=_safe_cfg() if cfg is None else cfg
+        )
+    except Exception:  # noqa: BLE001 - an unresolvable mode is local
+        return False
+    return mode.active(policy)
+
+
+def runs_shared(hive_dir, cfg=None) -> bool:
+    """Whether the hive at `hive_dir` runs ``open`` + ``work.integration.mode: shared`` here,
+    whichever frame writes it: the only hives on which a transition can have been recorded as a
+    comment event (:func:`records_state_as_comment`), so the only ones whose event readers read
+    comments too. ``False`` when the hive or its policy cannot be resolved."""
+    try:
+        cfg = _config().load() if cfg is None else cfg
+        entry = importlib.import_module("beadhive.registry").entry_for_dir(cfg, Path(hive_dir))
+        if not entry or not entry.get("prefix"):
+            return False
+        policy = for_entry(entry, cfg=cfg, hive_dir=hive_dir)
+    except Exception:  # noqa: BLE001 - unresolvable: no comment events to read
+        return False
+    return policy.open and _shared_active(policy, entry, cfg)
+
+
+def records_state_as_comment(hive_dir, cfg=None) -> bool:
+    """Whether a state transition on `hive_dir` is recorded as a label swap plus a comment
+    event instead of ``bd set-state`` (bh-vx6qni.4, amendment 1): this host is not the hive's
+    writer, the hive runs ``open`` + ``work.integration.mode: shared``, and another frame holds
+    it. ``bd set-state`` writes its event as a child event bead, a child create no replica may
+    make (gastownhall/beads#4796); the label and the comment are allowed :data:`OPEN_OPERATIONS`.
+
+    ``False`` everywhere else (a writer, another mode or policy, a missing or released lease, a
+    fence that cannot be read): set-state exactly as before, whose write the open decision then
+    allows or refuses as it always has."""
+    try:
+        write = open_write(hive_dir, cfg)
+    except Exception:  # noqa: BLE001 - an unreadable fence: set-state, refused by the guard
+        return False
+    return write is not None and write.where.held_elsewhere and shared_mode(write, cfg)
 
 
 # ---- the allowed operations -----------------------------------------------------------------
@@ -451,6 +529,61 @@ def _flag_value(args: list[str], flag: str) -> str | None:
     return None
 
 
+def _flag_values(args: list[str], flag: str) -> list[str]:
+    """Every value `flag` is given (``--flag v`` and ``--flag=v``), in order."""
+    out = []
+    for index, token in enumerate(args):
+        if token == flag and index + 1 < len(args):
+            out.append(args[index + 1])
+        elif token.startswith(flag + "="):
+            out.append(token.split("=", 1)[1])
+    return out
+
+
+def _is_review_reason(reason: str | None) -> bool:
+    """The submit's review-gate reason (``bh:review <sha>``): the one selector the lifecycle
+    verbs share (:func:`beadhive.work_logic.is_review_gate_desc`)."""
+    if not reason:
+        return False
+    work_logic = importlib.import_module("beadhive.work_logic")
+    return work_logic.is_review_gate_desc(f"reason: {reason}")
+
+
+def _classify_gate(args: list[str], sub: str) -> Operation:
+    """``bd gate create`` of a review gate, ``bd gate resolve``, or ``other``."""
+    if sub == "resolve":
+        return Operation("gate-resolve", "bd gate resolve")
+    if sub == "create" and _flag_value(args, "--blocks"):
+        if _is_review_reason(_flag_value(args, "--reason")):
+            return Operation("review-gate", "bd gate create")
+    return Operation("other", f"bd gate {sub}".rstrip())
+
+
+def _classify_update(args: list[str]) -> Operation:
+    kinds = []
+    for flag in _flag_names(args):
+        if flag in _NEUTRAL_FLAGS:
+            continue
+        if flag == "--set-metadata":
+            kinds.append("commit-linkage")
+            continue
+        kind = _UPDATE_FLAGS.get(flag)
+        if kind is None:
+            return Operation("other", f"bd update {flag}")
+        kinds.append(kind)
+    if "commit-linkage" not in kinds:
+        return Operation(kinds[0] if kinds else "status")
+    # Commit linkage only: the linkage keys, and no other field in the same update.
+    detail = "bd update --set-metadata"
+    keys = [value.split("=", 1)[0] for value in _flag_values(args, "--set-metadata")]
+    other = next((key for key in keys if key not in COMMIT_LINKAGE_KEYS), None)
+    if other is not None or not keys:
+        return Operation("other", f"{detail} {other or ''}".rstrip())
+    if set(kinds) != {"commit-linkage"}:
+        return Operation("other", f"{detail} with other fields")
+    return Operation("commit-linkage", detail)
+
+
 def _is_child_id(value: str | None) -> bool:
     """``<epic>.N``: a dotted id whose last segment is a number."""
     if not value or "." not in value:
@@ -459,8 +592,9 @@ def _is_child_id(value: str | None) -> bool:
 
 
 def classify(args) -> Operation:
-    """The :data:`OPEN_OPERATIONS` kind of a bd invocation, ``create`` / ``child-create`` for
-    the two creates, or ``other`` with the verb or flag that falls outside the list."""
+    """The :data:`OPEN_OPERATIONS` (or :data:`SHARED_OPERATIONS`) kind of a bd invocation,
+    ``create`` / ``child-create`` for the two creates, or ``other`` with the verb or flag that
+    falls outside both lists."""
     args = list(args or [])
     positionals = _positionals(args)
     verb = positionals[0] if positionals else ""
@@ -484,15 +618,9 @@ def classify(args) -> Operation:
     if verb == "link" or (verb == "dep" and sub in ("add", "remove", "rm")):
         return Operation("dependency")
     if verb == "update":
-        kinds = []
-        for flag in _flag_names(args):
-            if flag in _NEUTRAL_FLAGS:
-                continue
-            kind = _UPDATE_FLAGS.get(flag)
-            if kind is None:
-                return Operation("other", f"bd update {flag}")
-            kinds.append(kind)
-        return Operation(kinds[0] if kinds else "status")
+        return _classify_update(args)
+    if verb == "gate":
+        return _classify_gate(args, sub)
     return Operation("other", f"bd {' '.join(positionals[:2]) or shlex.join(args[:2])}")
 
 
@@ -503,16 +631,29 @@ def _bh() -> str:
         return "bh"
 
 
-def open_refusal(args, where: OffPrimary) -> str:
-    """``""`` when `args` is allowed off the primary under ``open``, else the refusal."""
+def open_refusal(args, where: OffPrimary, *, shared: bool = False) -> str:
+    """``""`` when `args` is allowed off the primary under ``open``, else the refusal.
+
+    `shared`: the hive runs ``work.integration.mode: shared`` (:func:`shared_mode`), which also
+    allows :data:`SHARED_OPERATIONS` — only while another frame holds the hive
+    (:attr:`OffPrimary.held_elsewhere`). Without it they are refused exactly as before."""
     operation = classify(args)
     if operation.kind in OPEN_OPERATIONS:
+        return ""
+    if operation.kind in SHARED_OPERATIONS and shared and where.held_elsewhere:
         return ""
     head = f"✗ {where.prefix}: write policy open, and this host is not the hive's writer"
     tail = (
         f"  Run it on the writer frame {where.writer or '?'}, where it is not limited.\n"
         f"  Which layer refused and the one command that fixes it: {_bh()} hq why {where.prefix}"
     )
+    if operation.kind in SHARED_OPERATIONS and shared:
+        return (
+            f"{head}: `{operation.detail}` is allowed off the writer under "
+            "work.integration.mode shared only while another frame holds the hive, and its "
+            "lease is missing or released.\n"
+            f"  A writer frame adopts it first ({_bh()} host lease adopt {where.prefix}).\n{tail}"
+        )
     if operation.kind == "child-create":
         return (
             f"{head}: child create (<epic>.N) is refused.\n"
@@ -532,12 +673,36 @@ def open_refusal(args, where: OffPrimary) -> str:
     )
 
 
+def counter_id_refusal(args, where: OffPrimary, id_mode: str | None) -> str:
+    """``""`` when a replica may allocate the top-level id `args` creates (a review gate's)
+    under `id_mode`, the hive's ``issue_id_mode`` (``None``:
+    unreadable), else the refusal. Only hash ids merge cleanly across replicas; ``counter`` ids
+    collide on every concurrent create (``bh-xwy5x`` condition 1). An unreadable mode refuses:
+    the id cannot be shown to be replica-safe."""
+    if id_mode is not None and id_mode.strip().lower() != COUNTER_IDS:
+        return ""
+    why = (
+        f"the hive's {ID_MODE_KEY} is {COUNTER_IDS}, and counter ids collide across replicas"
+        if id_mode is not None
+        else f"the hive's {ID_MODE_KEY} cannot be read, so the new bead's id cannot be shown "
+        "to be a replica-safe hash id"
+    )
+    return (
+        f"✗ {where.prefix}: write policy open, and this host is not the hive's writer: "
+        f"`{classify(args).detail}` is refused because {why} ({CREATE_DECISION}).\n"
+        f"  Run it on the writer frame {where.writer or '?'}, where it is not limited.\n"
+        f"  Which layer refused and the one command that fixes it: {_bh()} hq why {where.prefix}"
+    )
+
+
 # =============================================================================================
 # The readiness warning
 # =============================================================================================
 
-#: Hives warned in this process: exactly one warning (and one counted event) per command.
-_warned: set[str] = set()
+#: ``(hive, shared)`` pairs warned in this process: exactly one warning (and one counted event)
+#: per command and kind, so a plain ``open`` warning (a claim) cannot swallow the merge-risk
+#: line of a later ``work.integration.mode: shared`` allow in the same command (bh-ktyvw6).
+_warned: set[tuple[str, bool]] = set()
 
 
 def reset_warned() -> None:
@@ -579,6 +744,20 @@ def warning_text(prefix: str, writer: str, this_frame: str) -> str:
         f"⚠ {prefix}: write policy open — this write lands on this replica's own data and is "
         f"published only to {ref}; the hive's writer frame {writer or '?'} merges it. Under "
         f"the trusted trust profile and above it would be forwarded to {writer or '?'}. "
+        "(Readiness warning, never a refusal: hive.readiness_warning: off silences it.)"
+    )
+
+
+def shared_warning_text(prefix: str, writer: str, this_frame: str, verb: str = "") -> str:
+    """The readiness warning for a command allowed only by ``work.integration.mode: shared``:
+    it names the merge risk the operator accepted by opting in (bh-ktyvw6)."""
+    mode = importlib.import_module("beadhive.integration_mode")
+    ref = FRAME_REF.format(frame=this_frame or "<frame>")
+    what = f"`{_bh()} {verb}`" if verb else "this command"
+    return (
+        f"⚠ {prefix}: write policy open with {mode.KEY} shared — {what} runs off the hive's "
+        f"writer frame {writer or '?'}. Accepted merge risk: {mode.MERGE_RISK}. Bead data is "
+        f"still published only to {ref}, and the writer merges it into main. "
         "(Readiness warning, never a refusal: hive.readiness_warning: off silences it.)"
     )
 
@@ -630,29 +809,34 @@ def readiness(
     echo: Callable[[str], None] | None = None,
 ) -> bool:
     """Print the readiness warning for `write` and count it — once per hive per process
-    (command). Returns whether this call was the one that counted. The warning is suppressed
+    (command), and once more for the ``work.integration.mode: shared`` merge-risk warning
+    (`write.shared`). Returns whether this call was the one that counted. The warning is suppressed
     by ``hive.readiness_warning: off``; the event is counted either way, so ``bh doctor`` still
     measures how much the fleet relies on ``open``."""
     where = write.where
-    if where.prefix in _warned:
+    key = (where.prefix, bool(write.shared))
+    if key in _warned:
         return False
-    _warned.add(where.prefix)
+    _warned.add(key)
     cfg = cfg if cfg is not None else _safe_cfg()
     enabled = readiness_enabled(write.entry, cfg)
     if enabled:
-        text = warning_text(where.prefix, where.writer, where.this_frame)
+        if write.shared:
+            text = shared_warning_text(where.prefix, where.writer, where.this_frame, verb)
+        else:
+            text = warning_text(where.prefix, where.writer, where.this_frame)
         (echo or _stderr)(text)
-    record_event(
-        {
-            "at": now(),
-            "hive": where.prefix,
-            "writer": where.writer,
-            "frame": where.this_frame,
-            "verb": verb,
-            "warned": enabled,
-        },
-        window_s=readiness_window_s(cfg),
-    )
+    event = {
+        "at": now(),
+        "hive": where.prefix,
+        "writer": where.writer,
+        "frame": where.this_frame,
+        "verb": verb,
+        "warned": enabled,
+    }
+    if write.shared:
+        event["integration"] = "shared"
+    record_event(event, window_s=readiness_window_s(cfg))
     return True
 
 
@@ -668,9 +852,14 @@ def _safe_cfg():
 
 
 def readiness_counts(
-    window_s: int, *, now: Callable[[], float] = time.time, path: Path | None = None
+    window_s: int,
+    *,
+    now: Callable[[], float] = time.time,
+    path: Path | None = None,
+    shared_only: bool = False,
 ) -> dict[str, int]:
-    """Readiness events per hive in the last `window_s` seconds."""
+    """Readiness events per hive in the last `window_s` seconds (`shared_only`: only those
+    counted for a command ``work.integration.mode: shared`` allowed)."""
     path = path or _events_path()
     if path is None:
         return {}
@@ -678,6 +867,8 @@ def readiness_counts(
     counts: dict[str, int] = {}
     for event in _read_events(path):
         if float(event.get("at") or 0) < cutoff:
+            continue
+        if shared_only and event.get("integration") != "shared":
             continue
         hive = str(event.get("hive") or "")
         if hive:
@@ -760,6 +951,7 @@ def doctor_data(
     hive_dir: Callable[[Mapping], Path | None] | None = None,
     frame_state: Path | None = None,
     sync_state: Path | None = None,
+    double_claims: Path | None = None,
 ) -> dict:
     """The doctor section: the effective write policy per hive, its readiness warnings over
     ``hive.readiness_window``, — under every profile that forwards — any forwarder login
@@ -769,6 +961,11 @@ def doctor_data(
     profile = trust_profile(host) if profile is None else profile
     window = readiness_window_s(cfg)
     counts = readiness_counts(window, now=now, path=events)
+    shared_counts = readiness_counts(window, now=now, path=events, shared_only=True)
+    double = importlib.import_module("beadhive.double_claims").counts(
+        window, now=now, path=double_claims
+    )
+    integration_mode = importlib.import_module("beadhive.integration_mode")
     locate = hive_dir or _hive_dir_on_disk
     hives = []
     for entry in (cfg.get("managed_repos") if isinstance(cfg, Mapping) else None) or []:
@@ -783,15 +980,23 @@ def doctor_data(
             forwarding_configured=forwarding_configured(cfg, locate(entry)),
             hive=prefix,
         )
+        mode = integration_mode.for_entry(entry, cfg=cfg, profile=profile, host=host)
         hives.append(
             {
                 **policy.as_dict(),
                 "readiness_warnings": counts.get(prefix, 0),
                 "readiness_warning": readiness_enabled(entry, cfg),
+                "double_claims": double.get(prefix, 0),
+                "integration_mode": {
+                    **mode.as_dict(policy),
+                    "readiness_warnings": shared_counts.get(prefix, 0),
+                },
             }
         )
     logins = forwarder_login_problems(cfg) if profile.name != "open" else []
-    refused = any(item["refused_overrides"] for item in hives)
+    refused = any(
+        item["refused_overrides"] or item["integration_mode"]["refused_overrides"] for item in hives
+    )
     frame_merges = importlib.import_module("beadhive.frame_merge").doctor_data(path=frame_state)
     sync = sync_doctor_data(cfg, path=sync_state)
     return {
@@ -847,6 +1052,25 @@ def _hive_dir_on_disk(entry: Mapping) -> Path | None:
     return path if path.exists() else None
 
 
+def _integration_mode_lines(mode: Mapping, window: str) -> list[str]:
+    """The ``work.integration.mode`` line under a hive (bh-ktyvw6): the effective mode, whether
+    it is inert (``shared`` under a policy other than ``open``), its counted warnings, refusals."""
+    if not mode:
+        return []
+    tail = ""
+    if mode.get("active"):
+        count = int(mode.get("readiness_warnings") or 0)
+        tail = (
+            " · execute and publish (work submit, merge, finish) run off the writer; "
+            f"{count} merge-risk warning(s) in {window}"
+        )
+    elif mode.get("inert"):
+        tail = " · changes no decision"
+    lines = [f"      work.integration.mode {mode.get('line', mode.get('mode'))}{tail}"]
+    lines += [f"      refused: {message}" for message in mode.get("refused_overrides", ())]
+    return lines
+
+
 def doctor_lines(data: Mapping) -> list[str]:
     """The text render of :func:`doctor_data`, one line per hive."""
     window = data.get("window", "7d")
@@ -867,6 +1091,12 @@ def doctor_lines(data: Mapping) -> list[str]:
                 tail += " (console warning off)"
         lines.append(f"  {glyph} {item['hive']}: {item['line']}{tail}")
         lines += [f"      refused: {message}" for message in item.get("refused_overrides", ())]
+        if item.get("double_claims"):
+            lines.append(
+                f"      {item['double_claims']} double claim(s) in {window}: a bead claimed by "
+                "more than one frame (see the bead comment)"
+            )
+        lines += _integration_mode_lines(item.get("integration_mode") or {}, window)
     lines += [
         f"  ✗ forwarder login not per-frame and pinned — {problem}"
         for problem in data.get("forwarder_logins", ())

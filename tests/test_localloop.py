@@ -996,6 +996,37 @@ async def test_closed_bounce_history_reaches_the_loop_breaker(tmp_path, fakebd):
 
 
 @async_test
+async def test_comment_recorded_bounces_reach_the_loop_breaker_too(tmp_path, fakebd, monkeypatch):
+    """bh-vx6qni.4: off the writer under open + shared a bounce is a label swap plus a comment
+    event, never an event bead; on such a hive the loop reads the comment events beside the
+    event beads, so one bead-recorded and one comment-recorded bounce trip the same limit."""
+    from beadhive import work_metrics, write_policy
+
+    bounce = {"issue_type": "event", "status": "closed", "title": "review -> changes-requested"}
+    fakebd(
+        FakeBd(
+            children=[_child("b1", status="in_progress", labels=["review:changes-requested"])],
+            events={"b1": [{**bounce, "id": "b1.e1"}]},
+        )
+    )
+    comment = {**bounce, "id": "b1#comment-c1", "source": "comment"}
+    seen: list[tuple[str, bool]] = []
+    monkeypatch.setattr(write_policy, "runs_shared", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        work_metrics,
+        "comment_events",
+        lambda bead, cwd, *, shared=None: seen.append((bead, shared)) or [comment],
+    )
+
+    molecule = _loop(tmp_path).load_molecule(budget=1)
+    verdict = work_next.decide(molecule)
+
+    assert seen == [("b1", True)]
+    assert [e["id"] for e in molecule.events["b1"]] == ["b1#comment-c1", "b1.e1"]
+    assert (verdict.action, verdict.reason) == ("escalate", "repeated_changes_requested")
+
+
+@async_test
 async def test_molecule_filters_detached_prefix_rows_but_keeps_historical_events(tmp_path, fakebd):
     event = {"id": "b1.event", "issue_type": "event", "status": "closed"}
     fakebd(

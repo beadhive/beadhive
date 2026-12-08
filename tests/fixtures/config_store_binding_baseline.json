@@ -1464,6 +1464,10 @@
               "name": "crew/workspace",
               "sign": false
             },
+            "integration": {
+              "max_retries": 3,
+              "mode": "local"
+            },
             "integration_branch": "main",
             "junk_globs": [
               ".beads/backup/**",

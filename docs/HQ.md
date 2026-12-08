@@ -1062,7 +1062,22 @@ forwarder configured on this host (no forward marker, no `host.forward` endpoint
   `bh bd` passthrough asks that eligibility only, never the hive lease, so a non-writer authors
   and claims on its own replica there. `bh work`'s own open allow and its in-process claim
   recheck still ask the hive lease as well, so on a frame that does not hold it those verbs are
-  refused (`current_hive_lease_holder`) for now.
+  refused (`current_hive_lease_holder`) for now, unless the hive runs shared integration.
+  With [`work.integration.mode: shared`](CONFIGURATION.md#work-integration-mode) (opt-in, per
+  hive) a non-writer frame also holds `execute` and `publish`, so `bh work next`, `loop`,
+  `submit`, `merge` and `finish` pass the guard (`bh work check` asks no capability), each
+  warning once with the accepted merge risk. Under `shared`, `bh work`'s open allow and its
+  in-process rechecks (a claim, `next`'s claim, the loop's lease renewal) ask this frame's
+  eligibility only, never a hive lease held by another frame, for every capability the frame
+  holds; a hive with no lease at all still refuses. `publish` off the writer covers those git
+  verbs only: a direct `bd dolt push` and the intake outbox stay with the writer (a merge off the
+  writer drafts no intake merge milestone), and `push_state` publishes only to
+  `refs/dolt/frame/<id>`. Under any other policy
+  the key is inert (`bh doctor` and `bh hq why` say so). `merge` and `finish` then publish the
+  integration branch with a lease push onto the freshly fetched tip, retrying a lost race up to
+  `work.integration.max_retries` ([the shared land](CONFIGURATION.md#work-integration-shared-land));
+  see the
+  [2026-12-05 amendment](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives).
 - bh runs bd against the replica's own data. On a cut-over hive the replica's node-local
   `bh_local_ident` is switched to `role = 'branch'`, which the in-data guard accepts on its own
   `main`, and back to `replica` when the hive leaves `open`.
@@ -1077,6 +1092,9 @@ forwarder configured on this host (no forward marker, no `host.forward` endpoint
   the replica's `main` only to `refs/dolt/frame/<id>`, through a Dolt remote `frame-<id>` on
   the same Git remote with its own data ref. The hive's `main` is never pushed; the writer
   merges the ref (see "Merging frame refs" below).
+
+The operator guide, the accepted merge risk and the rollout runbook for enabling `open` plus
+`shared` on a hive are in [MULTI-WRITER.md](MULTI-WRITER.md).
 
 **Merging frame refs** (`bh-sfp9o.5`). The writer merges each
 `refs/dolt/frame/<id>` into its local `main` and never passes `--strategy`, because
@@ -1093,10 +1111,14 @@ bh hive frames resolve <hive> --frame <id> --bead <bead> --take main|frame
   `bh: merge frame/<id> …`, made in one SQL session that re-stamps the frame's write marks at
   the live epoch (the subject the fence audit sanctions). A merge that does not land as exactly
   that commit is rolled back to the pre-merge `main`.
-- A ref with any conflict is held unmerged, and its rows are recorded: the table, the bead, and
-  both sides' values for the columns that differ. Two frames claiming one bead is reported as a
-  **double claim** naming both holders. A held ref never stops the other frames' refs, and no
-  verb waits on it.
+- A row the frame and `main` both changed in different cells (the frame linked commits, the
+  writer re-prioritised the bead) is not a conflict: it takes the frame's cells, keeps `main`'s
+  and the later `updated_at`, and is listed under `cell_merged` (bh-vx6qni.4). Only the
+  bookkeeping cells every bd write moves (`updated_at`, `row_lock`) may differ on both sides.
+- A ref with any other conflict is held unmerged, and its rows are recorded: the table, the
+  bead, and both sides' values for the columns that differ. Two frames claiming one bead is
+  reported as a **double claim** naming both holders. A held ref never stops the other frames'
+  refs, and no verb waits on it.
 - `resolve` takes `main`'s side (keep main's rows) or the frame's side for one recorded bead;
   without `--take` it is refused, so nothing is resolved by default. Once every recorded bead of
   that frame has a side, the merge completes with those sides; until then the sides are kept
@@ -1114,6 +1136,13 @@ bh hive frames resolve <hive> --frame <id> --bead <bead> --take main|frame
   layer without refusing. The `hive.sync` loop (`bh-midl0`) calls the same merge
   (`frame_merge.after_pull`) when auto-pull runs on the writer.
 - The merge lands on the writer's local `main`; the writer's managed push publishes it.
+
+**The accepted risk.** An `open` hive with `work.integration.mode: shared` accepts textual and
+semantic merge conflicts, lost push races and double claims between frames (a double claim is
+warned at claim time where visible and reported by the frame-ref merge, never refused). Keep
+concurrent beads on separate modules with `path:` and `component:` labels; the claim-time overlap
+warning reads them through `docs/design/module-inventory-v1.json`. See
+[MULTI-WRITER.md](MULTI-WRITER.md#the-accepted-risk).
 
 **Readiness warning.** Every non-primary write under `open` prints exactly one warning per
 command, naming the hive and its writer frame and saying that under the `trusted` profile and
@@ -1292,6 +1321,8 @@ the copy.
 - [HUB](HUB.md) — the derived per-host cross-hive aggregate, and its contract.
 - [CONFIGURATION — Fleet + host config](CONFIGURATION.md#fleet-host) — how `fleet.yaml` merges
   with a host's own config, the override allowlist, `--scope`, and the flat-config migration.
+- [MULTI-WRITER](MULTI-WRITER.md) — opting a hive into `open` plus shared integration: the accepted
+  merge risk, keeping concurrent beads on separate modules, the rollout runbook and rollback.
 - [CONTROL-PLANE](CONTROL-PLANE.md) — `bh hub intake`, the fleet-wide untriaged-intake inbox.
 - [HQ lifecycle port](design/hq-lifecycle-port.md) — every place bh opens the HQ SQL server,
   and the port (liveness, admission, reads, operator publication) that maps each one onto an

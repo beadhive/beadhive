@@ -350,7 +350,13 @@ work:
   landing: local                 # how merge/finish land on the SHARED integration branch:
                                  # local (--no-ff merge, default) | pr (push + GitHub PR;
                                  # PR-only-main repos — see "PR-governed landing" below)
-  push_remote: origin            # remote branch pushes target (submit's gh:* publish + landing: pr)
+  push_remote: origin            # remote branch pushes target (submit's gh:* publish + landing: pr);
+                                 # also the remote a shared land fetches from and pushes to
+                                 # (never `upstream` there)
+  integration:
+    mode: local                  # local (default) | shared: opt-in multi-writer landing, honoured
+                                 # only under the `open` write policy (see "Multi-writer hives")
+    max_retries: 3               # shared land: retries after a lost push race
   state_push: sync               # sync | background: where assign/submit push bead state.
                                  # background commits inline and pushes in a detached child;
                                  # for single-host or forwarded hives: other hosts may see an
@@ -1256,6 +1262,34 @@ leaving `push-main` unset simply keeps today's behaviour.
 runs the full gate (~371s here) inside the push, holding a connection git opened before the hook
 started — so push `main` with `just push` (`scripts/push-main.sh`), which sets
 `ServerAliveInterval` and verifies the remote actually moved (bh-53o8f).
+
+## Multi-writer hives — `work.integration.mode: shared` {#multi-writer}
+
+A hive that opts in (`hive.write_policy: open` plus `work.integration.mode: shared`, both off by
+default) lets every eligible frame run `submit`, `merge` and `finish`, not only the writer. The
+operator guide, the accepted risk and the rollout runbook are in
+[MULTI-WRITER.md](MULTI-WRITER.md); the key reference is
+[`work.integration.mode`](CONFIGURATION.md#work-integration-mode). What changes in this document's
+verbs while the mode is active:
+
+- **Worktrees** (`claim`, `assign`, `resume`, container refresh) fork from a freshly fetched
+  `<push_remote>/<integration_branch>`; a failed fetch refuses.
+- **`merge` and `finish`** land by fetch, `--no-ff` merge onto the fetched tip, the configured
+  validation, a secret scan, then a `--force-with-lease` push; a lost race refetches and retries up
+  to `work.integration.max_retries` (default `3`), and a textual conflict bounces the bead. The bead
+  closes only after the push lands ([the shared land](CONFIGURATION.md#work-integration-shared-land)).
+- **`finish`** asks the `publish` capability like `merge --molecule`; **`check`** asks none.
+- **Measuring verbs** (`submit`'s history budget, `show`, `refine`, the claim preview) measure
+  against `<push_remote>/<integration_branch>`, not the local branch.
+- **`claim`** warns when another frame's in-progress claim shares a module with this bead's
+  `path:` / `component:` labels (never a refusal), and a double claim found by the writer's
+  frame-ref merge is reported on the bead and counted by `bh doctor`. Label every bead so the
+  warning can see it.
+- **Review state** off the writer is a `review:*` label swap plus a comment event, and review
+  gates carry hash ids.
+
+The accepted risk is merge conflicts and double claims; see
+[the accepted risk](MULTI-WRITER.md#the-accepted-risk) for what the gates catch and the known gaps.
 
 ## PR-governed landing — `work.landing: pr`
 

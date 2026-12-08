@@ -30,9 +30,10 @@ default) with three values, resolved by :func:`route`:
 
 An unknown value is refused loudly (:class:`BeadsRouteConfigInvalid`, exit 2), never defaulted.
 
-``approve`` / ``bounce`` (:mod:`beadhive.work_review`, bh-bwnys.1) are deliberately NOT routed
-through here: they have no CLI-compatibility implementation to fall back to and fail closed when no
-service is running.
+``approve`` / ``bounce`` (:mod:`beadhive.work_review`, bh-bwnys.1) join the cohort
+(bh-vx6qni.6): :func:`route` selects their session there too (``CliReviewSession`` is their ``bd``
+route), so the default ``api`` still fails closed with no service and a hive that opts in runs
+them through ``bd``.
 
 ``beadhive_core`` is resolved lazily by name — ``src/beadhive`` never imports a workspace package
 statically (``scripts/check_package_imports.py``).

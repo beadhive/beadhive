@@ -183,3 +183,50 @@ def test_frame_refs_merge_without_strategy_and_conflicts_wait_for_the_operator(t
             "d": frame_merge.Status.UP_TO_DATE,
             "e": frame_merge.Status.CONFLICT,
         }
+
+
+def test_a_double_claim_found_by_the_merge_is_commented_once_and_counted_once(
+    tmp_path, monkeypatch
+):
+    """bh-s295ru: the real ``bd_commenter`` on the bh-eybn7 fixture's writer store, the ledger
+    under a tmp BH_HOME. Every bd call runs against the cluster's scratch store: the process
+    takes frame ``a``'s HOME / DOLT_ROOT_PATH / PATH and runs in ``a``'s tmp checkout."""
+    from beadhive import double_claims
+
+    names = ("a", "b", "c")
+    with Cluster(tmp_path / "cluster", [(n, BD_EMBEDDED) for n in names]) as cluster:
+        a, b, c = (cluster[n] for n in names)
+        for key, value in a.env.items():
+            monkeypatch.setenv(key, value)
+        bh_home = tmp_path / "bh-home"
+        monkeypatch.setenv("BH_HOME", str(bh_home))
+        monkeypatch.chdir(a.hive)
+        x = _create(a, "claimed twice")
+        epoch = cluster.hq.place("a").epoch
+        writer = _node(a)
+        writer.install("a", epoch)
+        writer.provision_ident("a")
+        a.push().check()
+        for frame in (b, c):
+            node = _replica(frame)
+            frame.bd("update", x, "--claim").check()
+            _publish(frame, node)
+
+        ctx = frame_merge.WriterContext(cluster.prefix, writer, "a", a.hive)
+        state = tmp_path / "state" / "frame-merge.json"
+        clock = Clock()
+        outcomes = {o.frame: o for o in frame_merge.merge_hive(ctx, now=clock, path=state)}
+        assert [claim.bead for claim in outcomes["c"].double_claims] == [x]
+
+        def notes() -> list[str]:
+            rows = writer.query(f"SELECT text FROM comments WHERE issue_id = '{x}'")
+            return [r["text"] for r in rows if "double claim" in r["text"]]
+
+        [note] = notes()
+        assert "b on main" in note and "c on refs/dolt/frame/c" in note
+        window = 7 * 86400
+        assert double_claims.counts(window, now=clock) == {cluster.prefix: 1}
+
+        frame_merge.merge_hive(ctx, now=clock, path=state)  # re-run: nothing new
+        assert len(notes()) == 1
+        assert double_claims.counts(window, now=clock) == {cluster.prefix: 1}
