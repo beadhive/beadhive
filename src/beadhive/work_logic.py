@@ -11,6 +11,7 @@ here, so callers and tests keep importing them as `ws.work.<name>`.
 
 from __future__ import annotations
 
+import importlib
 import re
 import shlex
 
@@ -1368,6 +1369,24 @@ def close_merged(bead, main, reason, data=None) -> bool:
 
 
 def record_merge_conflict(entry, branch, base, main, bead_ids, action) -> str:
+    """The conflicted-path list of :func:`record_merge_conflict_outcome` (callers whose message
+    does not depend on whether the bounce was recorded)."""
+    return record_merge_conflict_outcome(entry, branch, base, main, bead_ids, action)[0]
+
+
+def bounce_text(bead_ids, bounced, dest="review=changes-requested") -> str:
+    """The merge message's account of the bounce: it says "bounced" only when the state write
+    landed; otherwise it says the bead is still approved and names the by-hand verb."""
+    ids = ", ".join(bead_ids)
+    if bounced:
+        return f"bounced {ids} to {dest}"
+    return (
+        f"could not record the bounce, so {ids} is still approved "
+        f"(run `{config.BINARY_ALIAS} work bounce {bead_ids[0]}`)"
+    )
+
+
+def record_merge_conflict_outcome(entry, branch, base, main, bead_ids, action) -> tuple[str, bool]:
     """Escalate a merge conflict to RECORDED, ROUTABLE bd state instead of leaving the outcome
     as only an agent's printed transcript (bh-2p6w): the merger seat has no write authority to
     hand-resolve a conflict (`docs/design/roles-rbac-matrix.md` — merger is "not implement"),
@@ -1378,15 +1397,16 @@ def record_merge_conflict(entry, branch, base, main, bead_ids, action) -> str:
     note and bounces every id in `bead_ids` to `review=changes-requested` with the paths and a
     concrete resume instruction baked into the reason. Best-effort: a note/state write failure
     here must never mask (or replace) the merge failure the caller is already raising. Returns
-    the human-readable conflicted-path list for the caller's own error message."""
+    ``(conflicted-path list, every bounce recorded)`` for the caller's own error message."""
     paths, _out = worktree.merge_conflict_paths(entry, branch, base)
     where = ", ".join(paths) if paths else "unresolved (see merge output above)"
     reason = f"{action} conflict onto {base} — resolve: {where}"
+    bounced = True
     for bead in bead_ids:
         routes = bd_cli.routes(main)
         routes.issue_note(bead, f"{action} conflict: rebase onto {base} and resolve — {where}")
-        bounce_review_state(main, bead, reason)
-    return where
+        bounced = bounce_review_state(main, bead, reason) and bounced
+    return where, bounced
 
 
 def bounce_review_state(main, bead, reason, actor="") -> bool:
@@ -1397,12 +1417,15 @@ def bounce_review_state(main, bead, reason, actor="") -> bool:
     never raises (the caller is already raising the merge failure) but prints a loud `⚠` line
     saying the bead is STILL approved and must be bounced by hand. Returns whether it recorded."""
     try:
+        # The writer's `bd set-state` keeps its pre-bh-vx6qni.7 argv (no `--actor`); only the
+        # comment-event route stamps the resolved actor on the label swap and comment.
+        as_comment = importlib.import_module("beadhive.write_policy").records_state_as_comment(main)
         bd_cli.state_operations(main).set_state(
             bead,
             "review",
             "changes-requested",
             reason=reason,
-            actor=actor or identity.resolve_actor(),
+            actor=actor or (identity.resolve_actor() if as_comment else ""),
         )
     except Exception as exc:  # noqa: BLE001 - never mask the merge failure the caller raises
         typer.echo(

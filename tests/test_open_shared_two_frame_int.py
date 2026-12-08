@@ -246,6 +246,11 @@ def test_overlapping_edits_bounce_the_second_land_with_the_conflicting_paths(tmp
             assert _status(b, y) != "closed"
             # the bounce is recorded on the bead with the conflicting path
             assert "merge conflict" in _json(b, "show", y)[0]["notes"]
+            # and ends review:changes-requested through the state port (bh-aeyuyi.2); the merge
+            # output says "bounced" only because the write landed
+            labels = _json(b, "show", y)[0]["labels"]
+            assert "review:changes-requested" in labels and "review:approved" not in labels
+            assert f"bounced {y} to review=changes-requested" in bounced.output
         assert _remote_main(cluster) == landed  # nothing forced, nothing half-landed
         assert _bare(cluster, "show", "refs/heads/main:shared.txt") == "from a"
 
