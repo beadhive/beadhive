@@ -6268,6 +6268,334 @@ def test_parent_history_rejects_submitted_unapproved_nested_descendant(hive, fak
     assert any("not linked" in error for error in policy["errors"]), policy["errors"]
 
 
+def _early_main_landing(
+    hive,
+    fakebd,
+    epic,
+    kind,
+    subject=None,
+    reverse_parents=False,
+    linkage="recorded",
+    off_chain=False,
+):
+    """Land a reviewed leaf (or shared batch) on main outside the container, then refresh the epic.
+
+    Real git throughout: the reviewed branch is hand-merged onto ``main`` under its canonical
+    lifecycle subject (the interim-landing shape), the container has already diverged through a
+    lifecycle child merge, and the next claim refreshes the container from main through the
+    supported lifecycle.  Returns ``(members, bubble_sha)``; the final child is left submitted and
+    approved but not yet merged.
+
+    ``linkage`` shapes the members' append-only ``git.commits`` the way real lifecycles leave it:
+    ``recorded`` (the submitted commits + bubble), ``bubble-only`` (the production batch shape),
+    ``pre-refine`` / ``pre-rebase`` (a superseded identity recorded at an earlier submit, still a
+    real object but reachable from neither bubble parent), ``missing`` (a pruned object) and
+    ``stale-only`` (only superseded identities + bubble).  ``off_chain`` lands the bubble on a
+    side branch which main then absorbs through a second parent, so the bubble is in main but off
+    its first-parent chain.
+    """
+    fakebd.seed(epic, title="epic", issue_type="epic")
+    fakebd.states[epic] = {"kickoff": "approved"}
+    work.start(epic=epic, as_=f"disp/{epic}", hive="myrepo")
+    if kind == "bead":
+        members = [f"{epic}.1"]
+        fakebd.seed(members[0], title="early leaf", parent=epic)
+        work.claim(bead=members[0], as_="dev/early", hive="myrepo")
+        _commit(_wt_of(hive, members[0]), f"feat: {members[0]}", fname="early.txt")
+        work.submit(bead=members[0], as_="dev/early", hive="myrepo")
+        fakebd.resolve_review(members[0])
+        branch, name = f"wt/bead/issue/{members[0]}", f"bead {members[0]}"
+    else:
+        members = [f"{epic}.1", f"{epic}.2"]
+        for member in members:
+            fakebd.seed(member, title="early member", parent=epic, labels=["batch:early"])
+        work.claim(bead="", as_="", group=",".join(members), hive="myrepo")
+        _commit(_batch_wt(hive, "early"), "feat: early a", fname="early-a.txt")
+        _commit(_batch_wt(hive, "early"), "feat: early b", fname="early-b.txt")
+        work.submit(bead="", group=",".join(members), hive="myrepo")
+        fakebd.resolve_review(members[0])
+        branch, name = "wt/batch/early", "batch early"
+    # The molecule's own lifecycle work diverges the container from main.
+    _land_epic_child(hive, fakebd, epic, 9)
+    wt = _wt_of(hive, members[0]) if kind == "bead" else _batch_wt(hive, "early")
+    superseded = _supersede_tip(hive, wt, linkage)
+    message = subject or f"chore(merge): {name}"
+    prior = _git("rev-parse", "HEAD", cwd=hive.main).stdout.strip()
+    if reverse_parents:  # the work as first parent, the prior main as second
+        _git("checkout", "-q", "-B", "scratch-reversed", branch, cwd=hive.main)
+        _git("merge", "--no-ff", prior, "-m", message, cwd=hive.main)
+        reversed_tip = _git("rev-parse", "HEAD", cwd=hive.main).stdout.strip()
+        _git("checkout", "-q", "main", cwd=hive.main)
+        _git("reset", "-q", "--hard", reversed_tip, cwd=hive.main)
+    elif off_chain:
+        _git("checkout", "-q", "-B", "scratch-side", prior, cwd=hive.main)
+        _commit(hive.main, "chore: side work", fname="side.txt")
+        _git("merge", "--no-ff", branch, "-m", message, cwd=hive.main)
+        _git("checkout", "-q", "main", cwd=hive.main)
+        _commit(hive.main, "chore: main moves on", fname="main-moves.txt")
+        _git("merge", "--no-ff", "scratch-side", "-m", "chore: absorb side", cwd=hive.main)
+    else:
+        _git("merge", "--no-ff", branch, "-m", message, cwd=hive.main)
+    bubble = _git(
+        "rev-parse", "scratch-side" if off_chain else "HEAD", cwd=hive.main
+    ).stdout.strip()
+    # The child's own non-merge commits, as submit recorded them.
+    recorded = _git("rev-list", "--no-merges", branch, "--not", prior, cwd=hive.main).stdout.split()
+    if linkage == "bubble-only":
+        recorded = []
+    elif linkage == "stale-only":
+        recorded = superseded
+    else:
+        recorded = [*superseded, *recorded]
+    for member in members:
+        # Keep the commits recorded at submit; merge appends the bubble to them.
+        fakebd.beads[member].update(
+            status="closed",
+            close_reason="merged" if kind == "bead" else "merged in batch early",
+            metadata={"git.commits": json.dumps([*recorded, bubble])},
+        )
+    # A later dispatch refreshes the diverged container from main (non-ff refresh bubble).
+    later = f"{epic}.10"
+    fakebd.seed(later, title="later child", parent=epic)
+    work.claim(bead=later, as_="dev/later", hive="myrepo")
+    _commit(_wt_of(hive, later), f"feat: {later}", fname="later.txt")
+    work.submit(bead=later, as_="dev/later", hive="myrepo")
+    fakebd.resolve_review(later)
+    return members, bubble
+
+
+def _supersede_tip(hive, wt, linkage):
+    """Rewrite the reviewed tip in ``wt`` and return the superseded identity ``git.commits`` kept.
+
+    ``pre-refine`` amends the tip in place (refine folding a checkpoint); ``pre-rebase`` and
+    ``stale-only`` replay the branch onto a newer ``main`` (merge-time replay records both
+    identities); ``missing`` returns a well-formed SHA whose object does not exist.  The old
+    identities stay real objects reachable from neither parent of the bubble that later lands the
+    rewritten tip.
+    """
+    if linkage == "missing":
+        return ["0123456789abcdef0123456789abcdef01234567"]
+    if linkage not in ("pre-refine", "pre-rebase", "stale-only"):
+        return []
+    old = _git("rev-parse", "HEAD", cwd=wt).stdout.strip()
+    if linkage == "pre-refine":
+        _git("commit", "-q", "--amend", "-m", "feat: refined digest", cwd=wt)
+    else:
+        _commit(hive.main, "chore: upstream moves on", fname="upstream.txt")
+        _git("rebase", "-q", "main", cwd=wt)
+    assert _git("rev-parse", "HEAD", cwd=wt).stdout.strip() != old
+    return [old]
+
+
+def _epic_policy(capsys, epic):
+    capsys.readouterr()
+    work.show(bead=epic, view=["log"], json_out=True, hive="myrepo")
+    return json.loads(capsys.readouterr().out)["history_policy"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "linkage"),
+    [("bead", "recorded"), ("batch", "recorded"), ("bead", "pre-refine"), ("batch", "pre-rebase")],
+)
+def test_finish_accepts_leaf_or_batch_landed_on_main_before_container_refresh(
+    hive, fakebd, capsys, kind, linkage
+):
+    """A reviewed leaf/batch bubble already in main needs no second integration at finish.
+
+    Superseded identities in the append-only linkage (pre-refine, pre-rebase) must not turn the
+    proof into a false refusal.
+    """
+    epic = f"mr-early-{kind}-{linkage}"
+    members, bubble = _early_main_landing(hive, fakebd, epic, kind, linkage=linkage)
+    later = f"{epic}.10"
+    work.merge(bead=later, hive="myrepo", rm=False, molecule=False)
+    refresh = _git("log", "--merges", "--format=%s", f"wt/bead/epic/{epic}", cwd=hive.main).stdout
+    assert f"chore(merge): refresh wt/bead/epic/{epic} from main" in refresh
+
+    policy = _epic_policy(capsys, epic)
+    assert policy["valid"], policy["errors"]
+    assert policy["direct_children"] == len(members) + 2
+
+    work.submit(bead=epic, as_=f"disp/{epic}", hive="myrepo")
+    fakebd.resolve_review(epic)
+    work.finish(epic=epic, hive="myrepo")
+    assert fakebd.beads[epic]["status"] == "closed"
+    # No duplicate merge and no provenance rewrite of the early landing.
+    log = _git("log", "--format=%s", "main", cwd=hive.main).stdout.splitlines()
+    early = f"chore(merge): bead {members[0]}" if kind == "bead" else "chore(merge): batch early"
+    assert log.count(early) == 1
+    for member in members:
+        assert json.loads(fakebd.beads[member]["metadata"]["git.commits"])[-1] == bubble
+
+
+MISSING_INTEGRATION = "landed direct child missing a reviewed lifecycle integration"
+
+
+def _break_leaf_proof(hive, fakebd, members, bubble, mutation):
+    member = members[0]
+    if mutation == "unlinked":
+        fakebd.beads[member]["metadata"] = {}
+    elif mutation == "raw":  # a plain commit, not a two-parent bubble
+        raw = _git("rev-parse", f"{bubble}^2", cwd=hive.main).stdout.strip()
+        fakebd.beads[member]["metadata"] = {"git.commits": json.dumps([raw])}
+    elif mutation == "unapproved":
+        fakebd.beads[member].update(status="in_progress", close_reason="")
+    elif mutation == "nonancestor":
+        _git("checkout", "-q", "-b", "scratch-nonancestor", f"{bubble}^", cwd=hive.main)
+        _git(
+            "merge",
+            "--no-ff",
+            f"{bubble}^2",
+            "-m",
+            f"chore(merge): bead {members[0]}",
+            cwd=hive.main,
+        )
+        orphan = _git("rev-parse", "HEAD", cwd=hive.main).stdout.strip()
+        _git("checkout", "-q", "main", cwd=hive.main)
+        fakebd.beads[member]["metadata"] = {"git.commits": json.dumps([orphan])}
+
+
+@pytest.mark.parametrize("mutation", ["unlinked", "raw", "unapproved", "nonancestor"])
+def test_leaf_landed_on_main_proof_refuses_broken_provenance(hive, fakebd, capsys, mutation):
+    epic = f"mr-neg-{mutation}"
+    members, bubble = _early_main_landing(hive, fakebd, epic, "bead")
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    _break_leaf_proof(hive, fakebd, members, bubble, mutation)
+
+    policy = _epic_policy(capsys, epic)
+    if mutation == "unapproved":  # not landed: never credited as an integrated child
+        assert policy["integrated_children"] < policy["direct_children"]
+        work.submit(bead=epic, as_=f"disp/{epic}", hive="myrepo")
+        fakebd.resolve_review(epic)
+        with pytest.raises(typer.Exit):
+            work.finish(epic=epic, hive="myrepo")
+        assert fakebd.beads[epic]["status"] != "closed"
+    else:
+        assert not policy["valid"]
+        assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
+
+
+def test_leaf_landed_on_main_proof_refuses_noncanonical_subject(hive, fakebd, capsys):
+    epic = "mr-neg-subject"
+    members, _ = _early_main_landing(
+        hive, fakebd, epic, "bead", subject="chore(merge): merged early leaf"
+    )
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    policy = _epic_policy(capsys, epic)
+    assert not policy["valid"]
+    assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
+
+
+def test_batch_landed_on_main_proof_refuses_wrong_member(hive, fakebd, capsys):
+    """A child that does not carry the bubble's batch label cannot borrow its provenance."""
+    epic = "mr-neg-wrong-member"
+    members, bubble = _early_main_landing(hive, fakebd, epic, "batch")
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    fakebd.beads[members[1]]["labels"] = ["batch:other"]
+    policy = _epic_policy(capsys, epic)
+    assert not policy["valid"]
+    assert any(error == f"{MISSING_INTEGRATION}: {members[1]}" for error in policy["errors"]), (
+        policy["errors"]
+    )
+
+
+def test_leaf_landed_on_main_proof_refuses_other_beads_bubble(hive, fakebd, capsys):
+    """A bubble naming a different bead is not this leaf's integration."""
+    epic = "mr-neg-other-bead"
+    members, _ = _early_main_landing(
+        hive, fakebd, epic, "bead", subject="chore(merge): bead mr-somebody-else"
+    )
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    policy = _epic_policy(capsys, epic)
+    assert not policy["valid"]
+    assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "linkage"),
+    [
+        ("bead", "recorded"),
+        ("batch", "recorded"),
+        ("bead", "bubble-only"),
+        ("batch", "stale-only"),
+    ],
+)
+def test_landed_on_main_proof_refuses_reversed_parents(hive, fakebd, capsys, kind, linkage):
+    """Canonical subject + two parents + linked metadata, but the work is the first parent."""
+    epic = f"mr-neg-reversed-{kind}-{linkage}"
+    _early_main_landing(hive, fakebd, epic, kind, reverse_parents=True, linkage=linkage)
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    policy = _epic_policy(capsys, epic)
+    assert not policy["valid"]
+    assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
+
+
+@pytest.mark.parametrize("kind", ["bead", "batch"])
+@pytest.mark.parametrize(
+    "linkage", ["bubble-only", "pre-refine", "pre-rebase", "missing", "stale-only"]
+)
+def test_landed_on_main_proof_tolerates_superseded_linkage(hive, fakebd, capsys, kind, linkage):
+    """Append-only linkage keeps superseded and pruned identities; the proof ignores them.
+
+    Each shape is a child legitimately landed on main's first-parent chain, so it is credited.
+    """
+    epic = f"mr-stale-{kind}-{linkage}"
+    members, _ = _early_main_landing(hive, fakebd, epic, kind, linkage=linkage)
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    policy = _epic_policy(capsys, epic)
+    assert policy["valid"], policy["errors"]
+    assert policy["integrated_children"] == policy["direct_children"] == len(members) + 2
+
+
+@pytest.mark.parametrize(
+    ("linkage", "credited"), [("recorded", True), ("bubble-only", False), ("stale-only", False)]
+)
+def test_landed_off_first_parent_chain_needs_commit_level_proof(
+    hive, fakebd, capsys, linkage, credited
+):
+    """Off base's first-parent chain, only a carried linked commit proves the integration."""
+    epic = f"mr-off-chain-{linkage}"
+    _early_main_landing(hive, fakebd, epic, "bead", linkage=linkage, off_chain=True)
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    policy = _epic_policy(capsys, epic)
+    if credited:
+        assert policy["valid"], policy["errors"]
+    else:
+        assert not policy["valid"]
+        assert f"{MISSING_INTEGRATION}: {epic}.1" in policy["errors"], policy["errors"]
+
+
+def test_landed_on_main_and_container_integration_is_flagged_duplicate(
+    hive, fakebd, capsys, monkeypatch
+):
+    """A child credited by both a container bubble and the base proof is integrated twice."""
+    epic = "mr-neg-duplicate"
+    members, _ = _early_main_landing(hive, fakebd, epic, "bead")
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    assert _epic_policy(capsys, epic)["valid"]  # each child in only one set: no false reject
+
+    # `.10` was integrated by a container bubble; claim the base proof also covers it.
+    real = work_logic._landed_bubble_on_base
+    monkeypatch.setattr(
+        work_logic,
+        "_landed_bubble_on_base",
+        lambda entry, child, base: str(child.get("id")) == f"{epic}.10" or real(entry, child, base),
+    )
+    policy = _epic_policy(capsys, epic)
+    assert not policy["valid"]
+    assert f"direct child integrated more than once: {epic}.10" in policy["errors"]
+
+
+def test_leaf_landed_on_main_proof_keeps_malformed_refresh_refusal(hive, fakebd, capsys):
+    epic = "mr-neg-refresh"
+    _early_main_landing(hive, fakebd, epic, "bead")
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    _add_noncanonical_refresh_after_dispatch(hive, epic)
+    policy = _epic_policy(capsys, epic)
+    assert not policy["valid"]
+    assert any("unsafe container refresh" in error for error in policy["errors"]), policy["errors"]
+
+
 def test_nested_finish_rejects_noncanonical_parent_container_refresh(hive, fakebd, capsys):
     """A nested molecule cannot finish into a parent container corrupted after its dispatch."""
     parent, nested = "mr-parent-late-refresh", "mr-parent-late-refresh.1"
