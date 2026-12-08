@@ -204,7 +204,7 @@ def artifact_row(row: CatalogRow | Mapping[str, Any]) -> ArtifactRow | None:
             _text(_field(row, "measured_digest")),
             _text(_field(row, "status")),
             _text(_field(row, "commit")),
-            _text(_field(row, "reason") or ""),
+            _text((row.get("reason") if isinstance(row, Mapping) else row.reason) or ""),
             float(_field(row, "recorded_at")),
         )
     except (KeyError, AttributeError, TypeError, ValueError):

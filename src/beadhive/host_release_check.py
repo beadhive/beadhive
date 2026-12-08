@@ -342,6 +342,14 @@ def _evaluate(requested: Requested, facts: dict) -> str:
     return f"release {version} is an active catalogued release inside {policy['spec']}"
 
 
+def artifact_listing(catalog: str) -> list[dict]:
+    """Every row of one catalog namespace (a per-artifact namespace for ``host runtime stage``),
+    read through this frame's authority; raises on any failure (the caller degrades)."""
+    plane, _ = _frame_authority({})
+    head = plane._runtime_authority().read_frame_composite()[0]
+    return plane._runtime_authority().read_release_catalog_listing(head, catalog)
+
+
 def check(requested: Requested) -> dict:
     """The versioned ``--json`` payload; every key is always present."""
     facts: dict = {

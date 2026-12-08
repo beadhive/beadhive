@@ -172,7 +172,7 @@ A JSON object, `format: 1`, written last and atomically (temporary file in the s
 | `measured_digest` | 64 hex digits | Measured digest of the staged `beadhive/` payload, computed by the **current** release's code, equal to the catalog row's `measured_digest`. |
 | `artifact_sha256` | 64 hex digits | sha256 of the installed artifact (the platform wheel), equal to the catalog's digest for that artifact. |
 | `target` | string | Platform target of the artifact. |
-| `artifact_verified` | boolean | `false` while per-artifact catalog rows do not exist. Frame adoption and rollout refuse `false`. |
+| `artifact_verified` | boolean | `true` only when staging found the host's platform wheel sha256 equal to its active per-artifact catalog row (`beadhive-artifact-wheel-<target>`) and the version's manifest row active (a revoked manifest refuses staging; `revoke` leaves artifact rows active); `false` with no row, no catalog or unreadable rows. Frame adoption and rollout refuse `false`. Additive since 0.45.0: the field has existed in every seal since the format first shipped (the Rust reader requires a boolean); only its value changes. On a frame, staging refuses (retryable, nothing left behind) when the artifact rows are unreadable (at any version) or hold no row for the host's target at a version >= 0.44.0 (below it a missing row seals `false`), so a frame never seals a permanently unadoptable release; non-frame hosts seal `false` with a warning, and releases below 0.44.0 seal `false` everywhere. |
 | `allow_unverified_launcher` | boolean, optional | `true` when a non-frame host adopted with `--allow-unverified-launcher`. Absent means `false`. `stage` carries it, like `extras`, from the seal `current` names into each new seal on a non-frame host; it never adds it on a frame or when `current`'s seal lacks it. |
 | `extras` | array of strings | Sorted, unique pip extras installed; carried to the next release's install. |
 | `catalog_row` | object or `null` | The catalog row the staging check matched, as the stager recorded it; `null` on a host with no catalog. |
@@ -766,8 +766,9 @@ older binary overwrote.
 1. **Refusals, before anything is written.** On a **frame** (`host.frame_id` set; a host config
    that cannot be read counts as one), adopt refuses unless `current`'s seal says
    `artifact_verified: true`, and the refusal names the prerequisite: per-artifact catalog rows
-   (`hq_release_artifact`, ADR Decision 10, follow-up D14). Today every seal is unverified, so
-   every frame refuses, and `--allow-unverified-launcher` is refused on a frame too. Any host
+   (`hq_release_artifact`, ADR Decision 10, follow-up D14). A release staged with no matching row
+   (older than 0.44.0, no catalog, HQ unreadable at staging) is unverified, so a frame refuses
+   it, and `--allow-unverified-launcher` is refused on a frame too. Any host
    refuses an unreadable or unconfirmed (`pending`, `held`) switch and a `current` that is not a
    `releases/<v>` link.
 2. **The release.** `current`'s release when there is one. Otherwise the running version: it is
@@ -912,7 +913,9 @@ native front door (Rust ADR A13); until then the catalog marks every `bh host ru
    contract (`<v>` at or after `CONTRACT_SINCE`, 0.45.0, one value in Rust `check.rs` and Python
    `host_runtime_stage.py`, held equal by a test). Inconclusive (exit 1 from an older `<v>`, 75,
    a shim refusal such as 70, a signal, a timeout of 120 s) continues with a warning.
-9. The seal (mode 0644), atomically, with `artifact_verified: false`; then the marker is removed.
+9. The seal (mode 0644), atomically, with `artifact_verified` per step 5 (a differing row
+   refuses; no row seals `false` with a warning, so staging never fails on a missing row,
+   adoption does); then the marker is removed.
 
 A refusal after step 3 removes the tree that stage built, and its marker. `stage` writes only
 under `releases/`: never `switch.json`, `current`, `previous` or `launcher/`.
