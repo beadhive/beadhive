@@ -609,16 +609,29 @@ _CATALOG = (
 )
 
 
-def _ordered_run(monkeypatch, runner, *, fail_fast=False, precheck="", keys=_CATALOG):
-    if fail_fast:
-        monkeypatch.setenv(selective_validation.FAIL_FAST_ENV, "1")
+def _ordered_run(
+    monkeypatch,
+    runner,
+    *,
+    fail_fast=False,
+    precheck="",
+    keys=_CATALOG,
+    env=None,
+    cfg_fail_fast=None,
+):
+    env = ("1" if fail_fast else None) if env is None else env
+    if env is not None:
+        monkeypatch.setenv(selective_validation.FAIL_FAST_ENV, env)
     else:
         monkeypatch.delenv(selective_validation.FAIL_FAST_ENV, raising=False)
     monkeypatch.setattr(selective_validation, "historical_costs", lambda *_a: dict(_COSTS))
     attest = _attest(*keys)
     monkeypatch.setattr(selective_validation.config, "attest_config", lambda *_: attest)
     monkeypatch.setattr(selective_validation, "impact_resolver", lambda *_a, **_k: _Resolver())
-    cfg = {"work": {"validate": {"precheck": precheck}}} if precheck else {}
+    validate = {"precheck": precheck} if precheck else {}
+    if cfg_fail_fast is not None:
+        validate["fail_fast"] = cfg_fail_fast
+    cfg = {"work": {"validate": validate}} if validate else {}
     return selective_validation.run(
         {}, cfg, base_rev="base", head_rev="head", repo_path="/repo", runner=runner
     )
@@ -726,11 +739,128 @@ def test_fail_fast_switch_parses_only_explicit_truthy_values() -> None:
     enabled = selective_validation.fail_fast_enabled
     name = selective_validation.FAIL_FAST_ENV
 
-    assert not enabled({})
-    assert not enabled({name: ""})
-    assert not enabled({name: "0"})
-    assert not enabled({name: "false"})
-    assert all(enabled({name: value}) for value in ("1", "true", "YES", " on "))
+    assert not enabled({}, None, {})
+    assert not enabled({}, None, {name: ""})
+    assert not enabled({}, None, {name: "0"})
+    assert not enabled({}, None, {name: "false"})
+    assert all(enabled({}, None, {name: value}) for value in ("1", "true", "YES", " on "))
+
+
+_ON = {"work": {"validate": {"fail_fast": "on"}}}
+_OFF = {"work": {"validate": {"fail_fast": "off"}}}
+_NAME = selective_validation.FAIL_FAST_ENV
+
+
+def test_fail_fast_config_matrix_env_wins_when_set() -> None:
+    enabled = selective_validation.fail_fast_enabled
+
+    assert not enabled({}, None, {})  # unset / unset
+    assert enabled(_ON, None, {})  # unset / "on"
+    for word in ("1", "true", "YES", " On "):
+        assert enabled({"work": {"validate": {"fail_fast": word}}}, None, {})
+    assert not enabled(_OFF, None, {})  # unset / "off"
+    for other in ("0", "false", "", "maybe"):
+        assert not enabled({"work": {"validate": {"fail_fast": other}}}, None, {})
+    assert enabled(_ON, {}, {_NAME: ""})  # an empty env var counts as unset
+    assert enabled(_OFF, None, {_NAME: "1"})  # 1 / "off"
+    assert enabled({}, None, {_NAME: "1"})  # 1 / unset
+    assert not enabled(_ON, None, {_NAME: "0"})  # 0 / "on": env wins
+    # An unquoted YAML true is refused by the loader; if a bool ever arrives it is off, no crash.
+    assert not enabled({"work": {"validate": {"fail_fast": True}}}, None, {})
+    assert not enabled({"work": {"validate": {"fail_fast": 1}}}, None, {})
+    assert not enabled({"work": {"validate": "not-a-map"}}, None, {})
+
+
+def test_fail_fast_entry_is_never_a_phase_command_override() -> None:
+    cfg = {"work": {"validate_cmd": "just check", "validate": {"fail_fast": "on"}}}
+
+    for phase in ("fail_fast", "fail_fast-main"):
+        assert selective_validation.config.validate_cmd(cfg, None, phase) == "just check"
+        assert selective_validation.config.validate_cmd(cfg, None, phase, main_gate=True) == (
+            "just check"
+        )
+    assert selective_validation.config.validate_cmd(cfg, None, "submit") == "just check"
+
+
+def test_unquoted_yaml_true_is_refused_by_the_config_loader(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("work:\n  validate:\n    fail_fast: true\n")
+    monkeypatch.setenv("BH_CONFIG", str(path))
+
+    with pytest.raises(Exception, match="host document invalid"):  # noqa: B017
+        selective_validation.config.load()
+
+
+def test_fail_fast_config_hive_layer_beats_global() -> None:
+    entry = {"work": {"validate": {"fail_fast": "on"}}}
+
+    assert selective_validation.fail_fast_enabled({}, entry, {})
+    assert not selective_validation.fail_fast_enabled(_ON, {"work": {"validate": {}}}, {})
+
+
+def test_config_fail_fast_red_precheck_starts_no_key(monkeypatch, capsys) -> None:
+    calls = []
+    precheck = "just generated-evidence-check"
+
+    rc = _ordered_run(
+        monkeypatch,
+        lambda cmd: calls.append(cmd) or (1 if cmd == precheck else 0),
+        precheck=precheck,
+        cfg_fail_fast="on",
+    )
+
+    assert rc == 1
+    assert calls == [precheck]
+    assert capsys.readouterr().out.count("not run — fail-fast after precheck") == len(_CATALOG)
+
+
+def test_config_fail_fast_red_blocking_key_stops_later_keys(monkeypatch, capsys) -> None:
+    calls = []
+
+    rc = _ordered_run(
+        monkeypatch,
+        lambda cmd: calls.append(cmd) or (1 if cmd == "just unit" else 0),
+        cfg_fail_fast="on",
+    )
+
+    assert rc == 1
+    assert calls == ["just unit"]
+    assert "not run — fail-fast after unit" in capsys.readouterr().out
+
+
+def test_env_one_beats_config_false_for_precheck_and_key(monkeypatch) -> None:
+    precheck = "just generated-evidence-check"
+    calls = []
+    _ordered_run(
+        monkeypatch,
+        lambda cmd: calls.append(cmd) or (1 if cmd == precheck else 0),
+        precheck=precheck,
+        env="1",
+        cfg_fail_fast="off",
+    )
+    assert calls == [precheck]
+
+    calls.clear()
+    _ordered_run(
+        monkeypatch,
+        lambda cmd: calls.append(cmd) or (1 if cmd == "just unit" else 0),
+        env="1",
+    )
+    assert calls == ["just unit"]
+
+
+def test_env_zero_beats_config_true_and_runs_everything(monkeypatch) -> None:
+    precheck = "just generated-evidence-check"
+    calls = []
+    _ordered_run(
+        monkeypatch,
+        lambda cmd: calls.append(cmd) or (1 if cmd in (precheck, "just unit") else 0),
+        precheck=precheck,
+        env="0",
+        cfg_fail_fast="on",
+    )
+
+    assert calls == [precheck, "just unit", "just docs", "just integration", "just stateful"]
 
 
 def test_precheck_runs_before_every_key_and_green_changes_nothing_else(monkeypatch, capsys) -> None:

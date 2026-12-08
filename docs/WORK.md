@@ -432,12 +432,15 @@ parent's `BH_*`, `GIT_*` and ssh-agent variables (never a stale `BH_GRANT_*` or
 `BH_VALIDATION_LEASE`), and records its own run and ledger verdict under the same `cmd_hash` as a
 sequential run. The **failure policy** is that the group finishes: a red key does not cancel its
 siblings, every key gets a verdict, and the gate's aggregate (and with it the boundary's rollback or
-bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` still stops further keys
-from starting (running keys finish). A key the engine cannot run (it can never fit the budget, the
-engine errors, or setup fails) runs afterwards on today's sequential slots path, with a warning. The
-gate reports each key's wall time and the group wall. `just check-all-native` does the same with its
-`attest-*` recipes when `BH_VALIDATION_BROKER_ENGINE` names the local engine (a clean-checkout
-validation exports it when config selects `local`). Under `engine: slots` nothing of this runs.
+bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
+`work.validate.fail_fast: "on"`, a quoted string like `precheck`; see `docs/ATTEST-KEYS.md`,
+full-gate phases `molecule`, `merge-main`, `push-main` and `postland` included) still stops
+further keys from starting (running keys finish). A key the engine cannot run (it can never fit
+the budget, the engine errors, or setup fails) runs afterwards on today's sequential slots path,
+with a warning. The gate reports each key's wall time and the group wall. `just check-all-native`
+does the same with its `attest-*` recipes when `BH_VALIDATION_BROKER_ENGINE` names the local
+engine (a clean-checkout validation exports it when config selects `local`). Under `engine: slots`
+nothing of this runs.
 
 `work.validation_broker.roots` (bh-mf1o4, local engine only, empty by default) names the
 **execution roots** the local engine may place key runs on: each an existing absolute directory
