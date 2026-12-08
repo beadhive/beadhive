@@ -298,22 +298,120 @@ def _reviewed_subtree_commits(child: dict, main, seen=None) -> tuple[set[str], l
     return commits, errors
 
 
-def _landed_epic_bubble_on_base(entry, child: dict, base: str) -> bool:
-    """Prove a landed child epic's canonical molecule bubble is already in this epic's base."""
+def _canonical_bubble_subjects(child: dict) -> set[str]:
+    """The exact lifecycle bubble subjects a landed direct child may have been integrated under."""
     bead = str(child.get("id") or "")
-    if str(child.get("issue_type") or "") != "epic" or not _landed_child(child):
+    if str(child.get("issue_type") or "") == "epic":
+        return {f"chore(merge): molecule {bead}"}
+    subjects = {f"chore(merge): bead {bead}"}
+    for label in child.get("labels") or []:
+        label = str(label)
+        if label.startswith("batch:") and len(label) > len("batch:"):
+            subjects.add(f"chore(merge): batch {label[len('batch:') :]}")
+    return subjects
+
+
+def _landed_bubble_on_base(entry, child: dict, base: str) -> bool:
+    """Prove a landed direct child's canonical lifecycle bubble is already in this epic's base.
+
+    Covers the three bubble kinds (molecule, bead, batch).  The proof is structural and fails
+    closed: the child must carry a landed disposition, one of its own recorded commits must be an
+    ancestor of ``base``, that commit must be a two-parent merge whose subject is exactly the
+    canonical subject naming this child (or, for a batch member, the batch label it carries), and
+    the merge must have brought the child's work in through its second parent
+    (:func:`_bubble_carries_child_commits`).
+    """
+    if not _landed_child(child):
         return False
-    for sha in git_linkage.commits_from_data(child):
+    subjects = _canonical_bubble_subjects(child)
+    linked = git_linkage.commits_from_data(child)
+    for sha in linked:
         if not _is_ancestor_of(entry, sha, base):
             continue
         rows = worktree.commit_rows(entry, f"{sha}^", sha)
-        if any(
-            str(row.get("sha") or "") == sha
-            and str(row.get("subject") or "") == f"chore(merge): molecule {bead}"
-            and len(row.get("parents") or []) == 2
-            for row in rows
-        ):
+        bubble = next(
+            (
+                row
+                for row in rows
+                if str(row.get("sha") or "") == sha
+                and str(row.get("subject") or "") in subjects
+                and len(row.get("parents") or []) == 2
+            ),
+            None,
+        )
+        if bubble is not None and _bubble_carries_child_commits(entry, bubble, linked, base):
             return True
+    return False
+
+
+def _linked_work_commits(entry, linked: list[str], bubble_sha: str) -> list[str]:
+    """The child's linked non-merge commits whose objects still exist (the bubble excluded).
+
+    ``git.commits`` is append-only, so it also holds identities that were later superseded
+    (pre-refine and pre-rebase SHAs); those are classified by the caller.  A commit whose object
+    is gone cannot be classified at all and is skipped.  A root commit (no first parent to range
+    from) still exists and counts as work, so it can only ever tighten the proof.
+    """
+    own: list[str] = []
+    for commit in linked:
+        if not commit or commit == bubble_sha:
+            continue
+        rows = worktree.commit_rows(entry, f"{commit}^", commit)
+        row = next((r for r in rows if str(r.get("sha") or "") == commit), None)
+        if row is None:
+            if _is_ancestor_of(entry, commit, commit):
+                own.append(commit)
+            continue
+        if len(row.get("parents") or []) <= 1:
+            own.append(commit)
+    return own
+
+
+def _bubble_carries_child_commits(entry, bubble: dict, linked: list[str], base: str) -> bool:
+    """The child's own work must arrive through the bubble's second parent, never its first.
+
+    A reversed merge (the work as first parent, the prior base as second) has the canonical
+    subject and two parents but did not integrate the child into the base.  The child's linked
+    non-merge commits split three ways against the bubble's parents:
+
+    * reachable from the FIRST parent: the work was already in the base side before this merge
+      (a reversed or repeated integration) -- refuse outright;
+    * reachable from the SECOND parent only: carried by this bubble -- one suffices;
+    * reachable from NEITHER: a superseded identity (pre-refine / pre-rebase SHA recorded at an
+      earlier submit) -- ignored, it proves nothing either way.
+
+    When no linked commit is carried (the child links only the bubble, or only superseded
+    identities), there is no commit-level proof, so the bubble's own position must stand in for
+    it: the second parent must introduce something the first lacks, and the bubble must sit on
+    ``base``'s first-parent chain, where a lifecycle ``--no-ff`` land onto that base puts it.
+    """
+    sha = str(bubble.get("sha") or "")
+    first, second = (str(parent) for parent in bubble.get("parents") or [])
+    own = _linked_work_commits(entry, linked, sha)
+    if any(_is_ancestor_of(entry, commit, first) for commit in own):
+        return False
+    if any(_is_ancestor_of(entry, commit, second) for commit in own):
+        return True
+    return not _is_ancestor_of(entry, second, first) and _on_first_parent_chain(entry, sha, base)
+
+
+def _on_first_parent_chain(entry, sha: str, base: str) -> bool:
+    """``sha`` is on ``base``'s own first-parent line; every unreadable path fails closed.
+
+    Walks first parents from ``base`` through ``sha^..base``: a commit on the chain is reached
+    before the walk leaves that range, any other commit never is.
+    """
+    tip = worktree.base_of(entry, base, base)
+    if not sha or not tip:
+        return False
+    rows = worktree.commit_rows(entry, f"{sha}^", tip)
+    first_parent = {str(row.get("sha") or ""): str((row.get("parents") or [""])[0]) for row in rows}
+    current, seen = tip, set()
+    while current in first_parent and current not in seen:
+        if current == sha:
+            return True
+        seen.add(current)
+        current = first_parent[current]
     return False
 
 
@@ -826,8 +924,9 @@ def epic_history_policy(
     ``max_commits`` remains the unchanged leaf budget.  Epic capacity is instead the exact union
     of commits already linked to landed direct children and reachable in ``base..branch``. For a
     direct child epic, linkage includes the recursively reviewed descendant tree because its
-    nested leaf bubbles are part of the parent integration. A canonical child-epic land bubble
-    already reachable from ``base`` is also accepted as pre-integrated. The numeric allowance
+    nested leaf bubbles are part of the parent integration. A canonical child land bubble
+    (molecule, bead or batch) already reachable from ``base`` is also accepted as
+    pre-integrated. The numeric allowance
     therefore cannot admit noise: every introduced commit must be linked, and the epic's own
     first-parent spine must consist solely of lifecycle no-ff bubbles that name those direct
     children. Child/batch limits were enforced at their own submit+merge boundaries; this guard
@@ -930,10 +1029,13 @@ def epic_history_policy(
 
     landed = {child_id for child_id, child in direct.items() if _landed_child(child)}
     already_in_base = {
-        child_id
-        for child_id, child in direct.items()
-        if _landed_epic_bubble_on_base(entry, child, base)
+        child_id for child_id, child in direct.items() if _landed_bubble_on_base(entry, child, base)
     }
+    repeated_in_base = already_in_base & integrated
+    if repeated_in_base:
+        errors.append(
+            "direct child integrated more than once: " + ", ".join(sorted(repeated_in_base))
+        )
     integrated.update(already_in_base)
     missing_integrations = landed - integrated
     if missing_integrations and not unsafe_refresh:
