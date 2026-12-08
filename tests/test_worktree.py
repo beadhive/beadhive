@@ -4133,3 +4133,64 @@ def test_rebind_with_herdr_down_fails_loudly_and_keeps_the_intent(tmp_path, monk
     assert exc.value.exit_code == 1
     assert worktree_bindings.STORE.read(target)["herdr"].pending
     assert target.is_dir()
+
+
+# ---- ephemeral verify teardown reclaims the checkout's Pants root (bh-nui9b.1) ----
+
+
+def test_clean_checkout_teardown_reclaims_its_pants_root(tmp_path, monkeypatch):
+    from beadhive import worktree_verify
+
+    cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    reclaimed: list[Path] = []
+    monkeypatch.setattr(worktree_verify, "_reclaim_pants_cache", reclaimed.append)
+    adds: list[str] = []
+
+    def _fake_run(cmd, **kw):
+        if list(cmd)[3:5] == ["worktree", "add"]:
+            adds.append(list(cmd)[-2])
+        return _Done()
+
+    monkeypatch.setattr(worktree, "run", _fake_run)
+
+    assert worktree.clean_checkout(entry, "main", "just check") == 0
+    assert [str(p) for p in reclaimed] == adds and len(adds) == 1
+
+
+def test_shared_verify_checkout_teardown_reclaims_its_pants_root(tmp_path, monkeypatch):
+    from beadhive import worktree_verify
+
+    cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    reclaimed: list[Path] = []
+    monkeypatch.setattr(worktree_verify, "_reclaim_pants_cache", reclaimed.append)
+    monkeypatch.setattr(worktree, "run", lambda cmd, **kw: _Done())
+
+    with worktree_verify.impl_shared_verify_checkout(entry, "main", "gate") as tmp:
+        assert reclaimed == []
+    assert reclaimed == [tmp]
+
+
+def test_sweep_verify_dirs_reclaims_the_reaped_dirs_pants_root(tmp_path, monkeypatch):
+    from beadhive import worktree_verify
+
+    cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    monkeypatch.setattr(worktree, "_pid_alive", lambda _pid: False)
+    reclaimed: list[Path] = []
+    monkeypatch.setattr(worktree_verify, "_reclaim_pants_cache", reclaimed.append)
+    legacy = worktree.wt_dir(entry, "verify-main-orphan")
+    legacy.mkdir(parents=True)
+    (legacy / worktree.VERIFY_MARKER).write_text(
+        json.dumps(
+            {
+                "host": host.host_id(),
+                "pid": 424242,
+                "pid_start": "old",
+                "created_at": int(time.time()),
+                "branch": "main",
+                "command": "just check",
+            }
+        )
+    )
+
+    assert worktree.sweep_verify_dirs(entry) == 1
+    assert reclaimed == [legacy]

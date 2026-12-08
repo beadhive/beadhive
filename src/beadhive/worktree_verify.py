@@ -120,6 +120,13 @@ def _verify_dir_is_orphan(*args, **kwargs):
     return _call_facade("_verify_dir_is_orphan", *args, **kwargs)
 
 
+def _reclaim_pants_cache(checkout: Path) -> None:
+    """Reclaim an ephemeral verify checkout's Pants root (see ``reclaim_pants_cache``)."""
+    from beadhive.validation_run_root import reclaim_pants_cache
+
+    reclaim_pants_cache(checkout)
+
+
 def _verify_dir_candidates(*args, **kwargs):
     return _call_facade("_verify_dir_candidates", *args, **kwargs)
 
@@ -564,6 +571,7 @@ def impl_sweep_verify_dirs(entry, grace=_VERIFY_GRACE_SECONDS, ttl=_VERIFY_TTL_S
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(d)], check=False)
         if d.exists():  # not (or no longer) a registered worktree — plain filesystem leftover
             shutil.rmtree(d, ignore_errors=True)
+        _reclaim_pants_cache(d)
         _remove_verify_marker(d, marker_root=marker_root)
         run_id = marker.get("run_id") if isinstance(marker, dict) else None
         if isinstance(run_id, str):
@@ -739,6 +747,7 @@ def impl_shared_verify_checkout(entry, branch: str, label: str):
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(tmp)], check=False)
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
+        _reclaim_pants_cache(tmp)
         _remove_verify_marker(tmp, marker_root=_verify_marker_root(main))
 
 
@@ -900,6 +909,7 @@ def _impl_clean_checkout_unadmitted(
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(tmp)], check=False)
         if tmp.exists():  # git refused (locked / half-registered): never strand the checkout
             shutil.rmtree(tmp, ignore_errors=True)
+        _reclaim_pants_cache(tmp)
         _remove_verify_marker(tmp, marker_root=_verify_marker_root(main))
 
     run_record = None

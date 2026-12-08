@@ -22,6 +22,7 @@ DEFAULT_MIN_FREE_BYTES = 2 * 1024**3
 DEFAULT_MIN_FREE_INODES = 50_000
 SHARED_MODE = 0o775
 PRIVATE_MODE = 0o700
+DEFAULT_MAX_AGE_DAYS = 7.0
 FALLBACK = "just check"
 
 
@@ -278,6 +279,21 @@ def cleanup_stale_worktrees(layout: CacheLayout, max_age_days: float) -> list[Pa
     return removed
 
 
+def reclaim_worktree_root(repository: Path, environ: Mapping[str, str] | None = None) -> bool:
+    """Remove the private cache root of one finished, ephemeral checkout.
+
+    The root is keyed by the checkout's absolute path, so a torn-down verify checkout owns it
+    alone: nothing else can be using it. The shared local store is never touched. Returns True
+    when a root was removed.
+    """
+    layout = cache_layout(repository, environ)
+    target = layout.worktree_root
+    if target.is_symlink() or not target.is_dir():
+        return False
+    shutil.rmtree(target, ignore_errors=True)
+    return not target.exists()
+
+
 def run_pants(layout: CacheLayout, command: Sequence[str]) -> int:
     if not command:
         raise CacheSafetyError("no Pants launcher command was supplied")
@@ -323,7 +339,7 @@ def _parser() -> argparse.ArgumentParser:
     run = subparsers.add_parser("run")
     run.add_argument("command", nargs=argparse.REMAINDER)
     cleanup = subparsers.add_parser("cleanup")
-    cleanup.add_argument("--max-age-days", type=float, default=30)
+    cleanup.add_argument("--max-age-days", type=float, default=DEFAULT_MAX_AGE_DAYS)
     recover = subparsers.add_parser("recover-local")
     recover.add_argument("entry")
     reset = subparsers.add_parser("reset-worktree")
