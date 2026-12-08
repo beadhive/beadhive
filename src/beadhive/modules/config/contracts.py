@@ -1351,7 +1351,7 @@ class WorkIntegrationConfig(_Section):
         description=(
             "local (the default) keeps execute and publish with the hive's writer frame. shared, "
             "honoured only under an effective `open` write policy, lets a non-writer frame also "
-            "run `work check`, `next`, `loop`, `submit`, `merge` and `finish` (publish covers the "
+            "run `next`, `loop`, `submit`, `merge` and `finish` (publish covers the "
             "git verbs only; push_state still publishes only to refs/dolt/frame/<id>), each "
             "command warning once with the accepted merge risk. Under any other policy shared is "
             "inert. Per hive (`managed_repos[].work.integration.mode`) or fleet; honoured as-is "
