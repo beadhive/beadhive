@@ -266,6 +266,7 @@ BYPASSES = [
     ["-C", "show", "update", "tt-1"],
     ["-qC", "show", "update", "tt-1"],  # shorthand cluster ending in a value shorthand
     ["-vqC", "show", "close", "tt-1"],
+    ["-qC", "/hive", "show", "tt-1"],  # cobra and pflag disagree on the verb: fail closed
     ["--mem-profile", "list", "create", "x", "--parent", "tt-1"],
     ["--actor", "show", "comments", "add", "tt-1", "hi"],
     ["--some-future-flag", "show", "update", "tt-1"],  # unknown leading flag: fail closed
@@ -275,6 +276,10 @@ BYPASSES = [
     ["dep", "-b", "tt-1", "tt-2"],  # `dep -b` is the `dep add` shorthand
     ["dep", "--blocks=tt-1", "list", "tt-2"],
     ["comments", "--local-time", "add", "tt-1", "hi"],
+    ["", "update", "tt-1"],  # cobra skips an empty token when it finds the verb: fail closed
+    [" ", "show", "tt-1"],  # whitespace-only, even before a read
+    ["--actor", "ops/a", "", "close", "tt-1"],
+    ["--json", "\t", "-C", "/hive", "list"],
 ]
 
 
@@ -302,7 +307,6 @@ GLOBAL_FLAG_READS = [
     ["-C", "/hive", "show", "tt-1"],
     ["-C/hive", "show", "tt-1"],
     ["-C=/hive", "list"],
-    ["-qC", "/hive", "show", "tt-1"],
     ["-qC/hive", "list"],
     ["comments", "--local-time", "tt-1"],
     ["dep", "--json", "list", "tt-1"],
@@ -329,6 +333,10 @@ def test_known_global_flags_on_a_read_are_never_fenced(args, non_writer, tmp_pat
         ([], ""),
         (["--bogus", "list"], guard.UNPARSED_VERB),
         (["-", "list"], guard.UNPARSED_VERB),
+        (["", "list"], guard.UNPARSED_VERB),
+        ([" ", "update"], guard.UNPARSED_VERB),
+        (["--actor", "x", "", "update"], guard.UNPARSED_VERB),
+        (["--actor", "", "list"], "list"),
     ],
 )
 def test_bd_verb_skips_exactly_bds_global_flags(args, verb):
@@ -366,10 +374,27 @@ def test_the_flag_sets_match_the_pinned_bd_help():
         ["dolt", "--actor", "ops/a", "push", "--force"],
         ["--actor", "dolt", "dolt", "push", "-f"],
         ["vc", "--db=x", "merge", "main"],
+        ["dolt", "", "push", "--force"],  # cobra skips an empty token finding the subcommand
+        ["", "dolt", "push", "-f"],
     ],
 )
 def test_a_global_flag_value_cannot_hide_a_break_glass_form(args):
     assert guard.break_glass_form(args)
+
+
+@pytest.mark.parametrize(
+    ("args", "publish", "write"),
+    [
+        (["dolt", "", "push"], True, True),
+        (["", "dolt", "push"], True, True),
+        (["dolt", "", "pull"], False, False),  # a store sync, as `dolt pull` is
+        (["dolt", " ", "push"], False, True),  # cobra does not skip whitespace: no `push` runs
+    ],
+)
+def test_an_empty_token_cannot_hide_a_store_publish(args, publish, write):
+    """bh-j4u24p: cobra skips an empty token finding the subcommand, so `dolt '' push` pushes."""
+    assert guard.is_store_publish(args) is publish
+    assert guard.is_bd_write(args) is write
 
 
 @pytest.mark.parametrize(
@@ -378,6 +403,8 @@ def test_a_global_flag_value_cannot_hide_a_break_glass_form(args):
         ["github", "--actor", "ops/a", "push", "--issues", "a,b"],
         ["--actor", "x", "github", "sync"],
         ["--bogus", "x", "github", "push", "--issues", "a"],
+        ["github", "", "push", "--issues", "a,b"],
+        ["", "github", "sync"],
     ],
 )
 def test_a_global_flag_cannot_hide_a_github_publish(args):
@@ -392,6 +419,8 @@ def test_a_global_flag_cannot_hide_a_github_publish(args):
         ["--mem-profile", "show", "create", "x"],
         ["--bogus", "show"],
         ["-qC", "list", "update", "tt-1"],
+        ["", "create", "x"],
+        ["--json", " ", "update", "tt-1"],
     ],
 )
 def test_a_global_flag_cannot_smuggle_a_write_past_the_hub_guard(args):
@@ -406,6 +435,9 @@ def test_a_global_flag_cannot_smuggle_a_write_past_the_hub_guard(args):
         ["--mem-profile=f", "mol", "squash", "x-wisp-1"],
         ["--bogus", "value", "mol", "squash", "x-wisp-1"],
         ["--directory", "squash", "mol", "wisp", "gc", "--closed"],
+        ["", "mol", "squash", "x-wisp-1"],
+        ["mol", "", "squash", "x-wisp-1"],
+        ["mol", "wisp", "", "gc", "--closed"],
     ],
 )
 def test_a_global_flag_cannot_hide_a_wisp_cleanup(args):

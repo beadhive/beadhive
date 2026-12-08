@@ -218,6 +218,28 @@ def test_forward_point_refusal_by_policy():
 # ---- the allowed operations -----------------------------------------------------------------
 
 
+# cobra's stripFlags skips an empty token when it finds the subcommand, so `bd '' create ...`
+# runs `create`; an empty or whitespace-only token anywhere before the verb fails closed: a
+# write for the lease gate, refused under open (bh-j4u24p B4).
+BLANK_TOKEN_LINES = [
+    ["", "create", "t", "--parent", "wp-1"],
+    [" ", "create", "t", "--parent", "wp-1"],
+    ["", "comment", "wp-1", "hi"],
+    ["\t", "comment", "wp-1", "hi"],
+    ["", "update", "wp-1", "--title", "evil"],
+    ["  ", "delete", "wp-1"],
+    ["", "list"],
+    [" ", "show", "wp-1"],
+    ["--actor", "x", "", "create", "t", "--parent", "wp-1"],
+    ["--actor", "x", " ", "comment", "wp-1", "hi"],
+    ["-C", "dir", "", "update", "wp-1", "--title", "evil"],
+    ["--mem-profile=x", "\n", "delete", "wp-1"],
+    ["--json", "", "--actor", "x", "comment", "wp-1", "hi"],
+    ["-q", " ", "-C", "dir", "list"],
+    ["--actor", "x", "", "--json", "show", "wp-1"],
+]
+
+
 @pytest.mark.parametrize(
     ("args", "kind"),
     [
@@ -238,10 +260,166 @@ def test_forward_point_refusal_by_policy():
         (["create", "t", "--id", "wp-1.3"], "child-create"),
         (["update", "wp-1", "--title", "x"], "other"),
         (["delete", "wp-1"], "other"),
+        (["--mem-profile", "x", "create", "t", "--parent", "wp-1"], "child-create"),
+        (["--dolt-auto-commit=off", "create", "t", "--parent", "wp-1"], "child-create"),
+        (["--dolt-auto-commit", "off", "create", "t", "--id", "wp-1.2"], "child-create"),
+        (["--mem-profile", "x", "comment", "wp-1", "hi"], "comment"),
+        (["--unknown-flag", "v", "list"], "other"),
+        # A global-flag token AFTER the verb may be a local value flag's value (bd reads it so),
+        # so it must not be stripped: the --title below is applied by bd (bh-j4u24p B1).
+        (["update", "wp-1", "--notes", "--mem-profile", "--title", "evil"], "other"),
+        (["update", "wp-1", "--notes", "--actor", "--title", "evil"], "other"),
+        (["update", "wp-1", "--notes", "--dolt-auto-commit", "--title", "evil"], "other"),
+        (["update", "wp-1", "--status", "--mem-profile", "--title", "evil"], "other"),
+        (["update", "wp-1", "--append-notes", "n", "--mem-profile", "f"], "note"),
+        (["update", "wp-1", "--status", "blocked", "--dolt-auto-commit=off"], "status"),
+        (["--unknown-flag=v", "create", "t", "--parent", "wp-1"], "other"),
+        # cobra stripFlags vs pflag: a multi-letter cluster ending in -C fails closed, and a
+        # global value flag between verb and subcommand shifts the subcommand (B2, B3).
+        (["-qC", "create", "comment", "--parent", "wp-1", "t"], "other"),
+        (["-qC", "update", "comment", "wp-1", "--title", "evil"], "other"),
+        (["-qC", "delete", "comment", "wp-1"], "other"),
+        (["-vC", "create", "t", "--parent", "wp-1"], "other"),
+        (["-qCdir", "comment", "wp-1", "hi"], "comment"),
+        (["-Cdir", "create", "t", "--parent", "wp-1"], "child-create"),
+        (["-C", "dir", "comment", "wp-1", "hi"], "comment"),
+        (["-q", "-C", "dir", "comment", "wp-1", "hi"], "comment"),
+        (["label", "--actor", "add", "propagate", "P", "lbl"], "other"),
+        (["label", "--actor", "x", "add", "wp-1", "lbl"], "label"),
+        (["dep", "--actor", "add", "relate", "a", "b"], "other"),
+        (["dep", "--actor", "x", "add", "a", "b"], "dependency"),
+        (["gate", "--actor", "resolve", "create", "--blocks", "B1", "--reason", "foo"], "other"),
+        (["gate", "--blocks", "resolve", "create", "--reason", "foo"], "other"),
+        (["gate", "--actor", "x", "resolve", "g1"], "gate-resolve"),
+        (["comments", "--actor", "add", "list", "wp-1"], "other"),
+        (["comments", "--actor", "x", "add", "wp-1", "hi"], "comment"),
+        (["todo", "--actor", "add", "list"], "other"),
+        (["todo", "--actor", "x", "add", "t"], "create"),
+        (["todo", "--mystery", "add", "t"], "other"),
+        *[(args, "other") for args in BLANK_TOKEN_LINES],
     ],
 )
 def test_classify(args, kind):
     assert write_policy.classify(args).kind == kind
+
+
+@pytest.mark.parametrize(
+    ("args", "allowed"),
+    [
+        (["--mem-profile", "x", "create", "t", "--parent", "wp-1"], False),
+        (["--dolt-auto-commit=off", "create", "t", "--parent", "wp-1"], False),
+        (["--mem-profile", "x", "comment", "wp-1", "hi"], True),
+        (["--unknown-flag", "v", "list"], False),
+        (["update", "wp-1", "--notes", "--mem-profile", "--title", "evil"], False),
+        (["update", "wp-1", "--notes", "--actor", "--title", "evil"], False),
+        (["update", "wp-1", "--notes", "--dolt-auto-commit", "--title", "evil"], False),
+        (["update", "wp-1", "--status", "--mem-profile", "--title", "evil"], False),
+        (["update", "wp-1", "--append-notes", "n", "--mem-profile", "f"], True),
+        (["-qC", "create", "comment", "--parent", "wp-1", "t"], False),
+        (["-qC", "update", "comment", "wp-1", "--title", "evil"], False),
+        (["-qC", "delete", "comment", "wp-1"], False),
+        (["-vC", "create", "t", "--parent", "wp-1"], False),
+        (["-qCdir", "comment", "wp-1", "hi"], True),
+        (["-Cdir", "create", "t", "--parent", "wp-1"], False),
+        (["-C", "dir", "comment", "wp-1", "hi"], True),
+        (["-q", "-C", "dir", "comment", "wp-1", "hi"], True),
+        (["label", "--actor", "add", "propagate", "P", "lbl"], False),
+        (["label", "--actor", "x", "add", "wp-1", "lbl"], True),
+        (["dep", "--actor", "add", "relate", "a", "b"], False),
+        (["dep", "--actor", "x", "add", "a", "b"], True),
+        (["gate", "--actor", "resolve", "create", "--blocks", "B1", "--reason", "foo"], False),
+        (["gate", "--blocks", "resolve", "create", "--reason", "foo"], False),
+        (["gate", "--actor", "x", "resolve", "g1"], False),
+        (["comments", "--actor", "add", "list", "wp-1"], False),
+        (["comments", "--actor", "x", "add", "wp-1", "hi"], True),
+        (["todo", "--actor", "add", "list"], False),
+        (["todo", "--actor", "x", "add", "t"], False),
+        (["todo", "--mystery", "add", "t"], False),
+        *[(args, False) for args in BLANK_TOKEN_LINES],
+    ],
+)
+def test_open_decision_with_global_value_flags(args, allowed):
+    where = write_policy.OffPrimary(PREFIX, WRITER, ME, True)
+    assert (write_policy.open_refusal(args, where) == "") is allowed
+
+
+def test_a_read_behind_a_global_value_flag_is_not_a_write():
+    """The read row: `bd --mem-profile x list` never reaches the open classifier."""
+    from beadhive import guard
+
+    assert not guard.is_bd_write(["--mem-profile", "x", "list"])
+
+
+def test_a_value_shorthand_cluster_is_a_write():
+    """`-qC create ...`: cobra finds `create`, pflag eats it as -C's value; fail closed."""
+    from beadhive import guard
+
+    assert guard.is_bd_write(["-qC", "create", "list", "--parent", "wp-1", "t"])
+    assert guard.is_bd_write(["-vC", "update", "list", "wp-1"])
+    assert not guard.is_bd_write(["-q", "-C", "d", "list"])
+
+
+@pytest.mark.parametrize("args", BLANK_TOKEN_LINES, ids=repr)
+def test_a_blank_token_before_the_verb_is_a_write(args):
+    """B4: the lease gate counts it as a write, whatever verb follows (a read included)."""
+    from beadhive import guard
+
+    assert guard.bd_verb(args) == guard.UNPARSED_VERB
+    assert guard.is_bd_write(args)
+    assert not guard.is_intake_create(args)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["--actor", "", "list"], ["--mem-profile", " ", "show", "wp-1"], ["-C", "", "list"]],
+    ids=repr,
+)
+def test_a_blank_global_flag_value_is_still_a_value(args):
+    """A blank token that a known global value flag consumes is that flag's value, not a
+    token before the verb, so the read stays a read."""
+    from beadhive import guard
+
+    assert not guard.is_bd_write(args)
+
+
+def test_the_global_flag_sets_match_installed_bd_help():
+    """Drift guard, both directions, against the installed bd's `bd --help` "Flags:" block:
+    (a) every global flag bd lists is one the classifier knows, a value-taking one in the
+    value set; (b) every flag (and shorthand) the classifier knows is still a bd global flag
+    of the same kind. Skipped when bd is not installed."""
+    import re
+    import shutil
+
+    from beadhive import guard
+
+    if shutil.which("bd") is None:
+        pytest.skip("bd is not installed")
+    proc = subprocess.run(["bd", "--help"], capture_output=True, text=True, check=False, timeout=60)
+    text = proc.stdout + proc.stderr
+    if "Flags:" not in text:
+        pytest.skip("bd --help has no Flags section")
+    block = text.split("Flags:", 1)[1].split('Use "bd', 1)[0]
+    # pflag's usage line: `  -C, --directory string   Change ...` (one space before the type).
+    line_shape = re.compile(r"\s+(?:-(\w),\s+)?(--[\w-]+)(?: (\w+))?\s{2,}")
+    value_flags, bool_flags, value_shorts, bool_shorts = set(), set(), set(), set()
+    for line in block.splitlines():
+        match = line_shape.match(line)
+        if not match:
+            continue
+        short, name, kind = match.groups()
+        (value_flags if kind else bool_flags).add(name)
+        if short:
+            (value_shorts if kind else bool_shorts).add(short)
+    assert value_flags and bool_flags, f"no global flags parsed from bd --help:\n{block}"
+    # (a) bd -> classifier: a flag bd added is known, with the right arity.
+    assert value_flags <= guard.BD_GLOBAL_VALUE_FLAGS, value_flags - guard.BD_GLOBAL_VALUE_FLAGS
+    assert bool_flags <= guard.BD_GLOBAL_BOOL_FLAGS, bool_flags - guard.BD_GLOBAL_BOOL_FLAGS
+    # (b) classifier -> bd: a flag bd dropped or re-typed is no longer assumed.
+    assert guard.BD_GLOBAL_VALUE_FLAGS <= value_flags, guard.BD_GLOBAL_VALUE_FLAGS - value_flags
+    assert guard.BD_GLOBAL_BOOL_FLAGS <= bool_flags, guard.BD_GLOBAL_BOOL_FLAGS - bool_flags
+    # Shorthands, both directions.
+    assert value_shorts == guard._BD_GLOBAL_VALUE_SHORTHANDS
+    assert bool_shorts == guard._BD_GLOBAL_BOOL_SHORTHANDS
 
 
 WHERE = write_policy.OffPrimary(PREFIX, WRITER, ME, True)
