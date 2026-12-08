@@ -63,8 +63,8 @@ instead of holding the ref. The same cell changed on both sides is a real confli
 These are not fixed yet; do not rely on them:
 
 - Other off-writer `set-state` sites: `bh work submit --group`, the pairing `claim-frame`
-  recording, `work_metrics.record_dispatch_failure` (the `dispatch=` cause that `next` and `loop`
-  write) and the recovery `resumable` mark in `work_lifecycle`.
+  recording, `localloop.record_cause` (the `dispatch=` cause that `bh work loop`
+  writes) and the recovery `resumable` mark in `work_lifecycle`.
 - The two-frame end-to-end tests run only under the `integration` attest key
   ([ATTEST-KEYS.md](ATTEST-KEYS.md)), not in the default gate.
 
@@ -105,7 +105,8 @@ integration branch from both frames; and, before step 6, **local `main` equals `
 every frame**. The writer's `main` is normally held unpushed until a release, so publish it first
 (a release, or `just push`). Once `shared` is on, the first land refuses while local `main` holds
 commits `origin` lacks. Its hint for unpublished `chore(merge)` bubbles is to drop them
-(`git reset --keep origin/main`); do not follow that hint for lands you meant to hold, because the
+(`git reset --keep origin/main`, or `git branch -f main origin/main` when `main` is not checked
+out); do not follow that hint for lands you meant to hold, because the
 bead branches are gone and new claims fork from `origin/main` without them.
 
 1. **Check the starting point (operator-applied).** On each frame run `bh doctor` and
@@ -147,21 +148,24 @@ bead branches are gone and new claims fork from `origin/main` without them.
 
 ### Rollback (operator-applied)
 
-Before flipping, drain the approved beads: land every approved bead on the frame that developed it.
-A human-gate `submit` never pushes the bead branch, so a bead developed on a non-writer cannot be
-landed from the writer afterwards.
+Before flipping, drain every in-flight bead on a non-writer (in progress, submitted and approved):
+finish and land each one on the frame that developed it. A human-gate `submit` never pushes the
+bead branch, so a bead developed on a non-writer cannot be landed from the writer afterwards.
+Beads left unfinished stay stuck on that frame after the flip back; flipping back to `shared`
+recovers them.
 
 Then set `work.integration.mode` back to `local` for the hive (or set `local` in the affected
 host's `host.yaml`, which tightens every hive on that host). The next command sees it: a
 non-writer frame holds `author` and `claim` only, and `submit`, `merge` and `finish` return to the
 writer. Config alone does not restore local behaviour: other frames' pushes left each frame's
-local integration branch behind `origin`. On every frame, fast-forward it
-(`git merge --ff-only origin/<integration_branch>`) before the next land or claim; until then
+local integration branch behind `origin`. On every frame, fetch, then in
+the hive clone with the integration branch checked out, fast-forward it
+(`git merge --ff-only <push_remote>/<integration_branch>`) before the next land or claim; until then
 local mode forks and lands onto the stale branch, a container refresh refuses on divergence and a
 later push is not a fast-forward. To leave multi-writer entirely, also return `hive.write_policy`
-to the profile's value and run `bh hive frames merge <hive>` on the writer so every frame ref is merged
-before the frames are retired. Rollback loses nothing already pushed: a pushed integration tip is
-never rewritten.
+to the profile's value and run `bh hive frames merge <hive>` on the writer so every frame ref is
+merged before the frames are retired. Rollback loses nothing already pushed: a pushed integration
+tip is never rewritten.
 
 ## Reading the numbers after a week
 
