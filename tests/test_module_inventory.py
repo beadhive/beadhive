@@ -356,7 +356,7 @@ def test_drift_check_is_wired_into_the_architecture_contracts_recipe() -> None:
 
 
 @pytest.mark.parametrize("recipe", ["attest-packages", "attest-rust", "attest-root-composition"])
-def test_drift_check_also_guards_the_packages_and_rust_keys(recipe: str) -> None:
+def test_drift_check_also_guards_the_packages_rust_and_root_composition_keys(recipe: str) -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     body = justfile.split(f"\n{recipe}:\n", 1)[1].split("\n\n", 1)[0]
     assert "uv run python scripts/render_module_inventory.py --check" in body
