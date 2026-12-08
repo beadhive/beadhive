@@ -832,7 +832,8 @@ def _is_guarded_wisp_cleanup(args) -> bool:
     mode that can reclaim completed steps from a still-open molecule.
     """
     command = _without_bd_global_flags(args)
-    positionals = [token for token in command if not token.startswith("-")]
+    # An empty token is skipped as cobra skips it finding the subcommand (`mol '' squash`).
+    positionals = [token for token in command if token and not token.startswith("-")]
     if guard.bd_verb(args) == guard.UNPARSED_VERB and "mol" in positionals:
         # An unknown flag before the verb may have taken a value that now leads the stream:
         # fail closed by classifying from the first `mol` (bh-phghi).

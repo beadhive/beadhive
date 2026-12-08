@@ -1456,8 +1456,10 @@ def _refuse_stale_claim(record, live: int, hive_label: str, verb: str) -> None:
 def _positionals(args) -> list[str]:
     """The positional (non-flag) tokens of a bd arg vector, order-stable. A bd GLOBAL flag's
     value is not a positional (`dolt --actor x push` is `dolt push`, bh-phghi); a subcommand's
-    own value flag still leaves its value here, which the callers' shape checks tolerate."""
-    return [a for a in strip_bd_global_flags(args) if not a.startswith("-")]
+    own value flag still leaves its value here, which the callers' shape checks tolerate. An
+    empty token is not one either: cobra's stripFlags skips it when it finds the subcommand, so
+    `dolt '' push` is `dolt push` and `github '' push` is `github push` (bh-j4u24p)."""
+    return [a for a in strip_bd_global_flags(args) if a and not a.startswith("-")]
 
 
 def is_contributor(actor: str) -> bool:
@@ -1781,9 +1783,10 @@ BD_GLOBAL_BOOL_FLAGS = frozenset(
 _BD_GLOBAL_VALUE_SHORTHANDS = frozenset({"C"})  # -C, --directory
 _BD_GLOBAL_BOOL_SHORTHANDS = frozenset({"h", "q", "v", "V"})  # --help --quiet --verbose --version
 
-#: What :func:`bd_verb` returns when a token before the verb is not one of bd's global flags.
-#: Never a read verb, never ``""`` (which means "no verb: bd prints help"), so every write
-#: predicate treats the invocation as a WRITE: an unrecognised flag cannot turn one into a read.
+#: What :func:`bd_verb` returns when a token before the verb is not one of bd's global flags,
+#: or is empty or whitespace-only. Never a read verb, never ``""`` (which means "no verb: bd
+#: prints help"), so every write predicate treats the invocation as a WRITE: an unrecognised
+#: flag or a blank token cannot turn one into a read.
 UNPARSED_VERB = "<unparsed-bd-flag>"
 
 
@@ -1804,6 +1807,11 @@ def _bd_global_flag_width(args: list[str], index: int) -> int:
     for position, letter in enumerate(cluster):
         if letter in _BD_GLOBAL_VALUE_SHORTHANDS:
             inline = position + 1 < len(cluster)  # -Cdir / -C=dir carry the value inline
+            if not inline and len(cluster) > 1 and index + 1 < len(args):
+                # `-qC dir`: pflag takes `dir` as the value, but cobra's stripFlags (which
+                # finds the subcommand) takes a multi-letter cluster to consume nothing, so
+                # the two disagree on the verb. Fail closed (UNPARSED) rather than guess.
+                return 0
             return 1 if inline or index + 1 >= len(args) else 2
         if letter not in _BD_GLOBAL_BOOL_SHORTHANDS:
             return 0
@@ -1817,11 +1825,15 @@ def _bd_command(args) -> tuple[int, str]:
 
     ``(len(args), "")`` when there is none (bare `bh bd`, or known global flags only);
     ``(index, UNPARSED_VERB)`` when the token at ``index`` is a flag that is not one of bd's
-    global flags — fail closed: the classifier cannot know whether it takes a value."""
+    global flags — fail closed: the classifier cannot know whether it takes a value — or an
+    empty or whitespace-only token: cobra's stripFlags skips an empty token when it finds the
+    subcommand (`bd '' update <id>` runs `update`), so it fails closed too (bh-j4u24p)."""
     tokens = [str(token) for token in args or []]
     index = 0
     while index < len(tokens):
         token = tokens[index]
+        if not token.strip():
+            return index, UNPARSED_VERB
         if not token.startswith("-"):
             return index, token
         width = _bd_global_flag_width(tokens, index)
@@ -1835,7 +1847,8 @@ def bd_verb(args) -> str:
     """The bd subcommand in `args`, skipping leading bd global flags and their values
     (`-C <dir>`, `--actor=x`, `--mem-profile f`). Empty when there is none (a bare `bh bd`, or
     known global flags only); :data:`UNPARSED_VERB` when a leading flag is not one of bd's
-    global flags, so the caller treats it as a write."""
+    global flags, or a leading token is empty or whitespace-only, so the caller treats it as a
+    write."""
     return _bd_command(args)[1]
 
 
