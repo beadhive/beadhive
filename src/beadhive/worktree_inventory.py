@@ -217,6 +217,12 @@ def impl__managed_for_entry(e, root: str) -> list:
         capture=True,
     )
     if res.returncode != 0:
+        # Discovery failed: say so, so an empty status is never mistaken for "no worktrees".
+        typer.echo(
+            f"⚠ could not list git worktrees for {e.get('prefix')} ({main}); "
+            "its managed worktrees are NOT shown — status/prune results are incomplete",
+            err=True,
+        )
         return []
     out: list = []
     path = brref = None

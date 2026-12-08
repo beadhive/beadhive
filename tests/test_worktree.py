@@ -1195,6 +1195,24 @@ def test_managed_uses_git_registry_across_current_and_legacy_roots(tmp_path, mon
     )
 
 
+def test_managed_warns_when_git_registry_unreadable(tmp_path, monkeypatch, capsys):
+    """bh-mxlw8: a failed `git worktree list` is a discovery failure, not an empty hive."""
+    ws_root = tmp_path / "ws"
+    repo = ws_root / "github" / "myorg" / "myrepo"
+    (repo / ".git").mkdir(parents=True)  # present but not a valid repo: git exits non-zero
+    monkeypatch.setenv("GIT_WORKSPACE", str(ws_root))
+    monkeypatch.setenv("BH_WORKTREES", str(tmp_path / "wts"))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    entry = {"provider": "github", "org": "myorg", "repo": "myrepo", "prefix": "mr"}
+
+    assert worktree.managed({"managed_repos": [entry]}) == []
+    captured = capsys.readouterr()
+    assert captured.out == ""  # the warning is stderr-only; stdout (JSON channel) stays clean
+    err = captured.err
+    assert "could not list git worktrees for mr" in err
+    assert "NOT shown" in err
+
+
 def test_unregistered_repo_worktrees_are_surfaced_not_omitted(tmp_path, monkeypatch, capsys):
     """bh-ea1i: a repo with worktrees on disk but NO managed_repos registration must be surfaced
     (in `list` output + a status warning), never silently omitted — the sweep walks the wt root,
