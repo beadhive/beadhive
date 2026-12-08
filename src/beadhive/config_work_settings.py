@@ -72,6 +72,12 @@ def routing_tiers(cfg, entry):
         return []
 
 
+#: ``work.validate`` entries that are settings, not phase command overrides (``fail_fast`` is a
+#: string flag; ``precheck`` is consumed by selective validation).  A phase of this name, or its
+#: ``-main`` twin, never resolves to the entry's value.
+NON_PHASE_VALIDATE_KEYS = frozenset({"fail_fast", "fail_fast-main"})
+
+
 def validate_cmd(cfg, entry, phase=None, main_gate=False):
     """How `ws work check/submit/merge` validates a worktree (default `just check`).
 
@@ -89,7 +95,7 @@ def validate_cmd(cfg, entry, phase=None, main_gate=False):
     per = work_value(cfg, entry, "validate", {}) or {}
     keys = [f"{phase}-main", phase] if (phase and main_gate) else [phase]
     for key in keys:
-        if key and key in per:
+        if key and key in per and key not in NON_PHASE_VALIDATE_KEYS:
             return str(per[key])
     return str(work_value(cfg, entry, "validate_cmd", "just check"))
 

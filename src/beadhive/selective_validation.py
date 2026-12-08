@@ -36,13 +36,28 @@ PRECHECK_PHASE = "precheck"
 #: Opt-in: stop launching further keys after the first blocking result.  Off by default, which
 #: keeps today's behaviour of running and reporting every invalidated key.
 FAIL_FAST_ENV = "BH_VALIDATION_FAIL_FAST"
+#: ``work.validate.fail_fast``: the config twin of the env opt-in (the env var wins when set).
+#: A STRING entry in the free-form ``work.validate`` map, like ``precheck``: not a phase command.
+FAIL_FAST_KEY = "fail_fast"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
-def fail_fast_enabled(environ: Mapping[str, str] | None = None) -> bool:
-    """Whether ``BH_VALIDATION_FAIL_FAST`` opts this process into fail-fast key execution."""
-    value = (os.environ if environ is None else environ).get(FAIL_FAST_ENV, "")
-    return value.strip().lower() in _TRUTHY
+def fail_fast_enabled(cfg, entry, environ: Mapping[str, str] | None = None) -> bool:
+    """Whether key execution stops after the first blocking result.
+
+    ``BH_VALIDATION_FAIL_FAST`` wins whenever it is set (truthy opts in, anything else opts out,
+    even over a config ``on``).  Unset or empty, the ``work.validate.fail_fast`` string decides
+    (per-hive > global, default off); only a truthy string enables it.  A non-string value
+    (the loader refuses an unquoted YAML ``true``) is simply off.
+    """
+    value = (os.environ if environ is None else environ).get(FAIL_FAST_ENV, "").strip()
+    if value:
+        return value.lower() in _TRUTHY
+    per = config.work_value(cfg, entry, "validate", {}) or {}
+    if not isinstance(per, Mapping):
+        return False
+    configured = per.get(FAIL_FAST_KEY)
+    return isinstance(configured, str) and configured.strip().lower() in _TRUTHY
 
 
 def precheck_cmd(cfg, entry) -> str:
@@ -1012,7 +1027,7 @@ def _run(
         if not reuse_exact_tree(by_name[name]):
             pending.append((name, False))
 
-    fail_fast = fail_fast_enabled()
+    fail_fast = fail_fast_enabled(cfg, entry)
     stopped_after = ""
     precheck_red = False
     precheck = precheck_cmd(cfg, entry) if pending else ""
