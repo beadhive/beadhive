@@ -810,12 +810,21 @@ FULL := ""
 export PYTEST_XDIST_AUTO_NUM_WORKERS := shell("workers=${PYTEST_XDIST_AUTO_NUM_WORKERS:-16}; case $workers in 0|*[!0-9]*) echo 'PYTEST_XDIST_AUTO_NUM_WORKERS must be a positive integer' >&2; exit 2;; *) printf %s $workers;; esac")
 test_timeout_seconds := env_var_or_default("BH_TEST_TIMEOUT_SECONDS", "900")
 # The live partition owns shared local Dolt/runtime fixtures and therefore has a stricter,
-# host-independent ceiling than unit work.  This host currently uses half of its 32 cores.
+# host-independent ceiling than unit work.
 # BH_GRANT_CPUS (a validation broker grant, bh-9oc32) replaces the fixed/auto worker count of the
 # *-native recipes as `-n ${BH_GRANT_CPUS:-<current count>}`: unset (engine slots) it expands to
 # exactly the count below, byte for byte. It is read by the recipe shell, so it never enters the
 # command text the ledger hashes.
-integration_workers := "16"
+# INTEGRATION RUNS 24 WORKERS ON THE SLOTS PATH ONLY (bh-rhedjj). The lane is CPU-bound on real bd
+# and Dolt subprocesses. Alone, at 16 workers it used 17.3 of the host's 32 cores with 20 busy
+# host-wide; at 24 it took 650 s instead of 919 s with 26 busy. That is the slots engine's case: a
+# gate's keys run one at a time, and at the default single host slot nothing else validates
+# beside the lane. (A host that raises work.validation_slots to 2 can run 24 + 16 = 40 workers.)
+# Under a broker grant BH_GRANT_CPUS replaces this, and the integration reservation's cpu_max stays
+# 16 so integration plus stateful's floor of 8 fits a 24-CPU budget. More than 24 buys nothing:
+# the run kept 11.6 of BH_DOLT_SLOTS=12 busy, and its ~15,700 CPU-seconds already fill the host
+# (docs/TEST_PROCESS_POLICY.md, "Integration lane at 24 workers").
+integration_workers := "24"
 # xdist scheduler for the integration and stateful lanes. `worksteal` hands unstarted tests to idle
 # workers; set BH_TEST_DIST=load to opt out. Longest-first collection order is a separate switch
 # (BH_TEST_DURATION_ORDER=0; durations from tests/harness/test_durations.json, refreshed by
