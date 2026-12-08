@@ -1385,8 +1385,33 @@ def record_merge_conflict(entry, branch, base, main, bead_ids, action) -> str:
     for bead in bead_ids:
         routes = bd_cli.routes(main)
         routes.issue_note(bead, f"{action} conflict: rebase onto {base} and resolve — {where}")
-        routes.issue_set_state(bead, "review=changes-requested", reason=reason)
+        bounce_review_state(main, bead, reason)
     return where
+
+
+def bounce_review_state(main, bead, reason, actor="") -> bool:
+    """Record `review=changes-requested` on a bead a merge just bounced, through the state port
+    (`bd_cli.state_operations`) so a non-writer frame under `open` + shared records it as a
+    label swap + comment instead of a refused `bd set-state` child create (bh-vx6qni.7). The
+    writer and every other policy keep `bd set-state`. Best-effort by contract: a failed write
+    never raises (the caller is already raising the merge failure) but prints a loud `⚠` line
+    saying the bead is STILL approved and must be bounced by hand. Returns whether it recorded."""
+    try:
+        bd_cli.state_operations(main).set_state(
+            bead,
+            "review",
+            "changes-requested",
+            reason=reason,
+            actor=actor or identity.resolve_actor(),
+        )
+    except Exception as exc:  # noqa: BLE001 - never mask the merge failure the caller raises
+        typer.echo(
+            f"⚠ could not record review=changes-requested on {bead} ({exc}) — it is STILL "
+            f"marked approved; bounce it by hand: `{config.BINARY_ALIAS} work bounce {bead}`",
+            err=True,
+        )
+        return False
+    return True
 
 
 def _history_ok(count, subjects, limit):

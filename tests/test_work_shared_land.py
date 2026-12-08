@@ -15,7 +15,17 @@ from types import SimpleNamespace
 import pytest
 import typer
 
-from beadhive import config_store, git_linkage, host, registry, work, work_backup, worktree
+from beadhive import (
+    bd_cli,
+    config_store,
+    git_linkage,
+    host,
+    registry,
+    work,
+    work_backup,
+    worktree,
+    write_policy,
+)
 from test_work import (
     CONFIG_YAML,
     _commit,
@@ -195,6 +205,93 @@ def test_a_textual_conflict_on_re_merge_bounces_with_the_paths_and_leaves_the_re
     reasons = [args for _actor, args in fakebd.calls if args[:2] == ["set-state", "mr-11"]]
     assert any("change.txt" in " ".join(args) for args in reasons)  # the conflicting path
     assert "change.txt" in capsys.readouterr().err
+
+
+def _non_writer(monkeypatch) -> None:
+    """The frame records review state as a label swap + comment (open + shared non-writer)."""
+    monkeypatch.setattr(write_policy, "records_state_as_comment", lambda *_a, **_k: True)
+
+
+def _assert_recorded_as_comment(fakebd, bead: str) -> None:
+    labels = fakebd.beads[bead]["labels"]
+    assert "review:changes-requested" in labels and "review:approved" not in labels
+    assert not fakebd.did("set-state", bead, "review=changes-requested")
+    assert any(
+        args[:3] == ["comments", "add", bead]
+        and "bh:state-event review=changes-requested" in args[3]
+        for _actor, args in fakebd.calls
+    )
+
+
+def _approved_with_label(hive, fakebd, bead: str) -> None:
+    _take_to_approved(hive, fakebd, bead)
+    fakebd.states.setdefault(bead, {})["review"] = "approved"
+    fakebd.beads[bead].setdefault("labels", []).append("review:approved")
+
+
+def test_a_non_writer_conflict_bounce_is_a_label_swap_and_comment_with_the_paths(
+    hive, fakebd, monkeypatch, capsys
+):
+    """Row: open + shared non-writer, merge conflict (`work merge`) -> label swap + comment event,
+    approved removed, the conflict paths still printed (bh-vx6qni.7)."""
+    _share(hive, monkeypatch)
+    _non_writer(monkeypatch)
+    fakebd.seed("mr-11", title="t")
+    _approved_with_label(hive, fakebd, "mr-11")
+    race = Race(hive, fakebd, "mr-11", files=["change.txt"], content="frame b disagrees\n")
+    monkeypatch.setattr(worktree, "shared_push", race)
+
+    with pytest.raises(typer.Exit):
+        work.merge(bead="mr-11", hive="myrepo", rm=False, molecule=False)
+
+    _assert_recorded_as_comment(fakebd, "mr-11")
+    assert "change.txt" in capsys.readouterr().err
+
+
+def test_a_non_writer_red_after_the_fetched_tip_bounces_as_a_label_swap_and_comment(
+    hive, fakebd, monkeypatch, capsys
+):
+    """Row: open + shared non-writer, combined-state red after the fetched-tip revalidation
+    (`on_red`) -> label swap + comment, nothing pushed."""
+    _configure(hive, validate_cmd="\"sh -c 'test ! -f b0.txt'\"")
+    _share(hive, monkeypatch)
+    _non_writer(monkeypatch)
+    fakebd.seed("mr-22", title="t")
+    _approved_with_label(hive, fakebd, "mr-22")
+    race = Race(hive, fakebd, "mr-22")
+    monkeypatch.setattr(worktree, "shared_push", race)
+
+    with pytest.raises(typer.Exit):
+        work.merge(bead="mr-22", hive="myrepo", rm=False, molecule=False)
+
+    _assert_recorded_as_comment(fakebd, "mr-22")
+    assert "nothing pushed; reset main" in capsys.readouterr().err
+
+
+def test_a_failed_state_write_on_a_conflict_bounce_warns_and_keeps_the_merge_failure(
+    hive, fakebd, monkeypatch, capsys
+):
+    """Row: the state write itself fails -> the merge still fails with its own message and exit
+    code, plus a warning naming the bead, saying it is still approved, giving `work bounce`."""
+    _share(hive, monkeypatch)
+    fakebd.seed("mr-11", title="t")
+    _approved_with_label(hive, fakebd, "mr-11")
+    race = Race(hive, fakebd, "mr-11", files=["change.txt"], content="frame b disagrees\n")
+    monkeypatch.setattr(worktree, "shared_push", race)
+
+    def refused(_main):
+        raise RuntimeError("replica refused the write")
+
+    monkeypatch.setattr(bd_cli, "state_operations", refused)
+    with pytest.raises(typer.Exit) as exc:
+        work.merge(bead="mr-11", hive="myrepo", rm=False, molecule=False)
+
+    assert exc.value.exit_code != 0
+    err = capsys.readouterr().err
+    assert "change.txt" in err  # the merge's own conflict message
+    assert "⚠" in err and "mr-11" in err and "STILL marked approved" in err
+    assert "work bounce mr-11" in err
+    assert fakebd.states["mr-11"]["review"] == "approved"
 
 
 def test_a_refused_push_leaves_the_bead_unclosed_and_the_remote_untouched(

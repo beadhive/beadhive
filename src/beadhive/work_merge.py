@@ -1435,10 +1435,10 @@ def impl__postland_revalidate_bead(
         return 0
     rolled = api._rollback_or_keep(entry, main, base, pre, slot_attrs)
     if rolled:
-        api.bd_cli.routes(main).issue_set_state(
+        api.work_logic.bounce_review_state(
+            main,
             bead,
-            "review=changes-requested",
-            reason="combined-state red after merge — may be an interaction with "
+            "combined-state red after merge — may be an interaction with "
             "already-merged siblings; rebase on the current tip and fix",
         )
         api.typer.echo(
@@ -1531,10 +1531,10 @@ def _land_shared_bead(
 
     def on_red(fetched, vrc):
         api.otel.count_merge_outcome({**slot_attrs, "bh.merge.how": "rolled_back"})
-        api.bd_cli.routes(main).issue_set_state(
+        api.work_logic.bounce_review_state(
+            main,
             bead,
-            "review=changes-requested",
-            reason="combined-state red after merge onto the fetched integration tip — may be "
+            "combined-state red after merge onto the fetched integration tip — may be "
             "an interaction with work other frames landed; rebase on the current tip and fix",
         )
         api.typer.echo(
