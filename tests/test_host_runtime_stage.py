@@ -146,7 +146,12 @@ class Fx:
 
     def catalogued(self, wheel: Path) -> CatalogAnswer:
         measured = measure_wheel(wheel.read_bytes()).digest
-        row = {"catalog": "beadhive", "version": "1.0.0", "measured_digest": measured}
+        row = {
+            "catalog": "beadhive",
+            "version": "1.0.0",
+            "measured_digest": measured,
+            "status": "active",
+        }
         return CatalogAnswer(row, measured, {})
 
     def seal(self, version: str) -> dict[str, Any]:
@@ -253,7 +258,9 @@ def test_low_disk_is_refused_before_anything_is_built(fx: Fx) -> None:
 
 def test_a_catalog_digest_mismatch_is_refused_and_nothing_is_sealed(fx: Fx) -> None:
     fx.wheel = make_wheel(fx.wheels, "1.0.0")
-    fx.answer = CatalogAnswer({"version": "1.0.0"}, None, {fx.wheel.name: "0" * 64})
+    fx.answer = CatalogAnswer(
+        {"version": "1.0.0", "status": "active"}, None, {fx.wheel.name: "0" * 64}
+    )
 
     with pytest.raises(StageRefused, match="catalog digest mismatch"):
         fx.stage("1.0.0")
@@ -264,9 +271,9 @@ def test_a_catalog_digest_mismatch_is_refused_and_nothing_is_sealed(fx: Fx) -> N
 def test_a_matching_artifact_digest_passes(fx: Fx) -> None:
     fx.wheel = make_wheel(fx.wheels, "1.0.0")
     sha = hashlib.sha256(fx.wheel.read_bytes()).hexdigest()
-    fx.answer = CatalogAnswer({"version": "1.0.0"}, None, {fx.wheel.name: sha})
+    fx.answer = CatalogAnswer({"version": "1.0.0", "status": "active"}, None, {fx.wheel.name: sha})
     fx.stage("1.0.0")
-    assert fx.seal("1.0.0")["artifact_verified"] is False  # no per-artifact rows yet
+    assert fx.seal("1.0.0")["artifact_verified"] is False  # the pure-wheel digest is not the row
 
 
 def test_a_measured_digest_mismatch_is_refused_before_the_target_runs(fx: Fx) -> None:
@@ -561,7 +568,9 @@ def test_an_api_route_host_needs_one_active_catalog_row(monkeypatch: pytest.Monk
 
     rows: list[CatalogRow] = [row("active")]
     monkeypatch.setattr(
-        hq_release_catalog_api.ApiReleaseCatalogStore, "rows", lambda self, version: rows
+        hq_release_catalog_api.ApiReleaseCatalogStore,
+        "rows",
+        lambda self, version, catalog="beadhive": rows if catalog == "beadhive" else [],
     )
     answer = stage_mod.host_catalog("1.0.0")
     assert answer.measured_digest == "sha256:" + "a" * 64
@@ -570,6 +579,260 @@ def test_an_api_route_host_needs_one_active_catalog_row(monkeypatch: pytest.Monk
     rows.append(row("revoked"))
     with pytest.raises(StageRefused, match="0 active catalog digests"):
         stage_mod.host_catalog("1.0.0")
+
+
+# ------------------------------------------- per-artifact verification (bh-do0bcq)
+
+_X86 = "x86_64-unknown-linux-gnu"
+
+
+def _artifact_fx(fx: Fx, *, row_sha: str | None, status: str | None = "active", read: bool = True):
+    fx.wheel = make_wheel(fx.wheels, "1.0.0")
+    sha = hashlib.sha256(fx.wheel.read_bytes()).hexdigest()
+    manifest = {"catalog": "beadhive", "version": "1.0.0"}
+    if status is not None:
+        manifest["status"] = status
+    wheels = {} if row_sha is None else {_X86: sha if row_sha == "match" else row_sha}
+    fx.answer = CatalogAnswer(manifest, None, {}, wheels, read)
+
+
+def test_a_matching_artifact_row_seals_verified(fx: Fx) -> None:
+    _artifact_fx(fx, row_sha="match")
+    fx.stage("1.0.0")
+    assert fx.seal("1.0.0")["artifact_verified"] is True
+
+
+def test_an_artifact_row_that_differs_is_refused_and_nothing_is_sealed(fx: Fx) -> None:
+    _artifact_fx(fx, row_sha="0" * 64)
+    with pytest.raises(StageRefused, match="artifact row holds"):
+        fx.stage("1.0.0")
+    assert not (fx.home / "releases" / "1.0.0").exists()
+    assert not (fx.home / "releases" / "1.0.0.installing").exists()
+
+
+def test_a_missing_artifact_row_stages_unverified_with_a_warning(fx: Fx) -> None:
+    _artifact_fx(fx, row_sha=None)
+    fx.stage("1.0.0")
+    assert fx.seal("1.0.0")["artifact_verified"] is False
+    assert any("holds no row" in w for w in fx.warnings)
+
+
+def test_unreadable_artifact_rows_stage_unverified(fx: Fx) -> None:
+    _artifact_fx(fx, row_sha=None, read=False)
+    fx.stage("1.0.0")
+    assert fx.seal("1.0.0")["artifact_verified"] is False
+    assert any("could not be read" in w for w in fx.warnings)
+
+
+def test_a_revoked_manifest_row_is_refused_even_with_a_matching_artifact(fx: Fx) -> None:
+    _artifact_fx(fx, row_sha="match", status="revoked")
+    with pytest.raises(StageRefused, match="not active"):
+        fx.stage("1.0.0")
+    assert not (fx.home / "releases" / "1.0.0").exists()
+
+
+def test_a_manifest_row_without_a_status_is_refused(fx: Fx) -> None:
+    _artifact_fx(fx, row_sha="match", status=None)
+    with pytest.raises(StageRefused, match="not active"):
+        fx.stage("1.0.0")
+
+
+def test_frame_unreadable_artifact_rows_refuse_and_leave_nothing(fx: Fx) -> None:
+    fx.frame = True
+    _artifact_fx(fx, row_sha=None, read=False)
+    with pytest.raises(StageRefused, match="could not be read"):
+        fx.stage("1.0.0")
+    assert not (fx.home / "releases" / "1.0.0").exists()
+    assert not (fx.home / "releases" / "1.0.0.installing").exists()
+
+
+def test_frame_missing_row_at_an_attested_version_refuses(fx: Fx) -> None:
+    fx.frame = True
+    _artifact_fx(fx, row_sha=None)
+    with pytest.raises(StageRefused, match="holds no row"):
+        fx.stage("1.0.0")
+    assert not (fx.home / "releases" / "1.0.0").exists()
+    assert not (fx.home / "releases" / "1.0.0.installing").exists()
+
+
+def test_frame_missing_row_below_first_attested_seals_false(fx: Fx) -> None:
+    fx.frame = True
+    fx.wheel = make_wheel(fx.wheels, "0.43.0")
+    fx.answer = CatalogAnswer({"version": "0.43.0", "status": "active"}, None, {}, {}, True)
+    fx.stage("0.43.0")
+    assert fx.seal("0.43.0")["artifact_verified"] is False
+
+
+def test_frame_unreadable_rows_refuse_even_below_first_attested(fx: Fx) -> None:
+    fx.frame = True
+    fx.wheel = make_wheel(fx.wheels, "0.43.0")
+    fx.answer = CatalogAnswer({"version": "0.43.0", "status": "active"}, None, {}, {}, False)
+    with pytest.raises(StageRefused, match="could not be read"):
+        fx.stage("0.43.0")
+    assert not (fx.home / "releases" / "0.43.0").exists()
+    assert not (fx.home / "releases" / "0.43.0.installing").exists()
+
+
+def test_frame_matching_row_seals_true(fx: Fx) -> None:
+    fx.frame = True
+    _artifact_fx(fx, row_sha="match")
+    fx.stage("1.0.0")
+    assert fx.seal("1.0.0")["artifact_verified"] is True
+
+
+def test_a_duplicate_on_the_hosts_target_refuses_but_another_target_does_not(fx: Fx) -> None:
+    fx.wheel = make_wheel(fx.wheels, "1.0.0")
+    sha = hashlib.sha256(fx.wheel.read_bytes()).hexdigest()
+    manifest = {"version": "1.0.0", "status": "active"}
+    fx.answer = CatalogAnswer(manifest, None, {}, {}, True, frozenset({_X86}))
+    with pytest.raises(StageRefused, match="more than one active"):
+        fx.stage("1.0.0")
+    other = frozenset({"aarch64-apple-darwin"})
+    fx.answer = CatalogAnswer(manifest, None, {}, {_X86: sha}, True, other)
+    fx.stage("1.0.0")
+    assert fx.seal("1.0.0")["artifact_verified"] is True
+
+
+def test_no_catalog_never_seals_verified(fx: Fx) -> None:
+    fx.wheel = make_wheel(fx.wheels, "1.0.0")
+    fx.stage("1.0.0")
+    assert fx.seal("1.0.0")["artifact_verified"] is False
+
+
+def _api_host(monkeypatch: pytest.MonkeyPatch, manifest: list, artifact: list) -> None:
+    from beadhive import host, hq_control_plane, hq_release_catalog_api
+
+    monkeypatch.setattr(host, "frame_enrolled", lambda: False)
+    monkeypatch.setattr(hq_control_plane, "host_route", lambda: "api")
+    monkeypatch.setattr(hq_control_plane, "host_api_plane", lambda: type("P", (), {"port": None}))
+    monkeypatch.setattr(
+        hq_release_catalog_api.ApiReleaseCatalogStore,
+        "rows",
+        lambda self, version, catalog="beadhive": (
+            manifest
+            if catalog == "beadhive"
+            else artifact
+            if catalog.endswith("x86-64-unknown-linux-gnu") and "wheel-x86" in catalog
+            else []
+        ),
+    )
+
+
+def _crow(catalog: str, status: str, sha: str):
+    from beadhive.hq_release_catalog import CatalogRow
+
+    return CatalogRow(
+        catalog, "1.0.0", "sha256:" + "a" * 64, status, "alg", sha, "c" * 40, b"", "", 1.0
+    )
+
+
+def test_api_host_artifact_row_active_but_manifest_revoked_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    art = "beadhive-artifact-wheel-" + _X86.replace("_", "-")
+    _api_host(
+        monkeypatch,
+        [_crow("beadhive", "active", "b" * 64), _crow("beadhive", "revoked", "b" * 64)],
+        [_crow(art, "active", "d" * 64)],
+    )
+    with pytest.raises(StageRefused, match="0 active catalog digests"):
+        stage_mod.host_catalog("1.0.0")
+
+
+def test_api_host_reads_the_active_artifact_row_for_this_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    art = "beadhive-artifact-wheel-" + _X86.replace("_", "-")
+    _api_host(
+        monkeypatch, [_crow("beadhive", "active", "b" * 64)], [_crow(art, "active", "d" * 64)]
+    )
+    answer = stage_mod.host_catalog("1.0.0")
+    assert answer.wheels == {_X86: "d" * 64} and answer.wheels_read
+
+
+def test_api_host_unreadable_artifact_rows_degrade_not_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from beadhive import hq_release_catalog_api
+
+    _api_host(monkeypatch, [_crow("beadhive", "active", "b" * 64)], [])
+
+    def rows(self, version, catalog="beadhive"):
+        if catalog != "beadhive":
+            raise RuntimeError("hq down")
+        return [_crow("beadhive", "active", "b" * 64)]
+
+    monkeypatch.setattr(hq_release_catalog_api.ApiReleaseCatalogStore, "rows", rows)
+    answer = stage_mod.host_catalog("1.0.0")
+    assert answer.wheels == {} and not answer.wheels_read
+
+
+def _frame_rows(monkeypatch: pytest.MonkeyPatch, listing) -> None:
+    """A frame whose release-check admits 1.0.0 (digest a*64) and whose artifact listing is
+    *listing(catalog)*."""
+    from beadhive import host, host_release_check
+
+    monkeypatch.setattr(host, "frame_enrolled", lambda: True)
+    row = {"version": "1.0.0", "measured_digest": "sha256:" + "a" * 64, "wheel_sha256": "b" * 64}
+    admitted = {"admitted": True, "catalog_row": row, "release": {"digest": None}}
+    monkeypatch.setattr(host_release_check, "check", lambda requested: admitted)
+    monkeypatch.setattr(host_release_check, "artifact_listing", listing)
+
+
+_ART = "beadhive-artifact-wheel-x86-64-unknown-linux-gnu"
+
+
+def _listing_row(sha: str, digest: str = "sha256:" + "a" * 64, status: str = "active") -> dict:
+    return {
+        "catalog": _ART,
+        "version": "1.0.0",
+        "measured_digest": digest,
+        "status": status,
+        "algorithm": "alg",
+        "wheel_sha256": sha,
+        "commit": "c" * 40,
+        "recorded_at": 1.0,
+    }
+
+
+def _only_art(rows: list[dict]):
+    return lambda catalog: rows if catalog == _ART else []
+
+
+def test_frame_path_reads_the_active_row_through_artifact_listing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _frame_rows(monkeypatch, _only_art([_listing_row("d" * 64)]))
+    answer = stage_mod.host_catalog("1.0.0")
+    assert answer.wheels == {_X86: "d" * 64} and answer.wheels_read
+
+
+def test_frame_path_ignores_a_row_bound_to_another_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_listing_row("e" * 64, digest="sha256:" + "f" * 64), _listing_row("d" * 64)]
+    _frame_rows(monkeypatch, _only_art(rows))
+    answer = stage_mod.host_catalog("1.0.0")
+    assert answer.wheels == {_X86: "d" * 64} and not answer.wheel_duplicates
+
+
+def test_frame_path_flags_a_duplicate_active_row_for_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _frame_rows(monkeypatch, _only_art([_listing_row("d" * 64), _listing_row("e" * 64)]))
+    answer = stage_mod.host_catalog("1.0.0")
+    assert answer.wheel_duplicates == frozenset({_X86}) and _X86 not in answer.wheels
+
+
+def test_frame_path_unreadable_listing_is_reported_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(catalog: str) -> list:
+        raise RuntimeError("hq down")
+
+    _frame_rows(monkeypatch, boom)
+    answer = stage_mod.host_catalog("1.0.0")
+    assert answer.wheels == {} and not answer.wheels_read
 
 
 # ---------------------------------------------------------------- never destroy a sealed release

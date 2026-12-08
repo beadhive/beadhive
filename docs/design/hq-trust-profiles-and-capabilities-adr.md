@@ -664,12 +664,9 @@ source does now:
   claim-time module-overlap warning maps the bead's `path:` and `component:` labels through the
   module inventory and prints a warning, never a refusal (`src/beadhive/open_overlap.py`); it is
   printed only, not counted.
-- Known gaps, not fixed: two off-writer bounces on the shared land record their state with a raw
-  `set-state` and leave `review:approved`: the merge-conflict bounce (`record_merge_conflict`,
-  `src/beadhive/work_logic.py`, which still appends its conflict note) and the validation-red
-  bounce (`on_red` in `src/beadhive/work_merge.py`, result ignored, no note). Other off-writer
-  `set-state` sites are `bh work submit --group`, the pairing `claim-frame` record,
-  `work_metrics.record_dispatch_failure` and the recovery `resumable` mark in `work_lifecycle`.
-  The two-frame end-to-end tests run only under the `integration` attest key.
+- Known gaps, not fixed: other off-writer `set-state` sites are `bh work submit --group`, the
+  pairing `claim-frame` record, `work_metrics.record_dispatch_failure` and the recovery
+  `resumable` mark in `work_lifecycle`. The two-frame end-to-end tests run only under the
+  `integration` attest key.
 - The "hold `main` unpushed until a release" rule is operator practice, not enforced in code; it no
   longer applies to a hive that opts in (D2).

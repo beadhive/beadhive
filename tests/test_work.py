@@ -29,6 +29,7 @@ import typer
 
 from beadhive import bd as bd_mod
 from beadhive import (
+    bd_cli,
     claim_authority,
     config,
     config_store,
@@ -49,6 +50,7 @@ from beadhive import (
     work_show,
     worktree,
     worktree_merge,
+    write_policy,
 )
 from beadhive.modules.work.domain.impact import AttestKey, ImpactReceipt, KeyEvidence
 from beadhive.run import run as real_run
@@ -6665,6 +6667,97 @@ def test_merge_bead_conservative_rolls_back_and_bounces_on_combined_red(hive, fa
     assert fakebd.beads["mr-1.2"]["status"] != "closed"
     assert fakebd.states.get("mr-1.2", {}).get("review") == "changes-requested"
     assert fakebd.did("merge-slot", "release")
+
+
+def _rolled_back_red(hive, fakebd):
+    """A bead green at submit but red in COMBINATION on the molecule tip: the merge rolls back."""
+    hive.cfg_path.write_text(
+        CONFIG_YAML.replace(
+            'validate_cmd: "true"',
+            'validate_cmd: "true"\n  validation: conservative'
+            '\n  validate: {merge: "test ! -f mr-1.2.txt"}',
+        )
+    )
+    _mol_branch(hive, "mr-1")
+    fakebd.seed("mr-1", title="epic")
+    fakebd.seed("mr-1.1", title="t", parent="mr-1")
+    work.claim(bead="mr-1.1", as_="", hive="myrepo")
+    _commit(_wt_of(hive, "mr-1.1"), "feat: one", fname="mr-1.1.txt")
+    work.submit(bead="mr-1.1", hive="myrepo")
+    fakebd.approve("mr-1.1")
+    work.merge(bead="mr-1.1", hive="myrepo", rm=False, molecule=False)
+    fakebd.seed("mr-1.2", title="t", parent="mr-1")
+    work.claim(bead="mr-1.2", as_="", hive="myrepo")
+    _commit(_wt_of(hive, "mr-1.2"), "feat: two", fname="mr-1.2.txt")
+    work.submit(bead="mr-1.2", hive="myrepo")
+    fakebd.approve("mr-1.2")
+    fakebd.states["mr-1.2"]["review"] = "approved"
+    fakebd.beads["mr-1.2"].setdefault("labels", []).append("review:approved")
+
+
+def test_a_writer_rollback_bounces_through_set_state(hive, fakebd):
+    """Row: writer, combined-state red rolled back -> `bd set-state` (unchanged)."""
+    _rolled_back_red(hive, fakebd)
+    with pytest.raises(typer.Exit):
+        work.merge(bead="mr-1.2", hive="myrepo", rm=False, molecule=False)
+    assert fakebd.did("set-state", "mr-1.2", "review=changes-requested")
+    assert fakebd.states["mr-1.2"]["review"] == "changes-requested"
+
+
+def test_a_non_writer_rollback_bounces_as_a_label_swap_and_comment(
+    hive, fakebd, monkeypatch, capsys
+):
+    """Row: open + shared non-writer, combined-state red rolled back -> label swap + comment
+    event, no `bd set-state`, `review:approved` removed (bh-vx6qni.7)."""
+    _rolled_back_red(hive, fakebd)
+    monkeypatch.setattr(write_policy, "records_state_as_comment", lambda *_a, **_k: True)
+    with pytest.raises(typer.Exit):
+        work.merge(bead="mr-1.2", hive="myrepo", rm=False, molecule=False)
+    labels = fakebd.beads["mr-1.2"]["labels"]
+    assert "review:changes-requested" in labels and "review:approved" not in labels
+    assert not fakebd.did("set-state", "mr-1.2", "review=changes-requested")
+    assert any(
+        args[:3] == ["comments", "add", "mr-1.2"]
+        and "bh:state-event review=changes-requested" in args[3]
+        for _actor, args in fakebd.calls
+    )
+    assert "bounced the bead to changes-requested" in capsys.readouterr().err
+
+
+def test_a_failed_bounce_write_warns_and_the_merge_still_fails_with_its_own_message(
+    hive, fakebd, monkeypatch, capsys
+):
+    """Row: the state write itself fails -> the merge fails with its own message and exit code
+    plus a loud warning naming the bead, saying it is still approved, giving the bounce verb."""
+    _rolled_back_red(hive, fakebd)
+
+    def refused(_main):
+        raise RuntimeError("replica refused the write")
+
+    monkeypatch.setattr(bd_cli, "state_operations", refused)
+    with pytest.raises(typer.Exit) as exc:
+        work.merge(bead="mr-1.2", hive="myrepo", rm=False, molecule=False)
+    assert exc.value.exit_code != 0
+    err = capsys.readouterr().err
+    assert "is RED in combination" in err  # the merge's own failure is not replaced
+    assert "⚠" in err and "mr-1.2" in err and "STILL marked approved" in err
+    assert "work bounce mr-1.2" in err
+    assert fakebd.states["mr-1.2"]["review"] == "approved"
+
+
+def test_a_non_writer_finish_conflict_bounces_the_epic_as_a_label_swap(hive, fakebd, monkeypatch):
+    """Row: open + shared non-writer, merge conflict for `work finish` (the molecule land goes
+    through the same `record_merge_conflict`) -> label swap + comment, approved removed."""
+    monkeypatch.setattr(worktree, "merge_conflict_paths", lambda *_a: (["shared.txt"], ""))
+    monkeypatch.setattr(write_policy, "records_state_as_comment", lambda *_a, **_k: True)
+    fakebd.seed("mr-9", title="epic")
+    fakebd.beads["mr-9"]["labels"] = ["review:approved"]
+    where = work_logic.record_merge_conflict(
+        None, "wt/bead/epic/mr-9", "main", hive.main, ["mr-9"], "molecule land"
+    )
+    assert where == "shared.txt"
+    assert fakebd.beads["mr-9"]["labels"] == ["review:changes-requested"]
+    assert not fakebd.did("set-state", "mr-9")
 
 
 def test_merge_target_aware_command_main_vs_mol(hive, fakebd, monkeypatch):

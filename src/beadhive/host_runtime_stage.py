@@ -20,7 +20,8 @@ The steps, in order, each refusing with nothing sealed:
    ``hq.route: api`` host the catalog must hold one active row for ``<v>``; elsewhere there is
    no catalog, the seal records ``catalog_row: null`` and nothing is verified against one.
 5. The artifact, the platform wheel for this host (the Rust ``bh`` that runs
-   ``bh-host-launch``): its sha256 must equal any digest the catalog holds for that artifact.
+   ``bh-host-launch``): its sha256 must equal any digest the catalog holds for that artifact
+   (the per-artifact row of its Rust target, bh-do0bcq).
 6. ``uv venv --python <pinned minor>`` and ``uv pip install`` of that artifact with the carried
    extras, in place, with ``UV_COMPILE_BYTECODE=1``. ``.inuse`` is created right after the venv.
 7. The staged tree's measured digest, computed by **this** (the current) release's code over
@@ -29,8 +30,21 @@ The steps, in order, each refusing with nothing sealed:
    that has the exit-code contract (:data:`CONTRACT_SINCE`, the Rust ``check.rs`` rule);
    anything else (1 from an older release, 75, a shim refusal such as 70, a signal, a timeout)
    is inconclusive and staging proceeds with a warning (Decision 13).
-9. The seal, written last and atomically, with ``artifact_verified: false`` (per-artifact
-   catalog rows do not exist yet, Decision 10); then the marker is removed.
+9. The seal, written last and atomically; then the marker is removed. ``artifact_verified`` is
+   ``true`` only when step 5 found this host's platform wheel's sha256 equal to the active
+   ``beadhive-artifact-wheel-<target>`` row of ``<v>`` AND the manifest row of ``<v>`` is
+   active (``revoke`` tombstones the manifest row only, so the artifact row alone is not
+   enough). A sha256 that differs from its row is refused. No row (a release that predates
+   attestations, a host with no catalog) or per-artifact rows that cannot be read seal
+   ``false`` with a warning: staging goes on, and adoption (which needs ``true``, or a
+   non-frame host's ``--allow-unverified-launcher``) is what fails closed. On a **frame** a
+   sealed release is never rebuilt, so a ``false`` seal would be permanent: there staging
+   refuses (retryable, no tree or marker) when the per-artifact rows cannot be read, at any
+   version, or hold no row for this target at a version >= 0.44.0 (a transient HQ failure, or
+   staging between the manifest row's import and the artifact rows'). Below 0.44.0 a missing
+   row seals ``false`` on every host. ``seams.frame()`` is read on every staging, and a host
+   config that cannot be read counts as a frame. Artifact rows count only when bound to the active
+   manifest's measured digest, and only a duplicate on this host's own target refuses.
 
 A refusal after step 3 removes the tree this stage built and its marker. Nothing here writes
 ``switch.json``, ``current``, ``previous`` or ``launcher/`` (a test holds the module to that).
@@ -70,9 +84,6 @@ PYTHON_MINOR = "3.12"
 SEAL_NAME = reader.SEAL_NAME
 SEAL_FORMAT = 1
 DISTRIBUTION = "beadhive"
-#: Per-artifact catalog rows do not exist yet (ADR Decision 10), so no stage can vouch for the
-#: launcher: every seal records ``false`` until they do.
-ARTIFACT_VERIFIED = False
 CONFIG_CHECK_TIMEOUT_S = 120
 #: The first release whose ``bh config validate`` has the exit-code contract (0 valid, 1 schema
 #: refusal, 75 load or transport failure; ADR Decision 13). Mirrors the Rust
@@ -108,12 +119,19 @@ class CatalogAnswer:
 
     ``row`` is recorded in the seal (``None``: this host has no catalog, so nothing below is
     checked). ``measured_digest`` is ``sha256:<hex>``. ``artifacts`` maps a wheel file name to
-    the sha256 (hex) the catalog holds for that artifact; today only the pure wheel has one.
+    the sha256 (hex) the catalog holds for that file (the pure wheel). ``wheels`` maps a Rust
+    target to the sha256 of the active per-artifact ``wheel`` row for it; ``wheels_read`` says
+    the per-artifact rows were read (an empty ``wheels`` then means "no row", not "unknown").
     """
 
     row: Mapping[str, Any] | None
     measured_digest: str | None = None
     artifacts: Mapping[str, str] = field(default_factory=dict)
+    wheels: Mapping[str, str] = field(default_factory=dict)
+    wheels_read: bool = False
+    #: Rust targets with more than one active per-artifact wheel row bound to the manifest's
+    #: digest; only the host's own target refuses (a corrupt row elsewhere is not its business).
+    wheel_duplicates: frozenset[str] = frozenset()
     notes: tuple[str, ...] = ()
 
 
@@ -225,13 +243,14 @@ def carried_extras(home: Path) -> list[str]:
 def carried_allow_unverified_launcher(home: Path, *, frame: Callable[[], bool]) -> bool:
     """Whether ``current``'s seal carries ``allow_unverified_launcher: true`` and this is a
     non-frame host (ADR Decision 1 amendment 2026-12-06; never on a frame, where the rule
-    ignores the flag anyway)."""
+    ignores the flag anyway). ``frame`` is called only when there is something to carry; ``stage``
+    itself reads ``seams.frame()`` on every staging, and an unreadable host config counts as a
+    frame."""
     try:
         named = reader.read_pointer(home / "current").release
     except OSError:
         return False
     seal = read_seal(home, named) if named else None
-    # The host config is read only when there is something to carry.
     return (seal or {}).get("allow_unverified_launcher") is True and not frame()
 
 
@@ -478,7 +497,15 @@ def stage(
             marker.write_bytes(b"")
             _fsync_dir(releases)
         try:
-            seal = _build(home, version, seams, wanted_extras, note, carry_allow=carry_allow)
+            seal = _build(
+                home,
+                version,
+                seams,
+                wanted_extras,
+                note,
+                carry_allow=carry_allow,
+                carry_frame=seams.frame(),
+            )
         except BaseException:
             # Nothing half-built is left behind: the tree this stage made is removed, and with
             # it the marker (no interrupted build remains to start over).
@@ -501,6 +528,7 @@ def _build(
     note: Callable[[str], None],
     *,
     carry_allow: bool = False,
+    carry_frame: bool = False,
 ) -> dict[str, Any]:
     """Steps 4 to 9 of the module docstring; returns the seal it wrote."""
     directory = home / "releases" / version
@@ -524,12 +552,7 @@ def _build(
                 f"catalog digest mismatch: {wheel.name} has sha256 {artifact.sha256}, "
                 f"the catalog holds {listed}"
             )
-        if listed is None:
-            note(
-                f"the catalog holds no digest for {wheel.name} (per-artifact rows do not "
-                "exist yet): the launcher is trusted on build provenance alone "
-                "(artifact_verified false)"
-            )
+        verified = _verify_artifact(answer, version, wheel.name, artifact, note, frame=carry_frame)
 
         seams.installer.venv(directory, PYTHON_MINOR)
         (directory / ".inuse").touch()
@@ -571,7 +594,7 @@ def _build(
         "measured_digest": measured.removeprefix("sha256:"),
         "artifact_sha256": artifact.sha256,
         "target": artifact.target,
-        "artifact_verified": ARTIFACT_VERIFIED,
+        "artifact_verified": verified,
         "extras": wanted_extras,
         "catalog_row": None if answer.row is None else dict(answer.row),
         "sealed_at": _timestamp(seams.clock()),
@@ -581,6 +604,56 @@ def _build(
         seal["allow_unverified_launcher"] = True
     write_seal(directory, seal)
     return seal
+
+
+def _verify_artifact(
+    answer: CatalogAnswer,
+    version: str,
+    name: str,
+    artifact: Artifact,
+    note: Callable[[str], None],
+    *,
+    frame: bool,
+) -> bool:
+    """Whether the staged artifact is verified against its per-artifact row (bh-do0bcq).
+
+    Refuses (:class:`StageRefused`) a sha256 that differs from its row, or a manifest row that
+    is not active. Otherwise ``True`` only with an active manifest row and a matching row."""
+    if answer.row is not None and answer.row.get("status") != "active":
+        raise StageRefused(
+            f"the manifest row of this release is {answer.row.get('status')}, not active"
+        )
+    if artifact.target in answer.wheel_duplicates:
+        raise StageRefused(
+            f"release {version} has more than one active {artifact.target} artifact row"
+        )
+    expected = answer.wheels.get(artifact.target)
+    if expected is not None and expected != artifact.sha256:
+        raise StageRefused(
+            f"catalog digest mismatch: {name} has sha256 {artifact.sha256}, the "
+            f"{artifact.target} artifact row holds {expected}"
+        )
+    if answer.row is None:
+        return False  # no catalog on this host: nothing to verify against
+    if expected is None:
+        from .hq_release_artifact import FIRST_ATTESTED
+
+        if frame and (not answer.wheels_read or Version(version) >= FIRST_ATTESTED):
+            # A sealed release is never rebuilt, so sealing false here would leave this
+            # version unadoptable on the frame for good: refuse and let a retry seal it.
+            why = "holds no row" if answer.wheels_read else "could not be read"
+            raise StageRefused(
+                f"the catalog {why} for the {artifact.target} wheel of {version}; a frame "
+                "does not seal an unverified release it could verify later: retry once the "
+                "per-artifact rows are imported and readable"
+            )
+        why = "holds no row for" if answer.wheels_read else "could not be read for"
+        note(
+            f"the catalog {why} the {artifact.target} wheel: the launcher is trusted on build "
+            "provenance alone (artifact_verified false); a frame cannot adopt it"
+        )
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- the real seams
@@ -732,6 +805,40 @@ def _pure_wheel_name(version: str) -> str:
     return f"{DISTRIBUTION}-{version}-py3-none-any.whl"
 
 
+def _artifact_wheels(
+    read: Callable[[str], Any], version: str, digest: str | None
+) -> tuple[dict[str, str], bool, frozenset[str]]:
+    """``(wheels, read, duplicates)``: the active per-artifact wheel rows of *version* bound to
+    the active manifest's *digest* (``{target: sha256}``), whether they could be read, and the
+    targets holding more than one active row.
+
+    A read failure is ``({}, False, ())``; the caller decides (a frame refuses, a non-frame host
+    seals unverified). Rows bound to another digest (an earlier import before a revoke) are
+    ignored."""
+    from .hq_release_artifact import active_artifact, read_artifacts
+    from .hq_release_catalog import CatalogError
+    from .release_artifacts import TARGETS
+
+    try:
+        rows = read_artifacts(read, version)
+    except Exception:  # noqa: BLE001 - HQ unreachable or a malformed listing
+        return {}, False, frozenset()
+    if digest is not None:
+        bound = digest.removeprefix("sha256:")
+        rows = [r for r in rows if r.measured_digest.removeprefix("sha256:") == bound]
+    wheels: dict[str, str] = {}
+    duplicates: set[str] = set()
+    for target in TARGETS:
+        try:
+            found = active_artifact(rows, version, "wheel", target)
+        except CatalogError:
+            duplicates.add(target)
+            continue
+        if found is not None:
+            wheels[target] = found.sha256
+    return wheels, True, frozenset(duplicates)
+
+
 def host_catalog(version: str) -> CatalogAnswer:
     """The catalog as this host can read it (see the module docstring, step 4)."""
     from . import host
@@ -749,7 +856,10 @@ def host_catalog(version: str) -> CatalogAnswer:
         artifacts = {}
         if row and _HEX64.fullmatch(str(row.get("wheel_sha256", ""))):
             artifacts[_pure_wheel_name(version)] = str(row["wheel_sha256"])
-        return CatalogAnswer(_jsonable(row), digest, artifacts)
+        wheels, wheels_read, dups = _artifact_wheels(
+            host_release_check.artifact_listing, version, digest
+        )
+        return CatalogAnswer(_jsonable(row), digest, artifacts, wheels, wheels_read, dups)
 
     from . import hq_control_plane
 
@@ -785,7 +895,13 @@ def host_catalog(version: str) -> CatalogAnswer:
         "commit": row.commit,
         "recorded_at": row.recorded_at,
     }
-    return CatalogAnswer(recorded, digest, {_pure_wheel_name(version): row.wheel_sha256})
+    store = ApiReleaseCatalogStore(hq_control_plane.host_api_plane().port)
+    wheels, wheels_read, dups = _artifact_wheels(
+        lambda catalog: store.rows(version, catalog=catalog), version, digest
+    )
+    return CatalogAnswer(
+        recorded, digest, {_pure_wheel_name(version): row.wheel_sha256}, wheels, wheels_read, dups
+    )
 
 
 def _host_is_frame() -> bool:

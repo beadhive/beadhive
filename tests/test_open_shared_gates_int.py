@@ -408,3 +408,46 @@ def test_a_non_writer_runs_submit_bounce_resume_resubmit_and_approve_over_the_bd
             assert _state_events(a, x) == ["pending", "changes-requested", "pending", "approved"]
             assert _event_children(_node(a), x) == []  # no set-state, no child event bead
         assert frame_id in frame_merge.list_frames(writer)
+
+
+def test_a_non_writer_merge_conflict_bounce_records_changes_requested_over_real_bd(
+    tmp_path, monkeypatch
+):
+    """bh-vx6qni.7: a merge that bounces on a non-writer frame under open + shared records
+    ``review:changes-requested`` through the state port. Real bd on the replica: the bead was
+    approved, the conflict bounce (``record_merge_conflict``, the site ``work merge`` and
+    ``work finish`` share; the git probe is stubbed to a fixed path list) swaps the label and
+    writes a comment event, and the replica refuses nothing: no ``bd set-state`` child event
+    bead, ``review:approved`` gone, the note recorded. Deterministic: no clocks, no retries."""
+    names = ("w", "a")
+    with Cluster(tmp_path / "cluster", [(n, BD_EMBEDDED) for n in names]) as cluster:
+        w, a = (cluster[n] for n in names)
+        x = _create(w, "bead x")
+        epoch = cluster.hq.place("w").epoch
+        writer = _node(w)
+        writer.install("w", epoch)
+        writer.provision_ident("w")
+        w.push().check()
+        _replica(a)
+
+        with _as_frame(cluster, a, monkeypatch):
+            assert _bh("work", "claim", x, "--as", "dev/a").exit_code == 0
+            _commit(a, x, "a.txt", "feat(a): frame a work")
+            assert _bh("work", "submit", x, "--as", "dev/a").exit_code == 0
+            approved = _bh("work", "approve", x, "--as", "rev/zed")
+            assert approved.exit_code == 0, approved.output
+            assert "review:approved" in _labels(a, x)
+
+            monkeypatch.setattr(
+                work_logic.worktree, "merge_conflict_paths", lambda *_a: (["a.txt"], "")
+            )
+            where = work_logic.record_merge_conflict(
+                None, f"wt/bead/issue/{x}", "main", a.hive, [x], "merge"
+            )
+            assert where == "a.txt"
+            labels = _labels(a, x)
+            assert "review:changes-requested" in labels and "review:approved" not in labels
+            assert _state_events(a, x)[-1] == "changes-requested"
+            assert _event_children(_node(a), x) == []  # no set-state, no child event bead
+            notes = str(_json(a, "show", x)[0].get("notes") or "")
+            assert "merge conflict: rebase onto main and resolve — a.txt" in notes

@@ -42,8 +42,7 @@ Several frames pushing one branch without a primary can produce:
 
 - textual conflicts, which bounce the bead to its author with the conflicting paths;
 - semantic conflicts that merge cleanly and break validation, which the validation run before the
-  push catches and bounces (the bounce itself is not reliably recorded off the writer; see
-  [known gaps](#known-gaps));
+  push catches and bounces;
 - lost races, which cost a retry (up to `work.integration.max_retries`, then the land stops and
   the bead stays approved and unlanded);
 - double claims, where two frames claim one bead on their own replicas before either sees the
@@ -63,12 +62,6 @@ instead of holding the ref. The same cell changed on both sides is a real confli
 
 These are not fixed yet; do not rely on them:
 
-- Off the writer, two bounces on the shared land are recorded with a raw `set-state`, which a
-  frame under `open` may not write, and each leaves the old `review:approved` label in place: the
-  merge-conflict bounce (`work_logic.record_merge_conflict`, which still appends its conflict note)
-  and the validation-red bounce (`on_red` in `work_merge.py`, whose result is ignored and which
-  writes no note). Treat a bounce after a conflict or a red land as unrecorded until the bead's
-  review label is checked by hand; the merge output is the only record of a red land.
 - Other off-writer `set-state` sites: `bh work submit --group`, the pairing `claim-frame`
   recording, `work_metrics.record_dispatch_failure` (the `dispatch=` cause that `next` and `loop`
   write) and the recovery `resumable` mark in `work_lifecycle`.
@@ -181,7 +174,7 @@ hive and per host; read them on the host that recorded them.
 | Double claims | `bh doctor`, same section: "N double claim(s) in 7d"; ledger `$BH_HOME/state/double-claims.json`; one bead comment naming each claiming frame | Recorded where the writer merges frame refs, so read it on the writer; the doctor line prints only when the count is above 0. One entry per bead and frame set; a re-run of the merge adds nothing. Resolve with `bh hive frames resolve <hive> --frame <id> --bead <bead> --take main\|frame`. |
 | Held frame refs | `bh doctor` frame-ref lines; `bh hive frames status <hive>` | A ref held for a conflict or a double claim, with the rows and both sides' values. |
 | Overlap | claim output only | The claim-time overlap warning is printed and not counted. To measure it after a week, list the week's claimed beads (`bh work list --status in_progress --json`, and the closed ones from the same window), group them by their `path:` and `component:` labels through the inventory, and count pairs that shared a module and were open at the same time. Beads with no footprint label cannot be counted; their number is itself a measure of how much the warning could not see. |
-| Lost races and bounces | the `bh work merge` output; the bead note "... conflict: rebase onto ..." that a merge-conflict bounce appends | Count bounces per week against merged beads. Counting `review=changes-requested` misses off-writer bounces (see [known gaps](#known-gaps)), and a validation-red bounce writes no note, so only the merge output shows it. A lost race and its retry are not ledgered either. |
+| Lost races and bounces | the `bh work merge` output; the bead note "... conflict: rebase onto ..." that a merge-conflict bounce appends | Count bounces per week against merged beads. A validation-red bounce writes no note, so only the merge output shows it. A lost race and its retry are not ledgered either. |
 
 A healthy week has a low double-claim count, overlap pairs that were warned about and sequenced,
 and bounces that name a real textual conflict. A rising double-claim or overlap count is the

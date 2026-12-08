@@ -405,7 +405,7 @@ pub fn read_record(text: Option<&str>) -> RecordRead {
 pub struct Seal {
     /// The release version; equals the directory's name.
     pub version: String,
-    /// False while per-artifact catalog rows do not exist.
+    /// True only when staging verified the artifact against its per-artifact catalog row.
     pub artifact_verified: bool,
     /// True when a non-frame host adopted with `--allow-unverified-launcher`.
     pub allow_unverified_launcher: bool,
