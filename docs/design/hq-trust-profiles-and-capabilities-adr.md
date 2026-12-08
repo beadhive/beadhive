@@ -547,7 +547,7 @@ operator guide and rollout runbook are in [MULTI-WRITER.md](../MULTI-WRITER.md).
   integration is the operator's explicit acceptance of the merge-conflict risk. It loosens the
   2026-10-10 posture (`trusted` plus `forward` for the fleet) only for hives that opt in. Every
   key stays off by default.
-- **D2. Frames push the integration branch.** Frames push the integration branch itself, `main`
+- **D2. Frames push the integration branch.** Frames push the integration branch itself, git `main`
   by default. The rule "hold `main` unpushed until a release" no longer applies to an opted-in
   hive.
 - **D3. A staging branch comes later.** An optional, separately configured integration branch
@@ -573,8 +573,9 @@ receipts, and crates.io publication.
   readiness warning (section 4), which names the accepted merge risk once per command. The
   writer keeps merging frame data refs. Section 1 defines `publish` as `execute` plus the
   `bh_writer` predicate (`src/beadhive/capabilities.py`, `PUBLISH`). Under `shared`, `publish`
-  off the writer covers only the git verbs `submit`, `merge` and `finish`, and the git CAS on
-  the integration branch serializes them in place of that `bh_writer` predicate. `push_state`
+  off the writer covers only the git verbs `submit`, `merge` and `finish`. The git CAS on the
+  integration branch serializes `merge` and `finish` in place of that `bh_writer` predicate;
+  `submit` pushes no shared branch. `push_state`
   still publishes only to `refs/dolt/frame/<id>`, and the in-data fence on Dolt `main` is
   untouched.
 - **`work.integration.max_retries`** (default 3) bounds the push retries below.
@@ -609,8 +610,8 @@ Several frames pushing one branch without a primary can produce textual conflict
 conflicts that merge cleanly but break validation, lost races that cost retries, and double
 claims that make two frames do one bead's work. The operator accepts this for hives that opt in
 and reduces it by keeping concurrent beads on modules that do not overlap. Nothing in the design
-prevents these; the gates (validation, the secret scan, the lease on the push) catch them before
-they land, and the warnings and reports make them visible.
+prevents these; the gates (validation, the secret scan, the `--force-with-lease` CAS on the
+push) catch them before they land, and the warnings and reports make them visible.
 
 ### What the code does today
 

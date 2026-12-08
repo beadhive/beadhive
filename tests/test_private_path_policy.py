@@ -431,10 +431,9 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("hive_repair.py", "read_routing", ".beads")
     | _owned("transport_locator.py", "transport_lookup", ".beads")
     | _owned("host_provision.py", "_beads_dirs", ".beads")
-    | _owned("host_provision.py", "_store_state", ".beads")
-    # The selected-SQL readiness probe reads Beads' own binding and Dolt
-    # directory; it does not create worker-private state in either root.
-    | _owned("host_provision.py", "_sql_store_state", ".beads", ".dolt")
+    # The store readiness probe reads Beads' own binding and Dolt directory
+    # (bh-oj5bw); it does not create worker-private state in either root.
+    | _owned("host_provision.py", "_classify_store", ".beads", ".dolt")
     | _owned("host_provision.py", "status", ".beads")
     | _owned("host_retire.py", "_hq_fold", ".beads")
     | _owned("hq.py", "_hq_dir_or_exit", ".beads")

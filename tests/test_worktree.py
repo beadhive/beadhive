@@ -1195,6 +1195,24 @@ def test_managed_uses_git_registry_across_current_and_legacy_roots(tmp_path, mon
     )
 
 
+def test_managed_warns_when_git_registry_unreadable(tmp_path, monkeypatch, capsys):
+    """bh-mxlw8: a failed `git worktree list` is a discovery failure, not an empty hive."""
+    ws_root = tmp_path / "ws"
+    repo = ws_root / "github" / "myorg" / "myrepo"
+    (repo / ".git").mkdir(parents=True)  # present but not a valid repo: git exits non-zero
+    monkeypatch.setenv("GIT_WORKSPACE", str(ws_root))
+    monkeypatch.setenv("BH_WORKTREES", str(tmp_path / "wts"))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    entry = {"provider": "github", "org": "myorg", "repo": "myrepo", "prefix": "mr"}
+
+    assert worktree.managed({"managed_repos": [entry]}) == []
+    captured = capsys.readouterr()
+    assert captured.out == ""  # the warning is stderr-only; stdout (JSON channel) stays clean
+    err = captured.err
+    assert "could not list git worktrees for mr" in err
+    assert "NOT shown" in err
+
+
 def test_unregistered_repo_worktrees_are_surfaced_not_omitted(tmp_path, monkeypatch, capsys):
     """bh-ea1i: a repo with worktrees on disk but NO managed_repos registration must be surfaced
     (in `list` output + a status warning), never silently omitted — the sweep walks the wt root,
@@ -4133,3 +4151,64 @@ def test_rebind_with_herdr_down_fails_loudly_and_keeps_the_intent(tmp_path, monk
     assert exc.value.exit_code == 1
     assert worktree_bindings.STORE.read(target)["herdr"].pending
     assert target.is_dir()
+
+
+# ---- ephemeral verify teardown reclaims the checkout's Pants root (bh-nui9b.1) ----
+
+
+def test_clean_checkout_teardown_reclaims_its_pants_root(tmp_path, monkeypatch):
+    from beadhive import worktree_verify
+
+    cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    reclaimed: list[Path] = []
+    monkeypatch.setattr(worktree_verify, "_reclaim_pants_cache", reclaimed.append)
+    adds: list[str] = []
+
+    def _fake_run(cmd, **kw):
+        if list(cmd)[3:5] == ["worktree", "add"]:
+            adds.append(list(cmd)[-2])
+        return _Done()
+
+    monkeypatch.setattr(worktree, "run", _fake_run)
+
+    assert worktree.clean_checkout(entry, "main", "just check") == 0
+    assert [str(p) for p in reclaimed] == adds and len(adds) == 1
+
+
+def test_shared_verify_checkout_teardown_reclaims_its_pants_root(tmp_path, monkeypatch):
+    from beadhive import worktree_verify
+
+    cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    reclaimed: list[Path] = []
+    monkeypatch.setattr(worktree_verify, "_reclaim_pants_cache", reclaimed.append)
+    monkeypatch.setattr(worktree, "run", lambda cmd, **kw: _Done())
+
+    with worktree_verify.impl_shared_verify_checkout(entry, "main", "gate") as tmp:
+        assert reclaimed == []
+    assert reclaimed == [tmp]
+
+
+def test_sweep_verify_dirs_reclaims_the_reaped_dirs_pants_root(tmp_path, monkeypatch):
+    from beadhive import worktree_verify
+
+    cfg, entry, repo = _ensure_hive(tmp_path, monkeypatch)
+    monkeypatch.setattr(worktree, "_pid_alive", lambda _pid: False)
+    reclaimed: list[Path] = []
+    monkeypatch.setattr(worktree_verify, "_reclaim_pants_cache", reclaimed.append)
+    legacy = worktree.wt_dir(entry, "verify-main-orphan")
+    legacy.mkdir(parents=True)
+    (legacy / worktree.VERIFY_MARKER).write_text(
+        json.dumps(
+            {
+                "host": host.host_id(),
+                "pid": 424242,
+                "pid_start": "old",
+                "created_at": int(time.time()),
+                "branch": "main",
+                "command": "just check",
+            }
+        )
+    )
+
+    assert worktree.sweep_verify_dirs(entry) == 1
+    assert reclaimed == [legacy]

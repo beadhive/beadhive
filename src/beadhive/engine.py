@@ -681,6 +681,14 @@ class Engine(Protocol):
         """Fresh-clone hydration — materialize bead state with no prior local store."""
         ...
 
+    def bootstrap_plan(self, cwd, *, env=None, timeout: float = STATE_TIMEOUT):
+        """READ-ONLY: what :meth:`bootstrap` would do for ``cwd`` (``bd bootstrap --dry-run
+        --json``) — the backend's own plan, so a caller can tell a recoverable store from a
+        blocked one before mutating anything. Writes no bead state and creates no database; a
+        caller that must not start a server either passes ``BEADS_DOLT_AUTO_START=0`` in
+        ``env``."""
+        ...
+
     def backup(self, cwd, dest, *, actor: str = ""):
         """Full-fidelity backup of `cwd`'s bead state to `dest` (a filesystem path) taken OVER
         THE CONNECTION to whichever engine is serving it — never by locating and copying a
@@ -1707,6 +1715,21 @@ class BdEngine:
             ["bootstrap", "--non-interactive"],
             cwd=cwd,
             env=env,
+            hive_aware=False,
+            pin_process_cwd=True,
+        )
+
+    def bootstrap_plan(self, cwd, *, env=None, timeout=STATE_TIMEOUT):
+        # bd documents `bootstrap --dry-run` as the safe inspection step: it skips the
+        # metadata repair and every write, and always exits 0 with the plan on stdout. Run with
+        # the same process-cwd shape as `bootstrap` above so bd plans for exactly the store it
+        # would hydrate.
+        return self.invoke(
+            ["bootstrap", "--dry-run", "--json"],
+            cwd=cwd,
+            capture=True,
+            env=env,
+            timeout=timeout,
             hive_aware=False,
             pin_process_cwd=True,
         )

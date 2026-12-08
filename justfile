@@ -204,8 +204,9 @@ attest-stateful:
 # Root tests that compose public workspace-package surfaces plus every compatibility contract.
 # The registry is independent of Pants' optional proven-tests manifest.
 attest-root-composition:
-    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, pants) do not select
-    # architecture-contracts; keep the generated module inventory honest here too (pure local check).
+    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, pants, bd-cli,
+    # hq-storage, hq-storage-dolt) do not select architecture-contracts or packages;
+    # keep the generated module inventory honest here too (pure local check).
     uv run python scripts/render_module_inventory.py --check
     just root-composition-native
     just root-workspace-check
