@@ -13,6 +13,17 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.46.1 (2026-12-08)
+
+### Fix
+
+- **work**: recognise reviewed leaf and batch bubbles already on the epic base
+- **host**: classify bead stores by an engine probe, not directory presence
+- **worktree**: warn when git worktree discovery fails instead of reporting empty
+- **pants**: reclaim the cache root of an ephemeral verify checkout at teardown
+- **host-provision**: dry-run exits nonzero on a failed step and mirrors the pull-only skip
+- **host-provision**: dry-run bead sync preflights peers through the read-only status seam
+
 ## v0.46.0 (2026-12-08)
 
 ### Feat
