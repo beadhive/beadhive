@@ -696,11 +696,11 @@ def guard_capability(capability: str, hive: str = "", *, cfg=None, verb: str = "
     ``execute`` stay with the writer — unless the hive runs ``work.integration.mode: shared``
     (:mod:`beadhive.integration_mode`, bh-ktyvw6): then the non-writer also holds ``execute``,
     and ``publish`` for the git verbs (``work submit``, ``work merge``, ``work finish``) only,
-    and for every capability it holds is asked its frame's eligibility but never the hive lease
-    (:func:`shared_integration`). `verb` names the command in the log line and the readiness
-    warning, and decides nothing except that ``publish`` case — which only this explicit ask
-    grants: :func:`guard_primary` (and :func:`primary_epoch`, the intake lock's check) never
-    does, so the intake outbox and the merge milestone stay with the writer.
+    and for every capability it holds is asked its frame's eligibility but never a lease held by
+    another frame (:func:`shared_integration`). `verb` names the command in the log line and
+    the readiness warning, and decides nothing except that ``publish`` case — which only this
+    explicit ask grants: :func:`guard_primary` (and :func:`primary_epoch`, the intake lock's
+    check) never does, so the intake outbox and the merge milestone stay with the writer.
 
     ``place`` (``bh host lease adopt``) is not a bead write: a host asks for it precisely
     because it does not hold the hive, so it takes :func:`beadhive.self_placement.guard_place`
@@ -914,6 +914,8 @@ def _open_allows(
     eligible: bool = False,
     explicit: bool = False,
     granted=None,
+    legacy: bool = False,
+    lease=None,
 ) -> bool:
     """Whether the ``open`` write policy lets this non-writer host exercise `capability`
     (bh-sxhnq). The write lands on this replica's own data; the engine enforces the allowed
@@ -927,11 +929,19 @@ def _open_allows(
     accepted merge risk. Under ``shared`` the eligibility asked is the frame's alone, for every
     capability allowed here, never a hive lease held by another frame
     (:func:`shared_integration`); under plain ``open`` it keeps the lease half, as before. No
-    lease at all (or a released one) refuses under every mode, on a cut-over hive as on a
-    lease-gated one. ``push_state`` and the in-data fence on Dolt ``main`` are untouched.
+    lease at all (or a released one) refuses under every mode, on a lease-gated hive (a legacy
+    host with no cached lease at all keeps the single-host default: ``primary_state`` is
+    ``None`` and it is admitted before this runs).
+    ``push_state`` and the in-data fence on Dolt ``main`` are untouched.
 
     `granted`: the ``(policy, entry, mode)`` :func:`_shared_grant` already resolved for this
-    very ask (:func:`_admit_shared`), so they are not resolved a second time."""
+    very ask (:func:`_admit_shared`), so they are not resolved a second time.
+
+    `legacy` (with the `lease` read): an unenrolled host, which no eligibility predicate vetted.
+    Under ``shared`` it follows the bound frames' one rule for the ``execute`` and ``publish``
+    capabilities: only a lease held by another frame is waived, a missing or released one
+    declines (the caller's own refusal or cache heal then decides; an expired cache is first
+    re-read from HQ) (bh-qkholf). Plain ``open`` and ``claim``-only admission are unchanged."""
     integration_mode = importlib.import_module("beadhive.integration_mode")
     if capability not in OPEN_CAPABILITIES | integration_mode.SHARED_CAPABILITIES:
         return False
@@ -951,6 +961,17 @@ def _open_allows(
     shared = capability not in OPEN_CAPABILITIES
     if shared and not (shared_mode and mode.allows(capability, verb if explicit else "")):
         return False
+    if shared and legacy:
+        from . import frame_eligibility
+
+        if not frame_eligibility.held_elsewhere(lease, this):
+            # Not held elsewhere on the cached read. An expired (or tombstone) cache may have
+            # moved on at HQ: re-decide on the refreshed lease, as `_not_primary` would. Still
+            # not held elsewhere: decline, so `_not_primary` refuses (or heals) with its own text.
+            if lease is None or not frame_eligibility.held_elsewhere(
+                _refresh_expired(prefix, lease)[0], this
+            ):
+                return False
     if not eligible:
         from . import frame_eligibility
 
@@ -1150,6 +1171,8 @@ def _admit_primary(
         verb=verb,
         eligible=True,
         explicit=explicit,
+        legacy=frame_decision is None,
+        lease=lease,
     ):
         return _OPEN, None
 
@@ -1171,7 +1194,8 @@ def _admit_shared(capability: str, hive: str, *, cfg, verb: str, explicit: bool,
     lease, and the hive runs ``open`` + ``work.integration.mode: shared`` (bh-ktyvw6): ask this
     frame's eligibility alone, re-read the lease, and allow through the ``open`` allow while it
     is still held by another frame. No lease at all (or a released one) refuses: the shared
-    allow waives a lease held elsewhere, never a missing one. `granted` is the
+    allow waives a lease held elsewhere, never a missing one (a legacy host with no cached lease
+    at all keeps the single-host default, as today). `granted` is the
     :func:`_shared_grant` resolution the caller already made, passed on to :func:`_open_allows`."""
     from . import frame_eligibility
 
