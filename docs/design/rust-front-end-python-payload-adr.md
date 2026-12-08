@@ -1137,7 +1137,9 @@ decisions they change carry an "amended, A*n*" note in place.
        a script and drift-checked under the `architecture-contracts` impact key.
      - **What it lists, per module:**
        - an id and a kind (`package-library`, `package-plugin`, `capability`, `kernel`,
-         `adapter`, `integration`, `bootstrap` or `crate`);
+         `adapter`, `integration`, `bootstrap`, `crate` or `flat-root`). `flat-root` is the one
+         module that owns `src/beadhive/*.py` and every directory under it that no other module
+         claims, the unbounded flat code that item 4 modularizes before it is ported;
        - the path globs it owns;
        - its **public interface**, as names only: the import paths other modules use, a
          capability's `contracts` package, and later a crate's `pub` items;
@@ -1145,7 +1147,8 @@ decisions they change carry an "amended, A*n*" note in place.
        - its impact key;
        - its port status: `python`, `modularizing`, `porting` or `rust`.
      - **Sources:** the package `pyproject.toml` files, the `modules/` tree, the
-       import-boundary exception ledger and `cargo metadata`.
+       import-boundary exception ledger and the crates' `Cargo.toml` files, which the generator
+       parses in place today. `cargo metadata` is deferred to item 3's workspace check.
      - **Uses:**
        - this ADR uses it to track the port;
        - multi-writer hives use it to map a bead's `path:` and `component:` labels to modules
