@@ -164,9 +164,10 @@ class ConflictRow:
     #: For a :attr:`mergeable` row, the cells taken from the frame (the ones only it changed,
     #: and ``updated_at`` when the frame's is later); every other cell keeps ``main``'s value.
     frame_cells: tuple[str, ...] = ()
-    #: The row's primary-key values joined by ``/``, read for every data row: what addresses
+    #: The row's primary-key values, one per key column, read for every data row: what addresses
     #: this one row even where ``key`` is its bead and the table holds several rows per bead.
-    row_key: str = ""
+    #: Kept as a tuple, never joined, so a value containing ``/`` still addresses its row.
+    row_key: tuple[str, ...] = ()
 
     def describe_collision(self) -> str:
         ours, theirs = self.main.get("title"), self.frame.get("title")
@@ -570,8 +571,8 @@ def _conflict_row(node: FenceNode, table: str, row: Mapping, pk_cache: dict) -> 
     bead = str(_side_value(row, bead_column) or "") if bead_column else ""
     if table not in pk_cache:
         pk_cache[table] = _primary_key(node, table) or columns[:1]
-    row_key = "/".join(str(_side_value(row, c)) for c in pk_cache[table])
-    key = bead or row_key
+    row_key = tuple(str(_side_value(row, c)) for c in pk_cache[table])
+    key = bead or "/".join(row_key)
     differ = [
         c
         for c in columns
@@ -694,10 +695,11 @@ def merge_message(frame: str, epoch: int, resolutions: Mapping[str, str] | None 
     return message
 
 
-def _key_filter(row: ConflictRow, pk: Sequence[str], key: str | None = None) -> str:
+def _key_filter(row: ConflictRow, pk: Sequence[str], key: Sequence[str] | None = None) -> str:
     """A ``dolt_conflicts_<table>`` WHERE clause selecting one row by its primary key: `key`
-    (``/``-joined values), else :attr:`ConflictRow.key` (a non-bead row's primary key)."""
-    values = (row.key if key is None else key).split("/")
+    (one value per key column, each bound on its own), else :attr:`ConflictRow.row_key`, else
+    the ``/``-split :attr:`ConflictRow.key` (a hand-built row's primary key)."""
+    values = tuple(key) if key is not None else row.row_key or tuple(row.key.split("/"))
     if not pk or len(values) != len(pk):
         raise FrameMergeRefused(f"cannot address {row.subject}: its key does not match {pk}")
     return " AND ".join(

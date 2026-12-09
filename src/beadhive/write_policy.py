@@ -455,7 +455,6 @@ def records_state_as_comment(hive_dir, cfg=None) -> bool:
 
 # ---- the allowed operations -----------------------------------------------------------------
 
-_GLOBAL_VALUE_FLAGS = frozenset({"-C", "--directory", "--actor", "--db", "--database", "-r"})
 _CREATE_VERBS = frozenset({"create", "q", "create-form", "new"})
 _CLAIM_VERBS = frozenset({"claim", "assign", "unclaim", "heartbeat"})
 #: ``bd update`` flags allowed under ``open``, by the operation each is.
@@ -490,6 +489,8 @@ _NEUTRAL_FLAGS = frozenset(
         "--database",
         "--sandbox",
         "--ignore-schema-skew",
+        "--dolt-auto-commit",
+        "--mem-profile",
     }
 )
 
@@ -504,13 +505,11 @@ class Operation:
 
 
 def _positionals(args: Iterable[str]) -> list[str]:
-    out, skip = [], False
+    """The non-flag tokens of `args`. The caller strips bd's global flags (and their values)
+    first, so a global value flag never leaks its value in as a positional."""
+    out = []
     for token in args or []:
-        if skip:
-            skip = False
-            continue
         if token.startswith("-"):
-            skip = token in _GLOBAL_VALUE_FLAGS
             continue
         out.append(token)
     return out
@@ -591,14 +590,36 @@ def _is_child_id(value: str | None) -> bool:
     return value.rsplit(".", 1)[1].isdigit()
 
 
+_SUBCOMMAND_VERBS = frozenset({"gate", "dep", "label", "comments", "todo"})
+
+
 def classify(args) -> Operation:
     """The :data:`OPEN_OPERATIONS` (or :data:`SHARED_OPERATIONS`) kind of a bd invocation,
     ``create`` / ``child-create`` for the two creates, or ``other`` with the verb or flag that
     falls outside both lists."""
-    args = list(args or [])
+    guard = importlib.import_module("beadhive.guard")
+    raw = [str(token) for token in args or []]
+    index, verb_token = guard._bd_command(raw)
+    if verb_token == guard.UNPARSED_VERB:
+        # A flag before the verb that is not a known bd global flag: the verb cannot be told
+        # from the flag's value, so fail closed as a write that open refuses (bh-j4u24p).
+        return Operation("other", f"bd {shlex.join(raw[:2])}")
+    # Global flags are stripped only BEFORE the verb. After it a token that looks like a global
+    # flag may be the value of a local value flag (`update --notes --mem-profile --title x`:
+    # bd reads `--mem-profile` as the notes), so post-verb tokens stay as typed and the global
+    # flags in them stay neutral in the update classifier.
+    args = raw[index:]
     positionals = _positionals(args)
     verb = positionals[0] if positionals else ""
     sub = positionals[1] if len(positionals) > 1 else ""
+    if verb in _SUBCOMMAND_VERBS:
+        # The subcommand is the first token after the verb past bd's global flags and their
+        # values (`label --actor x add`): the same walk bd uses to find the verb. An unknown
+        # flag in that slot may take a value, so it fails closed.
+        found = guard._bd_command(raw[index + 1 :])[1]
+        if found == guard.UNPARSED_VERB:
+            return Operation("other", f"bd {verb} {shlex.join(raw[index + 1 : index + 3])}")
+        sub = found
     if verb in _CREATE_VERBS or (verb == "todo" and sub == "add"):
         if _flag_value(args, "--parent") or _is_child_id(_flag_value(args, "--id")):
             return Operation("child-create")

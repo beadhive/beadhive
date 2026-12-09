@@ -7030,6 +7030,13 @@ def test_a_writer_rollback_bounces_through_set_state(hive, fakebd):
         work.merge(bead="mr-1.2", hive="myrepo", rm=False, molecule=False)
     assert fakebd.did("set-state", "mr-1.2", "review=changes-requested")
     assert fakebd.states["mr-1.2"]["review"] == "changes-requested"
+    # the pre-bh-vx6qni.7 argv: the bounce passed no `--actor` to `bd set-state`
+    bounces = [
+        actor
+        for actor, args in fakebd.calls
+        if args[:2] == ["set-state", "mr-1.2"] and "review=changes-requested" in args
+    ]
+    assert bounces == [None]
 
 
 def test_a_non_writer_rollback_bounces_as_a_label_swap_and_comment(
@@ -7070,7 +7077,30 @@ def test_a_failed_bounce_write_warns_and_the_merge_still_fails_with_its_own_mess
     assert "is RED in combination" in err  # the merge's own failure is not replaced
     assert "⚠" in err and "mr-1.2" in err and "STILL marked approved" in err
     assert "work bounce mr-1.2" in err
+    assert "bounced the bead" not in err  # the write failed: the message must not claim it
+    assert "is still approved" in err
     assert fakebd.states["mr-1.2"]["review"] == "approved"
+
+
+def test_a_failed_conflict_bounce_write_does_not_say_bounced(hive, fakebd, monkeypatch, capsys):
+    """Row: the conflict bounce's state write fails -> the merge message says it could not
+    record the bounce, the bead is still approved, and gives `bh work bounce <id>`."""
+    monkeypatch.setattr(worktree, "merge_conflict_paths", lambda *_a: (["shared.txt"], ""))
+    fakebd.seed("mr-9", title="t")
+
+    def refused(_main):
+        raise RuntimeError("replica refused the write")
+
+    monkeypatch.setattr(bd_cli, "state_operations", refused)
+    where, bounced = work_logic.record_merge_conflict_outcome(
+        None, "wt/bead/mr-9", "main", hive.main, ["mr-9"], "merge"
+    )
+    assert (where, bounced) == ("shared.txt", False)
+    text = work_logic.bounce_text(["mr-9"], bounced)
+    assert "bounced mr-9" not in text
+    assert "still approved" in text and "work bounce mr-9" in text
+    assert work_logic.bounce_text(["mr-9"], True).startswith("bounced mr-9 to ")
+    assert "STILL marked approved" in capsys.readouterr().err
 
 
 def test_a_non_writer_finish_conflict_bounces_the_epic_as_a_label_swap(hive, fakebd, monkeypatch):

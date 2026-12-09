@@ -608,6 +608,11 @@ push remote="origin" branch="main":
     @just _refuse-if-bump-pending
     ./scripts/push-main.sh {{ remote }} {{ branch }}
 
+# Fast-forward main to an attested-green staging tip (work.integration_branch, bh-8a4yr5). Refuses
+# without a green attestation for that exact tree; never rewrites main.
+promote-staging hive="":
+    uv run python scripts/promote-staging.py {{ hive }}
+
 # The pending-bump check `release` waits on, factored out because a second copy of a safety
 # check is a second thing to forget to update.
 #

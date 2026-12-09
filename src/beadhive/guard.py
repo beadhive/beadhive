@@ -696,11 +696,11 @@ def guard_capability(capability: str, hive: str = "", *, cfg=None, verb: str = "
     ``execute`` stay with the writer — unless the hive runs ``work.integration.mode: shared``
     (:mod:`beadhive.integration_mode`, bh-ktyvw6): then the non-writer also holds ``execute``,
     and ``publish`` for the git verbs (``work submit``, ``work merge``, ``work finish``) only,
-    and for every capability it holds is asked its frame's eligibility but never the hive lease
-    (:func:`shared_integration`). `verb` names the command in the log line and the readiness
-    warning, and decides nothing except that ``publish`` case — which only this explicit ask
-    grants: :func:`guard_primary` (and :func:`primary_epoch`, the intake lock's check) never
-    does, so the intake outbox and the merge milestone stay with the writer.
+    and for every capability it holds is asked its frame's eligibility but never a lease held by
+    another frame (:func:`shared_integration`). `verb` names the command in the log line and
+    the readiness warning, and decides nothing except that ``publish`` case — which only this
+    explicit ask grants: :func:`guard_primary` (and :func:`primary_epoch`, the intake lock's
+    check) never does, so the intake outbox and the merge milestone stay with the writer.
 
     ``place`` (``bh host lease adopt``) is not a bead write: a host asks for it precisely
     because it does not hold the hive, so it takes :func:`beadhive.self_placement.guard_place`
@@ -914,6 +914,8 @@ def _open_allows(
     eligible: bool = False,
     explicit: bool = False,
     granted=None,
+    legacy: bool = False,
+    lease=None,
 ) -> bool:
     """Whether the ``open`` write policy lets this non-writer host exercise `capability`
     (bh-sxhnq). The write lands on this replica's own data; the engine enforces the allowed
@@ -927,11 +929,19 @@ def _open_allows(
     accepted merge risk. Under ``shared`` the eligibility asked is the frame's alone, for every
     capability allowed here, never a hive lease held by another frame
     (:func:`shared_integration`); under plain ``open`` it keeps the lease half, as before. No
-    lease at all (or a released one) refuses under every mode, on a cut-over hive as on a
-    lease-gated one. ``push_state`` and the in-data fence on Dolt ``main`` are untouched.
+    lease at all (or a released one) refuses under every mode, on a lease-gated hive (a legacy
+    host with no cached lease at all keeps the single-host default: ``primary_state`` is
+    ``None`` and it is admitted before this runs).
+    ``push_state`` and the in-data fence on Dolt ``main`` are untouched.
 
     `granted`: the ``(policy, entry, mode)`` :func:`_shared_grant` already resolved for this
-    very ask (:func:`_admit_shared`), so they are not resolved a second time."""
+    very ask (:func:`_admit_shared`), so they are not resolved a second time.
+
+    `legacy` (with the `lease` read): an unenrolled host, which no eligibility predicate vetted.
+    Under ``shared`` it follows the bound frames' one rule for the ``execute`` and ``publish``
+    capabilities: only a lease held by another frame is waived, a missing or released one
+    declines (the caller's own refusal or cache heal then decides; an expired cache is first
+    re-read from HQ) (bh-qkholf). Plain ``open`` and ``claim``-only admission are unchanged."""
     integration_mode = importlib.import_module("beadhive.integration_mode")
     if capability not in OPEN_CAPABILITIES | integration_mode.SHARED_CAPABILITIES:
         return False
@@ -951,6 +961,17 @@ def _open_allows(
     shared = capability not in OPEN_CAPABILITIES
     if shared and not (shared_mode and mode.allows(capability, verb if explicit else "")):
         return False
+    if shared and legacy:
+        from . import frame_eligibility
+
+        if not frame_eligibility.held_elsewhere(lease, this):
+            # Not held elsewhere on the cached read. An expired (or tombstone) cache may have
+            # moved on at HQ: re-decide on the refreshed lease, as `_not_primary` would. Still
+            # not held elsewhere: decline, so `_not_primary` refuses (or heals) with its own text.
+            if lease is None or not frame_eligibility.held_elsewhere(
+                _refresh_expired(prefix, lease)[0], this
+            ):
+                return False
     if not eligible:
         from . import frame_eligibility
 
@@ -1150,6 +1171,8 @@ def _admit_primary(
         verb=verb,
         eligible=True,
         explicit=explicit,
+        legacy=frame_decision is None,
+        lease=lease,
     ):
         return _OPEN, None
 
@@ -1171,7 +1194,8 @@ def _admit_shared(capability: str, hive: str, *, cfg, verb: str, explicit: bool,
     lease, and the hive runs ``open`` + ``work.integration.mode: shared`` (bh-ktyvw6): ask this
     frame's eligibility alone, re-read the lease, and allow through the ``open`` allow while it
     is still held by another frame. No lease at all (or a released one) refuses: the shared
-    allow waives a lease held elsewhere, never a missing one. `granted` is the
+    allow waives a lease held elsewhere, never a missing one (a legacy host with no cached lease
+    at all keeps the single-host default, as today). `granted` is the
     :func:`_shared_grant` resolution the caller already made, passed on to :func:`_open_allows`."""
     from . import frame_eligibility
 
@@ -1432,8 +1456,10 @@ def _refuse_stale_claim(record, live: int, hive_label: str, verb: str) -> None:
 def _positionals(args) -> list[str]:
     """The positional (non-flag) tokens of a bd arg vector, order-stable. A bd GLOBAL flag's
     value is not a positional (`dolt --actor x push` is `dolt push`, bh-phghi); a subcommand's
-    own value flag still leaves its value here, which the callers' shape checks tolerate."""
-    return [a for a in strip_bd_global_flags(args) if not a.startswith("-")]
+    own value flag still leaves its value here, which the callers' shape checks tolerate. An
+    empty token is not one either: cobra's stripFlags skips it when it finds the subcommand, so
+    `dolt '' push` is `dolt push` and `github '' push` is `github push` (bh-j4u24p)."""
+    return [a for a in strip_bd_global_flags(args) if a and not a.startswith("-")]
 
 
 def is_contributor(actor: str) -> bool:
@@ -1757,9 +1783,10 @@ BD_GLOBAL_BOOL_FLAGS = frozenset(
 _BD_GLOBAL_VALUE_SHORTHANDS = frozenset({"C"})  # -C, --directory
 _BD_GLOBAL_BOOL_SHORTHANDS = frozenset({"h", "q", "v", "V"})  # --help --quiet --verbose --version
 
-#: What :func:`bd_verb` returns when a token before the verb is not one of bd's global flags.
-#: Never a read verb, never ``""`` (which means "no verb: bd prints help"), so every write
-#: predicate treats the invocation as a WRITE: an unrecognised flag cannot turn one into a read.
+#: What :func:`bd_verb` returns when a token before the verb is not one of bd's global flags,
+#: or is empty or whitespace-only. Never a read verb, never ``""`` (which means "no verb: bd
+#: prints help"), so every write predicate treats the invocation as a WRITE: an unrecognised
+#: flag or a blank token cannot turn one into a read.
 UNPARSED_VERB = "<unparsed-bd-flag>"
 
 
@@ -1780,6 +1807,11 @@ def _bd_global_flag_width(args: list[str], index: int) -> int:
     for position, letter in enumerate(cluster):
         if letter in _BD_GLOBAL_VALUE_SHORTHANDS:
             inline = position + 1 < len(cluster)  # -Cdir / -C=dir carry the value inline
+            if not inline and len(cluster) > 1 and index + 1 < len(args):
+                # `-qC dir`: pflag takes `dir` as the value, but cobra's stripFlags (which
+                # finds the subcommand) takes a multi-letter cluster to consume nothing, so
+                # the two disagree on the verb. Fail closed (UNPARSED) rather than guess.
+                return 0
             return 1 if inline or index + 1 >= len(args) else 2
         if letter not in _BD_GLOBAL_BOOL_SHORTHANDS:
             return 0
@@ -1793,11 +1825,15 @@ def _bd_command(args) -> tuple[int, str]:
 
     ``(len(args), "")`` when there is none (bare `bh bd`, or known global flags only);
     ``(index, UNPARSED_VERB)`` when the token at ``index`` is a flag that is not one of bd's
-    global flags — fail closed: the classifier cannot know whether it takes a value."""
+    global flags — fail closed: the classifier cannot know whether it takes a value — or an
+    empty or whitespace-only token: cobra's stripFlags skips an empty token when it finds the
+    subcommand (`bd '' update <id>` runs `update`), so it fails closed too (bh-j4u24p)."""
     tokens = [str(token) for token in args or []]
     index = 0
     while index < len(tokens):
         token = tokens[index]
+        if not token.strip():
+            return index, UNPARSED_VERB
         if not token.startswith("-"):
             return index, token
         width = _bd_global_flag_width(tokens, index)
@@ -1811,7 +1847,8 @@ def bd_verb(args) -> str:
     """The bd subcommand in `args`, skipping leading bd global flags and their values
     (`-C <dir>`, `--actor=x`, `--mem-profile f`). Empty when there is none (a bare `bh bd`, or
     known global flags only); :data:`UNPARSED_VERB` when a leading flag is not one of bd's
-    global flags, so the caller treats it as a write."""
+    global flags, or a leading token is empty or whitespace-only, so the caller treats it as a
+    write."""
     return _bd_command(args)[1]
 
 

@@ -320,6 +320,88 @@ def test_a_legacy_lease_hive_decides_the_same_way(monkeypatch, mode, allowed):
             guard.guard_capability("publish", PREFIX, cfg={}, verb="work merge")
 
 
+@pytest.mark.parametrize("capability", ["execute", "publish"])
+def test_a_legacy_host_under_open_shared_refuses_a_released_lease(monkeypatch, capability):
+    monkeypatch.setattr(guard, "forward_marker", lambda *_a, **_k: None)
+    monkeypatch.setattr(guard, "writer_state", lambda *_a, **_k: None)
+    monkeypatch.setattr(frame_eligibility, "require_intake", lambda *_a, **_k: None)
+    monkeypatch.setattr(guard, "_refuse_local_only_legacy", lambda *_a, **_k: None)
+    released = _Released()
+    monkeypatch.setattr(guard, "primary_state", lambda *_a, **_k: (PREFIX, ME, released))
+    monkeypatch.setattr(guard, "_refresh_expired", lambda *_a: (released, "hq"))
+    monkeypatch.setattr(guard, "_not_primary", lambda *_a, **_k: "✗ not the primary")
+    monkeypatch.setattr(write_policy, "for_hive", lambda *_a, **_k: _policy("open"))
+    monkeypatch.setattr(guard, "_entry_or_none", lambda *_a, **_k: _entry("shared"))
+    monkeypatch.setattr(write_policy, "_safe_cfg", dict)
+    with pytest.raises(typer.Exit):
+        guard.guard_capability(capability, PREFIX, cfg={}, verb="work merge")
+
+
+def _legacy_open_allows(lease):
+    return guard._open_allows(
+        "execute",
+        PREFIX,
+        cfg={},
+        prefix=PREFIX,
+        writer=WRITER,
+        this=ME,
+        cut_over=False,
+        verb="work next",
+        eligible=True,
+        legacy=True,
+        lease=lease,
+    )
+
+
+@pytest.fixture
+def _open_shared(monkeypatch):
+    monkeypatch.setattr(write_policy, "for_hive", lambda *_a, **_k: _policy("open"))
+    monkeypatch.setattr(guard, "_entry_or_none", lambda *_a, **_k: _entry("shared"))
+    monkeypatch.setattr(write_policy, "_safe_cfg", dict)
+    monkeypatch.setattr(write_policy, "readiness", lambda *_a, **_k: None)
+
+
+def test_open_allows_declines_a_legacy_host_with_no_lease_under_shared(_open_shared):
+    assert _legacy_open_allows(None) is False
+
+
+def test_a_tombstone_that_hq_shows_adopted_elsewhere_is_allowed(monkeypatch, _open_shared):
+    asked = []
+
+    def refresh(prefix, lease):
+        asked.append(prefix)
+        return _Lease(), "hq"
+
+    monkeypatch.setattr(guard, "_refresh_expired", refresh)
+    assert _legacy_open_allows(_Released()) is True
+    assert asked == [PREFIX]
+
+
+def test_a_tombstone_that_hq_shows_no_lease_for_is_declined(monkeypatch, _open_shared):
+    monkeypatch.setattr(guard, "_refresh_expired", lambda *_a: (None, "hq"))
+    assert _legacy_open_allows(_Released()) is False
+
+
+def test_a_tombstone_hq_cannot_refresh_is_declined(monkeypatch, _open_shared):
+    released = _Released()
+    monkeypatch.setattr(guard, "_refresh_expired", lambda *_a: (released, "cached-offline"))
+    assert _legacy_open_allows(released) is False
+
+
+@pytest.mark.parametrize("capability", ["execute", "publish"])
+def test_a_legacy_host_with_no_cached_lease_is_admitted_under_open_shared(monkeypatch, capability):
+    monkeypatch.setattr(guard, "forward_marker", lambda *_a, **_k: None)
+    monkeypatch.setattr(guard, "writer_state", lambda *_a, **_k: None)
+    monkeypatch.setattr(frame_eligibility, "require_intake", lambda *_a, **_k: None)
+    monkeypatch.setattr(guard, "primary_state", lambda *_a, **_k: None)
+    monkeypatch.setattr(guard, "_refuse_local_only_legacy", lambda *_a, **_k: None)
+    kind, state = guard._admit_primary(
+        PREFIX, cfg={}, verb="work merge", capability=capability, explicit=True
+    )
+    assert state is None
+    assert kind == guard._LEGACY
+
+
 # ---- a bound frame: eligible, while the writer holds the hive lease --------------------------
 
 #: The guard's verbs on a bound frame, as their call sites ask them.

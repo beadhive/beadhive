@@ -12,7 +12,8 @@ Trust-profiles ADR, "Amendment 2026-12-05: shared integration for open hives" (e
   asked explicitly through :func:`beadhive.guard.guard_capability`; any other ``publish`` ask —
   a store publish, the intake lock's primary check (so a merge off the writer drafts no merge
   milestone) — stays with the writer. Only a lease held by another frame is waived; a hive with
-  no lease at all (or a released one) still refuses, cut-over or lease-gated. ``push_state``
+  no lease at all (or a released one) still refuses, cut-over or lease-gated (a legacy host with
+  no cached lease at all keeps the single-host default and is admitted as today). ``push_state``
   still publishes only to ``refs/dolt/frame/<id>`` and the in-data fence on Dolt ``main`` is
   untouched: this module widens the guard's decision, nothing else.
   Every such command prints the readiness warning naming the accepted merge risk once and

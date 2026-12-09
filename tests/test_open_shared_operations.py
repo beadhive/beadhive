@@ -492,6 +492,28 @@ def test_a_cell_merge_addresses_each_row_by_its_primary_key_not_its_bead(writer)
     assert not any(s.endswith(f"WHERE {bead}") for s in session)  # never the bead alone
 
 
+def test_a_cell_merge_addresses_a_key_value_containing_a_slash_by_the_full_key(writer):  # noqa: F811
+    """A key value holding ``/`` no longer breaks the merge: each key component is its own
+    comparison, so the row merges by its full key (bh-s3vh8r)."""
+    node = _DependencyNode(
+        [_dependency("os-1", "ext/os-2", type=("blocks", "blocks", "related"), **BOOKKEEPING)]
+    )
+    outcome = _merge(node)
+    assert outcome.status == Status.MERGED, outcome.error
+    [session] = node.engine.sessions
+    where = (
+        "WHERE COALESCE(our_issue_id, their_issue_id, base_issue_id) = 'os-1' AND "
+        "COALESCE(our_depends_on_id, their_depends_on_id, base_depends_on_id) = 'ext/os-2'"
+    )
+    assert f"DELETE FROM dolt_conflicts_dependencies {where}" in session
+
+
+def test_a_cell_merge_keeps_its_row_key_as_a_tuple_of_components():
+    node = _DependencyNode([_dependency("os-1", "ext/os-2", type=("a", "a", "b"))])
+    [row] = frame_merge.preview(node, "frame-c/main")
+    assert row.row_key == ("os-1", "ext/os-2")
+
+
 def test_a_cell_merge_refuses_a_row_whose_primary_key_was_not_read():
     row = frame_merge.ConflictRow("issues", "os-1", "os-1", {}, {}, mergeable=True)
     with pytest.raises(frame_merge.FrameMergeRefused, match="primary key was not read"):

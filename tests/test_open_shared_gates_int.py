@@ -48,8 +48,10 @@ pytestmark = [
     ),
 ]
 
-#: bd's top-level hash id on the fixture hive: ``fx-`` and base-36 characters, not a counter.
-HASH_ID = re.compile(r"fx-[0-9a-z]*[a-z][0-9a-z]*")
+#: bd's top-level hash id on the fixture hive: ``fx-`` and at least three base-36 characters. A
+#: hash id can legitimately be all digits (``fx-711``), so the shape cannot demand a letter; a
+#: counter id is a short number, and two replicas' counters would collide (asserted distinct).
+HASH_ID = re.compile(r"fx-[0-9a-z]{3,}")
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 

@@ -501,7 +501,8 @@ def _replica_ident_refusal(cwd, args) -> str | None:
     writes = (
         guard.is_bd_write(args)
         or guard.is_intake_create(args)
-        # `comments` is a read verb to the lease gate, but `comments add` writes a guarded row.
+        # Older than the lease gate's subcommand table: `is_bd_write` now counts `comments add`
+        # itself (`_BD_WRITE_SUBCOMMANDS`). Kept as a wider, fail-closed net for any `add` token.
         or (guard.bd_verb(args) == "comments" and "add" in args)
     )
     if not writes:

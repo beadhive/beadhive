@@ -666,7 +666,7 @@ source does now:
   module inventory and prints a warning, never a refusal (`src/beadhive/open_overlap.py`); it is
   printed only, not counted.
 - Known gaps, not fixed: other off-writer `set-state` sites are `bh work submit --group`, the
-  pairing `claim-frame` record, `work_metrics.record_dispatch_failure` and the recovery
+  pairing `claim-frame` record, `localloop.record_cause` and the recovery
   `resumable` mark in `work_lifecycle`. The two-frame end-to-end tests run only under the
   `integration` attest key.
 - The "hold `main` unpushed until a release" rule is operator practice, not enforced in code; it no
