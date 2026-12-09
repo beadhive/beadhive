@@ -1159,7 +1159,11 @@ dispatch continues from the stale base. Resolve the conflict in a reviewed child
 integration base, regenerating generated files with their scripts rather than hand-editing them.
 That child's absorb merge is not a refresh. Before `bh work finish`, the container still needs one
 clean lifecycle refresh, which the next `assign` / `claim` of a child performs; otherwise finish
-refuses with "first-parent spine leaves the review range".
+refuses with "first-parent spine leaves the review range". That refresh writes a bubble only if the
+integration base has moved past the tip the absorb child merged; if the container already contains
+the base tip, the refresh is a no-op (no bubble) and finish still refuses. When no open child is
+left, or the base has not moved, land further work through a new child once the base has moved;
+that child's `assign` / `claim` performs the refresh.
 
 `bh work merge <bead>` lands each bead into `wt/bead/epic/<epic>` (not `main`). When all beads are
 merged, the dispatcher runs the wrap-up verb:
