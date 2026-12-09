@@ -857,3 +857,37 @@ def test_slot_root_is_the_platformdirs_user_cache_dir(monkeypatch):
         assert validation_admission.slot_root() == Path(
             "/home/pin/Library/Caches/beadhive/validation-slots"
         )
+
+
+def test_permit_record_carries_wait_memory_and_load():
+    permit = validation_admission.Permit(
+        slot=2,
+        queue_seconds=1.5,
+        memory={"wait_seconds": 2.0},
+        load={"load1": 0.5, "load5": 0.25},
+    )
+
+    record = worktree_verify._permit_record(permit)
+
+    assert record == {
+        "slot": 2,
+        "queue_seconds": 1.5,
+        "memory": {"wait_seconds": 2.0},
+        "wait_seconds": 3.5,
+        "command_wait_seconds": 3.5,
+        "load_at_admission": {"load1": 0.5, "load5": 0.25},
+    }
+    assert worktree_verify._permit_record(None) is None
+
+
+def test_shared_admission_copies_the_checkout_facts():
+    facts = {"wait_seconds": 4.0, "command_wait_seconds": 6.0, "load_at_admission": {"load1": 1}}
+    shared = worktree_verify.SharedCheckout(path=Path("/x"), admission=facts)
+
+    copied = worktree_verify._shared_admission(shared)
+
+    assert copied == facts
+    assert copied is not facts
+    assert (
+        worktree_verify._shared_admission(worktree_verify.SharedCheckout(path=Path("/x"))) is None
+    )

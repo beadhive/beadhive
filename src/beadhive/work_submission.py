@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 
-from . import validation_bypass, work_backup
+from . import validation_bypass, work_backup, worktree_verify
 
 
 def impl_check(api, bead, hive):
@@ -118,15 +118,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
         command=cmd,
         owner_start=api.worktree._pid_start(api.os.getpid()),
         artifact_root_config=artifact_root_config,
-        admission=(
-            {
-                "slot": permit.slot,
-                "queue_seconds": permit.queue_seconds,
-                "memory": getattr(permit, "memory", None),
-            }
-            if permit is not None
-            else None
-        ),
+        admission=worktree_verify._permit_record(permit),
     )
     try:
         api.worktree.run_init(cfg, entry, target, verify_only=True)
@@ -196,7 +188,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
             )
         missing = api.missing_binary(res)
         if run_record is not None:
-            api.validation_records.finish_run(
+            finished = api.validation_records.finish_run(
                 main,
                 run_record["run_id"],
                 exit_code=rc,
@@ -206,6 +198,8 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
                 ),
                 protocol=api.validation_records.read_protocol(protocol_path),
             )
+            if finished is not None and (line := api.validation_records.admission_line(finished)):
+                api.typer.echo(line)
             if rc != 0 or not clean_sha:
                 api.validation_records.record_use(
                     main,
