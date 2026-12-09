@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 
-from . import validation_bypass, work_backup, worktree_verify
+from . import validation_bypass, work_backup
 
 
 def impl_check(api, bead, hive):
@@ -26,6 +26,8 @@ def impl_check(api, bead, hive):
 
 
 def _impl_check_unadmitted(api, bead, hive, *, permit=None):
+    from . import worktree_verify
+
     api.otel.set_bead(bead)
     cfg = api.config.load()
     entry, main, target, _branch = api.worktree.locate(cfg, hive, bead)
