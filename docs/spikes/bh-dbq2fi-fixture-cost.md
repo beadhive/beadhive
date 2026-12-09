@@ -44,8 +44,11 @@ What this spike does **not** do:
 
    | lane | shards | wall per shard | tests | outcome |
    |---|---|---|---|---|
-   | stateful | 3 × `-n 4` | 595 / 805 / 532 s | 19,408 | 19,310 passed, 98 skipped |
+   | stateful | 3 × `-n 4` | 595 / 805 / 532 s (shard 2 is contention, see note) | 19,408 | 19,310 passed, 98 skipped |
    | integration | 4 × `-n 4` | 708 / 664 / 726 / 658 s | 631 | 626 passed, 5 skipped |
+
+   The stateful shard 2 wall time (805 s, against 532 and 595 s for the other two) is host
+   contention, not a property of its tests, so do not read it as shard cost.
 
 4. **Aggregation.** Fixture times are summed across workers and keyed by
    `argname@defining-module`. "Tests set up for" counts the tests that triggered a setup.
@@ -95,9 +98,9 @@ Child-process wall time by provider and phase. Long-lived servers (`dolt sql-ser
 
 In the stateful lane, `tests/test_work.py` alone accounts for 664 s of the `git` call time
 (50,050 spawns across 428 tests). In the integration lane, `bd` plus the `dolt` CLI come to
-6,819 of 10,803 worker-seconds (63 %). That time is spent mostly in **test bodies**, not in
-fixtures. The heaviest modules are `test_runtime_conformance` (610 s),
-`test_fence_composed_int` (439 s), `test_intake_bead_store_int` (374 s) and
+6,739 of 10,803 worker-seconds (62 %; the three rows above sum to 6,739). That time is spent
+mostly in **test bodies**, not in fixtures. The heaviest modules are `test_runtime_conformance`
+(610 s), `test_fence_composed_int` (439 s), `test_intake_bead_store_int` (374 s) and
 `test_hive_forward_int` (359 s).
 
 ### E2 — Setup seconds per fixture, stateful lane (top 15 of 1,420 s)
@@ -192,7 +195,8 @@ much room that leaves.
 ### E6 — Integration setup cost repeats because module fixtures churn under LPT packing
 
 `harness/duration_order.pack` bins tests by duration, and `_interleave_dolt_items`
-(`tests/stateful_fixtures.py:206`) reorders them, so each worker runs tests from different
+(defined at `tests/stateful_fixtures.py:171`, called at `:206`) reorders them, so each worker
+runs tests from different
 modules interleaved. Each time a worker moves to another module, pytest tears down
 that module's fixtures, so they are set up again.
 
@@ -221,7 +225,7 @@ took 43 `bd init`s at about 5.8 s each, about 248 s in all.
 |---|---|---|---|---|---|
 | 1 | `rendered_ledger` | 144.7 | 4 of 4: they check that the **live** dependency ledger is current | 0 | none. The cost is one 36 s in-process render plus 3 workers waiting on it in `harness.shared_build.build_once`; no provider is involved |
 | 2 | `_no_host_process_version_scan` | 128.0 | not a provider fixture: it is already a fake (scratch unit dirs and an empty `fleet_readers`) | all 19,391 already run on the fake | none needed. Avoid the numbered-dir scan: create the scratch dir lazily or with `tempfile.mkdtemp(dir=basetemp)` |
-| 3 | `_sandbox_bh_home` | 114.1 | in-process config readers; cannot be split by spawn evidence | — | none needed. It is already a scratch-home fake; avoid the scan (E4) |
+| 3 | `_sandbox_bh_home` | 114.1 | in-process config readers; the fake-eligible count is unmeasurable by spawn evidence. An alternative method is to trace which tests read `BH_HOME`-derived paths (for example an audit hook or a read-recording stub on the config loader) and count the tests with no reads | — | none needed. It is already a scratch-home fake; avoid the scan (E4) |
 | 4 | `_sandbox_global_git_config` | 104.9 | 2,979 spawned `git` | 14,238 never ran `git` | not a fake. Drop the fixture from the 14,238 tests by moving them to `tests/unit` scope; avoid the scan for the rest |
 | 5 | `_sandbox_dolt_root` | 101.7 | 537 spawned `bd` / `dolt` | 16,680 never ran either | not a fake. Same as #4 |
 
@@ -262,16 +266,23 @@ unscaled `-n 4` figure to the figure scaled for contention (Method, step 6).
 | stateful | move tests that never spawn a provider out of the sandbox scope (E5) | the remaining ≈ 105 s baseline | ≈ 75–110 | ≈ 5–7 s |
 | stateful | in-memory fakes for the top-5 fixtures | none of them is a provider fixture (E7) | 0 | **0 s** |
 | integration | no module-fixture churn (E6): session-scoped, copy-on-acquire templates, like the existing `cluster_pool` pattern | 494 worker-s measured | 494–745 | **≈ 20–31 s of ≈ 660–700 s (3–4.5 %)** |
-| integration | one shared intake `bd init` template instead of six (E6) | about 16 per-worker inits × 5.8 s beyond the churn fix | ≈ 90–140 | ≈ 4–6 s |
+| integration | one shared intake `bd init` template instead of six (E6) | about 16 per-worker inits × 5.8 s beyond the churn fix. This assumes 16 workers (4 shards × `-n 4`); a lane that runs 24 workers would have 24 inits, so scale the saving by 1.5 | ≈ 90–140 | ≈ 4–6 s |
 | integration | in-memory fakes for the top-5 fixtures | 0 eligible tests (E7) | 0 | **0 s** |
 
+The two integration rows for E6 above are separate increments. The first removes module-fixture
+churn. The second removes the remaining per-worker intake inits beyond that fix, so they add.
+
 For scale: integration wall time is dominated by `bd` and `dolt` calls inside test bodies
-(6,819 worker-s, 63 %). Cutting that cost means either faster providers or fewer real-provider
+(6,739 worker-s, 62 %). Cutting that cost means either faster providers or fewer real-provider
 tests. Either way it changes what the integration lane proves, which is a coverage decision,
 not a fixture fake. Lane figures: stateful wall from this bead. Integration wall from the
 `bh-jpwap4` entry of 2026-12-09T03:36:57Z in the speed-run RUNLOG: 702 s measured, 660 s ideal.
 
 ## Verdict — **open; the operator decides on `bh-6mdg91`**
+
+**Decision (added after merge).** The verdict was deferred to `bh-6mdg91` by instruction. The
+operator decided **NO-GO** on 2026-12-10. The harness wins identified here (O(1) sandbox
+directories, no module-fixture churn) are filed as `bh-0sixtd`.
 
 The dispatcher's brief reserves the GO/NO-GO call for the operator. The evidence bears on each
 answer as follows.
@@ -316,7 +327,7 @@ These are inputs for `bh-6mdg91`, not a decision.
    - `git` in `tests/test_work.py`: 664 s, 50k spawns. Those tests exercise `bh work`'s git
      lifecycle, and `git` has no port (E8), so this would start with a port design molecule
      (see the port/adapter-first rule).
-   - `bd` / `dolt` in integration test bodies: 63 % of that lane. Faking these removes what the
+   - `bd` / `dolt` in integration test bodies: 62 % of that lane. Faking these removes what the
      lane exists to test.
 
    A GO would then need rescoping from "fakes for the costliest fixtures" to one of those two
