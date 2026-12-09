@@ -1201,6 +1201,48 @@ outranks the key. It is never used on `hq.route: api` (the cache keys on the SQL
 and an api host reads through hq-service). See `hq.tenure_cache`, `hq.tenure` and
 `hq.tenure_refresh` in [CONFIGURATION](CONFIGURATION.md).
 
+### Cross-process config cache {#config-cache}
+
+Every `bh` command used to read and verify the committed fleet config from HQ, about 2 to 4 s of a
+`bh bd show` that `bd` answers in 0.4 s (bh-qrsec), whenever the elected-tenure cache above is off.
+Now a command that read and verified the snapshot live (document hashes, publication witness,
+restore floor and, on `hq.route: api`, the signed-authority binding) leaves the effective config
+it derived for the next command on the host (bh-jnx6ag). It is one owner-only file per HOST layer
+and installed code under `$BH_HOME/state/hq-effective-config/`, written atomically.
+
+It is used only in `trusted` authority mode, the mode in which a cached verified snapshot may
+already stand in for a live read (the hive-local degrade, bh-kjxe9) and no operator signature is
+verified. A `signed` host keeps one live, signature-verified read per command and an outage is
+still an error there.
+
+A later command serves it, with no HQ connection, only while all of these still hold:
+
+- the file is a regular file (not a symlink) owned by this user with no group or world bits,
+  checked on the opened file itself, it parses, and its payload digest matches;
+- the HOST file, the installed code, the HQ route and the resolved authority mode are the ones it
+  was derived under (no entry is ever served under `signed`);
+- the restore floor (`hq.sql.floor_path`, or `hq.api.floor_path`) is the same owner-only file with
+  the same bytes, so a newer verified revision or a raised floor on this host misses;
+- the clock is inside the snapshot's own validity, which is `hq.sql.cache_ttl` (default 30 s, at
+  most 300 s) on the SQL route and the service's validity on the api route.
+
+Anything else is a miss. The command then does the full live read with every check, as before, and
+rewrites the entry. A snapshot that a cache served (the elected-tenure record or the degraded
+hive-local fallback) never seeds an entry. Fleet transactions never read or write it, and a
+publish or config write on this host drops every entry. A revision published from another host is
+learned when the validity ends. A read that moved the restore floor seeds nothing; the next read
+on the settled floor does. While an entry is still valid a command does not contact HQ, so it also
+keeps working through a short HQ outage, for at most that validity. An api host without
+`hq.api.floor_path` has no restore floor to key on and keeps one live read per command.
+
+The entry holds the merged effective config that `config.load()` returns, so only that read is
+served from it. A command that reads the fleet layer on its own through `config.load_fleet()`
+(the fleet-scope config editors, the managed-repo registry, write policy) still does one live
+verified read of the committed snapshot per process, as before.
+
+A byte-identical HOST file is also schema-checked once per installed code instead of once per
+command. `BH_HQ_CONFIG_CACHE=off` turns both off.
+
 ### Batch bead sync {#hive-sync}
 
 `hive.sync.*` (`bh-midl0`; fleet default, per-hive override) gives the host daemon a sync loop.
