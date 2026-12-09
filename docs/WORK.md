@@ -567,6 +567,22 @@ until they pass is exactly how a flaky suite is laundered into green, so
 So tier 2 saves the gate exactly nothing. It buys a developer seconds instead of minutes, and it
 produces the retry history that makes flakes visible for the first time.
 
+### Post-fix developer check — `BH_CHECK_POST_FIX=1`
+
+After a red full `bh work check`, `BH_CHECK_POST_FIX=1 bh work check <id>` re-runs only the
+cases the latest full-red check for that bead and branch reported failing, through
+`work.validate_subset`, on the edited (committed) tree. It is **opt-in** and per invocation; it
+needs `work.validate_subset` set.
+
+- A pass exits **3**, deliberately non-zero: it is a partial developer signal, **never a
+  verdict**. Nothing is recorded green, so `submit`, `merge`, `finish` and attest still require
+  the full check. A still-failing subset exits with its own code.
+- Exporting the variable persistently (shell profile, session env) makes **every** `check`
+  partial and exit 3 on a pass; set it only on the command line you mean.
+- When the prior evidence is missing, mismatched, for another tree/bead/branch, or the
+  validation command changed since the failing run, bh prints the reason and runs the ordinary
+  full check instead.
+
 ## The always-run set — `work.always_run`
 
 A verdict is keyed on the **tree**, so honoring one is sound for anything that reads file content
