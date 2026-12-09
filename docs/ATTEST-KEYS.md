@@ -233,8 +233,10 @@ its catalog entry, trips the drift check.
 Cross-worktree cache check (bh-7snv6m, 2026-12-09): `just rust-build` in a second worktree of the
 same tree, against an empty cache populated by a first worktree, hit 26 of 29 compile requests
 (89.7%; Rust 25 of 28) with the default per-worktree `SCCACHE_BASEDIRS`, so no wiring change was
-needed. Wall time was 13 s cold and 10 s warm because this workspace is small. `just
-rust-cache-stats` reports the rate.
+needed. Wall time was 13 s cold and 10 s warm because this workspace is small. The rate is
+reported by `just rust-cache-stats`. Caveat: the measurement used an isolated cache (its own
+`SCCACHE_DIR` and port), only `just rust-build` on a small workspace; clippy and test were not
+measured.
 
 `packages` owns the template, Beads client, core, plugins, and worktrees distributions. The
 template in `packages/_template` gives each package recursive source, resource, and test
