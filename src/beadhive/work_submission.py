@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 
-from . import validation_bypass, work_backup
+from . import post_fix_check, validation_bypass, work_backup
 
 
 def impl_check(api, bead, hive):
@@ -74,6 +74,21 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
     except validation_bypass.BypassAuditError as exc:
         api.typer.echo(f"✗ {exc}", err=True)
         raise api.typer.Exit(2) from None
+    if post_fix_check.requested():
+        # Opt-in developer-only partial check (bh-ecmmo.1); None => run the full check below.
+        rc = post_fix_check.run_post_fix(
+            entry,
+            cfg,
+            main,
+            target,
+            bead=bead,
+            branch=_branch,
+            sha=clean_sha,
+            tree=tree,
+            command=cmd,
+        )
+        if rc is not None:
+            raise api.typer.Exit(rc)
     if clean_sha and api.selective_validation.configured(cfg, entry):
         base = api.worktree.measuring_base(cfg, entry, bead, fork_of=sha)
         from .validation_key_runner import CheckoutKeyRunner
