@@ -126,10 +126,14 @@ class _GateWorkspace:
     checkout: Path
     overlay: Mapping[str, str] = field(default_factory=dict)
 
-    def execute(self, key: GroupKey, grant: Grant) -> int:
+    def execute(
+        self, key: GroupKey, grant: Grant, admission: Mapping[str, object] | None = None
+    ) -> int:
         from . import worktree_verify
 
-        shared = worktree_verify.SharedCheckout(self.checkout, key_environ(grant, self.overlay))
+        shared = worktree_verify.SharedCheckout(
+            self.checkout, key_environ(grant, self.overlay), admission
+        )
         return self.runner.run_key(key.command, shared)
 
 

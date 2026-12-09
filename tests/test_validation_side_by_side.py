@@ -135,7 +135,7 @@ class FakeWorkspace:
         finally:
             self.teardowns += 1
 
-    def execute(self, key, grant):
+    def execute(self, key, grant, admission=None):
         with self.lock:
             self.executed.append(key.name)
             self.grants[key.name] = grant
@@ -345,13 +345,17 @@ def test_wall_times_come_from_the_clock_port() -> None:
         return 0
 
     result, _, _ = _run(
-        GatedBroker(capacity=1), [_key("a"), _key("b")], FakeWorkspace(script), clock=clock
+        GatedBroker(capacity=1),
+        [_key("a"), _key("b")],
+        FakeWorkspace(script),
+        clock=clock,
+        load=lambda: None,
     )
     assert {o.name: o.wall_s for o in result.outcomes.values()} == walls
     assert result.wall_s == 35.0
     lines = list(summary_lines(result))
     assert "group wall 35.000s" in lines[0] and "sum of key walls 35.000s" in lines[0]
-    assert lines[1].strip() == "a: 30.000s" and lines[2].strip() == "b: 5.000s"
+    assert lines[1].strip().startswith("a: 30.000s") and lines[2].strip().startswith("b: 5.000s")
 
 
 def test_keys_see_the_callers_context() -> None:
@@ -508,3 +512,35 @@ def test_integration_is_granted_its_dolt_servers() -> None:
     workspace = FakeWorkspace()
     _run(engine, keys, workspace)
     assert workspace.grants["integration"].env()["BH_GRANT_DOLT_SERVERS"] == "16"
+
+
+def test_admission_wait_and_load_are_recorded_per_key_and_summarised() -> None:
+    clock = ManualClock()
+    loads = iter(({"load1": 1.5, "load5": 1.0}, {"load1": 2.5, "load5": 1.2}) * 4)
+    admissions: dict[str, dict] = {}
+
+    class Recording(FakeWorkspace):
+        def execute(self, key, grant, admission=None):
+            admissions[key.name] = dict(admission)
+            return super().execute(key, grant, admission)
+
+    def script(key, grant):
+        clock.advance(10.0)
+        return 0
+
+    result, _, _ = _run(
+        GatedBroker(capacity=1),
+        [_key("a"), _key("b")],
+        Recording(script),
+        clock=clock,
+        load=lambda: next(loads),
+    )
+    waits = sorted(o.admission_wait_s for o in result.outcomes.values())
+    assert waits == [0.0, 10.0]  # the second key queued behind the first for its wall
+    assert result.first_admission_s == 0.0
+    assert {a["command_wait_seconds"] for a in admissions.values()} == {0.0, 10.0}
+    assert all(a["load_at_admission"] for a in admissions.values())
+    assert all(o.load_at_completion for o in result.outcomes.values())
+    lines = list(summary_lines(result))
+    assert "first admission after 0.000s" in lines[0]
+    assert any("admission wait 10.000s" in line and "load 1m/5m" in line for line in lines[1:])
