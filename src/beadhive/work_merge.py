@@ -661,6 +661,7 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
             "✗ epic history topology is not fully attributable to reviewed direct-child "
             "integrations:\n  "
             + "\n  ".join(policy["errors"])
+            + api.work_logic.spine_refresh_hint(epic, policy["errors"])
             + "\n  Repair the container integration graph; do not refine away reviewed "
             "merge bubbles.",
             err=True,

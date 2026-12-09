@@ -49,6 +49,8 @@ _COMPOSITION_BUBBLE = re.compile(r"^chore\(merge\): compose (.+) onto (.+)$")
 # explicit branch and upstream names let the audit prove that narrow exception structurally.
 _REFRESH_BUBBLE = re.compile(r"^chore\(merge\): refresh (\S+) from (\S+)$")
 _REFRESH_PREFIX = "chore(merge): refresh"
+#: The spine-audit error an un-refreshed container raises at finish (bh-d7bncq names the repair).
+SPINE_LEAVES_RANGE = "first-parent spine leaves the review range"
 
 
 def is_review_gate_desc(desc: str) -> bool:
@@ -444,7 +446,7 @@ def _first_parent_spine(
         if not row:
             if ancestor_boundary is not None and ancestor_boundary(cursor):
                 return list(reversed(newest_first)), []
-            return [], [f"first-parent spine leaves the review range at {cursor[:8]}"]
+            return [], [f"{SPINE_LEAVES_RANGE} at {cursor[:8]}"]
         newest_first.append(row)
         parents = row.get("parents") or []
         if not parents:
@@ -1634,9 +1636,20 @@ def ensure_container(cfg, hive, epic, main) -> None:
     the fork-off-main behavior). Idempotent via `worktree.ensure`. Shared by per-bead claim/assign
     (via the parent-resolving wrapper `_maybe_open_molecule`) and the collapsed/group claim paths —
     but it does NOT claim the epic or stamp dispatcher identity; that stays `start`'s job
-    (bh-n5z3.2)."""
+    (bh-n5z3.2). A refresh that cannot apply warns and dispatch proceeds from the stale base."""
     if bd.state(epic, "kickoff", main) != "approved":
         return
+    refresh_epic_container(cfg, hive, epic, action="dispatch into the container")
+
+
+def refresh_epic_container(cfg, hive, epic, *, action: str, warn: bool = True):
+    """Open/re-attach `epic`'s container seat, guard its refresh history and refresh it.
+
+    The ONE lifecycle refresh path: `ensure_container` (assign/claim, warn-and-proceed) and the
+    explicit `bh work refresh` verb (bh-d7bncq, `warn=False`, refuses on anything but a clean
+    refresh) both run it. Returns `(entry, container, upstream, outcome)` where `outcome` is the
+    :class:`worktree.ContainerRefresh`; an unsafe hand-made refresh already on the spine refuses
+    (exit 1) through :func:`guard_container_refresh` before anything is merged."""
     entry, _seat, container = worktree.ensure(cfg, hive, bead=epic, kind="epic")
     integration = config.integration_branch(cfg, entry)
     upstream = worktree.integration_base(entry, epic, integration)
@@ -1647,13 +1660,52 @@ def ensure_container(cfg, hive, epic, main) -> None:
         if upstream == integration and worktree.shared_integration_active(cfg, entry)
         else ""
     )
-    guard_container_refresh(
-        entry,
-        container,
-        config.integration_branch(cfg, entry),
-        action="dispatch into the container",
+    guard_container_refresh(entry, container, integration, action=action)
+    outcome = worktree.refresh_container(entry, container, upstream, source, warn=warn)
+    return entry, container, upstream, outcome
+
+
+def spine_refresh_hint(epic: str, errors: list[str]) -> str:
+    """The next step an epic's submit/finish refusal names when its first-parent spine leaves the
+    review range (bh-d7bncq): an un-refreshed container whose refresh conflicted and whose base
+    a reviewed reconcile child absorbed instead. Empty for every other refusal."""
+    if not any(SPINE_LEAVES_RANGE in error for error in errors):
+        return ""
+    return (
+        f"\n  Next step: run `{config.BINARY_ALIAS} work refresh {epic}` to record the lifecycle "
+        "container refresh the spine lacks (if it conflicts, land a reviewed reconcile child "
+        "first)."
     )
-    worktree.refresh_container(entry, container, upstream, source)
+
+
+def refresh_spine_verdict(entry, container: str, upstream: str, merge_ref: str):
+    """Whether finish's first-parent spine audit accepts an up-to-date `container` (bh-d7bncq).
+
+    Returns `("current", [])` when :func:`_first_parent_spine_with_refreshes` accepts it as is;
+    `("absorbed", errors)` for the bh-aeyuyi shape — the container already contains `merge_ref`'s
+    tip only through a child's merge, so its spine dips below the merge base to an
+    upstream-ancestral fork point with no refresh bubble to justify it, and one canonical
+    refresh bubble is exactly what finish lacks; else `("broken", errors)` — the spine is wrong
+    in a way no refresh can repair."""
+    base = worktree.base_of(entry, container, merge_ref)
+    branch_sha = worktree._branch_sha(entry, container)
+    if not base or not branch_sha:
+        return "broken", [f"cannot resolve {container} against {merge_ref}"]
+    rows = worktree.commit_rows(entry, base, container)
+    _spine, _proven, errors = _first_parent_spine_with_refreshes(
+        entry, rows, branch_sha, base, container, upstream
+    )
+    if not errors:
+        return "current", []
+    if any(error.startswith("unsafe container refresh") for error in errors):
+        return "broken", errors
+    _permissive, permissive_errors = _first_parent_spine(
+        rows,
+        branch_sha,
+        base,
+        ancestor_boundary=lambda boundary: _is_upstream_ancestral(entry, boundary, upstream),
+    )
+    return ("broken" if permissive_errors else "absorbed"), errors
 
 
 def _stamp(cfg, entry, target, actor):
