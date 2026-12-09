@@ -44,9 +44,9 @@ stays required before submit and before main, as it is today.
 - No gate profile, key catalog or selector changes.
 - The cheaper lever the spike found is already available: 26 of the 71 red stateful runs in the
   window failed only in the generated config evidence tests, which `just
-  generated-evidence-check` runs in 20–45 s. Running it before taking the validation lock is
-  current practice; making it the hive's `work.validate.precheck` is a separate fleet-config
-  decision for the operator.
+  generated-evidence-check` runs in 20–45 s. Developers are asked to run it by hand before taking
+  the validation lock, but nothing runs it automatically before the keys: making it the hive's
+  `work.validate.precheck` is a separate fleet-config decision for the operator.
 - If test selection is revisited, it belongs inside `bh-i6gua` once the operator un-defers it,
   and it needs three things first:
   1. a declared, enforced marker on every test that reads the repository or host as data,
