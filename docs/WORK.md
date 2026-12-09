@@ -1154,6 +1154,13 @@ upstream into the container by hand: the lifecycle writes and validates the cano
 bubble. A hand-made refresh is rejected by the next lifecycle operation that touches the
 container, including child dispatch, a single-child merge, or a batch merge.
 
+If the lifecycle refresh conflicts, it warns, aborts the merge, and leaves the container stale;
+dispatch continues from the stale base. Resolve the conflict in a reviewed child that absorbs the
+integration base, regenerating generated files with their scripts rather than hand-editing them.
+That child's absorb merge is not a refresh. Before `bh work finish`, the container still needs one
+clean lifecycle refresh, which the next `assign` / `claim` of a child performs; otherwise finish
+refuses with "first-parent spine leaves the review range".
+
 `bh work merge <bead>` lands each bead into `wt/bead/epic/<epic>` (not `main`). When all beads are
 merged, the dispatcher runs the wrap-up verb:
 
