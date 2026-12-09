@@ -218,7 +218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         entry=entry,
         cwd=Path.cwd(),
         engine=engine,
-        fail_fast=fail_fast_enabled(),
+        fail_fast=fail_fast_enabled(cfg, entry),
     )
 
 

@@ -1590,6 +1590,7 @@ routing rule bh uses instead is in
 
 | Key | Default | Values | Effect |
 |---|---|---|---|
+| `work.validate.fail_fast` | unset | string, per hive or global (host layer too); quote it: `"on"` (`"1"`/`"true"`/`"yes"` too) | Stop launching further validation keys after the first red precheck or blocking key, at every phase including the full-gate ones. A string entry in the `work.validate` map like `precheck`, not a phase command. An unquoted YAML `true` is refused by the loader. `BH_VALIDATION_FAIL_FAST` wins whenever it is set and non-empty. Rollback: remove it or set `"off"`. |
 | `work.gate.model` | `legacy` | `legacy` \| `keys`, per hive or global | `keys` evaluates every selective boundary (including post-land, union and the push-main miss path) per key through its phase profile, with the runtime catalog drift check and a fallback to the phase's `work.validate` command on drift. Rollback: set `legacy`. |
 | `work.gate.profiles.<phase>` | unset (`default`, itself `all`) | `all`, a subset name, or a key list | Keys a phase requires under `model: keys`. Phases: `check`, `submit`, `review`, `merge`, `merge-main`, `molecule`, `postland`, `union`, `release`, `push-main`, plus `default`. Every phase accepts project-defined named subsets or key lists; projects own their strictness and policy. Rollback: remove the entry. |
 | `work.gate.subsets.<name>` | none | list of key names | Named key subsets a profile may reference. Rollback: remove the entry. |

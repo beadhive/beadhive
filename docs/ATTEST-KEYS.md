@@ -577,7 +577,27 @@ Fail-fast is opt-in per process: `BH_VALIDATION_FAIL_FAST=1` stops launching fur
 the first blocking result (a red precheck, a red key, or a required key's UNKNOWN). Keys not
 started are reported as `not run — fail-fast after <key>` and stay unproven, so the boundary
 still fails. Without the variable every key runs and reports, as before. A red precheck alone
-therefore still runs every pending key; the early exit needs the variable.
+therefore still runs every pending key; the early exit needs the variable or the config key below.
+
+`work.validate.fail_fast` (a string, default unset) is the config twin, so an operator can turn it
+on per hive or per host instead of every shell and brief setting the variable. Like
+`work.validate.precheck` it is a string entry in the free-form `work.validate` map, not a phase
+command and not a schema change. Quote it: `fail_fast: "on"` (also `"1"`, `"true"`, `"yes"`,
+case-insensitive). An unquoted YAML `true` is refused by the config loader (`bh config validate`
+reports a schema type error), and any other string means off. The variable wins whenever it is
+set and non-empty, truthy or not:
+
+| `BH_VALIDATION_FAIL_FAST` | `work.validate.fail_fast` | red precheck | red blocking key |
+|---|---|---|---|
+| unset or empty | unset | all keys run | all keys run |
+| unset | `"on"` | no key runs | later keys not run |
+| unset | `"off"` or any other string | all keys run | all keys run |
+| unset | unquoted `true` | refused by the loader | same |
+| `1` | `"off"` or unset | stops | stops |
+| `0` | `"on"` | runs all | runs all |
+
+The full-gate phases (`molecule`, `merge-main`, `push-main`, `postland`) honour it too. The
+repository ships it unset.
 
 A developer seat sets it on the validation command itself:
 

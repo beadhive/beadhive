@@ -369,7 +369,9 @@ From `key-profiles.measured.json` (artifact on branch `wt/bead/issue/bh-5mdar.2`
 - **integration flexes to 16 first and takes its Dolt slots from the grant (`bh-itn9m`).** Side
   by side on a 32-CPU host, stateful (submitted first in catalog order) flexed to 16 and
   integration stopped at its `cpu_max` 8, so it ran 8 xdist workers and took 774–791 s against
-  447–471 s alone at 16. integration now reserves 8–16 CPUs (the recipe's worker count) and the
+  447–471 s alone at 16. integration now reserves 8–16 CPUs (the recipe's worker count until
+  `bh-rhedjj`; superseded in part, see below: the slots path now runs 24, the reservation stays
+  16) and the
   side-by-side runner submits a gate's keys longest expected first (`packer.laggard_first`), so
   the laggard takes its whole 16 and stateful (8–16) still gets at least 8. `test-integration-land`
   sets `BH_DOLT_SLOTS` from `BH_GRANT_DOLT_SERVERS` when granted (slots path untouched), and
@@ -379,6 +381,20 @@ From `key-profiles.measured.json` (artifact on branch `wt/bead/issue/bh-5mdar.2`
   `dolt-servers` default is 28, the catalog's sum, so the pool never serialises one gate by itself.
   Expected walls were re-measured alone at 16 workers on main `96188a28`. `hq-storage-check` and
   `root-workspace-check` read `BH_GRANT_CPUS` too.
+- **integration runs 24 workers on the slots path only (`bh-rhedjj`).** By 2026-12 the lane held
+  631 tests and took 919 s alone at 16 workers, using 17.3 of 32 cores. With a refreshed collection
+  index and durations file it took 650 s alone at 24 workers, outside the broker.
+  `integration_workers` went to 24: under the slots engine a gate's keys run one at a time, and at
+  the default single host slot the lane runs alone, as measured. A host that raises
+  `work.validation_slots` to 2 can run 24 + 16 = 40 workers. The reservation above did not change.
+  This factory's broker budget is 24 CPUs, so integration's `cpu_max` 16 plus stateful's `cpu_min`
+  8 fill it at t0 and the short keys follow. At `cpu_max` 24, integration (submitted first) would
+  take the whole budget, and stateful and every short key would wait out its run. Under the broker
+  the gain is the index and durations refresh alone: collection fell from 62.6 s to about 10 s per
+  worker, and the idle tail from 85 s to 16 s (medians; before at 16 workers, after at 24). The
+  refreshed lane was not measured at 16 workers. Taking those two savings off 919 s gives an
+  estimate of about 800 s there. The measurement and the floor are in `docs/TEST_PROCESS_POLICY.md`
+  ("Integration lane at 24 workers").
 - **Admit against `min(budget, available − AMBER floor)`**, not RAM and not a static budget.
   Idle availability on this host ranged 6.4–12.9 GiB as other agents' tmpfs moved 4.3 GiB.
 - **stateful's tmpfs scratch counts as memory.** Better, point the fence's `TMPDIR` scratch at a
