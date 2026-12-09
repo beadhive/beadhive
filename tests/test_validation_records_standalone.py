@@ -12,8 +12,8 @@ import pytest
 @pytest.mark.parametrize(
     ("mode", "expected"),
     [
-        (("--collect-only",), "17 tests collected"),
-        ((), "17 passed"),
+        (("--collect-only",), "19 tests collected"),
+        ((), "19 passed"),
     ],
 )
 def test_validation_records_standalone_without_import_preload(tmp_path, mode, expected):
