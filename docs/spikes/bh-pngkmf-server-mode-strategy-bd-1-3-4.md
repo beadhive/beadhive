@@ -50,7 +50,8 @@ The scratch tooling is in `/data/bees/beadhive/scratch-builds/disp-bdapi/`, neve
 
 - the probe tests are `proto/tests/test_zz_pngkmf_probe{,3,4}_int.py`;
 - the analysis scripts are `pngkmf/` (`project.py` computes every derived number here; its output
-  is `pngkmf/project.{txt,json}`);
+  is `pngkmf/project.{txt,json}`; earlier rounds' outputs are kept beside it as
+  `project.round1.*` and `project.round2.*`; `tests127.py` lists the embedded tests by file);
 - the raw results are `runs/png-*`.
 
 Each run started only when field 2 of `/proc/loadavg` was 12 or less (8.91, 8.56, 7.32 and 6.16).
@@ -91,9 +92,29 @@ Each run started only when field 2 of `/proc/loadavg` was 12 or less (8.91, 8.56
      strategy's probe p50 for the operation replaces the call's measured seconds. This is the
      method of jdidwg E7, applied per sub-operation (for example `update --claim` →
      `claim_issue`; `dep list` → `list_dependencies`).
-   - **Server versus embedded tests.** A test counts as server-mode if the shim saw it start a
-     `dolt sql-server`. Otherwise its hive is the harness's embedded store
-     (`tests/harness/hive.py`).
+   - **Server versus embedded tests.** For this split, each recorded call belongs to the test
+     whose exact pytest window (setup, call and teardown, on the same worker) contains it. The
+     jdidwg loader widens every window by ±0.5 s and takes the first match, so a fixture's
+     `dolt sql-server` start in a test's first half second landed on the previous test on that
+     worker whenever that test had ended less than 0.5 s before. Round 2 of this document used
+     that widened window and put 7 tests in the wrong class. The widened window is now used only
+     when no exact window contains the call. Lane totals keep the loader's attribution (it
+     decides which calls a rerun replaces), so they still match jdidwg.
+   - **The rule.** A test counts as server-mode if the shim saw it start a `dolt sql-server`,
+     **or** if it ran on the same pytest worker, in the same module, after a test of that module
+     started one under a `tmp_path_factory.mktemp` directory (a module- or session-scoped
+     fixture; a per-test `tmp_path` is named after the test). The second half catches the
+     module-shared `bd_hive` fixtures (`scope="module"`, a server-mode `BdHive`) of
+     `test_runtime_conformance.py` and `test_seat_manager_conformance.py`: their later tests
+     reuse the server without starting one.
+   - **The check.** Every CRUD-using test's class was then compared with its fixture in the test
+     source (`project.py`'s fixture check, 0 mismatches; Evidence 5 table) and with its measured
+     seconds per call. Server-mode tests average 0.245–0.249 s per call. The three embedded
+     fixture families average 0.45–0.49 s. The four tests on their own helpers average 0.35 s
+     (plain `bd init`, 2 tests) and 0.50 s (`embedded_env`, 2 tests).
+   - **Held `CALL DOLT_*`.** It is priced at the held `CALL DOLT_PUSH` p50 against a `file://`
+     remote (0.012 s). For `DOLT_FETCH`, `DOLT_PUSH` and `DOLT_MERGE` against a real remote, the
+     network and remote I/O remains, so that part of a held projection is a floor.
    - **Hot path.** The baseline is the mean operation mix per invocation (`pngkmf/hotmix.py`, the
      same runs as jdidwg E5) times the probe p50 of each operation as a subprocess.
    - **Hot-path fixed costs.** One service resolve and session open (0.31 s) is added to each
@@ -125,7 +146,7 @@ transport.
 | dep list | 0.187 / 0.232 (60) | 0.0041 / 0.0070 (100) | **0.0206 / 0.0252** | png-1+2 |
 | label add | 0.292 / 0.359 (60) | — | **0.0857 / 0.0990** (`update_issue(add_labels)`) | png-1+2 |
 | config get | 0.234 / 0.259 (30) | — | **0.0052 / 0.0060** | png-3 |
-| config list | not timed | — | **0.0045 / 0.0053** | png-3 |
+| config list | not timed as a subprocess (priced at config get's 0.234 s, Evidence 7) | — | **0.0045 / 0.0053** | png-3 |
 | gate create | 0.373 / 0.426 (60) | — | — | png-1+2 |
 | gate list | 0.161 / 0.177 (60) | — | — | png-1+2 |
 | gate resolve | 0.371 / 0.396 (30) | — | — | png-2 |
@@ -153,6 +174,7 @@ How the transports compare:
 - **API against subprocess.** The API is **2–9 times faster per operation**: close 2.0× (the API's
   slowest write), show 5–8×, claim 6.1×, dep list 9.1×.
 - **Settings plane.** API reads are **45 times faster** (config get, 0.0052 against 0.234 s).
+  `bd config list` was not timed as a subprocess, so its ratio is not measured.
 - **Held connection against API.** A held connection is a further 5–50× faster for reads, but only
   for raw rows (item 5).
 - **bh-owned SQL.** For bh's own SQL a held connection is **~90 times faster** than `bd sql`: a
@@ -238,9 +260,9 @@ candidate, not a recommendation.
 | `dolt push origin main` | 0.195 s |
 
 `CALL DOLT_PUSH` over a held connection takes 0.012 s, but **it skips bd's pre-push `fsck`**, so it
-is not equivalent. The fsck scales with store size; on the 1.4 GB factory store push needs a
-raised fsck timeout (operator memory note "Dolt push fsck timeout"). Push stays a bd call under
-both strategies.
+is not equivalent. The fsck scales with store size: bh already sizes its timeout to the store and
+honours an explicit `BEADS_FSCK_TIMEOUT` (`src/beadhive/engine.py`, `FSCK_ENV`). Push stays a bd
+call under both strategies.
 
 The lane numbers agree:
 
@@ -253,26 +275,48 @@ The lane numbers agree:
 ### 5. Strategy map: every bead-data class in the `bh-jdidwg` inventory
 
 The calls and seconds are the integration lane's product calls (jdidwg E2), split further by this
-spike's scripts. A "server-mode" test is one that started a `dolt sql-server`. 60 tests with
-product CRUD calls were server-mode and 127 used the harness's embedded hive
-(`tests/harness/hive.py`, which also sets `work.beads.route: api+cli-fallback` with no service).
+spike's scripts. 186 integration tests made product bead-CRUD calls. (The widened window counted
+187: one `test_intake_bead_store_int.py` case's only call ran inside the next test's window.) By
+the rule in Method 6, and by each test's fixture in the source:
+
+| Store the test's CRUD ran against | Tests | CRUD calls / s | `api-ready` calls / s | s per call |
+|---|---|---|---|---|
+| Server mode, the test started its own `dolt sql-server`. This includes the two files that mix store kinds: `test_hive_forward_int.py`'s 4 `tls_hive` / `operator_replica` tests (a TLS `dolt sql-server` primary) and `test_native_backup.py`'s 2 `private_server` tests | 59 | 2,251 / 560.3 | 1,299 / 324.8 | 0.249 |
+| Server mode, a module-shared `bd_hive` fixture (`test_runtime_conformance.py` 10, `test_seat_manager_conformance.py` 5) | 15 | 236 / 57.8 | 153 / 39.1 | 0.245 |
+| **Server mode, total** | **74** | 2,487 / 618.1 | **1,452 / 363.8** | |
+| Embedded: `harness.beads.init_embedded` in the file's own fixture (`test_intake_bead_store_int.py` 44, `test_localloop_int.py` 8, `test_intake_link_int.py` 5, other `intake_*` 14, `backfill_*` 5, `work_readiness` 2, `store_target_scoping` 1) | 79 | 1,174 / 573.5 | 912 / 424.2 | 0.488 |
+| Embedded: `harness.hive.make_hive` (`tests/harness/hive.py`; also sets `work.beads.route: api+cli-fallback`, no service): `work_refine` 8, `agf_modalities` 6, `work_container_refresh` 3, `plan_repair` 2 | 19 | 616 / 278.3 | 461 / 216.0 | 0.452 |
+| Embedded: `harness.writer_fencing.Cluster` with `BD_EMBEDDED` frames: `open_shared_two_frame` 4, `open_shared_gates` 4, `work_local_lock` 1, `frame_merge` 1 | 10 | 395 / 188.1 | 291 / 142.2 | 0.476 |
+| Embedded: the file's own helper. Plain `bd init` with no `--server` and no server start recorded: `test_daemon_live_contract.py` and `test_frame_bridge_live.py` (via `tests/harness/frame_bridge_live.py`), 2 tests, 16 / 5.6 s. An `embedded_env` fixture: `test_native_backup.py`, 2 tests, 4 / 2.0 s | 4 | 20 / 7.6 | 2 / 0.8 | 0.35 and 0.50 |
+| **Embedded, total** | **112** | 2,205 / 1,047.5 | **1,666 / 783.2** | |
+
+Rows are rounded to 0.1 s; totals are computed from the raw seconds.
+
+Earlier rounds of this document got this split wrong twice:
+
+- Round 1 counted only the first row as server-mode, so it filed the 15 module-shared tests as
+  embedded and attributed all 127 embedded tests to `tests/harness/hive.py`. Most embedded tests
+  do not use that harness: they use `init_embedded` or the writer-fencing cluster directly.
+- Round 2 still attributed by the widened window (Method 6). It filed 4 embedded tests as
+  server-mode, among them `test_intake_milestones_int.py`'s merge test (39 `api-ready` calls /
+  19.6 s). It also filed 3 of `test_hive_forward_int.py`'s `tls_hive` tests as embedded.
 
 | Class (jdidwg) | Sub-class | Calls / s (int. lane, product) | Strategy on 1.3.4 | Why |
 |---|---|---|---|---|
 | **Bead CRUD and lifecycle** | `show` (1,530 / 520.2), `list` (320 / 113.3), `ready` (57 / 20.3), `dep list` (174 / 61.1), comments read (7 / 2.4) | 2,088 / 717.3 | **Beads API** (`issues.get`, `issues.list`, `ready.list`, `dependencies.list`) | 4–9× faster. Keeps bd's projections (default filters, labels, deps, ready logic). A held read is 5–50× faster again, but it re-implements those projections against bd's internal schema, which `fleet.py`'s rule forbids ("derived in bd's own Go code … DRIFTS"). The held alternative saves only 54.1 s more in the whole lane (item 6) |
-| | `update` (352 / 125.7), `update --claim` ± `--add-label` (203 / 71.8), `create` + `q` (277 / 125.2), `close` (50 / 31.4), `label` (51 / 25.4), `dep add/remove` (42 / 24.1), comment add (30 / 15.7), `assign` (23 / 9.5), `note` (2 / 1.0) | 1,030 / 429.8 | **Beads API** (`issues.update`, `issues.claim`, `issues.create`, `issues.close`, `dependencies.add/remove`, `issues.addComment`) | Writes keep bd's semantics (ids, events, CAS) and are fenced like `bd` (item 3). A held write would bypass bd. Caveat: the matrix records "CLI hooks omitted" for every API write, so a hive that relies on bd CLI hooks has to opt out |
+| | `update` (352 / 125.7), `update --claim` ± `--add-label` (203 / 71.8), `create` + `q` (277 / 125.2), `close` (50 / 31.4), `label` (51 / 25.4), `dep add/remove` (42 / 24.1), comment add (30 / 15.7), `assign` (23 / 9.5), `note` (2 / 1.0) | 1,030 / 429.8 | **Beads API** (`issues.update`, `issues.claim`, `issues.create`, `issues.close`, `dependencies.add/remove`, `issues.addComment`) | Writes keep bd's semantics (ids, events, CAS) and are fenced like `bd` (item 3). A held write would bypass bd. Caveat: the operation matrix records "CLI hooks omitted" for `issues.update`, `issues.create`, `issues.close` / `reopen`, `dependencies.add` / `remove`, `issues.claimNext` and `issues.release`. It has no such note for `issues.claim`, `issues.addComment`, `issues.casMetadata` or `issues.batchApply`. A hive that relies on bd CLI hooks has to check the routes it uses |
 | | `gate` list/create/check/resolve | 1,132 / 311.4 | **Keep (gap)** | No gate route in 1.3.4 (item 2). Upstream draft A1 |
 | | `set-state` (98 / 77.0), `state` (30 / 14.9) | 128 / 91.9 | **Keep (gap)** | No state-dimension route. Upstream draft A2. `set-state` is the slowest bead verb per call (0.444 s p50; lane mean 0.786 s) |
 | | `export` (70 / 32.1), `import` (7 / 4.1), `delete` (1 / 0.5) | 78 / 36.7 | **Keep** | Administrative (export, import), or denied (delete) by the operation matrix |
-| | `bd sql` on bd tables, which jdidwg files here: `backup_scratch` 147 / 48.9, `fleet` 59 / 20.3, `fence_data` 24 / 7.5, `native_backup` 6 / 1.9 | 236 / 78.7 | `fence_data`: **held** (it rides the engine). The rest: **keep** | `fence_data.claims` / `config_rows` sit inside `BdServerEngine`. `fleet` is "Shape A", one cross-database query per fleet by design. `backup_scratch` and `native_backup` read a restored scratch copy that no service serves. Item 9 |
+| | `bd sql` on bd tables, which jdidwg files here: `backup_scratch` 147 / 48.9, `fleet` 59 / 20.3, `fence_data` 24 / 7.5, `native_backup` 6 / 1.9 | 236 / 78.7 | `fence_data`: **held** (it rides the engine). The rest: **keep** | `fence_data.claims` / `config_rows` and the reclaim writes sit inside `BdServerEngine`; these 24 / 7.5 s are the engine's CRUD-class calls in Evidence 6's reconciliation, and are priced there. `fleet` is "Shape A", one cross-database query per fleet by design. `backup_scratch` and `native_backup` read a restored scratch copy that no service serves. Item 9 |
 | **Raw SQL outside the fence verbs** (`bd sql` *other* 237 / 77; `dolt sql` 546 / 73) | `fence_data` `dolt_history_bh_writer` / conflict reads (51) | 51 / 15.6 | **Held** | These are `BdServerEngine.query` calls, counted in the engine total of item 6 |
 | | `backup_scratch` row counts (152), `fleet` (34); `dolt sql` on scratch copies, `corpus_fingerprint`, `native_backup`, `store_identity` | — | **Keep** | They touch unserved scratch databases or Dolt system tables, or they are Shape A fleet reads. No Beads route will ever own them |
-| **Fence triggers and schema** | `BdServerEngine._bd` `bd sql`: writes/DDL 1,746 / 524.9; reads 747 / 220.1; `CALL DOLT_*` 137 / 51.4 | 2,630 / 796.3 | **Held connection** | bh-owned tables, DDL and triggers on bd's schema: no Beads API will own this. 90× per statement. jdidwg E8 measured −96% engine calls and −49% to −55% test wall. Item 6 |
-| | `bd dolt commit` 30 / 9.3; `bd dolt push` 20 / 36.7 | 50 / 45.9 | **Keep** | The push runs bd's `fsck` (item 4). The commit is a held candidate whose equivalence is not shown |
+| **Fence triggers and schema** | `BdServerEngine._bd` `bd sql` in jdidwg's fence class: writes/DDL 1,421 / 427.3; reads 307 / 89.8; `CALL DOLT_*` 3 / 1.1 | 1,731 / 518.2 | **Held connection** | bh-owned tables, DDL and triggers on bd's schema: no Beads API will own this. 90× per statement. jdidwg E8 measured −96% engine calls and −49% to −55% test wall. jdidwg's fence class is 1,746 / 523; the other 15 / 4.9 s are `backup_scratch` (14) and `fleet` (1) calls outside the engine, which stay. The engine's calls in other classes sit in this table's CRUD `bd sql`, raw SQL, health and forwarding rows; Evidence 6 reconciles them |
 | **HQ SQL store** | — | — | **Retire via hq-service** (pointer only) | Not mapped to the Beads API. Cost and scope: jdidwg E4 and E10. Retirement molecule: `bh-g8n39h` item 2 |
-| **Health and diagnostics** | `bd --version` (49), `bd sql` schema version (`dolt_health`, 96), `bd status`, `dolt version` | 257 / 61 | **Keep** | A host-global fact (hoist it, as in `fleet.py`'s Shape H), or one Shape A query for the whole fleet. The per-hive `context.schema_version` exists, but it needs a running service and answers for one hive |
-| **Forwarding, sync and reset** | `CALL DOLT_FETCH/RESET/PUSH/MERGE/REMOTE` from `BdServerEngine` (137) | in the fence row | **Held** | Same engine. Held `DOLT_PUSH` for `push_branch` is fine: it is a branch push the fence already verifies, and `bd dolt push`'s `fsck` is not on that path today either |
-| | `bd dolt push` / `pull` / `commit` from `work`, `sync_remote`, `onboard` and the daemon | product `bd` 1,485 / 517 (whole class) | **Keep** | `fsck` (push). Pull has no API, and sync is `administrative` in the matrix |
+| **Health and diagnostics** | `bd --version` (49), `bd sql` schema version (`dolt_health`, 96), `bd status`, `dolt version` | 257 / 61 | **Keep**, except 13 / 3.8 s of engine `SELECT database()` reads, which ride the held engine | A host-global fact (hoist it, as in `fleet.py`'s Shape H), or one Shape A query for the whole fleet. The per-hive `context.schema_version` exists, but it needs a running service and answers for one hive |
+| **Forwarding, sync and reset** (jdidwg: product `bd` 1,485 / 517.2 = the three engine and non-engine rows below) | Engine `bd sql`: `CALL DOLT_FETCH/RESET/PUSH/MERGE/REMOTE` 134 / 50.3; Dolt system-table and forwarder-account reads 359 / 105.6 (`dolt_status`, `dolt_log`, `hashof`, `dolt_remote_branches`, `mysql.user`, grants, processlist, merge status); forwarder-account writes 318 / 95.3 (`GRANT` 306, `CREATE` / `DROP USER` 10, `KILL` 2) | 811 / 251.2 | **Held** | Same engine. Held `DOLT_PUSH` for `push_branch` is fine: it is a branch push the fence already verifies, and `bd dolt push`'s `fsck` is not on that path today either. Held `CALL DOLT_FETCH` / `MERGE` keeps its real-remote I/O (Method 6) |
+| | Engine `bd dolt commit` 30 / 9.3; `bd dolt push` 20 / 36.7 | 50 / 46.0 | **Keep** | The push runs bd's `fsck` (item 4). The commit is a held candidate whose equivalence is not shown |
+| | Not the engine: `bd dolt push` 60 / 48.3, `dolt remote` 179 / 43.0, `dolt commit` 77 / 23.3, `dolt pull` 41 / 19.6, `backup` 57 / 19.8, `vc` 10 / 3.8, and `bd sql` 200 / 62.3 (`backup_scratch` 124, `native_backup` 24, `onboard` 30, `fleet` 12, other 10), from `work`, `sync_remote`, `onboard`, `native_backup`, `backup_scratch` and the daemon | 624 / 220.0 | **Keep** | `fsck` (push). Pull has no API, sync is `administrative` in the matrix, and the `bd sql` reads scratch copies or are Shape A |
 | | `hive_forward.DbapiSql` | 493 statements / 0.5 s | Already DB-API | — |
 | **Store setup and config** | `bd init` / `bootstrap` | product 78 / 1,324 | **Keep** | Administrative. The lever is the fixture track (`bh-n3m9n8`) |
 | | `bd config get/set` in `onboard` (230 int.; 350 stateful) | — | **Keep** | It runs before any service exists |
@@ -288,29 +332,53 @@ projections below apply item 1's p50s to the recorded calls (Method 6):
 
 | Lever | Calls | Measured s | Projected s | Saving | Condition |
 |---|---|---|---|---|---|
-| **Held connection for `BdServerEngine`** (all `bd sql`; commit and push stay) | 2,680 | 842.2 | 53.7 | **−788.5 s** | None beyond the engine change. Cross-check: jdidwg E8 saved 0.2801 s per removed engine call, and 2,630 × 0.2801 = **736.7 s** |
+| **Held connection for `BdServerEngine`** (all `bd sql`; commit and push stay) | 2,680 | 842.2 | 53.7 | **−788.5 s** | None beyond the engine change. Cross-check: jdidwg E8 saved 0.2801 s per removed engine call, and 2,630 × 0.2801 = **736.7 s**. The engine spans several jdidwg classes; see the reconciliation below |
 | Batch-only `execute()` (no held connection) | 2,680 | 842.2 | — | −360 to −389 s | Scaled by jdidwg E8's `one`/`off` engine-second ratios (150.8 / 263.1 and 143.7 / 267.3). Reads do not batch |
-| **Beads API for `api-ready` CRUD, server-mode tests** | 1,356 | 349.8 | 80.6 | **−269.2 s** (−239.9 s net of 60 × 0.489 s `bd serve` starts) | Needs a per-test `bd serve` fixture and `route: api` |
-| Beads API for `api-ready` CRUD, embedded-harness tests | 1,762 | 797.2 | 85.4 | −711.8 s (−649.7 s net of 127 serve starts) | **Only after the harness hives become server-mode.** Of the 711.8 s, 349.3 s is embedded→server (797.2 → 447.9 s at server-mode subprocess p50) and 362.5 s is the API. A server-mode store per test costs about 8 s with `bd init` (jdidwg E2), so this needs a server-mode store template first (`bh-n3m9n8`'s fixture track) |
+| **Beads API for `api-ready` CRUD, server-mode tests** (74 tests, Evidence 5) | 1,452 | 363.8 | 86.6 | **−277.3 s** (−241.1 s net of 74 × 0.489 s `bd serve` starts) | Needs a `bd serve` fixture and `route: api`. The 15 module-shared tests could share their module's service, which would pay fewer starts |
+| Beads API for `api-ready` CRUD, embedded tests (112 tests) | 1,666 | 783.2 | 79.4 | −703.8 s (−649.0 s net of 112 serve starts) | **Only after those stores become server-mode.** Of the 703.8 s, 362.3 s is embedded→server (783.2 → 421.0 s at server-mode subprocess p50) and 341.5 s is the API. A server-mode store per test costs about 8 s with `bd init` (jdidwg E2), so this needs a server-mode store template first (`bh-n3m9n8`'s fixture track) |
 | Held reads on top of the API (`show`, `list`, `dep list`, comments) | 3,118 | 166.0 (API) | 111.9 | −54.1 s | Not recommended (item 5) |
-| Keep: gates, state, export/import, `bd sql` | 1,574 | 518.6 | 518.6 | 0 | Upstream drafts A1–A2 |
+| Keep: gates, state, export/import, `bd sql` | 1,574 | 518.6 | 518.6 | 0 | Upstream drafts A1–A2. Its `bd sql` includes the engine's 24 / 7.5 s CRUD-class calls, which the engine row prices; they are not counted twice in any saving |
+
+The two API rows add up to jdidwg E7's 3,118 `api-ready` calls / 1,147 s. jdidwg E7 priced them at
+its six `http-1` medians (about 176 s, saving about 970 s). This spike prices each sub-operation at
+its own probe (claim, close, dep, label and comments from `png-1+2`): 166.0 s, saving 981.0 s
+gross (277.3 + 703.8, summed from the raw seconds).
+
+**Reconciliation: the engine lever against jdidwg's classes.** The 2,680 `BdServerEngine._bd`
+calls are not one jdidwg class. jdidwg's "up to about 520 s in the fence class" is the fence row
+alone. This spike's engine lever is larger because the same seam also carries forwarding SQL and a
+few CRUD, *other* and health reads:
+
+| jdidwg class (engine calls only) | Calls | Measured s | Held s | Saving (probe p50s) | Saving (E8, 0.2801 s per `bd sql`) |
+|---|---|---|---|---|---|
+| Fence triggers and schema (`bd sql`) | 1,731 | 518.2 | 4.2 | 513.9 | 484.9 |
+| Forwarding (`bd sql`: `CALL` 134, reads 359, writes 318) | 811 | 251.2 | 3.3 | 247.9 | 227.2 |
+| Forwarding (`bd dolt commit` 30, `bd dolt push` 20: stay) | 50 | 46.0 | 46.0 | 0 | 0 |
+| Raw SQL *other* (`fence_data` history and conflict reads) | 51 | 15.6 | 0.1 | 15.4 | 14.3 |
+| Bead CRUD (`fence_data` claims, config rows, reclaim writes) | 24 | 7.5 | 0.1 | 7.4 | 6.7 |
+| Health (`SELECT database()`) | 13 | 3.8 | 0.0 | 3.8 | 3.6 |
+| **Engine total** | **2,680** | **842.2** | **53.7** | **788.5** | **736.7** |
+
+Rows are rounded to 0.1 s; totals are computed from the raw seconds. The forwarding rows'
+held figure is a floor for `CALL DOLT_FETCH` / `PUSH` / `MERGE` against a real remote (Method 6).
 
 **Integration lane.**
 
 | Lever | Process-seconds saved | Share of 4,464 |
 |---|---|---|
-| Held engine | 788.5 | |
-| API on server-mode tests | 239.9 | |
-| **Total that needs no harness conversion** | **about 1,028** | 23% |
+| Held engine | 736.7–788.5 | 17–18% |
+| API on server-mode tests | 241.1 | 5% |
+| **Total that needs no store conversion** | **about 978–1,030** | 22–23% |
 
-With converted, templated harness stores, the API could save up to 649.7 s more. These are
-process-seconds summed over a lane that runs at `-n 4`, so wall time falls by less.
+With converted, templated server-mode stores for the 112 embedded tests, the API could save up to
+649.0 s more. These are process-seconds summed over a lane that runs at `-n 4`, so wall time falls
+by less.
 
 **Stateful lane.**
 
 | Calls | Process-seconds | Projected saving |
 |---|---|---|
-| 110 bead CRUD calls, almost all in one `runtime.conformance` test (`api-ready` 69 / 17.6 s; gates 37 / 9.1 s) | 27.1 | 11.9 (API) |
+| 110 product bead CRUD calls, almost all in one `runtime.conformance` test (`api-ready` 69 / 17.6 s; gates 37 / 9.1 s). jdidwg E3's 111 also counts one `bd show` issued by test code, not by bh (issuer `T`: `test_bd_json_seam.py`'s `bd_json` seam test) | 27.1 | 11.9 (API) |
 | 3 `BdServerEngine` calls | 0.4 | 0.4 |
 
 About 12 s of 4,622 s summed test time, or 0.3%. **The stateful lane is not a lever for this
@@ -323,24 +391,26 @@ every operation as a server-mode subprocess at its probe p50. Each later column 
 
 - **API:** API-ready bead operations;
 - **+held:** fence reads and the engine's own SQL over the held connection;
-- **+config:** `bd config list` through `config.list`.
+- **+config:** `bd config list` through `config.list`. `bd config list` was not timed as a
+  subprocess, so the baseline prices every `bd config` call at `bd config get`'s 0.234 s p50.
 
 *Net* adds the fixed cost per process: 0.31 s for a service resolve and session open, and
-0.005 s for a held connect.
+0.005 s for a held connect. The last column is not seconds: it is the mean number of `bd` calls
+per invocation that no lever moves.
 
-| Hot path | Invocations | Ops per invocation | Subprocess | API | +held | +config | **Net (saving)** | What still costs |
+| Hot path | Invocations | Ops per invocation | Subprocess | API | +held | +config | **Net (saving)** | What still costs (`bd` calls per invocation) |
 |---|---|---|---|---|---|---|---|---|
 | `bh work claim` | 30 | 12.7 | 3.14 | 1.86 | 1.29 | 1.07 | **1.38 (−1.76, −56%)** | gate 1.07, `dolt pull` 1.0, `--version` 0.43, state 0.17 |
 | `bh work submit` | 23 | 17.8 | 5.87 | 4.87 | 3.70 | 3.33 | **3.65 (−2.22, −38%)** | gate 2.7, `dolt commit` 1.26, set-state 1.0, `dolt push` 1.0, fence push 0.26 |
-| `bh work merge` | 4 | 20.8 | 5.90 | 3.99 | 3.10 | 2.81 | **3.13 (−2.77, −47%)** | merge-slot 2.25, gate 2.0, state 1.0, commit and push 0.5 |
+| `bh work merge` | 4 | 20.8 | 5.90 | 3.99 | 3.10 | 2.81 | **3.13 (−2.77, −47%)** | merge-slot 2.25, gate 2.0, state 1.0, `dolt commit` 0.25, fence push 0.25 |
 | `bh work approve` | 3 | 19.0 | 4.45 | 3.20 | 0.97 | 0.97 | **1.29 (−3.17, −71%)** | gate 3.0 |
 | `bh work bounce` | 2 | 21.0 | 5.03 | 3.67 | 1.00 | 1.00 | **1.31 (−3.71, −74%)** | gate 3.0 |
-| `bh work assign` | 10 | 19.9 | 7.12 | 5.35 | 4.29 | 4.29 | **4.60 (−2.52, −35%)** | **`dolt push` 2.1 × 1.375 s**, `dolt commit` 2.1, gate 2.1 |
-| `bh work resume` | 2 | 13.0 | 3.44 | 2.52 | 1.41 | 1.18 | **1.49 (−1.95, −57%)** | `dolt pull`, state, gate |
-| `bh work start` | 3 | 5.0 | 1.28 | 0.65 | 0.42 | 0.42 | **0.74 (−0.54, −42%)** | state |
-| `localloop.run_pass` | 11 | 13.1 | 3.02 | 1.29 | 1.17 | 1.17 | **1.48 (−1.54, −51%)** | gate 1.36, reclaim 1.27, heartbeat 0.27 |
+| `bh work assign` | 10 | 19.9 | 7.12 | 5.35 | 4.29 | 4.29 | **4.60 (−2.52, −35%)** | **`dolt push` 2.1** (2.9 s at 1.375 s each), `dolt commit` 2.1, gate 2.1 |
+| `bh work resume` | 2 | 13.0 | 3.44 | 2.52 | 1.41 | 1.18 | **1.49 (−1.95, −57%)** | `dolt pull` 1.0, state 1.0, gate 1.0 |
+| `bh work start` | 3 | 5.0 | 1.28 | 0.65 | 0.42 | 0.42 | **0.74 (−0.54, −42%)** | state 1.0 |
+| `localloop.run_pass` | 11 | 13.1 | 3.02 | 1.29 | 1.17 | 1.17 | **1.48 (−1.54, −51%)** | gate 1.36, reclaim 1.27, heartbeat 0.27, set-state 0.18 |
 | `frame_merge.merge_hive` | 3 | 34.3 | 7.88 | 7.88 | 0.10 | 0.10 | **0.11 (−7.77, −99%)** | none: fence SQL only |
-| Host daemon `hive.sync` tick, when ahead (static, `hive_sync_loop.py:445`) | per hive per tick | 3 | 1.845 | — | 1.623 | — | **1.623 (−0.222, −12%)**; 0.003 (−0.222 of 0.225 s) when nothing is ahead. The daemon holds the connection across ticks, so no fixed cost per tick | `bd dolt commit` + `bd dolt push` |
+| Host daemon `hive.sync` tick, when ahead (static, `hive_sync_loop.py:445`) | per hive per tick | 3 | 1.845 | — | 1.623 | — | **1.623 (−0.222, −12%)**; 0.003 (−0.222 of 0.225 s) when nothing is ahead. The daemon holds the connection across ticks, so no fixed cost per tick | `bd dolt commit` 1, `bd dolt push` 1 |
 
 Notes on this table:
 
@@ -367,8 +437,8 @@ Notes on this table:
 | **Sessions and transactions** | An advantage. `execute_session` gets a real single connection, and a per-statement execute keeps today's stop-at-first-failure semantics. Batching does not: in a `;` batch bd runs past a failure (jdidwg E9 item 2) | One transaction per request. `issues.batchApply` is the only atomic multi-operation route (`api-ready`, used by `bh plan file`). Compare-and-set comes from `expected_version`. There is no cross-request transaction, so gate+state compositions stay bd |
 | **Commit and push** | `bd dolt commit` (0.245 s) and `bd dolt push` (1.375 s, of which `fsck` 0.743 s) stay bd. Held `DOLT_PUSH` skips the `fsck` (item 4) | Not exposed (`admin.sync` is administrative). Unchanged |
 | **Import cycle** (`BdServerEngine._bd`'s note: the fence adapter sits below `guard` / `host_adopt`, and `beadhive.bd` imports `guard`) | Shapes the design. The held session must be built in the fence layer from modules below the guard (`store_locator`, `run`, PyMySQL). It must not use `beadhive.bd`, `host_beads` or `hq_sql_transport`, which is on the retirement list (jdidwg E9 item 5, E10) | The API cannot serve the fence layer anyway (no routes for bh tables). Moving `fence_data.claims()` to `issues.list` (item 9) therefore has to happen in `failover_reclaim` above the guard, not in the engine. A session-aware `bd.show` has to be injected through a port, because `bd.py` must not import `beads_routing` |
-| **Service lifecycle** (`bh host beads start`) | None. It uses bd's own server. Endpoint resolver: the owned `.beads/dolt-server.port`, or the shared server's port under `store_locator.shared_server_dir()`, plus `BEADS_DOLT_SERVER_HOST` / `BEADS_DOLT_SERVER_PORT` / `BEADS_DOLT_SERVER_USER` and bd's login (`BdServerEngine.login()`). Adds one connection per process | **Needed.** One supervised `bd serve` per hive. Commands never start it. Route `api` fails closed without it, and the fleet default is `api+cli-fallback` (`docs/BEADS-SERVICE.md`). Each service may open up to 20 connections to the shared server. Lanes: no test runs a service except the real-service tests, and 127 of the 187 CRUD-using integration tests use embedded hives the API cannot serve |
-| **Semantics** | Typed values must be converted back to `bd sql --json` strings and ints (jdidwg E9 item 5; the prototype passed) | "CLI hooks omitted" on every API write (operation matrix). Settings redaction: credential-looking keys are withheld (item 2) |
+| **Service lifecycle** (`bh host beads start`) | None. It uses bd's own server. Endpoint resolver: the owned `.beads/dolt-server.port`, or the shared server's port under `store_locator.shared_server_dir()`, plus `BEADS_DOLT_SERVER_HOST` / `BEADS_DOLT_SERVER_PORT` / `BEADS_DOLT_SERVER_USER` and bd's login (`BdServerEngine.login()`). Adds one connection per process | **Needed.** One supervised `bd serve` per hive. Commands never start it. Route `api` fails closed without it, and the fleet default is `api+cli-fallback` (`docs/BEADS-SERVICE.md`). Each service may open up to 20 connections to the shared server. Lanes: no test runs a service except the real-service tests, and 112 of the 186 CRUD-using integration tests use embedded stores the API cannot serve: `harness.beads.init_embedded` (79), `harness.hive.make_hive` (19), `harness.writer_fencing.Cluster` with `BD_EMBEDDED` frames (10) and three files' own helpers (4). The other 74, including 15 on module-shared `bd_hive` fixtures, are server-mode (Evidence 5) |
+| **Semantics** | Typed values must be converted back to `bd sql --json` strings and ints (jdidwg E9 item 5; the prototype passed) | "CLI hooks omitted" on most `api-ready` write rows of the operation matrix (update, create, close / reopen, dependency add / remove, claim-next, release), not on `issues.claim`, `addComment`, `casMetadata` or `batchApply` (Evidence 5). Settings redaction: credential-looking keys are withheld (item 2) |
 
 ### 9. bh-issued SQL against bd's schema: what can go on 1.3.4
 
@@ -393,8 +463,9 @@ per-process HQ config load runs on `hq.route: api` too, and its lever is `bh-2l3
 
 **GO, held connection for the fence engine (`BdServerEngine`).** It is the largest single lever:
 −736.7 to −788.5 of the integration lane's 4,464 server-mode product process-seconds, and up to
-−99% on `frame_merge.merge_hive`. It needs no service and no bd change, and triggers do not block
-it.
+−99% on `frame_merge.merge_hive`. That is more than jdidwg's "about 520 s in the fence class"
+because the engine also carries the forwarding SQL (Evidence 6 reconciliation). It needs no
+service and no bd change, and triggers do not block it.
 
 **GO, Beads 1.3 API for every `api-ready` bead CRUD call site.** Per operation it is 2–9 times
 faster, it keeps bd's semantics and fencing, and the service lifecycle already exists.
@@ -414,8 +485,8 @@ wait for upstream routes; the drafts are below.
 The overall verdict is **partial** because:
 
 - the remaining gaps are 1–3 gate calls in most hot verbs;
-- the lane-side API saving needs a per-test service, and on the embedded harness it needs
-  server-mode store templates first.
+- the lane-side API saving needs a `bd serve` fixture (−241.1 s net on the 74 server-mode
+  tests), and on the 112 embedded tests it needs server-mode store templates first.
 
 ## Recommendation
 
@@ -431,8 +502,9 @@ make the `bh-g8n39h` decision.
      `autocommit` and one execute per statement.
    - Route every `query` / `execute` / `execute_session` / `fetch` / `reset_hard` / `push_branch`
      through it. `bd dolt commit` and `bd dolt push` stay.
-   - Saves −736.7 to −788.5 lane process-seconds, about 0.22 s per fence read on every guarded
-     verb, and 7.8 s per `merge_hive`.
+   - Saves −736.7 to −788.5 lane process-seconds (about 485–514 of them in the fence class and
+     227–248 in forwarding SQL on the same seam; Evidence 6 reconciliation), about 0.22 s per
+     fence read on every guarded verb, and 7.8 s per `merge_hive`.
    - The host daemon's `hive.sync` read should reuse the same session (−0.22 s per hive per tick).
 3. **Make the shell's bead reads route-aware.** Back `beadhive.bd.show` / `child_rows` / `children`
    (45 `bd.show` call sites alone, item 7) with the hive's Beads session when
@@ -448,10 +520,19 @@ make the `bh-g8n39h` decision.
    - `localloop._dispatch_ready`: update / claim.
 
    Keep `guard_capability` before each write until upstream draft A3 lands.
-5. **Lanes: a `bd serve` fixture for the server-mode test hives,** so the 1,356 / 349.8 s of
-   server-mode CRUD takes the API route (−239.9 s net). Converting the embedded harness hives
-   (−649.7 s more) belongs to `bh-n3m9n8`'s server-mode store-template work, and only after that
-   lands. Do not convert them with `bd init` per test (about 8 s each).
+5. **Lanes: a `bd serve` fixture for the server-mode test stores,** so the 1,452 / 363.8 s of
+   server-mode `api-ready` CRUD takes the API route (−241.1 s net). That includes the
+   module-shared `bd_hive` fixtures of `test_runtime_conformance.py` and
+   `test_seat_manager_conformance.py`, which can share one service per module.
+   - Converting the 112 embedded tests (−649.0 s more) belongs to `bh-n3m9n8`'s server-mode
+     store-template work, and only after that lands. Do not convert them with `bd init` per test
+     (about 8 s each).
+   - The conversion scope is three fixture families, not one: `harness.beads.init_embedded` and
+     the per-file fixtures built on it (79 tests, mostly `test_intake_*_int.py` and
+     `test_localloop_int.py`), `harness.hive.make_hive` (19) and
+     `harness.writer_fencing.Cluster` with `BD_EMBEDDED` frames (10). Three files build their own
+     embedded store (`test_daemon_live_contract.py`, `test_frame_bridge_live.py`,
+     `test_native_backup.py`'s `embedded_env`; 4 tests).
 6. **Drop the GH#2455 bypass in `onboard`** when the bd floor reaches 1.3.4. First rerun `png-4`'s
    check on a shared-server init.
 7. **Keep as `bd` (gap):** gates, `set-state` / `state`, merge slot, `reclaim`, `heartbeat`,
