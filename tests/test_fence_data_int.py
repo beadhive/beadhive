@@ -439,3 +439,112 @@ def test_server_mode_install_goes_through_bd_sql_and_bd_dolt_commit(tmp_path):
         marks = node.query("select count(*) n from bh_write_mark where tbl = 'issues'")
         expect(int(marks[0]["n"]) >= 1, "bd's server-mode write is stamped")
         assert node.engine.commit("bh: commit the marks")  # bh-vje85 E7: marks ride a commit
+
+
+class _PerStatement(fd.BdServerEngine):
+    """The pre-``bh-94yupe`` server path: one ``bd sql`` per statement (the reference install)."""
+
+    def execute(self, statements):
+        for statement in statements:
+            super().execute([statement])
+
+
+class _Counted(fd.BdServerEngine):
+    """The product server path, counting its ``bd`` processes."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.calls: list[tuple[str, ...]] = []
+
+    def _bd(self, *args: str) -> subprocess.CompletedProcess:
+        self.calls.append(args)
+        return super()._bd(*args)
+
+
+def _fence_state(node: fd.FenceNode) -> dict:
+    """Everything an install writes, read back: trigger and procedure bodies, the seed rows and
+    the ignore row."""
+    return {
+        "triggers": node.query(
+            "SELECT trigger_name, event_manipulation, event_object_table, action_timing, "
+            "action_statement FROM information_schema.triggers "
+            "WHERE trigger_schema = database() ORDER BY trigger_name"
+        ),
+        "routines": node.query(
+            "SELECT routine_name, routine_definition FROM information_schema.routines "
+            "WHERE routine_schema = database() ORDER BY routine_name"
+        ),
+        "writer": node.query("SELECT * FROM bh_writer"),
+        "live": node.query("SELECT * FROM bh_epoch_live"),
+        "marks": node.query("SELECT * FROM bh_write_mark ORDER BY id"),
+        "ignore": node.query(
+            f"SELECT * FROM dolt_ignore WHERE pattern = {fs.quote(fs.IGNORE_PATTERN)}"
+        ),
+    }
+
+
+@pytest.mark.dolt_server
+def test_server_mode_batched_install_equals_the_per_statement_install(tmp_path):
+    """bh-94yupe pins bd's ``;`` batch semantics (``bh-jdidwg`` §9) on the installed bd:
+
+    * a batched install (one ``bd sql``) leaves exactly what the per-statement install leaves,
+      trigger and procedure bodies byte for byte;
+    * a ``;`` inside a quoted literal stays in the literal;
+    * a failing statement mid-batch exits non-zero, yet the statements after it still run — so
+      ``execute`` raises naming the batch, and writers verify (install: the guard report).
+
+    A bd that changes any of these fails ``just fence-canary`` instead of corrupting an install."""
+    with Cluster(tmp_path / "cluster", [("s", BD_SERVER)]) as cluster:
+        s = cluster["s"]
+        epoch = cluster.hq.place("s").epoch
+        reference = fd.FenceNode(_PerStatement(s.hive, env=s.env))
+        first = reference.install("s", epoch, revision="r-canary")
+        assert first.seeded and first.guard.complete
+        per_statement = _fence_state(reference)
+        expect(len(per_statement["triggers"]) == 44, "44 triggers per statement")
+        assert reference.uninstall("bh: canary rollback")
+        assert reference.guard_report().total == 0
+
+        engine = _Counted(s.hive, env=s.env)
+        node = fd.FenceNode(engine)
+        engine.execute(fs.install_statements(("s", epoch, "r-canary")))
+        expect(
+            len(engine.calls) == 1,
+            "a whole fence install is one bd sql call",
+            f"{len(engine.calls)} calls",
+        )
+        assert engine.commit(fs.INSTALL_COMMIT_MESSAGE)
+        assert node.require_writer_ready().complete
+        batched = _fence_state(node)
+        for key, rows in per_statement.items():
+            expect(
+                batched[key] == rows,
+                f"a ';'-batched install equals the per-statement install ({key})",
+                f"per-statement {rows!r}\nbatched {batched[key]!r}",
+            )
+
+        engine.execute(
+            [
+                "CREATE TABLE zz_batch (id INT PRIMARY KEY, v VARCHAR(16))",
+                "INSERT INTO zz_batch VALUES (1, 'a;b')",
+            ]
+        )
+        expect(
+            node.query("SELECT v FROM zz_batch WHERE id = 1") == [{"v": "a;b"}],
+            "a ';' inside a quoted literal stays in the literal",
+        )
+        with pytest.raises(fd.SqlFailed, match="batch of 3 statements") as failed:
+            engine.execute(
+                [
+                    "INSERT INTO zz_batch VALUES (2, 'x')",
+                    "INSERT INTO zz_missing VALUES (1)",
+                    "INSERT INTO zz_batch VALUES (3, 'y')",
+                ]
+            )
+        expect("zz_missing" in str(failed.value), "the failure names bd's error", str(failed.value))
+        ids = [int(r["id"]) for r in node.query("SELECT id FROM zz_batch ORDER BY id")]
+        expect(
+            ids == [1, 2, 3],
+            "bd runs past a failing statement in a ';' batch (writers must verify)",
+            f"rows {ids}",
+        )
