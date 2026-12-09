@@ -230,6 +230,12 @@ else 4 (the key reserves 2 to 4 CPUs, 2048 MB). On a memory-backed checkout root
 recipe landed on main with M1.0 (bh-wln2rd). An active key without its recipe, or a recipe without
 its catalog entry, trips the drift check.
 
+Cross-worktree cache check (bh-7snv6m, 2026-12-09): `just rust-build` in a second worktree of the
+same tree, against an empty cache populated by a first worktree, hit 26 of 29 compile requests
+(89.7%; Rust 25 of 28) with the default per-worktree `SCCACHE_BASEDIRS`, so no wiring change was
+needed. Wall time was 13 s cold and 10 s warm because this workspace is small. `just
+rust-cache-stats` reports the rate.
+
 `packages` owns the template, Beads client, core, plugins, and worktrees distributions. The
 template in `packages/_template` gives each package recursive source, resource, and test
 targets tagged `attest:packages`; `just pkg <name> check` validates one package during
