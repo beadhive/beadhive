@@ -21,7 +21,6 @@ from beadhive.runtime.conformance import (
     HIVE_SIDE,
     LOOP_CHECKS,
     STRUCTURAL,
-    BdHive,
     ConformanceFailure,
     FileHive,
     HiveContractError,
@@ -47,14 +46,16 @@ from beadhive.runtime.conformance.checks import (
 from beadhive.runtime.conformance.loop import check_loop_drives_one_turn
 from beadhive.runtime.conformance.state import BeadState
 from harness.clock import FakeClock
+from harness.integration_templates import shared_bd_hive
 
 needs_bd = pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed")
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def bd_hive(tmp_path_factory):
-    """One scratch bd store (server mode) shared by every real-bd test in this module."""
-    hive = BdHive(tmp_path_factory.mktemp("bdhive"))
+    """One scratch bd store (server mode) per worker, shared by every real-bd test here and in
+    test_seat_manager_conformance (harness.integration_templates)."""
+    hive = shared_bd_hive(tmp_path_factory)
     yield hive
     hive.close()
 
