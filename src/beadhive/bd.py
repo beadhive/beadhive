@@ -15,10 +15,13 @@ import contextlib
 import contextvars
 import importlib
 import json as _json
+import os
 import sys
 import tempfile
+import threading
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import typer
 
@@ -158,14 +161,119 @@ def err_detail(res) -> str:
     return f"exit {res.returncode}"
 
 
+# ---- route-aware reads: the session port (bh-6jtufc) -----------------------------------------
+
+
+class NotServed(Exception):  # noqa: N818 — a signal, not an error: "ask bd instead"
+    """A bound :class:`SessionReads` declines one read; the ``bd`` subprocess route answers it.
+
+    Raised when the session cannot give ``bd``'s exact answer: it lacks the capability, a flag
+    has no API spelling (both decided before anything is sent), or the service withheld a
+    setting the caller asked for (redacted by name) or did not return the whole answer (a
+    settings page with more to come). It is never raised for a read that FAILED, so the ``bd``
+    route is not a retry of a failed API read."""
+
+
+class SessionReads(Protocol):
+    """The port :func:`show` / :func:`child_rows` / :func:`children` / :func:`config_list` /
+    :func:`config_get` consult before spawning ``bd``.
+
+    Implemented above this module (``beadhive.beads_routing.SessionBeadReads`` over one open
+    ``BeadsSession``) and bound with :func:`serving_reads` by a seam that ALREADY holds an open
+    session for the hive — so a bound read costs no session open, and this module never imports
+    ``beads_routing`` (``beads_routing`` sits above it). Each method answers exactly as the ``bd``
+    route would (``None`` on a failed read) or raises :class:`NotServed`."""
+
+    def show(self, bead: str) -> dict | None: ...
+
+    def child_rows(
+        self, parent: str, extra: Sequence[str], *, include_closed: bool
+    ) -> list[dict] | None: ...
+
+    def config_list(self, prefix: str) -> dict | None: ...
+
+    def config_get(self, key: str) -> dict | None: ...
+
+
+#: ``(realpath of the hive's main checkout, binding thread's ident, reader)`` triples, innermost
+#: last. A ContextVar alone would leak a binding into every context copied from this one
+#: (``contextvars.copy_context().run``, asyncio tasks, ``asyncio.to_thread``), so a worker thread
+#: could share the one open session concurrently; :func:`bound_reads` therefore also requires the
+#: thread that bound it. Any other thread reads through ``bd`` as before.
+_SESSION_READS: contextvars.ContextVar[tuple[tuple[str, int, SessionReads], ...]] = (
+    contextvars.ContextVar("bh_bd_session_reads", default=())
+)
+
+
+def _dir_key(path: Any) -> str:
+    return os.path.realpath(os.fspath(path))
+
+
+@contextlib.contextmanager
+def serving_reads(main: Any, reads: SessionReads) -> Iterator[SessionReads]:
+    """Serve this module's bead and config reads for the hive at ``main`` from ``reads`` until
+    the block exits. Only a read whose ``cwd`` IS ``main`` (after ``realpath``) is served: a
+    worktree path, another hive or HQ keeps the ``bd`` route — and only on the thread that
+    entered this block (see :data:`_SESSION_READS`)."""
+    binding = (_dir_key(main), threading.get_ident(), reads)
+    token = _SESSION_READS.set((*_SESSION_READS.get(), binding))
+    try:
+        yield reads
+    finally:
+        _SESSION_READS.reset(token)
+
+
+def bound_reads(cwd: Any) -> SessionReads | None:
+    """The reader bound for ``cwd``'s hive by :func:`serving_reads`, or ``None`` (no session is
+    open for it in this context and thread: every read takes the ``bd`` route)."""
+    bound = _SESSION_READS.get()
+    if not bound or cwd is None:
+        return None
+    key, thread = _dir_key(cwd), threading.get_ident()
+    for main, owner, reads in reversed(bound):
+        if main == key and owner == thread:
+            return reads
+    return None
+
+
 def show(bead, cwd, *, strict=False):
     """The bead's JSON object, or None — the ``bd show`` read route
-    (``beadhive_bd_cli.reads.show``) over this module's :func:`json`.
+    (``beadhive_bd_cli.reads.show``) over this module's :func:`json`, or the hive's open Beads
+    session when one is bound for ``cwd`` (:func:`serving_reads`, bh-6jtufc).
 
     `strict=True` — or being anywhere inside :func:`strict_reads` — raises `BinaryMissing` when bd
     itself is absent, rather than returning the None that a caller cannot tell from "no such bead"
-    (bh-8x452)."""
+    (bh-8x452). A session-served read needs no binary, so it cannot raise that."""
+    reads = bound_reads(cwd)
+    if reads is not None:
+        with contextlib.suppress(NotServed):
+            return reads.show(str(bead))
     return _cli().reads.show(sys.modules[__name__], bead, cwd, strict=strict)
+
+
+def config_list(cwd, *, prefix: str = "") -> dict | None:
+    """The hive's stored config rows as a flat ``key -> value`` map (``bd config list --json``),
+    narrowed to keys starting with ``prefix``; ``None`` when unreadable. Served by the bound
+    session (``config.list``) when one is open for ``cwd`` and none of the rows asked for is
+    redacted by the service, else by ``bd``."""
+    reads = bound_reads(cwd)
+    if reads is not None:
+        with contextlib.suppress(NotServed):
+            return reads.config_list(prefix)
+    rows = routes(cwd).config_list()
+    if not isinstance(rows, dict):
+        return None
+    return {k: v for k, v in rows.items() if str(k).startswith(prefix)} if prefix else rows
+
+
+def config_get(key: str, cwd) -> dict | None:
+    """One stored config row (``bd config get <key> --json``), or ``None`` when unreadable —
+    served by the bound session (``config.get``) unless the service redacts ``key``."""
+    reads = bound_reads(cwd)
+    if reads is not None:
+        with contextlib.suppress(NotServed):
+            return reads.config_get(key)
+    return routes(cwd).config_get(key)
 
 
 def state(bead, dim, cwd) -> str:
@@ -442,7 +550,12 @@ def _warn_missing_binary(res, cwd=None) -> None:
 def child_rows(parent, cwd, extra=None, *, include_closed=False):
     """Rows selected by ``bd list --parent`` without imposing parent-edge membership; ``None`` on
     a read failure — ``beadhive_bd_cli.reads.child_rows`` (see its docstring for the two
-    consumers and the load-bearing ``--all`` / ``--limit 0``)."""
+    consumers and the load-bearing ``--all`` / ``--limit 0``), or the bound session's
+    ``work.issue.list`` (:func:`serving_reads`)."""
+    reads = bound_reads(cwd)
+    if reads is not None:
+        with contextlib.suppress(NotServed):
+            return reads.child_rows(str(parent), list(extra or []), include_closed=include_closed)
     return _cli().reads.child_rows(
         sys.modules[__name__], parent, cwd, extra, include_closed=include_closed
     )
@@ -450,10 +563,16 @@ def child_rows(parent, cwd, extra=None, *, include_closed=False):
 
 def children(epic, cwd, extra=None, *, include_closed=False):
     """`bd list --parent <epic>` narrowed to rows that are ACTUALLY children by the parent EDGE
-    (bh-89mrf); ``None`` on a read failure — ``beadhive_bd_cli.reads.children``."""
-    return _cli().reads.children(
-        sys.modules[__name__], epic, cwd, extra, include_closed=include_closed
-    )
+    (bh-89mrf); ``None`` on a read failure — ``beadhive_bd_cli.reads.children``, over the bound
+    session's rows when one is open for ``cwd``."""
+    if bound_reads(cwd) is None:
+        return _cli().reads.children(
+            sys.modules[__name__], epic, cwd, extra, include_closed=include_closed
+        )
+    rows = child_rows(epic, cwd, extra, include_closed=include_closed)
+    if not isinstance(rows, list):
+        return None
+    return [r for r in rows if _cli().reads.has_parent_edge(r, str(epic))]
 
 
 def _is_help(args) -> bool:

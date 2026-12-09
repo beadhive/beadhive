@@ -497,3 +497,53 @@ def test_bd_version_range_is_min_1_3_0_below_2(version: str | None, supported: b
     from beadhive_beads_client.session import _bd_version_supported
 
     assert _bd_version_supported(version) is supported
+
+
+def _settings_session(seen: list[httpx.Request], capabilities: list[str]) -> BeadsSession:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v0/beads/context":
+            return httpx.Response(200, json={**context(), "capabilities": capabilities})
+        if request.url.path == "/v0/beads/ready":
+            return httpx.Response(200, json={"items": [], "has_more": False})
+        if request.url.path == "/v0/beads/config":
+            items = [
+                {"key": "bh.pairing.enabled", "redacted": False, "value": "true"},
+                {"key": "bh.pairing.secret_scan.enabled", "redacted": True},
+            ]
+            return httpx.Response(200, json={"items": items, "has_more": False})
+        key = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json={"key": key, "redacted": False, "value": "sx"})
+
+    return BeadsSession(
+        RemoteEndpoint("http://127.0.0.1:8080"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def test_settings_reads_are_typed_and_keep_the_redaction_flag() -> None:
+    seen: list[httpx.Request] = []
+    with _settings_session(seen, [*CAPABILITIES, "config.list", "config.get"]) as session:
+        page = session.list_settings()
+        assert [(s.key, s.redacted) for s in page.items] == [
+            ("bh.pairing.enabled", False),
+            ("bh.pairing.secret_scan.enabled", True),
+        ]
+        assert seen[-1].url.path == "/v0/beads/config"
+        one = session.get_setting("issue_prefix")
+        assert (one.key, one.value, one.redacted) == ("issue_prefix", "sx", False)
+        assert seen[-1].url.path == "/v0/beads/config/issue_prefix"
+
+
+def test_settings_reads_need_their_capability_before_sending() -> None:
+    seen: list[httpx.Request] = []
+    with _settings_session(seen, CAPABILITIES) as session:
+        sent = len(seen)
+        with pytest.raises(IncompatibleService, match="config.list"):
+            session.list_settings()
+        with pytest.raises(IncompatibleService, match="config.get"):
+            session.get_setting("issue_prefix")
+        assert len(seen) == sent

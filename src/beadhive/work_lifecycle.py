@@ -110,6 +110,8 @@ class SelectedIssues:
                 "lifecycle_route_fallback", operation="work.issue.get", detail=str(exc)
             )
             return bd_cli.issues(self._main)
+        # the command's own bead/config reads ride the session it now holds (bh-6jtufc)
+        self._stack.enter_context(beads_routing.bind_reads(self._main, session))
         return core.SessionIssues(session, observer=TelemetryRoutingObserver())
 
     @property

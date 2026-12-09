@@ -29,10 +29,12 @@ from beads_v1_3.api.default import (
     create_issue,
     get_context,
     get_issue,
+    get_setting,
     health,
     list_dependencies,
     list_issues,
     list_ready_work,
+    list_settings,
     release_issue,
     remove_dependency,
     reopen_issue,
@@ -69,6 +71,8 @@ from beads_v1_3.models import (
     RemoveDependencyResponse,
     ReopenIssueRequest,
     ReopenIssueResponse,
+    Setting,
+    SettingsPage,
     UpdateIssueRequest,
     UpdateIssueResponse,
 )
@@ -484,6 +488,22 @@ class BeadsSession:
 
     def list_dependencies(self, issue_id: str) -> DependencyEdges:
         return self._read("dependencies.list", list_dependencies.sync_detailed, issue_id=[issue_id])  # type: ignore[return-value]
+
+    def list_settings(self) -> SettingsPage:
+        """``GET /v0/beads/config`` (``config.list``): the workspace's STORED settings, the plane
+        ``bd config list`` reads, in one page ordered by key. ``kv.`` keys are omitted exactly as
+        ``bd config list`` omits them. A key whose NAME marks it as credential-bearing (``token``,
+        ``secret``, ``password``, an API-key spelling — measured on 1.3.4: ``bh.probe.key`` too)
+        comes back ``redacted`` with no ``value``; a caller that needs ``bd config list``'s
+        answer must not read a redacted entry as "unset"."""
+        return self._read("config.list", list_settings.sync_detailed)  # type: ignore[return-value]
+
+    def get_setting(self, key: str) -> Setting:
+        """``GET /v0/beads/config/{key}`` (``config.get``): one stored setting, key used verbatim.
+        There is no 404: an unset key and one stored as ``""`` both answer with ``value`` absent
+        (``bd config get`` cannot tell them apart either). Redaction is the same as
+        :meth:`list_settings`'."""
+        return self._read("config.get", get_setting.sync_detailed, key)  # type: ignore[return-value]
 
     def create_issue(self, body: CreateIssueRequest) -> Issue:
         return self._write("issues.create", create_issue.sync_detailed, body=body)  # type: ignore[return-value]

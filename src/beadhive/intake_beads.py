@@ -28,7 +28,6 @@ resolved lazily by name; ``src/beadhive`` never imports a workspace package stat
 from __future__ import annotations
 
 import importlib
-import re
 import weakref
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
@@ -59,8 +58,6 @@ INTAKE_CAPABILITIES = frozenset(
 #: Rows per request. ``list_issues`` accepts up to 1000; one page covers a whole queue.
 _PAGE = 500
 
-_UTC = re.compile(r"\+00:00$")
-
 
 def hive_session(main: Path, entry: Any) -> Any:
     """An unopened session for the report store's ``INTAKE_CAPABILITIES`` — see
@@ -88,25 +85,8 @@ def _failures() -> tuple[type[BaseException], ...]:
     return (RuntimeError, OSError, ValueError, httpx.HTTPError)
 
 
-def _spelled_as_bd(value: Any) -> Any:
-    """``value`` with its ``..._at`` timestamps spelled as ``bd`` prints them (``Z``, not
-    ``+00:00``), so a row from either route renders identically. A ``metadata`` document is
-    DATA, never touched: it is stored and compared whole, and a string inside it that looks like
-    a timestamp is the document's own."""
-    if isinstance(value, dict):
-        return {
-            key: (
-                item
-                if key == "metadata"
-                else _UTC.sub("Z", item)
-                if key.endswith("_at") and isinstance(item, str)
-                else _spelled_as_bd(item)
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_spelled_as_bd(item) for item in value]
-    return value
+#: Timestamps respelled as ``bd`` prints them; shared with the route-aware shell reads.
+_spelled_as_bd = beads_routing.spelled_as_bd
 
 
 class SessionReportApi:
