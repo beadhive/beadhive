@@ -1273,7 +1273,45 @@ def ensure(cfg, hive, bead="", branch="", base_bead="", kind=""):
     return entry, target, br
 
 
-def refresh_container(entry, branch: str, upstream: str, source: str = "") -> None:
+#: What one container refresh did (bh-d7bncq). ``refreshed`` wrote (or fast-forwarded) the
+#: canonical refresh; ``up-to-date`` found nothing to merge; every other status left the container
+#: exactly where it was: ``diverged`` (local upstream behind/diverged from its tracking ref),
+#: ``not-checked-out`` (no seat holds the branch), ``dirty`` (the seat has local changes) and
+#: ``conflict`` (the merge conflicted on ``conflicts`` and was aborted, seat left clean).
+REFRESH_APPLIED = ("refreshed", "up-to-date")
+
+
+@dataclass(frozen=True)
+class ContainerRefresh:
+    """The outcome of :func:`refresh_container`; ``detail`` is the one-line reason it stopped."""
+
+    status: str
+    behind: int = 0
+    merge_ref: str = ""
+    workdir: Path | None = None
+    conflicts: tuple[str, ...] = ()
+    detail: str = ""
+
+
+def refresh_subject(branch: str, upstream: str) -> str:
+    """The lifecycle-owned refresh bubble subject finish's spine audit recognises.
+
+    Explicit conventional subject (bh-cgxc): a bare `git merge --no-edit` writes git's default
+    "Merge branch …" subject, which a commitizen commit-msg hook rejects on hook-enforcing hives.
+    `chore(merge)` keeps this a no-version-bump merge, mirroring the landing-bubble subjects."""
+    return f"chore(merge): refresh {branch} from {upstream}"
+
+
+def refresh_verb(branch: str) -> str:
+    """The `bh work refresh <epic>` next step for container `branch` (bh-d7bncq)."""
+    prefix = f"{_BEAD_PREFIX}epic/"
+    epic = branch[len(prefix) :] if branch.startswith(prefix) else branch
+    return f"`{config.BINARY_ALIAS} work refresh {epic}`"
+
+
+def refresh_container(
+    entry, branch: str, upstream: str, source: str = "", *, warn: bool = True
+) -> ContainerRefresh:
     """Refresh a container branch from `upstream` (its own integration base, e.g. `main`) so a
     child provisioned mid-molecule forks from CURRENT upstream work, not the container's stale
     open-time base (: the container opens on the FIRST child dispatch and was
@@ -1286,7 +1324,19 @@ def refresh_container(entry, branch: str, upstream: str, source: str = "") -> No
     `source` (bh-fk2xdd, shared integration): the ref actually merged — the freshly fetched
     `origin/<upstream>` — while `upstream` still names the refresh in its lifecycle-owned subject
     (`chore(merge): refresh <branch> from <upstream>`). The local-vs-tracking divergence check is
-    skipped: the source is the fetched remote tip itself, not a local branch."""
+    skipped: the source is the fetched remote tip itself, not a local branch.
+
+    Returns a :class:`ContainerRefresh`. `warn=False` (the explicit `bh work refresh` verb,
+    bh-d7bncq) suppresses the dispatch-time warnings so the caller can refuse instead; the
+    refresh itself is the same code path either way."""
+
+    def stopped(status: str, detail: str, advice: str = "", **extra) -> ContainerRefresh:
+        if warn:
+            typer.echo(f"WARNING: {detail}{advice}", err=True)
+        return ContainerRefresh(status, merge_ref=merge_ref, detail=detail, **extra)
+
+    proceed = " — provisioning from the stale base"
+
     main = registry.hive_dir(entry)
     merge_ref = source or upstream
     tracking = _run_git(
@@ -1319,12 +1369,11 @@ def refresh_container(entry, branch: str, upstream: str, source: str = "") -> No
                 == 0
             )
             if not ahead:
-                typer.echo(
-                    f"WARNING: refusing refresh of {branch} from {upstream}: local {upstream} "
+                return stopped(
+                    "diverged",
+                    f"refusing refresh of {branch} from {upstream}: local {upstream} "
                     f"diverges from remote-tracking ref {tracking_ref}",
-                    err=True,
                 )
-                return
     res = _run_git(
         ["git", "-C", str(main), "rev-list", "--count", f"{branch}..{merge_ref}"],
         check=False,
@@ -1332,21 +1381,25 @@ def refresh_container(entry, branch: str, upstream: str, source: str = "") -> No
     )
     behind = int((res.stdout or "0").strip() or "0") if res.returncode == 0 else 0
     if behind == 0:
-        return  # container already contains upstream's tip (or the range is unresolvable)
-    stale = f"WARNING: container {branch} is {behind} commit(s) behind {merge_ref}"
+        # container already contains upstream's tip (or the range is unresolvable)
+        return ContainerRefresh("up-to-date", merge_ref=merge_ref)
+    stale = f"container {branch} is {behind} commit(s) behind {merge_ref}"
     workdir = clone_for_branch(entry, branch)
     if current_branch(workdir) != branch:
-        typer.echo(f"{stale} and checked out nowhere — provisioning from the stale base", err=True)
-        return
-    if not is_clean(workdir):
-        typer.echo(
-            f"{stale} but its seat worktree is dirty — provisioning from the stale base", err=True
+        return stopped(
+            "not-checked-out",
+            f"{stale} and checked out nowhere",
+            proceed,
+            behind=behind,
         )
-        return
-    # Explicit conventional subject (bh-cgxc): a bare `git merge --no-edit` writes git's default
-    # "Merge branch …" subject, which a commitizen commit-msg hook rejects on hook-enforcing hives.
-    # `chore(merge)` keeps this a no-version-bump merge, mirroring the landing-bubble subjects.
-    refresh_subject = f"chore(merge): refresh {branch} from {upstream}"
+    if not is_clean(workdir):
+        return stopped(
+            "dirty",
+            f"{stale} but its seat worktree is dirty",
+            proceed,
+            behind=behind,
+            workdir=workdir,
+        )
     merged = _run_git(
         [
             "git",
@@ -1356,23 +1409,112 @@ def refresh_container(entry, branch: str, upstream: str, source: str = "") -> No
             "rerere.enabled=false",
             "merge",
             "-m",
-            refresh_subject,
+            refresh_subject(branch, upstream),
             merge_ref,
         ],
         check=False,
         capture=True,
     )
     if merged.returncode != 0:
-        _run_git(["git", "-C", str(workdir), "merge", "--abort"], check=False, capture=True)
-        typer.echo(
-            f"{stale} and merging it CONFLICTS — provisioning from the stale base; "
-            "resolve the conflicting paths through a reviewed child or an upstream forward fix, "
-            "then rerun `bh work assign` / `bh work claim`; do not merge upstream into the "
-            "container by hand",
-            err=True,
+        unmerged = _run_git(
+            ["git", "-C", str(workdir), "diff", "--name-only", "--diff-filter=U"],
+            check=False,
+            capture=True,
         )
-        return
+        conflicts = tuple(
+            line.strip() for line in (unmerged.stdout or "").splitlines() if line.strip()
+        )
+        _run_git(["git", "-C", str(workdir), "merge", "--abort"], check=False, capture=True)
+        paths = f" ({', '.join(conflicts)})" if conflicts else ""
+        return stopped(
+            "conflict",
+            f"{stale} and merging it CONFLICTS{paths}",
+            f"{proceed}; resolve the conflicting paths through a reviewed child or an upstream "
+            f"forward fix, then run {refresh_verb(branch)} (or rerun `bh work assign` / "
+            "`bh work claim`); do not merge upstream into the container by hand",
+            behind=behind,
+            workdir=workdir,
+            conflicts=conflicts,
+        )
     typer.echo(f"✓ refreshed container {branch} from {upstream} ({behind} commit(s))")
+    return ContainerRefresh("refreshed", behind=behind, merge_ref=merge_ref, workdir=workdir)
+
+
+def _signs_commits(workdir) -> bool:
+    """Whether the effective git config of `workdir` sets commit.gpgsign (worktree-scoped agent
+    signing included); `git config --type=bool` normalises yes/on/1 to `true`."""
+    res = _run_git(
+        ["git", "-C", str(workdir), "config", "--type=bool", "--get", "commit.gpgsign"],
+        check=False,
+        capture=True,
+    )
+    return res.returncode == 0 and (res.stdout or "").strip() == "true"
+
+
+def record_absorbed_refresh(entry, branch: str, upstream: str, merge_ref: str) -> str:
+    """Write the canonical refresh bubble for a container that ALREADY contains `merge_ref`'s tip
+    through a reviewed child's merge (bh-d7bncq decision (a), the bh-aeyuyi shape).
+
+    `git merge` is a no-op there, so the bubble is built directly: first parent = the current
+    container tip, second parent = the upstream tip, tree = the container tip's own tree. It
+    therefore introduces no content and asserts only what the graph already proves (the
+    upstream tip is reachable from the container). Refuses, writing nothing, unless the seat
+    holds `branch`, is clean, and `merge_ref` really is an ancestor of the tip. Returns the new
+    commit sha; raises :class:`ValueError` with the reason on refusal."""
+    workdir = clone_for_branch(entry, branch)
+    if current_branch(workdir) != branch:
+        raise ValueError(f"container {branch} is checked out nowhere")
+    if not is_clean(workdir):
+        raise ValueError(f"the seat worktree {workdir} holding {branch} is dirty")
+
+    def rev(ref: str) -> str:
+        res = _run_git(
+            ["git", "-C", str(workdir), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            check=False,
+            capture=True,
+        )
+        return (res.stdout or "").strip() if res.returncode == 0 else ""
+
+    tip, upstream_tip = rev(branch), rev(merge_ref)
+    if not tip or not upstream_tip:
+        raise ValueError(f"cannot resolve {branch} or {merge_ref}")
+    contained = _run_git(
+        ["git", "-C", str(workdir), "merge-base", "--is-ancestor", upstream_tip, tip],
+        check=False,
+        capture=True,
+    )
+    if contained.returncode != 0:
+        raise ValueError(f"{branch} does not contain {merge_ref}; run the merging refresh instead")
+    # `git commit-tree` ignores commit.gpgsign (git 2.9.1+) while the merging refresh's
+    # `git merge` honours it, so pass `-S` explicitly to sign this bubble exactly when the seat's
+    # config signs every other refresh bubble (agent SSH signing).
+    made = _run_git(
+        [
+            "git",
+            "-C",
+            str(workdir),
+            "commit-tree",
+            *(["-S"] if _signs_commits(workdir) else []),
+            f"{tip}^{{tree}}",
+            "-p",
+            tip,
+            "-p",
+            upstream_tip,
+            "-m",
+            refresh_subject(branch, upstream),
+        ],
+        check=False,
+        capture=True,
+    )
+    bubble = (made.stdout or "").strip()
+    if made.returncode != 0 or not bubble:
+        raise ValueError(f"git commit-tree failed: {(made.stderr or '').strip()}")
+    moved = _run_git(
+        ["git", "-C", str(workdir), "merge", "--ff-only", "-q", bubble], check=False, capture=True
+    )
+    if moved.returncode != 0:
+        raise ValueError(f"could not fast-forward {branch}: {(moved.stderr or '').strip()}")
+    return bubble
 
 
 def history(entry, branch, base, first_parent=False):
