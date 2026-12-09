@@ -38,20 +38,18 @@ from beadhive.testing.intake import (
     run_report_store_case,
 )
 from beadhive_bd_cli import CliRoutes, SubprocessBd, err_line
-from harness.beads import embedded_env, init_embedded, skip_if_no_bd
-from harness.world import git
+from harness.beads import embedded_env, skip_if_no_bd
+from harness.integration_templates import intake_store_template
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
 _BD = SubprocessBd(timeout=120, env=embedded_env())
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def template(tmp_path_factory) -> Path:
-    root = tmp_path_factory.mktemp("intake-template")
-    git("init", "-q", "-b", "main", cwd=root)
-    init_embedded(root, SCOPE.operational_prefix)
-    return root
+    """The run-wide initialised intake store; each test copies it and never writes into it."""
+    return intake_store_template(tmp_path_factory)
 
 
 @pytest.fixture
