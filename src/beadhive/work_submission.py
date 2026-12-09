@@ -605,6 +605,11 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
     selective = getattr(api, "selective_validation", None)
     if selective is not None and selective.configured(cfg, entry):
         base = api.worktree.measuring_base(cfg, entry, bead, fork_of=branch)
+        from .validation_key_runner import CheckoutKeyRunner
+
+        # The same group-capable runner check and finish hand the evaluator (bh-dub6mf): under
+        # engine local the pending keys run side by side within the broker's CPU / Dolt budget,
+        # so submit pays its longest key, not their sum. Calling it is the old per-key lambda.
         rc = selective.run(
             entry,
             cfg,
@@ -613,8 +618,8 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
             phase="submit",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, branch)),
-            runner=lambda key_cmd: api.worktree.clean_checkout(
-                entry, branch, key_cmd, reuse=True, bead=bead, phase="submit"
+            runner=CheckoutKeyRunner(
+                api.worktree, entry, branch, cfg=cfg, reuse=True, bead=bead, phase="submit"
             ),
         )
     else:
