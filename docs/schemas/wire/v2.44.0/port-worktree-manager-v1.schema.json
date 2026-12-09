@@ -1,0 +1,324 @@
+{
+  "$defs": {
+    "BindingGap": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "code": {
+          "default": "",
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "presenter": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "presenter",
+        "action",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "Path": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bytes": {
+              "contentEncoding": "base64",
+              "minLength": 4,
+              "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "bytes"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A filesystem path (the non-UTF-8 escape, bh-352g4t). Take the path's OS bytes: the raw bytes on POSIX, the WTF-8 form of the UTF-16 path on Windows. When they are valid UTF-8 the path is that JSON string; only otherwise is it {\"bytes\": <canonical padded RFC 4648 base64 of the bytes>}. The form is canonical: a receiver refuses a bytes form whose bytes are valid UTF-8, an empty path and a path containing NUL with -32602. A string never carries a lone surrogate escape (Python's surrogateescape form); that is what the bytes form is for."
+    },
+    "WorktreeHandle": {
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "default": "",
+          "type": "string"
+        },
+        "bindings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "main": {
+          "$ref": "#/$defs/Path"
+        },
+        "path": {
+          "$ref": "#/$defs/Path"
+        }
+      },
+      "required": [
+        "identity",
+        "main",
+        "path",
+        "branch"
+      ],
+      "type": "object"
+    },
+    "WorktreeManagerCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "binds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "remove_releases_bindings": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "WorktreeRemoved": {
+      "additionalProperties": false,
+      "properties": {
+        "gaps": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BindingGap"
+          },
+          "type": "array"
+        },
+        "handle": {
+          "$ref": "#/$defs/WorktreeHandle"
+        }
+      },
+      "required": [
+        "handle"
+      ],
+      "type": "object"
+    },
+    "WorktreeSpec": {
+      "additionalProperties": false,
+      "description": "When `path` is in bytes form (not valid UTF-8), `identity` must be non-empty: the handle would otherwise derive it from the path's name, which has no wire form. A receiver refuses such a spec with -32602 before running the provider.",
+      "if": {
+        "properties": {
+          "path": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "properties": {
+        "base": {
+          "default": "",
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "identity": {
+          "default": "",
+          "type": "string"
+        },
+        "main": {
+          "$ref": "#/$defs/Path"
+        },
+        "path": {
+          "$ref": "#/$defs/Path"
+        }
+      },
+      "required": [
+        "main",
+        "branch",
+        "path"
+      ],
+      "then": {
+        "properties": {
+          "identity": {
+            "minLength": 1
+          }
+        },
+        "required": [
+          "identity"
+        ]
+      },
+      "type": "object"
+    },
+    "attach.params": {
+      "additionalProperties": false,
+      "properties": {
+        "spec": {
+          "$ref": "#/$defs/WorktreeSpec"
+        }
+      },
+      "required": [
+        "spec"
+      ],
+      "type": "object"
+    },
+    "attach.result": {
+      "$ref": "#/$defs/WorktreeHandle"
+    },
+    "attributes": {
+      "$ref": "#/$defs/WorktreeManagerCapabilities"
+    },
+    "create.params": {
+      "additionalProperties": false,
+      "properties": {
+        "spec": {
+          "$ref": "#/$defs/WorktreeSpec"
+        }
+      },
+      "required": [
+        "spec"
+      ],
+      "type": "object"
+    },
+    "create.result": {
+      "$ref": "#/$defs/WorktreeHandle"
+    },
+    "error.WorktreeManagerError": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "default": "",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/Path"
+            },
+            "returncode": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "returncode"
+          ],
+          "type": "object"
+        },
+        "kind": {
+          "const": "WorktreeManagerError"
+        }
+      },
+      "required": [
+        "kind",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "remove.params": {
+      "additionalProperties": false,
+      "properties": {
+        "force": {
+          "type": "boolean"
+        },
+        "handle": {
+          "$ref": "#/$defs/WorktreeHandle"
+        }
+      },
+      "required": [
+        "handle",
+        "force"
+      ],
+      "type": "object"
+    },
+    "remove.result": {
+      "$ref": "#/$defs/WorktreeRemoved"
+    }
+  },
+  "$id": "urn:beadhive:wire-schema:port.worktree-manager:1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Generated by scripts/generate_plugin_wire_schemas.py from the worktree.manager@1 port Protocol and the frozen dataclasses of its in-process provider; do not edit. The root validates the params of one bh-plugin/1 `capability/call` request for this port. `$defs` names, by convention: `<method>.params` is the call's `args`, `<method>.result` is the CallResult `value`, `attributes` is the constant port attributes the plugin reports from `initialize`, and `error.<kind>` is the `data` of a typed port error (JSON-RPC code -32001). Every other definition is a payload type. Members with a `default` may be omitted by the sender.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/create.params"
+        },
+        "capability": {
+          "const": "worktree.manager@1"
+        },
+        "method": {
+          "const": "create"
+        }
+      },
+      "required": [
+        "capability",
+        "method",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/attach.params"
+        },
+        "capability": {
+          "const": "worktree.manager@1"
+        },
+        "method": {
+          "const": "attach"
+        }
+      },
+      "required": [
+        "capability",
+        "method",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/remove.params"
+        },
+        "capability": {
+          "const": "worktree.manager@1"
+        },
+        "method": {
+          "const": "remove"
+        }
+      },
+      "required": [
+        "capability",
+        "method",
+        "args"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "bh-plugin/1 payloads of the worktree.manager@1 port"
+}

@@ -495,7 +495,9 @@ def impl__guard_submit_ready(api, entry, target, branch, bead, cfg, data=None):
         if not policy["valid"]:
             api.typer.echo(
                 "✗ epic history topology is not fully attributable to reviewed direct-child "
-                "integrations:\n  " + "\n  ".join(policy["errors"]),
+                "integrations:\n  "
+                + "\n  ".join(policy["errors"])
+                + api.work_logic.spine_refresh_hint(bead, policy["errors"]),
                 err=True,
             )
             raise api.typer.Exit(1)
