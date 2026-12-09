@@ -437,7 +437,10 @@ bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
 full-gate phases `molecule`, `merge-main`, `push-main` and `postland` included) still stops
 further keys from starting (running keys finish). A key the engine cannot run (it can never fit
 the budget, the engine errors, or setup fails) runs afterwards on today's sequential slots path,
-with a warning. The gate reports each key's wall time and the group wall. `just check-all-native`
+with a warning. The gate reports each key's wall time, the group wall and the sum of key walls.
+Every lifecycle gate runs its keys this way: `check`, `submit` (bh-dub6mf; it used to run them one
+after another, paying their sum), `review --run`, `merge`, `finish`, post-land and the push hook.
+`just check-all-native`
 does the same with its `attest-*` recipes when `BH_VALIDATION_BROKER_ENGINE` names the local
 engine (a clean-checkout validation exports it when config selects `local`). Under `engine: slots`
 nothing of this runs.

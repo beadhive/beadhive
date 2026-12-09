@@ -187,7 +187,8 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     ),
     # Root tests that adapt today's host slots to the validation broker port (bh-uljpc), select
     # the broker engine (bh-qrixp), resolve per-key reservations (bh-9oc32), set up a run
-    # inside its execution root (bh-mf1o4) and run a gate's keys side by side (bh-qhrl6).
+    # inside its execution root (bh-mf1o4) and run a gate's keys side by side (bh-qhrl6), submit's
+    # included (bh-dub6mf).
     # The GitHub tracker adapter plugin (bh-h8kab, bh-51fdo): the real built-in manifest, the lazy
     # provider row and the known-adapter table against the packaged manifest.
     "beadhive-tracker-github": (
@@ -206,6 +207,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_validation_run_root.py",
         "tests/test_validation_side_by_side.py",
         "tests/test_validation_side_by_side_gate.py",
+        "tests/test_validation_submit_side_by_side.py",
     ),
     "beadhive-worktrees": (
         # A fixture module, not a test: it imports this package, so root composition
