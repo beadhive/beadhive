@@ -899,6 +899,38 @@ def test_a_rate_limit_is_transient_and_uses_no_attempt():
     assert importer.tick() == ["0.45.0", "0.44.0"]
 
 
+def _clock_that_moves_a_second_per_read(monkeypatch):
+    """``zipfile`` reads the wall clock for every member it writes from a str; give it one that
+    is a second later on each read, the worst case of a tick straddling a second boundary."""
+    import itertools
+    import time
+    import zipfile
+
+    seconds = itertools.count(1_800_000_000)
+
+    class Clock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def time(self):
+            return float(next(seconds))
+
+    monkeypatch.setattr(zipfile, "time", Clock())
+
+
+def test_a_test_wheel_is_the_same_bytes_in_every_second(monkeypatch):
+    _clock_that_moves_a_second_per_read(monkeypatch)
+    assert base._wheel("0.45.0") == base._wheel("0.45.0")
+
+
+def test_a_rate_limited_tick_is_not_refused_by_the_clock_moving_between_its_wheels(monkeypatch):
+    """bh-mser1m: the wheel the source serves and the one the verifier's statement names were
+    built a second apart, so the manifest's wheel_sha256 disagreed, the tick was refused and used
+    an attempt: ``{'0.45.0': 1, '0.44.0': 0}``, not the ``{'0.45.0': 0}`` the test expects."""
+    _clock_that_moves_a_second_per_read(monkeypatch)
+    test_a_rate_limit_is_transient_and_uses_no_attempt()
+
+
 def test_http_source_reports_a_rate_limit_and_reads_the_pure_wheel_listing_once():
     hits = []
     listing = {"attestations": [_attestation(base._statement(WHEEL, VERSION)),
