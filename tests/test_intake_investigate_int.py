@@ -36,8 +36,8 @@ from beadhive.modules.intake import (
 )
 from beadhive.testing.intake import SCOPE, InProcessIntakeLock, draft
 from beadhive_bd_cli import CliRoutes, SubprocessBd, err_line
-from harness.beads import embedded_env, init_embedded, skip_if_no_bd
-from harness.world import git
+from harness.beads import embedded_env, skip_if_no_bd
+from harness.integration_templates import intake_store_template
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
@@ -50,12 +50,10 @@ class _NoLabels:
         return ()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def template(tmp_path_factory) -> Path:
-    root = tmp_path_factory.mktemp("intake-investigate-template")
-    git("init", "-q", "-b", "main", cwd=root)
-    init_embedded(root, SCOPE.operational_prefix)
-    return root
+    """The run-wide initialised intake store; each test copies it and never writes into it."""
+    return intake_store_template(tmp_path_factory)
 
 
 class Rig:
