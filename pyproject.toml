@@ -406,6 +406,11 @@ markers = [
     # bh-zbn8a: wall-clock latency/overlap assertions. Deselected from every gate lane by
     # tests/conftest.py unless selected with `-m perf` or BH_PERF_TESTS=1; run on a quiet host.
     "perf: asserts measured wall-clock latency; excluded from the gate, run on a quiet host (bh-zbn8a)",
+    # bh-063kta: the data-read guard (tests/harness/data_read_guard.py, BH_DATA_READ_GUARD=
+    # off|report|enforce, default off) checks these declarations; scripts/check_data_read_anchors.py
+    # is the static backstop. Globs are relative to the repository root; `git:` names git state.
+    "reads_repo(paths): the outcome depends on checkout paths matching the globs (`**` for a whole-tree scanner; `git:HEAD`, `git:index`, `git:objects` for git state) (bh-063kta)",
+    "reads_host(kinds): disclosure only, never selects: proc, sys, etc, bh-home, home, git-global, other (bh-063kta)",
 ]
 
 [tool.ruff]

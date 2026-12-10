@@ -20,6 +20,8 @@ _plugins = [
     "harness.schedule_telemetry",
     "harness.worksteal_pack",
     "harness.collection_prefilter",
+    # bh-063kta: inert unless BH_DATA_READ_GUARD=report|enforce (no audit hook when off).
+    "harness.data_read_guard",
 ]
 if find_spec("stateful_fixtures") is not None:  # pants: no-infer-dep
     _plugins.append("stateful_fixtures")
