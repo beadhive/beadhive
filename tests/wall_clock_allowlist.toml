@@ -20,6 +20,12 @@ kind = "sleep"
 reason = "in-task or in-child blocker/keep-alive that the test cancels, kills or times out; it never runs to completion and nothing asserts on its duration"
 
 [[allow]]
+path = "tests/harness/bd_serve.py"
+anchor = "reap_proxy"
+kind = "sleep"
+reason = "process-lifetime/readiness poll: a deadline-bounded handshake loop on a real server, socket, pid or file; the sleep is only the poll interval, never the synchronization"
+
+[[allow]]
 path = "tests/harness/composed_fence.py"
 anchor = "SqlHQ.start"
 kind = "sleep"

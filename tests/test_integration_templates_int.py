@@ -4,15 +4,26 @@ The churn guard (``test_integration_template_churn``) proves no consuming module
 template when modules interleave. This proves what is behind that acquisition, on the real
 providers: each template is BUILT at most once per worker (the intake store once per run), and a
 test that mutates its copy leaves the template as it was. Counts, never elapsed time.
+
+The conformance ``bd_hive`` also carries its own disposable ``bd serve`` (bh-1q9kbi): its bead
+CRUD takes the Beads API route, and that service is bound to the hive's own scratch store, never
+the host's service or another store's.
 """
 
 from __future__ import annotations
 
 import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 import test_hq_authority_backend as git_hq
+from beadhive import host_beads, store_locator
+from beadhive.runtime.conformance.bdhive import ACTOR
+from harness.bd_serve import reap_proxy
 from harness.beads import bd_json, create, skip_if_no_bd
 from harness.integration_templates import (
     BD_HIVE,
@@ -62,6 +73,118 @@ def test_the_conformance_bd_hive_is_built_once_per_worker(bd_hive, tmp_path_fact
     # a second consuming module acquires the same live store; nothing is built again
     assert shared_bd_hive(tmp_path_factory) is bd_hive
     assert worker_build_count(BD_HIVE) == 1
+
+
+def test_the_conformance_bd_hive_takes_the_api_route_for_its_bead_crud(
+    bd_hive, monkeypatch
+) -> None:
+    sent: list[tuple[str, ...]] = []
+    via_bd = bd_hive.bd
+
+    def recording(*args: str) -> str:
+        sent.append(args)
+        return via_bd(*args)
+
+    monkeypatch.setattr(bd_hive, "bd", recording)
+
+    bead = bd_hive.create_bead()
+    bd_hive.add_label(bead, "api-label")
+    bd_hive.set_metadata(bead, "api.key", {"n": 1})
+    assert bd_hive.record_outcome(bead, "api-session", "") is True
+    assert bd_hive.record_outcome(bead, "api-session", "") is False  # read back over the API
+    state = bd_hive.snapshot(bead)
+
+    # create, claim, label, metadata and every read went over the session; only the gate is bd's
+    assert {args[0] for args in sent} == {"gate"}
+    assert (state.status, state.assignee) == ("in_progress", ACTOR)
+    assert state.labels == {"conformance", "api-label"}
+    assert state.metadata["note"] == "pre-existing metadata"  # merged, never replaced
+    assert state.metadata["api.key"] == {"n": 1}
+    assert "bh.outcome.api-session" in state.metadata
+    assert list(state.gates.values()) == ["open"]
+
+    # a runtime that writes through bd directly is still seen by the API reads: one server
+    via_bd("update", bead, "--add-label", "bd-label")
+    assert "bd-label" in bd_hive.snapshot(bead).labels
+
+
+def test_the_conformance_bd_hive_service_is_its_own_store_s_and_not_the_host_s(bd_hive) -> None:
+    serve = bd_hive.serve
+    context = serve.session.context
+    store = bd_hive.store.resolve()
+
+    # bound by identity to the hive's own scratch store
+    assert context.repo_root == str(store)
+    assert context.project_id == store_locator.project_id(store)
+    assert context.database == store_locator.server_database(store)
+    assert serve.url.startswith("http://127.0.0.1:")
+    # its endpoint record lives in the test's sandbox, never the host's service directory
+    assert serve.spec.paths.directory.is_relative_to(bd_hive.root)
+    assert not serve.spec.paths.directory.is_relative_to(host_beads.runtime_root())
+    # the pid it is stopped by is a live `bd serve` for this store
+    if Path("/proc").is_dir():
+        argv = Path(f"/proc/{serve.pid}/cmdline").read_bytes().split(b"\0")
+        assert b"serve" in argv and str(store).encode() in argv
+
+
+def _held(*argv: str, ignore_term: bool = False) -> subprocess.Popen[str]:
+    """A process whose command line reads ``argv`` and that blocks on stdin, ready (its handler
+    installed) once it has printed one line."""
+    install = "signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_term else ""
+    hold = f"import signal, sys; {install}print(flush=True); sys.stdin.read()"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", hold, *argv],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    proc.stdout.readline()
+    return proc
+
+
+def _release(*procs: subprocess.Popen[str]) -> None:
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdin.close()
+        proc.stdout.close()
+        proc.wait()
+
+
+def test_the_proxy_reap_signals_only_a_proxy_for_exactly_its_store_s_root(tmp_path) -> None:
+    store = tmp_path / "store"
+    root = store / ".beads" / "dolt"
+    root.mkdir(parents=True)
+    sibling = tmp_path / "store2" / ".beads" / "dolt"  # its path starts with ``store``
+    pid_file = root / "proxy.pid"
+    sibling_proxy = _held("db-proxy-child", "--root", str(sibling), "--port", "0")
+    not_a_proxy = _held("serve", "--root", str(root))
+    ours = _held("db-proxy-child", "--root", str(root), "--port", "0")
+    try:
+        for recycled in (sibling_proxy, not_a_proxy):  # a recycled pid: untouched
+            pid_file.write_text(f'{{"pid": {recycled.pid}}}')
+            reap_proxy(store)
+            assert recycled.poll() is None
+        pid_file.write_text(f'{{"pid": {ours.pid}}}')
+        reap_proxy(store)
+        assert ours.wait() == -signal.SIGTERM
+    finally:
+        _release(sibling_proxy, not_a_proxy, ours)
+
+
+def test_the_proxy_reap_escalates_to_sigkill_when_sigterm_is_ignored(tmp_path, monkeypatch) -> None:
+    import harness.bd_serve as bd_serve
+
+    root = tmp_path / "store" / ".beads" / "dolt"
+    root.mkdir(parents=True)
+    stubborn = _held("db-proxy-child", "--root", str(root), ignore_term=True)
+    monkeypatch.setattr(bd_serve, "PROXY_POLL_SECONDS", 0)  # spend the budget, not a clock
+    try:
+        (root / "proxy.pid").write_text(f'{{"pid": {stubborn.pid}}}')
+        reap_proxy(tmp_path / "store")
+        assert stubborn.wait() == -signal.SIGKILL
+    finally:
+        _release(stubborn)
 
 
 def test_the_prepared_hq_is_built_once_per_worker_and_a_test_mutating_it_leaves_the_snapshot(
