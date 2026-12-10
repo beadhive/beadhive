@@ -676,6 +676,7 @@ def high_water_carry(
     head_rev: str,
     receipt,
     keys: Sequence,
+    scope: Sequence = (),
 ) -> tuple[str, ...]:
     """Carry each of ``keys`` from its root run, returning the names now carried at the head.
 
@@ -687,6 +688,12 @@ def high_water_carry(
     receipt lists it unaffected.  :func:`validation_ledger.carry_key_verdict` then re-reads the
     root's current green run as the source and keeps its ``source_tree``, ``source_run_id`` and
     ``at``, so no age or TTL is refreshed.
+
+    ``scope`` is the key set the base-to-head ``receipt`` was resolved over.  Each root span is
+    resolved over that same set (plus ``keys``), so a path is unowned in a root span exactly when
+    it would be unowned in the base span.  Resolving over ``keys`` alone read every path owned
+    only by another key (a docs page, owned by the docs key) as unowned and voided every root of
+    a docs-only change (bh-fectxl).
 
     Every doubt costs a run, never proof: a lookup error drops the key's candidates, a resolver
     error, fallback, unowned path, global input or tree mismatch drops the root, and a key left
@@ -710,19 +717,15 @@ def high_water_carry(
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):
             candidates[key.name] = ()
 
-    # One resolve per distinct root, asked about every key that lists it.
-    wanted: dict[str, list] = {}
-    for key in keys:
-        for root in candidates[key.name]:
-            wanted.setdefault(root.tree, [])
-            if key not in wanted[root.tree]:
-                wanted[root.tree].append(key)
+    # One resolve per distinct root, over the same key scope as the base receipt.
+    span_keys = tuple(scope)
+    span_keys += tuple(key for key in keys if key not in span_keys)
     receipts: dict[str, object] = {}
 
     def root_receipt(root):
         if root.tree not in receipts:
             try:
-                answer = resolver.resolve(repo, root.rev, head_rev, wanted[root.tree])
+                answer = resolver.resolve(repo, root.rev, head_rev, span_keys)
             except Exception as exc:  # noqa: BLE001 - a root that cannot be resolved is skipped
                 typer.echo(
                     f"  · high-water root {root.tree[:12]} skipped: {type(exc).__name__}: {exc}"[
@@ -1011,6 +1014,7 @@ def _run(
             head_rev=head_rev,
             receipt=receipt,
             keys=[by_name[name] for name in uncarried],
+            scope=active_keys,
         ):
             outcomes[name] = 0
 

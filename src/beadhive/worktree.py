@@ -1138,14 +1138,17 @@ def measuring_base(
     shared claim forked it from that ref, and tracking refs only move forward), so ``base..bead``
     holds only the bead's own commits. A nested container base is a local branch and is returned
     unchanged, as is everything in local mode (same mode predicate as provisioning; an
-    unresolvable mode fails closed to local).
+    unresolvable mode fails closed to local), unless ``fork_of`` narrows it as below.
 
     ``fetch`` refreshes the tracking ref first (submit); a failed fetch keeps the existing ref
     with a one-line note. Read verbs leave it False. When the tracking ref is absent, ``strict``
     (submit) refuses with the fix; otherwise local ``<b>`` is used with a one-line warning.
-    ``fork_of`` (a branch or sha) narrows the shared answer to the merge-base of the tracking ref
-    and that rev: the bead's own fork point, for tree-diffing callers (selective validation) that
-    must not see commits other frames pushed after the bead forked."""
+    ``fork_of`` (a branch or sha) narrows the answer, in every mode, to the merge-base of the
+    measured ref and that rev: the bead's own fork point, for tree-diffing callers (selective
+    validation) that must not see commits other beads landed or other frames pushed after the
+    bead forked. Against the moving tip those commits appear, reversed, in the bead's own
+    receipt and invalidate keys its change never touched (bh-fectxl); a key's result at the fork
+    tree is the head's result whenever the bead's own paths leave that key unaffected."""
     integration = config.integration_branch(cfg, entry)
     base = (
         integration_base(entry, bead, integration)
@@ -1153,7 +1156,7 @@ def measuring_base(
         else integration_base(entry, bead, integration, bead_data)
     )
     if base != integration or not shared_integration_active(cfg, entry):
-        return base
+        return (base_of(entry, fork_of, base) or base) if fork_of else base
     remote = shared_remote(cfg, entry)
     ref = f"{remote}/{integration}"
     if shared_remote_refusal(remote):
