@@ -46,13 +46,18 @@ unchanged store is probed once per process.
 
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
 import errno
 import json
 import os
 import re
 import subprocess
+import threading
+import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
@@ -85,6 +90,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_TIMEOUT",
+    "HELD_SESSION_ENV",
     "BdServerEngine",
     "DoltCliEngine",
     "FenceEngine",
@@ -92,16 +98,24 @@ __all__ = [
     "FenceNode",
     "GuardIncomplete",
     "GuardReport",
+    "HeldFailed",
+    "HeldSession",
     "IdentNotIgnored",
     "IdentStaged",
     "InstallReport",
+    "ServerEndpoint",
     "SqlFailed",
     "engine_for",
     "ensure_replica_ident",
+    "held_query",
+    "held_session_enabled",
+    "held_session_for",
     "node_for",
     "register",
+    "reset_held_sessions",
     "reset_probe_cache",
     "resolve_cut_over",
+    "server_endpoint",
 ]
 
 C = TypeVar("C")
@@ -382,9 +396,552 @@ class DoltCliEngine:
         self.execute(statements)  # one `dolt sql` process: one session
 
 
+# =============================================================================================
+# The held DB-API session (bh-a0ijl6, opt-in)
+# =============================================================================================
+
+#: The opt-in switch: ``1`` (or ``true`` / ``yes`` / ``on``) routes :class:`BdServerEngine`'s
+#: SQL over one held PyMySQL session to bd's own server. Default off: unset, the engine is the
+#: batched ``bd sql`` path unchanged. An environment switch only, never a config key.
+HELD_SESSION_ENV = "BH_FENCE_HELD_SESSION"
+_SWITCH_ON = frozenset({"1", "true", "yes", "on"})
+#: Connect timeout in seconds for the held session (a loopback connect takes about 5 ms).
+_HELD_CONNECT_TIMEOUT = 5
+#: bd's shared server's fixed port (``doltserver.DefaultSharedServerPort``).
+_SHARED_SERVER_PORT = 3308
+#: The statement prefixes ``bd sql`` treats as reads (``cmd/bd/sql.go``). Any other statement is
+#: an exec, whose ``--json`` answer is ``rows_affected`` and so no rows; the held session matches.
+_READ_PREFIXES = ("SELECT", "EXPLAIN", "PRAGMA", "SHOW", "DESCRIBE", "WITH")
+#: A quoted SQL literal: ``'...'`` or ``"..."`` with backslash or doubled-quote escapes.
+_LITERAL = re.compile(r"'((?:[^'\\]|\\.|'')*)'|\"((?:[^\"\\]|\\.|\"\")*)\"")
+#: MySQL client error codes that mean the connection itself is gone, not the statement.
+_CONNECTION_LOST = frozenset({2006, 2013, 2014, 2055})
+#: Seconds a connect that failed other than refused (a wrong login, an unknown database, a
+#: timeout) keeps the held session off for its database before the next attempt, so such a
+#: failure does not cost a connect (up to :data:`_HELD_CONNECT_TIMEOUT`) on every engine call.
+#: A refused connect is not backed off: it is immediate, and bd may start the server.
+_HELD_BACKOFF = 30.0
+#: Go's ``strconv.ParseBool`` true spellings, the ones bd parses its boolean settings with.
+_GO_TRUE = frozenset({"1", "t", "T", "TRUE", "true", "True"})
+
+
+def held_session_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether :data:`HELD_SESSION_ENV` turns the held session on (read on every call)."""
+    value = (os.environ if environ is None else environ).get(HELD_SESSION_ENV, "")
+    return value.strip().lower() in _SWITCH_ON
+
+
+@dataclass(frozen=True)
+class ServerEndpoint:
+    """Where bd's own login reaches the hive's database. The password never shows in
+    ``repr`` and is not part of :attr:`key`."""
+
+    host: str
+    port: int
+    user: str
+    database: str
+    project_id: str
+    password: str = field(default="", repr=False, compare=False)
+    #: bd's ``tls=true``: verified TLS, the server's name checked against :attr:`host`, trust
+    #: from ``SSL_CERT_FILE`` / ``SSL_CERT_DIR`` in bd's environment, else the system's.
+    tls: bool = False
+    ca_file: str = ""
+    ca_dir: str = ""
+
+    @property
+    def key(self) -> tuple:
+        return (self.host, self.port, self.user, self.database, self.project_id, self.tls)
+
+
+def _truthy(value: object) -> bool:
+    """bd's reading of a boolean setting (Go ``strconv.ParseBool``; anything else is false). A
+    YAML boolean arrives already parsed."""
+    if isinstance(value, bool):
+        return value
+    return str(value) in _GO_TRUE
+
+
+def _bd_yaml(path: Path) -> dict:
+    """The ``dolt`` settings of one bd ``config.yaml`` (nested or dotted keys), or ``{}``."""
+    import yaml  # lazy: only an enabled held session reads bd's YAML
+
+    try:
+        data = yaml.safe_load(path.read_text())
+    except (OSError, ValueError, yaml.YAMLError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    nested = data.get("dolt")
+    out = dict(nested) if isinstance(nested, dict) else {}
+    for key, value in data.items():
+        if isinstance(key, str) and key.startswith("dolt."):
+            out[key[len("dolt.") :]] = value
+    return out
+
+
+def _read_port(path: Path) -> int:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def server_endpoint(hive_dir: Path, env: Mapping[str, str]) -> ServerEndpoint | str:
+    """bd's own endpoint for ``hive_dir`` under ``env`` (the engine's bd environment), or the
+    reason the held session cannot prove it reaches the database bd does.
+
+    Mirrors bd 1.3.4's resolution (``internal/configfile``, ``internal/doltserver``) for the
+    cases bh runs: the env overrides, ``.beads/metadata.json``, the port file (the shared
+    server's in shared-server mode) and the shared server's fixed port. Whatever it does not
+    mirror answers a reason, and the engine keeps to ``bd``: a forwarded checkout, a unix
+    socket, a credential command, a bd credentials file, or ``dolt.host`` / ``dolt.port`` in
+    bd's ``config.yaml``. The password is bd's own ``BEADS_DOLT_PASSWORD`` (what the forward
+    path's broker hands bd); nothing here prints it."""
+    hive_dir = Path(hive_dir)
+    from . import hive_forward  # lazy: only an enabled held session asks
+
+    if hive_forward.read_marker(hive_dir) is not None:
+        return "a forwarded checkout"
+    meta = store_locator._read_metadata(hive_dir)
+    if env.get("BEADS_DOLT_CREDENTIAL_COMMAND"):
+        return "a bd credential command"
+    if env.get("BEADS_DOLT_SERVER_SOCKET") or meta.get("dolt_server_socket"):
+        return "a unix socket"
+    tls_env = env.get("BEADS_DOLT_SERVER_TLS")
+    tls = _truthy(tls_env) if tls_env else bool(meta.get("dolt_server_tls"))
+    home = Path(env.get("HOME") or Path.home())
+    yaml_cfg = _bd_yaml(home / ".config" / "bd" / "config.yaml")
+    yaml_cfg.update(_bd_yaml(hive_dir / ".beads" / "config.yaml"))
+    if yaml_cfg.get("host") or yaml_cfg.get("port"):
+        return "a dolt.host or dolt.port in bd's config.yaml"
+    project_id = str(meta.get("project_id") or "")
+    if not project_id:
+        return "no project_id in .beads/metadata.json to verify the database by"
+    password = env.get("BEADS_DOLT_PASSWORD", "")
+    if not password:
+        creds = env.get("BEADS_CREDENTIALS_FILE") or str(home / ".config" / "beads" / "credentials")
+        if Path(creds).exists():
+            return "a bd credentials file"
+    shared = env.get("BEADS_DOLT_SHARED_SERVER")
+    shared_mode = _truthy(shared) if shared else _truthy(yaml_cfg.get("shared-server", ""))
+    raw = env.get("BEADS_DOLT_SERVER_PORT", "").strip()
+    port = int(raw) if raw.isdigit() else 0
+    if not port:
+        if shared_mode:
+            root = env.get(store_locator.ENV_SHARED_SERVER_DIR)
+            server_dir = Path(root).expanduser() if root else home / ".beads" / "shared-server"
+            port = _read_port(server_dir / "dolt-server.port")
+        else:
+            port = _read_port(hive_dir / ".beads" / "dolt-server.port")
+    if not port:
+        recorded = str(meta.get("dolt_server_port") or "")
+        port = int(recorded) if recorded.isdigit() else 0
+    if not port and shared_mode:
+        port = _SHARED_SERVER_PORT
+    if not port:
+        return "no server port bd would use is on record"
+    host = env.get("BEADS_DOLT_SERVER_HOST") or str(meta.get("dolt_server_host") or "127.0.0.1")
+    user = env.get("BEADS_DOLT_SERVER_USER") or str(meta.get("dolt_server_user") or "root")
+    database = env.get("BEADS_DOLT_SERVER_DATABASE") or str(meta.get("dolt_database") or "beads")
+    return ServerEndpoint(
+        host,
+        port,
+        user,
+        database,
+        project_id,
+        password,
+        tls=tls,
+        ca_file=env.get("SSL_CERT_FILE", "") if tls else "",
+        ca_dir=env.get("SSL_CERT_DIR", "") if tls else "",
+    )
+
+
+def _json_value(value: object) -> object:
+    """A PyMySQL value as ``bd sql --json`` renders it (go-sql-driver with ``parseTime``):
+    bytes as text, ``DATETIME`` / ``DATE`` as RFC 3339 in UTC, ``DECIMAL`` and ``TIME`` as
+    text; ints, floats, strings and NULL unchanged."""
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if isinstance(value, bytes | bytearray):
+        return bytes(value).decode("utf-8", "replace")
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dt.date):
+        if not isinstance(value, dt.datetime):
+            value = dt.datetime(value.year, value.month, value.day)
+        if value.tzinfo is not None:
+            value = value.astimezone(dt.UTC).replace(tzinfo=None)
+        text = value.strftime("%Y-%m-%dT%H:%M:%S")
+        if value.microsecond:
+            text += f".{value.microsecond:06d}".rstrip("0")
+        return text + "Z"
+    if isinstance(value, dt.timedelta):
+        total = int(value.total_seconds())
+        sign, total = ("-", -total) if total < 0 else ("", total)
+        return f"{sign}{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
+    return str(value)
+
+
+def _redact(text: str, statements: Sequence[str]) -> str:
+    """``text`` (a server error) with every literal of ``statements`` of 3 characters or more
+    replaced, and anything after a syntax error's ``near`` cut: a server echoes statement text
+    there, which can carry a credential."""
+    for statement in statements:
+        for match in _LITERAL.finditer(statement):
+            literal = match.group(1) if match.group(1) is not None else match.group(2)
+            if literal and len(literal) >= 3:
+                text = text.replace(literal, "<literal>")
+    cut = re.search(r"\bnear\b", text)
+    return text[: cut.start()] + "near <statement text withheld>" if cut else text
+
+
+class HeldFailed(Exception):
+    """A held-session statement or connect failed. ``str()`` is already redacted (verb, error
+    code, the server's text without the statements' literals); the driver's exception is never
+    chained, so a traceback cannot show it either. ``unsent``: no statement reached the server
+    (the connect or its verification failed), so the call may still go through ``bd``.
+    ``refused``: the server refused the connect (nothing listens there yet). ``mismatch``:
+    another database answered, so the held session never applies to that endpoint."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        connection_lost: bool = False,
+        unsent: bool = False,
+        refused: bool = False,
+        mismatch: bool = False,
+    ):
+        super().__init__(message)
+        self.connection_lost = connection_lost
+        self.unsent = unsent
+        self.refused = refused
+        self.mismatch = mismatch
+
+
+def _driver_failure(exc: Exception, statements: Sequence[str]) -> HeldFailed:
+    code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else 0
+    text = str(exc.args[1]) if len(exc.args) > 1 else type(exc).__name__
+    lost = code in _CONNECTION_LOST or type(exc).__name__ == "InterfaceError"
+    label = f"Error {code}: " if code else ""
+    return HeldFailed(f"{label}{_redact(text, statements)}"[:400], connection_lost=lost)
+
+
+class HeldSession:
+    """One held PyMySQL connection to bd's server as bd's own login, ``autocommit`` on, one
+    ``execute`` per statement. Thread-safe (one lock per session). When the connection is
+    found gone before a call it opens (and re-verifies) a new one; it never re-runs a
+    statement."""
+
+    def __init__(self, endpoint: ServerEndpoint, *, timeout: float = DEFAULT_TIMEOUT, connect=None):
+        self.endpoint = endpoint
+        self.timeout = timeout
+        self._connect_fn = connect
+        self._lock = threading.RLock()
+        self._conn = None
+        #: Verified connections this session opened (the held one and each isolated batch).
+        self.connects = 0
+
+    def __repr__(self) -> str:
+        e = self.endpoint
+        return f"HeldSession({e.user}@{e.host}:{e.port}/{e.database})"
+
+    def _open(self):
+        e = self.endpoint
+        if self._connect_fn is not None:
+            return self._connect_fn(e, self.timeout)
+        import pymysql  # lazy: the switch is off by default
+
+        tls = None
+        if e.tls:  # as bd's tls=true: verify the chain and the server's name, never downgrade
+            import ssl
+
+            tls = ssl.create_default_context(cafile=e.ca_file or None, capath=e.ca_dir or None)
+        return pymysql.connect(
+            ssl=tls,
+            host=e.host,
+            port=e.port,
+            user=e.user,
+            password=e.password,
+            database=e.database,
+            autocommit=True,
+            charset="utf8mb4",
+            connect_timeout=_HELD_CONNECT_TIMEOUT,
+            read_timeout=self.timeout,
+            write_timeout=self.timeout,
+        )
+
+    def verified(self):
+        """A new connection proven to reach bd's database: ``database()`` and the store's
+        ``_project_id`` metadata row must equal what bd's metadata names. Raises
+        :class:`HeldFailed` (``connect failed (...)`` carries the error class and code only)."""
+        try:
+            conn = self._open()
+        except Exception as exc:  # noqa: BLE001 — the driver's text is never surfaced
+            code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else ""
+            cause = getattr(exc, "original_exception", exc)  # PyMySQL keeps the socket error
+            raise HeldFailed(
+                f"connect failed ({type(exc).__name__} {code})".strip(),
+                unsent=True,
+                refused=isinstance(cause, ConnectionRefusedError),
+            ) from None
+        try:
+            rows = self._rows(
+                conn,
+                "SELECT database() AS db, "
+                "(SELECT value FROM metadata WHERE `key` = '_project_id') AS pid",
+            )
+        except HeldFailed as failed:
+            self._close(conn)
+            raise HeldFailed(f"verifying the database: {failed}", unsent=True) from None
+        row = rows[0] if rows else {}
+        db, pid = str(row.get("db") or ""), str(row.get("pid") or "")
+        if db != self.endpoint.database or pid != self.endpoint.project_id:
+            self._close(conn)
+            raise HeldFailed(
+                "the server's database is not the one bd's metadata names",
+                unsent=True,
+                mismatch=True,
+            )
+        self.connects += 1
+        return conn
+
+    @staticmethod
+    def _close(conn) -> None:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+    def _live(self):
+        conn = self._conn
+        if conn is not None:
+            try:
+                conn.ping(reconnect=False)
+            except Exception:  # noqa: BLE001 — gone: drop it and open a verified new one
+                self._close(conn)
+                conn = self._conn = None
+        if conn is None:
+            conn = self._conn = _verified_or_backoff(self)
+        return conn
+
+    def _rows(self, conn, sql: str) -> list[dict]:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                if not sql.lstrip().upper().startswith(_READ_PREFIXES):
+                    return []
+                names = [d[0] for d in (cur.description or ())]
+                return [
+                    {n: _json_value(v) for n, v in zip(names, row, strict=False)}
+                    for row in cur.fetchall()
+                ]
+        except Exception as exc:  # noqa: BLE001 — redacted, never chained
+            raise _driver_failure(exc, [sql]) from None
+
+    def _drop_if_lost(self, failed: HeldFailed) -> None:
+        if failed.connection_lost and self._conn is not None:
+            self._close(self._conn)
+            self._conn = None
+
+    def query(self, sql: str) -> list[dict]:
+        with self._lock:
+            conn = self._live()
+            try:
+                return self._rows(conn, sql)
+            except HeldFailed as failed:
+                self._drop_if_lost(failed)
+                raise
+
+    def run(self, statements: Sequence[str]) -> None:
+        """Each statement in order on the held connection. Stops at the first failure (the
+        later ones are not run) and raises :class:`HeldFailed` naming it by index and verb."""
+        if not statements:
+            return
+        with self._lock:
+            try:
+                self._run_on(self._live(), statements)
+            except HeldFailed as failed:
+                self._drop_if_lost(failed)
+                raise
+
+    def run_isolated(self, statements: Sequence[str]) -> None:
+        """:meth:`run` on a verified connection of its own, closed afterwards: the statements
+        share one SQL session (``SET @x`` persists across them), and nothing they set
+        (``@@autocommit``, ``dolt_force_transaction_commit``) leaks into the held one."""
+        if not statements:
+            return
+        conn = _verified_or_backoff(self)
+        try:
+            self._run_on(conn, statements)
+        finally:
+            self._close(conn)
+
+    @staticmethod
+    def _run_on(conn, statements: Sequence[str]) -> None:
+        for index, statement in enumerate(statements, 1):
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(statement)
+            except Exception as exc:  # noqa: BLE001 — redacted, never chained
+                failed = _driver_failure(exc, statements)
+                where = f"statement {_verb(statement)!r}"
+                if len(statements) > 1:
+                    where = (
+                        f"statement {index} of {len(statements)} ({_verb(statement)!r}; "
+                        "the later ones were not run)"
+                    )
+                raise HeldFailed(
+                    f"{where}: {failed}", connection_lost=failed.connection_lost
+                ) from None
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._close(self._conn)
+                self._conn = None
+
+
+#: ``(pid, endpoint key) -> session``: one held session per bd database per process, shared by
+#: every :class:`BdServerEngine` that reaches it and by the daemon's ``hive.sync`` read.
+_held_sessions: dict[tuple, HeldSession] = {}
+#: ``(pid, endpoint key) -> reason`` for an endpoint whose server answered as another
+#: database: checked once, then the engines keep to ``bd`` for it.
+_held_refused: dict[tuple, str] = {}
+#: ``(pid, endpoint key) -> (monotonic deadline, reason)``: a connect failed other than
+#: refused; the held session stays off for that database until the deadline.
+_held_backoff: dict[tuple, tuple[float, str]] = {}
+#: ``(hive_dir, reason)`` pairs already logged: a long-lived process logs each reason once.
+_held_logged: set[tuple[str, str]] = set()
+#: Guards the maps above only: never held across a connect or any other network I/O.
+_held_lock = threading.Lock()
+#: The backoff's clock (tests replace it).
+_monotonic = time.monotonic
+
+
+def _backed_off(key: tuple) -> str:
+    """The reason ``key``'s held session is backed off now, or ``""``."""
+    with _held_lock:
+        until, reason = _held_backoff.get(key, (0.0, ""))
+        if reason and _monotonic() < until:
+            return reason
+        _held_backoff.pop(key, None)
+        return ""
+
+
+def _verified_or_backoff(session: HeldSession):
+    """``session.verified()``, unless its database is backed off (raises an unsent
+    :class:`HeldFailed` without connecting); a failure other than refused or another database
+    answering starts a backoff of :data:`_HELD_BACKOFF` seconds."""
+    key = (os.getpid(), session.endpoint.key)
+    reason = _backed_off(key)
+    if reason:
+        raise HeldFailed(f"{reason} (retrying after a backoff)", unsent=True)
+    try:
+        return session.verified()
+    except HeldFailed as failed:
+        if not (failed.refused or failed.mismatch):
+            with _held_lock:
+                _held_backoff[key] = (_monotonic() + _HELD_BACKOFF, str(failed))
+        raise
+
+
+def _note_off(hive_dir: Path, reason: str) -> None:
+    key = (str(hive_dir), reason)
+    with _held_lock:
+        if key in _held_logged:
+            return
+        _held_logged.add(key)
+    log.get_logger(__name__).info(
+        "fence_held_session_off", hive_dir=str(hive_dir), reason=reason, using="bd sql"
+    )
+
+
+def held_session_for(
+    hive_dir: Path,
+    env: Mapping[str, str] | None = None,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    connect=None,
+) -> HeldSession | None:
+    """This process's held session to ``hive_dir``'s bd database, opened and verified on first
+    use; ``None`` when the switch is off or bd's endpoint cannot be proven (the reason is
+    logged once, value-free). ``env`` is the bd environment (default: this process's).
+    ``connect(endpoint, timeout)`` replaces PyMySQL's connect (tests)."""
+    if not held_session_enabled():
+        return None
+    hive_dir = Path(hive_dir)
+    endpoint = server_endpoint(hive_dir, os.environ if env is None else env)
+    if isinstance(endpoint, str):
+        _note_off(hive_dir, endpoint)
+        return None
+    key = (os.getpid(), endpoint.key)
+    with _held_lock:
+        refused = _held_refused.get(key)
+        session = _held_sessions.get(key)
+    if refused is not None:
+        _note_off(hive_dir, refused)
+        return None
+    if session is not None:
+        return session
+    # connect and verify outside the lock: one hung server never stalls another hive's first use
+    fresh = HeldSession(endpoint, timeout=timeout, connect=connect)
+    try:
+        conn = _verified_or_backoff(fresh)
+    except HeldFailed as failed:
+        if failed.mismatch:
+            with _held_lock:
+                _held_refused[key] = str(failed)  # another database answered: checked once
+        _note_off(hive_dir, str(failed))
+        return None
+    with _held_lock:
+        session = _held_sessions.get(key)
+        if session is None:
+            fresh._conn = conn
+            session = _held_sessions[key] = fresh
+            conn = None
+    if conn is not None:  # another thread's session won the race: keep that one
+        HeldSession._close(conn)
+    return session
+
+
+def reset_held_sessions() -> None:
+    """Close and forget every held session of this process (tests; a process at shutdown).
+    A session a forked parent opened is forgotten, never closed: its socket is the parent's."""
+    with _held_lock:
+        for (pid, _), session in list(_held_sessions.items()):
+            if pid == os.getpid():
+                session.close()
+        _held_sessions.clear()
+        _held_refused.clear()
+        _held_backoff.clear()
+        _held_logged.clear()
+
+
+def held_query(hive_dir: Path, sql: str) -> list[dict] | None:
+    """``sql``'s rows over ``hive_dir``'s held session, the one its fence engines share (the
+    host daemon's ``hive.sync`` read), or ``None`` when no held session applies there (switch
+    off, not server mode, endpoint unproven). Raises :class:`SqlFailed` when the read fails."""
+    if not held_session_enabled():
+        return None
+    engine = engine_for(Path(hive_dir))
+    if not isinstance(engine, BdServerEngine) or engine.held_session() is None:
+        return None
+    return engine.query(sql)
+
+
+#: :meth:`BdServerEngine._over_held`'s answer when the call goes through ``bd`` instead.
+_VIA_BD = object()
+
+
 class BdServerEngine:
     """Server mode: statements through bd's ``dolt sql-server`` (``bd sql``), commits by
-    ``bd dolt commit``."""
+    ``bd dolt commit``.
+
+    With :data:`HELD_SESSION_ENV` on (bh-a0ijl6) every SQL method (:meth:`query`,
+    :meth:`execute`, :meth:`execute_session`, :meth:`fetch`, :meth:`reset_hard`,
+    :meth:`push_branch`) goes over the process's :class:`HeldSession` to the same database
+    instead of a ``bd sql`` process; :meth:`commit` and :meth:`push` stay ``bd dolt commit`` /
+    ``bd dolt push`` (bd's ``fsck`` runs before a push). Where the held session cannot prove
+    bd's endpoint (:func:`server_endpoint`), the engine keeps to ``bd sql``."""
 
     def __init__(
         self,
@@ -401,10 +958,35 @@ class BdServerEngine:
         self.env = dict(env) if env is not None else None
         self.timeout = timeout
         self._db_dir = db_dir
+        self._held: HeldSession | None = None
 
     @property
     def store(self) -> Path:
         return self._db_dir if self._db_dir is not None else self.hive_dir
+
+    def held_session(self) -> HeldSession | None:
+        """The held session this engine's SQL goes over, or ``None`` (switch off, or bd's
+        endpoint unproven: then every method is the ``bd sql`` path)."""
+        if not held_session_enabled():
+            return None
+        if self._held is None:
+            self._held = held_session_for(self.hive_dir, self.env, timeout=self.timeout)
+        return self._held
+
+    def _over_held(self, call, *, error: type[Exception] = SqlFailed, where: str = ""):
+        """``call(session)`` over the held session, or :data:`_VIA_BD` when there is none, or
+        when it could not connect before sending anything (bd may start the server; this call
+        goes through ``bd``). A statement failure raises ``error``, redacted, never chained."""
+        held = self.held_session()
+        if held is None:
+            return _VIA_BD
+        try:
+            return call(held)
+        except HeldFailed as failed:
+            if failed.unsent:
+                _note_off(self.hive_dir, str(failed))
+                return _VIA_BD
+            raise error(f"{where or self.hive_dir}: {failed}") from None
 
     def _bd(self, *args: str) -> subprocess.CompletedProcess:
         """``bd -C <hive> <args>``.
@@ -425,6 +1007,9 @@ class BdServerEngine:
             raise SqlFailed(f"bd {what} timed out after {self.timeout}s") from exc
 
     def query(self, sql: str) -> list[dict]:
+        rows = self._over_held(lambda held: held.query(sql))
+        if rows is not _VIA_BD:
+            return rows
         res = self._bd("sql", "--json", sql)
         if res.returncode != 0:
             raise SqlFailed(f"{self.hive_dir}: {_output(res)[:400]}")
@@ -441,7 +1026,12 @@ class BdServerEngine:
         :meth:`FenceEngine.execute`). Never put a statement whose result is read here: bd prints
         only the first result set. A batch longer than :data:`_BATCH_MAX_BYTES` is split into
         consecutive calls; every call is size-checked before the first is sent, so a statement
-        over the argv limit anywhere in ``statements`` raises with nothing sent."""
+        over the argv limit anywhere in ``statements`` raises with nothing sent.
+
+        Over the held session: one ``execute`` per statement, stopping at the first failure
+        (the later ones are not run), so :class:`SqlFailed` names that statement by verb."""
+        if self._over_held(lambda held: held.run(statements)) is not _VIA_BD:
+            return
         chunks = _chunks(statements)
         for chunk in chunks:
             self._refuse_oversize(chunk)
@@ -484,6 +1074,11 @@ class BdServerEngine:
         return True
 
     def fetch(self) -> None:
+        statement = f"CALL DOLT_FETCH({quote(self.remote)})"
+        where = f"fetch {self.remote} via {self.hive_dir}"
+        held = self._over_held(lambda s: s.run([statement]), error=DataUnreachable, where=where)
+        if held is not _VIA_BD:
+            return
         res = self._bd("sql", f"CALL DOLT_FETCH({quote(self.remote)})")
         if res.returncode != 0:
             raise DataUnreachable(f"fetch {self.remote} via {self.hive_dir}: {_output(res)[:400]}")
@@ -512,9 +1107,22 @@ class BdServerEngine:
 
         hive_forward.quiesce_before_reset(self, login=self.login(), logger=log.get_logger(__name__))
         merging = self.query("SELECT is_merging FROM dolt_merge_status")
-        if merging and str(merging[0].get("is_merging")).lower() in {"1", "true"}:
-            self._bd("sql", "CALL DOLT_MERGE('--abort')")
-        res = self._bd("sql", f"CALL DOLT_RESET('--hard', {quote(rev)})")
+        is_merging = merging and str(merging[0].get("is_merging")).lower() in {"1", "true"}
+        abort, reset = "CALL DOLT_MERGE('--abort')", f"CALL DOLT_RESET('--hard', {quote(rev)})"
+
+        def abort_quietly(held: HeldSession) -> None:
+            try:
+                held.run([abort])
+            except HeldFailed as failed:  # as bd's abort: its outcome is the reset's to decide
+                if failed.unsent:
+                    raise
+
+        if is_merging and self._over_held(abort_quietly) is _VIA_BD:
+            self._bd("sql", abort)
+        where = f"reset to {rev} via {self.hive_dir}"
+        if self._over_held(lambda held: held.run([reset]), where=where) is not _VIA_BD:
+            return
+        res = self._bd("sql", reset)
         if res.returncode != 0:
             raise SqlFailed(f"reset to {rev} via {self.hive_dir}: {_output(res)[:400]}")
 
@@ -524,6 +1132,11 @@ class BdServerEngine:
 
     def push_branch(self, branch: str) -> None:
         refspec = quote(f"{self.branch}:{branch}")
+        statement = f"CALL DOLT_PUSH({quote(self.remote)}, {refspec})"
+        where = f"push {self.branch}:{branch} via {self.hive_dir}"
+        held = self._over_held(lambda s: s.run([statement]), error=DataUnreachable, where=where)
+        if held is not _VIA_BD:
+            return
         res = self._bd("sql", f"CALL DOLT_PUSH({quote(self.remote)}, {refspec})")
         if res.returncode != 0:
             raise DataUnreachable(
@@ -535,7 +1148,12 @@ class BdServerEngine:
         connection, so session variables persist across them. bd does not stop at a failing
         statement (the later ones may have run), so the caller must verify the result. Never
         split: a session batch past the argv limit raises :class:`SqlFailed` with nothing sent,
-        rather than run in two sessions."""
+        rather than run in two sessions.
+
+        Over the held session: a verified connection of the batch's own, closed afterwards
+        (:meth:`HeldSession.run_isolated`), stopping at the first failure."""
+        if self._over_held(lambda held: held.run_isolated(statements)) is not _VIA_BD:
+            return
         self._batch(statements)
 
 

@@ -431,10 +431,14 @@ def _engine():
 
 def live_pending(hive: SyncHive, route: Route) -> int | None:
     """Local commits not yet on the route's target, plus one for an uncommitted working set
-    (``auto_commit: batch``). ``None`` when it cannot be counted (no tracking ref yet)."""
+    (``auto_commit: batch``). ``None`` when it cannot be counted (no tracking ref yet).
+
+    With ``BH_FENCE_HELD_SESSION`` on, the read goes over the hive's held fence session (the
+    daemon keeps it across ticks, bh-a0ijl6) instead of a ``bd sql`` process, wherever that
+    session applies (server mode, endpoint proven, not forwarded)."""
     import json
 
-    from . import write_policy
+    from . import fence_data, write_policy
 
     remotes = ["origin"]
     if route.kind == FRAME and route.frame:
@@ -445,11 +449,17 @@ def live_pending(hive: SyncHive, route: Route) -> int | None:
             f"SELECT (SELECT COUNT(*) FROM dolt_log('remotes/{remote}/main..main')) AS ahead, "
             "(SELECT COUNT(*) FROM dolt_status) AS dirty"
         )
-        result = engine.invoke(["sql", "--json", query], cwd=hive.hive_dir, capture=True)
-        if getattr(result, "returncode", 1) != 0:
-            continue
         try:
-            rows = json.loads(getattr(result, "stdout", "") or "[]")
+            rows = fence_data.held_query(hive.hive_dir, query)
+        except fence_data.SqlFailed:
+            continue  # as a failing `bd sql`: no tracking ref for this remote yet
+        if rows is None:
+            result = engine.invoke(["sql", "--json", query], cwd=hive.hive_dir, capture=True)
+            if getattr(result, "returncode", 1) != 0:
+                continue
+        try:
+            if rows is None:
+                rows = json.loads(getattr(result, "stdout", "") or "[]")
             row = rows[0] if isinstance(rows, list) and rows else {}
             return int(row.get("ahead") or 0) + (1 if int(row.get("dirty") or 0) else 0)
         except (ValueError, TypeError, AttributeError):
