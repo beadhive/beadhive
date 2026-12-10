@@ -548,3 +548,58 @@ def test_server_mode_batched_install_equals_the_per_statement_install(tmp_path):
             "bd runs past a failing statement in a ';' batch (writers must verify)",
             f"rows {ids}",
         )
+
+
+@pytest.mark.dolt_server
+def test_server_mode_held_session_equals_bd_sql_and_keeps_commit_and_push_on_bd(
+    tmp_path, monkeypatch
+):
+    """bh-a0ijl6 on the installed bd: with ``BH_FENCE_HELD_SESSION=1`` a fence install, its
+    reads and a session batch go over one held PyMySQL session (no ``bd sql``), the install
+    reads back exactly what the ``bd sql`` install leaves, a failing statement stops the batch,
+    and only ``bd dolt commit`` stays a bd process."""
+    with Cluster(tmp_path / "cluster", [("s", BD_SERVER)]) as cluster:
+        s = cluster["s"]
+        epoch = cluster.hq.place("s").epoch
+        reference = fd.FenceNode(_Counted(s.hive, env=s.env))
+        assert reference.install("s", epoch, revision="r-held").guard.complete
+        via_bd = _fence_state(reference)
+        assert reference.uninstall("bh: held rollback")
+
+        monkeypatch.setenv(fd.HELD_SESSION_ENV, "1")
+        fd.reset_held_sessions()
+        try:
+            engine = _Counted(s.hive, env=s.env)
+            node = fd.FenceNode(engine)
+            session = engine.held_session()
+            expect(session is not None, "bd's endpoint is proven for a bd-server frame")
+            engine.execute(fs.install_statements(("s", epoch, "r-held")))
+            assert engine.commit(fs.INSTALL_COMMIT_MESSAGE)
+            assert node.require_writer_ready().complete
+            held = _fence_state(node)
+            for key, rows in via_bd.items():
+                expect(
+                    held[key] == rows,
+                    f"the held install reads back what the bd sql install leaves ({key})",
+                    f"bd sql {rows!r}\nheld {held[key]!r}",
+                )
+            engine.execute_session(["SET @bh_x = 7", "CREATE TABLE zz_held AS SELECT @bh_x AS v"])
+            assert node.query("SELECT v FROM zz_held") == [{"v": 7}]
+            with pytest.raises(fd.SqlFailed, match=r"statement 2 of 3 .*not run"):
+                engine.execute(
+                    [
+                        "INSERT INTO zz_held VALUES (8)",
+                        "INSERT INTO zz_missing VALUES (1)",
+                        "INSERT INTO zz_held VALUES (9)",
+                    ]
+                )
+            values = [int(r["v"]) for r in node.query("SELECT v FROM zz_held ORDER BY v")]
+            expect(values == [7, 8], "a held batch stops at its failing statement", f"{values}")
+            expect(
+                [c[:2] for c in engine.calls] == [("dolt", "commit")],
+                "only bd dolt commit stays a bd process",
+                f"{engine.calls}",
+            )
+            expect(session.connects == 2, "one held connection plus the session batch's own")
+        finally:
+            fd.reset_held_sessions()
