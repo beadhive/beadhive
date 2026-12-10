@@ -98,13 +98,13 @@ kind = "sleep"
 reason = "real-time window against a real process, server or Dolt server clock where neither FakeClock nor time-machine reaches; the window is a race-forcing hold, not a sync"
 
 [[allow]]
-path = "tests/spikes/test_bh_u562_3_unified_host_transport.py"
+path = "tests/spikes/bh_u562_3_unified_host_transport.py"
 anchor = "_http_server"
 kind = "sleep"
 reason = "in-process event-loop yield or short poll inside a bounded async exercise; waits for another task to reach a state, with no wall-clock assertion"
 
 [[allow]]
-path = "tests/spikes/test_bh_u562_3_unified_host_transport.py"
+path = "tests/spikes/bh_u562_3_unified_host_transport.py"
 anchor = "test_routes_auth_cors_sse_resume_terminal_cancellation_and_shutdown.run"
 kind = "sleep"
 reason = "in-process event-loop yield or short poll inside a bounded async exercise; waits for another task to reach a state, with no wall-clock assertion"

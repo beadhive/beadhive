@@ -93,8 +93,9 @@ pytestmark = [
 
 DB = "fx"  # the fixture cluster's prefix == bd's server database
 PW = "fixture-only-forwarder"
-#: The fixed seeds the gate runs; the soak widens them with BH_M10_SEEDS.
-FIXED_SEEDS = (0, 1, 2)
+#: The fixed seed the gate runs (24 executes every event kind and the divert path); the soak
+#: widens it with BH_M10_SEEDS.
+FIXED_SEEDS = (24,)
 SEEDS = tuple(int(s) for s in os.environ.get("BH_M10_SEEDS", "").split(",") if s) or FIXED_SEEDS
 
 
