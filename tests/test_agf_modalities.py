@@ -1,7 +1,12 @@
 """AGF harness: supervised + agent-local modalities × work-graph shapes, on real bd.
 
 Validation = the integration branch's git history (authors, verified signatures, branch
-names, merge structure).
+names, merge structure). Every case's hive is server mode (bh-9u3pu8): a copy of one sealed
+template with its own server and its own ``bd serve``, so the work verbs' bead CRUD takes the
+Beads API route (``work.beads.route: api``). One deliberate case,
+:func:`test_modality_shape_on_the_cli_route` (:data:`CLI_ROUTE_CASE`), drives the same flow on the
+CLI route (``work.beads.route: cli``, no ``bd serve``), so the work verbs' ``bd`` route keeps a
+real-``bd`` end-to-end run.
 """
 
 from __future__ import annotations
@@ -12,15 +17,17 @@ import os
 import subprocess
 import time
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from harness import graph
 from harness.beads import skip_if_no_bd
-from harness.hive import empty_beads_template, make_hive, template_digest
+from harness.hive import make_hive, server_beads_template, template_digest
 from harness.modalities import AgentLocalModality, SupervisedModality, run_flow
 from harness.render import Timeline, diff_report
+from harness.server_store import Stores, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
@@ -34,13 +41,20 @@ SHAPES = {
 
 @pytest.fixture(scope="session")
 def agf_beads_template(tmp_path_factory):
-    """One read-only-by-contract seed; every case receives a deep, independently mutable copy."""
-    shared_root = tmp_path_factory.getbasetemp().parent / "agf-beads-template"
+    """One read-only-by-contract sealed server-mode seed for the run; every case receives a
+    deep, independently mutable copy."""
     with _profile_stage("_shared", "hive_template_setup"):
-        template = empty_beads_template(shared_root)
+        template = server_beads_template(tmp_path_factory, batch_writes=True)
     before = template_digest(template)
     yield template
     assert template_digest(template) == before, "an AGF case mutated the shared bd template"
+
+
+@pytest.fixture
+def hive_stores(tmp_path) -> Iterator[Stores]:
+    """The case's server-mode hive store, its service and server stopped by pid at teardown."""
+    with stores(tmp_path) as held:
+        yield held
 
 
 def _command_name(args) -> str:
@@ -102,17 +116,34 @@ def _profile_stage(label: str, stage: str):
             stream.write(json.dumps(sample, sort_keys=True) + "\n")
 
 
+#: The matrix case that also runs on the CLI route (bh-9u3pu8): the agent seat's modality on a
+#: dependency chain, so assign/claim/submit/merge each see blocked and ready work through ``bd``.
+CLI_ROUTE_CASE = ("agent-local", "chain")
+
+
 @pytest.mark.parametrize("shape_name", list(SHAPES))
 @pytest.mark.parametrize("mod_name", list(MODALITIES))
-def test_modality_shape(world, agf_beads_template, mod_name, shape_name):
+def test_modality_shape(world, agf_beads_template, hive_stores, mod_name, shape_name):
+    _run_case(world, agf_beads_template, hive_stores, mod_name, shape_name)
+
+
+def test_modality_shape_on_the_cli_route(world, agf_beads_template, hive_stores):
+    _run_case(world, agf_beads_template, hive_stores, *CLI_ROUTE_CASE, route="cli")
+
+
+def _run_case(world, template, held: Stores, mod_name, shape_name, *, route: str = "") -> None:
     modality = MODALITIES[mod_name](world)
-    label = f"{mod_name}/{shape_name}"
+    label = f"{mod_name}/{shape_name}" + (f"/{route}" if route else "")
+    work = modality.work_block()
+    if route:
+        work = {**work, "beads": {"route": route}}
     with _profile_stage(label, "hive_creation"):
         hive = make_hive(
             world,
-            work=modality.work_block(),
+            work=work,
             batch_bd_writes=True,
-            beads_template=agf_beads_template,
+            beads_template=template,
+            stores=held,
         )
     with _profile_stage(label, "graph_construction"):
         ids = SHAPES[shape_name](hive)

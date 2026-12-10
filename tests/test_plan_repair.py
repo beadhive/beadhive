@@ -539,9 +539,18 @@ def test_approve_leaves_a_nested_epics_kickoff_gate_open(hive, monkeypatch):
 # ---- integration: the full bh-vhdf/bh-er55 regression on real bd -------------
 
 
+@pytest.fixture
+def server_hive(world, tmp_path_factory, tmp_path):
+    """A server-mode hive builder (bh-9u3pu8): bead CRUD over the hive's own ``bd serve``."""
+    from harness.hive import server_hives
+
+    with server_hives(world, tmp_path_factory, tmp_path) as build:
+        yield build
+
+
 @pytest.mark.integration
 @skip_if_no_bd
-def test_repair_and_approve_converge_hand_assembled_epic_real_bd(world):
+def test_repair_and_approve_converge_hand_assembled_epic_real_bd(world, server_hive):
     """END-TO-END regression (real bd): hand-assemble an epic exactly like bh-er55 —
     `bd create --type=epic` + `bd dep add <child> <epic> -t parent-child` over pre-existing
     beads (no swarm, no gates, no kickoff state, no identity labels, one adopted
@@ -550,9 +559,8 @@ def test_repair_and_approve_converge_hand_assembled_epic_real_bd(world):
     `plan verify`, and prove `bh work start` takes the dispatcher seat. Fast unit coverage
     separately proves both commands converge to a clean no-op when repeated."""
     from harness.beads import bd as hbd
-    from harness.hive import make_hive
 
-    hive = make_hive(world)
+    hive = server_hive()
     m = hive.main
 
     def _create(*args):
@@ -621,12 +629,11 @@ def test_repair_and_approve_converge_hand_assembled_epic_real_bd(world):
 
 @pytest.mark.integration
 @skip_if_no_bd
-def test_real_workstream_verifies_and_starts_without_parent_gate_on_child_epic(world):
+def test_real_workstream_verifies_and_starts_without_parent_gate_on_child_epic(world, server_hive):
     """A nested epic keeps its own gate; approving its parent neither needs nor resolves it."""
     from harness.beads import bd as hbd
-    from harness.hive import make_hive
 
-    hive = make_hive(world)
+    hive = server_hive()
     main = hive.main
 
     def _create(*args):
