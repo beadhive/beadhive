@@ -79,6 +79,34 @@ The Consequences section above named `bh-i6gua` as the place to revisit selectio
 three prerequisites. That spike epic has reported. The original NO-GO stands, and this amendment
 records two further verdicts.
 
+### Scope
+
+This amendment covers the Python stateful lane as it is today: pytest over `tests/`.
+
+- **This amendment's NO-GO covers coverage-map selection over that lane only.** It does not
+  decide per-crate selection for Rust. The Consequences section above stands: once the Rust port
+  moves a meaningful share of the stateful tests into Cargo crates, selection is reconsidered per
+  crate from Cargo's declared dependency graph, which needs no coverage map.
+- **The marker's contract carries into Rust unchanged.**
+  - A test whose outcome depends on checkout data (the tree, the git directory or git metadata)
+    declares the paths it reads. Under enforcement, an undeclared checkout read fails.
+  - Host reads are disclosure only, as in the GO section below, and never fail a test.
+  - Cargo's graph maps a changed file to a crate by its directory. It does not see a test that
+    reads checkout files at run time, embeds files from outside its crate, or starts `git` or
+    `bh` in the checkout. So the marker stays required there.
+- **Only the enforcement mechanism is Python-specific.** For the Python lane, the GO section
+  proposes a `sys.addaudithook` guard. For Rust tests the mechanism is chosen again when the
+  per-crate question is reopened. Candidates include:
+  - a lint on checkout-anchored paths, for example clippy `disallowed_methods`;
+  - a sandbox that exposes only declared inputs, for example Landlock.
+
+  Neither has been evaluated.
+- **Mixed Python and Rust period.** Python tests start the Rust `bh` binary as a child process,
+  and the guard cannot see what a child process reads. The spawn rule closes that gap: S2's
+  fail-closed rule (binding condition 1 below) counts any `git`, `just`, `bh`,
+  `python -m beadhive` or repo-script process whose working directory or target is the checkout
+  as a checkout read. It exempts only the `git` calls S2 lists.
+
 ### NO-GO: coverage-map selection inside the stateful key
 
 No coverage-map selector is built, whether with our own coverage contexts or with
