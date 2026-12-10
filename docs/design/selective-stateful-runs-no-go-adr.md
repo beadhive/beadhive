@@ -3,10 +3,13 @@
 **Status:** accepted (operator, 2026-12-08; decision bead `bh-d4px1`) · **Date:** 2026-12-08 ·
 **Decision bead:** `bh-d4px1` · **Spike epic:** `bh-ej102` · **Supersedes:** nothing ·
 **Amends:** nothing
+**Amended by:** Amendment 1 (proposed, `bh-i6gua.10`)
 **Related:** the spike write-up
 [docs/spikes/bh-7uaoi-selective-validation-shadow.md](../spikes/bh-7uaoi-selective-validation-shadow.md),
 [attest-keys-single-gate-model-adr.md](attest-keys-single-gate-model-adr.md) (unchanged), and the
-deferred test-selection bead `bh-i6gua` (still deferred; this decision does not un-defer it).
+test-selection spike epic `bh-i6gua` (un-deferred and re-scoped 2026-12-09; its spike docs
+`bh-i6gua.7` to `.9` are merged; see Amendment 1). The `attest-keys-single-gate-model-adr.md`
+superseded entry refers to `bh-i6gua`'s original scope (`.1`-`.5`), before the re-scope.
 
 ## Context
 
@@ -63,3 +66,77 @@ stays required before submit and before main, as it is today.
 - The spike found one coverage gap unrelated to selection: the stateful lane never starts the
   real seat manager with `--hive-dir` (fault F4 was caught by neither lane). A follow-up bead
   can add one non-integration round-trip test.
+
+## Amendment 1 (proposed, 2026-12-10): test-level selection revisited — bh-i6gua
+
+**Status:** proposed, pending operator acceptance. · **Decision bead:** `bh-i6gua.10` ·
+**Spike epic:** `bh-i6gua` · **Evidence:**
+[S1 coverage-map shadow](../spikes/bh-i6gua.7-coverage-map-shadow.md),
+[S2 repo/host data readers](../spikes/bh-i6gua.8-repo-host-data-readers.md),
+[S3 change-class policy](../spikes/bh-i6gua.9-selection-change-classes.md).
+
+The Consequences section above named `bh-i6gua` as the place to revisit selection and listed
+three prerequisites. That spike epic has reported. The original NO-GO stands, and this amendment
+records two further verdicts.
+
+### NO-GO: coverage-map selection inside the stateful key
+
+No coverage-map selector is built, whether with our own coverage contexts or with
+pytest-testmon.
+
+- **Coverage did not catch the real failures.** With subprocess coverage on, the map sees lazy
+  imports, `importlib` targets and most child processes (not children started with a scrubbed
+  environment, seven of which run a separate python3.11 outside the venv). Even so, it missed all
+  seven real failing tests in the window and three of the six detected faults. Every miss was a
+  test that reads repository or host data, which an execution trace does not record (S1).
+- **Upkeep costs more than selection saves.** 61% of landings invalidate the whole map, and a
+  rebuild costs about 1.75× an uncovered full lane. Over the window:
+
+  | Item | Lane-wall seconds |
+  |---|---|
+  | Saving, coverage plus floor | about 17,000 |
+  | Saving, coverage alone (unsafe) | about 23,000 |
+  | Realistic upkeep | about 52,500 |
+  | Upkeep if every trigger change is instrumented in advance | about 122,000 |
+
+- **pytest-testmon fits no better.** It does not trace child processes (2.4.2), the lane's `-m`
+  turns its selection off unless forced (`--testmon-forceselect`), and it keeps its state in a
+  mutable database that the carry rules forbid.
+- **The only class worth considering is test-only changes.** S3 recommends that class alone,
+  and only in shadow, behind an enforced marker. It accounts for about 2.6% of lane time, and
+  selection would save about 90% of that share. It needs
+  no coverage map, so it is a separate later decision. This amendment does not adopt it.
+
+### GO: an enforced repo/host data-reader marker (prerequisite 1)
+
+The marker is adopted as a standalone hermeticity improvement. It fills prerequisite 1 for any
+future selection. It does not adopt selection.
+
+- **Why:** an audit hook finds the tests that read the checkout as data mechanically, in one lane
+  run, for about 5% of lane wall. 177 modules (1,433 tests) genuinely read the checkout, and the
+  regex floor never matched 103 of them (S2).
+- **Binding conditions** (S2 verdict):
+  1. a fail-closed spawn rule;
+  2. fixture- and import-level attribution;
+  3. a static AST backstop for modules anchored on the repository root.
+- **Implementation order:**
+  1. the guard in report mode, plus the backstop;
+  2. fix the six hermeticity-leak sites and pin the working directory for product `git` and for
+     child `bh` processes (these are bugs, not data dependencies, and are never marked);
+  3. the initial `reads_repo` / `reads_host` declarations;
+  4. `enforce` in the stateful-lane recipe.
+- **Defaults:** `BH_DATA_READ_GUARD` defaults to `off`. `reads_host` is disclosure only and
+  never selects or fails a test.
+- **Where it is filed:** implementation molecule `bh-fx9t9o`, kickoff pending.
+
+### Unchanged
+
+- The full stateful lane stays required before submit and before main.
+- No selector, key, gate profile or Attested Green rule changes.
+- Prerequisites 2 and 3 in the Consequences section remain open for selection in general. S1
+  measured per-test coverage (the second option of prerequisite 2) and found it insufficient.
+  S3 rates prerequisite 2 as met for test-only changes by construction and not met for
+  Python-only changes, and treats prerequisite 3 as answered for test-only changes only under
+  the spawn rule.
+- Host-behaviour failures stay outside any marker. One such failure was a real red run in S3's
+  window, and only the full lane before main catches failures of that kind.
