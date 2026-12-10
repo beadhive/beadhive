@@ -41,7 +41,7 @@ import contextlib
 import contextvars
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -60,6 +60,8 @@ from beadhive_validation_broker import (
     Reservation,
     Usage,
 )
+
+from . import validation_records
 
 __all__ = [
     "GroupKey",
@@ -106,6 +108,10 @@ class KeyOutcome:
     rc: int | None
     wall_s: float = 0.0
     root: str | None = None
+    #: Submission to grant, in clock seconds; ``None`` for a key that was never admitted.
+    admission_wait_s: float | None = None
+    load_at_admission: dict | None = None
+    load_at_completion: dict | None = None
 
 
 @dataclass
@@ -115,6 +121,8 @@ class GroupResult:
     fallback: dict[str, str] = field(default_factory=dict)
     wall_s: float = 0.0
     stopped_after: str = ""
+    #: Command start to the first key's admission, in clock seconds; ``None`` if none was admitted.
+    first_admission_s: float | None = None
 
 
 class KeyWorkspace(Protocol):
@@ -123,8 +131,12 @@ class KeyWorkspace(Protocol):
     #: The execution root it lives in (``Grant.root``), or ``None`` for today's location.
     root: str | None
 
-    def execute(self, key: GroupKey, grant: Grant) -> int:
-        """Run ``key`` in the shared checkout with ``grant``'s environment; its exit code."""
+    def execute(
+        self, key: GroupKey, grant: Grant, admission: Mapping[str, object] | None = None
+    ) -> int:
+        """Run ``key`` in the shared checkout with ``grant``'s environment; its exit code.
+
+        ``admission`` carries the key's admission wait and load, for its run record."""
         ...
 
 
@@ -213,6 +225,7 @@ def run_group(
     clock: Clock = time.monotonic,
     warn: Callable[[str], None] = lambda _message: None,
     laggard_first: bool = True,
+    load: Callable[[], dict | None] = validation_records.load_snapshot,
 ) -> GroupResult:
     """Run ``keys`` concurrently as gate ``group``; see the module docstring for the policy.
 
@@ -223,6 +236,7 @@ def run_group(
     result = GroupResult()
     shared = _Shared(workspace)
     handles: dict[str, JobHandle] = {}
+    submitted_at: dict[str, float] = {}
     errors: list[BaseException] = []
     outcome_lock = threading.Lock()
 
@@ -269,6 +283,7 @@ def run_group(
             continue
         try:
             handles[key.name] = broker.submit(_spec(key, group, priority, owner))
+            submitted_at[key.name] = clock()
         except GrantRefused as exc:
             fall_back(key.name, f"refused by the local engine: {exc}")
         except Exception as exc:  # noqa: BLE001 - an engine error: nothing more starts here
@@ -288,6 +303,16 @@ def run_group(
             trip(f"the local engine failed ({type(exc).__name__}: {exc})")
             fall_back(key.name, shared.tripped)
             return
+        admitted_at = clock()
+        admission_wait = admitted_at - submitted_at.get(key.name, admitted_at)
+        admission = {
+            "wait_seconds": admission_wait,
+            "command_wait_seconds": admitted_at - started,
+            "load_at_admission": load(),
+        }
+        with outcome_lock:
+            if result.first_admission_s is None:
+                result.first_admission_s = admitted_at - started
         space = None
         why_not = shared.refusal()
         if not why_not:
@@ -308,14 +333,24 @@ def run_group(
         began = clock()
         rc, completed = 1, False
         try:
-            rc = space.execute(key, grant)
+            rc = space.execute(key, grant, admission)
             completed = True
         finally:
             wall = clock() - began
             if completed and fail_fast and key.blocks(rc):
                 stop_after(key.name)  # before the lease is released, so no queued key slips in
             _quietly(lambda: broker.report(handle, Outcome(rc), Usage(wall_s=wall)))
-        finish(KeyOutcome(key.name, rc, wall, grant.root))
+        finish(
+            KeyOutcome(
+                key.name,
+                rc,
+                wall,
+                grant.root,
+                admission_wait_s=admission_wait,
+                load_at_admission=admission["load_at_admission"],
+                load_at_completion=load(),
+            )
+        )
 
     threads = []
     with shared.stack:
@@ -353,16 +388,33 @@ def _run_recording(
         errors.append(exc)
 
 
+def _load_text(load: dict | None) -> str:
+    return f"{load['load1']}/{load['load5']}" if load else "n/a"
+
+
 def summary_lines(result: GroupResult, engine: str = "local") -> Iterator[str]:
     """The group's wall-time report: per-key walls (slowest first) and the group wall."""
     ran = [o for o in result.outcomes.values() if o.rc is not None]
     total = sum(o.wall_s for o in ran)
+    first = result.first_admission_s
+    admitted = f", first admission after {first:.3f}s" if first is not None else ""
     yield (
         f"  side-by-side group ({engine} engine): {len(ran)} key(s), group wall "
-        f"{result.wall_s:.3f}s, sum of key walls {total:.3f}s"
+        f"{result.wall_s:.3f}s, sum of key walls {total:.3f}s{admitted}"
     )
     for outcome in sorted(ran, key=lambda o: -o.wall_s):
         where = f" on {outcome.root}" if outcome.root else ""
-        yield f"    {outcome.name}: {outcome.wall_s:.3f}s{where}"
+        waited = (
+            f", admission wait {outcome.admission_wait_s:.3f}s"
+            if outcome.admission_wait_s is not None
+            else ""
+        )
+        loads = (
+            f", load 1m/5m {_load_text(outcome.load_at_admission)} -> "
+            f"{_load_text(outcome.load_at_completion)}"
+            if outcome.load_at_admission or outcome.load_at_completion
+            else ""
+        )
+        yield f"    {outcome.name}: {outcome.wall_s:.3f}s{where}{waited}{loads}"
     for name, reason in result.fallback.items():
         yield f"    {name}: not run side by side ({reason}) — sequential slots path"

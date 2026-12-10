@@ -16,7 +16,7 @@ from pathlib import Path
 import platformdirs
 import typer
 
-from . import otel, validation_memory
+from . import otel, validation_memory, validation_records
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,13 @@ class Permit:
     queue_seconds: float
     # The MemAvailable admission-floor record (bh-jg7fy); None only for hand-built permits.
     memory: dict | None = None
+    #: The 1- and 5-minute host load average when the permit was granted.
+    load: dict | None = None
+
+    @property
+    def wait_seconds(self) -> float:
+        """Queue wait plus any memory-floor wait: command start to admission."""
+        return self.queue_seconds + float((self.memory or {}).get("wait_seconds") or 0.0)
 
 
 def _admit_memory(cfg: dict) -> dict:
@@ -316,7 +323,7 @@ def host_slot(cfg: dict, entry=None, *, phase: str = "validation", root: Path | 
     warn_if_expiring()  # before the gate starts, so a long gate is not fenced mid-run
     slots = configured_slots(cfg, entry)
     if slots == 0:
-        permit = Permit(-1, 0.0, _admit_memory(cfg))
+        permit = Permit(-1, 0.0, _admit_memory(cfg), validation_records.load_snapshot())
         otel.record_validation_queue_wait(0.0, _attributes(entry, phase))
         otel.count_validation_admitted(_attributes(entry, phase))
         typer.echo("  → validation admission disabled; executing without a host slot")
@@ -336,7 +343,9 @@ def host_slot(cfg: dict, entry=None, *, phase: str = "validation", root: Path | 
                 continue
             try:
                 queue_seconds = time.monotonic() - started
-                permit = Permit(index, queue_seconds, _admit_memory(cfg))
+                permit = Permit(
+                    index, queue_seconds, _admit_memory(cfg), validation_records.load_snapshot()
+                )
                 attrs = _attributes(entry, phase)
                 otel.record_validation_queue_wait(permit.queue_seconds, attrs)
                 otel.count_validation_admitted(attrs)

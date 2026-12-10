@@ -330,6 +330,7 @@ work promote|bead:string:r,as_:string:o,hive:string:o
 work readiness|molecule:string:r,hive:string:o,as_json:boolean:o
 work ready|hive:string:o
 work refine|bead:string:r,plan:string:o,autosquash:boolean:o,since:string:o,dry_run:boolean:o,hive:string:o
+work refresh|epic:string:r,as_:string:o,hive:string:o
 work reject|bead:string:r,reason:string:r,as_:string:o,hive:string:o
 work reroute|bead:string:r,to:string:o,super_:string:o,as_:string:o,hive:string:o
 work resume|bead:string:r,as_:string:o,hive:string:o

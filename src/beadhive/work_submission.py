@@ -26,6 +26,8 @@ def impl_check(api, bead, hive):
 
 
 def _impl_check_unadmitted(api, bead, hive, *, permit=None):
+    from . import worktree_verify
+
     api.otel.set_bead(bead)
     cfg = api.config.load()
     entry, main, target, _branch = api.worktree.locate(cfg, hive, bead)
@@ -133,15 +135,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
         command=cmd,
         owner_start=api.worktree._pid_start(api.os.getpid()),
         artifact_root_config=artifact_root_config,
-        admission=(
-            {
-                "slot": permit.slot,
-                "queue_seconds": permit.queue_seconds,
-                "memory": getattr(permit, "memory", None),
-            }
-            if permit is not None
-            else None
-        ),
+        admission=worktree_verify._permit_record(permit),
     )
     try:
         api.worktree.run_init(cfg, entry, target, verify_only=True)
@@ -211,7 +205,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
             )
         missing = api.missing_binary(res)
         if run_record is not None:
-            api.validation_records.finish_run(
+            finished = api.validation_records.finish_run(
                 main,
                 run_record["run_id"],
                 exit_code=rc,
@@ -221,6 +215,8 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
                 ),
                 protocol=api.validation_records.read_protocol(protocol_path),
             )
+            if finished is not None and (line := api.validation_records.admission_line(finished)):
+                api.typer.echo(line)
             if rc != 0 or not clean_sha:
                 api.validation_records.record_use(
                     main,
@@ -499,7 +495,9 @@ def impl__guard_submit_ready(api, entry, target, branch, bead, cfg, data=None):
         if not policy["valid"]:
             api.typer.echo(
                 "✗ epic history topology is not fully attributable to reviewed direct-child "
-                "integrations:\n  " + "\n  ".join(policy["errors"]),
+                "integrations:\n  "
+                + "\n  ".join(policy["errors"])
+                + api.work_logic.spine_refresh_hint(bead, policy["errors"]),
                 err=True,
             )
             raise api.typer.Exit(1)
@@ -620,6 +618,11 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
     selective = getattr(api, "selective_validation", None)
     if selective is not None and selective.configured(cfg, entry):
         base = api.worktree.measuring_base(cfg, entry, bead, fork_of=branch)
+        from .validation_key_runner import CheckoutKeyRunner
+
+        # The same group-capable runner check and finish hand the evaluator (bh-dub6mf): under
+        # engine local the pending keys run side by side within the broker's CPU / Dolt budget,
+        # so submit pays its longest key, not their sum. Calling it is the old per-key lambda.
         rc = selective.run(
             entry,
             cfg,
@@ -628,8 +631,8 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
             phase="submit",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, branch)),
-            runner=lambda key_cmd: api.worktree.clean_checkout(
-                entry, branch, key_cmd, reuse=True, bead=bead, phase="submit"
+            runner=CheckoutKeyRunner(
+                api.worktree, entry, branch, cfg=cfg, reuse=True, bead=bead, phase="submit"
             ),
         )
     else:

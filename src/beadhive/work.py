@@ -1628,21 +1628,10 @@ def _merge_molecule(cfg, epic, hive, override_reason="", override_actor=""):
     )
 
 
-def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
-    """Dispatcher entrypoint: take the seat on a kicked-off epic. Epic-only alias of `claim` —
-    guards the bead is an epic, planning-approved (`bh plan approve`), and that you act as a
-    dispatcher (`--as disp/<name>`); provisions the dispatcher seat worktree on the container
-    branch `wt/bead/epic/<epic>` (forked off `integration_base` — main for a top-level epic, the
-    workstream for a nested one), stamps it with your `disp/<name>` identity, and marks the epic
-    in_progress. This is the same `ensure()` op as a developer seat, differing only in the `<type>`
-    segment + identity — so opening the container and attaching the seat worktree are one step
-    (the retired `ensure_integration_branch`). Child beads assigned afterward fork off the
-    container; `finish` lands it and tears the seat down."""
-    otel.set_bead(epic)  # stamp ws.bead/ws.epic on this verb span
-    _refuse_public("start", epic)
-    cfg = config.load()
-    entry, main, _target, _branch = worktree.locate(cfg, hive, epic, kind="epic")
-    actor = identity.resolve_actor(as_, config.work_identity(cfg, entry)["name"] or "")
+def _guard_dispatcher_epic(epic, main, actor, *, verb) -> dict:
+    """The dispatcher-seat guards `start` and `refresh` share: the bead is an open epic,
+    `kickoff=approved`, not another actor's, and `actor` is a dispatcher. Returns the `bd show`
+    data; refuses (exit 1) with the start-style message otherwise."""
     data = bd.show(epic, main)
     _guard_open(data, epic)
     if not _is_epic(data):
@@ -1658,7 +1647,26 @@ def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
         )
         raise typer.Exit(1)
     _guard_not_other(data, actor, epic)
-    _guard_seat(data, actor, epic, verb="started by")
+    _guard_seat(data, actor, epic, verb=verb)
+    return data
+
+
+def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
+    """Dispatcher entrypoint: take the seat on a kicked-off epic. Epic-only alias of `claim` —
+    guards the bead is an epic, planning-approved (`bh plan approve`), and that you act as a
+    dispatcher (`--as disp/<name>`); provisions the dispatcher seat worktree on the container
+    branch `wt/bead/epic/<epic>` (forked off `integration_base` — main for a top-level epic, the
+    workstream for a nested one), stamps it with your `disp/<name>` identity, and marks the epic
+    in_progress. This is the same `ensure()` op as a developer seat, differing only in the `<type>`
+    segment + identity — so opening the container and attaching the seat worktree are one step
+    (the retired `ensure_integration_branch`). Child beads assigned afterward fork off the
+    container; `finish` lands it and tears the seat down."""
+    otel.set_bead(epic)  # stamp ws.bead/ws.epic on this verb span
+    _refuse_public("start", epic)
+    cfg = config.load()
+    entry, main, _target, _branch = worktree.locate(cfg, hive, epic, kind="epic")
+    actor = identity.resolve_actor(as_, config.work_identity(cfg, entry)["name"] or "")
+    data = _guard_dispatcher_epic(epic, main, actor, verb="started by")
     _guard_conventions(cfg, data, epic, main, action="dispatch")
     entry, target, branch = worktree.ensure(cfg, hive, bead=epic, kind="epic")
     _stamp(cfg, entry, target, actor)
@@ -1674,6 +1682,66 @@ def start(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
     # the started milestone (bh-dev42) for reports tracking the epic: free unless opted in,
     # never fails the start, and keyed on the epic so re-starting it drafts nothing new
     work_intake.on_work_claimed(cfg, entry, Path(main), [epic], actor, hive)
+
+
+def refresh(epic: str = _BEAD, as_: str = _AS, hive: str = _HIVE):
+    """Dispatcher: refresh the epic container `wt/bead/epic/<epic>` from its integration base
+    without dispatching a child. Same guards as `start`; same refresh as the one
+    `assign` / `claim` perform (the hand-made-refresh guard, the shared-integration source, the
+    local-vs-tracking divergence check, the canonical `chore(merge): refresh <container> from
+    <upstream>` bubble). Unlike assign/claim it never proceeds stale: a conflicting merge is
+    aborted (seat left clean) and refused with the conflicted paths. A container that already
+    holds the base tip only through a reviewed child's merge gets the canonical bubble finish
+    needs, built over the container's own tree."""
+    otel.set_bead(epic)  # stamp ws.bead/ws.epic on this verb span
+    _refuse_public("refresh", epic)
+    cfg = config.load()
+    entry, main, _target, _branch = worktree.locate(cfg, hive, epic, kind="epic")
+    actor = identity.resolve_actor(as_, config.work_identity(cfg, entry)["name"] or "")
+    _guard_dispatcher_epic(epic, main, actor, verb="refreshed by")
+    entry, container, upstream, outcome = work_logic.refresh_epic_container(
+        cfg, hive, epic, action="refresh the container", warn=False
+    )
+    if outcome.status == "refreshed":
+        return
+    if outcome.status == "conflict":
+        paths = "".join(f"\n    {path}" for path in outcome.conflicts) or "\n    (none reported)"
+        typer.echo(
+            f"✗ refreshing {container} from {upstream} CONFLICTS — merge aborted, seat left "
+            f"clean, container unchanged. Conflicted paths:{paths}\n"
+            "  Resolve them in a reviewed reconcile child that absorbs the integration base "
+            "(regenerate generated files with their scripts), land it, then run "
+            f"`{config.BINARY_ALIAS} work refresh {epic}`; do not merge upstream into the "
+            "container by hand.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if outcome.status != "up-to-date":
+        typer.echo(f"✗ not refreshed: {outcome.detail}", err=True)
+        raise typer.Exit(1)
+    verdict, errors = work_logic.refresh_spine_verdict(
+        entry, container, upstream, outcome.merge_ref
+    )
+    if verdict == "current":
+        typer.echo(f"✓ container {container} is up to date with {upstream} — nothing to refresh")
+        return
+    if verdict == "broken":
+        typer.echo(
+            f"✗ {container} already contains {upstream}, but its first-parent spine is not one "
+            "a refresh can repair:\n  " + "\n  ".join(errors),
+            err=True,
+        )
+        raise typer.Exit(1)
+    try:
+        bubble = worktree.record_absorbed_refresh(entry, container, upstream, outcome.merge_ref)
+    except ValueError as exc:
+        typer.echo(f"✗ not refreshed: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"✓ refreshed container {container} from {upstream}: it already contained the "
+        f"{upstream} tip through a reviewed child's merge, so recorded the canonical refresh "
+        f"bubble {bubble[:8]} over the container's own tree (no content change)"
+    )
 
 
 def finish(
@@ -2149,6 +2217,7 @@ CLI_HANDLERS = {
     "work.approve": approve,
     "work.bounce": bounce,
     "work.start": start,
+    "work.refresh": refresh,
     "work.finish": finish,
     "work.land": land,
     "work.merge": merge,
@@ -2226,6 +2295,7 @@ submit = _CLI_CALLBACKS["work.submit"]
 approve = _CLI_CALLBACKS["work.approve"]
 bounce = _CLI_CALLBACKS["work.bounce"]
 start = _CLI_CALLBACKS["work.start"]
+refresh = _CLI_CALLBACKS["work.refresh"]
 finish = _CLI_CALLBACKS["work.finish"]
 land = _CLI_CALLBACKS["work.land"]
 merge = _CLI_CALLBACKS["work.merge"]
