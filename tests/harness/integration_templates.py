@@ -16,7 +16,9 @@ modules and is built once:
   (:func:`harness.shared_build.once_per_worker`): it is a live store with a running sql-server,
   so it cannot be shared across processes. It is shared, not copied, exactly as it was within a
   module before: every conformance case creates its own bead and reads only that bead and its
-  own gate.
+  own gate. It carries its own disposable ``bd serve`` (:class:`harness.bd_serve.ApiBdHive`,
+  bh-1q9kbi), started with it and stopped by pid at its close, so the hive's own bead CRUD takes
+  the Beads API route; the gate stays ``bd``.
 
 The signed-HQ ``_prepared_hqs`` pool lives with its builder in ``test_hq_authority_backend``.
 """
@@ -48,11 +50,12 @@ def intake_store_template(tmp_path_factory) -> Path:
 
 
 def shared_bd_hive(tmp_path_factory):
-    """This worker's scratch real-``bd`` conformance store, built on first use.
+    """This worker's scratch real-``bd`` conformance store and its ``bd serve``, built on first
+    use.
 
     The caller's session fixture closes it at session end (``BdHive.close`` is idempotent, so
     every consuming module's fixture may)."""
-    from beadhive.runtime.conformance import BdHive
+    from harness.bd_serve import ApiBdHive
     from harness.shared_build import once_per_worker
 
-    return once_per_worker(BD_HIVE, lambda: BdHive(tmp_path_factory.mktemp("bdhive")))
+    return once_per_worker(BD_HIVE, lambda: ApiBdHive(tmp_path_factory.mktemp("bdhive")))

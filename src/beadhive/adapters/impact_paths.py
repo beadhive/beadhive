@@ -95,6 +95,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_workspace_native_gate.py",
     ),
     "beadhive-beads-client": (
+        "tests/harness/bd_serve.py",  # the conformance bd_hive's disposable bd serve (bh-1q9kbi)
         "tests/test_bd_session_reads.py",
         "tests/test_bd_session_reads_real_service.py",
         "tests/test_beads_routing.py",
