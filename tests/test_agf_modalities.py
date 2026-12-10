@@ -115,8 +115,14 @@ def _profile_stage(label: str, stage: str):
 
 
 #: The matrix case that also runs on the CLI route (bh-9u3pu8): the agent seat's modality on a
-#: dependency chain, so assign/claim/submit/merge each see blocked and ready work through ``bd``.
-CLI_ROUTE_CASE = ("agent-local", "chain")
+#: dependency diamond, so assign/claim/submit/merge each see blocked and ready work through ``bd``.
+CLI_ROUTE_CASE = ("agent-local", "diamond")
+
+
+def test_cli_route_case_names_an_existing_modality_and_shape():
+    modality, shape = CLI_ROUTE_CASE
+    assert modality in MODALITIES
+    assert shape in SHAPES
 
 
 @pytest.mark.parametrize("shape_name", list(SHAPES))
