@@ -6,11 +6,13 @@ module fixtures of the integration lane were therefore rebuilt over and over (sp
 E6: ~494 worker-seconds). Each one here is acquired by a SESSION-scoped fixture in its consuming
 modules and is built once:
 
-* :func:`intake_store_template` -- the initialised intake store (``git init`` + embedded
-  ``bd init`` with the intake scope's operational prefix) that the six ``test_intake_*_int``
-  modules used to build separately. Built ONCE PER RUN across workers
-  (:func:`harness.shared_build.build_tree_once`); every test copies it (copy-on-acquire) and
-  never writes into it.
+* :func:`intake_store_template` -- the initialised intake store (``git init`` + ``bd init
+  --server`` with the intake scope's operational prefix) that the six ``test_intake_*_int``
+  modules used to build separately. Built ONCE PER RUN across workers and sealed (its server
+  stopped, its run-time files dropped: :func:`harness.server_store.server_template`); every test
+  copies it (copy-on-acquire) and never writes into it. A server-mode store since bh-9u3pu8, so
+  a copy runs its own ``dolt sql-server`` and, through :func:`intake_report_store`, its bead CRUD
+  takes the Beads API route over the copy's own disposable ``bd serve``.
 * :func:`shared_bd_hive` -- the real-``bd`` conformance store (:class:`BdHive`, server mode) that
   ``test_runtime_conformance`` and ``test_seat_manager_conformance`` share. Built ONCE PER WORKER
   (:func:`harness.shared_build.once_per_worker`): it is a live store with a running sql-server,
@@ -35,18 +37,37 @@ BD_HIVE = "conformance-bd-hive"
 
 def _build_intake_store(root: Path) -> None:
     from beadhive.testing.intake import SCOPE
-    from harness.beads import init_embedded
+    from harness.server_store import init_server
     from harness.world import git
 
     git("init", "-q", "-b", "main", cwd=root)
-    init_embedded(root, SCOPE.operational_prefix)
+    init_server(root, SCOPE.operational_prefix)
 
 
 def intake_store_template(tmp_path_factory) -> Path:
-    """The run-wide initialised intake store. Copy it (``shutil.copytree``); never write into it."""
-    from harness.shared_build import build_tree_once
+    """The run-wide initialised, sealed intake store (server mode). Copy it
+    (:meth:`harness.server_store.Stores.copy`); never write into it."""
+    from harness.server_store import server_template
 
-    return build_tree_once(tmp_path_factory, INTAKE_TEMPLATE, _build_intake_store)
+    return server_template(tmp_path_factory, INTAKE_TEMPLATE, _build_intake_store)
+
+
+def intake_report_store(store, routes, *, error_line):
+    """The product's default report store (``ApiReportStore``, ``work.beads.route: api``) over
+    ``store``'s (a :class:`harness.server_store.ServerStore`) own ``bd serve``, started on the
+    store's first API call. ``routes`` (``bd``'s named routes for the store, in its own-store
+    environment) carry what the service cannot (create, state dimensions, gates); ``error_line``
+    renders a failed ``bd`` result (the routes package's own ``err_line``)."""
+    from beadhive.adapters.intake import ApiReportStore
+    from beadhive.intake_beads import SessionReportApi
+    from beadhive.testing.intake import SCOPE
+
+    return ApiReportStore(
+        routes,
+        SCOPE,
+        api=lambda: SessionReportApi(store.serve().session),
+        error_line=error_line,
+    )
 
 
 def shared_bd_hive(tmp_path_factory):

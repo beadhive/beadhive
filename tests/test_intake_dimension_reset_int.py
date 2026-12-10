@@ -9,20 +9,28 @@ needs-info`` on a held, bound report, on a scratch store in ``tmp_path`` (never 
 from __future__ import annotations
 
 import json
-import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from beadhive.adapters.intake import BdReportStore
-from beadhive.testing.intake import SCOPE, draft
+from beadhive.testing.intake import draft
 from beadhive_bd_cli import CliRoutes, SubprocessBd, err_line
-from harness.beads import embedded_env, skip_if_no_bd
-from harness.integration_templates import intake_store_template
+from harness.beads import own_store_env, skip_if_no_bd
+from harness.integration_templates import intake_report_store, intake_store_template
+from harness.server_store import ServerStore, Stores, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
-_BD = SubprocessBd(timeout=120, env=embedded_env())
+
+@pytest.fixture
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
+
+
+_BD = SubprocessBd(timeout=120, env=own_store_env())
 _ACTOR = "dev/test"
 _WALK = ("untriaged", "needs-info", "untriaged", "needs-info", "untriaged")
 
@@ -34,10 +42,9 @@ def template(tmp_path_factory) -> Path:
 
 
 @pytest.fixture
-def scratch(template: Path, tmp_path: Path) -> Path:
-    target = tmp_path / "store"
-    shutil.copytree(template, target)
-    return target
+def server(template: Path, server_stores) -> ServerStore:
+    """A fresh server-mode copy of the template (bh-9u3pu8)."""
+    return server_stores.copy(template)
 
 
 def _labels(scratch: Path, bead: str) -> list[str]:
@@ -78,11 +85,12 @@ def _transitions(scratch: Path, bead: str) -> list[tuple[str, str]]:
     return [(str(r["title"]), str(r["description"]).splitlines()[0]) for r in rows]
 
 
-def test_intake_walks_untriaged_needs_info_untriaged_twice_on_a_held_report(scratch) -> None:
+def test_intake_walks_untriaged_needs_info_untriaged_twice_on_a_held_report(server) -> None:
     """bd 1.3.0: ``set-state intake=<v>`` replaces the one ``intake:`` label, writes a distinct
     event bead and Dolt commit per call (a repeat of the same transition included), and leaves
     ``bd ready`` and the intake-hold gate exactly as they were."""
-    store = BdReportStore(CliRoutes(_BD, scratch), SCOPE, error_line=err_line)
+    scratch = server.path
+    store = intake_report_store(server, CliRoutes(_BD, scratch), error_line=err_line)
     work = store.create(draft("work"))
     report = store.create(draft(bound=True))  # born held: an open intake-hold gate blocks it
     (hold,) = store.holds()
@@ -113,10 +121,11 @@ def test_intake_walks_untriaged_needs_info_untriaged_twice_on_a_held_report(scra
     ]
 
 
-def test_a_report_that_came_back_to_untriaged_is_still_closed_through_the_hold(scratch) -> None:
+def test_a_report_that_came_back_to_untriaged_is_still_closed_through_the_hold(server) -> None:
     """The reset leaves the report's lifetime hold intact: ReportStore.close still force-closes it
     first and resolves the hold after, with the event beads under it already closed."""
-    store = BdReportStore(CliRoutes(_BD, scratch), SCOPE, error_line=err_line)
+    scratch = server.path
+    store = intake_report_store(server, CliRoutes(_BD, scratch), error_line=err_line)
     report = store.create(draft(bound=True))
     for value in _WALK:
         store.set_state(report, "intake", value, reason=value, actor=_ACTOR)

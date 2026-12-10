@@ -1,4 +1,4 @@
-"""Integration: the bd StoreLoader over a REAL ``bd`` store (embedded Dolt in ``tmp_path``).
+"""Integration: the bd StoreLoader over a REAL ``bd`` store (server mode, in ``tmp_path``).
 
 Proves what the unit suite's FakeBd assumes about bd 1.3.0: ``bd import`` honors the supplied
 ``created_at`` / ``closed_at`` and dependency / comment ``created_at``; ``metadata.bdlg`` survives
@@ -10,6 +10,7 @@ Marked ``integration``; self-skips without ``bd`` on PATH. Nothing here touches 
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -17,11 +18,19 @@ import pytest
 import beadlog
 from beadhive import backfill_bd, bd
 from beadhive.backfill_bd import BdCliPort, BdStoreLoader, stamp_labels
-from harness.beads import _SHARED_SERVER_ENV, bd_json, init_embedded, skip_if_no_bd
+from harness.beads import _SHARED_SERVER_ENV, bd_json, skip_if_no_bd
 from harness.beads import bd as run_bd
-from harness.world import git
+from harness.server_store import Stores, store_template, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
+
+
+@pytest.fixture
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
+
 
 GROUP = "urn:uuid:00000000-0000-4000-8000-0000000000b9"
 IDENT = ("github", "agentguides", "infra")
@@ -29,7 +38,9 @@ TRIPLET = ("provider:github", "org:agentguides", "repo:infra")
 
 
 @pytest.fixture
-def hive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def hive(
+    tmp_path: Path, tmp_path_factory, server_stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> Path:
     for key in _SHARED_SERVER_ENV:
         monkeypatch.delenv(key, raising=False)
     config = tmp_path / "config.yaml"
@@ -38,11 +49,9 @@ def hive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("BH_CONFIG", str(config))
     monkeypatch.setattr(bd, "workspace_identity", lambda cwd=None: IDENT)
     monkeypatch.setattr(backfill_bd, "workspace_identity", lambda cwd=None: IDENT)
-    root = tmp_path / "hive"
-    root.mkdir()
-    git("init", "-q", "-b", "main", cwd=root)
-    init_embedded(root, "ag-infra")
-    return root
+    # a copy of the run-wide sealed server-mode store (git repo + ``bd init --server``), bh-9u3pu8
+    template = store_template(tmp_path_factory, "ag-infra", git_repo=True)
+    return server_stores.copy_to(template, tmp_path / "hive").path
 
 
 def _mint(kind: str, iid: str, data: dict, at: str | None, **kw) -> beadlog.BeadEvent:

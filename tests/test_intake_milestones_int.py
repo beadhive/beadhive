@@ -1,7 +1,8 @@
 """Integration: the merge and release milestones against a REAL ``bd`` store (I10 acceptance).
 
 Pins what the design relies on from bd 1.3.0, through the product's own seams
-(``MilestoneService`` over ``BdReportStore``):
+(``MilestoneService`` over the default ``ApiReportStore``: the Beads API over the store's own
+``bd serve``, ``bd`` for what the service cannot serve; a server-mode store, bh-9u3pu8):
 
 * a merge sets ``delivery:merged`` on every report that tracks the work, OPEN or CLOSED (a
   ``set-state`` and a metadata document write on a closed bead are accepted), and records the
@@ -16,12 +17,11 @@ Marked ``integration``; self-skips without ``bd`` on PATH. Every store lives in 
 
 from __future__ import annotations
 
-import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from beadhive.adapters.intake import BdReportStore
 from beadhive.modules.intake.application import MilestoneService
 from beadhive.modules.intake.domain import (
     CompletionPolicy,
@@ -44,12 +44,21 @@ from beadhive.testing.intake import (
     draft,
 )
 from beadhive_bd_cli import CliRoutes, SubprocessBd, err_line
-from harness.beads import embedded_env, skip_if_no_bd
-from harness.integration_templates import intake_store_template
+from harness.beads import own_store_env, skip_if_no_bd
+from harness.integration_templates import intake_report_store, intake_store_template
+from harness.server_store import ServerStore, Stores, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
-_BD = SubprocessBd(timeout=120, env=embedded_env())
+
+@pytest.fixture
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
+
+
+_BD = SubprocessBd(timeout=120, env=own_store_env())
 ACTOR = "merger/test"
 MERGE_SHA = "a" * 40
 RELEASE_SHA = "b" * 40
@@ -62,16 +71,15 @@ def template(tmp_path_factory) -> Path:
 
 
 @pytest.fixture
-def scratch(template: Path, tmp_path: Path) -> Path:
-    target = tmp_path / "store"
-    shutil.copytree(template, target)
-    return target
+def scratch(template: Path, server_stores) -> ServerStore:
+    """A fresh copy of the template with its own server (and, on first API use, ``bd serve``)."""
+    return server_stores.copy(template)
 
 
 class Rig:
-    def __init__(self, scratch: Path, *, outbox: bool, milestones: MilestonePolicy) -> None:
-        self.routes = CliRoutes(_BD, scratch)
-        self.store = BdReportStore(self.routes, SCOPE, error_line=err_line)
+    def __init__(self, scratch: ServerStore, *, outbox: bool, milestones: MilestonePolicy) -> None:
+        self.routes = CliRoutes(_BD, scratch.path)
+        self.store = intake_report_store(scratch, self.routes, error_line=err_line)
         self.verifier = FakeReleaseVerifier(
             tags={"v1.0.0": RELEASE_SHA}, contained={RELEASE_SHA: frozenset({MERGE_SHA})}
         )

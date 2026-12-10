@@ -1,6 +1,7 @@
 """Integration: ``bh backfill commits|docs|planning`` applied to a REAL scratch ``bd`` store.
 
-An embedded bd store in ``tmp_path`` (never a live hive) is the target of the real
+A server-mode bd store in ``tmp_path`` (never a live hive; a copy of one run-wide template,
+bh-9u3pu8) is the target of the real
 :class:`BdCliPort`; git is a ``git init`` repository beside it. Proves what ``FakeBd`` assumes of
 bd 1.3.0 for these passes: ``metadata.git.commits`` and ``external_ref`` round-trip so the
 post-apply projection matches and a second run plans nothing, created planning beads and a later
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +25,20 @@ from typer.testing import CliRunner
 import beadlog
 from beadhive import backfill_bd, backfill_cli, bd, cli
 from beadhive.backfill_bd import BdCliPort, BdStoreLoader, stamp_labels
-from harness.beads import _SHARED_SERVER_ENV, bd_json, init_embedded, skip_if_no_bd
+from harness.beads import _SHARED_SERVER_ENV, bd_json, skip_if_no_bd
 from harness.beads import bd as run_bd
+from harness.server_store import Stores, store_template, stores
 from harness.world import git
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
+
+
+@pytest.fixture
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
+
 
 ENV = {"COLUMNS": "120", "BH_SKIP_SETUP_CHECK": "1", "NO_COLOR": "1"}
 IDENT = ("github", "agentguides", "infra")
@@ -41,7 +52,9 @@ WHEN = "2026-09-01T10:00:00+00:00"
 
 
 @pytest.fixture
-def hive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def hive(
+    tmp_path: Path, tmp_path_factory, server_stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> Path:
     for key in _SHARED_SERVER_ENV:
         monkeypatch.delenv(key, raising=False)
     config = tmp_path / "config.yaml"
@@ -50,13 +63,12 @@ def hive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("BH_CONFIG", str(config))
     monkeypatch.setattr(bd, "workspace_identity", lambda cwd=None: IDENT)
     monkeypatch.setattr(backfill_bd, "workspace_identity", lambda cwd=None: IDENT)
-    root = tmp_path / "hive"
-    root.mkdir()
-    git("init", "-q", "-b", "main", cwd=root)
+    # a copy of the run-wide sealed server-mode store (git repo + ``bd init --server``), bh-9u3pu8
+    template = store_template(tmp_path_factory, "ag-infra", git_repo=True)
+    root = server_stores.copy_to(template, tmp_path / "hive").path
     git("config", "user.email", "t@example.com", cwd=root)
     git("config", "user.name", "T", cwd=root)
     git("config", "commit.gpgsign", "false", cwd=root)
-    init_embedded(root, "ag-infra")
     group = backfill_cli.hive_group(ENTRY, root)
     monkeypatch.setattr(backfill_cli, "_target", lambda hive: (root, group))
     monkeypatch.setattr(backfill_cli, "hive_prefix", lambda hive: ENTRY["prefix"])

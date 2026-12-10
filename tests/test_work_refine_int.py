@@ -1,7 +1,8 @@
 """Integration self-checks for `ws work show` / `ws work refine` on real git.
 
 Builds a noisy bead branch via the AGF harness and drives the real verbs. show/refine touch
-no bd, but the hive builder embeds bd, so we keep the integration marker + skip-if-no-bd.
+no bd, so the hive has no Beads store at all (``beads_store=False``, bh-9u3pu8): a bd call here
+would fail loudly rather than be paid for. Real git worktrees and signing keep it integration.
 """
 
 from __future__ import annotations
@@ -12,11 +13,16 @@ import pytest
 import typer
 
 from beadhive import config, work, worktree
-from harness.beads import skip_if_no_bd
 from harness.hive import make_hive
 from harness.noisy import author_date, branches, commit, make_noisy_branch, provision
 
-pytestmark = [pytest.mark.integration, skip_if_no_bd]
+pytestmark = [pytest.mark.integration]
+
+
+def git_only_hive(world):
+    """A hive with no Beads store: show/refine are pure git."""
+    return make_hive(world, beads_store=False)
+
 
 _BEAD = "mr-noisy"
 
@@ -37,7 +43,7 @@ def _backup_of(hive, branch):
 
 
 def test_show_json_reports_count_and_flags(world, capsys):
-    hive = make_hive(world)
+    hive = git_only_hive(world)
     make_noisy_branch(hive)
     capsys.readouterr()
     work.show(bead=_BEAD, view=["log"], json_out=True, hive=hive.repo)
@@ -53,7 +59,7 @@ def test_show_json_reports_count_and_flags(world, capsys):
 
 
 def test_show_sig_view_runs(world, capsys):
-    hive = make_hive(world)
+    hive = git_only_hive(world)
     make_noisy_branch(hive)
     capsys.readouterr()
     work.show(bead=_BEAD, view=["sig"], json_out=False, hive=hive.repo)
@@ -66,7 +72,7 @@ def test_show_sig_view_runs(world, capsys):
 
 
 def test_refine_plan_byte_identical_and_retains_dates(world):
-    hive = make_hive(world)
+    hive = git_only_hive(world)
     n = make_noisy_branch(hive)
     entry, target, branch = _locate(hive)
     core_date = author_date(target, n.shas["core"])
@@ -96,7 +102,7 @@ def test_refine_plan_byte_identical_and_retains_dates(world):
 
 
 def test_refine_dry_run_changes_nothing(world, capsys):
-    hive = make_hive(world)
+    hive = git_only_hive(world)
     n = make_noisy_branch(hive)
     entry, target, branch = _locate(hive)
     tip_before = worktree.head_sha(target)
@@ -119,7 +125,7 @@ def test_refine_dry_run_changes_nothing(world, capsys):
 
 
 def test_refine_autosquash_folds_marker_and_keeps_date(world):
-    hive = make_hive(world)
+    hive = git_only_hive(world)
     n = make_noisy_branch(hive)
     entry, target, branch = _locate(hive)
     core_date = author_date(target, n.shas["core"])
@@ -136,7 +142,7 @@ def test_refine_autosquash_folds_marker_and_keeps_date(world):
 
 
 def test_refine_autosquash_noop_mints_no_second_backup(world, capsys):
-    hive = make_hive(world)
+    hive = git_only_hive(world)
     make_noisy_branch(hive)
     _entry, _target, branch = _locate(hive)
 
@@ -151,7 +157,7 @@ def test_refine_autosquash_noop_mints_no_second_backup(world, capsys):
 
 
 def test_successive_successful_refines_retain_only_latest_backup(world):
-    hive = make_hive(world)
+    hive = git_only_hive(world)
     make_noisy_branch(hive)
     _entry, target, branch = _locate(hive)
     work.refine(bead=_BEAD, plan="", autosquash=True, since="", dry_run=False, hive=hive.repo)
@@ -172,7 +178,7 @@ def test_successive_successful_refines_retain_only_latest_backup(world):
 
 
 def test_refine_conflict_aborts_and_restores(world):
-    hive = make_hive(world)
+    hive = git_only_hive(world)
     entry, target, branch, base = provision(hive, _BEAD)
     # Stacked edits to the same file; folding #3 into #1 (with #2 between) reorders into a
     # context that no longer exists → conflict.

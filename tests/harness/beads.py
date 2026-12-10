@@ -27,11 +27,13 @@ _SHARED_SERVER_ENV = frozenset(
 )
 
 
-def embedded_env() -> dict[str, str]:
-    """Environment for fixtures that intentionally model bd's embedded engine.
+def own_store_env() -> dict[str, str]:
+    """Environment for ``bd`` against a fixture's OWN store: embedded, or a server-mode store
+    whose ``dolt sql-server`` lives under its own ``.beads`` (``harness.server_store``).
 
     Strip every shared-server control so a fixture cannot accidentally inherit a caller's
-    deliberate shared-server setup or its endpoint.
+    deliberate shared-server setup or its endpoint: bd then uses the store's own server (or its
+    in-process engine), never the sandbox's shared-server target.
     """
     env = {key: value for key, value in os.environ.items() if key not in _SHARED_SERVER_ENV}
     # An explicit DOLT_ROOT_PATH (the per-test sandbox, or a test's own) wins; otherwise never
@@ -40,14 +42,24 @@ def embedded_env() -> dict[str, str]:
     return env
 
 
-def env_for_repo(repo: Path) -> dict[str, str]:
-    """Keep an embedded fixture embedded despite an available isolated server endpoint."""
+#: The fixtures that intentionally model bd's embedded engine use the same environment.
+embedded_env = own_store_env
+
+
+def owns_its_store(repo: Path) -> bool:
+    """Whether ``repo``'s store is the fixture's own: embedded, or server mode with its server's
+    data under ``.beads/dolt`` (``bd init --server``). A shared-server store keeps no data there."""
     metadata = repo / ".beads" / "metadata.json"
     try:
         mode = json.loads(metadata.read_text()).get("dolt_mode")
     except (OSError, json.JSONDecodeError):
         mode = None
-    return embedded_env() if mode == "embedded" else dict(os.environ)
+    return mode == "embedded" or (mode == "server" and (repo / ".beads" / "dolt").is_dir())
+
+
+def env_for_repo(repo: Path) -> dict[str, str]:
+    """Keep a fixture's own store its own despite an available isolated server endpoint."""
+    return own_store_env() if owns_its_store(repo) else dict(os.environ)
 
 
 def bd(*args, cwd: Path, check=True, capture=False, actor: str = "", timeout=None):
