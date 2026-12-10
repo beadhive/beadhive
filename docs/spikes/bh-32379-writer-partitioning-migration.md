@@ -5,7 +5,7 @@
 **Feeds decision on:** `bh-pr889` (the ADR, then `/bh:replan` from the outline in
 [Recommendation §6](#6-sequenced-implementation-outline-for-the-bh-pr889-replan))
 **Executable evidence:**
-[`tests/spikes/test_bh_32379_cutover_int.py`](../../tests/spikes/test_bh_32379_cutover_int.py)
+[`tests/spikes/bh_32379_cutover_int.py`](../../tests/spikes/bh_32379_cutover_int.py)
 (`integration` + `dolt_server`, 1 test, about 60 s at `-n0`)
 
 ## Question
@@ -89,7 +89,7 @@ product code, and it observed live HQ and services read-only.
      --json`, this bead's own claim record, the heartbeat unit and its script.
 
    ```sh
-   uv run pytest tests/spikes/test_bh_32379_cutover_int.py -n0 -q -p no:cacheprovider
+   uv run pytest tests/spikes/bh_32379_cutover_int.py -n0 -q -p no:cacheprovider
    # 1 passed in 59.5 s (load 3-7 on a 32-core host); a 46.7 s run of an earlier cut also passed
    ```
 

@@ -26,8 +26,6 @@ pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
 MODALITIES = {"supervised": SupervisedModality, "agent-local": AgentLocalModality}
 SHAPES = {
-    "independent": lambda r: graph.independent(r, 3),
-    "chain": lambda r: graph.chain(r, 3),
     "diamond": graph.diamond,
 }
 

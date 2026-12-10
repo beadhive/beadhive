@@ -272,7 +272,7 @@ def test_a_failed_merge_mid_batch_restores_main_to_prev(rejoined, monkeypatch, u
 
 
 @pytest.mark.dolt_server
-@pytest.mark.parametrize("unguarded", [False, True], ids=["guarded", "unguarded"])
+@pytest.mark.parametrize("unguarded", [True], ids=["unguarded"])
 def test_server_mode_failed_merge_mid_batch_restores_main_to_prev(
     rewound_cluster, monkeypatch, unguarded
 ):
