@@ -14,8 +14,6 @@
   "tests/contracts/test_state_capability_adapters.py": {"digest": "9a29ef92aa8b5f26fdd329ecface5a466276b9df874fcc2594f18217f4a3f838", "marks": [[]]},
   "tests/contracts/test_tracker_github_manifest_drift.py": {"digest": "384abdf00c2d0a796ce72d4c4d865264d593de9fbaa7383526daf4ace984b62b", "marks": [[], ["parametrize"]]},
   "tests/contracts/test_worktree_capability_compatibility.py": {"digest": "9c74bf6aeb7427cfd6ecbd5ce5d1717173430b2ed43069e045b68e799acf6819", "marks": [[]]},
-  "tests/spikes/test_bh_32379_cutover_int.py": {"digest": "d659e258e61be2af43b47be187920029b85adadc816973625adc6cb3d07bb0e2", "marks": [["dolt_server", "integration", "skipif"]]},
-  "tests/spikes/test_bh_u562_3_unified_host_transport.py": {"digest": "36456590ca0c59f056f68053769e7c726dc7954c533e42521d2bacb99de2934e", "marks": [["integration"], ["integration", "parametrize"]]},
   "tests/test_activity_publisher.py": {"digest": "f6872ac829b0d552027eebe7fbbc112d28cd9d0b2c68e7289d9d8ec6686f9b51", "marks": [[], ["parametrize"]]},
   "tests/test_adopt.py": {"digest": "31c6a9081e42b967921dfcd0ae656d937a58f939bf1e17530233bbbc713194ff", "marks": [[], ["parametrize"]]},
   "tests/test_agent_launch_profile.py": {"digest": "5431a4cb80bef7e277908d488cbd4ff6be4d90c34fd4cdeffebfce22678b3bc5", "marks": [[], ["parametrize"]]},

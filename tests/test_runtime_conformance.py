@@ -385,27 +385,52 @@ def test_default_hive_is_the_real_bd_store_and_a_bd_writer_is_no_go(tmp_path):
     assert verdict(results).startswith("NO-GO")
 
 
-def test_cli_entry_point_reports_pass(tmp_path):
+def _stub_run_conformance(monkeypatch, results):
+    seen: dict = {}
 
-    mod = tmp_path / "goodrt.py"
-    mod.write_text(
-        "from beadhive.localloop import LocalRuntime\n"
-        "def make(env):\n"
-        "    return LocalRuntime(seat_command=env.seat_command, terminate_grace=1.0,"
-        " envelope_grace=1.0)\n"
-    )
-    import os
+    def fake_run(factory, *, timeout, loop):
+        seen.update(factory=factory, timeout=timeout, loop=loop)
+        return results
 
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path), *sys.path]))
-    done = subprocess.run(
-        [sys.executable, "-m", "beadhive.runtime.conformance", "goodrt:make", "--timeout", "30"],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=tmp_path,
+    monkeypatch.setattr(runner, "run_conformance", fake_run)
+    return seen
+
+
+def test_cli_main_maps_an_all_pass_bd_run_to_pass_labels_go_and_exit_zero(
+    tmp_path, monkeypatch, capsys
+):
+    from beadhive.runtime.conformance import CheckResult
+
+    (tmp_path / "goodrt.py").write_text("def make(env):\n    return None\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    seen = _stub_run_conformance(
+        monkeypatch,
+        [CheckResult("a", True, hive_kind="bd"), CheckResult("b", True, hive_kind="bd")],
     )
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert "GO" in done.stdout
+
+    assert runner.main(["goodrt:make", "--timeout", "30"]) == 0
+
+    assert seen["factory"] is sys.modules["goodrt"].make
+    assert (seen["timeout"], seen["loop"]) == (30.0, False)
+    assert capsys.readouterr().out.splitlines() == [
+        "PASS a",
+        "PASS b",
+        "GO: the runtime passes the kit (Mode 1)",
+    ]
+
+
+def test_cli_main_maps_a_failed_check_to_fail_label_message_and_exit_one(monkeypatch, capsys):
+    from beadhive.runtime.conformance import CheckResult
+
+    monkeypatch.setattr(runner, "_load_factory", lambda spec: object())
+    failed = CheckResult("b", False, "boom", fix_class=GC_FIXABLE, hive_kind="bd")
+    _stub_run_conformance(monkeypatch, [CheckResult("a", True, hive_kind="bd"), failed])
+
+    assert runner.main(["x:y"]) == 1
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:3] == ["PASS a", "FAIL b", "     boom"]
+    assert lines[3] == verdict([failed])
 
 
 @pytest.mark.parametrize("status", ["done", "blocked", "handoff"])

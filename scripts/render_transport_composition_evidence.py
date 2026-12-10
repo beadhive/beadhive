@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Render live evidence for the installed transport composition roots."""
+"""Render live evidence for the installed transport composition roots.
+
+Every mode renders under a failing ``git`` (the evidence must never need a reachable git object)
+and validates the pinned fields of the document, so ``--check`` fails closed on either fault.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,10 @@ import argparse
 import ast
 import asyncio
 import json
+import os
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -35,6 +43,41 @@ REGISTRATION_OBSERVATION = {
     "mcp": "live FastMCP tools, resources, and resource templates",
     "operator-api": "live Starlette route table",
 }
+
+# Pinned fields of the evidence document, checked by ``validate_document``. They are literals on
+# purpose: a drifted value in ``document()`` must not also move the expectation it is checked by.
+PINNED_FORMAT_VERSION = 1
+PINNED_VALIDATION_CADENCE = "strict"
+PINNED_ARTIFACT_DRIFT_GATE = "just transport-artifact-check"
+PINNED_ROOT_SURFACES = frozenset({"cli", "gateway", "mcp", "operator-api"})
+PINNED_OPERATOR_API_EXCLUSIONS = ["OPTIONS *"]
+PINNED_OPERATOR_API_PROJECTION_DECLARATIONS = 16
+FAILING_GIT_EXIT = 99
+
+
+@contextmanager
+def failing_git() -> Iterator[None]:
+    """Run the body with every ``git`` invocation failing.
+
+    A shim that exits ``FAILING_GIT_EXIT`` shadows ``git`` on ``PATH``, and ``GIT_DIR`` names a
+    directory that does not exist, so a ``git`` reached by absolute path cannot find a repository
+    either. The environment is restored on exit.
+    """
+    saved = {name: os.environ.get(name) for name in ("PATH", "GIT_DIR")}
+    with tempfile.TemporaryDirectory(prefix="failing-git-") as shim_dir:
+        shim = Path(shim_dir) / "git"
+        shim.write_text(f"#!/bin/sh\nexit {FAILING_GIT_EXIT}\n", encoding="utf-8")
+        shim.chmod(0o755)
+        os.environ["PATH"] = os.pathsep.join(filter(None, (shim_dir, saved["PATH"])))
+        os.environ["GIT_DIR"] = str(Path(shim_dir) / "no-such-git-dir")
+        try:
+            yield
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 def _shape(source_root: Path, module: str) -> dict[str, Any]:
@@ -203,6 +246,83 @@ def _observed_registration_sets() -> dict[str, frozenset[str]]:
     }
 
 
+def validate_document(evidence: dict[str, Any]) -> None:
+    """Fail closed when the evidence drifts from its pinned fields."""
+
+    problems: list[str] = []
+
+    def expect(condition: bool, problem: str) -> None:
+        if not condition:
+            problems.append(problem)
+
+    expect(
+        evidence.get("format_version") == PINNED_FORMAT_VERSION,
+        f"format_version is {evidence.get('format_version')!r}, not {PINNED_FORMAT_VERSION!r}",
+    )
+    expect(
+        evidence.get("validation_cadence") == PINNED_VALIDATION_CADENCE,
+        f"validation_cadence is {evidence.get('validation_cadence')!r}, "
+        f"not {PINNED_VALIDATION_CADENCE!r}",
+    )
+    expect(
+        evidence.get("artifact_drift_gate") == PINNED_ARTIFACT_DRIFT_GATE,
+        f"artifact_drift_gate is {evidence.get('artifact_drift_gate')!r}, "
+        f"not {PINNED_ARTIFACT_DRIFT_GATE!r}",
+    )
+    roots = evidence.get("roots") or []
+    surfaces = [row.get("surface") for row in roots]
+    expect(
+        sorted(surfaces) == sorted(PINNED_ROOT_SURFACES),
+        f"root surfaces are {sorted(map(str, surfaces))}, not {sorted(PINNED_ROOT_SURFACES)}",
+    )
+    for row in roots:
+        surface = row.get("surface")
+        drift = row.get("registration_drift") or {}
+        comparison = drift.get("comparison") or {}
+        declared = drift.get("declared")
+        expect(
+            drift.get("matches") is True
+            and drift.get("delta") == 0
+            and drift.get("additions") == []
+            and drift.get("removals") == []
+            and declared == drift.get("observed")
+            and isinstance(declared, list)
+            and drift.get("declared_count") == drift.get("observed_count") == len(declared),
+            f"{surface}: registration drift does not match exactly",
+        )
+        exclusions = comparison.get("excluded_declarations")
+        count = comparison.get("projection_declaration_count")
+        if surface == "operator-api":
+            expect(
+                exclusions == PINNED_OPERATOR_API_EXCLUSIONS,
+                f"operator-api: excluded_declarations is {exclusions!r}, "
+                f"not {PINNED_OPERATOR_API_EXCLUSIONS!r}",
+            )
+            expect(
+                count == PINNED_OPERATOR_API_PROJECTION_DECLARATIONS,
+                f"operator-api: projection_declaration_count is {count!r}, "
+                f"not {PINNED_OPERATOR_API_PROJECTION_DECLARATIONS!r}",
+            )
+            expect(
+                "OpenAPI" in (comparison.get("exclusion_reason") or ""),
+                "operator-api: exclusion_reason does not name the OpenAPI contract extension",
+            )
+        else:
+            expect(exclusions == [], f"{surface}: excluded_declarations is {exclusions!r}, not []")
+            expect(
+                isinstance(declared, list) and count == len(declared),
+                f"{surface}: projection_declaration_count {count!r} is not the declared count",
+            )
+        expect(
+            (row.get("current_shape") or {}).get("cycle_member") is False,
+            f"{surface}: composition root is an import-cycle member",
+        )
+    if problems:
+        raise RuntimeError(
+            "transport composition evidence failed validation:\n  - " + "\n  - ".join(problems)
+        )
+
+
 def document() -> dict[str, Any]:
     current_source = ROOT / "src"
     declared = _declared_registration_sets()
@@ -227,7 +347,7 @@ def document() -> dict[str, Any]:
         )
     modules, edges, _dynamic = collect_imports(current_source)
     components, cyclic_edges = _cyclic_edges(modules, edges)
-    return {
+    evidence = {
         "format_version": 1,
         "bead": "bh-3qkmk.5",
         "validation_cadence": "strict",
@@ -263,6 +383,8 @@ def document() -> dict[str, Any]:
         "artifact_drift_gate": "just transport-artifact-check",
         "full_gate": "bh work check bh-3qkmk.5",
     }
+    validate_document(evidence)
+    return evidence
 
 
 def render() -> str:
@@ -271,13 +393,19 @@ def render() -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="render and validate the live evidence under a failing git; write nothing",
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
-    rendered = render()
+    with failing_git():
+        rendered = render()
     if args.check:
-        # ``document()`` performs the live semantic validation. Runtime reports are optional
-        # diagnostics, so check mode does not depend on a stored generated artifact.
+        # ``document()`` performs the live semantic validation (registration drift plus the
+        # pinned fields) and ``failing_git`` proves it needs no git object. Runtime reports are
+        # optional diagnostics, so check mode does not depend on a stored generated artifact.
         return 0
     if args.output is None:
         print(rendered, end="")
