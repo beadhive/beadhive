@@ -1,12 +1,18 @@
-"""Integration: ``BdReportStore`` over a REAL ``bd`` store passes the ReportStore contract cases.
+"""Integration: the report store over a REAL ``bd`` store passes the ReportStore contract cases.
 
 The same :data:`REPORT_STORE_CASES` that ``MemoryReportStore`` passes
-(``tests/unit/testing/test_intake_report_store_kit.py``) run here against an embedded-Dolt scratch
+(``tests/unit/testing/test_intake_report_store_kit.py``) run here against a server-mode scratch
 hive, one fresh copy of an initialised template per case so no case sees another's beads. The
-metadata cases then pin the documents ``intake.source`` rides on (external-intake-module-adr.md
-section 4): a dotted key is one flat top-level key, ``--metadata`` merges top-level keys and
-replaces a key's value whole, ``--has-metadata-key`` matches the exact dotted key, and metadata is
-still writable on a closed bead.
+store is the product's default composition (bh-9u3pu8): ``ApiReportStore`` over the copy's own
+disposable ``bd serve`` (``work.beads.route: api``), with ``bd``'s named routes for what the
+service cannot serve (create, state dimensions, gates). A deliberate subset of the cases
+(:data:`CLI_ROUTE_CASES`) also runs on the CLI route, a plain ``BdReportStore`` over ``bd`` on a
+server-mode copy, so every path ``ApiReportStore`` overrides keeps its CLI twin on real ``bd``:
+the route a hive selects with ``work.beads.route: cli`` and the fallback of
+``api+cli-fallback``. The metadata cases then pin the documents ``intake.source`` rides on
+(external-intake-module-adr.md section 4): a dotted key is one flat top-level key,
+``--metadata`` merges top-level keys and replaces a key's value whole, ``--has-metadata-key``
+matches the exact dotted key, and metadata is still writable on a closed bead.
 
 Marked ``integration``; self-skips without ``bd`` on PATH. Nothing here touches a real hive: every
 store lives in ``tmp_path``.
@@ -14,12 +20,12 @@ store lives in ``tmp_path``.
 
 from __future__ import annotations
 
-import shutil
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
-from beadhive.adapters.intake import SOURCE_KEY, BdReportStore
+from beadhive.adapters.intake import SOURCE_KEY, ApiReportStore, BdReportStore
 from beadhive.modules.intake import (
     PROPOSAL_KEY,
     IntakeRefused,
@@ -38,12 +44,20 @@ from beadhive.testing.intake import (
     run_report_store_case,
 )
 from beadhive_bd_cli import CliRoutes, SubprocessBd, err_line
-from harness.beads import embedded_env, skip_if_no_bd
-from harness.integration_templates import intake_store_template
+from harness.beads import own_store_env, skip_if_no_bd
+from harness.integration_templates import intake_report_store, intake_store_template
+from harness.server_store import ServerStore, Stores, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
-_BD = SubprocessBd(timeout=120, env=embedded_env())
+_BD = SubprocessBd(timeout=120, env=own_store_env())
+
+
+@pytest.fixture
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
 
 
 @pytest.fixture(scope="session")
@@ -52,23 +66,94 @@ def template(tmp_path_factory) -> Path:
     return intake_store_template(tmp_path_factory)
 
 
-@pytest.fixture
-def fresh(template: Path, tmp_path: Path):
-    """A factory of fresh, empty ``BdReportStore`` s: each call copies the initialised template."""
-    made: list[Path] = []
+#: The CLI-route subset (bh-9u3pu8): for every member ``ApiReportStore`` overrides on
+#: ``BdReportStore``, the contract case that drives the parent's (CLI) version of it on real
+#: ``bd``. :func:`test_the_cli_route_subset_covers_every_api_override` keeps it complete: a new
+#: override fails there until it names its case here.
+CLI_ROUTE_CASES = {
+    "_show": "store.create-reads-back",
+    "create": "store.create-reads-back",
+    "create_work": "store.create-work-is-plain-work",
+    "_edges": "store.tracks-many-reports-to-one-work",
+    "track": "store.tracks-many-reports-to-one-work",
+    "untrack": "store.tracks-many-reports-to-one-work",
+    "investigate": "store.investigates-is-not-tracks",
+    "uninvestigate": "store.investigates-is-not-tracks",
+    "relate": "store.relates-reports-either-way",
+    "list_open_labeled": "store.queue-key-is-open-labeled",
+    "find_by_external_ref": "store.external-ref-lookup",
+    "update_fields": "store.update-fields-leaves-empty-unchanged",
+    "assign": "store.assign",
+    "close": "store.close-is-the-held-close",
+    "bound_reports": "store.bound-create-opens-a-hold",
+    "reports_with_outbox": "store.read-outboxes-is-every-document-in-one-pass",
+    "read_outboxes": "store.read-outboxes-is-every-document-in-one-pass",
+    "reports_with_proposal": "store.proposal-on-any-report-of-every-status",
+    # The CLI write is an overwrite after a ``seq`` re-read, not the service's compare-and-set.
+    "_set_document": "store.thread-write-rechecks-seq",
+    "_compare_and_set": "store.thread-write-rechecks-seq",
+}
+
+
+def _copies(
+    template: Path, held: Stores, compose: Callable[[ServerStore], BdReportStore]
+) -> Callable[[], BdReportStore]:
+    """A factory of fresh, empty report stores: each call copies the initialised template and
+    composes a store over the copy."""
+    made: list[BdReportStore] = []
 
     def factory() -> BdReportStore:
-        target = tmp_path / f"store-{len(made)}"
-        shutil.copytree(template, target)
-        made.append(target)
-        return BdReportStore(CliRoutes(_BD, target), SCOPE, error_line=err_line)
+        made.append(compose(held.copy(template, f"store-{len(made)}")))
+        return made[-1]
 
     return factory
 
 
+@pytest.fixture
+def fresh(template: Path, server_stores: Stores) -> Callable[[], BdReportStore]:
+    """Fresh ``ApiReportStore`` s (the product default, a ``BdReportStore`` subclass) over each
+    copy's own ``bd serve``."""
+    return _copies(
+        template,
+        server_stores,
+        lambda store: intake_report_store(store, CliRoutes(_BD, store.path), error_line=err_line),
+    )
+
+
+@pytest.fixture
+def fresh_cli(template: Path, server_stores: Stores) -> Callable[[], BdReportStore]:
+    """Fresh CLI-route ``BdReportStore`` s over ``bd`` on each copy (no ``bd serve``)."""
+    return _copies(
+        template,
+        server_stores,
+        lambda store: BdReportStore(CliRoutes(_BD, store.path), SCOPE, error_line=err_line),
+    )
+
+
 @pytest.mark.parametrize("case", REPORT_STORE_CASES, ids=lambda case: case.case_id)
 def test_bd_report_store_passes_the_report_store_contract(fresh, case) -> None:
-    run_report_store_case(fresh, case, subject="BdReportStore over bd")
+    run_report_store_case(fresh, case, subject="ApiReportStore over bd serve")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [case for case in REPORT_STORE_CASES if case.case_id in set(CLI_ROUTE_CASES.values())],
+    ids=lambda case: case.case_id,
+)
+def test_bd_report_store_cli_route_passes_its_contract_subset(fresh_cli, case) -> None:
+    run_report_store_case(fresh_cli, case, subject="BdReportStore over bd (CLI route)")
+
+
+def test_the_cli_route_subset_covers_every_api_override() -> None:
+    """Every ``BdReportStore`` member ``ApiReportStore`` overrides names an existing contract case
+    in :data:`CLI_ROUTE_CASES`, and nothing stale is listed."""
+    overridden = {
+        name
+        for name in vars(ApiReportStore)
+        if not name.startswith("__") and hasattr(BdReportStore, name)
+    }
+    assert overridden == CLI_ROUTE_CASES.keys()
+    assert set(CLI_ROUTE_CASES.values()) <= {case.case_id for case in REPORT_STORE_CASES}
 
 
 def test_dotted_metadata_keys_merge_replace_whole_and_filter_exactly(fresh) -> None:
