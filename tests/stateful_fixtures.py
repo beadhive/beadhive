@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -206,6 +207,18 @@ def pytest_collection_modifyitems(config, items):
     items[:] = _interleave_dolt_items(items, slots)
 
 
+def sandbox_dir(tmp_path_factory: pytest.TempPathFactory, name: str) -> Path:
+    """Allocate one per-test sandbox directory in O(1) (bh-hqjpo3).
+
+    ``mktemp(name)`` defaults to ``numbered=True``, which ``scandir``s the whole per-worker
+    basetemp on every call, so each allocation costs more the more tests the worker has run.
+    A unique unnumbered name never scans: the uuid keeps every test and xdist worker isolated
+    (the basetemp is per-worker already) and the directory still lives under pytest's basetemp,
+    so its retention policy applies unchanged.
+    """
+    return tmp_path_factory.mktemp(f"{name}-{uuid.uuid4().hex[:12]}", numbered=False)
+
+
 @pytest.fixture
 def pure_test_scope(monkeypatch, request):
     """Fail pure tests at the missing dependency with the explicit scope they must request."""
@@ -372,7 +385,7 @@ def _sandbox_bh_home(tmp_path_factory, monkeypatch):
     happens to have one — exactly the kind of hidden real-state dependency this fixture exists
     to close off). Tests that need specific config content still set their own `BH_CONFIG` /
     `config.config_path` override, which simply wins over this default."""
-    home = tmp_path_factory.mktemp("bh-home")
+    home = sandbox_dir(tmp_path_factory, "bh-home")
     monkeypatch.setenv("BH_HOME", str(home))
     monkeypatch.delenv("WS_HOME", raising=False)
     # `BH_HQ_SQL_LIVENESS` outranks `hq.sql.liveness` in every process that reads it. An operator
@@ -463,7 +476,7 @@ def _sandbox_claude_home(tmp_path_factory, monkeypatch):
     honest default — the ambient case is the unusual one — and it means a test that needs an
     install says so by writing the registry itself (see ``tests/test_hive_ready.py``), which is
     also the only way that code path gets exercised deterministically at all."""
-    monkeypatch.setenv("BH_CLAUDE_HOME", str(tmp_path_factory.mktemp("claude-home")))
+    monkeypatch.setenv("BH_CLAUDE_HOME", str(sandbox_dir(tmp_path_factory, "claude-home")))
 
 
 @pytest.fixture
@@ -474,7 +487,7 @@ def _sandbox_codex_home(tmp_path_factory, monkeypatch):
     (`config.codex_home()`); without this, a test exercising the global grant would read or
     write the OPERATOR's real Codex config — including its `[projects."<path>"]` trust
     records — same real-state risk bh-nvv66 closed off for Claude."""
-    monkeypatch.setenv("BH_CODEX_HOME", str(tmp_path_factory.mktemp("codex-home")))
+    monkeypatch.setenv("BH_CODEX_HOME", str(sandbox_dir(tmp_path_factory, "codex-home")))
 
 
 @pytest.fixture
@@ -500,7 +513,7 @@ def _sandbox_global_git_config(tmp_path_factory, monkeypatch):
     to the operator's ``$XDG_CONFIG_HOME/git/ignore`` independently of ``GIT_CONFIG_GLOBAL``,
     making hermetic fixture setup depend on personal ignore state (bh-idn2c). A test that wants
     existing identity or excludes writes them into this isolated file itself."""
-    root = tmp_path_factory.mktemp("git-global")
+    root = sandbox_dir(tmp_path_factory, "git-global")
     cfg = root / "gitconfig"
     excludes = root / "excludes"
     excludes.write_text("")
@@ -530,7 +543,7 @@ def _sandbox_workspace_root(tmp_path_factory, monkeypatch):
     Tests needing a populated workspace still build one and point at it — via their own
     ``monkeypatch.setenv``/``registry.workspace_root`` override, which runs after this autouse
     default and simply wins, the same way ``BH_CONFIG`` overrides the seeded config above."""
-    root = tmp_path_factory.mktemp("git-workspace")
+    root = sandbox_dir(tmp_path_factory, "git-workspace")
     monkeypatch.setenv("GIT_WORKSPACE", str(root))
 
 
@@ -563,7 +576,7 @@ def _sandbox_validation_host(tmp_path_factory, monkeypatch):
     production flock behavior inside their sandbox. Tests needing a particular root or capacity
     may explicitly override either variable after this baseline.
     """
-    root = tmp_path_factory.mktemp("validation-host")
+    root = sandbox_dir(tmp_path_factory, "validation-host")
     monkeypatch.setenv("BH_VALIDATION_SLOT_ROOT", str(root))
     monkeypatch.delenv("BH_VALIDATION_SLOTS", raising=False)
     # The simulated host's admission must not wait on the real host's MemAvailable (bh-jg7fy):
@@ -664,7 +677,7 @@ def _sandbox_shared_server(tmp_path_factory, monkeypatch):
     same way `BH_CONFIG` overrides `_sandbox_bh_home`'s seeded config."""
     from harness.world import free_port, reap_dolt_server
 
-    shared = tmp_path_factory.mktemp("bh-shared-server")
+    shared = sandbox_dir(tmp_path_factory, "bh-shared-server")
     monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(shared))
     monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(free_port()))
     yield
@@ -690,7 +703,7 @@ def _sandbox_dolt_root(tmp_path_factory, monkeypatch):
     missing (embedded bd creating ``{}`` racing ``dolt config --add user.name``). Isolation is
     the fix regardless of which: a private, pre-seeded root. A test that needs its own root
     overrides ``DOLT_ROOT_PATH`` after this fixture."""
-    root = seed_dolt_root(tmp_path_factory.mktemp("bh-dolt-root"))
+    root = seed_dolt_root(sandbox_dir(tmp_path_factory, "bh-dolt-root"))
     monkeypatch.setenv("DOLT_ROOT_PATH", str(root))
 
 

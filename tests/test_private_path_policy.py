@@ -398,6 +398,10 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("backup.py", "bd_backup_target", ".beads")
     | _owned("backup.py", "_hive_rotated_dirs", ".beads")
     | _owned("bd.py", "<module>", ".beads")
+    # bd's own endpoint files, read (never written) to mirror where bd connects: the hive's
+    # .beads/config.yaml and port file, ~/.beads/shared-server, and bd's ~/.config/bd/config.yaml
+    # and ~/.config/beads/credentials (an existence probe only) (bh-a0ijl6).
+    | _owned("fence_data.py", "server_endpoint", ".beads", ".config")
     | _owned("doctor.py", "_data_prefix_mismatches", ".beads")
     | _owned("doctor.py", "_data_node_id", ".beads")
     | _owned("doctor.py", "_data_beads_role", ".beads")

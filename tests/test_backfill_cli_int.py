@@ -1,4 +1,4 @@
-"""Integration: ``bh backfill`` over a REAL ``bd`` store (embedded Dolt in ``tmp_path``).
+"""Integration: ``bh backfill`` over a REAL ``bd`` store (server mode, in ``tmp_path``).
 
 Proves on real ``bd list`` / ``bd export`` rows what ``tests/test_backfill_cli.py`` proves over
 the in-memory fake: the flat ``backfill-complexity`` and the nested ``backfill complexity`` plan
@@ -11,6 +11,7 @@ Marked ``integration``; self-skips without ``bd`` on PATH. Nothing here touches 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -18,11 +19,19 @@ from typer.testing import CliRunner
 
 import beadlog
 from beadhive import backfill_bd, backfill_cli, bd, cli, complexity_backfill
-from harness.beads import _SHARED_SERVER_ENV, bd_json, create, init_embedded, skip_if_no_bd
+from harness.beads import _SHARED_SERVER_ENV, bd_json, create, skip_if_no_bd
 from harness.beads import bd as run_bd
-from harness.world import git
+from harness.server_store import Stores, store_template, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
+
+
+@pytest.fixture
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
+
 
 IDENT = ("github", "agentguides", "infra")
 ENTRY = {"provider": "github", "org": "agentguides", "repo": "infra", "prefix": "ag-infra"}
@@ -30,7 +39,9 @@ ENV = {"COLUMNS": "120", "BH_SKIP_SETUP_CHECK": "1", "NO_COLOR": "1"}
 
 
 @pytest.fixture
-def hive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def hive(
+    tmp_path: Path, tmp_path_factory, server_stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> Path:
     for key in _SHARED_SERVER_ENV:
         monkeypatch.delenv(key, raising=False)
     config = tmp_path / "config.yaml"
@@ -40,10 +51,9 @@ def hive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("BH_DEV", "dev/backfill-int")
     monkeypatch.setattr(bd, "workspace_identity", lambda cwd=None: IDENT)
     monkeypatch.setattr(backfill_bd, "workspace_identity", lambda cwd=None: IDENT)
-    root = tmp_path / "hive"
-    root.mkdir()
-    git("init", "-q", "-b", "main", cwd=root)
-    init_embedded(root, "ag-infra")
+    # a copy of the run-wide sealed server-mode store (git repo + ``bd init --server``), bh-9u3pu8
+    template = store_template(tmp_path_factory, "ag-infra", git_repo=True)
+    root = server_stores.copy_to(template, tmp_path / "hive").path
     monkeypatch.setattr(complexity_backfill.registry, "hive_dir_for", lambda cfg, hive: root)
     monkeypatch.setattr(
         backfill_cli, "_target", lambda hive: (root, backfill_cli.hive_group(ENTRY, root))

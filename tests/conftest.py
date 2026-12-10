@@ -9,6 +9,7 @@ is importing its root conftest, so plugin hooks and xdist workers observe the sa
 from __future__ import annotations
 
 import os
+import uuid
 from importlib.util import find_spec
 
 import pytest
@@ -61,7 +62,8 @@ def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_fact
 
     from beadhive import fleet_reader_guard, process_versions
 
-    scratch = tmp_path_factory.mktemp("process-versions")
+    # Unnumbered unique name: a numbered mktemp scans the whole per-worker basetemp (bh-hqjpo3).
+    scratch = tmp_path_factory.mktemp(f"process-versions-{uuid.uuid4().hex[:12]}", numbered=False)
     monkeypatch.setattr(process_versions, "_systemd_dir", lambda: scratch / "systemd")
     monkeypatch.setattr(process_versions, "_launchd_dir", lambda: scratch / "LaunchAgents")
     monkeypatch.setattr(process_versions, "_system_dir", lambda: scratch / "system")

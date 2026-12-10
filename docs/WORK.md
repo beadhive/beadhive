@@ -437,7 +437,10 @@ bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
 full-gate phases `molecule`, `merge-main`, `push-main` and `postland` included) still stops
 further keys from starting (running keys finish). A key the engine cannot run (it can never fit
 the budget, the engine errors, or setup fails) runs afterwards on today's sequential slots path,
-with a warning. The gate reports each key's wall time and the group wall. `just check-all-native`
+with a warning. The gate reports each key's wall time, the group wall and the sum of key walls.
+Every lifecycle gate runs its keys this way: `check`, `submit` (bh-dub6mf; it used to run them one
+after another, paying their sum), `review --run`, `merge`, `finish`, post-land and the push hook.
+`just check-all-native`
 does the same with its `attest-*` recipes when `BH_VALIDATION_BROKER_ENGINE` names the local
 engine (a clean-checkout validation exports it when config selects `local`). Under `engine: slots`
 nothing of this runs.
@@ -1170,16 +1173,28 @@ upstream into the container by hand: the lifecycle writes and validates the cano
 bubble. A hand-made refresh is rejected by the next lifecycle operation that touches the
 container, including child dispatch, a single-child merge, or a batch merge.
 
-If the lifecycle refresh conflicts, it warns, aborts the merge, and leaves the container stale;
-dispatch continues from the stale base. Resolve the conflict in a reviewed child that absorbs the
-integration base, regenerating generated files with their scripts rather than hand-editing them.
-That child's absorb merge is not a refresh. Before `bh work finish`, the container still needs one
-clean lifecycle refresh, which the next `assign` / `claim` of a child performs; otherwise finish
-refuses with "first-parent spine leaves the review range". That refresh writes a bubble only if the
-integration base has moved past the tip the absorb child merged; if the container already contains
-the base tip, the refresh is a no-op (no bubble) and finish still refuses. When no open child is
-left, or the base has not moved, land further work through a new child once the base has moved;
-that child's `assign` / `claim` performs the refresh.
+To refresh the container without dispatching a child, run the same lifecycle refresh directly:
+
+```bash
+bh work refresh <epic> --as disp/<name>
+```
+
+It takes the same guards as `start` (an open, `kickoff=approved` epic and a dispatcher seat),
+refuses a container that already carries a hand-made refresh, and writes the same canonical
+`chore(merge): refresh wt/bead/epic/<epic> from <upstream>` bubble. A container already current
+through its own refresh history is a no-op.
+
+If the lifecycle refresh conflicts, `assign` / `claim` warn, abort the merge, and leave the
+container stale; dispatch continues from the stale base. `bh work refresh` instead refuses
+(non-zero exit), aborts the merge, leaves the seat clean, and lists the conflicted paths. Either
+way, resolve the conflict in a reviewed child that absorbs the integration base, regenerating
+generated files with their scripts rather than hand-editing them. That child's absorb merge is not
+a refresh: until the container records one, `bh work submit` / `bh work finish` of the epic refuse
+with "first-parent spine leaves the review range" and name the next step. Run
+`bh work refresh <epic>` once the child has landed. If the base has moved past the tip the child
+absorbed, it merges as usual. If the container already contains the base tip through that child's
+merge, it records the canonical refresh bubble directly: first parent the current container tip,
+second parent the base tip, and the container's own tree, so it adds no content.
 
 `bh work merge <bead>` lands each bead into `wt/bead/epic/<epic>` (not `main`). When all beads are
 merged, the dispatcher runs the wrap-up verb:

@@ -88,6 +88,7 @@ class _RouteSession:
         self._entry = entry
         self._fallback = fallback
         self._active: Any = None
+        self._reads: Any = None
 
     def __enter__(self) -> Any:
         try:
@@ -101,10 +102,16 @@ class _RouteSession:
             )
             manager = bd_cli.review_session(self._main)
             session = manager.__enter__()
+        else:  # the API session is held: the command's own bead/config reads ride it (bh-6jtufc)
+            self._reads = beads_routing.bind_reads(self._main, session)
+            self._reads.__enter__()
         self._active = manager
         return session
 
     def __exit__(self, *exc: object) -> bool | None:
+        if self._reads is not None:
+            reads, self._reads = self._reads, None
+            reads.__exit__(None, None, None)
         return self._active.__exit__(*exc)
 
 

@@ -40,6 +40,20 @@
       "evidence": "real-service created edge readback"
     },
     {
+      "name": "work.config.list",
+      "classification": "api-ready",
+      "capability": "config.list",
+      "session_method": "list_settings",
+      "evidence": "real-service settings plane against bd config list, including name-based redaction (bh-pngkmf png-3, bh-6jtufc)"
+    },
+    {
+      "name": "work.config.get",
+      "classification": "api-ready",
+      "capability": "config.get",
+      "session_method": "get_setting",
+      "evidence": "real-service stored setting against bd config get, including name-based redaction (bh-pngkmf png-3, bh-6jtufc)"
+    },
+    {
       "name": "work.dependencies.add",
       "classification": "api-ready",
       "capability": "dependencies.add",

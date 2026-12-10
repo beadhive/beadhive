@@ -31,12 +31,17 @@ from beadhive.hq_control_plane import (
     install_guard,
     registration_ref,
 )
+from harness.shared_build import once_per_worker
 
 # The stale-takeover HQ runs its operator plane on one timeline that lags the real clock by this
 # much, from provisioning onward. The pre-receive hook reads the real clock, so a receipt with a
 # lease shorter than the lag is already aged when it is accepted, while every first_seen, grant
 # and authority issued_at the plane stamps still comes from the same (lagged) timeline.
 STALE_TIMELINE_LAG_S = 31
+# A prepared HQ's hive policy and authority grant are valid this long from its build.
+PREPARED_VALIDITY_S = 3600
+#: First element of a prepared HQ's ``once_per_worker`` key: (PREPARED_HQ, kind, prefixes, stale).
+PREPARED_HQ = "prepared-hq"
 
 
 def frame_process(b, code, *args):
@@ -116,12 +121,14 @@ class _PreparedHq:
 
     Generating keys, installing the guard, binding brokers, granting an authority and signing the
     registration evidence dominate the cost of each test, and none of it depends on the test.
-    The prepared tree is built once per module and parameterisation, then copied back over a fixed
-    live root before every test (paths embedded in git config, anchors and the broker stay valid).
+    The prepared tree is built once per worker and parameterisation (:func:`prepared_hqs`), then
+    copied back over a fixed live root before every test (paths embedded in git config, anchors
+    and the broker stay valid).
     """
 
     def __init__(self, root: Path, prefixes: tuple[str, ...], stale: bool):
         self.root = root
+        self.built_at = time.time()
         lag = STALE_TIMELINE_LAG_S if stale else 0
         self.clock = (lambda: time.time() - lag) if lag else time.time
         self.live = root / "live"
@@ -157,7 +164,7 @@ class _PreparedHq:
                 prefix: {
                     "config_revision": "config-one",
                     "config_head": "",
-                    "valid_until": time.time() + 3600,
+                    "valid_until": time.time() + PREPARED_VALIDITY_S,
                     "requires": {"isolation": "kvm"},
                     "evict_after_s": 1 if stale else 900,
                 }
@@ -272,7 +279,7 @@ class _PreparedHq:
             1,
             "fleet-one",
             "config-one",
-            time.time() + 3600,
+            time.time() + PREPARED_VALIDITY_S,
         )
         plane = GitControlPlane(op_repo, authority_anchor=values["op_anchor"], clock=self.clock)
         desired = {"declared": True, "release": release, "caps": caps, "profile": "fleet-profile"}
@@ -288,17 +295,34 @@ class _PreparedHq:
         subprocess.run(["cp", "-a", str(self.snap), str(self.live)], check=True)
 
 
-@pytest.fixture(scope="module")
-def _prepared_hqs(tmp_path_factory):
-    prepared: dict[tuple[str, ...], _PreparedHq] = {}
+def _still_valid(prepared: _PreparedHq) -> bool:
+    """Reuse a prepared HQ until half its grants' validity is gone, so a long serial session never
+    restores an expired one (a lane's worker session is far shorter)."""
+    return time.time() - prepared.built_at < PREPARED_VALIDITY_S / 2
+
+
+def prepared_hqs(tmp_path_factory, kind: str, build_env: dict[str, str] | None = None):
+    """The ``_prepared_hqs`` getter: ``get(prefixes, stale)`` is this worker's prepared HQ of
+    ``kind`` for those prefixes, built (with ``build_env`` set) on first use from ANY module that
+    shares it (harness.shared_build.once_per_worker), so a worker moving between those modules
+    never rebuilds it. Tests receive it restored from its snapshot (``backend``)."""
 
     def get(prefixes, stale):
-        if prefixes not in prepared:
-            root = tmp_path_factory.mktemp(f"hq{len(prepared)}")
-            prepared[prefixes] = _PreparedHq(root, prefixes, stale)
-        return prepared[prefixes]
+        def build():
+            with pytest.MonkeyPatch.context() as patch:
+                for name, value in (build_env or {}).items():
+                    patch.setenv(name, value)
+                return _PreparedHq(tmp_path_factory.mktemp(f"{kind}-hq"), prefixes, stale)
+
+        key = (PREPARED_HQ, kind, prefixes, stale)
+        return once_per_worker(key, build, reusable=_still_valid)
 
     return get
+
+
+@pytest.fixture(scope="session")
+def _prepared_hqs(tmp_path_factory):
+    return prepared_hqs(tmp_path_factory, "signed")
 
 
 @pytest.fixture

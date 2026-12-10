@@ -191,6 +191,9 @@ class SharedCheckout:
 
     path: Path
     env: Mapping[str, str] = field(default_factory=dict)
+    #: This key's broker admission facts (``wait_seconds``, ``command_wait_seconds``,
+    #: ``load_at_admission``), recorded in its run record in place of a host slot's.
+    admission: Mapping[str, object] | None = None
 
 
 def impl__rules(cfg, entry):
@@ -875,7 +878,7 @@ def _impl_clean_checkout_unadmitted(
             command_hash=validation_ledger.cmd_hash(cmd),
             command=cmd,
             owner_start=_pid_start(os.getpid()),
-            admission=_permit_record(permit),
+            admission=_permit_record(permit) or _shared_admission(shared),
         )
         if failed is not None:
             validation_records.finish_run(
@@ -940,7 +943,7 @@ def _impl_clean_checkout_unadmitted(
             command=cmd,
             owner_start=_pid_start(os.getpid()),
             artifact_root_config=artifact_root_config,
-            admission=_permit_record(permit),
+            admission=_permit_record(permit) or _shared_admission(shared),
             priority=priority_policy,
             memory=memory_policy,
         )
@@ -1119,6 +1122,8 @@ def _impl_clean_checkout_unadmitted(
             )
             if finished is not None:
                 _echo_execution_outcome(finished)
+                if line := validation_records.admission_line(finished):
+                    typer.echo(line)
         validation_ledger.record(  # best-effort compatibility index + execution use
             entry,
             validated_sha,
@@ -1388,6 +1393,11 @@ def _impl_clean_checkout_scoped(
             )
 
 
+def _shared_admission(shared) -> dict | None:
+    admission = getattr(shared, "admission", None)
+    return dict(admission) if admission else None
+
+
 def _permit_record(permit) -> dict | None:
     if permit is None:
         return None
@@ -1395,6 +1405,9 @@ def _permit_record(permit) -> dict | None:
         "slot": permit.slot,
         "queue_seconds": permit.queue_seconds,
         "memory": getattr(permit, "memory", None),
+        "wait_seconds": getattr(permit, "wait_seconds", None),
+        "command_wait_seconds": getattr(permit, "wait_seconds", None),
+        "load_at_admission": getattr(permit, "load", None),
     }
 
 
