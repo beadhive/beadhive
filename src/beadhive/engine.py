@@ -537,9 +537,10 @@ def _replica_ident_refusal(cwd, args) -> str | None:
 
 def _id_mode(cwd) -> str | None:
     """The hive's bd ``issue_id_mode`` at `cwd` (``""``: bd's default, hash ids), or ``None``
-    when it cannot be read. A ``config`` read: no identity, no open decision, no warning."""
+    when it cannot be read. A ``config`` read: no identity, no open decision, no warning —
+    over the command's open Beads session when one is bound for `cwd` (bh-6jtufc)."""
     key = importlib.import_module("beadhive.write_policy").ID_MODE_KEY
-    data = importlib.import_module("beadhive.bd_cli").routes(cwd).config_get(key)
+    data = importlib.import_module("beadhive.bd").config_get(key, cwd)
     if not isinstance(data, dict):
         return None
     return str(data.get("value") or "")
