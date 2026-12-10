@@ -120,8 +120,18 @@ class BdServe:
     token under ``runtime`` (a directory inside the test sandbox). ``session`` is open and
     context-verified once this returns; :meth:`close` stops the service by its recorded pid."""
 
-    def __init__(self, store: Path, runtime: Path, capabilities: frozenset[str] = CAPABILITIES):
-        from beadhive_beads_client import BeadsSession, ExpectedContext
+    def __init__(
+        self,
+        store: Path,
+        runtime: Path,
+        capabilities: frozenset[str] = CAPABILITIES,
+        *,
+        spec: Any = None,
+    ):
+        """``spec`` (a ``ServiceSpec``) replaces the test-store spec built here: a registered
+        test hive passes the one the product resolves (``beadhive.host_beads.service_spec``,
+        under the test's sandboxed ``$BH_HOME``), so the product's own resolution finds this
+        service (bh-9u3pu8). ``runtime`` is then unused."""
         from beadhive_beads_client import service as beads_service
 
         self.store = Path(store).resolve()
@@ -131,7 +141,7 @@ class BdServe:
         if executable is None:
             raise FileNotFoundError("bd is not on PATH")
         self._service = beads_service
-        self.spec = beads_service.ServiceSpec(
+        self.spec = spec or beads_service.ServiceSpec(
             workspace=f"test-store:{self.store}",
             repo_root=self.store,
             project_id=store_locator.project_id(self.store),
@@ -155,14 +165,21 @@ class BdServe:
                 target=self._process.wait, name=f"bd-serve-reaper-{self.pid}", daemon=True
             ).start()
         try:
-            endpoint = beads_service.resolve(self.spec, capabilities)
-            expected = ExpectedContext(
-                self.spec.project_id, self.spec.database, capabilities, self.store
-            )
-            self.session = BeadsSession(endpoint, expected).open()
+            self.session = self.new_session(capabilities).open()
         except BaseException:
             self.close()
             raise
+
+    def new_session(self, capabilities: frozenset[str]) -> Any:
+        """An UNOPENED session over this service expecting ``capabilities``: what a product
+        session seam returns (opening it re-verifies project, database and capabilities)."""
+        from beadhive_beads_client import BeadsSession, ExpectedContext
+
+        endpoint = self._service.resolve(self.spec, capabilities)
+        expected = ExpectedContext(
+            self.spec.project_id, self.spec.database, capabilities, self.spec.repo_root
+        )
+        return BeadsSession(endpoint, expected)
 
     def close(self) -> None:
         """Close the session, stop the service by its recorded pid and collect its exit, stop its

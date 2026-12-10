@@ -11,6 +11,10 @@ own seams, so it pins the bd semantics the design relies on:
   window the order exists to avoid, shown on a second report);
 * metadata is writable on the closed report and ``--has-metadata-key`` finds it, closed included.
 
+The E4 replay drives the ``bd`` route's store (``BdReportStore``), whose argv it pins; the other
+tests drive the product's default ``ApiReportStore`` over the store's own ``bd serve``. Every store
+is a server-mode copy of one template (bh-9u3pu8).
+
 The sweep tests then break each invariant by hand on the real store and repair it. Marked
 ``integration``; self-skips without ``bd`` on PATH. Nothing here touches a real hive: every store
 lives in ``tmp_path``, and the readiness probe is a read of that store, never a clock or a sleep.
@@ -19,7 +23,7 @@ lives in ``tmp_path``, and the readiness probe is a read of that store, never a 
 from __future__ import annotations
 
 import json
-import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -35,12 +39,21 @@ from beadhive.modules.intake import (
 )
 from beadhive.testing.intake import SCOPE, URL, draft
 from beadhive_bd_cli import CliRoutes, SubprocessBd, err_line
-from harness.beads import embedded_env, skip_if_no_bd
-from harness.integration_templates import intake_store_template
+from harness.beads import own_store_env, skip_if_no_bd
+from harness.integration_templates import intake_report_store, intake_store_template
+from harness.server_store import ServerStore, Stores, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
-_BD = SubprocessBd(timeout=120, env=embedded_env())
+
+@pytest.fixture
+def server_stores(tmp_path: Path) -> Iterator[Stores]:
+    """Every server-mode store this test copies, stopped by pid at teardown (bh-9u3pu8)."""
+    with stores(tmp_path) as held:
+        yield held
+
+
+_BD = SubprocessBd(timeout=120, env=own_store_env())
 
 
 class _NoLabels:
@@ -82,14 +95,24 @@ def template(tmp_path_factory) -> Path:
 
 
 @pytest.fixture
-def scratch(template: Path, tmp_path: Path) -> Path:
-    target = tmp_path / "store"
-    shutil.copytree(template, target)
-    return target
+def server(template: Path, server_stores) -> ServerStore:
+    """A fresh server-mode copy of the template (bh-9u3pu8)."""
+    return server_stores.copy(template)
 
 
-def _store(scratch: Path, bd: Any = _BD) -> BdReportStore:
+@pytest.fixture
+def scratch(server: ServerStore) -> Path:
+    return server.path
+
+
+def _cli_store(scratch: Path, bd: Any = _BD) -> BdReportStore:
+    """The ``bd`` route's store: the E4 replay pins the argv sequence of the held close."""
     return BdReportStore(CliRoutes(bd, scratch), SCOPE, error_line=err_line)
+
+
+def _store(server: ServerStore) -> BdReportStore:
+    """The product's default store: the Beads API over the copy's own ``bd serve``."""
+    return intake_report_store(server, _routes(server.path), error_line=err_line)
 
 
 def _routes(scratch: Path) -> CliRoutes:
@@ -103,7 +126,7 @@ def _show(scratch: Path, bead: str) -> dict:
 
 def test_e4_replay_hold_refused_plain_close_forced_close_without_a_window(scratch) -> None:
     probe = _ReadyProbe(_BD, scratch)
-    store = _store(scratch, probe)
+    store = _cli_store(scratch, probe)
     routes = _routes(scratch)
 
     # W (work), a bound report R (born held), a native report R2 (never held), and U: a bead with
@@ -163,8 +186,8 @@ def test_e4_replay_hold_refused_plain_close_forced_close_without_a_window(scratc
     assert {v.id for v in store.find_by_external_ref(URL)} == {report, other}
 
 
-def test_a_report_with_another_live_blocker_is_refused_and_still_held(scratch) -> None:
-    store = _store(scratch)
+def test_a_report_with_another_live_blocker_is_refused_and_still_held(server, scratch) -> None:
+    store = _store(server)
     routes = _routes(scratch)
     report, work = store.create(draft(bound=True)), store.create(draft("work"))
     assert routes.dependency_add(report, work, "blocks").returncode == 0
@@ -178,11 +201,11 @@ def test_a_report_with_another_live_blocker_is_refused_and_still_held(scratch) -
 
 
 def test_closing_again_after_a_crash_is_a_noop_and_the_sweep_resolves_the_left_hold(
-    scratch,
+    server, scratch
 ) -> None:
     """bd 1.3.0 closes a closed bead again with exit 0 and leaves its gates alone: the hold a
     crash left behind is the doctor sweep's, harmless meanwhile because closed is never ready."""
-    store = _store(scratch)
+    store = _store(server)
     routes = _routes(scratch)
     report = store.create(draft(bound=True))
     forced = routes.issue_close_held(report, reason="crashed here", actor="dev/test", capture=True)
@@ -198,8 +221,10 @@ def test_closing_again_after_a_crash_is_a_noop_and_the_sweep_resolves_the_left_h
     assert store.holds() == () and _show(scratch, report)["status"] == "closed"
 
 
-def test_the_sweep_finds_each_broken_invariant_on_a_real_store_and_repairs_it(scratch) -> None:
-    store = _store(scratch)
+def test_the_sweep_finds_each_broken_invariant_on_a_real_store_and_repairs_it(
+    server, scratch
+) -> None:
+    store = _store(server)
     routes = _routes(scratch)
     service = IntakeService(store, _NoLabels())
     healthy = store.create(draft(bound=True))

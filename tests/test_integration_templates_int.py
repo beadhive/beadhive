@@ -7,12 +7,12 @@ test that mutates its copy leaves the template as it was. Counts, never elapsed 
 
 The conformance ``bd_hive`` also carries its own disposable ``bd serve`` (bh-1q9kbi): its bead
 CRUD takes the Beads API route, and that service is bound to the hive's own scratch store, never
-the host's service or another store's.
+the host's service or another store's. The intake template is a sealed server-mode store
+(bh-9u3pu8): each copy starts its own server and its own ``bd serve``, both stopped by pid.
 """
 
 from __future__ import annotations
 
-import shutil
 import signal
 import subprocess
 import sys
@@ -23,7 +23,7 @@ import pytest
 import test_hq_authority_backend as git_hq
 from beadhive import host_beads, store_locator
 from beadhive.runtime.conformance.bdhive import ACTOR
-from harness.bd_serve import reap_proxy
+from harness.bd_serve import _command_line, reap_proxy
 from harness.beads import bd_json, create, skip_if_no_bd
 from harness.integration_templates import (
     BD_HIVE,
@@ -31,7 +31,9 @@ from harness.integration_templates import (
     intake_store_template,
     shared_bd_hive,
 )
+from harness.server_store import RUNTIME_FILES, names_server_for, server_pid, server_port, stores
 from harness.shared_build import build_count, tree_digest, worker_build_count
+from harness.writer_fencing import pid_alive
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
@@ -51,14 +53,39 @@ def test_a_test_mutating_its_intake_copy_leaves_the_template_unchanged(
 ) -> None:
     template = intake_store_template(tmp_path_factory)
     before = tree_digest(template)
-    copy = tmp_path / "store"
-    shutil.copytree(template, copy)
+    with stores(tmp_path) as held:
+        copy = held.copy(template).path
 
-    bead = create(copy, "mutates the copy only")  # a real bd write into the copy
+        bead = create(copy, "mutates the copy only")  # a real bd write into the copy
 
-    assert bd_json("show", bead, cwd=copy)
-    assert tree_digest(copy) != before  # the copy really changed
+        assert bd_json("show", bead, cwd=copy)
+        assert tree_digest(copy) != before  # the copy really changed
     assert tree_digest(template) == before
+
+
+def test_the_intake_store_template_is_a_sealed_server_mode_store(tmp_path_factory) -> None:
+    """bh-9u3pu8: server mode (its copies take the Beads API route), and sealed: its own server
+    is stopped and no file names it, so a copy starts its own and never reaches the template's."""
+    template = intake_store_template(tmp_path_factory)
+
+    assert store_locator.dolt_mode(template) == "server"
+    assert (template / ".beads" / "dolt").is_dir()  # the store's own server data, not a shared one
+    assert not [name for name in RUNTIME_FILES if (template / ".beads" / name).exists()]
+
+
+def test_an_intake_copy_runs_its_own_server_and_bd_serve_stopped_by_pid_at_close(
+    tmp_path_factory, tmp_path
+) -> None:
+    template = intake_store_template(tmp_path_factory)
+    with stores(tmp_path) as held:
+        store = held.copy(template)
+        session = store.serve().session
+        server, service = server_pid(store.path), store.serve().pid
+        assert session.context.repo_root == str(store.path.resolve())
+        assert names_server_for(_command_line(server) or "", store.path)
+        assert server_port(store.path) is not None
+    # both stopped at close, by the pids recorded for this copy
+    assert not pid_alive(server) and not pid_alive(service)
 
 
 @pytest.fixture(scope="session")
