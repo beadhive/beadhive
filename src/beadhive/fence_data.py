@@ -7,9 +7,9 @@ two engines, exactly as the bead names them:
 * **embedded mode** — :class:`DoltCliEngine`: the Dolt CLI on ``.beads/embeddeddolt/<db>`` (bd 1.3
   has no ``bd sql`` in embedded mode). A statement batch is one ``delimiter //`` script; a commit
   is ``dolt add -A`` + ``dolt commit``.
-* **server mode** — :class:`BdServerEngine`: statements through the server one at a time
-  (``bd sql``), then ``bd dolt commit`` so the guard's marks travel with the write (``bh-vje85``
-  E7).
+* **server mode** — :class:`BdServerEngine`: a statement batch is one ``bd sql`` call with the
+  statements joined by ``;`` (``bh-94yupe``), then ``bd dolt commit`` so the guard's marks
+  travel with the write (``bh-vje85`` E7).
 
 What a node does:
 
@@ -46,8 +46,10 @@ unchanged store is probed once per process.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -161,7 +163,21 @@ class FenceEngine(Protocol):
 
     def query(self, sql: str) -> list[dict]: ...
 
-    def execute(self, statements: Sequence[str]) -> None: ...
+    def execute(self, statements: Sequence[str]) -> None:
+        """Run ``statements``, whose results are never read. Raises :class:`SqlFailed`. After a
+        failing statement the later ones in the batch may have run (bd's server batch runs
+        them), so a writer whose outcome matters verifies it afterwards (install: the guard
+        report; ident: ``dolt_status``; the bump: discard on failure).
+
+        The one batch writer that does not verify is the SQL accounts surface over a hive server
+        login (``hive_server_capabilities`` -> ``SqlDoltAccounts``: ``create_user(replace=True)``,
+        ``grant``, ``revoke``). That is benign: it still raises, so the operator sees the
+        failure; each of its statements is a declarative account change a re-run of
+        ``hive_forward`` converges on (it re-reads the accounts and grants first, and replaces
+        only an account it just saw exist); and the later statements running only moves the
+        account toward what was asked (the earlier ones had landed in the per-statement path
+        too)."""
+        ...
 
     def commit(self, message: str) -> bool:
         """Commit the working set; ``False`` when there was nothing to commit."""
@@ -207,6 +223,65 @@ def _rows(stdout: str) -> list[dict]:
 
 def _output(res: subprocess.CompletedProcess) -> str:
     return f"{res.stdout or ''}{res.stderr or ''}".strip()
+
+
+#: How :class:`BdServerEngine` joins a batch into one ``bd sql`` argument (``bh-94yupe``).
+_BATCH_JOIN = "; "
+#: The longest batch text :meth:`BdServerEngine.execute` packs into one ``bd sql`` argument; a
+#: full fence install is about 30 KB.
+_BATCH_MAX_BYTES = 96 * 1024
+#: The longest single argv string Linux accepts (``MAX_ARG_STRLEN``, 128 KiB with its NUL); a
+#: longer one fails ``exec`` with ``E2BIG``, so :class:`BdServerEngine` refuses it first. The
+#: guard is conservative elsewhere: on non-Linux hosts and 64 KiB-page Linux hosts the real
+#: per-argument limit is larger (or absent), so this may refuse a batch ``exec`` would accept.
+_ARG_MAX_BYTES = 128 * 1024 - 1
+#: The words of a statement :func:`_describe` may show: SQL keywords and bare identifiers.
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _chunks(statements: Sequence[str]) -> list[list[str]]:
+    """``statements`` in order, cut into runs whose joined text fits :data:`_BATCH_MAX_BYTES`
+    (a single longer statement is a run of its own)."""
+    out: list[list[str]] = []
+    current: list[str] = []
+    size = 0
+    for statement in statements:
+        extra = len(statement.encode()) + (len(_BATCH_JOIN) if current else 0)
+        if current and size + extra > _BATCH_MAX_BYTES:
+            out.append(current)
+            current, size = [], 0
+            extra = len(statement.encode())
+        current.append(statement)
+        size += extra
+    if current:
+        out.append(current)
+    return out
+
+
+def _verb(statement: str) -> str:
+    """A statement's leading verb and object (``CREATE USER``, ``INSERT INTO issues``,
+    ``CALL DOLT_MERGE``): at most three leading bare words, stopping at the first quote,
+    paren, operator or variable, so no literal (a password hash, a value) ever shows."""
+    words: list[str] = []
+    for token in statement.split()[:3]:
+        match = _WORD.match(token)
+        if match is None:
+            break
+        words.append(match.group())
+        if match.end() != len(token):
+            break
+    return " ".join(words) or "?"
+
+
+def _describe(statements: Sequence[str]) -> str:
+    """A failed batch, named whole and by verb only: bd ran past the failure, so no one
+    statement is to blame, and statement text may carry secrets (``CREATE USER ... AS``)."""
+    if len(statements) == 1:
+        return f"statement {_verb(statements[0])!r}"
+    return (
+        f"batch of {len(statements)} statements ({_verb(statements[0])!r} ... "
+        f"{_verb(statements[-1])!r}; statements after a failing one may have run)"
+    )
 
 
 def _push_outcome(res: subprocess.CompletedProcess, where: str) -> bool:
@@ -346,7 +421,8 @@ class BdServerEngine:
                 timeout=self.timeout,
             )
         except subprocess.TimeoutExpired as exc:
-            raise SqlFailed(f"bd {' '.join(args[:2])} timed out after {self.timeout}s") from exc
+            what = "sql" if args[:1] == ("sql",) else " ".join(args[:2])  # never statement text
+            raise SqlFailed(f"bd {what} timed out after {self.timeout}s") from exc
 
     def query(self, sql: str) -> list[dict]:
         res = self._bd("sql", "--json", sql)
@@ -355,10 +431,49 @@ class BdServerEngine:
         return _rows(res.stdout)
 
     def execute(self, statements: Sequence[str]) -> None:
-        for statement in statements:
-            res = self._bd("sql", statement)
-            if res.returncode != 0:
-                raise SqlFailed(f"{self.hive_dir}: {statement[:80]!r}: {_output(res)[:400]}")
+        """One ``bd sql`` call per batch, the statements joined by ``;`` (``bh-94yupe``).
+
+        bd 1.3.4 / Dolt 2.7 parse the joined text statement by statement on one connection and
+        keep trigger and procedure bodies intact (``bh-jdidwg`` §9, pinned by the fence canary).
+        bd does NOT stop at a failing statement: it exits non-zero, but the statements after
+        the failure may have run. So this raises :class:`SqlFailed` naming the whole batch (by
+        verb, never literals), and a caller that needs to know what landed verifies it (see
+        :meth:`FenceEngine.execute`). Never put a statement whose result is read here: bd prints
+        only the first result set. A batch longer than :data:`_BATCH_MAX_BYTES` is split into
+        consecutive calls; every call is size-checked before the first is sent, so a statement
+        over the argv limit anywhere in ``statements`` raises with nothing sent."""
+        chunks = _chunks(statements)
+        for chunk in chunks:
+            self._refuse_oversize(chunk)
+        for chunk in chunks:
+            self._batch(chunk)
+
+    def _refuse_oversize(self, statements: Sequence[str]) -> None:
+        """Raise :class:`SqlFailed` (never ``OSError``) if ``statements`` joined into one
+        ``bd sql`` argument exceed :data:`_ARG_MAX_BYTES`: callers catch only
+        :class:`SqlFailed`, and the caller has not sent anything yet."""
+        size = len(_BATCH_JOIN.join(statements).encode())
+        if size > _ARG_MAX_BYTES:
+            raise SqlFailed(
+                f"{self.hive_dir}: {_describe(statements)} is {size} bytes, over the "
+                f"{_ARG_MAX_BYTES}-byte argv limit; nothing was sent"
+            )
+
+    def _batch(self, statements: Sequence[str]) -> None:
+        """One ``bd sql`` call. Raises :class:`SqlFailed` (never ``OSError``) for a batch over
+        the argv limit, sending nothing."""
+        if not statements:
+            return
+        self._refuse_oversize(statements)
+        text = _BATCH_JOIN.join(statements)
+        try:
+            res = self._bd("sql", text)
+        except OSError as exc:  # argv + environment together over ARG_MAX
+            if exc.errno != errno.E2BIG:
+                raise
+            raise SqlFailed(f"{self.hive_dir}: {_describe(statements)}: not sent: {exc}") from exc
+        if res.returncode != 0:
+            raise SqlFailed(f"{self.hive_dir}: {_describe(statements)}: {_output(res)[:400]}")
 
     def commit(self, message: str) -> bool:
         if not self.query("SELECT table_name FROM dolt_status"):
@@ -417,16 +532,11 @@ class BdServerEngine:
 
     def execute_session(self, statements: Sequence[str]) -> None:
         """One ``bd sql`` call with the statements joined by ``;``: bd runs them on one
-        connection (measured on bd 1.3 / Dolt 2.3.5). bd does not stop at a failing statement,
-        so the caller must verify the result; no statement may itself contain ``;``."""
-        if not statements:
-            return
-        if any(";" in st for st in statements):
-            raise SqlFailed("execute_session: a statement contains ';' (bd would split it)")
-        joined = "; ".join(statements)
-        res = self._bd("sql", joined)
-        if res.returncode != 0:
-            raise SqlFailed(f"{self.hive_dir}: session batch: {_output(res)[:400]}")
+        connection, so session variables persist across them. bd does not stop at a failing
+        statement (the later ones may have run), so the caller must verify the result. Never
+        split: a session batch past the argv limit raises :class:`SqlFailed` with nothing sent,
+        rather than run in two sessions."""
+        self._batch(statements)
 
 
 # =============================================================================================

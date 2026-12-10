@@ -210,6 +210,207 @@ def test_push_maps_a_rejection_to_false_and_anything_else_to_unreachable(monkeyp
         engine.push()
 
 
+# ---- server mode: one `bd sql` per batch (bh-94yupe) -------------------------------------
+
+
+def _bd_recorder(monkeypatch, rc: int = 0, err: str = ""):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, rc, "", err)
+
+    monkeypatch.setattr(fd, "run", fake_run)
+    return calls
+
+
+def test_server_execute_sends_the_whole_batch_as_one_bd_sql(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    engine = fd.BdServerEngine(tmp_path)
+    install = fs.install_statements(("a", 1, "r1"))
+    engine.execute(install)
+    assert len(calls) == 1
+    assert calls[0][:4] == ["bd", "-C", str(tmp_path), "sql"]
+    assert calls[0][4] == "; ".join(install)  # trigger bodies ride intact, ';' and all
+    engine.execute([])
+    engine.execute_session([])
+    assert len(calls) == 1  # an empty batch makes no call
+
+
+def test_server_execute_session_no_longer_refuses_a_semicolon(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    body = fs.guard_statements(("issues",))[3]  # a trigger body: `begin ...; ...; end`
+    assert body.startswith("CREATE TRIGGER") and ";" in body
+    fd.BdServerEngine(tmp_path).execute_session(["SET @x = 'a;b'", body])
+    assert calls == [["bd", "-C", str(tmp_path), "sql", f"SET @x = 'a;b'; {body}"]]
+
+
+def test_a_failure_inside_a_server_batch_raises_naming_the_whole_batch(monkeypatch, tmp_path):
+    _bd_recorder(monkeypatch, rc=1, err="Error 1146: table not found: nope")
+    engine = fd.BdServerEngine(tmp_path)
+    with pytest.raises(
+        fd.SqlFailed, match=r"batch of 3 statements .*may have run.*table not found"
+    ):
+        engine.execute(["CREATE TABLE t (id INT)", "INSERT INTO nope VALUES (1)", "SELECT 1"])
+    with pytest.raises(fd.SqlFailed, match=r"batch of 2 statements"):
+        engine.execute_session(["SET @a = 1", "INSERT INTO nope VALUES (1)"])
+    with pytest.raises(fd.SqlFailed, match=r"statement 'INSERT INTO nope': Error 1146"):
+        engine.execute(["INSERT INTO nope VALUES (1)"])
+
+
+def test_a_batch_past_the_argv_limit_is_split_in_order(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch)
+    monkeypatch.setattr(fd, "_BATCH_MAX_BYTES", 30)
+    statements = ["INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)", "x" * 50, "SELECT 1"]
+    fd.BdServerEngine(tmp_path).execute(statements)
+    assert [c[4] for c in calls] == statements  # each run fits alone; order kept
+    calls.clear()
+    monkeypatch.setattr(fd, "_BATCH_MAX_BYTES", 60)
+    fd.BdServerEngine(tmp_path).execute(statements)
+    assert [c[4] for c in calls] == ["; ".join(statements[:2]), "; ".join(statements[2:])]
+
+
+def test_a_failed_chunk_stops_the_later_chunks(monkeypatch, tmp_path):
+    calls = _bd_recorder(monkeypatch, rc=1, err="boom")
+    monkeypatch.setattr(fd, "_BATCH_MAX_BYTES", 30)
+    with pytest.raises(fd.SqlFailed, match="boom"):
+        fd.BdServerEngine(tmp_path).execute(["INSERT INTO t VALUES (1)"] * 3)
+    assert len(calls) == 1
+
+
+def test_a_statement_over_the_argv_limit_is_sql_failed_with_nothing_sent(monkeypatch, tmp_path):
+    """exec refuses one argv string over MAX_ARG_STRLEN with E2BIG (an OSError); every caller
+    (frame_merge's session batch included) catches only SqlFailed, so it must be that."""
+    calls = _bd_recorder(monkeypatch)
+    engine = fd.BdServerEngine(tmp_path)
+    huge = "INSERT INTO t VALUES ('" + "x" * (fd._ARG_MAX_BYTES) + "')"
+    with pytest.raises(fd.SqlFailed, match=r"over the \d+-byte argv limit; nothing was sent"):
+        engine.execute([huge])
+    with pytest.raises(fd.SqlFailed, match=r"batch of 2 statements .*argv limit"):
+        engine.execute_session(["SET @a = 1", huge])  # a session batch is never split
+    assert calls == []
+
+
+def test_an_oversize_statement_after_smaller_ones_sends_nothing(monkeypatch, tmp_path):
+    """The oversize statement lands in a later chunk of its own; every chunk is size-checked
+    before the first is sent, so the earlier chunks never run and "nothing was sent" holds."""
+    calls = _bd_recorder(monkeypatch)
+    huge = "INSERT INTO t VALUES ('" + "x" * (140 * 1024) + "')"
+    assert len(fd._chunks(["SELECT 1", huge])) == 2
+    with pytest.raises(fd.SqlFailed, match=r"statement 'INSERT INTO t' .*nothing was sent"):
+        fd.BdServerEngine(tmp_path).execute(["SELECT 1", huge])
+    assert calls == []
+
+
+def test_an_e2big_exec_is_sql_failed_and_other_os_errors_pass(monkeypatch, tmp_path):
+    import errno
+
+    def refuse(code):
+        def fake_run(cmd, **_):
+            raise OSError(code, os.strerror(code))
+
+        return fake_run
+
+    engine = fd.BdServerEngine(tmp_path)
+    monkeypatch.setattr(fd, "run", refuse(errno.E2BIG))
+    with pytest.raises(fd.SqlFailed, match="not sent"):
+        engine.execute(["SELECT 1"])
+    monkeypatch.setattr(fd, "run", refuse(errno.EACCES))
+    with pytest.raises(PermissionError):
+        engine.execute(["SELECT 1"])
+
+
+#: A planted dummy ``mysql_native_password`` hash (never a real credential).
+_DUMMY_HASH = "*" + "D00DFEEDC0FFEE" * 2 + "0123456789AB"
+
+
+def _hex_runs(text: str) -> list[str]:
+    import re
+
+    return re.findall(r"[0-9A-Fa-f]{6,}", text)
+
+
+def test_a_failed_batch_is_described_by_verb_never_by_literal(monkeypatch, tmp_path):
+    _bd_recorder(monkeypatch, rc=1, err="Error 1396: Operation DROP USER failed")
+    engine = fd.BdServerEngine(tmp_path)
+    create = f"CREATE USER 'probe'@'%' IDENTIFIED WITH mysql_native_password AS '{_DUMMY_HASH}'"
+    for batch in ([create], ["DROP USER 'probe'@'%'", create], [create, "SELECT 1"]):
+        with pytest.raises(fd.SqlFailed) as failed:
+            engine.execute(batch)
+        message = str(failed.value).replace(str(tmp_path), "")
+        assert "CREATE USER" in message and "probe" not in message
+        assert _hex_runs(_DUMMY_HASH)[0] not in message and not _hex_runs(message)
+    assert fd._verb("INSERT INTO zz_batch VALUES (1, 'a;b')") == "INSERT INTO zz_batch"
+    assert fd._verb("CALL DOLT_MERGE('--no-ff', 'rev')") == "CALL DOLT_MERGE"
+    assert fd._verb("SET @x = 'secret'") == "SET"
+    assert fd._verb("UPDATE t SET v = 'secret'") == "UPDATE t SET"
+    assert fd._verb("'leading literal'") == "?"
+
+
+def test_a_timed_out_batch_never_echoes_its_statements(monkeypatch, tmp_path):
+    def slow(cmd, **_):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(fd, "run", slow)
+    create = f"CREATE USER 'probe'@'%' IDENTIFIED WITH mysql_native_password AS '{_DUMMY_HASH}'"
+    with pytest.raises(fd.SqlFailed, match=r"^bd sql timed out") as failed:
+        fd.BdServerEngine(tmp_path).execute([create])
+    assert not _hex_runs(str(failed.value)) and "probe" not in str(failed.value)
+
+
+def test_server_login_account_writes_run_as_one_unverified_batch(monkeypatch, tmp_path):
+    """SQL accounts over a hive server login (``hive_server_capabilities(BdServerEngine)``) are
+    the one batch writer that does not verify: create_user(replace=True), grant and revoke each
+    send their whole batch as one ``bd sql``, so the statements after a failing one may have
+    run; the failure still surfaces as SqlFailed, which is what the operator sees (benign:
+    every account statement is one a retry converges on, see FenceEngine.execute)."""
+    from beadhive.hq_storage_composition import hive_server_capabilities
+    from beadhive_hq_storage_dolt import DoltAccounts, Revocation
+
+    calls = _bd_recorder(monkeypatch, rc=1, err="Error 1396: Operation DROP USER failed")
+    accounts = hive_server_capabilities(fd.BdServerEngine(tmp_path)).capability(DoltAccounts)
+    with pytest.raises(
+        fd.SqlFailed,
+        match=r"batch of 2 statements \('DROP USER' \.\.\. "
+        r"'CREATE USER'; statements after a failing one may have run\)",
+    ):
+        accounts.create_user("probe", "%", native_hash=_DUMMY_HASH, replace=True)
+    (sent,) = [c[4] for c in calls]
+    assert sent.startswith("DROP USER 'probe'@'%'; CREATE USER 'probe'@'%' IDENTIFIED WITH")
+    calls.clear()
+    with pytest.raises(fd.SqlFailed, match="batch of 2 statements"):
+        accounts.grant("probe", "%", {"issues": ["SELECT"], "events": ["INSERT"]}, database="d")
+    assert len(calls) == 1 and calls[0][4].count("GRANT ") == 2
+    calls.clear()
+    with pytest.raises(fd.SqlFailed, match="batch of 2 statements"):
+        accounts.revoke(
+            "probe",
+            "%",
+            [
+                Revocation(
+                    database="d",
+                    table="issues",
+                    privileges=frozenset({"SELECT"}),
+                    grant_option=True,
+                )
+            ],
+        )
+    assert len(calls) == 1 and calls[0][4].startswith("REVOKE GRANT OPTION ON")
+
+
+def test_a_batched_install_that_ran_past_a_failure_is_caught_by_the_guard_report():
+    """bd exits 0 yet a statement in the batch did not land (the case rc cannot see): the
+    install's guard-report check still refuses the node (bh-94yupe)."""
+
+    class LostTrigger(FakeEngine):
+        def execute(self, statements):
+            super().execute(statements)
+            self.triggers.discard(fs.trigger_names()[5])
+
+    with pytest.raises(fd.GuardIncomplete, match="43 of 44"):
+        fd.FenceNode(LostTrigger()).install("a", 1)
+
+
 # ---- the data switch ---------------------------------------------------------------------
 
 
