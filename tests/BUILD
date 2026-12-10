@@ -7,6 +7,7 @@ python_source(
         ":schedule-telemetry",
         ":worksteal-pack",
         ":collection-prefilter",
+        ":data-read-guard",
     ],
     tags=["category:test-only", "attest:stateful", "attest:root-composition"],
 )
@@ -38,6 +39,12 @@ python_source(
 python_source(
     name="collection-prefilter",
     source="harness/collection_prefilter.py",
+    tags=["category:test-only", "attest:stateful"],
+)
+
+python_source(
+    name="data-read-guard",
+    source="harness/data_read_guard.py",
     tags=["category:test-only", "attest:stateful"],
 )
 
@@ -195,6 +202,7 @@ files(
         "fixture_config.yaml",
         "fixture_workspace.toml",
         "wall_clock_allowlist.toml",
+        "data_read_anchor_allowlist.toml",
         "proof/**/*",
         "schemas/**/*",
     ],
