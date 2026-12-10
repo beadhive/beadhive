@@ -455,8 +455,10 @@ for each unaffected key with no run on the base:
 
 A root must still read as a current, fresh, qualifying green run of the same command, and its
 recorded commit must resolve locally to that exact tree; otherwise it is skipped. Each distinct
-root is resolved once, **root to head directly**, and the key carries only when that receipt has
-no fallback, no unowned path, no global input and lists the key unaffected. The carried record
+root is resolved once, **root to head directly**, over the same keys as the base receipt (so a
+path owned by any active key, such as a docs page under the `docs` key, is owned in the root span
+too), and the key carries only when that receipt has no fallback, no unowned path, no global input
+and lists the key unaffected. The carried record
 keeps the root's `source_tree`, `source_run_id` and `at`, so TTL still runs from the root run.
 A base whose own verdict is current (green, red or unknown) is never routed around. The evaluator
 prints the root tree and the receipt digest for every such carry. `high_water: false` restores
@@ -484,6 +486,11 @@ work:
 Normal `bh work check`, `submit`, `review --run`, `merge`, `finish`, and
 `bh release attest --if-needed` consumers then resolve keys and print whether each key ran,
 carried (including source tree and receipt digest), or remained unknown.
+
+`check` and `submit` measure a bead from its fork point, the merge-base of the bead branch and
+its integration base, in every integration mode. Source changes that other beads land on the
+container or `main` after the fork are not part of the bead's receipt, so a docs-only bead still
+carries the keys its own paths leave unaffected.
 
 Batch lifecycle boundaries use the same proof model. `bh work submit --group` resolves the
 shared batch branch once and records or safely carries a green verdict for each key it proves.
