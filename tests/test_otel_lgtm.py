@@ -23,7 +23,6 @@ def _load_compose():
 # ---- compose template -------------------------------------------------------
 
 
-@pytest.mark.reads_repo(paths=["src/beadhive/templates/docker-compose.otel.yml"])
 def test_otel_compose_template_exists():
     assert config.template("docker-compose.otel.yml").exists()
 
