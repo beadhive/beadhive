@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["bd", "search", "Fixture", "--json"]
+status.code = 0
+fs.sandbox = true

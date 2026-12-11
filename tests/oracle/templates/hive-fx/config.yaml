@@ -1,0 +1,18 @@
+schema_version: 1
+providers: [github]
+passthrough:
+  bd_enabled: true
+managed_repos:
+- provider: github
+  org: fixorg
+  repo: fixhive
+  prefix: fx
+  kind: personal
+  work:
+    validate_cmd: 'true'
+    review_gate: human
+    integration_branch: main
+    beads:
+      # the fixture has no Beads service, so route reads to the bd CLI (embedded store) instead of
+      # failing closed on the default `api` route
+      route: api+cli-fallback

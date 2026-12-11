@@ -22,8 +22,10 @@ def _tree(tmp_path: Path) -> Path:
     (wire / "v1.0.0").mkdir(parents=True)
     (wire / "index.json").write_text(json.dumps({"latest": "1.0.0", "releases": []}))
     (wire / "v1.0.0" / "operation-catalog-v1.json").write_text('{"operations": []}')
+    (wire / "v1.0.0" / "operation-catalog-v1.schema.json").write_text('{"type": "object"}')
     (tmp_path / "tests" / "oracle").mkdir(parents=True)
     (tmp_path / "tests" / "oracle" / "native-owned.json").write_text('{"native": []}')
+    (tmp_path / "tests" / "oracle" / "native-audit.ndjson").write_text("")
     return tmp_path
 
 
@@ -60,12 +62,24 @@ def test_new_wire_release_drifts_and_sync_drops_the_stale_catalog(tmp_path: Path
     wire = root / "docs" / "schemas" / "wire"
     (wire / "v1.1.0").mkdir()
     (wire / "v1.1.0" / "operation-catalog-v1.json").write_text('{"operations": [1]}')
+    (wire / "v1.1.0" / "operation-catalog-v1.schema.json").write_text('{"type": "object"}')
     (wire / "index.json").write_text(json.dumps({"latest": "1.1.0", "releases": []}))
     assert _run(root, "--check").returncode == 1
     assert _run(root, "--sync").returncode == 0
     vendor = root / "crates" / "beadhive" / "vendor" / "wire"
     assert not (vendor / "v1.0.0").exists()
     assert (vendor / "v1.1.0" / "operation-catalog-v1.json").is_file()
+    assert (vendor / "v1.1.0" / "operation-catalog-v1.schema.json").is_file()
+
+
+def test_schema_drift_fails(tmp_path: Path) -> None:
+    root = _tree(tmp_path)
+    _run(root, "--sync")
+    schema = root / "docs" / "schemas" / "wire" / "v1.0.0" / "operation-catalog-v1.schema.json"
+    schema.write_text('{"type": "array"}')
+    failed = _run(root, "--check")
+    assert failed.returncode == 1
+    assert "operation-catalog-v1.schema.json differs" in failed.stderr
 
 
 def test_repo_is_in_sync_and_publishing_stays_off() -> None:

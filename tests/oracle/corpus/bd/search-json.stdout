@@ -1,0 +1,68 @@
+[
+  {
+    "id": "fx-ccc",
+    "title": "Fixture closed bug",
+    "description": "A bug that is already closed.",
+    "status": "closed",
+    "priority": 0,
+    "issue_type": "bug",
+    "owner": "fixture@example.invalid",
+    "created_at": "2026-01-01T00:00:00Z",
+    "created_by": "Fixture",
+    "updated_at": "2026-01-01T00:00:00Z",
+    "closed_at": "2026-01-02T00:00:00Z",
+    "close_reason": "fixed in the fixture",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "fx-epic",
+    "title": "Fixture epic",
+    "description": "An epic that groups the fixture tasks.",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "epic",
+    "owner": "fixture@example.invalid",
+    "created_at": "2026-01-01T00:00:00Z",
+    "created_by": "Fixture",
+    "updated_at": "2026-01-01T00:00:00Z",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "fx-aaa",
+    "title": "Fixture task A",
+    "description": "Task A body.\n\nIt has two paragraphs.",
+    "acceptance_criteria": "A works.",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "fixture@example.invalid",
+    "created_at": "2026-01-01T00:00:00Z",
+    "created_by": "Fixture",
+    "updated_at": "2026-01-01T00:00:00Z",
+    "labels": [
+      "area:fixture"
+    ],
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 1
+  },
+  {
+    "id": "fx-bbb",
+    "title": "Fixture task B",
+    "description": "Task B waits for A.",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "fixture@example.invalid",
+    "created_at": "2026-01-01T00:00:00Z",
+    "created_by": "Fixture",
+    "updated_at": "2026-01-01T00:00:00Z",
+    "dependency_count": 1,
+    "dependent_count": 0,
+    "comment_count": 0
+  }
+]

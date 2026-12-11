@@ -3,24 +3,37 @@
 //! The static fallback share is the share of operations that are NOT native-owned, over
 //! all operations: `1 - owned / total`. `total` is the operation count of the wire
 //! release this tree ships (`docs/schemas/wire/index.json` `latest`); `owned` is the
-//! length of the `native` list in `tests/oracle/native-owned.json`. In M1 nothing is
+//! length of the `native` list in `tests/oracle/native-owned.json` (its switch audit log
+//! is `tests/oracle/native-audit.ndjson`). In M1 nothing is
 //! native, so the share is 100%. The build reports it as a cargo warning and embeds it
 //! for the crate to expose.
 //!
-//! A check that cannot run fails (rule 4): an unreadable index, catalog or ownership
-//! table, an empty catalog, or an owned operation the catalog does not know fails the
+//! A check that cannot run fails (rule 4): an unreadable index, catalog, schema or
+//! ownership table or switch audit log, an empty catalog, an owned operation the catalog
+//! does not know, an always-delegate operation in the table (Decision 5), or a table the
+//! audit log does not replay to (Decision 9 rule 8; `buildscript/audit.rs`) fails the
 //! build.
+//!
+//! **The catalog is compiled in** (ADR Decision 3; bh-sywt02). The build refuses a
+//! `latest` the index marks deprecated (`buildscript/wire.rs`), validates the latest
+//! release's `operation-catalog-v1.json` against that release's
+//! `operation-catalog-v1.schema.json` (`buildscript/schema.rs`), and generates the
+//! command tree and the native-ownership table (`buildscript/codegen.rs`) into
+//! `$OUT_DIR/catalog.rs`, which `src/catalog.rs` includes. The shim never opens a catalog
+//! file at runtime. `tests/catalog_build.rs` drives the same three modules, so each
+//! refusal has a test.
 //!
 //! It also embeds the facts the payload version check compares against (ADR Decision 6):
 //! the payload package version (`CARGO_PKG_VERSION`, kept equal to `pyproject.toml`'s
 //! `[project] version` by `scripts/sync-shim-version.py`), the wire
 //! release (`latest`) and the wire releases the index marks deprecated.
 //!
-//! The wire index, the latest release's operation catalog and the ownership table are
-//! read from the crate's own `vendor/` directory (so `cargo package` / `cargo publish`
-//! build from the tarball alone, bh-ajspqt), falling back to the repo copies when
-//! `vendor/` lacks one. `scripts/sync-crate-vendor.py --check` (in the gate) proves the
-//! vendored copies equal the repo sources; `--sync` refreshes them.
+//! The wire index, the latest release's operation catalog and its schema, and the
+//! ownership table and its audit log are read from the crate's own `vendor/` directory
+//! (so `cargo package` / `cargo publish` build from the tarball alone, bh-ajspqt),
+//! falling back to the repo copies when `vendor/` lacks one.
+//! `scripts/sync-crate-vendor.py --check` (in the gate) proves the vendored copies equal
+//! the repo sources; `--sync` refreshes them.
 //!
 //! And the uv pin (`uv-pin.json`, bh-7yc7wi): the uv version and, per target, the archive
 //! name and sha256 the shim downloads on first run. A malformed pin fails the build, as
@@ -32,6 +45,15 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use serde_json::Value;
+
+#[path = "buildscript/audit.rs"]
+mod audit;
+#[path = "buildscript/codegen.rs"]
+mod codegen;
+#[path = "buildscript/schema.rs"]
+mod schema;
+#[path = "buildscript/wire.rs"]
+mod wire;
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -51,23 +73,6 @@ fn input(manifest: &Path, root: &Path, rel: &str, fallback: &str) -> PathBuf {
     } else {
         root.join(fallback)
     }
-}
-
-/// The wire releases the index marks `"deprecated": true` (the shim's refusal 3).
-fn deprecated_releases(index: &Value) -> Res<Vec<String>> {
-    Ok(index
-        .get("releases")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|r| r.get("deprecated").and_then(Value::as_bool) == Some(true))
-        .map(|r| {
-            r.get("version")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or("a deprecated wire index entry has no string `version`")
-        })
-        .collect::<Result<_, _>>()?)
 }
 
 /// Renders the uv pin as Rust constants: `UV_VERSION`, `UV_BASE_URL`, `UV_PINS` and
@@ -134,26 +139,8 @@ fn main() -> Res<()> {
         "wire/index.json",
         "docs/schemas/wire/index.json",
     ))?;
-    let latest = index
-        .get("latest")
-        .and_then(Value::as_str)
-        .ok_or("wire index has no string `latest`")?
-        .to_string();
-    let release = index
-        .get("releases")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|r| r.get("version").and_then(Value::as_str) == Some(latest.as_str()))
-        .ok_or_else(|| format!("wire index has no `releases` entry for `latest` {latest}; the deprecation check cannot run"))?;
-    let deprecated_latest = release.get("deprecated").and_then(Value::as_bool) == Some(true);
-    if deprecated_latest {
-        return Err(
-            format!("wire index `latest` {latest} is deprecated: refusing to build").into(),
-        );
-    }
-
-    let deprecated = deprecated_releases(&index)?;
+    let latest = wire::latest_release(&index)?;
+    let deprecated = wire::deprecated_releases(&index)?;
 
     // The crate builds from its own manifest. `scripts/sync-shim-version.py --check` (run in
     // the gate) proves this equals the wheel's `[project] version` in `pyproject.toml`,
@@ -161,22 +148,25 @@ fn main() -> Res<()> {
     // Decision 6).
     let package = env::var("CARGO_PKG_VERSION")?;
 
-    let catalog = read_json(&input(
+    let catalog_path = input(
         &manifest,
         &root,
         &format!("wire/v{latest}/operation-catalog-v1.json"),
         &format!("docs/schemas/wire/v{latest}/operation-catalog-v1.json"),
+    );
+    let catalog = read_json(&catalog_path)?;
+    let schema = read_json(&input(
+        &manifest,
+        &root,
+        &format!("wire/v{latest}/operation-catalog-v1.schema.json"),
+        &format!("docs/schemas/wire/v{latest}/operation-catalog-v1.schema.json"),
     ))?;
-    let names: Vec<&str> = catalog
-        .get("operations")
-        .and_then(Value::as_array)
-        .ok_or("operation catalog has no `operations` array")?
-        .iter()
-        .filter_map(|op| op.get("name").and_then(Value::as_str))
-        .collect();
-    if names.is_empty() {
-        return Err("operation catalog lists no operations".into());
-    }
+    schema::validate(&schema, &catalog).map_err(|violations| {
+        format!(
+            "{} does not satisfy its schema, refusing to build:\n{violations}",
+            catalog_path.display()
+        )
+    })?;
 
     let table = read_json(&input(
         &manifest,
@@ -184,26 +174,34 @@ fn main() -> Res<()> {
         "native-owned.json",
         "tests/oracle/native-owned.json",
     ))?;
-    let native: Vec<&str> = table
+    let native: Vec<String> = table
         .get("native")
         .and_then(Value::as_array)
         .ok_or("native-owned.json has no `native` array")?
         .iter()
-        .map(|v| v.as_str().ok_or("`native` holds a non-string entry"))
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or("`native` holds a non-string entry")
+        })
         .collect::<Result<_, _>>()?;
-    if let Some(unknown) = native.iter().find(|n| !names.contains(n)) {
-        return Err(format!(
-            "native-owned.json lists `{unknown}`, which wire release {latest} does not define"
-        )
-        .into());
-    }
 
-    let mut seen = std::collections::BTreeSet::new();
-    if let Some(dup) = native.iter().find(|n| !seen.insert(**n)) {
-        return Err(format!("native-owned.json lists `{dup}` more than once").into());
-    }
+    // The switch audit log (Decision 9 rule 8). A missing or unreadable one fails the build.
+    let audit_path = input(
+        &manifest,
+        &root,
+        "native-audit.ndjson",
+        "tests/oracle/native-audit.ndjson",
+    );
+    println!("cargo:rerun-if-changed={}", audit_path.display());
+    let audit = fs::read_to_string(&audit_path)
+        .map_err(|e| format!("cannot read {}: {e}", audit_path.display()))?;
 
-    let total = names.len();
+    let generated = codegen::generate(&catalog, &native, &audit)?;
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    fs::write(out_dir.join("catalog.rs"), &generated.source)?;
+
+    let total = generated.operations;
     let owned = native.len();
     let fallback = total
         .checked_sub(owned)
@@ -216,9 +214,8 @@ fn main() -> Res<()> {
         tenths % 10
     );
 
-    let out = PathBuf::from(env::var("OUT_DIR")?).join("static_share.rs");
     fs::write(
-        out,
+        out_dir.join("static_share.rs"),
         format!(
             "/// The wire release whose catalog the static share was computed from.\n\
              pub const WIRE_RELEASE: &str = {latest:?};\n\

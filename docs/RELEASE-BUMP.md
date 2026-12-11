@@ -1,6 +1,9 @@
 # Choosing the version with `just bump`
 
 `just bump` is the local, reversible half of a release (signed release commit, changelog, tag).
+It first runs the oracle drift gate (`just check-oracle-drift`): a native-owned operation whose
+Python no longer matches its recorded corpus refuses the bump and names the operation (ADR
+Decision 9 rule 6).
 `just release` stays the one-way step. The version is chosen one of three mutually exclusive ways:
 
 | Form | Meaning |
@@ -81,20 +84,22 @@ the wire release a built crate embeds (`--embedded-wire`).
 ## Vendored crate inputs and publishing the crate (bh-ajspqt)
 
 `cargo package` / `cargo publish` build from a tarball of `crates/beadhive` alone, but `build.rs`
-reads three repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
+reads five repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
 `build.rs` prefers those copies:
 
 | vendored copy | repo source |
 |---|---|
 | `vendor/wire/index.json` | `docs/schemas/wire/index.json` |
 | `vendor/wire/v<latest>/operation-catalog-v1.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.json` |
+| `vendor/wire/v<latest>/operation-catalog-v1.schema.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.schema.json` |
 | `vendor/native-owned.json` | `tests/oracle/native-owned.json` |
+| `vendor/native-audit.ndjson` | `tests/oracle/native-audit.ndjson` |
 
 (The payload version is `CARGO_PKG_VERSION`, and `uv-pin.json` already lives in the crate.)
 `scripts/sync-crate-vendor.py --check` runs in `just architecture-structural-check` and fails on a
 missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/sync-crate-vendor.py
 --sync` and commit the result whenever a wire release lands (it changes `index.json` and
-`latest`) or `native-owned.json` changes**; the check tells you when you forgot.
+`latest`) or `native-owned.json` or `native-audit.ndjson` changes**; the check tells you when you forgot.
 
 Two forms of the crates.io dry run, neither of which can publish:
 

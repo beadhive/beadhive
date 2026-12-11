@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["config", "get", "work.review_gate"]
+status.code = 0
+fs.sandbox = true

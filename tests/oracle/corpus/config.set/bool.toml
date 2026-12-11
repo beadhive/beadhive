@@ -1,0 +1,4 @@
+bin.name = "bh"
+args = ["config", "set", "passthrough.bd_enabled", "true"]
+status.code = 0
+fs.sandbox = true
