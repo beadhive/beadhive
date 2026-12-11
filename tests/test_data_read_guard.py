@@ -696,6 +696,7 @@ def test_spawn_classification(tmp_path: Path) -> None:
     assert _spawn(["just", "--list"], repo, co) == guard.Spawn("just", "justfile")
     assert _spawn(["just", "--justfile", out + "/j"], repo, co) is None
     assert _spawn(["just", "-f", repo + "/justfile", "--summary"], out, co).path == "justfile"
+    assert _spawn(["just", "-f", repo + "/justfile", "-d", out, "x"], out, co).path == "**"
     assert _spawn(["bh", "work", "show"], repo, co) == guard.Spawn("bh", "**")
     assert _spawn(["bh", "work", "show"], out, co) is None
     assert _spawn([sys.executable, "-m", "beadhive"], repo, co).path == "**"
@@ -712,6 +713,38 @@ def test_spawn_classification(tmp_path: Path) -> None:
     assert _spawn(["uv", "run", "--offline", "bh", "x"], repo, co).path == "**"
     assert _spawn(["env", "A=1", "just", "x"], repo, co).path == "**"
     assert guard.classify_spawn("os.system", ("git log",), co, cwd=repo).path == "git:log"
+
+
+def test_spawn_argv_parsing_fails_closed(tmp_path: Path) -> None:
+    """bh-063kta r2 nits 2-4: argv shapes that used to downgrade or skip a spawn."""
+    co = _checkout(tmp_path)
+    repo, out = co.roots[0], str(tmp_path / "elsewhere")
+    # A flag after the recipe is a recipe argument, not a just option: no downgrade.
+    assert _spawn(["just", "recipe", "-l"], repo, co).path == "**"
+    assert _spawn(["just", "recipe", "--list"], repo, co).path == "**"
+    assert _spawn(["just", "--list"], repo, co).path == "justfile"
+    # Value options are skipped, so the option flags that follow still count.
+    assert _spawn(["just", "--color", "never", "--list"], repo, co).path == "justfile"
+    assert _spawn(["just", "--set", "a", "b", "recipe"], repo, co).path == "**"
+    # An outside justfile run with the checkout as cwd reads the checkout.
+    for argv in (
+        ["just", "-f", out + "/j", "-d", repo, "recipe"],
+        ["just", "--justfile", out + "/j", "--working-directory", repo, "recipe"],
+        ["just", "--justfile=" + out + "/j", "--working-directory=" + repo, "recipe"],
+    ):
+        assert _spawn(argv, out, co).path == "**", argv
+    assert _spawn(["just", "-f", out + "/j", "-d", out, "recipe"], repo, co) is None
+    assert _spawn(["just", "--working-directory=" + repo, "recipe"], out, co).path == "**"
+    # python option values are not the script.
+    for argv in (
+        [sys.executable, "-W", "ignore", "scripts/x.sh"],
+        [sys.executable, "-X", "dev", "scripts/x.sh"],
+        [sys.executable, "-Wignore", "-X", "dev", "scripts/x.sh"],
+    ):
+        assert _spawn(argv, repo, co) == guard.Spawn("script", "**", source="scripts/x.sh"), argv
+    # ``-m`` after the script is the script's own argument.
+    assert _spawn([sys.executable, "scripts/x.sh", "-m", "pytest"], repo, co).path == "**"
+    assert _spawn([sys.executable, "-W", "x", "-m", "beadhive"], repo, co).path == "**"
 
 
 def test_excluded_directories_in_the_checkout_are_not_the_checkout_for_spawns(
