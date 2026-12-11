@@ -3,13 +3,16 @@
 //! The static fallback share is the share of operations that are NOT native-owned, over
 //! all operations: `1 - owned / total`. `total` is the operation count of the wire
 //! release this tree ships (`docs/schemas/wire/index.json` `latest`); `owned` is the
-//! length of the `native` list in `tests/oracle/native-owned.json`. In M1 nothing is
+//! length of the `native` list in `tests/oracle/native-owned.json` (its switch audit log
+//! is `tests/oracle/native-audit.ndjson`). In M1 nothing is
 //! native, so the share is 100%. The build reports it as a cargo warning and embeds it
 //! for the crate to expose.
 //!
 //! A check that cannot run fails (rule 4): an unreadable index, catalog, schema or
-//! ownership table, an empty catalog, or an owned operation the catalog does not know
-//! fails the build.
+//! ownership table or switch audit log, an empty catalog, an owned operation the catalog
+//! does not know, an always-delegate operation in the table (Decision 5), or a table the
+//! audit log does not replay to (Decision 9 rule 8; `buildscript/audit.rs`) fails the
+//! build.
 //!
 //! **The catalog is compiled in** (ADR Decision 3; bh-sywt02). The build refuses a
 //! `latest` the index marks deprecated (`buildscript/wire.rs`), validates the latest
@@ -26,10 +29,11 @@
 //! release (`latest`) and the wire releases the index marks deprecated.
 //!
 //! The wire index, the latest release's operation catalog and its schema, and the
-//! ownership table are read from the crate's own `vendor/` directory (so `cargo package`
-//! / `cargo publish` build from the tarball alone, bh-ajspqt), falling back to the repo
-//! copies when `vendor/` lacks one. `scripts/sync-crate-vendor.py --check` (in the gate)
-//! proves the vendored copies equal the repo sources; `--sync` refreshes them.
+//! ownership table and its audit log are read from the crate's own `vendor/` directory
+//! (so `cargo package` / `cargo publish` build from the tarball alone, bh-ajspqt),
+//! falling back to the repo copies when `vendor/` lacks one.
+//! `scripts/sync-crate-vendor.py --check` (in the gate) proves the vendored copies equal
+//! the repo sources; `--sync` refreshes them.
 //!
 //! And the uv pin (`uv-pin.json`, bh-7yc7wi): the uv version and, per target, the archive
 //! name and sha256 the shim downloads on first run. A malformed pin fails the build, as
@@ -42,6 +46,8 @@ use std::{env, fs};
 
 use serde_json::Value;
 
+#[path = "buildscript/audit.rs"]
+mod audit;
 #[path = "buildscript/codegen.rs"]
 mod codegen;
 #[path = "buildscript/schema.rs"]
@@ -180,7 +186,18 @@ fn main() -> Res<()> {
         })
         .collect::<Result<_, _>>()?;
 
-    let generated = codegen::generate(&catalog, &native)?;
+    // The switch audit log (Decision 9 rule 8). A missing or unreadable one fails the build.
+    let audit_path = input(
+        &manifest,
+        &root,
+        "native-audit.ndjson",
+        "tests/oracle/native-audit.ndjson",
+    );
+    println!("cargo:rerun-if-changed={}", audit_path.display());
+    let audit = fs::read_to_string(&audit_path)
+        .map_err(|e| format!("cannot read {}: {e}", audit_path.display()))?;
+
+    let generated = codegen::generate(&catalog, &native, &audit)?;
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     fs::write(out_dir.join("catalog.rs"), &generated.source)?;
 

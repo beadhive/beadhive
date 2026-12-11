@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep the crate's vendored build inputs equal to their repo sources (bh-ajspqt).
 
-`crates/beadhive/build.rs` reads four files that live outside the crate directory, so
+`crates/beadhive/build.rs` reads five files that live outside the crate directory, so
 `cargo package` / `cargo publish` (which build from the packaged tarball) cannot see them:
 
 * `docs/schemas/wire/index.json`
@@ -9,6 +9,7 @@
 * `docs/schemas/wire/v<latest>/operation-catalog-v1.schema.json` (the build validates the
   catalog against it, bh-sywt02)
 * `tests/oracle/native-owned.json`
+* `tests/oracle/native-audit.ndjson` (the append-only switch audit log beside it, bh-fplzbl)
 
 They are copied under `crates/beadhive/vendor/` (see `vendored()` for the layout), and build.rs
 prefers the in-crate copies.
@@ -47,6 +48,7 @@ def vendored(root: Path) -> list[tuple[Path, Path]]:
             vendor / "wire" / f"v{latest}" / "operation-catalog-v1.schema.json",
         ),
         (root / "tests" / "oracle" / "native-owned.json", vendor / "native-owned.json"),
+        (root / "tests" / "oracle" / "native-audit.ndjson", vendor / "native-audit.ndjson"),
     ]
 
 

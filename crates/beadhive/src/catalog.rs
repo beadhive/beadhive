@@ -16,8 +16,10 @@
 //!   word (Decision 4's "parses completely against the generated tree"). The
 //!   `cli_parents` groups are in [`groups`].
 //! - **The native-ownership table** ([`native_owned`], [`is_native_owned`]): the
-//!   operations whose native port is done. Empty until a port lands. The eligibility
-//!   refusal and the switch audit log that guard it are bh-fplzbl's.
+//!   operations whose native port is done. Empty until a port lands. The build refuses an
+//!   always-delegate operation in it (Decision 5, with A13's four exempt operations) and
+//!   a table the switch audit log (`tests/oracle/native-audit.ndjson`) does not replay
+//!   to.
 //!
 //! **Arguments and flags.** Catalog format 1 describes each CLI parameter by its Python
 //! name, the operation parameter it binds, its value type and whether it is required. It

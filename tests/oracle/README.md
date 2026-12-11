@@ -4,7 +4,8 @@
 |---|---|
 | `corpus/<operation>/` | The recordings (`<case>.toml`, `.stdout`, `.stderr`, `.effects`, `cases.json`). Written only by `just oracle-record`; a hand edit fails its digest. |
 | `templates/<name>/` | The fixture each case runs in, as seed files. A case records its template's name and digest, so a changed seed fails the replay by name until the corpus is re-recorded. |
-| `native-owned.json` | The interim ownership table `just check-oracle-drift` reads. |
+| `native-owned.json` | The ownership table: `native` lists the operations whose port is done. `just check-oracle-drift` reads it; so does `build.rs`, which refuses an always-delegate operation in it. Its `python_audit` map is the drift gate's interim escape. |
+| `native-audit.ndjson` | The switch audit log (ADR Decision 9 rule 8), beside the table. **Append-only**, one JSON object per line: `operation`, `direction` (`to-rust` / `to-python`), `release`, `bead`, `corpus_verdict` (`pass` / `drift` / `not-applicable`; a `to-rust` needs `pass`), `approver`. Append the entry in the same commit as the table change: `build.rs` fails a table the log does not replay to, and `scripts/check_native_audit.py` (`tests/test_native_audit.py`) fails an edited, dropped or reordered old line. Then `python3 scripts/sync-crate-vendor.py --sync`. |
 | `case-baseline.json` | The case names every operation had when the baseline was written; the anti-cheat gate fails a dropped one. Written only by `oracle_anticheat.py baseline`. |
 
 ## Templates

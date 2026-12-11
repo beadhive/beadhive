@@ -84,7 +84,7 @@ the wire release a built crate embeds (`--embedded-wire`).
 ## Vendored crate inputs and publishing the crate (bh-ajspqt)
 
 `cargo package` / `cargo publish` build from a tarball of `crates/beadhive` alone, but `build.rs`
-reads four repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
+reads five repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
 `build.rs` prefers those copies:
 
 | vendored copy | repo source |
@@ -93,12 +93,13 @@ reads four repo files outside it. They are vendored under `crates/beadhive/vendo
 | `vendor/wire/v<latest>/operation-catalog-v1.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.json` |
 | `vendor/wire/v<latest>/operation-catalog-v1.schema.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.schema.json` |
 | `vendor/native-owned.json` | `tests/oracle/native-owned.json` |
+| `vendor/native-audit.ndjson` | `tests/oracle/native-audit.ndjson` |
 
 (The payload version is `CARGO_PKG_VERSION`, and `uv-pin.json` already lives in the crate.)
 `scripts/sync-crate-vendor.py --check` runs in `just architecture-structural-check` and fails on a
 missing or differing copy, or a stale vendored catalog. **Run `python3 scripts/sync-crate-vendor.py
 --sync` and commit the result whenever a wire release lands (it changes `index.json` and
-`latest`) or `native-owned.json` changes**; the check tells you when you forgot.
+`latest`) or `native-owned.json` or `native-audit.ndjson` changes**; the check tells you when you forgot.
 
 Two forms of the crates.io dry run, neither of which can publish:
 

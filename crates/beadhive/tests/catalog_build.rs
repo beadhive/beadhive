@@ -8,6 +8,9 @@
 //! mutated in memory; nothing is written.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../buildscript/audit.rs"]
+#[allow(dead_code, unreachable_pub)]
+mod audit;
 #[path = "../buildscript/codegen.rs"]
 #[allow(dead_code, unreachable_pub)]
 mod codegen;
@@ -255,7 +258,7 @@ fn a_schema_the_validator_cannot_apply_fails_instead_of_passing() {
 
 #[test]
 fn the_shipped_catalog_generates() {
-    let generated = codegen::generate(&catalog_json(), &[]).unwrap();
+    let generated = codegen::generate(&catalog_json(), &[], "").unwrap();
     assert_eq!(
         generated.operations,
         array(&catalog_json(), "/operations").len()
@@ -267,7 +270,7 @@ fn a_duplicate_command_path_fails_the_build() {
     let mut catalog = catalog_json();
     let path = at(&catalog, "/operations/1/surfaces/cli/path").clone();
     set(&mut catalog, CLI, "path", path);
-    let err = codegen::generate(&catalog, &[]).unwrap_err();
+    let err = codegen::generate(&catalog, &[], "").unwrap_err();
     assert!(err.contains("is defined more than once"), "{err}");
 }
 
@@ -276,7 +279,7 @@ fn an_unmapped_cli_parameter_fails_the_build() {
     let mut catalog = catalog_json();
     let parameters = at_mut(&mut catalog, "/operations/0/surfaces/cli/parameters");
     parameters.as_array_mut().unwrap().push(json!("phantom"));
-    let err = codegen::generate(&catalog, &[]).unwrap_err();
+    let err = codegen::generate(&catalog, &[], "").unwrap_err();
     assert!(err.contains("`phantom`"), "{err}");
 }
 
@@ -284,7 +287,7 @@ fn an_unmapped_cli_parameter_fails_the_build() {
 fn a_subcommand_under_no_group_fails_the_build() {
     let mut catalog = catalog_json();
     set(&mut catalog, CLI, "path", json!("orphan group verb"));
-    let err = codegen::generate(&catalog, &[]).unwrap_err();
+    let err = codegen::generate(&catalog, &[], "").unwrap_err();
     assert!(
         err.contains("neither a `cli_parents` group nor a command"),
         "{err}"
@@ -294,11 +297,274 @@ fn a_subcommand_under_no_group_fails_the_build() {
 #[test]
 fn an_unknown_or_repeated_owned_operation_fails_the_build() {
     let catalog = catalog_json();
-    let err = codegen::generate(&catalog, &["no.such-op".into()]).unwrap_err();
+    let err = codegen::generate(&catalog, &["no.such-op".into()], "").unwrap_err();
     assert!(err.contains("does not define"), "{err}");
     let twice = vec!["work.claim".to_string(), "work.claim".to_string()];
-    let err = codegen::generate(&catalog, &twice).unwrap_err();
+    let err = codegen::generate(&catalog, &twice, "").unwrap_err();
     assert!(err.contains("more than once"), "{err}");
+}
+
+// --- the ownership table and its switch audit log (bh-fplzbl) --------------------------
+
+/// One well-formed audit line.
+fn line(operation: &str, direction: &str) -> String {
+    format!(
+        "{{\"operation\":\"{operation}\",\"direction\":\"{direction}\",\"release\":\"0.47.0\",\"bead\":\"bh-test01\",\"corpus_verdict\":\"pass\",\"approver\":\"operator\"}}\n"
+    )
+}
+
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| (*n).to_string()).collect()
+}
+
+/// The first operation of the catalog that is eligible to be native-owned.
+fn eligible(catalog: &Value) -> String {
+    array(catalog, "/operations")
+        .iter()
+        .find(|op| {
+            text(op, "/privilege") != "privileged"
+                && ["hq_write", "interactive", "secret_material"]
+                    .iter()
+                    .all(|k| !at(op, &format!("/constraints/{k}")).as_bool().unwrap())
+        })
+        .map(|op| text(op, "/name").to_string())
+        .unwrap()
+}
+
+#[test]
+fn the_shipped_table_and_log_are_empty_and_agree() {
+    let table = vendored("native-owned.json");
+    assert!(array(&table, "/native").is_empty());
+    let log = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/native-audit.ndjson"),
+    )
+    .unwrap();
+    assert_eq!(log, "");
+    audit::check(&log, &[]).unwrap();
+    assert!(catalog::native_owned().is_empty());
+}
+
+#[test]
+fn a_table_entry_without_an_audit_entry_fails_the_build() {
+    let catalog = catalog_json();
+    let op = eligible(&catalog);
+    let err = codegen::generate(&catalog, std::slice::from_ref(&op), "").unwrap_err();
+    assert!(err.contains("no `to-rust` audit entry"), "{err}");
+    assert!(err.contains(&op), "{err}");
+    // An entry for a different operation does not cover it.
+    let other = line("some.other-op", "to-rust");
+    let err = codegen::generate(&catalog, &[op], &other).unwrap_err();
+    assert!(err.contains("no `to-rust` audit entry"), "{err}");
+}
+
+#[test]
+fn an_audited_table_entry_builds_and_is_compiled_in_order() {
+    let catalog = catalog_json();
+    let op = eligible(&catalog);
+    let log = line(&op, "to-rust");
+    let generated = codegen::generate(&catalog, std::slice::from_ref(&op), &log).unwrap();
+    assert!(generated.source.contains(&format!("{:?}", [op.as_str()])));
+}
+
+#[test]
+fn an_audit_entry_the_table_does_not_reflect_fails_the_build() {
+    let catalog = catalog_json();
+    let op = eligible(&catalog);
+    // Removing a native operation without a `to-python` entry.
+    let err = codegen::generate(&catalog, &[], &line(&op, "to-rust")).unwrap_err();
+    assert!(err.contains("`to-python` entry"), "{err}");
+    // With the entry, the table may be empty again.
+    let log = format!("{}{}", line(&op, "to-rust"), line(&op, "to-python"));
+    codegen::generate(&catalog, &[], &log).unwrap();
+}
+
+#[test]
+fn an_audit_log_that_cannot_replay_fails() {
+    let twice = format!("{}{}", line("a.b", "to-rust"), line("a.b", "to-rust"));
+    assert!(audit::check(&twice, &owned(&["a.b"]))
+        .unwrap_err()
+        .contains("twice"));
+    let never = line("a.b", "to-python");
+    assert!(audit::check(&never, &[])
+        .unwrap_err()
+        .contains("never native"));
+}
+
+#[test]
+fn a_malformed_audit_log_fails_closed() {
+    let good = line("a.b", "to-rust");
+    let cases: Vec<(String, &str)> = vec![
+        (good.trim_end().to_string(), "line feed"),
+        (format!("{good}\n"), "not a valid JSON object"),
+        ("[]\n".into(), "expected a JSON object"),
+        ("\"bead\"\n".into(), "expected a JSON object"),
+        ("{not json}\n".into(), "not a valid JSON object"),
+        (good.replace("\"bead\":\"bh-test01\",", ""), "`bead`"),
+        (good.replace("bh-test01", ""), "empty"),
+        (good.replace("bh-test01", " bh-test01"), "whitespace"),
+        (good.replace("to-rust", "sideways"), "`direction`"),
+        (good.replace("\"pass\"", "\"maybe\""), "`corpus_verdict`"),
+        (
+            good.replace("\"pass\"", "\"drift\""),
+            "needs corpus_verdict",
+        ),
+        (
+            good.replace("\"bead\"", "\"extra\":\"x\",\"bead\""),
+            "unknown field",
+        ),
+        (good.replace("\"bh-test01\"", "7"), "not a string"),
+        (good.replace("\"bh-test01\"", "{}"), "not a string"),
+        (good.replace('\n', "\r\n"), "CRLF"),
+    ];
+    // A repeated key, however it is spelled: the parser compares keys after unescaping,
+    // and whitespace around the colon (space, TAB, a bare CR) is not part of a key.
+    let bead = "duplicate key `bead`";
+    let dup = |first: &str| good.replace("\"bead\"", &format!("{first}\"bh-test02\",\"bead\""));
+    let duplicates = [
+        (dup("\"bead\":"), bead),
+        (dup("\"bead\" :"), bead),
+        (dup("\"bead\"\t:"), bead),
+        (dup("\"bead\"\r:"), bead),
+        (dup("\"bead\": "), bead),
+        (dup("\"b\\u0065ad\":"), bead),
+        (dup("\"\\u0062\\u0065\\u0061\\u0064\":"), bead),
+        (dup("\"\\u0062e\\u0061d\" \t:\t"), bead),
+        // The escaped spelling second, with the same value as the first.
+        (
+            good.replace("\"bead\"", "\"bead\":\"bh-test01\",\"b\\u0065ad\""),
+            bead,
+        ),
+        (
+            good.replace(
+                "\"operation\":\"a.b\"",
+                "\"operation\":\"a.b\",\"operation\":\"a.b\"",
+            ),
+            "duplicate key `operation`",
+        ),
+        // A nested object (the format has none: every value is a string) cannot hide a
+        // repeated key either: it fails as a non-string value or an unknown field.
+        (
+            good.replace("\"bh-test01\"", "{\"bead\":\"x\",\"bead\":\"y\"}"),
+            "not a string",
+        ),
+        (
+            good.replace("\"bead\"", "\"extra\":{\"bead\":\"x\"},\"bead\""),
+            "unknown field",
+        ),
+    ];
+    for (log, want) in cases.into_iter().chain(duplicates) {
+        let err = audit::check(&log, &owned(&["a.b"])).unwrap_err();
+        assert!(err.contains(want), "{want}: {err}");
+    }
+}
+
+// --- always-delegate operations cannot be native-owned (ADR Decision 5, A13) -----------
+
+/// Marks the operation `name` as carrying `constraint` or the privileged privilege.
+fn tainted(catalog: &Value, name: &str, how: &str) -> Value {
+    let mut catalog = catalog.clone();
+    let index = array(&catalog, "/operations")
+        .iter()
+        .position(|op| text(op, "/name") == name)
+        .unwrap();
+    let op = format!("/operations/{index}");
+    if how == "privileged" {
+        set(&mut catalog, &op, "privilege", json!("privileged"));
+    } else {
+        set(
+            &mut catalog,
+            &format!("{op}/constraints"),
+            how,
+            Value::Bool(true),
+        );
+    }
+    catalog
+}
+
+#[test]
+fn an_always_delegate_operation_cannot_enter_the_table() {
+    let catalog = catalog_json();
+    let op = eligible(&catalog);
+    let log = line(&op, "to-rust");
+    codegen::generate(&catalog, std::slice::from_ref(&op), &log).unwrap();
+    for how in ["hq_write", "interactive", "secret_material", "privileged"] {
+        // Even with a well-formed audit entry, the table is refused.
+        let err = codegen::generate(
+            &tainted(&catalog, &op, how),
+            std::slice::from_ref(&op),
+            &log,
+        )
+        .unwrap_err();
+        assert!(err.contains("always delegates"), "{how}: {err}");
+        assert!(err.contains(&op), "{how}: {err}");
+    }
+}
+
+#[test]
+fn the_shipped_catalog_refuses_every_always_delegate_operation() {
+    let catalog = catalog_json();
+    let mut refused = 0;
+    for op in array(&catalog, "/operations") {
+        let name = text(op, "/name");
+        let flagged = ["hq_write", "interactive", "secret_material"]
+            .iter()
+            .any(|k| at(op, &format!("/constraints/{k}")).as_bool().unwrap())
+            || (text(op, "/privilege") == "privileged"
+                && !codegen::PRIVILEGED_EXEMPT.contains(&name));
+        if flagged {
+            let err = codegen::generate(&catalog, &[name.to_string()], &line(name, "to-rust"))
+                .unwrap_err();
+            assert!(err.contains("always delegates"), "{name}: {err}");
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
+}
+
+#[test]
+fn the_four_local_release_pointer_operations_are_exempt_from_the_privileged_clause() {
+    // The list itself is pinned: ADR A13 names exactly these four.
+    assert_eq!(
+        codegen::PRIVILEGED_EXEMPT,
+        [
+            "host.runtime.prune",
+            "host.runtime.rollback",
+            "host.runtime.status",
+            "host.runtime.switch",
+        ]
+    );
+    let catalog = catalog_json();
+    for name in codegen::PRIVILEGED_EXEMPT {
+        let op = array(&catalog, "/operations")
+            .iter()
+            .find(|op| text(op, "/name") == name)
+            .unwrap_or_else(|| panic!("{name} is not in the catalog"));
+        assert_eq!(text(op, "/privilege"), "privileged", "{name}");
+        codegen::generate(&catalog, &[name.to_string()], &line(name, "to-rust")).unwrap();
+        // The exemption covers the privileged clause only: a constraint still refuses.
+        for how in ["hq_write", "interactive", "secret_material"] {
+            let err = codegen::generate(
+                &tainted(&catalog, name, how),
+                &[name.to_string()],
+                &line(name, "to-rust"),
+            )
+            .unwrap_err();
+            assert!(err.contains("always delegates"), "{name} {how}: {err}");
+        }
+    }
+    // The list is closed: the other `host.runtime` operations still delegate.
+    for name in [
+        "host.runtime.stage",
+        "host.runtime.confirm",
+        "host.runtime.adopt",
+        "host.runtime.unadopt",
+        "host.runtime.launcher-restore",
+        "host.release-upgrade",
+    ] {
+        let err =
+            codegen::generate(&catalog, &[name.to_string()], &line(name, "to-rust")).unwrap_err();
+        assert!(err.contains("always delegates"), "{name}: {err}");
+    }
 }
 
 // --- coverage: the compiled-in tree against the release it was built from -------------
@@ -410,7 +676,7 @@ fn a_passthrough_mode_the_build_does_not_know_fails_the_build() {
         first_passthrough(&catalog)
     );
     set(&mut catalog, &pointer, "mode", json!("rewrite-argv"));
-    let err = codegen::generate(&catalog, &[]).unwrap_err();
+    let err = codegen::generate(&catalog, &[], "").unwrap_err();
     assert!(err.contains("unknown mode `rewrite-argv`"), "{err}");
 }
 
@@ -454,7 +720,7 @@ fn a_malformed_conventional_spelling_fails_the_build() {
     for (expected, plant) in cases {
         let mut catalog = catalog_json();
         plant(&mut catalog);
-        let err = codegen::generate(&catalog, &[]).unwrap_err();
+        let err = codegen::generate(&catalog, &[], "").unwrap_err();
         assert!(err.contains(expected), "{expected}: {err}");
     }
 }
@@ -517,4 +783,35 @@ fn the_generated_spellings_and_passthrough_are_the_releases() {
         passthrough > 0,
         "the release declares no passthrough command"
     );
+}
+
+// --- bh-fplzbl: the vendored copies match their repo sources ---------------------------
+
+/// A vendor-only edit selects only the `rust` key, which does not run
+/// `sync-crate-vendor.py --check`, so this test byte-compares each vendored ownership
+/// input with its `tests/oracle` source. It skips only when the repo copy is absent,
+/// which is the `cargo package` tarball (it holds `crates/beadhive` alone).
+#[test]
+fn the_vendored_ownership_inputs_match_their_oracle_sources() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let oracle = manifest.join("../../tests/oracle");
+    let mut compared = 0;
+    for name in ["native-owned.json", "native-audit.ndjson"] {
+        let source = oracle.join(name);
+        if !source.is_file() {
+            eprintln!(
+                "skip {name}: {} is absent (the cargo package tarball holds crates/beadhive only)",
+                source.display()
+            );
+            continue;
+        }
+        let vendor = fs::read(manifest.join("vendor").join(name)).unwrap();
+        assert_eq!(
+            vendor,
+            fs::read(&source).unwrap(),
+            "vendor/{name} differs from tests/oracle/{name}; run `python3 scripts/sync-crate-vendor.py --sync`"
+        );
+        compared += 1;
+    }
+    assert!(compared == 0 || compared == 2, "partial oracle checkout");
 }
