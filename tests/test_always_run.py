@@ -32,6 +32,8 @@ import pytest
 from beadhive import config, host, prepush, registry, validation_ledger, worktree
 from harness.validation_state import pointer as verdict_pointer
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 GATE_CMD = "just check-all"  # what `push-main` would run on a miss
 
 

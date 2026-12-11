@@ -209,6 +209,7 @@ def test_dotted_write_rejects_malformed_tier_without_mutating_config():
     assert "provider/model-name" in result["problems"][0]["message"]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_shipped_template_documents_bounds_endpoint_and_default_policy():
     text = Path(config.template("config.example.yaml")).read_text()
     assert "policy: loose" in text

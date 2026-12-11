@@ -4,7 +4,11 @@ first/last-segment keying) is surfaced instead as a `bh doctor` warning."""
 
 from __future__ import annotations
 
+import pytest
+
 from beadhive import doctor, gitworkspace
+
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
 
 
 def _lock(tmp_path, monkeypatch, text):

@@ -20,6 +20,8 @@ import pytest
 
 from beadhive import wire_release
 
+pytestmark = pytest.mark.reads_repo(paths=["docs/schemas/wire/index.json"])
+
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = ROOT / "docs" / "schemas" / "wire" / "index.json"
 

@@ -233,6 +233,7 @@ def test_explicit_gate_override_is_forwarded_to_preflight(tmp_path: Path) -> Non
     ]
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_skipped_exact_version_refuses_before_mutation(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
 
@@ -246,6 +247,7 @@ def test_skipped_exact_version_refuses_before_mutation(tmp_path: Path) -> None:
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.3") == ""
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_generator_failure_rolls_back_files_commit_and_tag(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path, generator_fails=True)
 
@@ -257,6 +259,7 @@ def test_generator_failure_rolls_back_files_commit_and_tag(tmp_path: Path) -> No
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.2") == ""
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_signing_failure_rolls_back_commit_and_tag(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     release_repo.key.unlink()
@@ -269,6 +272,7 @@ def test_signing_failure_rolls_back_commit_and_tag(tmp_path: Path) -> None:
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.2") == ""
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_missing_signing_configuration_refuses_before_mutation(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _must_git(release_repo.root, "config", "--unset", "user.signingkey")
@@ -294,6 +298,7 @@ def test_verify_rejects_good_signature_text_when_git_exits_nonzero(tmp_path: Pat
     assert "git verify-tag exited 1" in result.stderr
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_rollback_reports_failed_tag_deletion_and_lingering_tag(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _install_git_wrapper(release_repo, verify_exit=1, delete_exit=42)
@@ -307,6 +312,7 @@ def test_rollback_reports_failed_tag_deletion_and_lingering_tag(tmp_path: Path) 
     assert _must_git(release_repo.root, "rev-parse", "HEAD") == release_repo.start
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_rollback_verifies_head_even_when_reset_claims_success(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _install_git_wrapper(release_repo, verify_exit=1, reset_noop=True)
@@ -359,6 +365,7 @@ def test_verify_refuses_wrong_version_before_release(tmp_path: Path) -> None:
     assert "project version is '0.16.2', expected '0.16.3'" in result.stderr
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 @pytest.mark.parametrize("stale_field", ["server", "package", "uvx"])
 def test_mcp_check_refuses_stale_release_metadata_and_sync_repairs_it(
     tmp_path: Path, stale_field: str
@@ -396,6 +403,7 @@ def _logging_cz(release_repo: ReleaseRepo, tmp_path: Path) -> Path:
     return log
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_flags_form_reaches_prediction_and_bump_identically(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     log = _logging_cz(release_repo, tmp_path)
@@ -412,6 +420,7 @@ def test_flags_form_reaches_prediction_and_bump_identically(tmp_path: Path) -> N
     assert _must_git(release_repo.root, "tag", "--list", "v0.17.0") == "v0.17.0"
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_no_argument_form_lets_cz_decide(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     log = _logging_cz(release_repo, tmp_path)
@@ -427,6 +436,7 @@ def test_no_argument_form_lets_cz_decide(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_exact_version_form_is_cz_manual_version(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     log = _logging_cz(release_repo, tmp_path)
@@ -438,6 +448,7 @@ def test_exact_version_form_is_cz_manual_version(tmp_path: Path) -> None:
     assert _must_git(release_repo.root, "tag", "--list", "v0.16.2") == "v0.16.2"
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_version_and_flags_together_are_refused(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     log = _logging_cz(release_repo, tmp_path)
@@ -450,6 +461,7 @@ def test_version_and_flags_together_are_refused(tmp_path: Path) -> None:
     assert _must_git(release_repo.root, "rev-parse", "HEAD") == release_repo.start
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 def test_existing_local_tag_refuses_exact_version(tmp_path: Path) -> None:
     release_repo = _release_repo(tmp_path)
     _must_git(release_repo.root, "tag", "v0.16.2")
@@ -509,6 +521,7 @@ def test_check_successor_table(current: str, target: str, ok: bool) -> None:
         assert ", ".join(module.allowed_successors(current)) in str(info.value)
 
 
+@pytest.mark.reads_repo(paths=["scripts/**", "server.json"])
 @pytest.mark.parametrize(
     "flags",
     [

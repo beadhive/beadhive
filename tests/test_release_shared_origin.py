@@ -204,6 +204,7 @@ def test_shared_upstream_remote_is_refused_like_the_land(frames, monkeypatch):
 # ---- row: shared, equal ----------------------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_shared_equal_proceeds_then_one_atomic_push_lands_only_the_bump_and_the_tag(frames):
     repo = frames["repo"]
     assert release_origin.check(
@@ -321,6 +322,7 @@ def test_a_bump_subject_touching_other_files_is_not_a_bump_commit(frames):
 # ---- row: shared, origin moves between the preflight and the push ----------------------------
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_shared_origin_moving_before_the_push_rejects_the_atomic_push_and_pushes_nothing(frames):
     assert release_origin.check(
         frames["cfg"], frames["entry"], paths_ok=release._release_paths_ok
@@ -376,6 +378,7 @@ def test_a_loose_bump_prefix_or_missing_release_files_is_not_a_bump_commit(frame
     ).ok  # not a full bump
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_shared_a_push_remote_that_differs_from_the_checked_one_is_refused(frames):
     other = release_origin.check(
         frames["cfg"], frames["entry"], "fork", paths_ok=release._release_paths_ok
@@ -419,6 +422,7 @@ def test_an_unresolvable_hive_or_config_proceeds_as_not_shared_and_fetches_nothi
     assert unknown.ok and not unknown.shared and frames["state"]["fetches"] == 0
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_failed_untagged_push_fetches_nothing_and_keeps_the_old_explanations(frames):
     """S1: a plain `just push` (no tag) that fails must not fetch (refs/remotes/origin/main and
     FETCH_HEAD stay as they were) and must not print release-only advice; the old 'git exited N'
@@ -442,6 +446,7 @@ def test_a_failed_untagged_push_fetches_nothing_and_keeps_the_old_explanations(f
         assert release_only not in res.stderr.replace("--atomic", "")
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_moved_remote_message_does_not_contradict_itself(frames):
     _bump(frames["repo"])
     _commit(frames["other"], "b.txt", "feat: another frame's land")
@@ -451,6 +456,7 @@ def test_a_moved_remote_message_does_not_contradict_itself(frames):
     assert "was at" in res.stderr and "is now at" in res.stderr
 
 
+@pytest.mark.reads_repo(paths=["scripts/push-main.sh"])
 def test_the_push_never_forces_or_retries():
     text = PUSH_SCRIPT.read_text()
     code = "\n".join(
@@ -460,6 +466,7 @@ def test_the_push_never_forces_or_retries():
     assert code.count('git push "${atomic') == 1  # one push, no retry loop
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_just_release_runs_the_origin_check_before_the_push():
     text = (ROOT / "justfile").read_text()
     release_recipe = text[text.index("\nrelease tag=") :]

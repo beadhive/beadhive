@@ -949,6 +949,7 @@ def test_cli_flush_semantics_share_one_budget_and_report_dead_collector_timeout(
     assert not [thread for thread in threading.enumerate() if thread.name == "bh-otel-shutdown"]
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml"])
 def test_otel_extra_declares_the_verified_cooperative_sdk_floor():
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
     dependencies = set(project["project"]["optional-dependencies"]["otel"])

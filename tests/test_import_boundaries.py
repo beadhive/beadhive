@@ -392,6 +392,7 @@ def test_domain_import_of_opentelemetry_sdk_fails(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_real_opentelemetry_imports_are_confined_to_adapter_and_composition_owners() -> None:
     _modules, edges, _dynamic = boundaries.collect_imports(_REPO_ROOT / "src")
     opentelemetry_edges = tuple(
@@ -419,6 +420,7 @@ def test_real_opentelemetry_imports_are_confined_to_adapter_and_composition_owne
     ]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_worktree_routes_do_not_pull_bd_cli_into_the_legacy_cycle() -> None:
     modules, edges, _dynamic = boundaries.collect_imports(_REPO_ROOT / "src")
     components, _cyclic = boundaries._cyclic_edges(modules, edges)

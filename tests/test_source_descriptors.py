@@ -16,6 +16,8 @@ import pytest
 
 from beadhive import config, run_journal, source_descriptors
 
+pytestmark = pytest.mark.reads_host(kinds=["proc"])
+
 DIGEST = "sha256:" + "a" * 64
 
 

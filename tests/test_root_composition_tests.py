@@ -12,6 +12,7 @@ from scripts.root_composition_tests import (
 )
 
 
+@pytest.mark.reads_repo(paths=["tests/contracts/**"])
 def test_each_package_selection_includes_contracts_and_its_registered_tests() -> None:
     contracts = set(contract_tests())
     assert contracts
@@ -75,6 +76,7 @@ def test_malformed_wheel_packages_fails_closed(
         validate(tmp_path)
 
 
+@pytest.mark.reads_repo(paths=["tests/contracts/**"])
 def test_registered_test_path_rejects_shell_unsafe_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(PACKAGE_TESTS, "unsafe-package", ("tests/unsafe name.py",))
 

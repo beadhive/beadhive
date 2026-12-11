@@ -10,6 +10,13 @@ from pathlib import Path
 import jsonschema
 import pytest
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/design/beadhive-stream-operator-entities-v1-contract.md",
+        "docs/schemas/beadhive-stream-operator-entities-v1.schema.json",
+    ]
+)
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SCHEMA_PATH = _ROOT / "docs" / "schemas" / "beadhive-stream-operator-entities-v1.schema.json"
 _CONTRACT_PATH = _ROOT / "docs" / "design" / "beadhive-stream-operator-entities-v1-contract.md"

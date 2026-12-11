@@ -14,6 +14,8 @@ import threading
 from dataclasses import fields
 from pathlib import Path
 
+import pytest
+
 
 def test_work_module_import_has_no_outer_runtime_or_effects(monkeypatch) -> None:
     forbidden_imports = (
@@ -59,6 +61,7 @@ def test_work_module_import_has_no_outer_runtime_or_effects(monkeypatch) -> None
         sys.meta_path.remove(finder)
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/modules/work/**"])
 def test_work_dtos_and_public_module_exclude_transport_vocabulary() -> None:
     from beadhive.modules.work.domain import impact
 

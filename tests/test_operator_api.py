@@ -667,6 +667,7 @@ def test_exact_activity_get_returns_direct_frame_and_accepts_after_cursor(
     assert delta.json()["baseSequence"] == delta.json()["sequence"] == 1
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/beadhive-host-openapi-v1.json"])
 def test_openapi_artifact_matches_running_route_table_and_omits_mcp(tmp_path: Path) -> None:
     async def action(client, app):
         return await client.get("/openapi.json"), app

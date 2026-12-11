@@ -252,6 +252,7 @@ def test_register_dry_run_validates_but_does_not_mutate(tmp_path, monkeypatch):
     assert calls == [["herdr", "plugin", "list", "--json"]]
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 def test_register_json_uses_canonical_add_command_and_registration_operation(tmp_path, monkeypatch):
     root = _local_package(tmp_path)
     _allow_local_checkout(monkeypatch)
@@ -1317,6 +1318,7 @@ def test_spawn_closes_pane_when_agent_start_fails(tmp_path, monkeypatch):
     assert ["herdr", "--session", "default", "pane", "close", "w1:p2"] in calls
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 @pytest.mark.parametrize(("kind", "state"), [("codex", "done"), ("claude", "blocked")])
 def test_spawn_refuses_terminal_or_blocked_startup_and_closes_exact_pane(
     tmp_path, monkeypatch, kind, state
@@ -1576,6 +1578,7 @@ def _assert_lifecycle_receipt(payload, operation, disposition):
         assert key in payload
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 def test_lifecycle_status_ps_and_attach_emit_shared_json_receipts(tmp_path, monkeypatch):
     monkeypatch.setattr(herdr_plugin.shutil, "which", lambda _name: "/usr/bin/herdr")
     cwd = tmp_path / "bh-7"
@@ -1634,6 +1637,7 @@ def test_lifecycle_status_ps_and_attach_emit_shared_json_receipts(tmp_path, monk
     ]
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 @pytest.mark.parametrize("source", ["stdin", "file"])
 def test_dispatch_safe_input_preserves_adversarial_multiline_without_leakage(
     source, tmp_path, monkeypatch, caplog
@@ -1781,6 +1785,7 @@ def test_prompt_file_rejects_invalid_utf8(tmp_path):
         herdr_plugin._prompt_input(None, from_stdin=False, prompt_file=str(prompt_path))
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 def test_dispatch_json_refusal_is_structured_and_not_retryable(tmp_path, monkeypatch):
     monkeypatch.setattr(herdr_plugin.shutil, "which", lambda _name: "/usr/bin/herdr")
     target = _owned_dispatch_target(tmp_path, monkeypatch)
@@ -1809,6 +1814,7 @@ def test_dispatch_json_refusal_is_structured_and_not_retryable(tmp_path, monkeyp
     assert prompt not in result.stdout
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 def test_watch_timeout_and_reap_refusal_emit_stable_json_errors(monkeypatch):
     monkeypatch.setattr(herdr_plugin.shutil, "which", lambda _name: "/usr/bin/herdr")
 
@@ -1838,6 +1844,7 @@ def test_watch_timeout_and_reap_refusal_emit_stable_json_errors(monkeypatch):
     assert reap_payload["retained_resources"] == [{"kind": "target", "id": "bh-bh-7"}]
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 def test_spawn_watch_and_reap_success_emit_json_dispositions(tmp_path, monkeypatch):
     worktree_path = tmp_path / "bh-7"
     worktree_path.mkdir()
@@ -2094,6 +2101,7 @@ def test_safe_prompt_socket_redacts_server_error_messages(monkeypatch):
     assert secret not in result.stderr
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/herdr-lifecycle-receipt-v1.schema.json"])
 def test_lifecycle_receipt_schema_covers_every_json_command():
     schema = json.loads(_LIFECYCLE_SCHEMA_PATH.read_text())
     jsonschema.Draft202012Validator.check_schema(schema)
@@ -4268,6 +4276,12 @@ def test_ps_json_emits_atomic_versioned_roster(tmp_path, monkeypatch):
     assert payload["agents"][0]["ownership"]["state"] == "owned"
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/herdr-agent-roster-v1.schema.json",
+        "docs/schemas/herdr-lifecycle-receipt-v1.schema.json",
+    ]
+)
 def test_roster_schema_is_valid_and_accepts_the_projection(tmp_path, monkeypatch):
     jsonschema = pytest.importorskip("jsonschema")
     cwd = tmp_path / "widget-1"

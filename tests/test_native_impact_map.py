@@ -247,6 +247,7 @@ def test_bd_cli_change_selects_dedicated_key_and_root_composition(tmp_path: Path
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 @pytest.mark.parametrize(
     ("path", "expected"),
     (
@@ -279,6 +280,7 @@ def test_realistic_package_dependency_selection(path: str, expected: tuple[str, 
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 @pytest.mark.parametrize("path", ("pyproject.toml", "uv.lock"))
 def test_root_dependency_metadata_invalidates_bd_cli(path: str) -> None:
     root = Path(__file__).parents[1]
@@ -291,6 +293,7 @@ def test_root_dependency_metadata_invalidates_bd_cli(path: str) -> None:
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 @pytest.mark.parametrize(
     "path",
     (
@@ -314,6 +317,7 @@ def test_shared_package_gate_inputs_invalidate_both_package_keys(path: str) -> N
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 def test_root_source_invalidates_root_composition_not_packages() -> None:
     root = Path(__file__).parents[1]
 
@@ -327,6 +331,7 @@ def test_root_source_invalidates_root_composition_not_packages() -> None:
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 def test_release_readme_invalidates_root_composition_only() -> None:
     root = Path(__file__).parents[1]
 
@@ -338,6 +343,7 @@ def test_release_readme_invalidates_root_composition_only() -> None:
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 def test_worktree_compatibility_ledger_invalidates_root_composition() -> None:
     root = Path(__file__).parents[1]
 
@@ -368,6 +374,7 @@ def test_wheel_vendored_root_counts_as_root_workspace_dependency(tmp_path: Path)
     assert root_composition_package_patterns(repo) == ("packages/beadhive-core/*",)
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 def test_real_root_composition_maps_all_consumed_workspace_packages() -> None:
     root = Path(__file__).parents[1]
     expected = {f"packages/{package}/*" for package in PACKAGE_TESTS}

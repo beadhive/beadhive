@@ -24,6 +24,8 @@ from beadhive import bd as bd_mod
 from beadhive import mcp as mcp_mod
 from beadhive import registry as registry_mod
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 # Every character class that was fatal in the incident, in one string.
 PROSE = (
     "Run `just push`, then `just release` — the one-way door.\n"

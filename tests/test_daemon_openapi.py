@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 from starlette.routing import Route, WebSocketRoute
 
 from beadhive import daemon_auth, daemon_contract, operator_api, operator_sources
@@ -29,6 +30,7 @@ def _route_key(route) -> set[tuple[str, str]]:
     return set()
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/beadhive-host-openapi-v1.json"])
 def test_generated_document_is_deterministic_and_matches_checked_artifact() -> None:
     from beadhive import daemon_openapi
 

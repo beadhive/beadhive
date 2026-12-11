@@ -55,6 +55,7 @@ def _clean_env(path: str) -> dict[str, str]:
     return env
 
 
+@pytest.mark.reads_repo(paths=["**"])
 @needs_just
 @needs_bash
 def test_attest_rust_passes_with_a_clear_line_without_a_workspace(tmp_path: Path) -> None:
@@ -64,6 +65,7 @@ def test_attest_rust_passes_with_a_clear_line_without_a_workspace(tmp_path: Path
     assert "no Cargo workspace" in result.stdout + result.stderr
 
 
+@pytest.mark.reads_repo(paths=["justfile", "scripts/rust-env.sh"])
 @needs_just
 @needs_bash
 def test_attest_rust_runs_the_four_leaves_in_a_throwaway_workspace(tmp_path: Path) -> None:
@@ -143,6 +145,7 @@ def _real_cargo_env(scratch: Path) -> tuple[dict[str, str] | None, str]:
     return env, ""
 
 
+@pytest.mark.reads_repo(paths=["**"])
 @needs_just
 @needs_bash
 def test_real_cargo_runs_test_leaf_in_a_throwaway_workspace(tmp_path: Path) -> None:
@@ -237,6 +240,7 @@ def test_rust_reservation_matches_the_key_spec() -> None:
     assert DEFAULT_EXPECTED_SECONDS["rust"] == 20.0
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_pants_build_files_carry_no_rust_attest_tag() -> None:
     build_text = "\n".join(path.read_text() for path in ROOT.rglob("BUILD"))
     assert "attest:rust" not in build_text

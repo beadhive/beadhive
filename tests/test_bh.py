@@ -45,12 +45,14 @@ def cfg_path(tmp_path, monkeypatch):
 # ---- git-workspace integration ---------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_workspace.toml"])
 def test_gitworkspace_providers_orgs():
     cfg = {"git_workspace": {"path": str(WORKSPACE_TOML)}}
     assert gitworkspace.providers(cfg) == {"github", "gitlab"}
     assert gitworkspace.orgs(cfg) == {"agentguides", "octo-org", "acme"}
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_workspace.toml"])
 def test_effective_providers_union():
     cfg = {"providers": ["github"], "git_workspace": {"path": str(WORKSPACE_TOML)}}
     assert registry.effective_providers(cfg) == ["github", "gitlab"]
@@ -419,6 +421,7 @@ def test_bd_create_help_bypasses_label_gate(monkeypatch, tmp_path):
     assert "label violations" in error
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_bd_create_gates_on_the_new_beads_own_labels(cfg_path, monkeypatch, tmp_path):
     """bh-vfx9: the create gate validates ONLY the bead being written. A bad NEW bead is
     refused with its own problems listed; a clean create succeeds even while the DB carries
@@ -590,6 +593,7 @@ def test_bd_import_swallows_nothing_to_commit(monkeypatch, tmp_path):
     assert bd._import([str(src)], tmp_path) == 0
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_bd_import_gates_each_record_on_its_own_labels(cfg_path, monkeypatch, tmp_path):
     """bh-vfx9: import validates each record being written (identity triplet merged + its own
     labels) — a bad record is refused with its problems; a clean backfill record
@@ -615,6 +619,7 @@ def test_sanitize():
     assert registry.sanitize("--Foo--Bar--") == "foo-bar"
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_derive_prefix_kinds(cfg_path):
     cfg = config.load()
     assert (
@@ -625,6 +630,7 @@ def test_derive_prefix_kinds(cfg_path):
     assert registry.derive_prefix("github", "x", "up", "fork", cfg)[0] == "fork-up"
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_derive_prefix_accepts_combined_classification(cfg_path):
     """classify() emits 'personal-or-prototype'; derive_prefix must register it as prototype
     (bare repo), not fall to the else branch (bh-skbo, carved from bh-qd9i)."""
@@ -646,12 +652,14 @@ def test_resolve_kind_translation():
     assert registry.resolve_kind("personal-or-prototype", "personal") == ("personal", "")
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_derive_prefix_default_bare_vs_code(cfg_path):
     cfg = config.load()
     # "newrepo" is globally unique → bare
     assert registry.derive_prefix("github", "briancripe", "newrepo", "", cfg)[0] == "newrepo"
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_derive_prefix_long_warns(cfg_path):
     cfg = config.load()
     pref, warns = registry.derive_prefix("github", "x", "a-very-long-repo-name", "prototype", cfg)
@@ -661,12 +669,14 @@ def test_derive_prefix_long_warns(cfg_path):
 # ---- classify ---------------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_classify_required_and_excluded(cfg_path):
     cfg = config.load()
     assert registry.classify("github", "agentguides", "infra", cfg) == "org-native"
     assert registry.classify("github", "ExcludedOrg", "anything", cfg) == "excluded"
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_required_violations_flagship_bare_prefix(cfg_path):
     # bh-sva7: a flagship repo (repo == org) may use the bare org code as its prefix.
     cfg = config.load()
@@ -681,6 +691,7 @@ def test_required_violations_flagship_bare_prefix(cfg_path):
     assert not any(v.startswith("agentguides/docs:") for v in violations)
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_classify_fork(cfg_path, monkeypatch):
     cfg = config.load()
     monkeypatch.setattr(registry.shutil, "which", lambda _: "/usr/bin/gh")
@@ -712,6 +723,7 @@ def _issues(monkeypatch, issues):
     monkeypatch.setattr(validate, "run", lambda *a, **k: Completed(0, json.dumps(issues), ""))
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_clean(cfg_path, monkeypatch):
     _issues(
         monkeypatch,
@@ -725,11 +737,13 @@ def test_validate_clean(cfg_path, monkeypatch):
     assert not validate.has_violations()
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_triplet_mismatch(cfg_path, monkeypatch):
     _issues(monkeypatch, [{"id": "ag-infra-1", "labels": ["org:wrong"]}])
     assert validate.has_violations()
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_closed_dimensions_and_unknown_prefix(cfg_path, monkeypatch):
     cfg = config.load()
     # any closed dimension is validated, not just phase
@@ -747,6 +761,7 @@ def test_validate_closed_dimensions_and_unknown_prefix(cfg_path, monkeypatch):
     assert any("unknown hive prefix" in p for p in validate._issue_checks(cfg)[0])
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_aggregates_identical_unregistered_prefix(cfg_path, monkeypatch, capsys):
     # bh-9iiz: many beads sharing one unregistered prefix collapse into ONE line with a count
     # + fix command, instead of N identical lines. A genuinely per-issue problem (triplet
@@ -779,12 +794,14 @@ def test_validate_aggregates_identical_unregistered_prefix(cfg_path, monkeypatch
     assert any("ag-infra-1" in ln and "org:wrong" in ln for ln in out.splitlines())
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_db_unavailable(cfg_path, monkeypatch):
     monkeypatch.setattr(validate, "run", lambda *a, **k: Completed(1, "", "denied"))
     problems, db_ok = validate._issue_checks(config.load())
     assert problems == [] and db_ok is False
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_lints_the_full_corpus_with_a_historical_bucket(cfg_path, monkeypatch, capsys):
     """bh-vfx9: the linter reads the WHOLE corpus (`bd list --all`) so closed beads are no
     longer a blind spot. Closed-bead problems render as a distinct historical bucket —
@@ -816,6 +833,7 @@ def test_validate_lints_the_full_corpus_with_a_historical_bucket(cfg_path, monke
     assert "bad-origin:carrier-pigeon" in out
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_open_bead_debt_still_gates(cfg_path, monkeypatch):
     """An OPEN bead's bad label still flips has_violations — only closed-bead debt is
     demoted to the report-only historical bucket."""
@@ -823,6 +841,7 @@ def test_validate_open_bead_debt_still_gates(cfg_path, monkeypatch):
     assert validate.has_violations()
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_bead_violations_scopes_to_a_single_bead(cfg_path):
     """`bead_violations` checks ONE bead's own labels — the intake write
     path — without ever reaching the target hive's DB. Valid triplet + closed channel is clean;
@@ -851,6 +870,7 @@ def test_bead_violations_scopes_to_a_single_bead(cfg_path):
 # ---- intake + outbound state vocabulary ----------------
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_state_dimensions_are_closed_regardless_of_config(cfg_path):
     """The built-in intake/outbound/publish/origin state dims are code-owned — present in the
     closed set even though the fixture config never declares them."""
@@ -878,6 +898,7 @@ def test_state_dimensions_are_closed_regardless_of_config(cfg_path):
     }
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_accepts_valid_state_labels(cfg_path, monkeypatch):
     """intake/outbound/publish/origin beads carrying an allowed value validate clean."""
     cfg = config.load()
@@ -899,6 +920,7 @@ def test_validate_accepts_valid_state_labels(cfg_path, monkeypatch):
 # ---- dispatcher failure dimensions (bh-e7r9q.2) ----------------
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_dispatcher_dimensions_are_closed_regardless_of_config(cfg_path):
     """`escalation` (bh-bh2h.2.1) and `dispatch` are code-owned closed dims — present even
     though the fixture config never declares them.
@@ -929,6 +951,7 @@ def test_dispatcher_dimensions_are_closed_regardless_of_config(cfg_path):
     }
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_accepts_valid_dispatcher_labels(cfg_path, monkeypatch):
     cfg = config.load()
     for label in (
@@ -946,6 +969,7 @@ def test_validate_accepts_valid_dispatcher_labels(cfg_path, monkeypatch):
         assert validate._issue_checks(cfg)[0] == [], label
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_rejects_unknown_dispatcher_values(cfg_path, monkeypatch):
     """`bh label validate` rejects an unregistered value on either dimension — the closed-set
     guarantee the acceptance criteria asks to be proven, not just the happy path."""
@@ -974,6 +998,7 @@ def test_escalation_predicates():
 # ---- release: closed dimension + wave: open label (bh-k2j8.2) ---------------
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_release_dimension_is_closed_regardless_of_config(cfg_path):
     """`release:` (breaking|feature|fix) is code-owned — present in the closed set even though
     the fixture config never declares it, and `bh label allowed` surfaces every value."""
@@ -982,6 +1007,7 @@ def test_release_dimension_is_closed_regardless_of_config(cfg_path):
     assert "wave" not in closed  # deliberately open — no declared value set
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_complexity_is_authoritative_and_model_is_an_open_preference(cfg_path):
     cfg = config.load()
     cfg.setdefault("dimensions", {})["complexity"] = {"values": ["CUSTOM"]}
@@ -993,6 +1019,7 @@ def test_complexity_is_authoritative_and_model_is_an_open_preference(cfg_path):
     assert "model" not in closed
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_rejects_bad_complexity_but_accepts_any_model_preference(cfg_path, monkeypatch):
     cfg = config.load()
     labels = ["complexity:MEDIUM", "model:provider/new-model"]
@@ -1006,6 +1033,7 @@ def test_validate_rejects_bad_complexity_but_accepts_any_model_preference(cfg_pa
     assert any("bad-routing:complexity 'medium'" in p for p in validate._issue_checks(cfg)[0])
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 @pytest.mark.parametrize(
     ("labels", "needle"),
     [
@@ -1029,6 +1057,7 @@ def test_generic_validation_enforces_singular_routing_labels(cfg_path, monkeypat
     assert any(needle in problem for problem in problems)
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 @pytest.mark.parametrize(
     "model",
     ["sonnet", "/model", "provider/", "provider/model/extra", "provider//model"],
@@ -1042,6 +1071,7 @@ def test_generic_validation_rejects_malformed_model_preferences(cfg_path, monkey
     assert any("model preference must match '<provider>/<model-name>'" in p for p in problems)
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 @pytest.mark.parametrize("issue_type", ["gate", "event", "molecule"])
 def test_generic_validation_excludes_nonroutable_artifacts(cfg_path, monkeypatch, issue_type):
     _issues(monkeypatch, [{"id": "ag-infra-1", "issue_type": issue_type, "labels": []}])
@@ -1049,6 +1079,7 @@ def test_generic_validation_excludes_nonroutable_artifacts(cfg_path, monkeypatch
     assert validate._issue_checks(config.load())[0] == []
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_generic_validation_requires_complexity_on_epics(cfg_path, monkeypatch):
     _issues(monkeypatch, [{"id": "ag-infra-1", "issue_type": "epic", "labels": []}])
 
@@ -1057,6 +1088,7 @@ def test_generic_validation_requires_complexity_on_epics(cfg_path, monkeypatch):
     assert any("expected exactly one complexity label" in problem for problem in problems)
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_label_allowed_lists_the_release_values(cfg_path, capsys):
     registry.allowed()
     out = capsys.readouterr().out
@@ -1064,6 +1096,7 @@ def test_label_allowed_lists_the_release_values(cfg_path, capsys):
         assert value in out
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_accepts_valid_release_values(cfg_path, monkeypatch):
     cfg = config.load()
     for value in ("breaking", "feature", "fix"):
@@ -1071,12 +1104,14 @@ def test_validate_accepts_valid_release_values(cfg_path, monkeypatch):
         assert validate._issue_checks(cfg)[0] == [], value
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_rejects_bad_release_value(cfg_path, monkeypatch):
     cfg = config.load()
     _issues(monkeypatch, [{"id": "ag-infra-1", "labels": ["release:bogus"]}])
     assert any("bad-release" in p for p in validate._issue_checks(cfg)[0])
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_accepts_any_wave_value_and_batch_together(cfg_path, monkeypatch):
     """`wave:` is open (any name) and coexists with `batch:` on the same bead without
     conflict — the two grouping dimensions are orthogonal."""
@@ -1088,6 +1123,7 @@ def test_validate_accepts_any_wave_value_and_batch_together(cfg_path, monkeypatc
     assert validate._issue_checks(cfg)[0] == []
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_rejects_bogus_state_value(cfg_path, monkeypatch):
     """An unknown value on a closed state dimension is rejected by the validator."""
     cfg = config.load()
@@ -1338,6 +1374,7 @@ def test_union_globs_per_hive_override_wins():
     assert config.union_globs(cfg, entry) == ["*.jsonl", "registry.txt"]
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_register_preserves_comments_and_flow(cfg_path):
     registry.register("github", "briancripe", "newthing", "newthing", "prototype")
     text = cfg_path.read_text()
@@ -1365,6 +1402,7 @@ _NOTIFIED_VALUES = (
 )
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_accepts_every_delivery_and_notified_value(cfg_path, monkeypatch):
     """`bh label validate` accepts the report dimensions the intake module registers."""
     cfg = config.load()
@@ -1376,6 +1414,7 @@ def test_validate_accepts_every_delivery_and_notified_value(cfg_path, monkeypatc
         assert validate._issue_checks(cfg)[0] == [], label
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_validate_refuses_unknown_delivery_and_notified_values(cfg_path, monkeypatch):
     cfg = config.load()
     for label, dimension in (
@@ -1390,6 +1429,7 @@ def test_validate_refuses_unknown_delivery_and_notified_values(cfg_path, monkeyp
         assert any(dimension in p for p in validate._issue_checks(cfg)[0]), label
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
 def test_report_dimensions_are_closed_fleet_wide_and_listed_as_allowed(cfg_path):
     closed = registry.closed_dimensions(config.load())
     assert closed["delivery"] == set(_DELIVERY_VALUES)

@@ -37,6 +37,17 @@ def _tracked() -> list[str]:
     return SCRIPT_MODULE.tracked_files(ROOT)
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "crates/beadhive/Cargo.toml",
+        "docs/design/import-boundary-exceptions.toml",
+        "docs/design/module-inventory-v1.json",
+        "docs/design/module-inventory-v1.schema.json",
+        "packages/**",
+        "src/beadhive/**",
+        "git:*",
+    ]
+)
 def test_checked_inventory_is_reproduced_byte_for_byte_and_schema_valid() -> None:
     text = render(build_inventory(ROOT, _tracked()))
     assert text == render(build_inventory(ROOT, _tracked()))
@@ -44,6 +55,7 @@ def test_checked_inventory_is_reproduced_byte_for_byte_and_schema_valid() -> Non
     Draft202012Validator(json.loads(SCHEMA.read_text())).validate(json.loads(text))
 
 
+@pytest.mark.reads_repo(paths=["docs/design/module-inventory-v1.json", "git:*"])
 def test_every_tracked_source_file_maps_to_exactly_one_module() -> None:
     inventory = json.loads(ARTIFACT.read_text(encoding="utf-8"))
     tracked = _tracked()
@@ -54,6 +66,7 @@ def test_every_tracked_source_file_maps_to_exactly_one_module() -> None:
         assert module_for_path(path, inventory) is not None, path
 
 
+@pytest.mark.reads_repo(paths=["docs/design/module-inventory-v1.json"])
 def test_inventory_covers_every_kind_but_ids_are_unique() -> None:
     modules = json.loads(ARTIFACT.read_text(encoding="utf-8"))["modules"]
     assert len({m["id"] for m in modules}) == len(modules)
@@ -62,6 +75,7 @@ def test_inventory_covers_every_kind_but_ids_are_unique() -> None:
     assert all(set(m["allowed_dependencies"]) <= ids for m in modules)
 
 
+@pytest.mark.reads_repo(paths=["docs/design/module-inventory-v1.json"])
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
@@ -348,6 +362,7 @@ def test_drift_check_fails_when_stale_and_passes_after_regeneration(
     assert SCRIPT_MODULE.main(["--check"]) == 0
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_drift_check_is_wired_into_the_architecture_contracts_recipe() -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     structural = justfile.split("architecture-structural-check:\n", 1)[1].split("\n\n", 1)[0]
@@ -355,6 +370,7 @@ def test_drift_check_is_wired_into_the_architecture_contracts_recipe() -> None:
     assert "attest-architecture-contracts:\n    just architecture-structural-check" in justfile
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 @pytest.mark.parametrize("recipe", ["attest-packages", "attest-rust", "attest-root-composition"])
 def test_drift_check_also_guards_the_packages_rust_and_root_composition_keys(recipe: str) -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")

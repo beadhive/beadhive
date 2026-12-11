@@ -206,6 +206,7 @@ def test_the_release_artifact_set_names_the_same_bottles() -> None:
     assert bottles == sorted(bb.bottle_filename("0.43.0", t.tag) for t in bb.TARGETS.values())
 
 
+@pytest.mark.reads_repo(paths=["crates/beadhive/src/lib.rs", "pyproject.toml"])
 def test_the_links_are_the_shims_multicall_names_and_the_projects_scripts() -> None:
     """One binary, five names: the links, the shim's ENTRIES and pyproject's scripts agree."""
     lib = (ROOT / "crates" / "beadhive" / "src" / "lib.rs").read_text(encoding="utf-8")

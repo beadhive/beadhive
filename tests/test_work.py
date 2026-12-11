@@ -58,6 +58,8 @@ from harness.processes import process_context
 from harness.tree_templates import TreeTemplates, copy_tree, tree_digest, worker_templates
 from harness.validation_state import age as age_verdict
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 _CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 _CP = namedtuple("CP", "returncode stdout stderr")
 

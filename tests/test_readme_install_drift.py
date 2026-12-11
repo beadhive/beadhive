@@ -65,6 +65,18 @@ from pathlib import Path
 import pytest
 import yaml
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "CHANGELOG.md",
+        "CLAUDE.md",
+        "CONTRIBUTING.md",
+        "INSTALL.md",
+        "README.md",
+        "SECURITY.md",
+        "docs/**",
+    ]
+)
+
 REPO = Path(__file__).resolve().parents[1]
 README = REPO / "README.md"
 INSTALL_MD = REPO / "INSTALL.md"

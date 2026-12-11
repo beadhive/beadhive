@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("pants_attest", ROOT / "scripts/pants_attest.py")
 assert SPEC and SPEC.loader
@@ -16,6 +18,7 @@ sys.modules[SPEC.name] = attest
 SPEC.loader.exec_module(attest)
 
 
+@pytest.mark.reads_repo(paths=["3rdparty/python/beadhive.lock.metadata", "pants.toml"])
 def test_attest_configuration_is_pinned_coherent_local_and_uv() -> None:
     assert attest.configuration_errors() == []
 
@@ -69,10 +72,12 @@ def test_launcher_missing_is_actionable_for_both_supported_remedies() -> None:
         raise AssertionError("missing launcher was accepted")
 
 
+@pytest.mark.reads_repo(paths=[".mise.toml"])
 def test_mise_pins_official_scie_pants_launcher() -> None:
     assert 'scie-pants = "0.13.2"' in (ROOT / ".mise.toml").read_text(encoding="utf-8")
 
 
+@pytest.mark.reads_repo(paths=["3rdparty/python/beadhive.lock.metadata", "pants.toml"])
 def test_attest_runs_version_package_then_partition_verification(monkeypatch, capsys) -> None:
     monkeypatch.setattr(attest, "launcher", lambda: "/pants")
     calls: list[list[str]] = []
@@ -108,6 +113,7 @@ def test_disable_switch_invokes_native_and_preserves_failure(monkeypatch) -> Non
     assert routes.launcher is attest.launcher
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_check_all_requires_pants_attest_and_native_phases() -> None:
     just = (ROOT / "justfile").read_text(encoding="utf-8")
     declaration = next(line for line in just.splitlines() if line.startswith("check-all-pants:"))

@@ -52,6 +52,7 @@ def test_documented_repowise_flags_are_accepted():
     )
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_documented_repowise_command_is_noninteractive_and_editor_isolated():
     tokens = shlex.split(_documented_repowise_cmd())
 

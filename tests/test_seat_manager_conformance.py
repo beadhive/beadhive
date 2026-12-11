@@ -125,6 +125,7 @@ class _PassThrough:
             proc.wait(timeout=HANG_GUARD)
 
 
+@pytest.mark.reads_repo(paths=["**"])
 class TestManagedRuntimeConformance(RuntimeConformanceSuite):
     """Hermetic: the JSON FileHive (the result reaches it through observe's publish)."""
 

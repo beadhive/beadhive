@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 ROOT = Path(__file__).resolve().parents[1]
 JUSTFILE = ROOT / "justfile"
 DOC = ROOT / "docs" / "OPERATOR-UI.md"

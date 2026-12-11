@@ -37,6 +37,13 @@ from beadhive.contract_release import (
     write_release,
 )
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/wire/v*/plugin-manifest-v1.schema.json",
+        "src/beadhive/schemas/contracts/**",
+    ]
+)
+
 KEYED_COLLECTIONS = frozenset(
     {
         ("operation-catalog", "operations"),

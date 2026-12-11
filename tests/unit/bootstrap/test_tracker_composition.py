@@ -607,6 +607,9 @@ def _imports(path: Path) -> set[str]:
     return names
 
 
+@pytest.mark.reads_repo(
+    paths=["src/beadhive/bootstrap/tracker.py", "src/beadhive/bootstrap/tracker_status.py"]
+)
 def test_the_builtin_row_imports_the_adapter_package_lazily_only():
     (row,) = BUILTIN_TRACKER_PROVIDERS
     assert (row.plugin_id, row.install_hint) == ("tracker-github", "beadhive[github]")
@@ -619,6 +622,7 @@ def test_the_builtin_row_imports_the_adapter_package_lazily_only():
     # (packages/beadhive-tracker-github/tests/test_import_rules.py).
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/bootstrap/**", "src/beadhive/plugins.py"])
 def test_composition_roots_share_one_host_and_kernel_version_constant():
     roots_using_discovery = [
         REPO / "src/beadhive/plugins.py",

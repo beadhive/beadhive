@@ -29,6 +29,8 @@ import pytest
 
 from beadhive import host_answers
 
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 ROOT = Path(__file__).resolve().parents[1]
 JUSTFILE = (ROOT / "justfile").read_text()
 PIN_SCRIPT = ROOT / "scripts" / "release-pin.sh"

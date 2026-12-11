@@ -21,6 +21,8 @@ from beadhive import config
 from beadhive import host_runtime_freeze as freeze
 from beadhive.cli import app
 
+pytestmark = pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
+
 FIXTURE = Path(__file__).parent / "fixture_config.yaml"
 NONCE = "0123456789abcdef0123456789abcdef"
 SEAL = {

@@ -177,6 +177,7 @@ def test_setup_check_surfaces_the_advisory(tmp_path, monkeypatch, capsys):
 # ---- advice about what to install (bh-zl3br) -------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["flake.nix"])
 def test_the_released_bd_advice_covers_the_toolchain_pin_and_the_claim_floor():
     """One phrase tells users which bd to install. It must name the claim floor's own minor
     line, and the toolchain pin must sit inside it, or the advice and the flake disagree."""
@@ -224,6 +225,9 @@ HEAD_INSTALL_ADVICE = re.compile(
 )
 
 
+@pytest.mark.reads_repo(
+    paths=["Brewfile", "INSTALL.md", "README.md", "docs/**", "justfile", "src/beadhive/**"]
+)
 def test_no_message_or_install_doc_tells_a_user_to_install_bd_from_head():
     """CHANGELOG, spike and design records are history and are not scanned. The upgrade note
     quotes the retired Brewfile line to say who it applies to, so that one quote is allowed."""

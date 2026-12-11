@@ -13,7 +13,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
 from packaging.specifiers import SpecifierSet
+
+pytestmark = pytest.mark.reads_repo(paths=[".mise.toml", ".python-version", "pyproject.toml"])
 
 ROOT = Path(__file__).resolve().parents[1]
 

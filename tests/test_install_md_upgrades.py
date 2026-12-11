@@ -20,6 +20,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+pytestmark = pytest.mark.reads_repo(paths=["INSTALL.md"])
+
 INSTALL_MD = Path(__file__).resolve().parents[1] / "INSTALL.md"
 
 # installer -> the flag that makes it replace an existing install instead of no-opping.

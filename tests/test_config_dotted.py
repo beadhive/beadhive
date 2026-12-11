@@ -17,11 +17,13 @@ from typer.testing import CliRunner
 
 from beadhive import config
 from beadhive.cli import app
+from harness.data_read_guard import reads_repo_fixture
 
 FIXTURE = Path(__file__).parent / "fixture_config.yaml"
 
 
 @pytest.fixture
+@reads_repo_fixture(paths=["tests/fixture_config.yaml"])
 def cfg_path(tmp_path, monkeypatch) -> Path:
     """A temp copy of the fixture config wired in via $WS_CONFIG so set/unset hit a real file."""
     p = tmp_path / "config.yaml"

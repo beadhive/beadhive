@@ -42,6 +42,12 @@ def _route_inventory(routes) -> set[str]:
     return result
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "docs/design/transport-projection-inventory-v1.json",
+        "docs/design/transport-projection-inventory-v1.schema.json",
+    ]
+)
 def test_checked_inventory_is_current_deterministic_and_schema_valid() -> None:
     first = document()
     assert first == document()

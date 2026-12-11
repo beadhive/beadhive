@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(paths=["scripts/generate_config_schema.py"])
+
 
 @pytest.mark.parametrize("check", [True, False])
 def test_generator_uses_current_canonical_bundle_and_preserves_archive(
