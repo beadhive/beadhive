@@ -523,6 +523,16 @@ fn the_shipped_catalog_refuses_every_always_delegate_operation() {
 
 #[test]
 fn the_four_local_release_pointer_operations_are_exempt_from_the_privileged_clause() {
+    // The list itself is pinned: ADR A13 names exactly these four.
+    assert_eq!(
+        codegen::PRIVILEGED_EXEMPT,
+        [
+            "host.runtime.prune",
+            "host.runtime.rollback",
+            "host.runtime.status",
+            "host.runtime.switch",
+        ]
+    );
     let catalog = catalog_json();
     for name in codegen::PRIVILEGED_EXEMPT {
         let op = array(&catalog, "/operations")
@@ -773,4 +783,35 @@ fn the_generated_spellings_and_passthrough_are_the_releases() {
         passthrough > 0,
         "the release declares no passthrough command"
     );
+}
+
+// --- bh-fplzbl: the vendored copies match their repo sources ---------------------------
+
+/// A vendor-only edit selects only the `rust` key, which does not run
+/// `sync-crate-vendor.py --check`, so this test byte-compares each vendored ownership
+/// input with its `tests/oracle` source. It skips only when the repo copy is absent,
+/// which is the `cargo package` tarball (it holds `crates/beadhive` alone).
+#[test]
+fn the_vendored_ownership_inputs_match_their_oracle_sources() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let oracle = manifest.join("../../tests/oracle");
+    let mut compared = 0;
+    for name in ["native-owned.json", "native-audit.ndjson"] {
+        let source = oracle.join(name);
+        if !source.is_file() {
+            eprintln!(
+                "skip {name}: {} is absent (the cargo package tarball holds crates/beadhive only)",
+                source.display()
+            );
+            continue;
+        }
+        let vendor = fs::read(manifest.join("vendor").join(name)).unwrap();
+        assert_eq!(
+            vendor,
+            fs::read(&source).unwrap(),
+            "vendor/{name} differs from tests/oracle/{name}; run `python3 scripts/sync-crate-vendor.py --sync`"
+        );
+        compared += 1;
+    }
+    assert!(compared == 0 || compared == 2, "partial oracle checkout");
 }
