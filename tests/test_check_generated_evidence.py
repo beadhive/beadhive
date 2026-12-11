@@ -6,6 +6,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_generated_evidence.py"
 SPEC = importlib.util.spec_from_file_location("check_generated_evidence", SCRIPT)
@@ -93,6 +95,7 @@ def test_green_report_is_one_summary_line(capsys) -> None:
     assert capsys.readouterr().out.splitlines()[-1] == "generated-evidence: OK (1 checks, 0.5s)"
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_every_shipped_check_names_a_generator_and_an_artifact() -> None:
     names = [check.name for check in MODULE.CHECKS]
 

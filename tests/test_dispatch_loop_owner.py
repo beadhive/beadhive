@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from beadhive import (
@@ -189,6 +190,7 @@ def test_delegated_hive_pass_takes_no_lease_and_spawns_nothing(tmp_path):
 # ---- lifecycle verbs are not loop-owning ---------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_lifecycle_verbs_do_not_consult_the_stand_down_predicate():
     """Only the loop-owning modules read the predicate; claim/submit/review/merge/gate-resolve
     code never does, so they work unchanged under `loop: gc`."""

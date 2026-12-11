@@ -249,6 +249,7 @@ def test_retirable_stale_revision_and_unavailable_supervisor_are_reason_coded() 
     assert unavailable["agents"][0]["retirement"]["reason_code"] == "supervisor-unavailable"
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/beadhive-agent-facts-v1.schema.json"])
 def test_generic_record_contains_no_herdr_presentation_or_token_vocabulary() -> None:
     payload = operator_agents.project_agent_facts(
         [_agent("agent", "task")], source_revision="supervisor:r1"

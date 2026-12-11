@@ -5,11 +5,16 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 from scripts.check_attest_catalog import (
     KEY_RECIPES,
     fast_gate_leaves,
     fast_keys,
     native_gate_leaves,
+)
+
+pytestmark = pytest.mark.reads_repo(
+    paths=["justfile", "pyproject.toml", "tests/test_beadhive_pants_artifacts.py"]
 )
 
 ROOT = Path(__file__).parents[1]

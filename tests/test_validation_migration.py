@@ -463,6 +463,9 @@ def test_doctor_warns_for_exact_two_minor_legacy_window(tmp_path, monkeypatch):
     assert warning in warnings
 
 
+@pytest.mark.reads_repo(
+    paths=["docs/UPGRADING.md", "src/beadhive/triage_store.py", "src/beadhive/validation_ledger.py"]
+)
 def test_compatibility_removal_tripwire_keeps_code_and_docs_in_lockstep(tmp_path, monkeypatch):
     # xdist workers can execute this after tests that temporarily run from another checkout.
     # Repository-shape assertions must not inherit the worker's process-global cwd.

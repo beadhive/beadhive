@@ -12,6 +12,10 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(
+    paths=["docs/schemas/run-journal-v1.example.jsonl", "docs/schemas/run-journal-v1.schema.json"]
+)
+
 jsonschema = pytest.importorskip("jsonschema")
 
 _SCHEMAS = Path(__file__).resolve().parents[1] / "docs" / "schemas"

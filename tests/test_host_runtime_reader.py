@@ -21,6 +21,16 @@ import pytest
 
 from beadhive import host_runtime_reader as reader
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/host-runtime/examples/invalid/**",
+        "docs/schemas/host-runtime/examples/valid/**",
+        "docs/schemas/host-runtime/reconcile-cases.json",
+        "docs/schemas/host-runtime/runtime-v1.schema.json",
+        "src/beadhive/**",
+    ]
+)
+
 _REPO = Path(__file__).resolve().parents[1]
 _DIR = _REPO / "docs" / "schemas" / "host-runtime"
 _CASES = json.loads((_DIR / "reconcile-cases.json").read_text(encoding="utf-8"))["cases"]

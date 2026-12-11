@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(paths=["packages/**", "src/beadhive/**"])
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [ROOT / "src", *sorted((ROOT / "packages").glob("*/src"))]
 

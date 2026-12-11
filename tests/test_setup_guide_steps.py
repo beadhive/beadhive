@@ -34,6 +34,8 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 jsonschema = pytest.importorskip("jsonschema")
 
 _REPO = Path(__file__).resolve().parents[1]

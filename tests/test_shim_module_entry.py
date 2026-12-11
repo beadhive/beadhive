@@ -46,6 +46,7 @@ def _console_scripts() -> dict[str, str]:
 _NATIVE_EXCEPTIONS = {"bh-host-launch"}
 
 
+@pytest.mark.reads_repo(paths=["crates/beadhive/src/lib.rs", "pyproject.toml"])
 def test_the_launcher_is_the_one_named_exception_outside_entries() -> None:
     lib = (ROOT / "crates" / "beadhive" / "src" / "lib.rs").read_text(encoding="utf-8")
     native = set(re.findall(r'pub const LAUNCHER_NAME: &str = "([^"]+)";', lib))
@@ -57,11 +58,21 @@ def test_the_launcher_is_the_one_named_exception_outside_entries() -> None:
     assert run.index("is_launcher(&argv0)") < run.index("entry_point(&argv0)")
 
 
+@pytest.mark.reads_repo(paths=["crates/beadhive/src/lib.rs"])
 def test_the_argv0_variable_is_the_shims() -> None:
     lib = (ROOT / "crates" / "beadhive" / "src" / "lib.rs").read_text(encoding="utf-8")
     assert f'pub const ARGV0_VAR: &str = "{bootstrap.SHIM_ARGV0}";' in lib
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "crates/beadhive/src/lib.rs",
+        "packages/beadlog-sources/src/beadlog_sources/cli.py",
+        "pyproject.toml",
+        "src/beadhive/__main__.py",
+        "src/beadhive/bootstrap/**",
+    ]
+)
 def test_every_console_script_has_a_module_that_runs_its_callable() -> None:
     entries = _shim_entries()
     scripts = _console_scripts()

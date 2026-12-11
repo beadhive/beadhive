@@ -362,6 +362,7 @@ def test_the_setup_gate_hint_carries_the_post_install_pointer():
     assert result.output.count("setup guide") == 1, "two nudges at once reads as broken"
 
 
+@pytest.mark.reads_repo(paths=["README.md"])
 def test_the_readme_says_the_same_sentence_verbatim():
     """README.md is the PyPI long description (pyproject `readme = "README.md"`), so it is
     channel 2 of the three recorded on POST_INSTALL_POINTER. Channel 3 (homebrew-tap's

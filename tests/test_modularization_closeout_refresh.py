@@ -4,7 +4,10 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from scripts import refresh_modularization_closeout as refresher
+
+pytestmark = pytest.mark.reads_repo(paths=["git:*"])
 
 
 def _digest(path: Path) -> str:

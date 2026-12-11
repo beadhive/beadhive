@@ -69,6 +69,7 @@ def _unsafe_process_calls(path: Path) -> list[tuple[int, str]]:
     return findings
 
 
+@pytest.mark.reads_repo(paths=["tests/**"])
 def test_tests_select_processes_only_through_the_reviewed_policy() -> None:
     violations = {
         str(path.relative_to(ROOT)): _unsafe_process_calls(path)
@@ -105,6 +106,7 @@ def test_ordinary_process_policy_is_spawn_on_every_platform() -> None:
     assert processes.process_context().get_start_method() == "spawn"
 
 
+@pytest.mark.reads_repo(paths=["tests/test_daemon_live_contract.py"])
 def test_daemon_live_server_isolated_from_the_xdist_worker_thread() -> None:
     source = DAEMON_LIVE_CONTRACT.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(DAEMON_LIVE_CONTRACT))

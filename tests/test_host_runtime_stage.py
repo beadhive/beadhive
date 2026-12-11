@@ -30,6 +30,16 @@ from beadhive import host_runtime_stage as stage_mod
 from beadhive.host_runtime_stage import CatalogAnswer, Seams, StageRefused, stage
 from beadhive.hq_release_catalog import measure_wheel
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        ".python-version",
+        "crates/beadhive/src/payload.rs",
+        "crates/beadhive/src/runtime/check.rs",
+        "docs/schemas/host-runtime/release-seal-v1.schema.json",
+        "src/beadhive/host_runtime_stage.py",
+    ]
+)
+
 _REPO = Path(__file__).resolve().parents[1]
 _SEAL_SCHEMA = json.loads(
     (_REPO / "docs/schemas/host-runtime/release-seal-v1.schema.json").read_text(encoding="utf-8")

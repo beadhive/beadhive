@@ -777,6 +777,7 @@ def test_invalid_sink_disposition_is_contained_and_has_no_retry_loop() -> None:
     assert sink.calls == 2
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_domain_and_application_modules_do_not_import_otel_sdk() -> None:
     root = Path(__file__).resolve().parents[4] / "src" / "beadhive"
     forbidden = ("opentelemetry", "beadhive.otel", "beadhive.daemon_telemetry")

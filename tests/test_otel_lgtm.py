@@ -8,9 +8,17 @@ header comment.
 
 from __future__ import annotations
 
+import pytest
 from ruamel.yaml import YAML
 
 from beadhive import config  # noqa: E402 — stdlib → third-party → local
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/templates/config.example.yaml",
+        "src/beadhive/templates/docker-compose.otel.yml",
+    ]
+)
 
 _yaml = YAML()
 

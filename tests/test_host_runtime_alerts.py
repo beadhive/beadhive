@@ -19,6 +19,13 @@ from beadhive import host_daemon
 from beadhive import host_runtime_alerts as alerts_mod
 from beadhive import host_runtime_reader as reader
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/host-runtime/examples/invalid/**",
+        "docs/schemas/host-runtime/examples/valid/**",
+    ]
+)
+
 NONCE = "0123456789abcdef0123456789abcdef"
 EXEC = 1_796_412_600  # 2026-12-04T19:30:00Z
 _EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "schemas" / "host-runtime" / "examples"

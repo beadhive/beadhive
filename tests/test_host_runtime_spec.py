@@ -14,6 +14,14 @@ from pathlib import Path
 import jsonschema
 import pytest
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/HOST-RUNTIME.md",
+        "docs/design/beadhive-home-layout-contract.md",
+        "docs/schemas/host-runtime/**",
+    ]
+)
+
 _REPO = Path(__file__).resolve().parents[1]
 _DIR = _REPO / "docs" / "schemas" / "host-runtime"
 _SPEC = (_REPO / "docs" / "HOST-RUNTIME.md").read_text(encoding="utf-8")

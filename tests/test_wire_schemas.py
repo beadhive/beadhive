@@ -17,6 +17,8 @@ import pytest
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+pytestmark = pytest.mark.reads_repo(paths=["docs/**", "git:*"])
+
 ROOT = Path(__file__).resolve().parents[1]
 _INDEX = json.loads((ROOT / "docs" / "schemas" / "wire" / "index.json").read_text())
 # Fixtures track index.json latest: publishing a new minor release never edits these tests.

@@ -7,6 +7,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "pants_shadow", ROOT / "scripts/pants_shadow_evidence.py"
@@ -69,6 +71,7 @@ def test_missing_stale_or_incompatible_evidence_fails_closed(tmp_path) -> None:
     assert "stale or missing input: missing" in errors
 
 
+@pytest.mark.reads_repo(paths=["docs/PANTS-SHADOW-QUALIFICATION.md"])
 def test_operational_volume_and_attest_handoff_are_explicit() -> None:
     assert PAYLOAD["promotion"]["promoted_pants_routes"] == 0
     assert PAYLOAD["promotion"]["fallback_observations"] == 7

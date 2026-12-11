@@ -27,6 +27,8 @@ from beadhive.engine import FederationPeer, FederationStatus
 from beadhive.operator_sources import OperatorSourceError
 from beadhive.public_readers import AgentRunSnapshot, Coverage
 
+pytestmark = pytest.mark.reads_repo(paths=["docs/schemas/herdr-view-v1.schema.json"])
+
 runner = CliRunner()
 SCHEMA = json.loads(
     (Path(__file__).parents[1] / "docs" / "schemas" / "herdr-view-v1.schema.json").read_text()

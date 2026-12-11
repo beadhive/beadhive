@@ -446,6 +446,7 @@ def _exec(report: Path, *command: str, scoped: bool = False) -> subprocess.Compl
     )
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_exec_wrapper_reports_peak_and_preserves_exit_status(tmp_path):
     report = tmp_path / "memory.json"
     result = _exec(report, sys.executable, "-c", "import sys; sys.exit(3)")
@@ -457,6 +458,7 @@ def test_exec_wrapper_reports_peak_and_preserves_exit_status(tmp_path):
     assert data["oom_kills"] is None
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_exec_wrapper_reproduces_a_signal_death(tmp_path):
     report = tmp_path / "memory.json"
     result = _exec(report, sys.executable, "-c", "import os, signal; os.kill(os.getpid(), 15)")
@@ -464,6 +466,7 @@ def test_exec_wrapper_reproduces_a_signal_death(tmp_path):
     assert json.loads(report.read_text())["returncode"] == -signal.SIGTERM
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_exec_wrapper_maps_a_missing_command_to_127(tmp_path):
     result = _exec(tmp_path / "memory.json", "definitely-not-a-beadhive-binary")
     assert result.returncode == 127

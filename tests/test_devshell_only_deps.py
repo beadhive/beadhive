@@ -24,7 +24,13 @@ import re
 import shutil
 from pathlib import Path
 
+import pytest
+
 from beadhive import deps, doctor
+
+pytestmark = pytest.mark.reads_repo(
+    paths=["docs/design/deployment-isolation-direction-adr.md", "flake.nix", "justfile"]
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 JUSTFILE = ROOT / "justfile"

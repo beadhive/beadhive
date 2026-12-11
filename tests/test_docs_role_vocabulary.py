@@ -20,6 +20,8 @@ import pytest
 
 from beadhive import host_lease, hosts
 
+pytestmark = pytest.mark.reads_repo(paths=["INSTALL.md", "docs/**"])
+
 DOCS = Path(__file__).resolve().parents[1]
 # The reader-facing docs. Dated design records (0.7.0-release-readiness.md) are deliberately
 # excluded: they describe what a PAST release was, and rewriting history to match a later

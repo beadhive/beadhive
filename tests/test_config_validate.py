@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
 
 from beadhive import config
@@ -36,6 +37,7 @@ def _messages(problems) -> str:
 # ---- clean current config ----------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_clean_current_config_yields_no_problems():
     assert validate_config(_load_example()) == []
 

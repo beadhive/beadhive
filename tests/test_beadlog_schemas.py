@@ -26,6 +26,17 @@ from pathlib import Path
 import jsonschema
 import pytest
 
+from harness.data_read_guard import reads_repo_fixture
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/BEAD_GROUPS.md",
+        "docs/design/beadlog-format-adr.md",
+        "docs/design/beadlog-store-landscape-research.md",
+        "docs/schemas/beadlog/v0.1/**",
+    ]
+)
+
 _REPO = Path(__file__).resolve().parents[1]
 _V01 = _REPO / "docs" / "schemas" / "beadlog" / "v0.1"
 _EXAMPLES = _V01 / "examples"
@@ -148,11 +159,18 @@ def _part_key(event: dict) -> tuple:
 
 
 @pytest.fixture(scope="module")
+@reads_repo_fixture(paths=["docs/schemas/beadlog/v0.1/examples/archive/MANIFEST.json"])
 def manifest() -> dict:
     return _load(_ARCHIVE / "MANIFEST.json")
 
 
 @pytest.fixture(scope="module")
+@reads_repo_fixture(
+    paths=[
+        "docs/schemas/beadlog/v0.1/examples/archive/checkpoints/bh/part-0000.jsonl",
+        "docs/schemas/beadlog/v0.1/examples/archive/events/bh/part-0000.jsonl",
+    ]
+)
 def located(manifest: dict) -> list[tuple[dict, str, int]]:
     """Every archive event with the part it lives in and its 1-based line number."""
     rows = []

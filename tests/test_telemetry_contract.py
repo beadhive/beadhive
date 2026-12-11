@@ -139,6 +139,7 @@ def test_registry_identity_attributes_require_exact_builtin_strings_without_coer
     assert TelemetryAttribute(key, allowed).value == allowed
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/telemetry-event-envelope-v1.schema.json"])
 def test_checked_in_schema_is_valid_and_byte_deterministic() -> None:
     rendered = json.dumps(event_envelope_schema(), indent=2, sort_keys=True) + "\n"
     assert SCHEMA_PATH.read_text(encoding="utf-8") == rendered

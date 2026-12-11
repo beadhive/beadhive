@@ -643,6 +643,7 @@ def test_checked_handoff_pins_the_exact_ui_endpoint_recipe_and_release_boundary(
     assert contract["finalPlatformEvidence"]["owner"] != contract["releaseCertification"]["owner"]
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml", "tests/harness/test_durations.json"])
 def test_every_live_contract_cell_links_to_an_exact_collected_test(pytester, monkeypatch) -> None:
     contract = json.loads(FIXTURE.read_text())
     evidence = contract["executableEvidence"]
@@ -675,6 +676,7 @@ def _collect_node_ids(pytester, monkeypatch, nodes: list[str]) -> list[str]:
     return collector.nodeids
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml", "tests/harness/test_durations.json"])
 def test_the_in_process_collection_fails_on_what_collection_would_not_find(
     pytester, monkeypatch
 ) -> None:
@@ -688,6 +690,7 @@ def test_the_in_process_collection_fails_on_what_collection_would_not_find(
         assert pytester_run.ret != 0, bad
 
 
+@pytest.mark.reads_repo(paths=["docs/HOST-DAEMON.md"])
 def test_operator_runbook_checks_install_credentials_migration_outage_and_rollback() -> None:
     text = DOC.read_text()
 

@@ -13,6 +13,15 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "deploy/systemd/beadhive-frame-bridge-dev.service.example",
+        "docs/FRAME_BRIDGE_V1.md",
+        "pyproject.toml",
+        "src/beadhive/frame_bridge_runtime.py",
+    ]
+)
+
 ROOT = Path(__file__).parents[1]
 
 

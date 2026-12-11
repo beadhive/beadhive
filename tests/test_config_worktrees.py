@@ -247,6 +247,7 @@ def test_mise_trust_rule_matches_both_dotted_and_undotted_config(tmp_path):
     assert not any(empty.glob(rule.if_exists))  # still no-ops on a repo that does not use mise
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_config_example_init_defaults_flag_verify():
     """The shipped template parses with the verify flag, and the defaults draw the line the
     verify-environment contract demands (bh-7k1p): dependency sync ('uv sync') and trust stamps

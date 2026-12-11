@@ -198,6 +198,12 @@ def _live_routes() -> set[str]:
     }
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/schemas/beadhive-gateway-projection-v1.json",
+        "src/beadhive/schemas/beadhive-gateway-projection-v1.schema.json",
+    ]
+)
 def test_gateway_contract_is_deterministic_checked_and_schema_valid() -> None:
     first = gateway_contract.generate_document()
     assert first == gateway_contract.generate_document()

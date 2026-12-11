@@ -1869,6 +1869,7 @@ def _shipped_bundle():
     return json.loads(config.asset("seat-bundle.json").read_text())
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_the_shipped_bundle_covers_every_role_the_loop_can_spawn():
     """A missing seat is not a soft failure: `resolve_bundle_seat` PANICS on a role the bundle
     does not declare, so an unlisted role turns a working dispatch into a dead one."""
@@ -1876,6 +1877,7 @@ def test_the_shipped_bundle_covers_every_role_the_loop_can_spawn():
     assert set(localloop.ROLE_FOR_ACTION.values()) <= declared
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_every_shipped_seat_declares_a_non_empty_roster():
     """A seat that declares no permissions — or three empty buckets — falls back to
     `closed_rules()`, which is the very default this bundle exists to replace. Declaring a mode
@@ -1886,6 +1888,7 @@ def test_every_shipped_seat_declares_a_non_empty_roster():
         assert buckets, f"{role} would resolve back to closed_rules()"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_no_shipped_seat_asks_because_nobody_is_at_the_terminal():
     """Under headless `-p` an `ask` is a refusal, so an ask rule is a denial with a friendly
     name. This is the specific shape that made the original failure hard to read."""
@@ -1893,6 +1896,7 @@ def test_no_shipped_seat_asks_because_nobody_is_at_the_terminal():
         assert not (spec.get("permissions") or {}).get("ask"), f"{role} would stall on an ask"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_read_only_seats_are_read_only_by_DENY_not_by_mode():
     """Operator direction 2026-08-12: every seat runs `auto`, because `plan` also blocks tool
     calls a reviewer legitimately needs. That moves the reviewer/warden read-only property off
@@ -1904,6 +1908,7 @@ def test_read_only_seats_are_read_only_by_DENY_not_by_mode():
         assert "Bash(git commit*)" in deny, f"{role} could commit"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_every_shipped_seat_runs_a_mode_that_can_be_dispatched_unattended():
     """`manual` prompts and `plan` forbids writes; both are refusals for an unattended seat.
     Operator direction is `auto` everywhere for now (see the read-only test above for how the
@@ -1912,6 +1917,7 @@ def test_every_shipped_seat_runs_a_mode_that_can_be_dispatched_unattended():
     assert set(modes.values()) == {"auto"}, modes
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_the_shipped_bundle_never_grants_the_two_history_destroying_verbs():
     """CLAUDE.md: `bd compact` / `bd flatten` are one-way and destroy the only record of when
     each lifecycle stage happened. No seat may reach them without a human."""
@@ -1923,6 +1929,7 @@ def test_the_shipped_bundle_never_grants_the_two_history_destroying_verbs():
 # ---- the demo is isolated ------------------------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_demo_refuses_to_touch_real_state(tmp_path):
     """The demo stands up a scratch hive in a temp dir and must NEVER reach `~/.beadhive`, a
     registered hive's `.beads/`, or this repo's own beads. That discipline is what made the
@@ -2364,6 +2371,7 @@ def test_a_violation_names_the_cause_not_only_the_paths(tmp_path, monkeypatch):
     assert "hive_schema.refresh" in text
 
 
+@pytest.mark.reads_repo(paths=["scripts/demo_local_loop.py"])
 def test_the_measured_cause_of_run_3_is_recorded_where_the_violation_prints_it():
     """bh-ik08j AC4: run 3's cause must be identified by measurement or explicitly recorded —
     'not quietly dropped because the symptom went away'. It WAS identified (a `bh doctor` run:

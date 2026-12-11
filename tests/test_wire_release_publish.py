@@ -26,6 +26,14 @@ import pytest
 from beadhive import contract_release, transport_inventory
 from beadhive.kernel import operations
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/wire/index.json",
+        "docs/schemas/wire/v1.4.0/**",
+        "docs/schemas/wire/v1.5.0/**",
+    ]
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 WIRE = Path("docs") / "schemas" / "wire"
 # Sorts among the existing `hive.*` operations, so the new catalog member lands mid-list.

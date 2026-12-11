@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from beadhive import private_paths
 
 ROOT = Path(__file__).parents[1]
@@ -606,6 +608,7 @@ def _violations(module: str, source: str) -> list[_Use]:
     )
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_no_undocumented_repo_hidden_roots_outside_bh():
     violations = []
     for path in sorted(SOURCE.glob("*.py")):

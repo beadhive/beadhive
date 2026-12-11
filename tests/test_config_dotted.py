@@ -18,6 +18,8 @@ from typer.testing import CliRunner
 from beadhive import config
 from beadhive.cli import app
 
+pytestmark = pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
+
 FIXTURE = Path(__file__).parent / "fixture_config.yaml"
 
 
