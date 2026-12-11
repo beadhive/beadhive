@@ -53,7 +53,7 @@ pytestmark = [
     pytest.mark.skipif(
         not CASES, reason="hive-lease corpus not found (set HQ_LEASE_CORPUS or GIT_WORKSPACE)"
     ),
-    pytest.mark.reads_host(kinds=["home"]),
+    pytest.mark.reads_host(kinds=["home", "other"]),
 ]
 
 

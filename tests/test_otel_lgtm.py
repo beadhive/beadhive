@@ -13,13 +13,6 @@ from ruamel.yaml import YAML
 
 from beadhive import config  # noqa: E402 — stdlib → third-party → local
 
-pytestmark = pytest.mark.reads_repo(
-    paths=[
-        "src/beadhive/templates/config.example.yaml",
-        "src/beadhive/templates/docker-compose.otel.yml",
-    ]
-)
-
 _yaml = YAML()
 
 
@@ -30,26 +23,31 @@ def _load_compose():
 # ---- compose template -------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/docker-compose.otel.yml"])
 def test_otel_compose_template_exists():
     assert config.template("docker-compose.otel.yml").exists()
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/docker-compose.otel.yml"])
 def test_otel_compose_template_parses():
     data = _load_compose()
     assert "services" in data
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/docker-compose.otel.yml"])
 def test_otel_compose_has_otel_lgtm_service():
     data = _load_compose()
     assert "otel-lgtm" in data["services"], "expected otel-lgtm service in compose template"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/docker-compose.otel.yml"])
 def test_otel_compose_uses_grafana_image():
     data = _load_compose()
     image = data["services"]["otel-lgtm"]["image"]
     assert str(image).startswith("grafana/otel-lgtm"), f"unexpected image: {image}"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/docker-compose.otel.yml"])
 def test_otel_compose_exposes_grafana_ui():
     """Grafana UI on port 3000."""
     data = _load_compose()
@@ -57,6 +55,7 @@ def test_otel_compose_exposes_grafana_ui():
     assert any("3000" in p for p in ports), f"port 3000 not found in {ports}"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/docker-compose.otel.yml"])
 def test_otel_compose_exposes_otlp_grpc():
     """OTLP gRPC on port 4317."""
     data = _load_compose()
@@ -64,6 +63,7 @@ def test_otel_compose_exposes_otlp_grpc():
     assert any("4317" in p for p in ports), f"port 4317 not found in {ports}"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/docker-compose.otel.yml"])
 def test_otel_compose_exposes_otlp_http():
     """OTLP HTTP/protobuf on port 4318."""
     data = _load_compose()
@@ -89,6 +89,7 @@ def test_otel_compose_file_default_name():
 # ---- config example documents the local endpoint ----------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_config_example_documents_otlp_endpoint():
     """config.example.yaml must reference the local LGTM OTLP endpoint."""
     text = config.template("config.example.yaml").read_text()
@@ -97,6 +98,7 @@ def test_config_example_documents_otlp_endpoint():
     )
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_config_example_documents_otel_enabled():
     """config.example.yaml must show the otel.enabled flag."""
     text = config.template("config.example.yaml").read_text()

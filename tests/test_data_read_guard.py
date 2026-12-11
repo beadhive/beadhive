@@ -552,6 +552,14 @@ def test_reads_host_is_disclosure_only_and_never_fails_a_test_in_enforce(tmp_pat
     data = json.loads(report.read_text())
     assert data["summary"]["unmarked_checkout_readers"] == 0
     assert all("violations" not in t for t in data["tests"].values())
+    # Disclosure still works: only the unmarked and wrong-kind readers carry a host entry.
+    host = {name.split("::")[-1]: bool(t.get("host")) for name, t in data["tests"].items()}
+    assert host == {
+        "test_unmarked_host_read": True,
+        "test_disclosed_host_read": False,
+        "test_host_read_of_an_undisclosed_kind": True,
+        "test_bare_disclosure": False,
+    }
 
 
 def test_enforce_fails_an_unmarked_import_time_read_at_collection(tmp_path: Path) -> None:

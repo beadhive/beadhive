@@ -32,7 +32,7 @@ pytestmark = [
         not CASES,
         reason="registration corpus not found (set HQ_REGISTRATION_CORPUS or GIT_WORKSPACE)",
     ),
-    pytest.mark.reads_host(kinds=["home"]),
+    pytest.mark.reads_host(kinds=["home", "other"]),
 ]
 
 

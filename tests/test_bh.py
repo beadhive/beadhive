@@ -45,12 +45,14 @@ def cfg_path(tmp_path, monkeypatch):
 # ---- git-workspace integration ---------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_workspace.toml"])
 def test_gitworkspace_providers_orgs():
     cfg = {"git_workspace": {"path": str(WORKSPACE_TOML)}}
     assert gitworkspace.providers(cfg) == {"github", "gitlab"}
     assert gitworkspace.orgs(cfg) == {"agentguides", "octo-org", "acme"}
 
 
+@pytest.mark.reads_repo(paths=["tests/fixture_workspace.toml"])
 def test_effective_providers_union():
     cfg = {"providers": ["github"], "git_workspace": {"path": str(WORKSPACE_TOML)}}
     assert registry.effective_providers(cfg) == ["github", "gitlab"]

@@ -31,7 +31,7 @@ pytestmark = [
     pytest.mark.skipif(
         not CASES, reason="heartbeat corpus not found (set HQ_HEARTBEAT_CORPUS or GIT_WORKSPACE)"
     ),
-    pytest.mark.reads_host(kinds=["home"]),
+    pytest.mark.reads_host(kinds=["home", "other"]),
 ]
 
 

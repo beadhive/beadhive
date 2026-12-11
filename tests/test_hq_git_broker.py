@@ -11,7 +11,7 @@ import pytest
 
 from beadhive.hq_git_broker import bounded_pack, receive_lock
 
-pytestmark = pytest.mark.reads_host(kinds=["home"])
+pytestmark = pytest.mark.reads_host(kinds=["home", "other"])
 
 
 def test_receive_lock_serializes_across_processes_and_times_out(tmp_path):

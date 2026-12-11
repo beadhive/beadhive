@@ -34,7 +34,7 @@ pytestmark = [
     pytest.mark.skipif(
         not CASES, reason="authority corpus not found (set HQ_AUTHORITY_CORPUS or GIT_WORKSPACE)"
     ),
-    pytest.mark.reads_host(kinds=["home"]),
+    pytest.mark.reads_host(kinds=["home", "other"]),
 ]
 
 

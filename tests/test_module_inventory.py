@@ -40,7 +40,9 @@ def _tracked() -> list[str]:
 @pytest.mark.reads_repo(
     paths=[
         "crates/beadhive/Cargo.toml",
-        "docs/design/**",
+        "docs/design/import-boundary-exceptions.toml",
+        "docs/design/module-inventory-v1.json",
+        "docs/design/module-inventory-v1.schema.json",
         "packages/**",
         "src/beadhive/**",
         "git:*",
