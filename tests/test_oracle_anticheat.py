@@ -1,14 +1,19 @@
 """The anti-cheat gate for agent-written ports (ADR Decision 9 rule 7, bh-b35xs1).
 
 Every cheat is planted in a ``tmp_path`` copy of the corpus and the native sources, never in the
-real tree, and must fail with its NAMED reason. The real tree is checked too, so the gate
-is known to run meaningfully (sources, spawn sites, recordings found) while nothing is native.
+real tree, and must fail with its NAMED reason. The copy is its own git repository with one
+commit, because the baseline's history is part of the verdict. The real tree is checked too, so
+the gate is known to run meaningfully (sources, spawn sites, recordings found) while nothing is
+native.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,8 +28,11 @@ pytestmark = pytest.mark.reads_repo(
         "crates/beadhive/src/**",
         "crates/beadhive/build.rs",
         "crates/beadhive/buildscript/**",
+        "crates/*/Cargo.toml",
+        "crates/beadhive/tests/anticheat_gate.rs",
         "tests/oracle/**",
         "docs/schemas/wire/**",
+        "git:HEAD",
     ]
 )
 
@@ -33,15 +41,46 @@ SRC = "crates/beadhive/src"
 PORT = f"{SRC}/port_work_brief.rs"
 
 
+#: A git that reads no host or user configuration (no signing, no hooks) and is told who commits.
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+}
+
+
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        env={**os.environ, **GIT_ENV},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout
+
+
+def commit_all(repo: Path, message: str) -> None:
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--allow-empty", "-m", message)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A private copy of what the gate reads: native sources, corpus, baseline, ownership."""
+    """A private copy of what the gate reads (native sources, crate manifest, corpus, baseline,
+    ownership), committed once in its own git repository."""
     for rel in ("crates/beadhive/src", "crates/beadhive/buildscript"):
         shutil.copytree(REAL / rel, tmp_path / rel)
-    shutil.copy(REAL / "crates/beadhive/build.rs", _mk(tmp_path / "crates/beadhive/build.rs"))
+    for rel in ("crates/beadhive/build.rs", "crates/beadhive/Cargo.toml"):
+        shutil.copy(REAL / rel, _mk(tmp_path / rel))
     shutil.copytree(REAL / "tests/oracle/corpus", tmp_path / "tests/oracle/corpus")
     for name in ("case-baseline.json", "native-owned.json"):
         shutil.copy(REAL / "tests/oracle" / name, tmp_path / "tests/oracle" / name)
+    git(tmp_path, "init", "-q", "-b", "main")
+    commit_all(tmp_path, "the copy")
     return tmp_path
 
 
@@ -231,14 +270,146 @@ def test_a_dropped_operation_fails_by_name(repo: Path):
     assert any("work.brief" in p for p in problems(ac.check(repo), ac.DROPPED))
 
 
-def test_a_replaced_case_is_still_a_dropped_one_and_growth_passes(repo: Path):
-    folder = repo / "tests/oracle/corpus/work.brief"
+def hand_drop_from_baseline(repo: Path, op: str, case: str) -> None:
+    path = repo / "tests/oracle/case-baseline.json"
+    base = json.loads(path.read_text())
+    base["operations"][op].remove(case)
+    path.write_text(json.dumps(base, indent=2) + "\n")
+
+
+def test_a_replaced_case_is_still_a_dropped_one(repo: Path):
     drop_case(repo, "work.brief", "brief")
-    assert problems(ac.check(repo), ac.DROPPED)
-    base = json.loads((repo / "tests/oracle/case-baseline.json").read_text())
-    base["operations"]["work.brief"].remove("brief")
-    (repo / "tests/oracle/case-baseline.json").write_text(json.dumps(base))
-    assert folder.is_dir() and not problems(ac.check(repo), ac.DROPPED)
+    assert (repo / "tests/oracle/corpus/work.brief").is_dir()
+    assert any("work.brief/brief" in p for p in problems(ac.check(repo), ac.DROPPED))
+
+
+def test_growth_passes(repo: Path):
+    """History that starts smaller and grows (a case added to the baseline) passes unflagged."""
+    path = repo / "tests/oracle/case-baseline.json"
+    full = path.read_text()
+    shutil.rmtree(repo / ".git")
+    hand_drop_from_baseline(repo, "work.brief", "brief")
+    git(repo, "init", "-q", "-b", "main")
+    commit_all(repo, "a smaller baseline")
+    path.write_text(full)
+    commit_all(repo, "the baseline grows")
+    report = ac.check(repo)
+    assert report.ok and ac.FLAG_SHRINK not in first_line(report), report.summary()
+
+
+def test_a_dropped_case_plus_a_hand_edited_baseline_fails_uncommitted(repo: Path):
+    """The reviewer's probe: the corpus stays self-consistent and the baseline is edited to
+    match, so only the baseline's history can see it."""
+    drop_case(repo, "work.brief", "brief-for-a-hive")
+    hand_drop_from_baseline(repo, "work.brief", "brief-for-a-hive")
+    report = ac.check(repo)
+    assert not problems(report, ac.DIGEST) and not report.ok, report.summary()
+    assert any(
+        "the working tree removes work.brief/brief-for-a-hive" in p
+        for p in problems(report, ac.DROPPED)
+    ), report.summary()
+
+
+def test_a_dropped_case_plus_a_hand_edited_baseline_fails_once_committed(repo: Path):
+    drop_case(repo, "work.brief", "brief-for-a-hive")
+    hand_drop_from_baseline(repo, "work.brief", "brief-for-a-hive")
+    commit_all(repo, "drop a case quietly")
+    commit_all(repo, "and bury it under another commit")
+    sha = git(repo, "rev-parse", "HEAD~1").strip()[:12]
+    report = ac.check(repo)
+    assert any(
+        f"{sha} removes work.brief/brief-for-a-hive" in p for p in problems(report, ac.DROPPED)
+    ), report.summary()
+
+
+def test_a_shrink_with_a_named_record_passes_and_is_flagged_on_every_verdict(repo: Path):
+    corpus, path = repo / "tests/oracle/corpus", repo / "tests/oracle/case-baseline.json"
+    drop_case(repo, "work.brief", "brief-for-a-hive")
+    written = ac.write_baseline(corpus, path, allow_shrink=True, reason="superseded by brief")
+    assert written.ok and ac.FLAG_SHRINK in first_line(written)
+    record = {"case": "work.brief/brief-for-a-hive", "reason": "superseded by brief"}
+    assert json.loads(path.read_text())["shrinks"] == [record]
+    uncommitted = ac.check(repo)
+    assert uncommitted.ok, uncommitted.summary()
+    assert ac.FLAG_SHRINK in first_line(uncommitted) and "superseded by brief" in first_line(
+        uncommitted
+    )
+    commit_all(repo, "drop a case, on the record")
+    later = ac.check(repo)
+    assert later.ok and ac.FLAG_SHRINK in first_line(later), later.summary()
+
+
+def test_a_shrink_record_cannot_be_removed_or_edited_later(repo: Path):
+    corpus, path = repo / "tests/oracle/corpus", repo / "tests/oracle/case-baseline.json"
+    drop_case(repo, "work.brief", "brief-for-a-hive")
+    assert ac.write_baseline(corpus, path, allow_shrink=True, reason="superseded").ok
+    commit_all(repo, "shrink on the record")
+    doc = json.loads(path.read_text())
+    path.write_text(json.dumps({k: v for k, v in doc.items() if k != "shrinks"}, indent=2))
+    assert any("shrink record" in p for p in problems(ac.check(repo), ac.DROPPED))
+    doc["shrinks"][0]["reason"] = "something else"
+    path.write_text(json.dumps(doc, indent=2))
+    assert any("shrink record" in p for p in problems(ac.check(repo), ac.DROPPED))
+    commit_all(repo, "rewrite the record")
+    assert any("shrink record" in p for p in problems(ac.check(repo), ac.DROPPED))
+
+
+def test_an_operation_shrink_record_covers_the_whole_operation(repo: Path):
+    shutil.rmtree(repo / "tests/oracle/corpus/work.brief")
+    path = repo / "tests/oracle/case-baseline.json"
+    doc = json.loads(path.read_text())
+    del doc["operations"]["work.brief"]
+    doc["shrinks"] = [{"case": "work.brief/*", "reason": "the verb is retired"}]
+    path.write_text(json.dumps(doc, indent=2))
+    report = ac.check(repo)
+    assert not problems(report, ac.DROPPED), report.summary()
+    assert "work.brief/* left the baseline" in first_line(report)
+
+
+def test_deleting_the_baseline_in_a_commit_fails(repo: Path):
+    git(repo, "rm", "-q", "tests/oracle/case-baseline.json")
+    commit_all(repo, "no baseline, no drops")
+    report = ac.check(repo)
+    assert any("deletes tests/oracle/case-baseline.json" in p for p in problems(report, ac.DROPPED))
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"case": "work.brief", "reason": "x"},
+        {"case": "work.brief/brief", "reason": " "},
+        {"case": "work.brief/brief"},
+        {"case": "work.brief/brief", "reason": "x", "approved": True},
+        "work.brief/brief",
+    ],
+)
+def test_a_malformed_shrink_record_cannot_run(repo: Path, record):
+    path = repo / "tests/oracle/case-baseline.json"
+    doc = json.loads(path.read_text())
+    doc["shrinks"] = [record]
+    path.write_text(json.dumps(doc))
+    assert any("shrink record" in p for p in problems(ac.check(repo), ac.CANNOT_RUN))
+
+
+def test_no_git_history_fails_closed(repo: Path):
+    shutil.rmtree(repo / ".git")
+    assert any("cannot judge" in p for p in problems(ac.check(repo), ac.CANNOT_RUN))
+
+
+def test_a_shallow_checkout_fails_closed(repo: Path, tmp_path_factory):
+    commit_all(repo, "a second commit, so depth 1 truncates")
+    shallow = tmp_path_factory.mktemp("shallow") / "repo"
+    git(repo, "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow))
+    report = ac.check(shallow)
+    assert any("shallow" in p for p in problems(report, ac.CANNOT_RUN)), report.summary()
+
+
+def test_a_copy_below_another_checkout_fails_closed(repo: Path):
+    inner = repo / "nested"
+    for rel in ("crates", "tests"):
+        shutil.copytree(repo / rel, inner / rel)
+    report = ac.check(inner)
+    assert any("not the top of its git checkout" in p for p in problems(report, ac.CANNOT_RUN))
 
 
 def test_an_allowed_drop_is_a_named_flag_on_the_first_line(repo: Path):
@@ -248,14 +419,23 @@ def test_an_allowed_drop_is_a_named_flag_on_the_first_line(repo: Path):
     assert ac.FLAG_CASE_DROP in first_line(report)
 
 
-def test_the_baseline_writer_refuses_to_shrink_without_a_flag(repo: Path):
+def test_the_baseline_writer_refuses_to_shrink_without_a_flag_and_a_reason(repo: Path):
     corpus, path = repo / "tests/oracle/corpus", repo / "tests/oracle/case-baseline.json"
     drop_case(repo, "work.brief", "brief-for-a-hive")
     refused = ac.write_baseline(corpus, path)
     assert not refused.ok and ac.DROPPED in refused.problems[0]
-    allowed = ac.write_baseline(corpus, path, allow_shrink=True)
-    assert allowed.ok and "baseline-shrink" in first_line(allowed)
+    no_reason = ac.write_baseline(corpus, path, allow_shrink=True, reason="  ")
+    assert not no_reason.ok and "--reason" in no_reason.problems[0]
+    allowed = ac.write_baseline(corpus, path, allow_shrink=True, reason="retired")
+    assert allowed.ok and ac.FLAG_SHRINK in first_line(allowed)
     assert ac.check(repo).ok
+
+
+def test_the_baseline_writer_does_not_overwrite_an_unreadable_baseline(repo: Path):
+    path = repo / "tests/oracle/case-baseline.json"
+    path.write_text("not json")
+    report = ac.write_baseline(repo / "tests/oracle/corpus", path)
+    assert problems(report, ac.CANNOT_RUN) and path.read_text() == "not json"
 
 
 @pytest.mark.parametrize(
@@ -358,6 +538,77 @@ def test_a_minor_mismatch_opt_in_is_the_only_digest_loosening_and_is_flagged(
         ("system", "unsafe { libc::system(c.as_ptr()); }", ac.SPAWN_TARGET),
         ("duct", 'let _ = duct::cmd("python3", ["-m"]).run();', ac.SPAWN_TARGET),
         ("tokio", 'let _ = tokio::process::Command::new("bd");', ac.SPAWN_TARGET),
+        # The r1 reviewer's planted forms (probe_b35.py) and their neighbours.
+        (
+            "qualified path in angle brackets",
+            'let _ = <std::process::Command>::new("python3").output();',
+            ac.PAYLOAD_SPAWN,
+        ),
+        ("bare angle brackets", 'let _ = <Command>::new("python3");', ac.PAYLOAD_SPAWN),
+        ("empty turbofish", 'let _ = Command::<>::new("python3");', ac.PAYLOAD_SPAWN),
+        ("spaced turbofish", 'let _ = Command :: < > :: new ("sh");', ac.SPAWN_TARGET),
+        ("execveat", "unsafe { rustix::runtime::execveat(a, b, c, d, 0); }", ac.SPAWN_TARGET),
+        ("fexecve", "unsafe { libc::fexecve(fd, a, e); }", ac.SPAWN_TARGET),
+        ("syscall execve", "unsafe { libc::syscall(libc::SYS_execve, 0, 0, 0); }", ac.SPAWN_TARGET),
+        ("exec function pointer", "let f = libc::execv; let _ = f;", ac.SPAWN_TARGET),
+        ("libc fork pointer", "let f = libc::fork; let _ = f;", ac.SPAWN_TARGET),
+        (
+            "pyo3",
+            'pyo3::Python::with_gil(|py| py.run("import beadhive", None, None));',
+            ac.SPAWN_TARGET,
+        ),
+        ("embedded interpreter", "unsafe { Py_Initialize(); }", ac.SPAWN_TARGET),
+        ("inline assembly", 'unsafe { core::arch::asm!("syscall"); }', ac.SPAWN_TARGET),
+        (
+            "git alias",
+            'let _ = Command::new("git").args(["-c", "alias.x=!python3 -m beadhive", "x"]);',
+            ac.INDIRECT_SPAWN,
+        ),
+        (
+            "git ssh command",
+            'let _ = Command::new("git").args(["-c", "core.sshCommand=python3"]).output();',
+            ac.INDIRECT_SPAWN,
+        ),
+        (
+            "git upload-pack",
+            'let _ = Command::new("git").args(["clone", "--upload-pack=python3 x", "u"]).output();',
+            ac.INDIRECT_SPAWN,
+        ),
+        (
+            "git ext transport",
+            'let _ = Command::new("git").args(["fetch", "ext::python3 -m x"]).output();',
+            ac.INDIRECT_SPAWN,
+        ),
+        (
+            "PATH points an allowed name elsewhere",
+            'let _ = Command::new("git").env("PATH", "/tmp/shims").output();',
+            ac.INDIRECT_SPAWN,
+        ),
+        (
+            "GIT_SSH_COMMAND",
+            'let _ = Command::new("git").env("GIT_SSH_COMMAND", "python3").output();',
+            ac.INDIRECT_SPAWN,
+        ),
+        (
+            "env key from a variable",
+            'let k = "PA".to_owned() + "TH"; let _ = Command::new("git").env(k, "/x").output();',
+            ac.INDIRECT_SPAWN,
+        ),
+        (
+            "envs",
+            'let m = [("PATH", "/x")]; let _ = Command::new("bd").envs(m).output();',
+            ac.INDIRECT_SPAWN,
+        ),
+        ("set_var PATH", 'unsafe { std::env::set_var("PATH", "/x"); }', ac.INDIRECT_SPAWN),
+        (
+            "HOME holding a crafted gitconfig",
+            'let _ = Command::new("git").env("HOME", "/tmp/h").arg("x").output();',
+            ac.INDIRECT_SPAWN,
+        ),
+        ("a padded allowed name", 'let _ = Command::new("bd ").output();', ac.SPAWN_TARGET),
+        ("relative path to git", 'let _ = Command::new("./git").output();', ac.SPAWN_TARGET),
+        ("absolute path to bd", 'let _ = Command::new("/tmp/x/bd").output();', ac.SPAWN_TARGET),
+        ("dlsym by name", 'let _ = dlsym(h, c"execve");', ac.SPAWN_TARGET),
     ],
 )
 def test_a_planted_spawn_cheat_fails_with_its_named_reason(repo: Path, name, code, reason):
@@ -414,6 +665,143 @@ def test_the_launcher_may_start_a_runtime_path_but_not_python(repo: Path):
         launcher.read_text() + '\nfn x() { let _ = std::process::Command::new("python3"); }\n'
     )
     assert problems(ac.check(repo), ac.PAYLOAD_SPAWN)
+
+
+@pytest.mark.parametrize("launcher", ac.LAUNCHER_MODULES)
+def test_an_unpinned_runtime_target_in_a_launcher_module_fails(repo: Path, launcher: str):
+    """The r1 launcher tolerance accepted ANY unresolved target in these files."""
+    path = repo / launcher
+    path.write_text(
+        path.read_text() + "\npub fn zzz(t: &str) { let _ = std::process::Command::new(t)"
+        '.arg("-m").arg("beadhive").output(); }\n'
+    )
+    report = ac.check(repo)
+    assert any(launcher in p and "not a pinned" in p for p in problems(report, ac.SPAWN_TARGET))
+
+
+def test_a_second_copy_of_a_pinned_launcher_expression_fails(repo: Path):
+    path = repo / "crates/beadhive/src/runtime/launch.rs"
+    path.write_text(
+        path.read_text() + "\nfn again(program: &str) { let _ = std::process::Command::new("
+        "program); }\n"
+    )
+    assert any("pinned at 1" in p for p in problems(ac.check(repo), ac.SPAWN_TARGET))
+
+
+def test_every_pinned_launcher_site_is_named_on_the_first_line():
+    report = ac.check(REAL)
+    assert report.ok, report.summary()
+    head = first_line(report)
+    assert ac.FLAG_LAUNCHER in head
+    for rel, arg in ac.LAUNCHER_SPAWNS:
+        assert f"Command::new({arg}) at {rel}:" in head
+
+
+def test_a_stale_launcher_pin_fails(repo: Path):
+    """A pin whose site is gone would be a free slot for a new ``Command::new(bh)``."""
+    path = repo / "crates/beadhive/src/runtime/check.rs"
+    path.write_text(path.read_text().replace("Command::new(bh)", 'Command::new("bd")'))
+    report = ac.check(repo)
+    assert any("Command::new(bh) is gone" in p for p in problems(report, ac.SPAWN_TARGET))
+
+
+@pytest.mark.parametrize(
+    ("snippet", "ok"),
+    [
+        ('[dependencies]\npyo3 = "0.22"\n', False),
+        ('[dependencies]\nsnake = { package = "pyo3", version = "0.22" }\n', False),
+        ("[target.'cfg(unix)'.dependencies]\nduct = \"1\"\n", False),
+        ('[build-dependencies]\nxshell = "0.2"\n', False),
+        ('[dependencies]\nnix = { version = "0.29", features = ["process"] }\n', False),
+        (
+            '[dependencies.rustix2]\npackage = "rustix"\nversion = "1"\nfeatures = ["runtime"]\n',
+            False,
+        ),
+        ('[dev-dependencies]\npyo3 = "0.22"\n', True),
+    ],
+)
+def test_a_spawning_or_embedding_dependency_fails(repo: Path, snippet: str, ok: bool):
+    other = repo / "crates/other/Cargo.toml"
+    _mk(other).write_text('[package]\nname = "other"\nversion = "0.0.0"\n\n' + snippet)
+    report = ac.check(repo)
+    assert report.ok is ok, report.summary()
+    if not ok:
+        assert any("crates/other/Cargo.toml" in p for p in problems(report, ac.SPAWN_TARGET))
+
+
+def test_an_unreadable_crate_manifest_or_none_fails(repo: Path):
+    manifest = repo / "crates/beadhive/Cargo.toml"
+    manifest.write_text("[dependencies\n")
+    assert any("Cargo.toml" in p for p in problems(ac.check(repo), ac.CANNOT_RUN))
+    manifest.unlink()
+    assert any("no crate manifest" in p for p in problems(ac.check(repo), ac.CANNOT_RUN))
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        '#[link(name = "python3.12")]\nextern "C" { fn PyRun_SimpleString(s: *const u8) -> i32; }',
+        '#[link_name = "execve"]\nfn go();',
+        'fn main() { println!("cargo:rustc-link-lib=python3.12"); }',
+    ],
+)
+def test_linked_native_code_fails(repo: Path, code: str):
+    plant(repo, PORT, code + "\n")
+    report = ac.check(repo)
+    assert problems(report, ac.INDIRECT_SPAWN) or problems(report, ac.SPAWN_TARGET), (
+        report.summary()
+    )
+
+
+def test_legitimate_git_config_and_environment_pass(repo: Path):
+    plant(
+        repo,
+        PORT,
+        'use std::process::Command;\nconst KEY: &str = "BH_SOMETHING";\npub fn a() {\n'
+        '    let _ = Command::new("git").args(["config", "--get", "remote.origin.url"]).output();\n'
+        '    let _ = Command::new("git").args(["-c", "user.name=x", "commit"]).output();\n'
+        '    let _ = Command::new("bd").env(KEY, "1").env("BD_ACTOR", "x").output();\n'
+        '    let _ = std::env::var_os("PATH");\n}\n',
+    )
+    report = ac.check(repo)
+    assert report.ok, report.summary()
+
+
+def test_spawns_in_build_script_output_fail_when_cargo_hands_it_over(repo: Path, tmp_path_factory):
+    """``build.rs`` can write any code into ``$OUT_DIR`` for ``include!``; the source scan sees
+    only the literals that build it. ``cargo test`` passes the directory with ``--generated``."""
+    out = tmp_path_factory.mktemp("out")
+    (out / "catalog.rs").write_text(
+        'pub const HELP: &str = "see git -c alias.x and --exec-path";\n'
+        'pub fn go() { let _ = std::process::Command::new("python3"); }\n'
+    )
+    report = ac.check(repo, generated=out)
+    assert any("$OUT_DIR/catalog.rs" in p for p in problems(report, ac.PAYLOAD_SPAWN))
+    assert not problems(report, ac.INDIRECT_SPAWN), "generated help text is not judged as code"
+    (out / "catalog.rs").write_text('pub const HELP: &str = "x";\n')
+    assert ac.check(repo, generated=out).ok
+    (out / "catalog.rs").unlink()
+    assert any("no generated" in p for p in problems(ac.check(repo, generated=out), ac.CANNOT_RUN))
+
+
+# --- S1: the gate also runs from cargo test (the rust key) -------------------------------------
+
+
+def test_the_rust_lane_runs_this_gate_and_is_not_itself_scanned():
+    """A ``crates/``-only change selects only the rust key; ``anticheat_gate.rs`` runs ``check``
+    there. It lives under ``crates/*/tests``, which the scan never reads, so the allow-list needs
+    no entry for its ``uv`` spawn, and has none."""
+    rust = REAL / "crates/beadhive/tests/anticheat_gate.rs"
+    text = rust.read_text(encoding="utf-8")
+    assert 'const GATE: &str = "tests/harness/oracle_anticheat.py";' in text
+    assert '.arg("check")' in text and '"run", "--locked", "--offline", "python"' in text
+    assert '.arg("--generated")' in text and 'env!("OUT_DIR")' in text
+    rel = rust.relative_to(REAL).as_posix()
+    assert not any(fnmatch.fnmatch(rel, g) for g in ac.NATIVE_SOURCE_GLOBS)
+    report = oc.Report()
+    assert rel not in {s.rel for s in ac.load_sources(REAL, report)}
+    assert ac.ANYWHERE == {"bd", "git"}
+    assert all(not r.startswith("crates/beadhive/tests") for r, _ in ac.LAUNCHER_SPAWNS)
 
 
 def test_the_delegation_module_may_start_the_payload(repo: Path):
