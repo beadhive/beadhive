@@ -55,6 +55,7 @@ def _real_user_uv_env() -> dict[str, str]:
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="wheel build needs the uv binary")
+# The uv build child reads more of the checkout than declared; the guard audits only this process.
 @pytest.mark.reads_repo(paths=["pyproject.toml", "src/beadhive/**"])
 def test_wheel_contains_only_the_frame_bridge_core_entry_point(tmp_path: Path) -> None:
     """Prove the installed artifact, not only the source manifest, carries the rename."""

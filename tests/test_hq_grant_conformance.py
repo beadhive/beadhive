@@ -29,7 +29,7 @@ import pytest
 from beadhive.host_heartbeat_core import ObservationAuthority
 from beadhive.hq_grant_rules import REFUSALS, GrantRefused, grant_transition
 
-pytestmark = pytest.mark.reads_host(kinds=["home", "other"])
+pytestmark = pytest.mark.reads_host
 
 DESIRED = {
     "declared": True,
