@@ -28,6 +28,7 @@ allowed, and never reimplements bd behavior.
 from __future__ import annotations
 
 import contextvars
+import importlib
 import re
 import threading
 import time
@@ -544,6 +545,111 @@ def writer_refusal(state) -> str:
     return _writer_refusal_text(prefix, this_frame, writer)
 
 
+# ---- forwarded checkouts (bh-7yuny, bh-hy2hp, bh-0tjiq) -----------------------------------
+# A checkout this frame forwards (`bh hive forward point`, docs/FORWARD-WRITE-PATH.md) runs every
+# bd that bh starts against the CURRENT PRIMARY's hive server: the write is granted, fenced and
+# marked there, under the primary's guard trigger and at the primary's epoch. The local gates
+# below ask a different question, "may THIS frame write its OWN copy?", and on a forwarder the
+# answer is always no (its replica's bh_writer names the primary), so asking it refused every
+# forwarded claim with a verdict about data the write never touches. A forwarded checkout is
+# therefore decided by its marker instead of the local writer / lease gate: `forwarding` allows
+# (the primary decides), `refused` fails closed, exactly as the engine refuses to run bd for it.
+# Placement, the preflight and the per-frame account grants decide where the write may land.
+# This frame's own eligibility for the capability still applies (bh-sfp9o.6,
+# :func:`forwarder_eligibility_refusal`): forwarding never lets a frame skip a check it would
+# face on its own copy.
+
+
+def forward_marker(hive: str = "", *, cfg=None, hive_dir=None):
+    """The forward marker of `hive`'s checkout (re-pointed first when the cached placement
+    moved, as the engine does before any bd), or ``None`` when the checkout is not forwarded.
+
+    `hive_dir` skips the registry resolution; with neither, the process cwd's checkout is used,
+    which is where the passthrough's cwd-mode bd runs.
+
+    ``None`` too when the hive's write policy is not ``forward`` (bh-sxhnq): ``open`` never
+    forwards and ``fenced`` writes on the writer frame only, so the marker decides nothing and
+    the writer gate below runs instead (:func:`beadhive.write_policy.ignores_forwarding`)."""
+    from pathlib import Path
+
+    from . import registry  # lazy: keep guard import-light + cycle-free
+
+    # Resolved by name, as the engine resolves it: the forward module stays out of guard's
+    # (legacy) import cycle with config.
+    hive_forward = importlib.import_module("beadhive.hive_forward")
+
+    directory = hive_dir
+    if directory is None:
+        try:
+            directory = registry.hive_dir_for(cfg if cfg is not None else config.load(), hive)
+        except Exception:  # noqa: BLE001 — an unresolvable hive is not this guard's error
+            directory = None
+        if directory is None:
+            if hive:
+                return None
+            directory = Path.cwd()
+    if hive_forward.read_marker(directory) is None:
+        return None
+    if importlib.import_module("beadhive.write_policy").ignores_forwarding(directory, cfg):
+        return None
+    try:
+        return hive_forward.ensure_current(directory)
+    except hive_forward.ForwardError:
+        return hive_forward.read_marker(directory)
+
+
+def forward_refusal(marker) -> str:
+    """``""`` to allow a write in a forwarded checkout (the primary's guard decides it), else
+    the fail-closed refusal for a checkout whose forwarding is refused."""
+    if marker.state == "forwarding":
+        return ""
+    return (
+        f"✗ {marker.prefix}: this checkout forwards its bead writes to the hive's primary, and "
+        f"forwarding is refused ({marker.reason or 'no reason recorded'}).\n"
+        f"  Re-point it once the primary is reachable and current:\n"
+        f"      {config.BINARY_ALIAS} hive forward point {marker.prefix}\n"
+        f"  or stop forwarding to write this frame's own copy (only the writer frame may):\n"
+        f"      {config.BINARY_ALIAS} hive forward stop {marker.prefix}"
+    )
+
+
+def forwarder_eligibility_refusal(capability: str, hive: str = "", *, cfg=None, hive_dir=None):
+    """``""`` when THIS frame may exercise `capability` through a forwarded checkout, else the
+    refusal text (bh-sfp9o.6).
+
+    The forward marker replaces only the LOCAL writer, lease and primary gate (the write runs on
+    the primary, under its guard; bh-7yuny). The forwarder's own frame eligibility still applies,
+    narrowed to `capability` exactly as on every other path: ``claim``, ``execute`` and
+    ``publish`` keep main's full checks with no trust profile, ``author`` its narrowed row
+    (identity, admission, cordon, ...). The lease-holder half of
+    :func:`beadhive.frame_eligibility.require_intake` is deliberately not asked: a forwarder
+    never holds the hive's lease.
+
+    An unbound legacy host (no decision) takes main's local-only owner rule (bh-sj2bf R5) as
+    :func:`_admit_primary` does, when called the way it calls (`hive_dir` ``None``); that rule
+    echoes its refusal and raises ``typer.Exit(1)``. The passthrough (`hive_dir` set) skips it,
+    as main's passthrough does."""
+    from . import frame_eligibility
+
+    try:
+        decision = frame_eligibility.require_local(
+            hive, cfg=cfg, hive_dir=hive_dir, capability=capability
+        )
+    except frame_eligibility.EligibilityError as exc:
+        return str(exc)
+    if decision is None and hive_dir is None:
+        _refuse_local_only_legacy(hive, cfg)
+    return ""
+
+
+def _forwarded_store_refusal(marker, what: str) -> str:
+    return (
+        f"✗ {marker.prefix}: `{config.BINARY_ALIAS} bd {what}` is refused in a forwarded "
+        f"checkout — the hive's primary ({marker.frame or '?'}) owns and publishes its store; "
+        "forwarded writes ride its next managed push. Run it on the primary."
+    )
+
+
 def _renew_liveness_hint(prefix: str, this_host: str, cfg) -> None:
     """Best-effort liveness renewal of a legacy hive's lease from a write-verb boundary.
 
@@ -569,8 +675,159 @@ def _renew_liveness_hint(prefix: str, this_host: str, cfg) -> None:
         )
 
 
+def guard_capability(capability: str, hive: str = "", *, cfg=None, verb: str = ""):
+    """The one gate in front of every bh write verb: may this host exercise `capability` on
+    `hive` now? (trust-profiles ADR section 1, bh-b3ebg)
+
+    `capability` is one of :data:`beadhive.capabilities.WRITE_CAPABILITIES` — ``author``,
+    ``claim``, ``execute`` or ``publish``. Each verb names exactly one. The layers run in the
+    same order for every capability (forward marker, in-data writer fence, frame eligibility,
+    hive lease; see :func:`guard_primary`), and only frame eligibility depends on the
+    capability: it consults the predicates the capability lists and nothing else, so a host
+    whose heartbeat is stale or whose dispatch is disabled can still ``author`` while
+    ``execute`` and ``publish`` refuse. ``claim`` is narrowed the same way only under a trust
+    profile that grants it (``open``, ``trusted``); with no profile it keeps main's full checks
+    (:attr:`beadhive.frame_eligibility.EligibilityDecision.full_intake`, bh-sfp9o.6).
+    Where the write may land is the hive's write policy
+    (:mod:`beadhive.write_policy`, bh-sxhnq): ``fenced`` — the writer frame or lease holder
+    only; ``forward`` — a forwarded checkout's marker decides on the primary; ``open`` — a
+    non-writer may ``author`` and ``claim`` on its own replica (published to
+    ``refs/dolt/frame/<id>``, one readiness warning per command), while ``publish`` and
+    ``execute`` stay with the writer — unless the hive runs ``work.integration.mode: shared``
+    (:mod:`beadhive.integration_mode`, bh-ktyvw6): then the non-writer also holds ``execute``,
+    and ``publish`` for the git verbs (``work submit``, ``work merge``, ``work finish``) only,
+    and for every capability it holds is asked its frame's eligibility but never a lease held by
+    another frame (:func:`shared_integration`). `verb` names the command in the log line and
+    the readiness warning, and decides nothing except that ``publish`` case — which only this
+    explicit ask grants: :func:`guard_primary` (and :func:`primary_epoch`, the intake lock's
+    check) never does, so the intake outbox and the merge milestone stay with the writer.
+
+    ``place`` (``bh host lease adopt``) is not a bead write: a host asks for it precisely
+    because it does not hold the hive, so it takes :func:`beadhive.self_placement.guard_place`
+    — the trust profile's placement knob — instead, and returns its
+    :class:`beadhive.self_placement.Decision`.
+
+    Raises ``typer.Exit(1)`` on refusal, like every other guard here; raises
+    :class:`beadhive.capabilities.UnknownCapability` for any other name that is not a write
+    capability (``admin`` is decided by HQ's own write access)."""
+    from . import capabilities
+
+    if capability == capabilities.PLACE:
+        if _PLACE_GUARD is None:
+            raise capabilities.UnknownCapability(
+                "the place check is not registered (import beadhive.self_placement)"
+            )
+        return _PLACE_GUARD(hive, cfg=cfg, verb=verb)
+    _guard_write(_write_capability(capability), hive, cfg=cfg, verb=verb, explicit=True)
+    return None
+
+
+#: The ``place`` check (:func:`beadhive.self_placement.guard_place`), registered by that module
+#: when it is imported: placement reads the trust profile, HQ placement and the holder's session,
+#: and the guard must not import those (they import config, which imports the guard).
+_PLACE_GUARD = None
+
+
+def register_place_guard(check) -> None:
+    """Register the ``place`` check :func:`guard_capability` delegates to (bh-vl0r3)."""
+    global _PLACE_GUARD
+    _PLACE_GUARD = check
+
+
+def require_capability(capability: str, hive: str = "", *, cfg=None, hive_dir=None):
+    """The in-process recheck adjacent to a write (a claim, a lease renewal), for one
+    capability: frame eligibility narrowed to `capability`, then the hive lease.
+
+    Raises :class:`beadhive.frame_eligibility.EligibilityError` on refusal rather than exiting,
+    because its callers (a lease port, a loop's keeper) already map that error; returns the
+    decision, or ``None`` for an unenrolled legacy host. Same policy as
+    :func:`guard_capability`'s frame-eligibility layer.
+
+    Under the ``open`` write policy with ``work.integration.mode: shared`` (bh-ktyvw6) a
+    non-writer holds every capability this recheck asks (``author``, ``claim``, ``execute``), so
+    the lease half is waived there: only the refusal that another frame holds the hive lease
+    (:class:`beadhive.frame_eligibility.LeaseHeldElsewhere`) is re-decided, by asking the frame's
+    eligibility alone. No lease at all (or a released one) still refuses. The mode is resolved
+    only on that refusal, so an allowed recheck reads exactly what it did before, and every
+    other policy and mode refuses as today."""
+    from . import frame_eligibility
+
+    capability = _write_capability(capability)
+    try:
+        return frame_eligibility.require_intake(
+            hive=hive, cfg=cfg, hive_dir=hive_dir, capability=capability
+        )
+    except frame_eligibility.LeaseHeldElsewhere:
+        if not shared_integration(capability, hive, cfg=cfg, hive_dir=hive_dir):
+            raise
+    return frame_eligibility.require_eligibility(
+        hive=hive, cfg=cfg, hive_dir=hive_dir, capability=capability
+    )
+
+
+def shared_integration(capability: str, hive: str = "", *, cfg=None, hive_dir=None, verb=""):
+    """Whether the ``open`` write policy grants a non-writer `capability` (for `verb`) on a hive
+    that runs ``work.integration.mode: shared`` (bh-ktyvw6): ``author`` and ``claim`` as under
+    plain ``open``, ``execute``, and ``publish`` for the git verbs
+    (:data:`beadhive.integration_mode.SHARED_PUBLISH_VERBS`) — `verb` is passed only for an
+    explicit :func:`guard_capability` ask, never :func:`guard_primary`'s. Then a non-writer is
+    asked only its frame's eligibility, never a lease held by another frame — the writer holds
+    it by design; a missing lease still refuses.
+
+    ``False`` whenever the policy or the mode cannot be resolved: the lease half applies, as
+    under every other policy and mode."""
+    return _shared_grant(capability, hive, cfg=cfg, hive_dir=hive_dir, verb=verb) is not None
+
+
+def _shared_grant(capability: str, hive: str = "", *, cfg=None, hive_dir=None, verb=""):
+    """:func:`shared_integration`'s decision, returning WHAT it granted on — the resolved
+    ``(policy, entry, mode)`` — or ``None`` when it does not grant (fail closed: an unresolvable
+    policy or mode is ``None``). :func:`_admit_shared` hands the triple to :func:`_open_allows`
+    so the policy and mode are resolved once on that path."""
+    integration_mode = importlib.import_module("beadhive.integration_mode")
+    if capability not in OPEN_CAPABILITIES | integration_mode.SHARED_CAPABILITIES:
+        return None
+    write_policy = importlib.import_module("beadhive.write_policy")
+    try:
+        if hive_dir is not None:
+            from . import registry  # lazy: keep guard import-light + cycle-free
+
+            cfg = cfg if cfg is not None else config.load()
+            policy = write_policy.for_dir(hive_dir, cfg)
+            entry = registry.entry_for_dir(cfg, Path(hive_dir))
+        else:
+            policy = write_policy.for_hive(hive, cfg=cfg)
+            entry = _entry_or_none(hive, cfg)
+    except Exception:  # noqa: BLE001 - an unresolvable policy is not open: the lease applies
+        return None
+    if policy is None or not policy.open:
+        return None
+    mode = _integration_mode(entry, cfg)
+    if mode is None or not mode.shared:
+        return None
+    if capability in OPEN_CAPABILITIES or mode.allows(capability, verb):
+        return policy, entry, mode
+    return None
+
+
+def _write_capability(capability: str) -> str:
+    from . import capabilities
+
+    capabilities.get(capability)
+    if capability not in capabilities.WRITE_CAPABILITIES:
+        raise capabilities.UnknownCapability(
+            f"{capability!r} is not a bead-write capability "
+            f"(known: {', '.join(capabilities.WRITE_CAPABILITIES)})"
+        )
+    return capability
+
+
 def guard_primary(hive: str = "", *, cfg=None, verb: str = "") -> None:
-    """Refuse a WRITE verb when this host is not `hive`'s primary (ADR Decision 2).
+    """The ``publish`` check: refuse a WRITE verb when this host is not `hive`'s primary
+    (ADR Decision 2), evaluating every frame-eligibility predicate.
+
+    Verbs call :func:`guard_capability` with the one capability they need; this is that guard
+    for ``publish`` (trust-profiles ADR section 1) and the description of the layers below.
 
     The seam mirrors :func:`guard_hq_registry_write` / :func:`guard_hub`: one decision, called
     from each write verb, raising ``typer.Exit(1)`` on refusal and returning silently otherwise.
@@ -590,15 +847,171 @@ def guard_primary(hive: str = "", *, cfg=None, verb: str = "") -> None:
     §4): expiry is a failover hint, a takeover is a placement change that moves the holder,
     and a superseded writer is stopped by the epoch fence at publication, not by a clock.
 
-    `verb` is cosmetic (it appears in the log line); the decision never depends on it.
+    `verb` is cosmetic (it appears in the log line); the decision never depends on it. In
+    particular this check never grants the ``open`` + ``work.integration.mode: shared`` publish
+    allow for the git verbs (bh-ktyvw6): only an explicit
+    ``guard_capability("publish", verb=<git verb>)`` does, so :func:`primary_epoch` — the intake
+    lock's host check, and with it the merge milestone — stays with the writer.
 
     **Cut-over hives (bh-12hev).** When the hive's data carries ``bh_writer``
     (:func:`writer_state`), the decision is "does local ``bh_writer`` name this frame?" and
     nothing else — no clock, no HQ, no frame-authority read — so an established writer keeps
     writing while HQ is down, and the lease is not renewed. Every other hive takes the lease
     gate below, where ``expires_at`` is advisory (:meth:`HostLease.held_by`) and is still
-    renewed best-effort as a liveness hint (never a reason to refuse)."""
-    admitted = _admit_primary(hive, cfg=cfg, verb=verb)
+    renewed best-effort as a liveness hint (never a reason to refuse).
+
+    **Forwarded checkouts (bh-7yuny).** A checkout this frame forwards writes on the primary,
+    under the primary's guard: its marker decides (:func:`forward_refusal`), never this frame's
+    local copy or lease. This frame's eligibility for the capability still applies
+    (:func:`forwarder_eligibility_refusal`, bh-sfp9o.6)."""
+    from . import capabilities
+
+    _guard_write(capabilities.PUBLISH, hive, cfg=cfg, verb=verb)
+
+
+def why_pointer(hive: str = "") -> str:
+    """The line every :func:`guard_capability` / :func:`guard_primary` refusal ends with: the
+    read-only verb that names the refusing layer and its fix (bh-4pki5)."""
+    return (
+        f"  Which layer refused and the one command that fixes it: "
+        f"{config.BINARY_ALIAS} hq why {hive or '<hive>'}"
+    )
+
+
+def _refuse(message: str, hive: str) -> typer.Exit:
+    """Echo a write refusal ending with :func:`why_pointer`; return the exit to raise."""
+    typer.echo(f"{message}\n{why_pointer(hive)}", err=True)
+    return typer.Exit(1)
+
+
+#: Capabilities the ``open`` write policy grants a host that is not the hive's writer
+#: (trust-profiles ADR section 4: comments, labels, notes, status, dependencies, claims and
+#: close are ``author`` / ``claim`` writes). ``publish`` (moving ``main``) and ``execute`` stay
+#: with the writer unless the hive runs ``work.integration.mode: shared``
+#: (:data:`beadhive.integration_mode.SHARED_CAPABILITIES`, bh-ktyvw6).
+OPEN_CAPABILITIES = frozenset({"author", "claim"})
+
+
+def _integration_mode(entry, cfg):
+    """The hive's effective ``work.integration.mode``, or ``None`` when it cannot be resolved
+    (then ``local``: refuse as before)."""
+    try:
+        return importlib.import_module("beadhive.integration_mode").for_entry(entry or {}, cfg=cfg)
+    except Exception:  # noqa: BLE001 - an unresolvable mode is local: refuse as before
+        return None
+
+
+def _open_allows(
+    capability: str,
+    hive: str,
+    *,
+    cfg,
+    prefix: str,
+    writer: str,
+    this: str,
+    cut_over: bool,
+    verb: str = "",
+    eligible: bool = False,
+    explicit: bool = False,
+    granted=None,
+    legacy: bool = False,
+    lease=None,
+) -> bool:
+    """Whether the ``open`` write policy lets this non-writer host exercise `capability`
+    (bh-sxhnq). The write lands on this replica's own data; the engine enforces the allowed
+    operations, and the readiness warning is printed once per command. Frame eligibility for
+    the capability still applies (`eligible`: already checked by the caller).
+
+    ``execute`` and ``publish`` are allowed only when the hive also runs
+    ``work.integration.mode: shared`` (bh-ktyvw6), and ``publish`` then only for the git verbs
+    (`verb` in :data:`beadhive.integration_mode.SHARED_PUBLISH_VERBS`) asked `explicit`-ly
+    through :func:`guard_capability`, never :func:`guard_primary`; the warning names the
+    accepted merge risk. Under ``shared`` the eligibility asked is the frame's alone, for every
+    capability allowed here, never a hive lease held by another frame
+    (:func:`shared_integration`); under plain ``open`` it keeps the lease half, as before. No
+    lease at all (or a released one) refuses under every mode, on a lease-gated hive (a legacy
+    host with no cached lease at all keeps the single-host default: ``primary_state`` is
+    ``None`` and it is admitted before this runs).
+    ``push_state`` and the in-data fence on Dolt ``main`` are untouched.
+
+    `granted`: the ``(policy, entry, mode)`` :func:`_shared_grant` already resolved for this
+    very ask (:func:`_admit_shared`), so they are not resolved a second time.
+
+    `legacy` (with the `lease` read): an unenrolled host, which no eligibility predicate vetted.
+    Under ``shared`` it follows the bound frames' one rule for the ``execute`` and ``publish``
+    capabilities: only a lease held by another frame is waived, a missing or released one
+    declines (the caller's own refusal or cache heal then decides; an expired cache is first
+    re-read from HQ) (bh-qkholf). Plain ``open`` and ``claim``-only admission are unchanged."""
+    integration_mode = importlib.import_module("beadhive.integration_mode")
+    if capability not in OPEN_CAPABILITIES | integration_mode.SHARED_CAPABILITIES:
+        return False
+    write_policy = importlib.import_module("beadhive.write_policy")
+    if granted is not None:
+        policy, entry, mode = granted
+    else:
+        try:
+            policy = write_policy.for_hive(hive, cfg=cfg)
+        except Exception:  # noqa: BLE001 - an unresolvable policy is not open: refuse as before
+            return False
+        if policy is None or not policy.open:
+            return False
+        entry = _entry_or_none(hive, cfg)
+        mode = _integration_mode(entry, cfg)
+    shared_mode = mode is not None and mode.shared
+    shared = capability not in OPEN_CAPABILITIES
+    if shared and not (shared_mode and mode.allows(capability, verb if explicit else "")):
+        return False
+    if shared and legacy:
+        from . import frame_eligibility
+
+        if not frame_eligibility.held_elsewhere(lease, this):
+            # Not held elsewhere on the cached read. An expired (or tombstone) cache may have
+            # moved on at HQ: re-decide on the refreshed lease, as `_not_primary` would. Still
+            # not held elsewhere: decline, so `_not_primary` refuses (or heals) with its own text.
+            if lease is None or not frame_eligibility.held_elsewhere(
+                _refresh_expired(prefix, lease)[0], this
+            ):
+                return False
+    if not eligible:
+        from . import frame_eligibility
+
+        # The writer path's order (:func:`_admit_primary`, :func:`require_capability`): the
+        # frame's eligibility and the hive lease first. Under open + shared only the refusal
+        # that another frame — the writer, by design — holds the lease is re-decided, by asking
+        # the frame's eligibility alone; a missing or released lease refuses, as under plain
+        # open, where every refusal stands.
+        try:
+            try:
+                frame_eligibility.require_intake(hive, cfg=cfg, capability=capability)
+            except frame_eligibility.LeaseHeldElsewhere:
+                if not shared_mode:
+                    raise
+                frame_eligibility.require_eligibility(hive, cfg=cfg, capability=capability)
+        except frame_eligibility.EligibilityError as exc:
+            raise _refuse(str(exc), hive or prefix) from exc
+    where = write_policy.OffPrimary(prefix, writer, this, cut_over)
+    write_policy.readiness(
+        write_policy.OpenWrite(policy, where, entry, shared=shared), cfg=cfg, verb=verb
+    )
+    return True
+
+
+def _entry_or_none(hive: str, cfg):
+    from . import registry  # lazy: keep guard import-light + cycle-free
+
+    try:
+        cfg = cfg if cfg is not None else config.load()
+        return registry.entry_for_dir(cfg, registry.hive_dir_for(cfg, hive))
+    except Exception:  # noqa: BLE001 - the per-hive readiness switch falls back to the fleet's
+        return None
+
+
+def _guard_write(
+    capability: str, hive: str = "", *, cfg=None, verb: str = "", explicit: bool = False
+) -> None:
+    """:func:`guard_primary`'s layers, with frame eligibility narrowed to `capability`.
+    `explicit`: asked through :func:`guard_capability` (see :func:`_admit_primary`)."""
+    admitted = _admit_primary(hive, cfg=cfg, verb=verb, capability=capability, explicit=explicit)
     scope = _ADMITTED.get()
     if scope is not None:  # inside primary_epoch: live_epoch answers from this very decision
         scope[hive] = admitted
@@ -606,7 +1019,10 @@ def guard_primary(hive: str = "", *, cfg=None, verb: str = "") -> None:
 
 #: How :func:`_admit_primary` allowed a write: on a cut-over hive's local ``bh_writer``, on the
 #: authoritative (frame) lease, or on the cached legacy lease (``state`` ``None``: no lease model).
+#: Two more allows hand no epoch over (bh-sfp9o.6): a forwarded checkout (the primary's guard
+#: decides it; ``state`` is the marker) and the ``open`` write policy's non-writer allow.
 _WRITER, _FRAME, _LEGACY = "writer", "frame", "legacy"
+_FORWARDED, _OPEN = "forwarded", "open"
 
 #: The ``state`` of an allow that :func:`_not_primary` made after HEALING the cached lease (an
 #: expired lease re-read from HQ): the state read before the heal is no longer the one in force,
@@ -649,31 +1065,74 @@ def _refuse_local_only_legacy(hive: str, cfg) -> None:
         raise typer.Exit(1)
 
 
-def _admit_primary(hive: str = "", *, cfg=None, verb: str = ""):
+def _admit_primary(
+    hive: str = "",
+    *,
+    cfg=None,
+    verb: str = "",
+    capability: str | None = None,
+    explicit: bool = False,
+):
     """:func:`guard_primary`'s decision, returning WHAT it allowed on: ``(kind, state)`` (see
     :data:`_WRITER`), so :func:`primary_epoch` can answer the epoch from the same read instead
     of evaluating the whole host check a second time (bh-25fvb). Refuses exactly as
-    :func:`guard_primary` documents."""
+    :func:`guard_primary` documents, with frame eligibility narrowed to `capability`
+    (:func:`guard_capability`).
+
+    `explicit`: `capability` was asked through :func:`guard_capability`. Only then may the
+    ``open`` + ``work.integration.mode: shared`` allow grant ``publish`` for a git verb
+    (bh-ktyvw6); :func:`guard_primary`'s ``publish`` never takes it."""
+    if capability is None:
+        from . import capabilities
+
+        capability = capabilities.PUBLISH
+    forwarded = forward_marker(hive, cfg=cfg)
+    if forwarded is not None:
+        refusal = forward_refusal(forwarded) or forwarder_eligibility_refusal(
+            capability, hive, cfg=cfg
+        )
+        if refusal:
+            raise _refuse(refusal, forwarded.prefix or hive)
+        return _FORWARDED, forwarded
     try:
         cut_over = writer_state(hive, cfg=cfg)
     except WriterUnreadable as exc:
-        typer.echo(f"✗ {exc}", err=True)
-        raise typer.Exit(1) from exc
+        raise _refuse(f"✗ {exc}", hive) from exc
     if cut_over is not None:
+        prefix, this_frame, writer = cut_over
+        if not (this_frame and writer.frame == this_frame) and _open_allows(
+            capability,
+            hive,
+            cfg=cfg,
+            prefix=prefix,
+            writer=writer.frame,
+            this=this_frame,
+            cut_over=True,
+            verb=verb,
+            explicit=explicit,
+        ):
+            return _OPEN, None
         refusal = writer_refusal(cut_over)
         if refusal:
-            typer.echo(refusal, err=True)
-            raise typer.Exit(1)
+            raise _refuse(refusal, cut_over[0])
         return _WRITER, cut_over
 
     from . import frame_eligibility
 
     calls = frame_eligibility.intake_calls()
     try:
-        frame_decision = frame_eligibility.require_intake(hive, cfg=cfg)
+        frame_decision = frame_eligibility.require_intake(hive, cfg=cfg, capability=capability)
+    except frame_eligibility.LeaseHeldElsewhere as exc:
+        # Open + work.integration.mode shared (bh-ktyvw6): the frame is eligible and another
+        # frame — the writer, by design — holds the lease. Only this refusal is re-decided.
+        granted = _shared_grant(capability, hive, cfg=cfg, verb=verb if explicit else "")
+        if granted is None:
+            raise _refuse(str(exc), hive) from exc
+        return _admit_shared(
+            capability, hive, cfg=cfg, verb=verb, explicit=explicit, granted=granted
+        )
     except frame_eligibility.EligibilityError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1) from exc
+        raise _refuse(str(exc), hive) from exc
     if frame_decision is None:
         # Legacy (unbound) host: no eligibility predicate ran, so the local-only owner rule
         # (bh-sj2bf R5) is applied here directly.
@@ -687,8 +1146,7 @@ def _admit_primary(hive: str = "", *, cfg=None, verb: str = ""):
     )
     kind = _FRAME if frame_decision is not None else _LEGACY
     if state is None and frame_decision is not None:
-        typer.echo("frame ineligible: current_hive_lease_holder", err=True)
-        raise typer.Exit(1)
+        raise _refuse("frame ineligible: current_hive_lease_holder", hive)
     if state is None:
         return kind, None  # multi-host model not in force here (see `primary_state`)
     prefix, this_host, lease = state
@@ -702,6 +1160,21 @@ def _admit_primary(hive: str = "", *, cfg=None, verb: str = ""):
         # `host.lease.ttl` baseline (no manifest read on the hot path).
         _renew_liveness_hint(prefix, this_host, cfg)
         return kind, state
+    if _open_allows(
+        capability,
+        hive,
+        cfg=cfg,
+        prefix=prefix,
+        writer=str(lease.host_id or ""),
+        this=this_host,
+        cut_over=False,
+        verb=verb,
+        eligible=True,
+        explicit=explicit,
+        legacy=frame_decision is None,
+        lease=lease,
+    ):
+        return _OPEN, None
 
     refusal = _not_primary(
         prefix,
@@ -712,8 +1185,46 @@ def _admit_primary(hive: str = "", *, cfg=None, verb: str = ""):
     )
     if not refusal:
         return kind, _HEALED  # allowed on a re-read lease, not on ``state``
-    typer.echo(refusal, err=True)
-    raise typer.Exit(1)
+    raise _refuse(refusal, prefix)
+
+
+def _admit_shared(capability: str, hive: str, *, cfg, verb: str, explicit: bool, granted):
+    """:func:`_admit_primary` on a lease-gated hive once :func:`require_intake
+    <beadhive.frame_eligibility.require_intake>` refused only because another frame holds the
+    lease, and the hive runs ``open`` + ``work.integration.mode: shared`` (bh-ktyvw6): ask this
+    frame's eligibility alone, re-read the lease, and allow through the ``open`` allow while it
+    is still held by another frame. No lease at all (or a released one) refuses: the shared
+    allow waives a lease held elsewhere, never a missing one (a legacy host with no cached lease
+    at all keeps the single-host default, as today). `granted` is the
+    :func:`_shared_grant` resolution the caller already made, passed on to :func:`_open_allows`."""
+    from . import frame_eligibility
+
+    lease_refusal = "frame ineligible: current_hive_lease_holder"
+    try:
+        decision = frame_eligibility.require_eligibility(hive, cfg=cfg, capability=capability)
+        if decision is None:
+            raise frame_eligibility.EligibilityError(lease_refusal)
+        state = frame_eligibility.authoritative_primary(hive, cfg=cfg)
+    except frame_eligibility.EligibilityError as exc:
+        raise _refuse(str(exc), hive) from exc
+    if state is None or not frame_eligibility.held_elsewhere(state[2], state[1]):
+        raise _refuse(lease_refusal, hive)
+    prefix, this_host, lease = state
+    if _open_allows(
+        capability,
+        hive,
+        cfg=cfg,
+        prefix=prefix,
+        writer=str(lease.host_id or ""),
+        this=this_host,
+        cut_over=False,
+        verb=verb,
+        eligible=True,
+        explicit=explicit,
+        granted=granted,
+    ):
+        return _OPEN, None
+    raise _refuse(lease_refusal, prefix)
 
 
 #: The decisions :func:`guard_primary` made inside the current :func:`primary_epoch`, by hive
@@ -746,8 +1257,10 @@ def _admitted_epoch(hive: str) -> int | None:
     if scope is None or hive not in scope:
         return None
     kind, state = scope.pop(hive)
-    if state is _HEALED:
-        return None  # the allow healed the cache: what was read before it is stale
+    if state is _HEALED or kind == _OPEN:
+        return None  # the allow healed the cache, or held no epoch: read afresh
+    if kind == _FORWARDED:
+        return state.epoch  # the primary's epoch the marker was preflighted at (bh-7yuny)
     if kind == _WRITER:
         return state[2].epoch
     if (kind == _FRAME) != config.fleet_sql_selected():
@@ -806,19 +1319,31 @@ def live_epoch(hive: str = "", *, cfg=None) -> int:
     remote fence before invoking bd, then verifies it afterward (Amendment 1 §2). This cached
     check remains the early, legible refusal at the bead-write boundary; a stale remote fence
     is independently rejected by that managed preflight. Current bd prevents the reservation
-    and data update from being atomic, a limitation doctor exposes."""
+    and data update from being atomic, a limitation doctor exposes.
+
+    A forwarded checkout (bh-7yuny) answers the epoch its marker was preflighted at: the
+    primary's ``bh_writer.epoch``, which is what its claims are granted under."""
     admitted = _admitted_epoch(hive)
     if admitted is not None:
         return admitted  # read by the guard_primary this primary_epoch just ran (bh-25fvb)
+    forwarded = forward_marker(hive, cfg=cfg)
+    if forwarded is not None:
+        return forwarded.epoch
     cut_over = writer_state(hive, cfg=cfg)
     if cut_over is not None:
         return cut_over[2].epoch  # clock-free and HQ-free: the writer epoch in data (bh-12hev)
     if config.fleet_sql_selected():
-        from . import frame_eligibility
+        from . import capabilities, frame_eligibility
 
-        if frame_eligibility.require_intake(hive, cfg=cfg) is None:
+        # Minting a claim's token is part of the claim (bh-b3ebg), so it takes the claim's own
+        # recheck: under open + work.integration.mode shared a non-writer mints under the
+        # writer's lease epoch (bh-ktyvw6); everywhere else the lease half applies as before.
+        if require_capability(capabilities.CLAIM, hive, cfg=cfg) is None:
             raise frame_eligibility.EligibilityError("frame ineligible: AUTHORITY_NOT_READY")
         state = frame_eligibility.authoritative_primary(hive, cfg=cfg)
+        if state is None or state[2] is None:
+            # The lease vanished after the recheck: no generation to mint under (never epoch 0).
+            raise frame_eligibility.EligibilityError("frame ineligible: current_hive_lease_holder")
     else:
         state = primary_state(hive, cfg=cfg)
     return state[2].epoch if state is not None else 0
@@ -869,6 +1394,13 @@ def guard_claim_epoch(record, hive: str = "", *, cfg=None, verb: str = "") -> No
     shows up in the log stream and not only in one worker's terminal."""
     if record is None or not record.is_fenced():
         return
+    forwarded = forward_marker(hive, cfg=cfg)
+    if forwarded is not None:
+        # The primary's epoch, as preflighted (bh-7yuny): the generation the claim was granted
+        # under on the primary, not this frame's lagging copy.
+        if record.is_stale(forwarded.epoch):
+            _refuse_stale_claim(record, forwarded.epoch, forwarded.prefix, verb)
+        return
     try:
         cut_over = writer_state(hive, cfg=cfg)
     except WriterUnreadable as exc:
@@ -896,8 +1428,11 @@ def guard_claim_epoch(record, hive: str = "", *, cfg=None, verb: str = "") -> No
     if not record.is_stale(live):
         return
     # Staleness implies `live > record.epoch >= 1`, so a live epoch exists and `state` with it.
-    hive_label = state[0]
+    _refuse_stale_claim(record, live, state[0], verb)
 
+
+def _refuse_stale_claim(record, live: int, hive_label: str, verb: str) -> None:
+    """Log and raise the stale-claim refusal (:func:`guard_claim_epoch`)."""
     from . import log  # lazy: keep guard free of the log import at load
 
     log.get_logger(__name__).warning(
@@ -921,8 +1456,10 @@ def guard_claim_epoch(record, hive: str = "", *, cfg=None, verb: str = "") -> No
 def _positionals(args) -> list[str]:
     """The positional (non-flag) tokens of a bd arg vector, order-stable. A bd GLOBAL flag's
     value is not a positional (`dolt --actor x push` is `dolt push`, bh-phghi); a subcommand's
-    own value flag still leaves its value here, which the callers' shape checks tolerate."""
-    return [a for a in strip_bd_global_flags(args) if not a.startswith("-")]
+    own value flag still leaves its value here, which the callers' shape checks tolerate. An
+    empty token is not one either: cobra's stripFlags skips it when it finds the subcommand, so
+    `dolt '' push` is `dolt push` and `github '' push` is `github push` (bh-j4u24p)."""
+    return [a for a in strip_bd_global_flags(args) if a and not a.startswith("-")]
 
 
 def is_contributor(actor: str) -> bool:
@@ -1165,11 +1702,13 @@ BD_READ_VERBS = frozenset(
         "duplicates",
         "export",
         "find-duplicates",
+        "gate",  # only `gate list` / `gate show` read; every other subcommand is gated below
         "graph",
         "help",
         "history",
         "lint",
         "list",
+        "merge-slot",  # only `merge-slot check` reads; see _BD_READ_SUBCOMMANDS
         "query",
         "ready",
         "search",
@@ -1178,6 +1717,7 @@ BD_READ_VERBS = frozenset(
         "state",
         "statuses",
         "status",
+        "swarm",  # only `swarm list` reads; see _BD_READ_SUBCOMMANDS
         "types",
         "version",
     }
@@ -1185,7 +1725,14 @@ BD_READ_VERBS = frozenset(
 
 # Read verbs whose own subcommands are not all reads — `dep list` reads, `dep add` writes. Only
 # the listed subcommands stay reads; anything else under that verb is a write.
-_BD_READ_SUBCOMMANDS = {"dep": frozenset({"list", "show", "tree"})}
+_BD_READ_SUBCOMMANDS = {
+    "dep": frozenset({"list", "show", "tree"}),
+    # `gate list` / `gate show` read (bh-vx6qni.4): the lifecycle verbs' intake-hold and
+    # review-gate lookups. `gate check` evaluates and resolves gates, so it stays a write.
+    "gate": frozenset({"list", "show"}),
+    "merge-slot": frozenset({"check"}),
+    "swarm": frozenset({"list"}),
+}
 
 # Read verbs with a WRITING subcommand whose read form takes an issue id rather than a
 # subcommand (`bd comments <id>` reads, `bd comments add <id> ...` writes; bh-phghi).
@@ -1236,9 +1783,10 @@ BD_GLOBAL_BOOL_FLAGS = frozenset(
 _BD_GLOBAL_VALUE_SHORTHANDS = frozenset({"C"})  # -C, --directory
 _BD_GLOBAL_BOOL_SHORTHANDS = frozenset({"h", "q", "v", "V"})  # --help --quiet --verbose --version
 
-#: What :func:`bd_verb` returns when a token before the verb is not one of bd's global flags.
-#: Never a read verb, never ``""`` (which means "no verb: bd prints help"), so every write
-#: predicate treats the invocation as a WRITE: an unrecognised flag cannot turn one into a read.
+#: What :func:`bd_verb` returns when a token before the verb is not one of bd's global flags,
+#: or is empty or whitespace-only. Never a read verb, never ``""`` (which means "no verb: bd
+#: prints help"), so every write predicate treats the invocation as a WRITE: an unrecognised
+#: flag or a blank token cannot turn one into a read.
 UNPARSED_VERB = "<unparsed-bd-flag>"
 
 
@@ -1259,6 +1807,11 @@ def _bd_global_flag_width(args: list[str], index: int) -> int:
     for position, letter in enumerate(cluster):
         if letter in _BD_GLOBAL_VALUE_SHORTHANDS:
             inline = position + 1 < len(cluster)  # -Cdir / -C=dir carry the value inline
+            if not inline and len(cluster) > 1 and index + 1 < len(args):
+                # `-qC dir`: pflag takes `dir` as the value, but cobra's stripFlags (which
+                # finds the subcommand) takes a multi-letter cluster to consume nothing, so
+                # the two disagree on the verb. Fail closed (UNPARSED) rather than guess.
+                return 0
             return 1 if inline or index + 1 >= len(args) else 2
         if letter not in _BD_GLOBAL_BOOL_SHORTHANDS:
             return 0
@@ -1272,11 +1825,15 @@ def _bd_command(args) -> tuple[int, str]:
 
     ``(len(args), "")`` when there is none (bare `bh bd`, or known global flags only);
     ``(index, UNPARSED_VERB)`` when the token at ``index`` is a flag that is not one of bd's
-    global flags — fail closed: the classifier cannot know whether it takes a value."""
+    global flags — fail closed: the classifier cannot know whether it takes a value — or an
+    empty or whitespace-only token: cobra's stripFlags skips an empty token when it finds the
+    subcommand (`bd '' update <id>` runs `update`), so it fails closed too (bh-j4u24p)."""
     tokens = [str(token) for token in args or []]
     index = 0
     while index < len(tokens):
         token = tokens[index]
+        if not token.strip():
+            return index, UNPARSED_VERB
         if not token.startswith("-"):
             return index, token
         width = _bd_global_flag_width(tokens, index)
@@ -1290,7 +1847,8 @@ def bd_verb(args) -> str:
     """The bd subcommand in `args`, skipping leading bd global flags and their values
     (`-C <dir>`, `--actor=x`, `--mem-profile f`). Empty when there is none (a bare `bh bd`, or
     known global flags only); :data:`UNPARSED_VERB` when a leading flag is not one of bd's
-    global flags, so the caller treats it as a write."""
+    global flags, or a leading token is empty or whitespace-only, so the caller treats it as a
+    write."""
     return _bd_command(args)[1]
 
 
@@ -1452,6 +2010,22 @@ def cut_over_break_glass_refusal(form: str, hive_dir, *, cfg=None, entry=None) -
     return _break_glass_refusal(cut_over[0], form) if cut_over is not None else ""
 
 
+def bd_capability(args) -> str:
+    """The one capability a passthrough bd write asks for (trust-profiles ADR section 1).
+
+    ``publish`` for moving the store outward (``dolt push|sync``); ``claim`` for a claim
+    (``update --claim``, ``claim``); ``author`` for every other write — create, update,
+    comments, dep, label, close and anything bd adds later."""
+    from . import capabilities
+
+    if is_store_publish(args):
+        return capabilities.PUBLISH
+    verb = bd_verb(args)
+    if verb == "claim" or (verb == "update" and "--claim" in list(args)):
+        return capabilities.CLAIM
+    return capabilities.AUTHOR
+
+
 def is_bd_write(args) -> bool:
     """Whether `args` names a bd verb that could MUTATE the hive in a way the host lease has
     to serialize — see :data:`BD_READ_VERBS` for why an unknown verb counts as a write,
@@ -1545,6 +2119,19 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
     cfg = cfg if cfg else config.load()
     if not break_glass and is_replica_bootstrap(args, cwd, cfg=cfg):
         return ""  # creating the missing replica is what makes this frame eligible (bh-pjhwe)
+    forwarded = forward_marker(cfg=cfg, hive_dir=cwd)
+    if forwarded is not None:
+        # The write runs on the primary under ITS guard (bh-7yuny); only forms that would act
+        # on a store this frame does not own are refused here.
+        if break_glass:
+            return _forwarded_store_refusal(forwarded, break_glass)
+        if is_store_publish(args):
+            return _forwarded_store_refusal(forwarded, f"dolt {_positionals(args)[1]}")
+        # The primary decides the write, but THIS frame's eligibility for the capability still
+        # applies, as it does on every other path (bh-sfp9o.6).
+        return forward_refusal(forwarded) or forwarder_eligibility_refusal(
+            bd_capability(args), cfg=cfg, hive_dir=cwd
+        )
     try:
         cut_over = writer_state(cfg=cfg, hive_dir=cwd)
     except WriterUnreadable as exc:
@@ -1552,6 +2139,27 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
     if cut_over is not None:
         if break_glass:
             return _break_glass_refusal(cut_over[0], break_glass)
+        prefix, this_frame, writer = cut_over
+        if (
+            not (this_frame and writer.frame == this_frame)
+            and not is_store_publish(args)
+            and _open_policy_at(cwd, cfg)
+        ):
+            # open: lands on this replica; the engine enforces the allowed operations. This
+            # frame's eligibility for the capability applies first, as it does for `bh work`'s
+            # own open allow (:func:`_open_allows`): ``claim`` keeps every predicate with no
+            # profile, ``author`` its narrowed row (bh-sfp9o.6). Only the eligibility half is
+            # asked, never the hive lease: under open a non-writer authors and claims on its own
+            # replica (ADR §4), so the lease-holder check of `require_intake` would close it.
+            from . import frame_eligibility
+
+            try:
+                frame_eligibility.require_local(
+                    cfg=cfg, hive_dir=cwd, capability=bd_capability(args)
+                )
+            except frame_eligibility.EligibilityError as exc:
+                return str(exc)
+            return ""
         # `dolt push|sync` are LIFTED here (bh-9c9hh, ADR §2): the in-data fence refuses a stale
         # publish, so the passthrough is safe. They stay writes: only the writer frame passes.
         # A parentless create is fenced here too (bh-phghi): the data's own guard trigger
@@ -1563,7 +2171,9 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
     from . import frame_eligibility
 
     try:
-        frame_decision = frame_eligibility.require_intake(cfg=cfg, hive_dir=cwd)
+        frame_decision = frame_eligibility.require_intake(
+            cfg=cfg, hive_dir=cwd, capability=bd_capability(args)
+        )
         state = (
             frame_eligibility.authoritative_primary(cfg=cfg, hive_dir=cwd)
             if frame_decision is not None
@@ -1580,6 +2190,8 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
         return _publish_refusal(prefix, args)
     if lease.held_by(this_host):
         return ""
+    if _open_policy_at(cwd, cfg):
+        return ""  # open: lands on this replica; the engine enforces the allowed operations
     return _not_primary(
         prefix,
         this_host,
@@ -1588,6 +2200,20 @@ def bd_write_refusal(args, cwd, *, cfg=None) -> str:
         reason="bd write verb forwarded through the passthrough for a hive this host does not "
         "hold the host lease for",
     )
+
+
+def _open_policy_at(cwd, cfg) -> bool:
+    """Whether the hive checked out at `cwd` (``None``: the process cwd) runs the ``open``
+    write policy here. ``False`` when it cannot be resolved: the gate refuses as before."""
+    from pathlib import Path
+
+    try:
+        policy = importlib.import_module("beadhive.write_policy").for_dir(
+            Path(cwd) if cwd is not None else Path.cwd(), cfg
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    return policy is not None and policy.open
 
 
 def _publish_refusal(prefix: str, args) -> str:

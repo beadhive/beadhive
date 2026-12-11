@@ -342,7 +342,7 @@ def test_launchagent_install_is_per_user_keyed_and_bounded(tmp_path):
         "gui/1234",
         str(agent_dir / f"{label}.plist"),
     ) in commands.calls
-    assert ("launchctl", "kickstart", "-k", target) in commands.calls
+    assert ("launchctl", "kickstart", target) in commands.calls
 
 
 def test_launchagent_install_reloads_a_changed_loaded_plist(tmp_path):
@@ -596,6 +596,7 @@ def test_release_document_requires_all_three_real_platforms():
         daemon_platform.validate_release_document(document, expected_revision="abc123", now=now)
 
 
+@pytest.mark.reads_repo(paths=["docker-compose.yml"])
 def test_compose_daemon_is_the_supervised_main_workload():
     root = Path(__file__).resolve().parents[1]
     compose = yaml.safe_load((root / "docker-compose.yml").read_text())
@@ -624,6 +625,7 @@ def test_compose_daemon_is_the_supervised_main_workload():
     assert "supervisord" not in str(service).lower()
 
 
+@pytest.mark.reads_repo(paths=["docker-compose.yml"])
 def test_compose_daemon_environment_reaches_the_real_typed_startup_boundary(tmp_path, monkeypatch):
     from beadhive.config_schema import BeadhiveConfig
     from beadhive.daemon_config import validate_for_listener_startup
@@ -661,6 +663,7 @@ def test_compose_daemon_environment_reaches_the_real_typed_startup_boundary(tmp_
     assert "BH_HQ" not in compose["services"]["bh"]["environment"]
 
 
+@pytest.mark.reads_repo(paths=["docker-compose.yml"])
 def test_container_release_contract_rejects_short_stop_grace_and_ephemeral_home():
     root = Path(__file__).resolve().parents[1]
     compose = yaml.safe_load((root / "docker-compose.yml").read_text())

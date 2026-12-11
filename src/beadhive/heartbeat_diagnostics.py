@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import TypeVar
 
+from .hq_authority_enforce import API_UNSIGNED_REFUSAL
+
 WITHHELD = "(message withheld)"
 DETAIL_WITHHELD = "(detail withheld)"
 #: Links of one exception chain that are described; the rest are dropped.
@@ -46,7 +48,8 @@ SAFE_MESSAGES = frozenset(
         "free sessions must be between zero and 1024",
         "free sessions exceed committed frame capacity",
         "installed package files unavailable; editable installs cannot attest",
-        "installed release differs from reviewed grant; operator upgrade required",
+        "installed release differs from reviewed grant; operator upgrade required "
+        "(see docs/design/frame-release-upgrade-runbook.md, Active frame release rotation)",
         "local host identity differs from current grant",
         "measured heartbeat requires SQL frame authority",
         "measured heartbeat unavailable; verify local configuration and SQL authority",
@@ -61,7 +64,9 @@ SAFE_MESSAGES = frozenset(
         "hq-service config carries no authority",
         "hq-service eligibility is not a frame grant",
         "hq-service eligibility is not this frame's",
+        "hq-service names a malformed route",
         "hq-service names an unknown route carrier",
+        "hq-service names no frame principal for the grant",
         "hq-service response carries no revision",
         "hq-service stored a different report digest than the one sent",
         "hq.route is api but hq.api.url / hq.api.unix_socket is not set",
@@ -75,7 +80,9 @@ SAFE_MESSAGES = frozenset(
         "the eligibility grant is not the verified authority's",
         "the eligibility route is not the verified grant's incarnation",
         "the grant has no registry route",
+        "the route instance is not the granted instance",
         "the route signer is not the granted key",
+        "the verified grant is not this frame's",
         "the write may have committed",
         "this frame has no active grant",
         "timeout after the request was sent",
@@ -89,6 +96,7 @@ SAFE_MESSAGES = frozenset(
         "authority moved between the authority and eligibility reads",
         "authority response carries no signature",
         "hq-service authority signature invalid",
+        API_UNSIGNED_REFUSAL,
         "hq-service catalog carries no row list",
         "hq-service catalog is not the requested catalog's",
         "hq-service catalog listing carries no rows",

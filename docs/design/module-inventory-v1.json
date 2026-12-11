@@ -1,0 +1,1404 @@
+{
+  "format_version": 1,
+  "modules": [
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "adapters/cli",
+      "impact_key": "unit",
+      "kind": "adapter",
+      "ledger_entries": [
+        "boundary-cli-declarations-operation-spec",
+        "boundary-cli-declarations-operations",
+        "boundary-cli-declarations-parents",
+        "boundary-cli-projection-operation-spec",
+        "boundary-cli-projection-operations",
+        "boundary-cli-projection-otel",
+        "boundary-cli-tree-operation-spec"
+      ],
+      "owned_paths": [
+        "src/beadhive/adapters/cli/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.adapters.cli"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "adapters/impact_git",
+      "impact_key": "unit",
+      "kind": "adapter",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/adapters/impact_git.py"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.adapters.impact_git"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "adapters/impact_paths",
+      "impact_key": "unit",
+      "kind": "adapter",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/adapters/impact_paths.py"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.adapters.impact_paths"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "adapters/intake",
+      "impact_key": "unit",
+      "kind": "adapter",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/adapters/intake/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.adapters.intake"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "adapters/telemetry",
+      "impact_key": "unit",
+      "kind": "adapter",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/adapters/telemetry.py"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.adapters.telemetry"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "adapters/cli",
+        "adapters/impact_git",
+        "adapters/impact_paths",
+        "adapters/intake",
+        "adapters/telemetry",
+        "integrations/herdr",
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "bootstrap",
+      "impact_key": "unit",
+      "kind": "bootstrap",
+      "ledger_entries": [
+        "boundary-bootstrap-cli-compatibility",
+        "boundary-bootstrap-frame-bridge-compatibility",
+        "boundary-bootstrap-host-compatibility",
+        "boundary-bootstrap-mcp-compatibility"
+      ],
+      "owned_paths": [
+        "src/beadhive/bootstrap/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.bootstrap"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "crates/beadhive",
+      "impact_key": "rust",
+      "kind": "crate",
+      "ledger_entries": [],
+      "owned_paths": [
+        "crates/beadhive/**"
+      ],
+      "port_status": "rust",
+      "public_interface": [
+        "bin:bh"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "integrations/herdr",
+      "impact_key": "unit",
+      "kind": "integration",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/integrations/herdr/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.integrations.herdr"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "kernel/daemon",
+      "impact_key": "unit",
+      "kind": "kernel",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/kernel/daemon/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.kernel.daemon",
+        "beadhive.kernel.daemon.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "kernel/lifecycle",
+      "impact_key": "unit",
+      "kind": "kernel",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/kernel/lifecycle/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.kernel.lifecycle",
+        "beadhive.kernel.lifecycle.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "kernel/operations",
+      "impact_key": "unit",
+      "kind": "kernel",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/kernel/operations/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.kernel.operations"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "kernel/plugins",
+      "impact_key": "unit",
+      "kind": "kernel",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/kernel/plugins/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.kernel.plugins",
+        "beadhive.kernel.plugins.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "kernel/telemetry",
+      "impact_key": "unit",
+      "kind": "kernel",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/kernel/telemetry/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.kernel.telemetry",
+        "beadhive.kernel.telemetry.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/agents",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/modules/agents/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.modules.agents.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/beadlog_store",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/modules/beadlog_store/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.modules.beadlog_store.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/config",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [
+        "boundary-config-complexity-names",
+        "boundary-config-complexity-tier"
+      ],
+      "owned_paths": [
+        "src/beadhive/modules/config/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.modules.config.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/hives",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/modules/hives/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.modules.hives.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/state",
+        "modules/tracker",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/intake",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/modules/intake/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.modules.intake.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/state",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/modules/state/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.modules.state.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/tracker",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/modules/tracker/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.modules.tracker.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/work",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/modules/work/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.modules.work.contracts"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "modules/worktrees",
+      "impact_key": "unit",
+      "kind": "capability",
+      "ledger_entries": [],
+      "owned_paths": [
+        "src/beadhive/modules/worktrees/**"
+      ],
+      "port_status": "python",
+      "public_interface": []
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "packages/_template",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/_template/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_package_template"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "packages/beadlog",
+        "packages/beadlog-sources"
+      ],
+      "id": "packages/beadhive-backfill",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-backfill/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_backfill",
+        "beadhive_backfill.complexity",
+        "beadhive_backfill.coverage",
+        "beadhive_backfill.coverage_advisory",
+        "beadhive_backfill.incremental",
+        "beadhive_backfill.source_passes",
+        "beadhive_backfill.timeline"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core"
+      ],
+      "id": "packages/beadhive-bd-cli",
+      "impact_key": "bd-cli",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-bd-cli/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_bd_cli"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadlog-xtdb",
+        "root-flat"
+      ],
+      "id": "packages/beadhive-beadlog-xtdb",
+      "impact_key": "root-composition",
+      "kind": "package-plugin",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-beadlog-xtdb/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_beadlog_xtdb"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "packages/beadhive-beads-client",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-beads-client/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_beads_client",
+        "beadhive_beads_client.service",
+        "beads_v1_3",
+        "beads_v1_3.models",
+        "beads_v1_3.types"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "packages/beadhive-beads-client"
+      ],
+      "id": "packages/beadhive-core",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-core/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_core"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "root-flat"
+      ],
+      "id": "packages/beadhive-gascity",
+      "impact_key": "root-composition",
+      "kind": "package-plugin",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-gascity/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_gascity"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "packages/beadhive-hq-storage",
+      "impact_key": "hq-storage",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-hq-storage/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_hq_storage",
+        "beadhive_hq_storage.contract"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "packages/beadhive-hq-storage"
+      ],
+      "id": "packages/beadhive-hq-storage-dolt",
+      "impact_key": "hq-storage",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-hq-storage-dolt/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_hq_storage_dolt"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "root-flat"
+      ],
+      "id": "packages/beadhive-pants",
+      "impact_key": "root-composition",
+      "kind": "package-plugin",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-pants/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_pants"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "packages/beadhive-plugin-sdk",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-plugin-sdk/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_plugin_sdk",
+        "beadhive_plugin_sdk.ports",
+        "beadhive_plugin_sdk.wire"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "packages/beadhive-plugins",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-plugins/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_plugins",
+        "beadhive_plugins.binding",
+        "beadhive_plugins.contracts",
+        "beadhive_plugins.credentials",
+        "beadhive_plugins.lifecycle",
+        "beadhive_plugins.worktree_slots"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadlog-sources",
+        "root-flat"
+      ],
+      "id": "packages/beadhive-tracker-github",
+      "impact_key": "root-composition",
+      "kind": "package-plugin",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-tracker-github/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_tracker_github"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "packages/beadhive-validation-broker",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-validation-broker/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_validation_broker"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "packages/beadhive-plugins"
+      ],
+      "id": "packages/beadhive-worktrees",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadhive-worktrees/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive_worktrees",
+        "beadhive_worktrees.domain",
+        "beadhive_worktrees.policy",
+        "beadhive_worktrees.policy.classification"
+      ]
+    },
+    {
+      "allowed_dependencies": [],
+      "id": "packages/beadlog",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadlog/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadlog"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "packages/beadlog"
+      ],
+      "id": "packages/beadlog-sources",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadlog-sources/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadlog_sources",
+        "beadlog_sources.bd",
+        "beadlog_sources.bd_gapfill",
+        "beadlog_sources.collate",
+        "beadlog_sources.commits",
+        "beadlog_sources.decisions",
+        "beadlog_sources.docs",
+        "beadlog_sources.git_dates",
+        "beadlog_sources.git_reader",
+        "beadlog_sources.identify",
+        "beadlog_sources.judges",
+        "beadlog_sources.lifecycle"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "packages/beadlog"
+      ],
+      "id": "packages/beadlog-xtdb",
+      "impact_key": "packages",
+      "kind": "package-library",
+      "ledger_entries": [],
+      "owned_paths": [
+        "packages/beadlog-xtdb/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadlog_xtdb"
+      ]
+    },
+    {
+      "allowed_dependencies": [
+        "adapters/cli",
+        "adapters/impact_git",
+        "adapters/impact_paths",
+        "adapters/intake",
+        "adapters/telemetry",
+        "bootstrap",
+        "crates/beadhive",
+        "integrations/herdr",
+        "kernel/daemon",
+        "kernel/lifecycle",
+        "kernel/operations",
+        "kernel/plugins",
+        "kernel/telemetry",
+        "modules/agents",
+        "modules/beadlog_store",
+        "modules/config",
+        "modules/hives",
+        "modules/intake",
+        "modules/state",
+        "modules/tracker",
+        "modules/work",
+        "modules/worktrees",
+        "packages/beadhive-backfill",
+        "packages/beadhive-bd-cli",
+        "packages/beadhive-beads-client",
+        "packages/beadhive-core",
+        "packages/beadhive-hq-storage",
+        "packages/beadhive-hq-storage-dolt",
+        "packages/beadhive-plugin-sdk",
+        "packages/beadhive-plugins",
+        "packages/beadhive-validation-broker",
+        "packages/beadhive-worktrees",
+        "packages/beadlog",
+        "packages/beadlog-sources",
+        "packages/beadlog-xtdb"
+      ],
+      "id": "root-flat",
+      "impact_key": "unit",
+      "kind": "flat-root",
+      "ledger_entries": [
+        "cycle-edge-001",
+        "cycle-edge-002",
+        "cycle-edge-003",
+        "cycle-edge-004",
+        "cycle-edge-005",
+        "cycle-edge-006",
+        "cycle-edge-007",
+        "cycle-edge-008",
+        "cycle-edge-009",
+        "cycle-edge-010",
+        "cycle-edge-011",
+        "cycle-edge-012",
+        "cycle-edge-013",
+        "cycle-edge-014",
+        "cycle-edge-015",
+        "cycle-edge-016",
+        "cycle-edge-017",
+        "cycle-edge-018",
+        "cycle-edge-019",
+        "cycle-edge-020",
+        "cycle-edge-021",
+        "cycle-edge-022",
+        "cycle-edge-023",
+        "cycle-edge-024",
+        "cycle-edge-025",
+        "cycle-edge-026",
+        "cycle-edge-027",
+        "cycle-edge-028",
+        "cycle-edge-029",
+        "cycle-edge-030",
+        "cycle-edge-031",
+        "cycle-edge-032",
+        "cycle-edge-033",
+        "cycle-edge-034",
+        "cycle-edge-035",
+        "cycle-edge-037",
+        "cycle-edge-044",
+        "cycle-fleet-composition-001",
+        "cycle-fleet-composition-002",
+        "cycle-fleet-composition-003",
+        "cycle-fleet-composition-004",
+        "cycle-fleet-composition-005",
+        "cycle-fleet-composition-006",
+        "cycle-fleet-composition-007",
+        "cycle-fleet-composition-008",
+        "cycle-fleet-composition-009",
+        "cycle-fleet-composition-010",
+        "cycle-fleet-composition-011",
+        "cycle-fleet-composition-012",
+        "cycle-fleet-composition-013",
+        "cycle-fleet-composition-014",
+        "cycle-fleet-composition-015",
+        "cycle-fleet-composition-016",
+        "cycle-fleet-composition-017",
+        "cycle-fleet-composition-018",
+        "cycle-fleet-composition-019",
+        "cycle-fleet-composition-020",
+        "cycle-fleet-composition-021",
+        "cycle-fleet-composition-022",
+        "cycle-fleet-composition-023",
+        "cycle-fleet-composition-024",
+        "cycle-fleet-composition-025",
+        "cycle-fleet-composition-026",
+        "facade-cli-projection",
+        "facade-config",
+        "facade-config-partition",
+        "facade-config-policy",
+        "facade-config-schema",
+        "facade-config-store",
+        "facade-work",
+        "facade-worktree"
+      ],
+      "owned_paths": [
+        "src/beadhive/*",
+        "src/beadhive/adapters/BUILD",
+        "src/beadhive/adapters/__init__.py",
+        "src/beadhive/assets/**",
+        "src/beadhive/catalog/**",
+        "src/beadhive/integrations/BUILD",
+        "src/beadhive/integrations/__init__.py",
+        "src/beadhive/kernel/BUILD",
+        "src/beadhive/kernel/__init__.py",
+        "src/beadhive/modules/BUILD",
+        "src/beadhive/modules/__init__.py",
+        "src/beadhive/runtime/**",
+        "src/beadhive/schemas/**",
+        "src/beadhive/templates/**",
+        "src/beadhive/testing/**"
+      ],
+      "port_status": "python",
+      "public_interface": [
+        "beadhive.runtime"
+      ]
+    }
+  ]
+}

@@ -7,13 +7,15 @@ served over ``bd`` — ``work.gate.lookup`` / ``work.gate.resolve`` and ``work.s
 
 from __future__ import annotations
 
+import datetime
 from typing import Any
 
 from beadhive_core import Gate, GateLookupFailed, GateResolveFailed, StateUpdateFailed
+from beads_v1_3.models import IssueDetails
 
 from .transport import BdTransport, err_line, names_bead
 
-__all__ = ["CliGateOperations", "CliStateOperations"]
+__all__ = ["CliGateOperations", "CliReviewSession", "CliStateLabels", "CliStateOperations"]
 
 
 class CliGateOperations:
@@ -64,3 +66,87 @@ class CliStateOperations:
         result = self._bd.run(args, self._main, actor=actor)
         if result.returncode != 0:
             raise StateUpdateFailed(result.returncode, err_line(result))
+
+
+class CliStateLabels:
+    """``StateLabels`` over ``bd``: the label cache and comment writes
+    :class:`beadhive_core.CommentEventStates` records a transition with when ``bd set-state``'s
+    child event bead may not be written (bh-vx6qni.4). Streamed like :class:`CliStateOperations`,
+    so a refusal reads the same."""
+
+    def __init__(self, bd: BdTransport, main: Any) -> None:
+        self._bd = bd
+        self._main = main
+
+    def labels(self, bead: str) -> list[str]:
+        data = self._bd.json(["show", bead], self._main)
+        row = data[0] if isinstance(data, list) and data else data
+        if not isinstance(row, dict):
+            raise StateUpdateFailed(1, f"could not read {bead}'s labels")
+        return [str(label) for label in row.get("labels") or ()]
+
+    def add_label(self, bead: str, label: str, *, actor: str) -> None:
+        self._write(["label", "add", bead, label], actor)
+
+    def remove_label(self, bead: str, label: str, *, actor: str) -> None:
+        self._write(["label", "remove", bead, label], actor)
+
+    def add_comment(self, bead: str, text: str, *, actor: str) -> None:
+        self._write(["comments", "add", bead, text], actor)
+
+    def _write(self, args: list[str], actor: str) -> None:
+        result = self._bd.run(args, self._main, actor=actor)
+        if result.returncode != 0:
+            raise StateUpdateFailed(result.returncode, err_line(result))
+
+
+class CliReviewSession:
+    """The three issue operations :class:`beadhive_core.ReviewCommands` makes through a Beads
+    session (``get_issue``, ``update_issue`` for the stale review-label cleanup, ``add_comment``
+    for the bounce feedback), served over ``bd`` — the named ``bd`` route of the review cohort
+    when ``work.beads.route`` selects it (bh-vx6qni.6).
+
+    It is its own context manager so it drops in where a negotiated ``BeadsSession`` goes. Every
+    write is a ``bd`` invocation through the transport, so the open allow-list, the readiness
+    warning and the counted event apply to it; a failure raises :class:`RuntimeError`, which the
+    core reports as a failed write."""
+
+    def __init__(self, bd: BdTransport, main: Any) -> None:
+        self._bd = bd
+        self._main = main
+
+    def __enter__(self) -> CliReviewSession:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def get_issue(self, bead: str) -> IssueDetails:
+        data = self._bd.json(["show", bead], self._main)
+        row = data[0] if isinstance(data, list) and data else data
+        if not isinstance(row, dict) or not row:
+            raise RuntimeError(f"`bd show {bead}` returned no issue")
+        epoch = datetime.datetime.fromtimestamp(0, datetime.UTC)
+        return IssueDetails(
+            id=str(row.get("id") or bead),
+            title=str(row.get("title") or ""),
+            priority=int(row.get("priority") or 0),
+            created_at=epoch,
+            updated_at=epoch,
+            revision="0",
+            status=str(row.get("status") or ""),
+            assignee=str(row.get("assignee") or ""),
+            labels=[str(label) for label in row.get("labels") or ()],
+        )
+
+    def update_issue(self, bead: str, request: Any) -> None:
+        for label in request.patch.remove_labels or ():
+            self._write(["label", "remove", bead, str(label)], request.actor)
+
+    def add_comment(self, bead: str, request: Any) -> None:
+        self._write(["comments", "add", bead, request.text], request.author)
+
+    def _write(self, args: list[str], actor: Any) -> None:
+        result = self._bd.run(args, self._main, actor=str(actor or ""))
+        if result.returncode != 0:
+            raise RuntimeError(err_line(result) or f"`bd {' '.join(args[:2])}` failed")

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.data_read_guard import reads_repo_fixture
 from harness.shared_build import build_count, build_once
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -25,6 +26,7 @@ LEDGER_BUILD = "config-dependency-ledger"
 
 
 @pytest.fixture(scope="session")
+@reads_repo_fixture(paths=["src/beadhive/**", "tests/**"])
 def rendered_ledger(tmp_path_factory) -> str:
     """Build the live ledger once per RUN (not per xdist worker); consumers only read the text."""
     module = _ledger_module()
@@ -37,6 +39,7 @@ def built(rendered_ledger) -> tuple:
     return _ledger_module(), json.loads(rendered_ledger)
 
 
+@pytest.mark.reads_repo(paths=["docs/design/config-consumer-migration-ledger.json"])
 def test_checked_config_dependency_ledger_is_current(rendered_ledger):
     module = _ledger_module()
     checked = module.DEFAULT_LEDGER.read_text(encoding="utf-8")
@@ -77,7 +80,10 @@ def test_dependency_ledger_records_indirect_adapter_patch_points_exactly(built):
     points = ledger["current"]["config_patch_points"]
 
     assert ledger["schema_version"] == 2
-    assert ledger["current"]["config_patch_point_count"] == 354
+    # + 18 from the trust-profiles container's tests (bh-sfp9o, merged with main in bh-sfp9o.6),
+    # + 17 from the host runtime B container's tests (bh-7r6859, merged with main in bh-7r6859.6).
+    # + 3 from the runtime-alerts tests (bh-7r6859.4).
+    assert ledger["current"]["config_patch_point_count"] == 392
     provisioning_patches = {
         (point["line"], point["target"], point["facade_target"], point["kind"])
         for point in points
@@ -100,7 +106,7 @@ def test_dependency_ledger_records_indirect_adapter_patch_points_exactly(built):
         and point["target"] == "beadhive.config.load_host"
         and point["kind"] == "direct-facade"
     }
-    assert eligibility_host_patches == {96, 181, 183, 185, 200, 217, 228, 325, 420}
+    assert eligibility_host_patches == {96, 181, 183, 185, 200, 217, 228, 328, 432}
     expected = {
         (
             "tests/test_structural_facade_contracts.py",

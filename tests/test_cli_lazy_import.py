@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from click import Context
 from typer.main import get_command
 
@@ -55,6 +56,9 @@ print(json.dumps(sorted(name for name in sys.modules if name.startswith('beadhiv
     assert json.loads(result.stdout) == ["beadhive.bootstrap", "beadhive.bootstrap.cli"]
 
 
+@pytest.mark.reads_repo(
+    paths=["src/beadhive/schemas/contracts/v*/artifacts/operation-catalog-v1.json"]
+)
 def test_lazy_entrypoint_preserves_the_complete_checked_command_tree() -> None:
     from beadhive.adapters.cli.declarations import GROUP_DEFAULT_COMMANDS
     from beadhive.cli import app

@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 from beadhive import private_paths
 
 ROOT = Path(__file__).parents[1]
@@ -379,6 +381,12 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # this lock is confined to that private, custody-checked journal.
     | _owned("hq_beadyard.py", "_sql_adoption_lock", ".lock")
     | _owned("hq_authority_guard.py", "main", "bh-authority-policy.json")
+    # The host runtime release store (docs/HOST-RUNTIME.md, bh-vukgy5): the seal and the
+    # `.inuse` lock file live inside $BH_HOME/releases/<v>, a release directory, not a repo.
+    | _owned("host_runtime_reader.py", "read_seal", ".bh-release")
+    | _owned("host_runtime_stage.py", "write_seal", ".bh-release")
+    | _owned("host_runtime_stage.py", "_build", ".inuse")
+    | _owned("host_runtime_stage.py", "unused", ".inuse")
     | _owned("hq_git_broker.py", "serve", "bh-authority-policy.json")
     # Beads/Dolt own their repository and embedded-store roots.
     # Dolt owns its soft-delete area and database directories; the scratch config home lives
@@ -392,6 +400,10 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("backup.py", "bd_backup_target", ".beads")
     | _owned("backup.py", "_hive_rotated_dirs", ".beads")
     | _owned("bd.py", "<module>", ".beads")
+    # bd's own endpoint files, read (never written) to mirror where bd connects: the hive's
+    # .beads/config.yaml and port file, ~/.beads/shared-server, and bd's ~/.config/bd/config.yaml
+    # and ~/.config/beads/credentials (an existence probe only) (bh-a0ijl6).
+    | _owned("fence_data.py", "server_endpoint", ".beads", ".config")
     | _owned("doctor.py", "_data_prefix_mismatches", ".beads")
     | _owned("doctor.py", "_data_node_id", ".beads")
     | _owned("doctor.py", "_data_beads_role", ".beads")
@@ -425,10 +437,9 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("hive_repair.py", "read_routing", ".beads")
     | _owned("transport_locator.py", "transport_lookup", ".beads")
     | _owned("host_provision.py", "_beads_dirs", ".beads")
-    | _owned("host_provision.py", "_store_state", ".beads")
-    # The selected-SQL readiness probe reads Beads' own binding and Dolt
-    # directory; it does not create worker-private state in either root.
-    | _owned("host_provision.py", "_sql_store_state", ".beads", ".dolt")
+    # The store readiness probe reads Beads' own binding and Dolt directory
+    # (bh-oj5bw); it does not create worker-private state in either root.
+    | _owned("host_provision.py", "_classify_store", ".beads", ".dolt")
     | _owned("host_provision.py", "status", ".beads")
     | _owned("host_retire.py", "_hq_fold", ".beads")
     | _owned("hq.py", "_hq_dir_or_exit", ".beads")
@@ -445,6 +456,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     | _owned("localloop.py", "_default_instructions", ".beads")
     | _owned("mcp.py", "hq_intake_resource", ".beads")
     | _owned("onboard.py", "_act_bd_init", ".beads")
+    | _owned("onboard.py", "_bootstrap_adopted", ".beads")
     | _owned("onboard.py", "_push_access_applies", ".beads")
     | _owned("onboard.py", "_local_only_reason", ".beads")
     | _owned("onboard.py", "_stamp_clone_identity", ".beads")
@@ -462,6 +474,7 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # The StoreTarget seam names each store's beads directory (bh-lniwf.3); it creates nothing.
     | _owned("store_target.py", "resolve_store", ".beads")
     | _owned("store_locator.py", "embedded_store_dir", ".beads")
+    | _owned("store_identity.py", "_local_store_present", ".beads")
     | _owned("store_locator.py", "has_direct_server_database", ".dolt")
     # Harnesses/plugins own these exact configuration and agent-install callsites.
     | _owned("config_paths.py", "plugin_root", ".claude-plugin")
@@ -551,6 +564,9 @@ _EXACT_OWNERSHIP_EXCEPTIONS = frozenset(
     # The heartbeat sender's XDG systemd user-unit dir (~/.config/systemd/user; launchd uses
     # ~/Library/LaunchAgents): operator unit install location, not repository-private state.
     | _owned("heartbeat_sender.py", "unit_dir", ".config")
+    # The same user-unit dir, read (never written) for the release each installed bh unit runs
+    # (bh-3n5p1h, stale-process report).
+    | _owned("process_versions.py", "_systemd_dir", ".config")
     | _owned("doctor.py", "_missing_required_dep_warnings", ".nix-profile")
     | _owned("doctor.py", "_devshell_only_warnings", ".nix-profile")
     | _owned("doctor.py", "_data_layout", ".git")
@@ -592,6 +608,7 @@ def _violations(module: str, source: str) -> list[_Use]:
     )
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_no_undocumented_repo_hidden_roots_outside_bh():
     violations = []
     for path in sorted(SOURCE.glob("*.py")):

@@ -27,10 +27,13 @@ Usage: ``release-extras-smoke.py dist/beadhive-<version>-py3-none-any.whl``.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
 
 COMMON = r"""
 import importlib.util, sys
@@ -197,6 +200,30 @@ def main(argv: list[str]) -> int:
                 env=env,
                 quiet=True,
             )
+            # The installed payload reports the wire release it implements (bh-5mopq5): the
+            # stamped file must equal `latest` in this checkout's index, via the documented
+            # `python -m beadhive.wire_release` path and by reading the file directly.
+            expected = json.loads((ROOT / "docs/schemas/wire/index.json").read_text())["latest"]
+            reported = json.loads(
+                subprocess.run(
+                    [str(python), "-I", "-m", "beadhive.wire_release"],
+                    cwd=work,
+                    check=True,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+            )
+            assert reported["wire_release"] == expected, (reported, expected)
+            site = subprocess.run(
+                [str(python), "-I", "-c", "import beadhive,sys;print(beadhive.__path__[0])"],
+                cwd=work,
+                check=True,
+                env=env,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            assert json.loads((Path(site) / "wire_release.json").read_text()) == reported
             print(f"== {name}: ok", flush=True)
     print("extras smoke: bare, [github] and [xtdb] all passed (checks + full CLI)")
     return 0

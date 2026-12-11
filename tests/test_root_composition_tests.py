@@ -7,12 +7,12 @@ from scripts.root_composition_tests import (
     PACKAGE_TESTS,
     UnsafeRootCompositionPath,
     contract_tests,
-    direct_package_tests,
     selected_tests,
     validate,
 )
 
 
+@pytest.mark.reads_repo(paths=["tests/contracts/**"])
 def test_each_package_selection_includes_contracts_and_its_registered_tests() -> None:
     contracts = set(contract_tests())
     assert contracts
@@ -22,18 +22,9 @@ def test_each_package_selection_includes_contracts_and_its_registered_tests() ->
         assert set(registered) <= selected, package
 
 
-def test_union_is_deduplicated_and_every_registered_path_exists() -> None:
-    selected = validate()
-    assert selected == tuple(sorted(set(selected)))
-    assert all((Path(__file__).parents[1] / path).is_file() for path in selected)
-
-
-def test_every_direct_root_package_dependent_is_registered_or_a_contract() -> None:
-    contracts = set(contract_tests())
-    dependents = direct_package_tests()
-
-    for package, paths in dependents.items():
-        assert set(paths) <= set(PACKAGE_TESTS[package]) | contracts, package
+def test_pinned_root_package_membership_sets_stay_registered() -> None:
+    # Reads PACKAGE_TESTS only. The import scan (direct_package_tests) is covered by
+    # `scripts/root_composition_tests.py --validate-only` in the stateful recipe.
     assert {
         "tests/test_selective_validation_impact_golden.py",
         "tests/unit/modules/work/test_impact_plugin_backends.py",
@@ -85,6 +76,7 @@ def test_malformed_wheel_packages_fails_closed(
         validate(tmp_path)
 
 
+@pytest.mark.reads_repo(paths=["tests/contracts/**"])
 def test_registered_test_path_rejects_shell_unsafe_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(PACKAGE_TESTS, "unsafe-package", ("tests/unsafe name.py",))
 

@@ -1047,8 +1047,12 @@ class SqlRuntimeAuthority:
             bound = self._tolerated_bound_config(cursor, crossref, current, policies, valid_until)
         if bound is None:
             raise SqlRuntimeError("HQ config and authority publications are not bound")
-        # Tolerated H1 carries the same fleet default as the signed H0 (it is frame-relevant).
+        # Tolerated H1 carries the same fleet default as the signed H0 (it is frame-relevant),
+        # and an equal or STRICTER trust profile, which is learned from H1 (lowering, bh-bc2rj).
         hq_authority_enforce.observe_fleet_default(bound, authorised=True, via="sql")
+        from . import hq_trust_profile
+
+        hq_trust_profile.observe(current, authorised=False, via="sql")
         return bound, current.commit_revision
 
     def _tolerated_bound_config(self, cursor, crossref, current, policies, valid_until):
@@ -1426,6 +1430,88 @@ class SqlRuntimeAuthority:
             raise
         except Exception:
             raise SqlRuntimeError("qualified frame composite unavailable") from None
+        finally:
+            connection.close()
+
+    def read_peer_liveness(
+        self, frame: str, holder_identity: str, instance_ref: str, *, deadline=None, enforce=None
+    ):
+        """Another frame's hq-service liveness, AS OF the verified authority head (bh-gq3um).
+
+        Returns ``None`` when the grant's registry route is this host's OWN principal: the
+        caller then keeps the full eligibility composite for itself. Otherwise
+        ``(route, slot, record, row, policy)``: the frame's one current (active or candidate,
+        not retired) grant for ``holder_identity`` and ``instance_ref``, its one registry route
+        (holder, instance, epoch and key all match, as ``SqlRuntimeOperator.attested_releases``
+        finds it), and hq-service's ``hq_live_incarnations`` and ``hq_live_liveness_policy``
+        rows for that route (each ``None`` when absent).
+
+        Read-only, through the frame's existing ``SELECT ON <runtime>.*``; the same identity
+        pin, restore floor and head fence as :meth:`read_frame_composite`."""
+        if enforce is None:
+            enforce = hq_authority_enforce.enforced()
+        connection, deadline = self._open(deadline=deadline)
+        try:
+            binding = self.settings["runtime"]
+            with connection.cursor() as cursor:
+                sql = runtime_statements(cursor)
+                user, database, branch, version = sql.identity()
+                if (
+                    not user.startswith(binding["user"] + "@")
+                    or database != binding["database"]
+                    or branch != "main"
+                ):
+                    raise SqlRuntimeError("peer liveness endpoint identity mismatch")
+                refuse_unsupported_dolt_version(
+                    version, SqlRuntimeError, "peer liveness endpoint identity mismatch"
+                )
+                own = user.split("@", 1)[0]
+                sql.begin()
+                head = sql.head()
+                state, _crossref, _policies = self.verified_state_at(
+                    sql, head, deadline=deadline, allow_expired=not enforce
+                )
+                entry = (state.get("frames") or {}).get(frame) or {}
+                matches = [
+                    (slot, entry[slot])
+                    for slot in ("active", "candidate")
+                    if entry.get(slot) is not None
+                    and entry[slot]["authority"]["holder_identity"] == holder_identity
+                    and entry[slot]["authority"]["instance_ref"] == instance_ref
+                ]
+                if len(matches) != 1 or matches[0][1]["state"] == "retired":
+                    raise SqlRuntimeError("peer frame has no current grant for this manifest")
+                slot, record = matches[0]
+                authority = record["authority"]
+                routes = [
+                    PrincipalBinding(*row)
+                    for row in sql.routes_for_frame_at(head, frame)
+                    if row[2] == authority["holder_identity"]
+                    and row[3] == authority["instance_ref"]
+                    and row[4] == authority["epoch"]
+                    and row[6] == authority["key_fingerprint"]
+                ]
+                if len(routes) != 1:
+                    raise SqlRuntimeError("peer frame registry route unavailable")
+                route = routes[0]
+                if route.principal == own:
+                    connection.rollback()
+                    return None
+                live, policy = None, None
+                present = sql.tables_present(("hq_live_incarnations", "hq_live_liveness_policy"))
+                if "hq_live_incarnations" in present:
+                    live = sql.live_incarnation(route.principal, route.epoch)
+                if "hq_live_liveness_policy" in present:
+                    policy = sql.live_liveness_policy()
+                if time.monotonic() >= deadline:
+                    raise SqlRuntimeError("peer liveness deadline exceeded")
+            connection.rollback()
+            self.fresh_runtime_head_fence(head, deadline=deadline)
+            return route, slot, record, live, policy
+        except SqlRuntimeError:
+            raise
+        except Exception:
+            raise SqlRuntimeError("peer frame liveness unavailable") from None
         finally:
             connection.close()
 

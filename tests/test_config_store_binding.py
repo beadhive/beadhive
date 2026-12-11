@@ -59,6 +59,11 @@ BASELINE = json.loads((ROOT / "tests/fixtures/config_store_binding_baseline.json
 #: A credential-shaped value (never a real one) planted where a paste could land.
 TOKEN = "ghp_" + "A1b2C3d4E5" * 4
 NEW_TOP_LEVEL_KEYS = {"plugins", "plugin_kernel"}
+#: Top-level sections added after the baseline was recorded whose defaults dump for every
+#: document: the trust-profiles ``hive`` section (onboarding, write policy, hive.sync; bh-sfp9o,
+#: merged with main in bh-sfp9o.6). Its defaults change nothing for a document that does not
+#: set it, which is what the baseline protects, so the comparison leaves it out.
+AFTER_BASELINE_DEFAULT_SECTIONS = {"hive"}
 
 
 @pytest.fixture(autouse=True)
@@ -181,7 +186,9 @@ def _observed(cfg: dict) -> dict:
         dump = None
     return {
         "problems": problems,
-        "top_level_keys": sorted(dump) if dump is not None else None,
+        "top_level_keys": (
+            sorted(set(dump) - AFTER_BASELINE_DEFAULT_SECTIONS) if dump is not None else None
+        ),
         "managed_repos": dump.get("managed_repos") if dump is not None else None,
     }
 

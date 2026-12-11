@@ -8,6 +8,7 @@ telemetry can never block a merge.  ``beadhive.work`` re-exports these names for
 from __future__ import annotations
 
 import datetime
+import importlib
 import re
 
 from . import bd, bd_cli, otel, state, work_logic, work_next
@@ -53,13 +54,31 @@ def flow_events(bead, cwd):
     # Deliberate prefix read: metrics consume the bead's historical dotted-id event stream, not
     # only rows which still carry a parent edge. State-change events are born CLOSED, so the
     # shared seam's include_closed=True is load-bearing: [] means a successful empty history,
-    # while None still means the read failed.
+    # while None still means the read failed. Transitions a non-writer frame recorded as a
+    # comment event (bh-vx6qni.4) join the event beads (:func:`comment_events`).
     rows = bd.child_rows(bead, cwd, ["--include-infra"], include_closed=True)
     if not isinstance(rows, list):
         return None
-    return work_next.chronological_rows(
+    events = [
         row for row in rows if isinstance(row, dict) and str(row.get("issue_type") or "") == "event"
-    )
+    ]
+    return work_next.chronological_rows([*events, *comment_events(bead, cwd)])
+
+
+def comment_events(bead, cwd, *, shared: bool | None = None) -> list[dict]:
+    """The state transitions recorded on `bead` as comment events — a label swap plus a
+    ``bh:state-event`` comment, written instead of ``bd set-state`` off the writer under
+    ``open`` + ``work.integration.mode: shared`` (bh-vx6qni.4) — shaped like the event beads
+    set-state writes (:func:`beadhive_core.state_event_from_comment`), so every event reader
+    takes both alike. ``[]`` when the comments cannot be read (the event-bead history stands),
+    and without a read at all on a hive that does not run that mode (`shared`, resolved by
+    :func:`beadhive.write_policy.runs_shared` when not given), where none can exist."""
+    if shared is None:
+        shared = importlib.import_module("beadhive.write_policy").runs_shared(cwd)
+    if not shared:
+        return []
+    rows = bd_cli.routes(cwd).comment_rows(bead)
+    return importlib.import_module("beadhive_core").state_events_from_comments(rows, bead)
 
 
 def event_text(event) -> str:

@@ -131,14 +131,17 @@ class ServiceResponseVerifier:
         self._check_floor(head, sequence)
 
     def _verify_signature(self, record: dict, signature: Any) -> None:
-        if not self._key:
-            raise HqUnavailable(
-                "hq.api.operator_public_key is not set; refusing unverified authority"
-            )
+        # An unsigned record is refused before the key check, so a signed-mode host with no
+        # operator key still gets the actionable trusted-pin text (bh-2lov5r). Either way it
+        # fails closed: only which refusal is shown depends on the order.
         if not isinstance(signature, str) or hq_authority_enforce.unsigned_signature(signature):
             raise _refuse(
                 "authority_signature",
-                hq_authority_enforce.unsigned_refusal("hq-service authority"),
+                hq_authority_enforce.api_unsigned_refusal(),
+            )
+        if not self._key:
+            raise HqUnavailable(
+                "hq.api.operator_public_key is not set; refusing unverified authority"
             )
         try:
             verify_authority(record, signature, granted_public_key=self._key)

@@ -16,6 +16,8 @@ import pytest
 
 from beadhive import config, run_journal, source_descriptors
 
+pytestmark = pytest.mark.reads_host(kinds=["proc"])
+
 DIGEST = "sha256:" + "a" * 64
 
 
@@ -393,6 +395,7 @@ def test_current_installed_cli_resolves_registry_and_reaps_every_descriptor_stre
 
             process = subprocess.Popen(
                 row.stream.argv,
+                cwd=tmp_path,  # never the checkout (bh-xma5bg)
                 env=environment,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

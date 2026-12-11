@@ -9,6 +9,7 @@ is importing its root conftest, so plugin hooks and xdist workers observe the sa
 from __future__ import annotations
 
 import os
+import uuid
 from importlib.util import find_spec
 
 import pytest
@@ -19,6 +20,8 @@ _plugins = [
     "harness.schedule_telemetry",
     "harness.worksteal_pack",
     "harness.collection_prefilter",
+    # bh-063kta: inert unless BH_DATA_READ_GUARD=report|enforce (no audit hook when off).
+    "harness.data_read_guard",
 ]
 if find_spec("stateful_fixtures") is not None:  # pants: no-infer-dep
     _plugins.append("stateful_fixtures")
@@ -40,11 +43,60 @@ def _outer_broker_environment_removed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_host_path_duplicate_scan(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the duplicate-`bh` scan off the host PATH so no test depends on what is installed
+    (bh-ej1845). tests/test_path_duplicates.py opts out and plants its own files."""
+    if request.module.__name__.endswith("test_path_duplicates"):
+        return
+    from beadhive import path_duplicates
+
+    monkeypatch.setattr(path_duplicates, "detect_on_path", lambda *a, **k: path_duplicates.Report())
+
+
+@pytest.fixture(autouse=True)
+def _no_host_process_version_scan(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> None:
+    """Keep the stale-process scan (bh-3n5p1h) off this host's real units, process records and
+    HQ: ``bh doctor`` / ``bh host eligible`` and a fleet ``config set`` read none of them in a
+    test. Records follow ``BH_HOME`` when a test sets it; tests of the scan pass their own dirs."""
+    from pathlib import Path
+
+    from beadhive import fleet_reader_guard, process_versions
+
+    # Unnumbered unique name: a numbered mktemp scans the whole per-worker basetemp (bh-hqjpo3).
+    scratch = tmp_path_factory.mktemp(f"process-versions-{uuid.uuid4().hex[:12]}", numbered=False)
+    monkeypatch.setattr(process_versions, "_systemd_dir", lambda: scratch / "systemd")
+    monkeypatch.setattr(process_versions, "_launchd_dir", lambda: scratch / "LaunchAgents")
+    monkeypatch.setattr(process_versions, "_system_dir", lambda: scratch / "system")
+    monkeypatch.setattr(
+        process_versions,
+        "_default_home",
+        lambda: Path(os.environ["BH_HOME"]) if os.environ.get("BH_HOME") else scratch / "home",
+    )
+    monkeypatch.setattr(fleet_reader_guard, "fleet_readers", lambda: [])
+    monkeypatch.setattr(fleet_reader_guard, "switches", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """The hives-ready remeasure (bh-7akxs) never retries or waits in a test by default; a test of
     the retry sets the env itself and injects a fake sleeper."""
     monkeypatch.setenv("BH_CONFORMANCE_RETRIES", "0")
     monkeypatch.setenv("BH_CONFORMANCE_RETRY_DELAY", "0")
+
+
+@pytest.fixture
+def tmp_cwd(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Make the test's ``tmp_path`` the process cwd (bh-xma5bg) and return it.
+
+    pytest starts in the checkout, so anything that inherits the cwd works on the operator's
+    real clone: product ``git`` run without ``cwd=``/``-C``, and every child started without a
+    cwd (``bh``, ``python -m beadhive``, the validation and seat watchdogs). ``World`` and
+    ``test_work``'s ``hive`` pin their own temp tree; a module whose tests start such children
+    from a bare ``tmp_path`` requests this (usually through a module autouse fixture)."""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
 
 
 @pytest.fixture(scope="session")

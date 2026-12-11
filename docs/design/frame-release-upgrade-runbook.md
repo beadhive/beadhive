@@ -70,8 +70,10 @@ remove identity records to evade this restriction.
    registry rows: the signed apply operation installs the new route and empty
    observer floor transactionally. Account/DDL provisioning is separate from
    this operator publication and cannot itself authorize work.
-5. Repeat the same plan arguments with action `apply`, adding
-   `--plan-sha256 <reviewed-plan-digest> --operator-key <approved-key> --confirm`.
+5. Provisioning advances the runtime HEAD, so run `check`, re-plan at the
+   post-provision head (step 3 with the new `--expected-revision`), and review
+   that plan. Then run action `apply` with the re-plan's arguments, adding
+   `--plan-sha256 <re-plan-digest> --operator-key <approved-key> --confirm`.
    The separately credentialed authority writer rechecks the original runtime
    and config revisions, complete canonical manifest, stable identities,
    preserved grant history, new route and finite expiry inside its publication
@@ -116,11 +118,20 @@ workflow's GitHub attestation, so a frame cannot claim a version it did not buil
    unknown one (`--allow-unknown-readers` accepts that risk). Where the attested release comes
    from depends on the route, and the same read feeds the downgrade guard:
    - **SQL route:** the carrier your HQ uses, not the authority record: the frame's session
-     evidence row (`hq-server-session-row`) or the newest verified signed beat in its inbox
-     (signed liveness), each only for the grant's current epoch and AS OF the verified runtime
-     head; the legacy receipt in the authority record is the fallback for the Git/receiver
-     carrier. A frame is `unknown` only when none of these names a release (for the first two:
-     never reported, unmeasured, a previous epoch, or a beat that does not verify).
+     evidence row (`hq-server-session-row`) while it is fresh by the committed `evidence_ttl_s`,
+     the newest verified signed beat in its inbox (signed liveness), or, for a frame that renews
+     through hq-service with no inbox, its newest accepted beat (the receipt on its floor,
+     verified against the grant's key), each only for the grant's exact current incarnation
+     and AS OF the verified runtime head. The legacy receipt in the authority record is the
+     fallback for the Git/receiver carrier. A frame is `unknown` only when none of these names a
+     release (never reported, unmeasured, stale evidence, a previous epoch or incarnation, or a
+     beat that does not verify). A stale evidence row never wins over a newer beat.
+     Evidence freshness is the row's age by the HQ server's clock, read in the same statement
+     (`TIMESTAMPDIFF` against `UTC_TIMESTAMP(6)`), so the operator's own clock skew cannot make
+     a stale row fresh. When the evidence row is stale, the next carrier is consulted, so an
+     older accepted signed beat of the same incarnation can attest the release. That beat is
+     verified against the grant's key and bound to the current incarnation; it is not a
+     fail-open, but the release it names can be older than the frame's latest evidence.
    - **api route:** hq-service reads the newest verified signed beat of an inbox-routed
      incarnation, then that legacy receipt. It does **not** yet attest session-only frames:
      see [the current limitation](#release-policy-api-unknown-readers).
@@ -311,6 +322,11 @@ host manifest is not rewritten for an in-range patch; it stays at the reference.
 run mixed in-range patches; check every reader's release before any change to a fleet-document
 field (`bh-71wk9`).
 
+A proposed replacement for the install-and-restart step above, with an atomic release pointer,
+a health-gated switch, automatic rollback and a fleet rollout through cordon and drain, is in
+[host-runtime-release-pointer-adr.md](host-runtime-release-pointer-adr.md) (`bh-yc4ooz`,
+Proposed).
+
 ### Revoke a release
 
 ```sh
@@ -383,10 +399,15 @@ binding (`hq.sql.authority_writer`, `runtime: null`).
    <new-env>/bin/python -c 'import json; from beadhive.release_measurement import installed_release; print(json.dumps(installed_release()))'
    ```
 
-   Review the `id` and `digest`, and the conformance profile its heartbeat
-   report will declare (`bh host heartbeat-report --free-sessions 0` from that
-   environment). Keep the old environment installed until step 9: it is the
-   rollback target.
+   Review the `id` and `digest` only. Do **not** run `bh host heartbeat-report`
+   from the new environment to preview the profile: it refuses by design while
+   the installed release digest differs from the admitted grant's
+   (`installed release differs from reviewed grant`, category `release`), and
+   before the rotation it always does. Take `--profile` for step 5 from the
+   admitted profile that `bh host release-upgrade check <frame>` reports in
+   step 2, unless the new release changes conformance. Only then is the profile
+   a deliberate, reviewed change. Keep the old environment installed until step
+   9: it is the rollback target.
 2. **Read the current authority.** `bh host release-upgrade check <frame>`
    prints `revision`, `state: active`, `authority` (`holder_identity`,
    `epoch`, `config_revision`) and `release`. Record them. The authority must be
@@ -455,12 +476,26 @@ binding (`hq.sql.authority_writer`, `runtime: null`).
 6. **Provision** on the SQL server the plan's new account and inbox with
    `hq_sql_runtime_schema.inbox_ddl(principal, epoch)` and the existing
    least-privilege frame grants (as in pending step 4). Leave the old account,
-   inbox, registry row and evidence in place.
-7. **Apply** the same arguments with action `apply`, adding
-   `--plan-sha256 <reviewed-plan-digest> --operator-key <approved-key> --confirm`.
+   inbox, registry row and evidence in place. Provisioning commits to the
+   runtime database, so it **advances the runtime HEAD**: the step 5 plan's
+   `--expected-revision` no longer matches and `apply` would refuse it.
+7. **Check, re-plan, review, apply.** Do not apply the step 5 plan, and do not
+   repeat its arguments with action `apply`.
+
+   1. Run `bh host release-upgrade check <frame>` and record the new runtime
+      `revision` (the post-provision head). The `epoch`, `release` and
+      authority must be unchanged.
+   2. Re-run `plan` (step 5) with `--expected-revision <post-provision-head>`
+      and every other argument as before. Review the new `plan_sha256` and the
+      same `new_epoch`, `principal` and `inbox_table`.
+   3. Review the re-plan, then run action `apply` with the re-plan's
+      arguments, adding `--plan-sha256 <re-plan-digest> --operator-key
+      <approved-key> --confirm`. The digest from the pre-provision plan is
+      refused.
+
    The authority writer recomputes the transition inside its transaction from
-   the original runtime and config heads and refuses any difference. On an
-   uncertain acknowledgment run `check` before anything else: a new `epoch` and
+   the runtime and config heads and refuses any difference. On an uncertain
+   acknowledgment run `check` before anything else: a new `epoch` and
    `release` mean it committed; never re-plan to "retry" a committed rotation.
 8. **Cut over the frame.** Update only the frame HOST runtime broker binding to
    the plan's new principal, keeping the signing key and identity pins. Restart

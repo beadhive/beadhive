@@ -49,16 +49,22 @@ NOW = 1_800_000_000.0
 
 
 def _wheel(version=VERSION, *, extra=b"", name="beadhive") -> bytes:
+    """The same bytes for the same arguments: members carry a fixed mtime. ``writestr(str, ...)``
+    stamps the wall clock, so two calls a second apart gave two wheels with two sha256 values,
+    and a tick that straddled a second boundary refused its release (bh-mser1m)."""
     buffer = io.BytesIO()
+    members = {
+        "beadhive/__init__.py": b"VERSION = 1\n" + extra,
+        "beadhive/tool.py": b"print('tool')\n",
+        "beadhive/__pycache__/tool.cpython-312.pyc": b"ignored",
+        "beadhive_core/other.py": b"not measured\n",
+        f"{name}-{version}.dist-info/METADATA": (
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+        ).encode(),
+    }
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("beadhive/__init__.py", b"VERSION = 1\n" + extra)
-        archive.writestr("beadhive/tool.py", b"print('tool')\n")
-        archive.writestr("beadhive/__pycache__/tool.cpython-312.pyc", b"ignored")
-        archive.writestr("beadhive_core/other.py", b"not measured\n")
-        archive.writestr(
-            f"{name}-{version}.dist-info/METADATA",
-            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
-        )
+        for member, data in members.items():
+            archive.writestr(zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0)), data)
     return buffer.getvalue()
 
 
@@ -423,10 +429,27 @@ def test_http_source_gets_the_bundle_from_the_attestation_api_by_wheel_sha():
             return httpx.Response(
                 200,
                 json={
-                    "urls": [{"packagetype": "bdist_wheel", "url": "https://files.example/w.whl"}]
+                    "urls": [
+                        # From M1 on, platform wheels and the sdist sit beside the pure wheel.
+                        {
+                            "packagetype": "bdist_wheel",
+                            "filename": "beadhive-0.28.5-py3-none-manylinux_2_34_x86_64.whl",
+                            "url": "https://files.example/platform.whl",
+                        },
+                        {
+                            "packagetype": "sdist",
+                            "filename": "beadhive-0.28.5.tar.gz",
+                            "url": "https://files.example/s.tar.gz",
+                        },
+                        {
+                            "packagetype": "bdist_wheel",
+                            "filename": "beadhive-0.28.5-py3-none-any.whl",
+                            "url": "https://files.example/w.whl",
+                        },
+                    ]
                 },
             )
-        if request.url.host == "files.example":
+        if request.url.host == "files.example" and request.url.path == "/w.whl":
             return httpx.Response(200, content=wheel)
         return httpx.Response(404)
 
@@ -434,7 +457,8 @@ def test_http_source_gets_the_bundle_from_the_attestation_api_by_wheel_sha():
     assert source.wheel(VERSION) == wheel
     assert json.loads(source.bundle(VERSION, sha))["tag"] == "manifest"
     assert all(url.startswith("https://") for url in seen)
-    with pytest.raises(CatalogError, match="fetch failed"):
+    # A 404 from the attestation service means nothing attests the digest (bh-crgwa7 review).
+    with pytest.raises(CatalogError, match="no release-manifest attestation"):
         source.bundle(VERSION, "0" * 64)
     with pytest.raises(CatalogError, match="malformed"):
         source.bundle(VERSION, "xyz")
@@ -449,11 +473,35 @@ def test_http_source_refuses_an_api_answer_without_the_release_manifest():
         source.bundle(VERSION, "a" * 64)
 
 
+def test_http_source_refuses_a_version_without_exactly_one_pure_wheel():
+    platform_only = {
+        "packagetype": "bdist_wheel",
+        "filename": "beadhive-0.28.5-py3-none-macosx_11_0_arm64.whl",
+        "url": "https://files.example/p.whl",
+    }
+    for urls in ([platform_only], []):
+
+        def handler(request, urls=urls):
+            return httpx.Response(200, json={"urls": urls})
+
+        source = HttpSource(httpx.Client(transport=httpx.MockTransport(handler)))
+        with pytest.raises(CatalogError, match="exactly one pure wheel"):
+            source.wheel(VERSION)
+
+
 def test_http_source_refuses_plain_http_wheel_urls():
     def handler(request):
         return httpx.Response(
             200,
-            json={"urls": [{"packagetype": "bdist_wheel", "url": "http://files.example/w.whl"}]},
+            json={
+                "urls": [
+                    {
+                        "packagetype": "bdist_wheel",
+                        "filename": "beadhive-0.28.5-py3-none-any.whl",
+                        "url": "http://files.example/w.whl",
+                    }
+                ]
+            },
         )
 
     source = HttpSource(httpx.Client(transport=httpx.MockTransport(handler)))

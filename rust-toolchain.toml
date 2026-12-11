@@ -1,0 +1,14 @@
+# The one Rust pin for this repo (ADR Decision 10). rustup reads this file on every cargo call,
+# so being in the checkout is the activation; .mise.toml deliberately carries no `rust` entry.
+#
+# KEPT IN STEP WITH beadhive-app's rust-toolchain.toml (1.97.1, checked against its main at
+# dce76ec on 2026-12-02). Bump both together. One deliberate difference: beadhive-app also lists
+# `rust-src` (for rust-analyzer); this workspace takes the ADR's set, so a fresh host or gate
+# downloads only what the `rust` key runs.
+#
+# Formatting is NOT pinned here: rustfmt.toml uses nightly-only options, so `just rust-fmt` runs a
+# second, date-pinned nightly named in rustfmt-nightly.toml.
+[toolchain]
+channel = "1.97.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

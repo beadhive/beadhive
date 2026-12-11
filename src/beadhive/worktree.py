@@ -35,6 +35,7 @@ import subprocess  # noqa: F401 - compatibility patch seam
 import tempfile  # noqa: F401 - compatibility patch seam
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: F401 - facade seam
+from dataclasses import dataclass
 from pathlib import Path
 
 import typer
@@ -554,6 +555,21 @@ def _selected_worktree_manager(cfg):
     except ValueError as exc:  # config.ConfigError — refuse loudly, never fall back to native
         typer.echo(f"✗ {exc}", err=True)
         raise typer.Exit(1) from None
+    # An out-of-process owner, selected by plugin_kernel.capability_owners behind both plugin
+    # gates (bh-icjn2i), replaces native. With no owner named this is a cheap config read and the
+    # native path below is untouched; a named owner that cannot be used refuses, never falls back.
+    kernel_section = cfg.get("plugin_kernel") if hasattr(cfg, "get") else None
+    if hasattr(kernel_section, "get") and kernel_section.get("capability_owners"):
+        from .kernel.plugins.process_policy import ProcessSelectionError
+        from .modules.worktrees.process_manager import process_worktree_manager
+
+        try:
+            process_port = process_worktree_manager(cfg)
+        except ProcessSelectionError as exc:
+            typer.echo(f"✗ {exc}", err=True)
+            raise typer.Exit(1) from None
+        if process_port is not None:
+            return process_port
     # Native is a built-in default, not a discovered plugin: compose the one-entry discovery
     # result that selects it and obtain the port through the declared worktree.manager slot with
     # bind_application_port, mirroring how compose_application() binds the built-in
@@ -771,8 +787,7 @@ def preview(cfg, hive, bead="", branch="", kind="", op="add") -> dict:
     would = "reuse" if path_exists else "attach" if branch_exists else "create"
     start_point = ""
     if would == "create":
-        integration = config.integration_branch(cfg, entry)
-        start_point = integration_base(entry, bead, integration)
+        start_point = measuring_base(cfg, entry, bead)
     return {
         "op": op,
         "hive": registry.hive_key(entry),
@@ -863,8 +878,7 @@ def _repoint_if_stale(cfg, entry, main, branch, target, base_bead) -> None:
     container tip, fast-forward it (`reset --hard`) to the refreshed tip — a lossless move, since it
     has no work of its own. A child with real commits is NEVER re-pointed (its work is preserved),
     and a dirty / elsewhere-checked-out worktree is left untouched with a warning."""
-    integration = config.integration_branch(cfg, entry)
-    base = integration_base(entry, base_bead, integration)
+    base = measuring_base(cfg, entry, base_bead)
     count, _subjects = history(entry, branch, base)
     if count != 0:
         return  # real work on the child branch — never re-point it
@@ -894,6 +908,8 @@ def pr_base_ref(cfg, entry) -> str:
     claim."""
     base = config.pr_base(cfg, entry)
     if str((entry or {}).get("kind", "")) != "external":
+        if shared_integration_active(cfg, entry):
+            return shared_remote_ref(cfg, entry)
         return base
     main = registry.hive_dir(entry)
     fetched = _run_git(["git", "-C", str(main), "fetch", UPSTREAM_REMOTE, base], check=False)
@@ -901,6 +917,270 @@ def pr_base_ref(cfg, entry) -> str:
         typer.echo(f"⚠ fetch {UPSTREAM_REMOTE} failed — basing off local {base} instead", err=True)
         return base
     return f"{UPSTREAM_REMOTE}/{base}"
+
+
+#: The default remote a shared-integration hive publishes its integration branch to (bh-fk2xdd);
+#: :func:`shared_remote` honours ``work.push_remote`` over it.
+SHARED_REMOTE = "origin"
+
+# Outcomes of :func:`shared_push` (bh-4nozqp).
+SHARED_PUSHED = "pushed"
+#: The remote moved past the leased sha: another frame won the race (retryable).
+SHARED_STALE = "stale"
+#: The remote refused the update for any other reason (a hook, a protected branch, a rewrite).
+SHARED_REFUSED = "refused"
+#: No per-ref verdict: the remote could not be reached or the status is unverifiable.
+SHARED_UNREACHABLE = "unreachable"
+
+#: ``git push --porcelain`` rejections that mean the remote moved under the lease, keyed by the
+#: summary's verdict tag: the client-side check (``[rejected]``) and the receiving side's ref
+#: transaction losing to a concurrent update (``[remote rejected]``). Each entry is a tuple of
+#: substrings that must ALL appear, so ``cannot lock ref`` only counts when git says the ref "is
+#: at X but expected Y" (not a stale ``.lock`` file) and a hook's refusal never reads as a race.
+_LOST_RACE_REASONS = {
+    "[rejected]": (("stale info",), ("fetch first",), ("non-fast-forward",)),
+    "[remote rejected]": (("cannot lock ref", "but expected"), ("failed to update ref",)),
+}
+
+
+def shared_integration_active(cfg, entry) -> bool:
+    """True iff this hive runs shared integration on this host (``open`` write policy AND the
+    effective ``work.integration.mode`` is ``shared``, bh-ktyvw6). Decided by
+    :func:`beadhive.guard.shared_integration` — the one resolver that applies tighten-only layering
+    — and fails closed to ``False`` (local) when the policy or mode cannot be resolved."""
+    guard = importlib.import_module("beadhive.guard")
+    try:
+        return bool(guard.shared_integration("author", cfg=cfg, hive_dir=registry.hive_dir(entry)))
+    except Exception:  # noqa: BLE001 - unresolvable means local, never shared
+        return False
+
+
+def shared_remote(cfg, entry) -> str:
+    """The ONE remote shared integration fetches from, leases against and pushes to (bh-4nozqp):
+    ``work.push_remote`` (default :data:`SHARED_REMOTE`). Provisioning, the refresh audit's
+    ancestry probe and the land all name it through here, so fetch and push cannot diverge.
+    :func:`shared_remote_refusal` says whether shared integration may use it at all."""
+    return str(config.push_remote(cfg, entry) or SHARED_REMOTE)
+
+
+def shared_remote_refusal(remote: str) -> str:
+    """Why shared integration refuses `remote`, or ``""``. ``upstream`` is pull-only (a
+    contribution hive's source repo), so both :func:`shared_fetch` and :func:`shared_push` refuse
+    it: fetching the integration tip from one remote and pushing it to another would lease
+    against a tip the push target never had."""
+    if remote == UPSTREAM_REMOTE:
+        return (
+            f"shared integration never fetches from or pushes to {UPSTREAM_REMOTE!r} "
+            "(work.push_remote): it is pull-only"
+        )
+    return ""
+
+
+@dataclass(frozen=True)
+class SharedFetch:
+    """One fetch of the integration branch: ``ref`` is the remote-tracking name
+    (``origin/main``) and ``sha`` its tip; ``ok`` is false with git's ``detail`` on failure."""
+
+    ok: bool
+    ref: str
+    sha: str = ""
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class SharedPush:
+    """One lease push of the integration branch: a ``SHARED_*`` status and git's own line."""
+
+    status: str
+    remote: str
+    detail: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == SHARED_PUSHED
+
+
+def shared_fetch(cfg, entry) -> SharedFetch:
+    """Fetch ``<remote>/<integration_branch>`` with an explicit refspec
+    (``+refs/heads/<b>:refs/remotes/<remote>/<b>``), so the tracking ref moves whatever the clone's
+    configured fetch refspecs say, and return its tip. Never touches a local branch."""
+    branch = config.integration_branch(cfg, entry)
+    remote = shared_remote(cfg, entry)
+    refusal = shared_remote_refusal(remote)
+    if refusal:
+        return SharedFetch(False, f"{remote}/{branch}", detail=refusal)
+    main = registry.hive_dir(entry)
+    tracking = f"refs/remotes/{remote}/{branch}"
+    res = _run_git(
+        ["git", "-C", str(main), "fetch", remote, f"+refs/heads/{branch}:{tracking}"],
+        check=False,
+        capture=True,
+    )
+    ref = f"{remote}/{branch}"
+    if res.returncode != 0:
+        return SharedFetch(False, ref, detail=((res.stderr or "") + (res.stdout or "")).strip())
+    sha = worktree_merge._ref_sha(main, tracking)
+    if not sha:
+        return SharedFetch(False, ref, detail=f"{tracking} did not resolve after the fetch")
+    return SharedFetch(True, ref, sha)
+
+
+def _push_verdict(stdout: str, ref: str) -> tuple[str, str] | None:
+    """``(flag, summary)`` for ``ref`` from ``git push --porcelain`` output, if reported."""
+    for line in (stdout or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[1].endswith(":" + ref):
+            return parts[0][:1], parts[2].strip()
+    return None
+
+
+def _lost_race(summary: str) -> bool:
+    """Whether a rejected ref's porcelain `summary` (``[rejected] (stale info)``) means the remote
+    moved under the lease (:data:`_LOST_RACE_REASONS`), as opposed to any other refusal."""
+    for tag, reasons in _LOST_RACE_REASONS.items():
+        if summary.startswith(tag):
+            return any(all(part in summary for part in reason) for reason in reasons)
+    return False
+
+
+def shared_push(cfg, entry, sha: str, expected: str) -> SharedPush:
+    """Publish `sha` as the integration branch under a lease (bh-4nozqp)::
+
+        git push --porcelain --force-with-lease=refs/heads/<b>:<expected> \
+            <remote> <sha>:refs/heads/<b>
+
+    The lease is the compare-and-swap that serializes frames: the update lands only while the
+    remote still points at `expected`, the tip this frame fetched and merged onto. The refspec
+    carries no ``+``, and `sha` must descend from `expected`, so this never rewrites a pushed tip.
+    The verdict is read from git's per-ref porcelain status: a lost race is
+    :data:`SHARED_STALE`, any other rejection :data:`SHARED_REFUSED`, no verdict
+    :data:`SHARED_UNREACHABLE`. Never retries; the caller owns the retry budget."""
+    branch = config.integration_branch(cfg, entry)
+    remote = shared_remote(cfg, entry)
+    refusal = shared_remote_refusal(remote)
+    if refusal:
+        return SharedPush(SHARED_REFUSED, remote, refusal)
+    main = registry.hive_dir(entry)
+    ref = f"refs/heads/{branch}"
+    descends = _run_git(
+        ["git", "-C", str(main), "merge-base", "--is-ancestor", expected, sha],
+        check=False,
+        capture=True,
+    )
+    if not expected or descends.returncode != 0:
+        return SharedPush(
+            SHARED_REFUSED,
+            remote,
+            f"{sha[:12]} does not descend from the leased tip {expected[:12]}",
+        )
+    res = _run_git(
+        [
+            "git",
+            "-C",
+            str(main),
+            "push",
+            "--porcelain",
+            f"--force-with-lease={ref}:{expected}",
+            remote,
+            f"{sha}:{ref}",
+        ],
+        check=False,
+        capture=True,
+    )
+    verdict = _push_verdict(res.stdout or "", ref)
+    lines = [ln.strip() for ln in ((res.stderr or "") + "\n" + (res.stdout or "")).splitlines()]
+    detail = next((ln for ln in reversed(lines) if ln), f"exit {res.returncode}")
+    if verdict is None:
+        return SharedPush(SHARED_UNREACHABLE, remote, detail)
+    flag, summary = verdict
+    if flag == "!":
+        status = SHARED_STALE if _lost_race(summary) else SHARED_REFUSED
+        return SharedPush(status, remote, summary or detail)
+    if res.returncode == 0 and flag in (" ", "*", "="):
+        return SharedPush(SHARED_PUSHED, remote, summary)
+    return SharedPush(SHARED_UNREACHABLE, remote, summary or detail)
+
+
+def shared_remote_ref(cfg, entry) -> str:
+    """Fetch ``origin/<integration_branch>`` and return that remote-tracking ref (bh-fk2xdd).
+
+    A shared-integration frame never forks from a stale local ``main``: provisioning uses the
+    freshly fetched origin tip. A failed fetch REFUSES provisioning (exit 1) — unlike
+    :func:`pr_base_ref`'s external-hive fallback there is no degraded local base to fall back on,
+    because a stale base is exactly what shared mode exists to prevent."""
+    fetched = shared_fetch(cfg, entry)
+    if not fetched.ok:
+        branch = config.integration_branch(cfg, entry)
+        typer.echo(
+            f"✗ shared integration: fetching {fetched.ref} failed, so no worktree was "
+            f"provisioned (it would start from a stale local {branch})"
+            + (f":\n  {fetched.detail}" if fetched.detail else ""),
+            err=True,
+        )
+        raise typer.Exit(1)
+    return fetched.ref
+
+
+def measuring_base(
+    cfg,
+    entry,
+    bead: str,
+    bead_data: dict | None = None,
+    *,
+    fetch: bool = False,
+    strict: bool = False,
+    fork_of: str = "",
+) -> str:
+    """The ref a bead is MEASURED against (bh-vx6qni.3): ``integration_base``, except that a
+    shared-integration hive whose bead forks from the integration branch itself measures against
+    the remote-tracking ``<remote>/<b>`` instead of local ``<b>``, which lags whenever other
+    frames push. The merge-base with the remote-tracking ref is the bead's real fork point (the
+    shared claim forked it from that ref, and tracking refs only move forward), so ``base..bead``
+    holds only the bead's own commits. A nested container base is a local branch and is returned
+    unchanged, as is everything in local mode (same mode predicate as provisioning; an
+    unresolvable mode fails closed to local), unless ``fork_of`` narrows it as below.
+
+    ``fetch`` refreshes the tracking ref first (submit); a failed fetch keeps the existing ref
+    with a one-line note. Read verbs leave it False. When the tracking ref is absent, ``strict``
+    (submit) refuses with the fix; otherwise local ``<b>`` is used with a one-line warning.
+    ``fork_of`` (a branch or sha) narrows the answer, in every mode, to the merge-base of the
+    measured ref and that rev: the bead's own fork point, for tree-diffing callers (selective
+    validation) that must not see commits other beads landed or other frames pushed after the
+    bead forked. Against the moving tip those commits appear, reversed, in the bead's own
+    receipt and invalidate keys its change never touched (bh-fectxl); a key's result at the fork
+    tree is the head's result whenever the bead's own paths leave that key unaffected."""
+    integration = config.integration_branch(cfg, entry)
+    base = (
+        integration_base(entry, bead, integration)
+        if bead_data is None
+        else integration_base(entry, bead, integration, bead_data)
+    )
+    if base != integration or not shared_integration_active(cfg, entry):
+        return (base_of(entry, fork_of, base) or base) if fork_of else base
+    remote = shared_remote(cfg, entry)
+    ref = f"{remote}/{integration}"
+    if shared_remote_refusal(remote):
+        return base  # upstream is pull-only: no shared tracking ref exists for it
+    if fetch:
+        fetched = shared_fetch(cfg, entry)
+        if not fetched.ok:
+            typer.echo(
+                f"· {ref} not refreshed (fetch failed); measuring against the existing "
+                f"remote-tracking ref" + (f": {fetched.detail}" if fetched.detail else ""),
+                err=True,
+            )
+    if worktree_merge._ref_sha(registry.hive_dir(entry), f"refs/remotes/{ref}"):
+        return (base_of(entry, fork_of, ref) or ref) if fork_of else ref
+    if strict:
+        typer.echo(
+            f"✗ shared integration: {ref} is absent, so {bead} cannot be measured and nothing "
+            f"was submitted; run `git fetch {remote} +refs/heads/{integration}:"
+            f"refs/remotes/{ref}` in the hive clone",
+            err=True,
+        )
+        raise typer.Exit(1)
+    typer.echo(f"⚠ {ref} is absent; measuring against local {integration} instead", err=True)
+    return base
 
 
 def _refuse_if_codex_unreachable(cfg, entry, main: Path, target: Path) -> None:
@@ -996,7 +1276,45 @@ def ensure(cfg, hive, bead="", branch="", base_bead="", kind=""):
     return entry, target, br
 
 
-def refresh_container(entry, branch: str, upstream: str) -> None:
+#: What one container refresh did (bh-d7bncq). ``refreshed`` wrote (or fast-forwarded) the
+#: canonical refresh; ``up-to-date`` found nothing to merge; every other status left the container
+#: exactly where it was: ``diverged`` (local upstream behind/diverged from its tracking ref),
+#: ``not-checked-out`` (no seat holds the branch), ``dirty`` (the seat has local changes) and
+#: ``conflict`` (the merge conflicted on ``conflicts`` and was aborted, seat left clean).
+REFRESH_APPLIED = ("refreshed", "up-to-date")
+
+
+@dataclass(frozen=True)
+class ContainerRefresh:
+    """The outcome of :func:`refresh_container`; ``detail`` is the one-line reason it stopped."""
+
+    status: str
+    behind: int = 0
+    merge_ref: str = ""
+    workdir: Path | None = None
+    conflicts: tuple[str, ...] = ()
+    detail: str = ""
+
+
+def refresh_subject(branch: str, upstream: str) -> str:
+    """The lifecycle-owned refresh bubble subject finish's spine audit recognises.
+
+    Explicit conventional subject (bh-cgxc): a bare `git merge --no-edit` writes git's default
+    "Merge branch …" subject, which a commitizen commit-msg hook rejects on hook-enforcing hives.
+    `chore(merge)` keeps this a no-version-bump merge, mirroring the landing-bubble subjects."""
+    return f"chore(merge): refresh {branch} from {upstream}"
+
+
+def refresh_verb(branch: str) -> str:
+    """The `bh work refresh <epic>` next step for container `branch` (bh-d7bncq)."""
+    prefix = f"{_BEAD_PREFIX}epic/"
+    epic = branch[len(prefix) :] if branch.startswith(prefix) else branch
+    return f"`{config.BINARY_ALIAS} work refresh {epic}`"
+
+
+def refresh_container(
+    entry, branch: str, upstream: str, source: str = "", *, warn: bool = True
+) -> ContainerRefresh:
     """Refresh a container branch from `upstream` (its own integration base, e.g. `main`) so a
     child provisioned mid-molecule forks from CURRENT upstream work, not the container's stale
     open-time base (: the container opens on the FIRST child dispatch and was
@@ -1004,15 +1322,33 @@ def refresh_container(entry, branch: str, upstream: str) -> None:
     seat worktree holding the branch: `git merge` fast-forwards a strictly-behind container and
     otherwise records a merge commit ON THE CONTAINER — fine, since submit's history rules judge
     `base..child` only. NEVER blocks dispatch: a dirty seat or a conflicting merge warns loudly
-    (merge aborted, seat left clean) and provisioning proceeds from the stale base."""
+    (merge aborted, seat left clean) and provisioning proceeds from the stale base.
+
+    `source` (bh-fk2xdd, shared integration): the ref actually merged — the freshly fetched
+    `origin/<upstream>` — while `upstream` still names the refresh in its lifecycle-owned subject
+    (`chore(merge): refresh <branch> from <upstream>`). The local-vs-tracking divergence check is
+    skipped: the source is the fetched remote tip itself, not a local branch.
+
+    Returns a :class:`ContainerRefresh`. `warn=False` (the explicit `bh work refresh` verb,
+    bh-d7bncq) suppresses the dispatch-time warnings so the caller can refuse instead; the
+    refresh itself is the same code path either way."""
+
+    def stopped(status: str, detail: str, advice: str = "", **extra) -> ContainerRefresh:
+        if warn:
+            typer.echo(f"WARNING: {detail}{advice}", err=True)
+        return ContainerRefresh(status, merge_ref=merge_ref, detail=detail, **extra)
+
+    proceed = " — provisioning from the stale base"
+
     main = registry.hive_dir(entry)
+    merge_ref = source or upstream
     tracking = _run_git(
         ["git", "-C", str(main), "rev-parse", "--abbrev-ref", f"{upstream}@{{upstream}}"],
         check=False,
         capture=True,
     )
     tracking_ref = (tracking.stdout or "").strip() if tracking.returncode == 0 else ""
-    if tracking_ref:
+    if tracking_ref and not source:
         local = _run_git(["git", "-C", str(main), "rev-parse", upstream], check=False, capture=True)
         tracked = _run_git(
             ["git", "-C", str(main), "rev-parse", tracking_ref], check=False, capture=True
@@ -1036,34 +1372,37 @@ def refresh_container(entry, branch: str, upstream: str) -> None:
                 == 0
             )
             if not ahead:
-                typer.echo(
-                    f"WARNING: refusing refresh of {branch} from {upstream}: local {upstream} "
+                return stopped(
+                    "diverged",
+                    f"refusing refresh of {branch} from {upstream}: local {upstream} "
                     f"diverges from remote-tracking ref {tracking_ref}",
-                    err=True,
                 )
-                return
     res = _run_git(
-        ["git", "-C", str(main), "rev-list", "--count", f"{branch}..{upstream}"],
+        ["git", "-C", str(main), "rev-list", "--count", f"{branch}..{merge_ref}"],
         check=False,
         capture=True,
     )
     behind = int((res.stdout or "0").strip() or "0") if res.returncode == 0 else 0
     if behind == 0:
-        return  # container already contains upstream's tip (or the range is unresolvable)
-    stale = f"WARNING: container {branch} is {behind} commit(s) behind {upstream}"
+        # container already contains upstream's tip (or the range is unresolvable)
+        return ContainerRefresh("up-to-date", merge_ref=merge_ref)
+    stale = f"container {branch} is {behind} commit(s) behind {merge_ref}"
     workdir = clone_for_branch(entry, branch)
     if current_branch(workdir) != branch:
-        typer.echo(f"{stale} and checked out nowhere — provisioning from the stale base", err=True)
-        return
-    if not is_clean(workdir):
-        typer.echo(
-            f"{stale} but its seat worktree is dirty — provisioning from the stale base", err=True
+        return stopped(
+            "not-checked-out",
+            f"{stale} and checked out nowhere",
+            proceed,
+            behind=behind,
         )
-        return
-    # Explicit conventional subject (bh-cgxc): a bare `git merge --no-edit` writes git's default
-    # "Merge branch …" subject, which a commitizen commit-msg hook rejects on hook-enforcing hives.
-    # `chore(merge)` keeps this a no-version-bump merge, mirroring the landing-bubble subjects.
-    refresh_subject = f"chore(merge): refresh {branch} from {upstream}"
+    if not is_clean(workdir):
+        return stopped(
+            "dirty",
+            f"{stale} but its seat worktree is dirty",
+            proceed,
+            behind=behind,
+            workdir=workdir,
+        )
     merged = _run_git(
         [
             "git",
@@ -1073,23 +1412,112 @@ def refresh_container(entry, branch: str, upstream: str) -> None:
             "rerere.enabled=false",
             "merge",
             "-m",
-            refresh_subject,
-            upstream,
+            refresh_subject(branch, upstream),
+            merge_ref,
         ],
         check=False,
         capture=True,
     )
     if merged.returncode != 0:
-        _run_git(["git", "-C", str(workdir), "merge", "--abort"], check=False, capture=True)
-        typer.echo(
-            f"{stale} and merging it CONFLICTS — provisioning from the stale base; "
-            "resolve the conflicting paths through a reviewed child or an upstream forward fix, "
-            "then rerun `bh work assign` / `bh work claim`; do not merge upstream into the "
-            "container by hand",
-            err=True,
+        unmerged = _run_git(
+            ["git", "-C", str(workdir), "diff", "--name-only", "--diff-filter=U"],
+            check=False,
+            capture=True,
         )
-        return
+        conflicts = tuple(
+            line.strip() for line in (unmerged.stdout or "").splitlines() if line.strip()
+        )
+        _run_git(["git", "-C", str(workdir), "merge", "--abort"], check=False, capture=True)
+        paths = f" ({', '.join(conflicts)})" if conflicts else ""
+        return stopped(
+            "conflict",
+            f"{stale} and merging it CONFLICTS{paths}",
+            f"{proceed}; resolve the conflicting paths through a reviewed child or an upstream "
+            f"forward fix, then run {refresh_verb(branch)} (or rerun `bh work assign` / "
+            "`bh work claim`); do not merge upstream into the container by hand",
+            behind=behind,
+            workdir=workdir,
+            conflicts=conflicts,
+        )
     typer.echo(f"✓ refreshed container {branch} from {upstream} ({behind} commit(s))")
+    return ContainerRefresh("refreshed", behind=behind, merge_ref=merge_ref, workdir=workdir)
+
+
+def _signs_commits(workdir) -> bool:
+    """Whether the effective git config of `workdir` sets commit.gpgsign (worktree-scoped agent
+    signing included); `git config --type=bool` normalises yes/on/1 to `true`."""
+    res = _run_git(
+        ["git", "-C", str(workdir), "config", "--type=bool", "--get", "commit.gpgsign"],
+        check=False,
+        capture=True,
+    )
+    return res.returncode == 0 and (res.stdout or "").strip() == "true"
+
+
+def record_absorbed_refresh(entry, branch: str, upstream: str, merge_ref: str) -> str:
+    """Write the canonical refresh bubble for a container that ALREADY contains `merge_ref`'s tip
+    through a reviewed child's merge (bh-d7bncq decision (a), the bh-aeyuyi shape).
+
+    `git merge` is a no-op there, so the bubble is built directly: first parent = the current
+    container tip, second parent = the upstream tip, tree = the container tip's own tree. It
+    therefore introduces no content and asserts only what the graph already proves (the
+    upstream tip is reachable from the container). Refuses, writing nothing, unless the seat
+    holds `branch`, is clean, and `merge_ref` really is an ancestor of the tip. Returns the new
+    commit sha; raises :class:`ValueError` with the reason on refusal."""
+    workdir = clone_for_branch(entry, branch)
+    if current_branch(workdir) != branch:
+        raise ValueError(f"container {branch} is checked out nowhere")
+    if not is_clean(workdir):
+        raise ValueError(f"the seat worktree {workdir} holding {branch} is dirty")
+
+    def rev(ref: str) -> str:
+        res = _run_git(
+            ["git", "-C", str(workdir), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            check=False,
+            capture=True,
+        )
+        return (res.stdout or "").strip() if res.returncode == 0 else ""
+
+    tip, upstream_tip = rev(branch), rev(merge_ref)
+    if not tip or not upstream_tip:
+        raise ValueError(f"cannot resolve {branch} or {merge_ref}")
+    contained = _run_git(
+        ["git", "-C", str(workdir), "merge-base", "--is-ancestor", upstream_tip, tip],
+        check=False,
+        capture=True,
+    )
+    if contained.returncode != 0:
+        raise ValueError(f"{branch} does not contain {merge_ref}; run the merging refresh instead")
+    # `git commit-tree` ignores commit.gpgsign (git 2.9.1+) while the merging refresh's
+    # `git merge` honours it, so pass `-S` explicitly to sign this bubble exactly when the seat's
+    # config signs every other refresh bubble (agent SSH signing).
+    made = _run_git(
+        [
+            "git",
+            "-C",
+            str(workdir),
+            "commit-tree",
+            *(["-S"] if _signs_commits(workdir) else []),
+            f"{tip}^{{tree}}",
+            "-p",
+            tip,
+            "-p",
+            upstream_tip,
+            "-m",
+            refresh_subject(branch, upstream),
+        ],
+        check=False,
+        capture=True,
+    )
+    bubble = (made.stdout or "").strip()
+    if made.returncode != 0 or not bubble:
+        raise ValueError(f"git commit-tree failed: {(made.stderr or '').strip()}")
+    moved = _run_git(
+        ["git", "-C", str(workdir), "merge", "--ff-only", "-q", bubble], check=False, capture=True
+    )
+    if moved.returncode != 0:
+        raise ValueError(f"could not fast-forward {branch}: {(moved.stderr or '').strip()}")
+    return bubble
 
 
 def history(entry, branch, base, first_parent=False):

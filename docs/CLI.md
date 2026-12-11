@@ -118,6 +118,12 @@ bh label validate|sync|report|allowed|docs   registry ops (LABELS.md)
 bh backfill complexity|export|inspect|verify|apply   BeadLog backfill passes, archives and
                               plan apply (BACKFILL.md); backfill-complexity is the flat alias
 bh hq init|bd|intake          Factory HQ store + cross-hive views (HUB.md)
+bh hq why <hive>              which layer refused a write and the one command that fixes it (HQ.md)
+bh hq placement show|seed|place|release|check|policy
+                              the director placement CAS over a hive's placement row; dry
+                              run unless --confirm (design/hq-placement-runbook.md). Under
+                              the open/trusted trust profiles a frame self-places with
+                              `bh host lease adopt <hive>` instead (HQ.md#self-placement)
 bh hq publish-registration [--dry-run]
                               publish ONLY this host's registration to HQ (the fix
                               for an adopt refused bound_registration_required); no
@@ -133,6 +139,36 @@ bh host release-check <version|digest> [--digest D] [--json]
                               read-only: would this frame's grant admit that release; exit
                               0 admitted, 1 refused, 2 usage, 3 undetermined
                               (FRAME-FLEET-MEMBERSHIP.md#ask-before-switching-bh-host-release-check)
+bh host runtime stage <version> [--extra E]... [--wheel W] [--json]
+                              build $BH_HOME/releases/<version> in place with uv, verify it
+                              against the catalog and seal it; exit 0 staged (or already
+                              staged), 1 refused (HOST-RUNTIME.md#operator-verbs)
+bh host runtime status|switch <version>|confirm|rollback|prune
+                              thin wrappers over $BH_HOME/launcher/bh-host-launch: the
+                              release pointer's own --json and exit codes pass through
+                              (0 done, 1 refused, 3 conflict, 4 rollback refused, 5 frame
+                              host, 74 file error). The host daemon's health gate confirms,
+                              holds or rolls back an unconfirmed switch on its own through
+                              the same subcommands (HOST-RUNTIME.md#the-health-gate)
+bh host runtime launcher-restore [--json]
+                              put launcher/bh-host-launch.previous back as the launcher and
+                              record the switch's nonce in launcher/promoted (Python, for a
+                              launcher that cannot start); exit 0 restored, 1 refused
+                              (HOST-RUNTIME.md#the-launcher)
+bh host runtime adopt [--allow-unverified-launcher] [--wheel W] [--json]
+                              move this host onto the release pointer: current (staging the
+                              running version if needed), the launcher, <bin> and
+                              ~/.local/bin links, and the daemon unit run by the launcher with
+                              Restart=always / KeepAlive: true; idempotent (repairs a unit an
+                              older bh overwrote); a frame refuses until per-artifact catalog
+                              rows exist; every re-run counts as a repair and reloads and
+                              restarts the daemon; exit 0 adopted, 1 refused
+                              (HOST-RUNTIME.md#adoption)
+bh host runtime unadopt [--force] [--json]
+                              restore the pre-adopt daemon unit and links exactly; refuses,
+                              naming them, when the pre-adopt unit's program or a link target
+                              is gone (--force restores anyway); keeps current, releases/ and
+                              launcher/; exit 0 done, 1 refused
 bh sync                       build/refresh the hub, the cross-hive aggregate (HUB.md)
 bh role [name]                launch claude in a seat role
 bh report <hive> <title>      file intake into a hive we own (REPORT-CHANNEL.md)
@@ -149,7 +185,9 @@ bh setup check|show           post-install dependency gate (`check --json` for t
 bh setup guide [--wizard]     export the bundled setup Guide to ~/.beadhive/guides/setup/
                               and hand it to your harness — or walk it here
 bh setup toolchain            install the pinned toolchain (bd/dolt/gh/git-workspace) via nix
-bh config path|show|init|get|set|unset   config management (CONFIGURATION.md)
+bh config path|show|init|get|set|unset   config management (CONFIGURATION.md); host-scope
+                              set/unset refuse while a release switch is pending or held
+                              (HOST-RUNTIME.md#the-config-freeze)
 bh mcp serve|install          FastMCP server (MCP.md)
 bh plugin git-workspace|orca|observaloop …   external-tool integrations (INTEGRATIONS.md)
 
@@ -224,3 +262,29 @@ Canonical verb vocabulary is reused everywhere (`add` / `rm` / `list` / `show` /
 Single-target runs propagate the child command's exit code. Multiplexed (`-a`) runs continue
 past failures, print an `N ok / M failed / K skipped` summary, and exit non-zero if any
 target failed. `bh label validate` exits non-zero on violations unless `--advisory`.
+
+### `bh config validate`
+
+Scripted callers (the host launcher checking a config before a rollback) distinguish a bad config
+from an unreachable one by exit code:
+
+| Exit | Meaning |
+|---|---|
+| 0 | the config loaded and passes the schema (warnings alone still exit 0) |
+| 1 | schema refusal only: the config was read and its content is refused (any error-level problem), on every route (file, Git, SQL, api) |
+| 75 | inconclusive, nothing validated: the config could not be loaded (HQ or SQL config outage or verification refusal, I/O error) or no config file exists |
+| 70 | inconclusive: an unexpected internal error |
+
+A missing config file is 75, not 1: there is no config to refuse, and the caller must not read it
+as a verdict on a config it never saw. Messages on 70/75 never include values or exception text.
+Other commands keep their existing exit codes.
+
+A fleet-layer schema refusal is exit 1 on every route. On the SQL route this includes content
+verdicts on the committed documents: schema, syntax, host-only values, and secrets or credential
+URIs in committed config, and a document path this release does not recognize (the allow-list is
+release-dependent). Storage and integrity refusals of the SQL reader (rollback, fork, digest or
+witness mismatch, identity or version disagreement, size bound, duplicate or wrong-typed documents,
+empty sets) say nothing about the config's content and are 75, as are trust refusals of the api
+route. The 70/75 message names the failing layer and the exception class, plus an errno name for
+an I/O error or the allow-listed refusal code for a refused call, for example
+`(HQ plane: HqPlaneRefused: authority_unbound)`.

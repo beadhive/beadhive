@@ -1,16 +1,22 @@
-"""A frame rebind renames the frame's SQL principal; it must never orphan the frame (bh-vjfwrc).
+"""What a frame rebind does to the frame's SQL principal (bh-vjfwrc, bh-fkuzyn).
 
 ``sql_principal`` hashes ``config_revision`` and ``bh hq authority rebind --frame`` moves it, so
-the frame's principal changes. hq-service with bh-hq-c9s (d32e510) carries the frame's registry
-route to the new principal and lists it as ``routes_carried``; an older one leaves the route
-under the old name (every renewal and registration then ``unprovisioned_principal``). bh shows
-``principal_before`` / ``principal_after`` on ``--plan``, asks for the Gateway re-point, and
-refuses the apply against a service that does not carry routes.
+the name the grant derives changes. Three hq-service shapes:
 
-Two layers: the hq-service corpus cases (copied from d32e510) through the real adapter, and an
-end-to-end run on ``hq.route: api`` against the in-process fake, whose ``frame_rebind`` mode
-applies the rebind to its authority state as the service does (``"carry"``) or as v0.1.7 did
-(``"orphan"``). No network, no SQL, no wall clock.
+* v0.1.9 (bh-hq-2n6v) keeps the principal the incarnation was registered under and lists it as
+  ``principals_kept``: bh neither refuses nor asks for a Gateway re-point, and its frames take
+  the principal from ``GET /eligibility`` (bh-fkuzyn).
+* v0.1.8 (bh-hq-c9s, d32e510) carries the frame's registry route to the new principal and lists
+  it as ``routes_carried``: bh shows ``principal_before`` / ``principal_after`` on ``--plan`` and
+  asks for the Gateway re-point.
+* older ones leave the route under the old name (every renewal and registration then
+  ``unprovisioned_principal``): bh refuses the apply.
+
+Two layers: the hq-service corpus cases (v0.1.8's copied from d32e510, v0.1.9's from 42b670f)
+through the real adapter, and an end-to-end run on ``hq.route: api`` against the in-process
+fake, whose ``frame_rebind`` mode applies the rebind to its authority state as v0.1.9
+(``"keep"``), v0.1.8 (``"carry"``) or v0.1.7 (``"orphan"``) did. No network, no SQL, no wall
+clock.
 """
 
 # ruff: noqa: F811 — the join fixtures are imported by name and requested as arguments
@@ -48,6 +54,7 @@ from typer.testing import CliRunner
 
 from beadhive import fleet_roster as roster
 from beadhive import hq_authority_enforce, hq_control_plane
+from beadhive import hq_rebind_principal as rebind_principal
 from beadhive.cli import app
 from beadhive.hq_port import HqRefused
 from beadhive.hq_rebind_principal import principal_of
@@ -425,4 +432,249 @@ def test_rerunning_the_frame_rebind_repairs_a_frame_an_old_service_orphaned(
     assert service.principals.keys() == {after}
     anchor, renewed = _renew(service, monkeypatch)
     assert anchor.principal == after and renewed.outcome == "accepted"
+    assert tripwires == []
+
+
+# -- hq-service v0.1.9: the principal is kept (bh-hq-2n6v, bh-fkuzyn) -------------------------
+
+
+def test_v0_1_9_plan_keeps_the_principal_and_advises_no_gateway_repoint(monkeypatch):
+    fake = _corpus_service("rebind-frame-keeps-principal")
+    planned = _plane(fake, monkeypatch).rebind_plan(frame="frame-a")
+    assert planned["keeps_principals"] is True and planned["principal_changes"] is False
+    assert (planned["principal_before"], planned["principal_after"]) == (BEFORE, BEFORE)
+    assert planned["principals_kept"] == [{"slot": "active", "epoch": 3, "principal": BEFORE}]
+    assert planned["apply_refused"] is None and planned["gateway_binding"] is None
+    assert planned["carries_routes"] is False and planned["routes_carried"] is None
+    # The rebound grant derives AFTER; frames before bh-fkuzyn would re-derive it.
+    assert planned["derived_moves"] == [
+        {"slot": "active", "principal": BEFORE, "derived_principal": AFTER}
+    ]
+    notes = rebind_principal.plan_notes(planned)
+    assert "keeps the frame's SQL principal" in notes[0] and "stays as it is" in notes[0]
+    assert "bh 0.44.2 or later (bh-fkuzyn)" in notes[1] and f"{BEFORE} -> {AFTER}" in notes[1]
+    assert not any("re-point" in line for line in notes)
+    assert _posts(fake) == ["/authority/rebind/plan"]
+
+
+def test_v0_1_9_apply_is_not_refused(monkeypatch):
+    fake = _corpus_service("rebind-frame-keeps-principal")
+    plane = _plane(fake, monkeypatch)
+    assert plane.renew(expected=fake.head, operator_key="", frame="frame-a") == fake.head
+    assert _posts(fake) == ["/authority/rebind/plan", "/authority/rebind/apply"]
+    applied = plane.last_frame_rebind
+    assert applied["keeps_principals"] is True and applied["principal_changes"] is False
+    lines = rebind_principal.applied_notes("frame-a", applied)
+    assert len(lines) == 1 and "unprovisioned_principal" in lines[0]
+    assert "Gateway" not in lines[0]
+
+
+def test_v0_1_9_keeps_a_candidates_registered_principal(monkeypatch):
+    fake = _corpus_service("rebind-frame-candidate-keeps-principal")
+    planned = _plane(fake, monkeypatch).rebind_plan(frame="frame-b")
+    kept = "frame_4a9a5a3432f352d9d64a"
+    assert planned["principal_slots"] == [
+        {"slot": "candidate", "principal_before": kept, "principal_after": kept, "changes": False}
+    ]
+    assert planned["apply_refused"] is None and planned["gateway_binding"] is None
+
+
+def test_v0_1_9_keeps_a_principal_v0_1_8_already_carried(monkeypatch):
+    """A route v0.1.8 carried to the cfg-2 name stays there when v0.1.9 rebinds to cfg-3."""
+    fake = _corpus_service("rebind-frame-keeps-carried-principal")
+    planned = _plane(fake, monkeypatch).rebind_plan(frame="frame-a")
+    assert (planned["principal_before"], planned["principal_after"]) == (AFTER, AFTER)
+    assert planned["apply_refused"] is None and planned["gateway_binding"] is None
+    (move,) = planned["derived_moves"]
+    assert move["principal"] == AFTER and move["derived_principal"] not in (BEFORE, AFTER)
+
+
+# -- plan_change over the three summary shapes (pure) -----------------------------------------
+
+
+def _plan(summary: dict, *, candidate: dict | None = None) -> dict:
+    case = _corpus("rebind-frame-keeps-principal")
+    record = json.loads(json.dumps(case["plan"]["expect"]["record"]))
+    if candidate is not None:
+        record["state"]["frames"]["frame-a"]["candidate"] = candidate
+    return {"record": record, "summary": summary}
+
+
+V017 = {"config_revision_before": "cfg-1", "config_revision_after": "cfg-2"}
+V018 = {
+    **V017,
+    "routes_carried": [
+        {"slot": "active", "epoch": 3, "principal_before": BEFORE, "principal_after": AFTER}
+    ],
+}
+V019 = {**V017, "principals_kept": [{"slot": "active", "epoch": 3, "principal": BEFORE}]}
+
+
+def test_v0_1_7_summary_is_refused_and_names_v0_1_9():
+    change = rebind_principal.plan_change(_plan(V017), "frame-a")
+    assert change["principal_changes"] is True and change["keeps_principals"] is False
+    refused = change["apply_refused"]
+    assert "neither principals_kept nor routes_carried" in refused
+    assert "predates hq-service v0.1.8 (bh-hq-c9s)" in refused
+    assert "Upgrade hq-service to v0.1.9 or later (bh-hq-2n6v" in refused
+    assert "no Gateway binding changes" in refused and "bh 0.44.2 or later" in refused
+    assert "Upgrade hq-service to v0.1.8" not in refused
+    assert change["gateway_binding"] is None
+
+
+def test_v0_1_8_summary_still_carries_and_asks_for_the_gateway_repoint():
+    change = rebind_principal.plan_change(_plan(V018), "frame-a")
+    assert change["principal_changes"] is True and change["carries_routes"] is True
+    assert change["keeps_principals"] is False and change["apply_refused"] is None
+    assert (
+        f"re-point the frame's Gateway binding (hq-authn.json) to {AFTER}"
+        in (change["gateway_binding"])
+    )
+    assert "v0.1.9, bh-hq-2n6v, keeps the principal" in change["gateway_binding"]
+    (line,) = rebind_principal.applied_notes("frame-a", change)
+    assert "Re-point the frame's Gateway binding" in line
+
+
+def test_principals_kept_wins_when_both_fields_are_present():
+    change = rebind_principal.plan_change(_plan({**V018, **V019}), "frame-a")
+    assert change["keeps_principals"] is True and change["principal_changes"] is False
+    assert change["gateway_binding"] is None and change["apply_refused"] is None
+
+
+def test_an_empty_principals_kept_list_is_a_v0_1_9_plan():
+    """No slot routed yet (a frame not yet registered): it is minted under the rebound grant."""
+    change = rebind_principal.plan_change(_plan({**V017, "principals_kept": []}), "frame-a")
+    assert change["keeps_principals"] is True and change["apply_refused"] is None
+    assert change["principal_slots"] == [
+        {"slot": "active", "principal_before": None, "principal_after": AFTER, "changes": False}
+    ]
+    assert change["derived_moves"] == []
+    assert rebind_principal.applied_notes("frame-a", change) == []
+    assert "no slot is registered yet" in rebind_principal.kept_notes("frame-a", change)[0]
+
+
+def test_an_unrouted_candidate_beside_a_kept_active_is_not_refused():
+    """Against v0.1.8-and-older bh over-refuses an unrouted candidate; v0.1.9 says what it keeps,
+    so the candidate is simply minted under the grant it registers with."""
+    case = _corpus("rebind-frame-keeps-principal")
+    active = case["plan"]["expect"]["record"]["state"]["frames"]["frame-a"]["active"]
+    candidate = json.loads(json.dumps(active))
+    candidate["authority"].update(holder_identity="host-c", instance_ref="inst-host-c")
+    change = rebind_principal.plan_change(_plan(V019, candidate=candidate), "frame-a")
+    assert [entry["slot"] for entry in change["principal_slots"]] == ["active", "candidate"]
+    assert change["principal_slots"][1]["principal_before"] is None
+    assert change["principal_slots"][1]["principal_after"] == principal_of(candidate["authority"])
+    assert change["apply_refused"] is None and change["gateway_binding"] is None
+
+
+def test_a_kept_principal_of_another_epoch_is_refused():
+    summary = {**V017, "principals_kept": [{"slot": "active", "epoch": 2, "principal": BEFORE}]}
+    change = rebind_principal.plan_change(_plan(summary), "frame-a")
+    assert "epoch 2" in change["apply_refused"] and "epoch 3" in change["apply_refused"]
+    assert change["gateway_binding"] is None
+
+
+def test_a_rebind_that_moves_no_derived_name_needs_no_frame_client_note():
+    summary = {**V017, "principals_kept": [{"slot": "active", "epoch": 3, "principal": AFTER}]}
+    change = rebind_principal.plan_change(_plan(summary), "frame-a")
+    assert change["derived_moves"] == []
+    assert rebind_principal.applied_notes("frame-a", change) == []
+    assert len(rebind_principal.kept_notes("frame-a", change)) == 1
+
+
+@pytest.mark.parametrize("route", ["api", "sql"])
+def test_the_caveat_no_longer_says_every_frame_rebind_needs_a_gateway_repoint(route):
+    text = rebind_principal.caveat(route)
+    assert "renames the frame's SQL principal" not in text
+    assert "v0.1.9 or later (bh-hq-2n6v) keeps the frame's principal" in text
+    assert "no Gateway binding change" in text and "bh 0.44.2 or later (bh-fkuzyn)" in text
+    assert "v0.1.8 (bh-hq-c9s) renames it" in text
+    assert "until bh-fkuzyn" not in text
+
+
+def test_the_sql_refusal_is_bhs_own_code():
+    moves = [{"slot": "active", "principal_before": BEFORE, "principal_after": AFTER}]
+    text = rebind_principal.sql_refusal("frame-a", moves)
+    assert text.startswith("rebind_changes_derived_principal: rebind --frame frame-a")
+    assert rebind_principal.ORPHAN_CODE not in text
+    assert f"active {BEFORE} -> {AFTER}" in text and "BH_HQ_REBIND_SQL_ONLY_FLEET=1" in text
+    assert "only against hq-service v0.1.9 or later" in text
+
+
+# -- end to end on hq.route: api against a v0.1.9 service --------------------------------------
+
+
+def _registered_eligibility(service: FakeHqService) -> dict:
+    """``GET /eligibility/{frame}`` as hq-service v0.1.9 reads it: the principal is the
+    registered one (found by frame, holder, instance and epoch), the derived one only when the
+    registry has no such row; the route names its instance."""
+    active = service.authority_state["frames"][FRAME]["active"]
+    authority = active["authority"]
+    incarnation = (FRAME, authority["holder_identity"], authority["instance_ref"])
+    registered = [
+        name
+        for name, held in service.principals.items()
+        if (held.frame_id, held.holder, held.instance) == incarnation
+        and held.epoch == authority["epoch"]
+    ]
+    principal = registered[0] if len(registered) == 1 else principal_of(authority)
+    return {
+        "head": service.head,
+        "config_head": service.config_head,
+        "frame_id": FRAME,
+        "active": active,
+        "principal": principal,
+        "epoch": authority["epoch"],
+        "route": (
+            {
+                "carrier": "service",
+                "signer_fingerprint": authority["key_fingerprint"],
+                "instance_ref": authority["instance_ref"],
+            }
+            if len(registered) == 1
+            else None
+        ),
+        "liveness": None,
+        "release": None,
+    }
+
+
+def test_rebind_frame_on_v0_1_9_keeps_the_principal_and_the_frame_renews_under_it(
+    service, joined, tripwires, monkeypatch
+):
+    before, derived_after = joined
+    service.frame_rebind = "keep"
+    service.reads[f"/eligibility/{FRAME}"] = lambda: _registered_eligibility(service)
+
+    plan = _rebind(service, "--plan")
+    assert plan.exit_code == 0, plan.output
+    shown = _result(plan.stdout)
+    assert (shown["principal_before"], shown["principal_after"]) == (before, before)
+    assert shown["principals_kept"] == [{"slot": "active", "epoch": 0, "principal": before}]
+    assert shown["apply_refused"] is None and shown["gateway_binding"] is None
+    assert "keeps the frame's SQL principal" in plan.output
+    assert "re-point" not in plan.output
+
+    applied = _rebind(service, "--confirm", "--expected-revision", service.head)
+    assert applied.exit_code == 0, applied.output
+    reported = _result(applied.stdout)
+    assert reported["principal_changes"] is False
+    assert reported["principals_kept"] == [{"slot": "active", "epoch": 0, "principal": before}]
+    assert "re-point" not in applied.output
+    assert f"{before} -> {derived_after}" in applied.output  # the frame-client reminder
+    assert service.authority_state["frames"][FRAME]["active"]["authority"]["config_revision"] == (
+        TARGET
+    )
+    assert service.principals.keys() == {before}  # nothing renamed
+
+    # The frame takes the registered principal from eligibility, not the derived one.
+    anchor, renewed = _renew(service, monkeypatch)
+    assert anchor.principal == before != derived_after
+    assert renewed.outcome == "accepted"
+
+    _forbid_the_rest_of_provision(monkeypatch)
+    registered = _publish_registration()
+    assert registered.exit_code == 0, registered.output
+    (envelope,) = _registrations(service)
+    assert envelope["request"]["principal"] == before
     assert tripwires == []

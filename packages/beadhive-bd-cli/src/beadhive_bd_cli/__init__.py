@@ -10,7 +10,7 @@ argv route the API-first cutover left in the shell:
   session opens and the hive's ``work.beads.route`` allows the ``bd`` route;
 * the operations Beads 1.3 has **no API for** at all, always served over ``bd``:
   :class:`CliLeases`, :class:`CliStateReads`, :class:`CliStateOperations`,
-  :class:`CliGateOperations`, :class:`CliPlanningGates`, and every
+  :class:`CliStateLabels`, :class:`CliGateOperations`, :class:`CliPlanningGates`, and every
   ``beadhive_core.COORDINATION_OPERATIONS`` gate / merge-slot / heartbeat / reclaim wrapper in
   :mod:`beadhive_bd_cli.coordination`.
 
@@ -23,7 +23,7 @@ from __future__ import annotations
 from . import coordination, reads
 from .lifecycle import CliIssues, CliLeases, CliStateReads
 from .planning import KICKOFF_REASON, RELEASE_HOLD_MARKER, CliMoleculeFiler, CliPlanningGates
-from .review import CliGateOperations, CliStateOperations
+from .review import CliGateOperations, CliReviewSession, CliStateLabels, CliStateOperations
 from .routes import CliRoutes, github_pull_only_argv, github_repull_argv, public_snapshot_argv
 from .transport import (
     BdResult,
@@ -47,7 +47,9 @@ __all__ = [
     "CliLeases",
     "CliMoleculeFiler",
     "CliPlanningGates",
+    "CliReviewSession",
     "CliRoutes",
+    "CliStateLabels",
     "CliStateOperations",
     "CliStateReads",
     "SubprocessBd",

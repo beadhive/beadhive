@@ -11,6 +11,11 @@ The ``worktree.manager`` and ``workspace.binding`` slots (:mod:`.worktree_slots`
 are declared here too; their concrete spec/handle types and the native manager live in
 ``beadhive-worktrees``, which depends on this package.
 
+The bh-plugin/1 wire layer (:mod:`.wire`, bh-icjn2i) is here too: framing, the non-UTF-8 path
+escape, the payload codec and the full-duplex reader. It is a codec with no process or socket,
+shared by the product host in ``src/beadhive/kernel/plugins/process.py`` and the conformance
+recorder.
+
 Root keeps forwarding facades at ``beadhive.kernel.plugins.contracts``,
 ``beadhive.kernel.plugins.binding``, and ``beadhive.kernel.lifecycle.contracts`` so existing
 consumers keep working unchanged; every name here resolves identically through those facades.
@@ -45,6 +50,7 @@ from .contracts import (
     PluginDiagnostic,
     PluginKernelConfig,
     PluginManifest,
+    PluginRuntime,
     PortT,
     ProviderBinding,
     ProviderKey,
@@ -156,6 +162,7 @@ __all__ = [
     "PluginLifecycleContext",
     "PluginLifecyclePhase",
     "PluginManifest",
+    "PluginRuntime",
     "PortT",
     "ProviderBinding",
     "ProviderKey",

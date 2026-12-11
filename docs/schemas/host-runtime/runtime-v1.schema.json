@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beadhive.dev/schemas/host-runtime/runtime-v1.schema.json",
+  "title": "Host runtime settings ($BH_HOME/runtime.json)",
+  "description": "The runtime knobs, outside the strict config so no rollback target can refuse them. Every key is optional and has the default shown; unknown keys are ignored; an absent file means all defaults. Normative spec: docs/HOST-RUNTIME.md.",
+  "type": "object",
+  "properties": {
+    "format": { "const": 1, "description": "Optional; absent means 1." },
+    "keep": { "type": "integer", "minimum": 0, "default": 3, "description": "Newest releases prune keeps, besides the protected ones." },
+    "gate_s": { "type": "integer", "minimum": 1, "default": 600, "description": "Seconds a pending switch may stay inconclusive before it is held." },
+    "ready_timeout_s": { "type": "integer", "minimum": 1, "default": 120, "description": "Seconds an attempt has to report ready, and the liveness window after." },
+    "max_failures": { "type": "integer", "minimum": 1, "default": 3, "description": "Unplanned exits of an unconfirmed release before the launcher rolls back." },
+    "held_max": { "type": "integer", "minimum": 1, "default": 3600, "description": "Seconds a switch may stay held before the daemon raises an alert; alert only, nothing changes." },
+    "frame_evidence": {
+      "type": "object",
+      "properties": {
+        "in_process": { "type": "boolean", "default": false, "description": "Run beat, renew and conformance inside the daemon." }
+      }
+    },
+    "rollout": {
+      "type": "object",
+      "properties": {
+        "pull": { "type": "boolean", "default": false, "description": "Pull and stage a rollout target from HQ." },
+        "max_unavailable": { "type": "integer", "minimum": 1, "default": 1, "description": "Frames the rollout loop takes out of service at a time." }
+      }
+    },
+    "launcher": {
+      "type": "object",
+      "description": "Timings of the launcher's start mode (bh-host-launch with no subcommand). The backoff and burst seconds are at most 86400 (one day); every use of every key saturates besides, so no value can overflow.",
+      "properties": {
+        "poll_s": { "type": "integer", "minimum": 1, "default": 1, "description": "Seconds between the launcher's looks at its child, the switch record and the control record." },
+        "stop_grace_s": { "type": "integer", "minimum": 1, "default": 10, "description": "Seconds a hung child has between TERM and KILL." },
+        "backoff_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 2, "description": "First wait after an unplanned exit in the rollback-refused hold; doubles each time." },
+        "backoff_max_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 300, "description": "Longest wait in the rollback-refused hold." },
+        "burst_window_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 60, "description": "Outside a switch, a run of the daemon shorter than this many seconds after the launcher's exec is a quick exit; a longer run starts the start history over." },
+        "burst_threshold": { "type": "integer", "minimum": 1, "default": 3, "description": "Quick exits in a row that make a crash loop: from then on the launcher waits before each exec and status reports crash-looping." },
+        "burst_backoff_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 2, "description": "First wait before an exec in a crash loop; doubles with each further quick exit." },
+        "burst_backoff_max_s": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 300, "description": "Longest wait before an exec in a crash loop." }
+      }
+    }
+  }
+}

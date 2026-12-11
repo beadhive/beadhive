@@ -17,6 +17,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from beadhive import config, identity
 from beadhive.validation_admission import slot_root
 from harness.world import _is_git_repository_env
@@ -119,6 +121,7 @@ def test_the_sandboxed_workspace_holds_no_repos():
     assert not list(root.glob("*/*/*/.git"))
 
 
+@pytest.mark.reads_repo(paths=["git:*"])
 def test_every_git_reported_repo_local_environment_variable_is_scrubbed():
     """Git owns this list; a new release adding a local redirect must fail the harness gate."""
     result = subprocess.run(

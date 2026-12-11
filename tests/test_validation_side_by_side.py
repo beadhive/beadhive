@@ -135,7 +135,7 @@ class FakeWorkspace:
         finally:
             self.teardowns += 1
 
-    def execute(self, key, grant):
+    def execute(self, key, grant, admission=None):
         with self.lock:
             self.executed.append(key.name)
             self.grants[key.name] = grant
@@ -345,13 +345,17 @@ def test_wall_times_come_from_the_clock_port() -> None:
         return 0
 
     result, _, _ = _run(
-        GatedBroker(capacity=1), [_key("a"), _key("b")], FakeWorkspace(script), clock=clock
+        GatedBroker(capacity=1),
+        [_key("a"), _key("b")],
+        FakeWorkspace(script),
+        clock=clock,
+        load=lambda: None,
     )
     assert {o.name: o.wall_s for o in result.outcomes.values()} == walls
     assert result.wall_s == 35.0
     lines = list(summary_lines(result))
     assert "group wall 35.000s" in lines[0] and "sum of key walls 35.000s" in lines[0]
-    assert lines[1].strip() == "a: 30.000s" and lines[2].strip() == "b: 5.000s"
+    assert lines[1].strip().startswith("a: 30.000s") and lines[2].strip().startswith("b: 5.000s")
 
 
 def test_keys_see_the_callers_context() -> None:
@@ -466,6 +470,32 @@ def test_laggard_first_gives_integration_16_and_stateful_at_least_8_on_32_cpus()
     assert int(cpus["stateful"]) >= 8
 
 
+def test_on_a_24_cpu_budget_integration_and_stateful_share_it_and_short_keys_follow() -> None:
+    """bh-rhedjj: this factory's broker budget is 24 CPUs, so integration's cpu_max stays 16.
+
+    integration 16 + stateful 8 fill the budget at t0, and the short keys are admitted once the
+    lanes release their CPUs. Only the two lanes wait at the rendezvous: the short keys cannot
+    start beside them. Had integration's cpu_max been 24, it would hold the whole budget alone.
+    """
+    engine = LocalEngine(Capacity(24, 64 << 30, {"dolt-servers": 28}), ManualClock())
+    lanes = threading.Barrier(2, timeout=GENEROUS)
+
+    def script(key, grant) -> int:
+        if key.name in {"integration", "stateful"}:
+            lanes.wait()
+        return 0
+
+    workspace = FakeWorkspace(script)
+    result, _, _ = _run(engine, _catalog_keys(*CATALOG_PREFIX), workspace)
+    assert {o.rc for o in result.outcomes.values()} == {0}
+    admitted = [e.job_id.split("/")[-1] for e in engine.events() if e.kind.value == "admitted"]
+    cpus = {k: g.env()["BH_GRANT_CPUS"] for k, g in workspace.grants.items()}
+
+    assert admitted[:2] == ["integration", "stateful"]
+    assert (cpus["integration"], cpus["stateful"]) == ("16", "8")
+    assert sorted(admitted[2:]) == ["docs", "root-composition", "unit"]
+
+
 def test_without_laggard_first_stateful_takes_the_flex_and_integration_stops_short() -> None:
     """The contrast: catalog order is what left integration short on 2026-10-13."""
     engine = LocalEngine(Capacity(32, 64 << 30, {"dolt-servers": 28}), ManualClock())
@@ -482,3 +512,35 @@ def test_integration_is_granted_its_dolt_servers() -> None:
     workspace = FakeWorkspace()
     _run(engine, keys, workspace)
     assert workspace.grants["integration"].env()["BH_GRANT_DOLT_SERVERS"] == "16"
+
+
+def test_admission_wait_and_load_are_recorded_per_key_and_summarised() -> None:
+    clock = ManualClock()
+    loads = iter(({"load1": 1.5, "load5": 1.0}, {"load1": 2.5, "load5": 1.2}) * 4)
+    admissions: dict[str, dict] = {}
+
+    class Recording(FakeWorkspace):
+        def execute(self, key, grant, admission=None):
+            admissions[key.name] = dict(admission)
+            return super().execute(key, grant, admission)
+
+    def script(key, grant):
+        clock.advance(10.0)
+        return 0
+
+    result, _, _ = _run(
+        GatedBroker(capacity=1),
+        [_key("a"), _key("b")],
+        Recording(script),
+        clock=clock,
+        load=lambda: next(loads),
+    )
+    waits = sorted(o.admission_wait_s for o in result.outcomes.values())
+    assert waits == [0.0, 10.0]  # the second key queued behind the first for its wall
+    assert result.first_admission_s == 0.0
+    assert {a["command_wait_seconds"] for a in admissions.values()} == {0.0, 10.0}
+    assert all(a["load_at_admission"] for a in admissions.values())
+    assert all(o.load_at_completion for o in result.outcomes.values())
+    lines = list(summary_lines(result))
+    assert "first admission after 0.000s" in lines[0]
+    assert any("admission wait 10.000s" in line and "load 1m/5m" in line for line in lines[1:])

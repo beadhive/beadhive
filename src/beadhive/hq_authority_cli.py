@@ -106,7 +106,9 @@ def authority_cmd(
         ...,
         help="install, bind, bind-beadyard, grant, observe, rebind, renew (deprecated alias of "
         "rebind), status, check, prune-inbox, mode (show the fleet default authority mode), "
-        "mode-signed / mode-trusted (set it), join (open admission in a trusted fleet; "
+        "mode-signed / mode-trusted (set it), profile (show the fleet trust profile), "
+        "profile-open / profile-trusted / profile-verified / profile-attested (publish it), "
+        "join (open admission in a trusted fleet; "
         "hq.route api: --record names the signed admission hand-off), sign-admission (hq.route "
         "api operator: review and, with --confirm, sign a frame's admission plan --record), "
         "release-policy <plan|apply> (reviewed per-frame release range, no epoch advance; two "
@@ -216,6 +218,19 @@ def authority_cmd(
 
             result = hq_authority_fleet_mode.mode_cmd(
                 action.removeprefix("mode").removeprefix("-"),
+                operator_settings=operator_settings,
+                operator_key=operator_key,
+                confirm=confirm,
+                max_duration=max_duration,
+            )
+            typer.echo(json.dumps(result, sort_keys=True))
+            return
+        # The fleet trust profile rides in the action value too (`profile-trusted`, bh-bc2rj).
+        if action == "profile" or action.startswith("profile-"):
+            from . import hq_authority_fleet_mode
+
+            result = hq_authority_fleet_mode.profile_cmd(
+                action.removeprefix("profile").removeprefix("-"),
                 operator_settings=operator_settings,
                 operator_key=operator_key,
                 confirm=confirm,
@@ -455,7 +470,7 @@ def authority_cmd(
                     if kept:
                         # bh-witi14: SQL-only-fleet rebind; the grant now derives another name
                         # but the frame keeps its provisioned principal.
-                        from .hq_rebind_principal import MINT_ONCE
+                        from .hq_rebind_principal import KEEP_RELEASE
 
                         pairs = ", ".join(
                             f"{move['slot']} {move['principal_before']} -> "
@@ -465,12 +480,13 @@ def authority_cmd(
                         typer.echo(
                             f"⚠ frame {frame}: the rebind changed the principal its grant "
                             f"derives ({pairs}), but the frame keeps its provisioned principal "
-                            "(account, registry row and tables did not move). It cannot move to "
-                            f"hq.route: api until {MINT_ONCE}.",
+                            "(account, registry row and tables did not move). It can move to "
+                            f"hq.route: api only against hq-service {KEEP_RELEASE} or later.",
                             err=True,
                         )
                     # bh-vjfwrc: the frame's principal may have changed; say so and name the
-                    # Gateway re-point even to an operator who skipped --plan.
+                    # Gateway re-point even to an operator who skipped --plan. bh-fkuzyn: a
+                    # service that keeps it gets the frame-client reminder instead.
                     change = getattr(plane, "last_frame_rebind", None) if frame else None
                     if isinstance(change, dict) and change.get("principal_slots"):
                         from .hq_rebind_principal import applied_notes
@@ -482,6 +498,7 @@ def authority_cmd(
                                 "principal_after",
                                 "principal_changes",
                                 "routes_carried",
+                                "principals_kept",
                             )
                         }
                         for line in applied_notes(frame, change):

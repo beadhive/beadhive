@@ -11,6 +11,7 @@ here, so callers and tests keep importing them as `ws.work.<name>`.
 
 from __future__ import annotations
 
+import importlib
 import re
 import shlex
 
@@ -48,6 +49,8 @@ _COMPOSITION_BUBBLE = re.compile(r"^chore\(merge\): compose (.+) onto (.+)$")
 # explicit branch and upstream names let the audit prove that narrow exception structurally.
 _REFRESH_BUBBLE = re.compile(r"^chore\(merge\): refresh (\S+) from (\S+)$")
 _REFRESH_PREFIX = "chore(merge): refresh"
+#: The spine-audit error an un-refreshed container raises at finish (bh-d7bncq names the repair).
+SPINE_LEAVES_RANGE = "first-parent spine leaves the review range"
 
 
 def is_review_gate_desc(desc: str) -> bool:
@@ -298,22 +301,120 @@ def _reviewed_subtree_commits(child: dict, main, seen=None) -> tuple[set[str], l
     return commits, errors
 
 
-def _landed_epic_bubble_on_base(entry, child: dict, base: str) -> bool:
-    """Prove a landed child epic's canonical molecule bubble is already in this epic's base."""
+def _canonical_bubble_subjects(child: dict) -> set[str]:
+    """The exact lifecycle bubble subjects a landed direct child may have been integrated under."""
     bead = str(child.get("id") or "")
-    if str(child.get("issue_type") or "") != "epic" or not _landed_child(child):
+    if str(child.get("issue_type") or "") == "epic":
+        return {f"chore(merge): molecule {bead}"}
+    subjects = {f"chore(merge): bead {bead}"}
+    for label in child.get("labels") or []:
+        label = str(label)
+        if label.startswith("batch:") and len(label) > len("batch:"):
+            subjects.add(f"chore(merge): batch {label[len('batch:') :]}")
+    return subjects
+
+
+def _landed_bubble_on_base(entry, child: dict, base: str) -> bool:
+    """Prove a landed direct child's canonical lifecycle bubble is already in this epic's base.
+
+    Covers the three bubble kinds (molecule, bead, batch).  The proof is structural and fails
+    closed: the child must carry a landed disposition, one of its own recorded commits must be an
+    ancestor of ``base``, that commit must be a two-parent merge whose subject is exactly the
+    canonical subject naming this child (or, for a batch member, the batch label it carries), and
+    the merge must have brought the child's work in through its second parent
+    (:func:`_bubble_carries_child_commits`).
+    """
+    if not _landed_child(child):
         return False
-    for sha in git_linkage.commits_from_data(child):
+    subjects = _canonical_bubble_subjects(child)
+    linked = git_linkage.commits_from_data(child)
+    for sha in linked:
         if not _is_ancestor_of(entry, sha, base):
             continue
         rows = worktree.commit_rows(entry, f"{sha}^", sha)
-        if any(
-            str(row.get("sha") or "") == sha
-            and str(row.get("subject") or "") == f"chore(merge): molecule {bead}"
-            and len(row.get("parents") or []) == 2
-            for row in rows
-        ):
+        bubble = next(
+            (
+                row
+                for row in rows
+                if str(row.get("sha") or "") == sha
+                and str(row.get("subject") or "") in subjects
+                and len(row.get("parents") or []) == 2
+            ),
+            None,
+        )
+        if bubble is not None and _bubble_carries_child_commits(entry, bubble, linked, base):
             return True
+    return False
+
+
+def _linked_work_commits(entry, linked: list[str], bubble_sha: str) -> list[str]:
+    """The child's linked non-merge commits whose objects still exist (the bubble excluded).
+
+    ``git.commits`` is append-only, so it also holds identities that were later superseded
+    (pre-refine and pre-rebase SHAs); those are classified by the caller.  A commit whose object
+    is gone cannot be classified at all and is skipped.  A root commit (no first parent to range
+    from) still exists and counts as work, so it can only ever tighten the proof.
+    """
+    own: list[str] = []
+    for commit in linked:
+        if not commit or commit == bubble_sha:
+            continue
+        rows = worktree.commit_rows(entry, f"{commit}^", commit)
+        row = next((r for r in rows if str(r.get("sha") or "") == commit), None)
+        if row is None:
+            if _is_ancestor_of(entry, commit, commit):
+                own.append(commit)
+            continue
+        if len(row.get("parents") or []) <= 1:
+            own.append(commit)
+    return own
+
+
+def _bubble_carries_child_commits(entry, bubble: dict, linked: list[str], base: str) -> bool:
+    """The child's own work must arrive through the bubble's second parent, never its first.
+
+    A reversed merge (the work as first parent, the prior base as second) has the canonical
+    subject and two parents but did not integrate the child into the base.  The child's linked
+    non-merge commits split three ways against the bubble's parents:
+
+    * reachable from the FIRST parent: the work was already in the base side before this merge
+      (a reversed or repeated integration) -- refuse outright;
+    * reachable from the SECOND parent only: carried by this bubble -- one suffices;
+    * reachable from NEITHER: a superseded identity (pre-refine / pre-rebase SHA recorded at an
+      earlier submit) -- ignored, it proves nothing either way.
+
+    When no linked commit is carried (the child links only the bubble, or only superseded
+    identities), there is no commit-level proof, so the bubble's own position must stand in for
+    it: the second parent must introduce something the first lacks, and the bubble must sit on
+    ``base``'s first-parent chain, where a lifecycle ``--no-ff`` land onto that base puts it.
+    """
+    sha = str(bubble.get("sha") or "")
+    first, second = (str(parent) for parent in bubble.get("parents") or [])
+    own = _linked_work_commits(entry, linked, sha)
+    if any(_is_ancestor_of(entry, commit, first) for commit in own):
+        return False
+    if any(_is_ancestor_of(entry, commit, second) for commit in own):
+        return True
+    return not _is_ancestor_of(entry, second, first) and _on_first_parent_chain(entry, sha, base)
+
+
+def _on_first_parent_chain(entry, sha: str, base: str) -> bool:
+    """``sha`` is on ``base``'s own first-parent line; every unreadable path fails closed.
+
+    Walks first parents from ``base`` through ``sha^..base``: a commit on the chain is reached
+    before the walk leaves that range, any other commit never is.
+    """
+    tip = worktree.base_of(entry, base, base)
+    if not sha or not tip:
+        return False
+    rows = worktree.commit_rows(entry, f"{sha}^", tip)
+    first_parent = {str(row.get("sha") or ""): str((row.get("parents") or [""])[0]) for row in rows}
+    current, seen = tip, set()
+    while current in first_parent and current not in seen:
+        if current == sha:
+            return True
+        seen.add(current)
+        current = first_parent[current]
     return False
 
 
@@ -345,7 +446,7 @@ def _first_parent_spine(
         if not row:
             if ancestor_boundary is not None and ancestor_boundary(cursor):
                 return list(reversed(newest_first)), []
-            return [], [f"first-parent spine leaves the review range at {cursor[:8]}"]
+            return [], [f"{SPINE_LEAVES_RANGE} at {cursor[:8]}"]
         newest_first.append(row)
         parents = row.get("parents") or []
         if not parents:
@@ -374,6 +475,18 @@ def _reviewed_side_spine(
 def _is_ancestor_of(entry, ancestor: str, ref: str) -> bool:
     """Prove that ``ancestor`` remains reachable from ``ref``; unreadable refs fail closed."""
     return bool(ancestor and ref and worktree.base_of(entry, ancestor, ref) == ancestor)
+
+
+def _is_upstream_ancestral(entry, sha: str, upstream: str) -> bool:
+    """`sha` is reachable from `upstream` — or, on a shared-integration hive, from the fetched
+    `origin/<upstream>` a shared refresh merges (bh-fk2xdd), which may be ahead of local main."""
+    if _is_ancestor_of(entry, sha, upstream):
+        return True
+    cfg = config.load()
+    if not (sha and worktree.shared_integration_active(cfg, entry)):
+        return False
+    remote = f"{worktree.shared_remote(cfg, entry)}/{upstream}"
+    return worktree.base_of(entry, sha, remote) == sha
 
 
 def _refresh_identity_errors(entry, row: dict, branch: str, upstream: str) -> list[str]:
@@ -411,7 +524,7 @@ def _refresh_identity_errors(entry, row: dict, branch: str, upstream: str) -> li
         errors.append(
             f"unsafe container refresh {short} must keep the prior container as first parent"
         )
-    if not _is_ancestor_of(entry, parents[1], upstream):
+    if not _is_upstream_ancestral(entry, parents[1], upstream):
         errors.append(
             f"unsafe container refresh {short} must use an upstream-ancestral second parent"
         )
@@ -814,8 +927,9 @@ def epic_history_policy(
     ``max_commits`` remains the unchanged leaf budget.  Epic capacity is instead the exact union
     of commits already linked to landed direct children and reachable in ``base..branch``. For a
     direct child epic, linkage includes the recursively reviewed descendant tree because its
-    nested leaf bubbles are part of the parent integration. A canonical child-epic land bubble
-    already reachable from ``base`` is also accepted as pre-integrated. The numeric allowance
+    nested leaf bubbles are part of the parent integration. A canonical child land bubble
+    (molecule, bead or batch) already reachable from ``base`` is also accepted as
+    pre-integrated. The numeric allowance
     therefore cannot admit noise: every introduced commit must be linked, and the epic's own
     first-parent spine must consist solely of lifecycle no-ff bubbles that name those direct
     children. Child/batch limits were enforced at their own submit+merge boundaries; this guard
@@ -918,10 +1032,13 @@ def epic_history_policy(
 
     landed = {child_id for child_id, child in direct.items() if _landed_child(child)}
     already_in_base = {
-        child_id
-        for child_id, child in direct.items()
-        if _landed_epic_bubble_on_base(entry, child, base)
+        child_id for child_id, child in direct.items() if _landed_bubble_on_base(entry, child, base)
     }
+    repeated_in_base = already_in_base & integrated
+    if repeated_in_base:
+        errors.append(
+            "direct child integrated more than once: " + ", ".join(sorted(repeated_in_base))
+        )
     integrated.update(already_in_base)
     missing_integrations = landed - integrated
     if missing_integrations and not unsafe_refresh:
@@ -1091,6 +1208,20 @@ def review_gates(bead, cwd) -> tuple[list[dict], list[dict]]:
     return open_, resolved
 
 
+def review_sha(bead, cwd) -> str:
+    """The revision under review: the newest open review gate's sha, else the newest resolved
+    one's, else ``""``. Context for a comment-recorded review event (bh-vx6qni.4), whose
+    approve / bounce reason names no sha."""
+    from . import work_next
+
+    open_, resolved = review_gates(bead, cwd)
+    for gates in (open_, resolved):
+        newest = work_next.chronological_rows(gates)
+        if newest:
+            return review_gate_sha(str(newest[-1].get("description") or ""))
+    return ""
+
+
 def _gate_opened_despite_dep_refusal(bead, sha, cwd) -> bool:
     """True iff `bd gate create` opened the review gate but exited non-zero on the blocking dep.
     bd creates the gate bead BEFORE wiring the dep and refuses blocks edges onto epics ("epics
@@ -1116,7 +1247,7 @@ def _resolve_stale_review_gates(main, stale: list[dict], sha: str) -> None:
         res = bd_cli.routes(main).gate_resolve(old_id, reason=f"superseded by resubmit {sha}")
         if res.returncode != 0:
             typer.echo(
-                f"✗ failed to resolve superseded review gate {old_id} — nothing submitted",
+                f"✗ failed to resolve superseded review gate {old_id} — not submitted",
                 err=True,
             )
             raise typer.Exit(1)
@@ -1152,7 +1283,10 @@ def ensure_review_gate(main, bead, sha, gate_type, reason="", await_id="") -> bo
         return True
     g = bd_cli.routes(main).gate_create(bead, gate_type, reason, await_id=await_id)
     if g.returncode != 0 and not _gate_opened_despite_dep_refusal(bead, sha, main):
-        typer.echo("✗ failed to open review gate — nothing submitted", err=True)
+        # Honest about what was written (bh-vx6qni.4): only the superseded gates, if any.
+        superseded = ", ".join(str(g.get("id") or "?") for g in stale)
+        written = f"; superseded review gate(s) {superseded} stay resolved" if stale else ""
+        typer.echo(f"✗ failed to open review gate — not submitted{written}", err=True)
         raise typer.Exit(1)
     if g.returncode != 0:
         typer.echo(
@@ -1339,6 +1473,24 @@ def close_merged(bead, main, reason, data=None) -> bool:
 
 
 def record_merge_conflict(entry, branch, base, main, bead_ids, action) -> str:
+    """The conflicted-path list of :func:`record_merge_conflict_outcome` (callers whose message
+    does not depend on whether the bounce was recorded)."""
+    return record_merge_conflict_outcome(entry, branch, base, main, bead_ids, action)[0]
+
+
+def bounce_text(bead_ids, bounced, dest="review=changes-requested") -> str:
+    """The merge message's account of the bounce: it says "bounced" only when the state write
+    landed; otherwise it says the bead is still approved and names the by-hand verb."""
+    ids = ", ".join(bead_ids)
+    if bounced:
+        return f"bounced {ids} to {dest}"
+    return (
+        f"could not record the bounce, so {ids} is still approved "
+        f"(run `{config.BINARY_ALIAS} work bounce {bead_ids[0]}`)"
+    )
+
+
+def record_merge_conflict_outcome(entry, branch, base, main, bead_ids, action) -> tuple[str, bool]:
     """Escalate a merge conflict to RECORDED, ROUTABLE bd state instead of leaving the outcome
     as only an agent's printed transcript (bh-2p6w): the merger seat has no write authority to
     hand-resolve a conflict (`docs/design/roles-rbac-matrix.md` — merger is "not implement"),
@@ -1349,15 +1501,44 @@ def record_merge_conflict(entry, branch, base, main, bead_ids, action) -> str:
     note and bounces every id in `bead_ids` to `review=changes-requested` with the paths and a
     concrete resume instruction baked into the reason. Best-effort: a note/state write failure
     here must never mask (or replace) the merge failure the caller is already raising. Returns
-    the human-readable conflicted-path list for the caller's own error message."""
+    ``(conflicted-path list, every bounce recorded)`` for the caller's own error message."""
     paths, _out = worktree.merge_conflict_paths(entry, branch, base)
     where = ", ".join(paths) if paths else "unresolved (see merge output above)"
     reason = f"{action} conflict onto {base} — resolve: {where}"
+    bounced = True
     for bead in bead_ids:
         routes = bd_cli.routes(main)
         routes.issue_note(bead, f"{action} conflict: rebase onto {base} and resolve — {where}")
-        routes.issue_set_state(bead, "review=changes-requested", reason=reason)
-    return where
+        bounced = bounce_review_state(main, bead, reason) and bounced
+    return where, bounced
+
+
+def bounce_review_state(main, bead, reason, actor="") -> bool:
+    """Record `review=changes-requested` on a bead a merge just bounced, through the state port
+    (`bd_cli.state_operations`) so a non-writer frame under `open` + shared records it as a
+    label swap + comment instead of a refused `bd set-state` child create (bh-vx6qni.7). The
+    writer and every other policy keep `bd set-state`. Best-effort by contract: a failed write
+    never raises (the caller is already raising the merge failure) but prints a loud `⚠` line
+    saying the bead is STILL approved and must be bounced by hand. Returns whether it recorded."""
+    try:
+        # The writer's `bd set-state` keeps its pre-bh-vx6qni.7 argv (no `--actor`); only the
+        # comment-event route stamps the resolved actor on the label swap and comment.
+        as_comment = importlib.import_module("beadhive.write_policy").records_state_as_comment(main)
+        bd_cli.state_operations(main).set_state(
+            bead,
+            "review",
+            "changes-requested",
+            reason=reason,
+            actor=actor or (identity.resolve_actor() if as_comment else ""),
+        )
+    except Exception as exc:  # noqa: BLE001 - never mask the merge failure the caller raises
+        typer.echo(
+            f"⚠ could not record review=changes-requested on {bead} ({exc}) — it is STILL "
+            f"marked approved; bounce it by hand: `{config.BINARY_ALIAS} work bounce {bead}`",
+            err=True,
+        )
+        return False
+    return True
 
 
 def _history_ok(count, subjects, limit):
@@ -1455,18 +1636,76 @@ def ensure_container(cfg, hive, epic, main) -> None:
     the fork-off-main behavior). Idempotent via `worktree.ensure`. Shared by per-bead claim/assign
     (via the parent-resolving wrapper `_maybe_open_molecule`) and the collapsed/group claim paths —
     but it does NOT claim the epic or stamp dispatcher identity; that stays `start`'s job
-    (bh-n5z3.2)."""
+    (bh-n5z3.2). A refresh that cannot apply warns and dispatch proceeds from the stale base."""
     if bd.state(epic, "kickoff", main) != "approved":
         return
+    refresh_epic_container(cfg, hive, epic, action="dispatch into the container")
+
+
+def refresh_epic_container(cfg, hive, epic, *, action: str, warn: bool = True):
+    """Open/re-attach `epic`'s container seat, guard its refresh history and refresh it.
+
+    The ONE lifecycle refresh path: `ensure_container` (assign/claim, warn-and-proceed) and the
+    explicit `bh work refresh` verb (bh-d7bncq, `warn=False`, refuses on anything but a clean
+    refresh) both run it. Returns `(entry, container, upstream, outcome)` where `outcome` is the
+    :class:`worktree.ContainerRefresh`; an unsafe hand-made refresh already on the spine refuses
+    (exit 1) through :func:`guard_container_refresh` before anything is merged."""
     entry, _seat, container = worktree.ensure(cfg, hive, bead=epic, kind="epic")
-    upstream = worktree.integration_base(entry, epic, config.integration_branch(cfg, entry))
-    guard_container_refresh(
-        entry,
-        container,
-        config.integration_branch(cfg, entry),
-        action="dispatch into the container",
+    integration = config.integration_branch(cfg, entry)
+    upstream = worktree.integration_base(entry, epic, integration)
+    # Shared integration (bh-fk2xdd): a top-level container refreshes from the freshly fetched
+    # origin tip, not a stale local main; the lifecycle subject still names `upstream`.
+    source = (
+        worktree.shared_remote_ref(cfg, entry)
+        if upstream == integration and worktree.shared_integration_active(cfg, entry)
+        else ""
     )
-    worktree.refresh_container(entry, container, upstream)
+    guard_container_refresh(entry, container, integration, action=action)
+    outcome = worktree.refresh_container(entry, container, upstream, source, warn=warn)
+    return entry, container, upstream, outcome
+
+
+def spine_refresh_hint(epic: str, errors: list[str]) -> str:
+    """The next step an epic's submit/finish refusal names when its first-parent spine leaves the
+    review range (bh-d7bncq): an un-refreshed container whose refresh conflicted and whose base
+    a reviewed reconcile child absorbed instead. Empty for every other refusal."""
+    if not any(SPINE_LEAVES_RANGE in error for error in errors):
+        return ""
+    return (
+        f"\n  Next step: run `{config.BINARY_ALIAS} work refresh {epic}` to record the lifecycle "
+        "container refresh the spine lacks (if it conflicts, land a reviewed reconcile child "
+        "first)."
+    )
+
+
+def refresh_spine_verdict(entry, container: str, upstream: str, merge_ref: str):
+    """Whether finish's first-parent spine audit accepts an up-to-date `container` (bh-d7bncq).
+
+    Returns `("current", [])` when :func:`_first_parent_spine_with_refreshes` accepts it as is;
+    `("absorbed", errors)` for the bh-aeyuyi shape — the container already contains `merge_ref`'s
+    tip only through a child's merge, so its spine dips below the merge base to an
+    upstream-ancestral fork point with no refresh bubble to justify it, and one canonical
+    refresh bubble is exactly what finish lacks; else `("broken", errors)` — the spine is wrong
+    in a way no refresh can repair."""
+    base = worktree.base_of(entry, container, merge_ref)
+    branch_sha = worktree._branch_sha(entry, container)
+    if not base or not branch_sha:
+        return "broken", [f"cannot resolve {container} against {merge_ref}"]
+    rows = worktree.commit_rows(entry, base, container)
+    _spine, _proven, errors = _first_parent_spine_with_refreshes(
+        entry, rows, branch_sha, base, container, upstream
+    )
+    if not errors:
+        return "current", []
+    if any(error.startswith("unsafe container refresh") for error in errors):
+        return "broken", errors
+    _permissive, permissive_errors = _first_parent_spine(
+        rows,
+        branch_sha,
+        base,
+        ancestor_boundary=lambda boundary: _is_upstream_ancestral(entry, boundary, upstream),
+    )
+    return ("broken" if permissive_errors else "absorbed"), errors
 
 
 def _stamp(cfg, entry, target, actor):

@@ -62,7 +62,9 @@ class World:
             return None
         return PREFIX, THIS, WriterRow(self.holder, WRITER_EPOCH, "r")
 
-    def require_local(self, hive="", *, cfg=None, hive_dir=None):
+    def require_local(self, hive="", *, cfg=None, hive_dir=None, capability=None):
+        # `capability` (bh-sfp9o's capability guard) narrows real eligibility; this fake's
+        # decision is the same for every capability.
         self.reads["local"] += 1
         return SimpleNamespace(admission={}) if self.kind == "frame" else None
 
@@ -106,7 +108,12 @@ class HealingWorld(World):
 
 
 @pytest.fixture
-def install(monkeypatch):
+def install(monkeypatch, tmp_path):
+    # These calls name no hive (`hive=""`, no `hive_dir`), so the guard resolves the hive at the
+    # process cwd (cwd mode) and reads its forward marker: run them in a temp tree, never the
+    # checkout (bh-7ztjdv).
+    monkeypatch.chdir(tmp_path)
+
     def install(world: World) -> World:
         monkeypatch.setattr(guard, "writer_state", world.writer_state)
         monkeypatch.setattr(guard, "primary_state", world.primary_state)

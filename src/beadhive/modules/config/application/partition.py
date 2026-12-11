@@ -74,12 +74,25 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "host.frame_bridge",
         "host.frame",
         "host.frame_id",
+        # The forward write path (bh-g7dlo): which primary hive servers THIS frame forwards to,
+        # its own principal there, and whether it serves forwarders. Per frame, never fleet
+        # truth (bh-hy2hp): a host file carrying it must not read as a fleet override.
+        "host.forward",
         "host.instance_ref",
         "worktrees.allow_tmpfs",
         "worktrees.macos_root",
         "worktrees.macos_use_temp",
         "worktrees.max_live",
         "worktrees.ram_warn_gib",
+        # Onboarding policy (bh-m2irb): whether THIS host adopts an existing store's identity.
+        "hive.adopt_existing",
+        "hive.adopt_probe_timeout",
+        # Per-knob trust-profile overrides (bh-bc2rj): host-local, may only tighten.
+        "hq.placement_mode",
+        "hq.tenure",
+        # Elected-tenure cache (bh-ofszz): host-local refresh interval and switch.
+        "hq.tenure_refresh",
+        "hq.tenure_cache",
     }
 )
 
@@ -89,6 +102,15 @@ FLEET_PREFIXES: frozenset[str] = frozenset(
         "hq.mode",
         "hq.admission_policy",
         "hq.default_authority_mode",
+        "hq.trust_profile",
+        # The off-primary write policy (bh-sxhnq): a fleet default with per-hive overrides in
+        # `managed_repos[].hive`; a host may still tighten `hive.write_policy` (allowlist below).
+        "hive.write_policy",
+        "hive.readiness_warning",
+        "hive.readiness_window",
+        # Batch bead sync (bh-midl0): a fleet default with per-hive overrides in
+        # `managed_repos[].hive.sync`.
+        "hive.sync",
         "delimiter",
         "providers",
         "orgs",
@@ -104,7 +126,15 @@ FLEET_PREFIXES: frozenset[str] = frozenset(
     }
 )
 
-FLEET_HOST_OVERRIDE_ALLOWLIST: frozenset[str] = frozenset({"worktrees.ephemeral"})
+FLEET_HOST_OVERRIDE_ALLOWLIST: frozenset[str] = frozenset(
+    # `hive.write_policy` in host.yaml is the bh-bc2rj host override: the trust-profile
+    # resolution refuses it when it would loosen (beadhive.write_policy), so any value may sit.
+    # `work.integration.mode` is its bh-ktyvw6 sibling: the host may only tighten it (shared ->
+    # local); beadhive.integration_mode refuses a loosening value, so any value may sit.
+    # The host value merges into cfg unchecked: only integration_mode.for_entry enforces
+    # tighten-only, so consumers read the mode through it, never cfg["work"]["integration"].
+    {"worktrees.ephemeral", "hive.write_policy", "work.integration.mode"}
+)
 
 assert HOST_PREFIXES.isdisjoint(FLEET_PREFIXES), (
     "a prefix cannot be both fleet and host — fix HOST_PREFIXES/FLEET_PREFIXES"

@@ -24,6 +24,8 @@ import re
 import shutil
 from pathlib import Path
 
+import pytest
+
 from beadhive import deps, doctor
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +44,7 @@ def _local_install_recipe() -> str:
 # ---- the mechanism: the toolchain reaches the user profile, not just the devShell -----
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_local_install_installs_the_toolchain_into_the_user_profile():
     """Step 1 used to be deliberately EMPTY — "the toolchain arrives with the flake devShell",
     which is true only while you are inside it. That emptiness was the bug."""
@@ -51,6 +54,7 @@ def test_local_install_installs_the_toolchain_into_the_user_profile():
     assert "already here, from the flake devShell" not in recipe
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_the_profile_install_is_guarded_so_a_re_run_is_still_a_no_op():
     """`local-install` promises idempotence end to end, and `nix profile install` on an
     already-installed flake ref is not a documented no-op across nix versions."""
@@ -60,6 +64,7 @@ def test_the_profile_install_is_guarded_so_a_re_run_is_still_a_no_op():
     assert "beadhive-local-install-toolchain" in recipe
 
 
+@pytest.mark.reads_repo(paths=["flake.nix"])
 def test_the_flake_still_exposes_the_package_the_step_installs():
     """`.#default` is not a new mechanism — it is the buildEnv that already existed and was
     never wired. If the flake renames it, this step silently installs nothing."""
@@ -112,6 +117,7 @@ def test_doctor_is_silent_once_the_toolchain_is_in_the_user_profile(monkeypatch,
 # ---- the ADR's measured table is corrected in place, not deleted ----------------------
 
 
+@pytest.mark.reads_repo(paths=["docs/design/deployment-isolation-direction-adr.md"])
 def test_the_adr_table_says_which_shell_each_column_ran_in():
     """The original two-column table did not, and that is what made 4-of-4 vs 2-of-4 look like
     the same test. The finding is corrected, never removed."""
@@ -123,6 +129,7 @@ def test_the_adr_table_says_which_shell_each_column_ran_in():
     assert "**2 of 4**" in adr  # the original mise measurement survives
 
 
+@pytest.mark.reads_repo(paths=["docs/design/deployment-isolation-direction-adr.md"])
 def test_the_adr_no_longer_claims_path_blockers_are_structurally_impossible():
     adr = ADR.read_text()
 

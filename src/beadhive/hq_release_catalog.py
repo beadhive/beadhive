@@ -49,10 +49,13 @@ __all__ = [
     "CATALOG",
     "GITHUB_ISSUER",
     "PREDICATE_TYPE",
+    "PROVENANCE_PREDICATE_TYPE",
+    "ArtifactSource",
     "BundleVerifier",
     "CatalogConflict",
     "CatalogEntry",
     "CatalogError",
+    "CatalogRateLimited",
     "CatalogRow",
     "ComposedSource",
     "FileSource",
@@ -63,18 +66,25 @@ __all__ = [
     "VerifiedAttestation",
     "WheelMeasurement",
     "check_attestation",
+    "check_identity",
     "effective_active",
     "import_release",
     "measure_wheel",
     "normalise_version",
     "plan_append",
     "revoke_release",
+    "run_id",
+    "verified_entry",
+    "verified_manifest",
     "verify_rows",
 ]
 
 CATALOG = "beadhive"
 ALGORITHM = "beadhive-tree-sha256-v1"
 PREDICATE_TYPE = "https://beadhive.ai/attestation/release-manifest/v1"
+#: The build provenance ``attest-artifacts`` signs over every artifact of a release run; the
+#: per-artifact rows take their sha256 from it (:mod:`beadhive.hq_release_artifact`).
+PROVENANCE_PREDICATE_TYPE = "https://slsa.dev/provenance/v1"
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
 _PREDICATE_KEYS = frozenset(
@@ -91,6 +101,11 @@ _MAX_REASON = 480
 
 class CatalogError(ValueError):
     """An import, verify or revoke was refused; nothing was written."""
+
+
+class CatalogRateLimited(CatalogError):
+    """A remote (GitHub's unauthenticated API, PyPI) answered 403 or 429: transient, retry on a
+    later tick. Nothing was written."""
 
 
 class CatalogConflict(CatalogError):
@@ -137,6 +152,18 @@ class VerifiedAttestation:
     repository_id: str
     ref: str
     source_digest: str
+    #: Fulcio's Run Invocation URI (OID ...57264.1.21), ``.../actions/runs/<id>/attempts/<n>``;
+    #: ``""`` when the certificate does not carry it. Binds a provenance bundle to the run that
+    #: signed the release manifest (:func:`run_id`).
+    run_invocation: str = ""
+
+
+def run_id(run_invocation: str) -> str:
+    """The workflow run a Run Invocation URI names, without its attempt (a re-run of a failed
+    job is the same run), or ``""`` when it is not a GitHub Actions run URI."""
+    match = re.fullmatch(r"(https://github\.com/[^/]+/[^/]+/actions/runs/[0-9]+)(/attempts/[0-9]+)?",
+                         run_invocation or "")  # fmt: skip
+    return match.group(1) if match else ""
 
 
 class BundleVerifier(Protocol):
@@ -231,6 +258,24 @@ class CatalogRow:
     recorded_at: float
 
 
+def check_identity(verified: VerifiedAttestation, *, version: str, policy: IdentityPolicy) -> None:
+    """The certificate half of the identity policy: issuer, SAN, a ``refs/tags/v*`` ref for this
+    version, and the repository name and ID. Shared by the release-manifest bundle and the
+    build-provenance bundles of the per-artifact rows (:mod:`beadhive.hq_release_artifact`)."""
+    if verified.issuer != policy.issuer:
+        raise CatalogError("certificate issuer is not the expected OIDC issuer")
+    if verified.san != policy.san(version):
+        raise CatalogError("certificate identity is not the release workflow for this version")
+    if not verified.ref.startswith("refs/tags/v"):
+        raise CatalogError("certificate ref is not a refs/tags/v* tag (branch runs are refused)")
+    if verified.ref != policy.tag_ref(version):
+        raise CatalogError("certificate tag does not match the requested version")
+    if verified.repository_uri != policy.repository_uri():
+        raise CatalogError("certificate repository is not the expected repository")
+    if verified.repository_id != policy.repository_id:
+        raise CatalogError("certificate repository ID is not the expected repository ID")
+
+
 def check_attestation(
     verified: VerifiedAttestation,
     *,
@@ -245,18 +290,7 @@ def check_attestation(
     whose subject is not this wheel, a certificate source digest that differs from the predicate's
     commit, and a predicate digest that differs from the digest recomputed from the wheel."""
     version = normalise_version(version)
-    if verified.issuer != policy.issuer:
-        raise CatalogError("certificate issuer is not the expected OIDC issuer")
-    if verified.san != policy.san(version):
-        raise CatalogError("certificate identity is not the release workflow for this version")
-    if not verified.ref.startswith("refs/tags/v"):
-        raise CatalogError("certificate ref is not a refs/tags/v* tag (branch runs are refused)")
-    if verified.ref != policy.tag_ref(version):
-        raise CatalogError("certificate tag does not match the requested version")
-    if verified.repository_uri != policy.repository_uri():
-        raise CatalogError("certificate repository is not the expected repository")
-    if verified.repository_id != policy.repository_id:
-        raise CatalogError("certificate repository ID is not the expected repository ID")
+    check_identity(verified, version=version, policy=policy)
     statement = verified.statement
     if statement.get("_type") != STATEMENT_TYPE or statement.get("predicateType") != PREDICATE_TYPE:
         raise CatalogError("statement is not a beadhive release-manifest attestation")
@@ -330,6 +364,19 @@ class ReleaseSource(Protocol):
     def wheel(self, version: str) -> bytes: ...
 
 
+class ArtifactSource(Protocol):
+    """The optional source half for the per-artifact rows (:mod:`beadhive.hq_release_artifact`).
+
+    ``published`` maps each distribution file PyPI lists for the version to its sha256 (hex), or is
+    ``None`` when the source cannot say (an air-gapped import); ``provenance`` returns the
+    build-provenance bundles the attestation service records for one sha256 (``[]`` when none).
+    A source without these methods imports the pure-wheel row only, as before."""
+
+    def published(self, version: str) -> Mapping[str, str] | None: ...
+
+    def provenance(self, version: str, sha256: str) -> list[bytes]: ...
+
+
 @dataclass(frozen=True)
 class FileSource:
     """A bundle and a wheel already on disk (offline import)."""
@@ -365,71 +412,185 @@ class HttpSource:
     pypi_url: str = "https://pypi.org/pypi/beadhive"
     api_url: str = "https://api.github.com"
     _wheels: dict[str, bytes] = field(default_factory=dict)
+    _meta: dict[str, Any] = field(default_factory=dict)
+    _listings: dict[str, list[Any]] = field(default_factory=dict)
 
-    def _get(self, url: str, limit: int) -> bytes:
+    def clear_cache(self) -> None:
+        """Forget cached listings. :func:`beadhive.hq_release_artifact.import_release` calls it
+        first, so one import reads each listing once and a long-lived source never serves a
+        listing from an earlier tick (an attestation is published after the release)."""
+        self._meta.clear()
+        self._listings.clear()
+
+    def _get(self, url: str, limit: int, *, missing: bytes | None = None) -> bytes:
+        """The body at ``url``; ``missing`` (when given) stands in for a 404."""
         if not url.startswith("https://"):
             raise CatalogError("release assets are fetched over https only")
         try:
             response = self.client.get(url, follow_redirects=True)
+            if missing is not None and response.status_code == 404:
+                return missing
+            if response.status_code in (403, 429):
+                # GitHub's unauthenticated limit (60 requests an hour) answers 403 or 429; the
+                # attestation API is public, so a 403 is the limit, never a permission.
+                raise CatalogRateLimited(
+                    f"rate limited ({response.status_code}); retrying on a later tick"
+                )
             response.raise_for_status()
+        except CatalogRateLimited:
+            raise
         except Exception as exc:  # noqa: BLE001 - never echo URLs with credentials or bodies
             raise CatalogError(f"fetch failed ({type(exc).__name__})") from None
         if len(response.content) > limit:
             raise CatalogError("fetched asset is larger than the import limit")
         return response.content
 
-    def bundle(self, version: str, wheel_sha256: str) -> bytes:
-        """The release-manifest bundle from GitHub's attestation service, keyed by the wheel's
-        sha256 (public repository, no credential). There is no release asset (operator decision
-        2026-10-22). Only the bundle whose predicate type is the release manifest is taken."""
-        if not _HEX64.fullmatch(wheel_sha256):
+    def _attestations(self, sha256: str, predicate_type: str) -> list[bytes]:
+        """Every bundle GitHub's attestation service records for ``sha256`` (public repository,
+        no credential) whose DSSE payload has ``predicate_type``, in the service's order."""
+        if not _HEX64.fullmatch(sha256):
             raise CatalogError("wheel sha256 is malformed")
-        url = f"{self.api_url}/repos/{self.repository}/attestations/sha256:{wheel_sha256}"
-        body = self._get(url, 16 * 1024 * 1024)
-        try:
-            listing = json.loads(body)
-            candidates = listing["attestations"]
-        except (ValueError, KeyError, TypeError):
-            raise CatalogError("attestation service response is malformed") from None
+        if sha256 not in self._listings:
+            url = f"{self.api_url}/repos/{self.repository}/attestations/sha256:{sha256}"
+            # The service answers 404, not an empty list, for a digest nothing attests (every file
+            # of a release older than attest-artifacts, bh-crgwa7 review).
+            body = self._get(url, 16 * 1024 * 1024, missing=b'{"attestations": []}')
+            try:
+                candidates = json.loads(body)["attestations"]
+                if not isinstance(candidates, list):
+                    raise TypeError
+            except (ValueError, KeyError, TypeError):
+                raise CatalogError("attestation service response is malformed") from None
+            # One listing serves both predicates: the pure wheel's digest carries the release
+            # manifest and its build provenance.
+            self._listings[sha256] = candidates
+        candidates = self._listings[sha256]
+        found = []
         for item in candidates:
             try:
                 payload = base64.b64decode(item["bundle"]["dsseEnvelope"]["payload"])
-                if json.loads(payload).get("predicateType") == PREDICATE_TYPE:
-                    return json.dumps(item["bundle"]).encode()
+                if json.loads(payload).get("predicateType") == predicate_type:
+                    found.append(json.dumps(item["bundle"]).encode())
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-        raise CatalogError("no release-manifest attestation is recorded for this wheel")
+        return found
+
+    def bundle(self, version: str, wheel_sha256: str) -> bytes:
+        """The release-manifest bundle from GitHub's attestation service, keyed by the wheel's
+        sha256. There is no release asset (operator decision 2026-10-22). Only the bundle whose
+        predicate type is the release manifest is taken."""
+        found = self._attestations(wheel_sha256, PREDICATE_TYPE)
+        if not found:
+            raise CatalogError("no release-manifest attestation is recorded for this wheel")
+        return found[0]
+
+    def provenance(self, version: str, sha256: str) -> list[bytes]:
+        """The build-provenance bundles (``attest-artifacts``) recorded for one sha256."""
+        return self._attestations(sha256, PROVENANCE_PREDICATE_TYPE)
+
+    def _release_meta(self, version: str) -> Mapping[str, Any]:
+        if version not in self._meta:
+            raw = self._get(f"{self.pypi_url}/{version}/json", 4 * 1024 * 1024)
+            try:
+                self._meta[version] = json.loads(raw)
+            except ValueError:
+                raise CatalogError("PyPI release metadata is malformed") from None
+        return self._meta[version]
+
+    def published(self, version: str) -> dict[str, str]:
+        """Each wheel and sdist PyPI lists for ``version``, file name to sha256 (hex). PyPI only
+        says which files exist; their digests are checked against the attested run."""
+        files: dict[str, str] = {}
+        for item in self._release_meta(version).get("urls", []):
+            if not isinstance(item, Mapping) or item.get("packagetype") not in (
+                "bdist_wheel",
+                "sdist",
+            ):
+                continue
+            name = str(item.get("filename", ""))
+            sha = str((item.get("digests") or {}).get("sha256", ""))
+            if not name or not _HEX64.fullmatch(sha) or name in files:
+                raise CatalogError("PyPI release metadata lists a malformed or duplicate file")
+            files[name] = sha
+        return files
 
     def wheel(self, version: str) -> bytes:
-        meta = json.loads(self._get(f"{self.pypi_url}/{version}/json", 4 * 1024 * 1024))
-        wheels = [item for item in meta.get("urls", []) if item.get("packagetype") == "bdist_wheel"]
+        """The version's PURE wheel (`py3-none-any`). From the first M1 release PyPI also lists a
+        platform wheel per target (ADR A12); they carry the same `beadhive/` bytes, so the same
+        measured digest, but the release-manifest attestation's subject is the pure wheel
+        (bh-lnjw6p), and a sha256 mismatch on any other would refuse the import. The platform
+        wheels and the sdist get their own rows from the build provenance (A12 amendment)."""
+        meta = self._release_meta(version)
+        wheels = [
+            item
+            for item in meta.get("urls", [])
+            if item.get("packagetype") == "bdist_wheel"
+            and str(item.get("filename", "")).endswith("-py3-none-any.whl")
+        ]
         if len(wheels) != 1:
-            raise CatalogError("PyPI does not list exactly one wheel for this version")
+            raise CatalogError("PyPI does not list exactly one pure wheel for this version")
         return self._get(str(wheels[0]["url"]), _MAX_WHEEL_BYTES)
 
 
 @dataclass
 class ComposedSource:
-    """A local ``--bundle`` and/or ``--wheel`` (air-gapped), else the remote for that half."""
+    """A local ``--bundle`` and/or ``--wheel`` (air-gapped), else the remote for that half.
+
+    The per-artifact half (``published``, ``provenance``) always comes from the remote, except
+    when both local files are given: a fully air-gapped import has no PyPI listing, so it imports
+    the pure-wheel row only. The remote is created once."""
 
     remote: Callable[[], ReleaseSource]
     bundle_path: Path | None = None
     wheel_path: Path | None = None
+    _remote: Any = None
+
+    def _source(self) -> Any:
+        if self._remote is None:
+            self._remote = self.remote()
+        return self._remote
+
+    def clear_cache(self) -> None:
+        clear = getattr(self._remote, "clear_cache", None)
+        if clear is not None:
+            clear()
+
+    def _air_gapped(self) -> bool:
+        return self.bundle_path is not None and self.wheel_path is not None
+
+    def published(self, version: str) -> Mapping[str, str] | None:
+        if self._air_gapped():
+            return None
+        listing = getattr(self._source(), "published", None)
+        return listing(version) if listing is not None else None
+
+    def provenance(self, version: str, sha256: str) -> list[bytes]:
+        fetch = None if self._air_gapped() else getattr(self._source(), "provenance", None)
+        return fetch(version, sha256) if fetch is not None else []
 
     def bundle(self, version: str, wheel_sha256: str) -> bytes:
         if self.bundle_path is not None:
             return _read(self.bundle_path, _MAX_BUNDLE_BYTES)
-        return self.remote().bundle(version, wheel_sha256)
+        return self._source().bundle(version, wheel_sha256)
 
     def wheel(self, version: str) -> bytes:
         if self.wheel_path is not None:
             return _read(self.wheel_path, _MAX_WHEEL_BYTES)
-        return self.remote().wheel(version)
+        return self._source().wheel(version)
 
 
 # =============================================================================================
 # Storage: the catalog binding (INSERT on hq_release_catalog only)
 # =============================================================================================
+
+
+def _one_version(entries: Sequence[CatalogEntry]) -> tuple[str, tuple[str, ...]]:
+    """The one version and the distinct namespaces of a batch; one entry per namespace."""
+    catalogs = [entry.catalog for entry in entries]
+    versions = {entry.version for entry in entries}
+    if len(versions) > 1 or len(set(catalogs)) != len(catalogs):
+        raise CatalogError("a batch append takes one version and one entry per catalog")
+    return (versions.pop() if versions else ""), tuple(catalogs)
 
 
 def _text(value: Any) -> str:
@@ -506,11 +667,12 @@ class ReleaseCatalogStore:
         )
         return sql
 
-    def rows(self, version: str | None = None) -> list[CatalogRow]:
+    def rows(self, version: str | None = None, *, catalog: str = CATALOG) -> list[CatalogRow]:
+        """The rows of one catalog namespace (``beadhive`` unless named), one version's or all."""
         connection = self._open()
         try:
             sql = self._checked(connection)
-            result = sql.catalog_rows(CATALOG, version)
+            result = sql.catalog_rows(catalog, version)
             connection.rollback()
             return [_row(values) for values in result]
         except CatalogError:
@@ -520,16 +682,18 @@ class ReleaseCatalogStore:
         finally:
             connection.close()
 
-    def _append(self, version: str, *, message: str, check):
-        """Insert what ``check(rows)`` returns for the version's rows and commit it alone
-        (``[]`` is a no-op)."""
+    def _append(self, version: str, *, message: str, check, catalogs: Sequence[str] = (CATALOG,)):
+        """Insert what ``check(rows)`` returns for the version's rows in ``catalogs`` and commit
+        it alone, as ONE commit (``[]`` is a no-op)."""
         connection = self._open()
         try:
             sql = self._checked(connection)
             sql.begin()
             if sql.status_tables():
                 raise CatalogError("committed working tree is not clean; refusing to append")
-            todo = check([_row(values) for values in sql.catalog_rows(CATALOG, version)])
+            todo = check(
+                [_row(values) for name in catalogs for values in sql.catalog_rows(name, version)]
+            )
             if not todo:
                 connection.rollback()
                 return []
@@ -586,9 +750,59 @@ class ReleaseCatalogStore:
             return [row] if plan_append(rows, entry) == "insert" else []
 
         done = self._append(
-            entry.version, message=f"release catalog: import {entry.version}", check=check
+            entry.version,
+            message=f"release catalog: import {entry.version}",
+            check=check,
+            catalogs=(entry.catalog,),
         )
         return "inserted" if done else "unchanged"
+
+    def add_many(
+        self, entries: Sequence[CatalogEntry], *, plan: Callable[..., str] = plan_append
+    ) -> list[str]:
+        """Append several entries of ONE version, each in its own catalog namespace, as ONE
+        commit: a release's manifest row and its per-artifact rows
+        (:mod:`beadhive.hq_release_artifact`) land together or not at all. ``plan`` judges each
+        entry against the rows of its namespace as :func:`plan_append` does; any conflict refuses
+        them all. Returns ``"inserted"`` or ``"unchanged"`` per entry, in order."""
+        version, catalogs = _one_version(entries)
+        if not entries:
+            return []
+        now = self._clock()
+        planned: list[str] = []
+
+        def check(rows):
+            planned.clear()
+            todo = []
+            for entry in entries:
+                if plan(rows, entry) != "insert":
+                    planned.append("unchanged")
+                    continue
+                planned.append("inserted")
+                todo.append(
+                    CatalogRow(
+                        entry.catalog,
+                        entry.version,
+                        entry.measured_digest,
+                        "active",
+                        entry.algorithm,
+                        entry.wheel_sha256,
+                        entry.commit,
+                        entry.bundle,
+                        "",
+                        now,
+                    )
+                )
+            return todo
+
+        self._append(
+            version,
+            message=f"release catalog: import {version}"
+            + ("" if CATALOG in catalogs else " artifacts"),
+            check=check,
+            catalogs=catalogs,
+        )
+        return list(planned)
 
     def revoke(self, version: str, reason: str) -> list[str]:
         """Append a tombstone for every active digest of ``version``; returns those digests."""
@@ -632,6 +846,41 @@ class ReleaseCatalogStore:
 # =============================================================================================
 
 
+def verified_entry(
+    version: str,
+    *,
+    source: ReleaseSource,
+    verifier: BundleVerifier,
+    policy: IdentityPolicy,
+    trusted_root: Path | None = None,
+) -> CatalogEntry:
+    """Fetch the release's pure wheel and manifest bundle, verify them, recompute the digest and
+    return the entry to append. Writes nothing."""
+    return verified_manifest(
+        version, source=source, verifier=verifier, policy=policy, trusted_root=trusted_root
+    )[0]
+
+
+def verified_manifest(
+    version: str,
+    *,
+    source: ReleaseSource,
+    verifier: BundleVerifier,
+    policy: IdentityPolicy,
+    trusted_root: Path | None = None,
+) -> tuple[CatalogEntry, VerifiedAttestation]:
+    """:func:`verified_entry` and the verified manifest attestation it came from (whose run the
+    per-artifact provenance must share)."""
+    version = normalise_version(version)
+    wheel = source.wheel(version)
+    bundle = source.bundle(version, hashlib.sha256(wheel).hexdigest())
+    verified = verifier.verify(
+        bundle, identity=policy.san(version), issuer=policy.issuer, trusted_root=trusted_root
+    )
+    entry = check_attestation(verified, version=version, wheel=wheel, bundle=bundle, policy=policy)
+    return entry, verified
+
+
 def import_release(
     version: str,
     *,
@@ -641,18 +890,19 @@ def import_release(
     policy: IdentityPolicy | None = None,
     trusted_root: Path | None = None,
 ) -> dict[str, str]:
-    """Fetch, verify, recompute and append one release. Nothing is written on any refusal."""
-    policy = policy or IdentityPolicy()
-    version = normalise_version(version)
-    wheel = source.wheel(version)
-    bundle = source.bundle(version, hashlib.sha256(wheel).hexdigest())
-    verified = verifier.verify(
-        bundle, identity=policy.san(version), issuer=policy.issuer, trusted_root=trusted_root
+    """Fetch, verify, recompute and append one release's manifest row. Nothing is written on any
+    refusal. :func:`beadhive.hq_release_artifact.import_release` (what the CLI and the
+    auto-import run) also appends the release's per-artifact rows."""
+    entry = verified_entry(
+        version,
+        source=source,
+        verifier=verifier,
+        policy=policy or IdentityPolicy(),
+        trusted_root=trusted_root,
     )
-    entry = check_attestation(verified, version=version, wheel=wheel, bundle=bundle, policy=policy)
     outcome = store.add(entry)
     return {
-        "version": version,
+        "version": entry.version,
         "measured_digest": entry.measured_digest,
         "commit": entry.commit,
         "result": outcome,

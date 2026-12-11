@@ -70,9 +70,13 @@ EVIDENCE_SQL: Final = (
     "status = %s, report_digest = %s WHERE id = 1"
 )
 READ_EVIDENCE_SQL: Final = (
-    "SELECT epoch, release_id, release_digest, status, measured_at FROM {evidence} WHERE id = 1"
+    "SELECT epoch, release_id, release_digest, status, measured_at, "
+    "TIMESTAMPDIFF(MICROSECOND, measured_at, UTC_TIMESTAMP(6)) AS evidence_age_us "
+    "FROM {evidence} WHERE id = 1"
 )
-"""The operator's read of one evidence row (the release a frame attests); no policy join."""
+"""The operator's read of one evidence row (the release a frame attests); no policy join. The
+age is by the HQ server's own clock in the same read (``NULL`` while unmeasured), as
+:data:`ELIGIBILITY_SQL` takes it, so the reader's clock never judges freshness (bh-uelcyl)."""
 POLICY_SQL: Final = f"SELECT session_ttl_s, evidence_ttl_s FROM {LIVENESS_POLICY_TABLE}"
 
 #: Eligibility in ONE statement: grant route (committed, ``AS OF`` the authority head) ⋈ session

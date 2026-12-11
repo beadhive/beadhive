@@ -128,10 +128,18 @@ class SqlConfigError(ValueError):
 class SqlConfigUnavailable(SqlConfigError):
     """The verified config reader could not be reached or answered (transient, bh-kjxe9).
 
-    Only this subclass is retried and only it may degrade to a cached verified snapshot.
-    Verification refusals (rollback, fork, schema, identity, digest) stay plain
-    :class:`SqlConfigError` and fail closed at once.
+    Only this subclass is retried and only it may degrade to a cached verified snapshot (the
+    bounded-age hive-local copy, or the elected-tenure cache of :mod:`beadhive.hq_tenure_cache`
+    where it is on). Verification refusals (rollback, fork, schema, identity, digest) stay
+    plain :class:`SqlConfigError` and fail closed at once.
     """
+
+
+class SqlConfigDocumentInvalid(SqlConfigError):
+    """The committed documents were READ and their content is refused: schema, syntax, host-only
+    values, or a secret in committed config. A verdict on the config itself (``config validate``
+    exit 1), unlike the plain :class:`SqlConfigError` storage and integrity refusals (rollback,
+    fork, digest, identity, size, carrier shape), which say nothing about the config's content."""
 
 
 #: Bounded retry of a transient config read (bh-kjxe9): attempts in total, first backoff.
@@ -281,11 +289,15 @@ def _check_carrier(documents, *, version=None):
     for document in documents:
         if (
             not isinstance(document, FleetConfigDocument)
-            or not PATH.fullmatch(document.path)
-            or document.path in seen
+            or not isinstance(document.path, str)
             or not isinstance(document.content, str)
+            or document.path in seen
         ):
             raise SqlConfigError("invalid or duplicate configuration document")
+        if not PATH.fullmatch(document.path):
+            # The PATH allow-list is release-dependent: a document kind this release does not
+            # know (fleet.json was one, bh-vrqne) is a verdict on the config, not a storage fault.
+            raise SqlConfigDocumentInvalid("configuration document path not recognized")
         seen.add(document.path)
         size += len(document.path.encode()) + len(document.content.encode())
         if size > MAX_BYTES:
@@ -305,9 +317,9 @@ def _check_carrier(documents, *, version=None):
     try:
         parsed = YAML(typ="safe").load(fleet)
     except Exception:
-        raise SqlConfigError("fleet configuration syntax invalid") from None
+        raise SqlConfigDocumentInvalid("fleet configuration syntax invalid") from None
     if not isinstance(parsed, dict):
-        raise SqlConfigError("fleet configuration must be a mapping")
+        raise SqlConfigDocumentInvalid("fleet configuration must be a mapping")
 
     def leaves(node, prefix=""):
         if isinstance(node, dict):
@@ -318,7 +330,7 @@ def _check_carrier(documents, *, version=None):
             yield prefix
 
     if any(partition_of(path) == HOST for path in leaves(parsed)):
-        raise SqlConfigError("host-only values cannot enter committed fleet config")
+        raise SqlConfigDocumentInvalid("host-only values cannot enter committed fleet config")
     for document in documents:
         if document.path == "fleet.yaml":
             source = parsed
@@ -326,16 +338,16 @@ def _check_carrier(documents, *, version=None):
             try:
                 source = tomllib.loads(document.content)
             except (ValueError, UnicodeError):
-                raise SqlConfigError("workspace configuration syntax invalid") from None
+                raise SqlConfigDocumentInvalid("workspace configuration syntax invalid") from None
         elif document.path in ("allowed_signers", DOCUMENT_PATH, FLEET_JSON_PATH):
             continue  # fleet.json is cross-checked against fleet.yaml by validate_documents
         else:
             try:
                 source = YAML(typ="safe").load(document.content)
             except Exception:
-                raise SqlConfigError("configuration document syntax invalid") from None
+                raise SqlConfigDocumentInvalid("configuration document syntax invalid") from None
         if not isinstance(source, dict):
-            raise SqlConfigError("configuration document must be a mapping")
+            raise SqlConfigDocumentInvalid("configuration document must be a mapping")
 
         def reject_secret_values(node):
             if isinstance(node, dict):
@@ -344,13 +356,17 @@ def _check_carrier(documents, *, version=None):
                         r"(?i)(?:password|secret|token|api[_-]?key|private[_-]?key|credential)",
                         str(key),
                     ):
-                        raise SqlConfigError("secret value key cannot enter committed config")
+                        raise SqlConfigDocumentInvalid(
+                            "secret value key cannot enter committed config"
+                        )
                     reject_secret_values(value)
             elif isinstance(node, list):
                 for value in node:
                     reject_secret_values(value)
             elif isinstance(node, str) and re.search(r"://[^/@\s]+:[^/@\s]+@", node):
-                raise SqlConfigError("credential-bearing URI cannot enter committed config")
+                raise SqlConfigDocumentInvalid(
+                    "credential-bearing URI cannot enter committed config"
+                )
 
         reject_secret_values(source)
 
@@ -360,7 +376,7 @@ def _validate(documents):
     try:
         validate_documents(documents)
     except DocumentValidationError as exc:
-        raise SqlConfigError(str(exc)) from None
+        raise SqlConfigDocumentInvalid(str(exc)) from None
 
 
 def _check_plugin_settings(documents, previous=()):
@@ -368,7 +384,7 @@ def _check_plugin_settings(documents, previous=()):
     try:
         check_publication_plugin_settings(documents, previous)
     except DocumentValidationError as exc:
-        raise SqlConfigError(str(exc)) from None
+        raise SqlConfigDocumentInvalid(str(exc)) from None
 
 
 def _validated_with_fleet_json(documents):
@@ -390,7 +406,7 @@ def _validated_with_fleet_json(documents):
     try:
         return with_fleet_json(documents)
     except DocumentValidationError as exc:
-        raise SqlConfigError(str(exc)) from None
+        raise SqlConfigDocumentInvalid(str(exc)) from None
 
 
 PUBLICATION_AUTHOR = "HQ operator <hq-operator@localhost>"
@@ -673,12 +689,12 @@ class SqlFleetConfigRevisionStore:
                 # integrity, witness and floor checks around it still run on every read.
                 validate_documents_memoized(documents)
             except DocumentValidationError as exc:
-                raise SqlConfigError(str(exc)) from None
+                raise SqlConfigDocumentInvalid(str(exc)) from None
         else:
             try:
                 validate_repair_carrier(documents)
             except DocumentValidationError as exc:
-                raise SqlConfigError(str(exc)) from None
+                raise SqlConfigDocumentInvalid(str(exc)) from None
         if len(documents) != count or _digest(documents) != digest:
             raise SqlConfigError("HQ config publication digest mismatch")
         witness = sql.config_witness_at(head, publication_id)

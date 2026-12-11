@@ -204,7 +204,7 @@ def test_cli_operator_settings_threads_through_status_and_refusal(tmp_path, monk
 
     monkeypatch.setattr(hq_operator_settings, "operator_plane", fake_plane)
     runner = CliRunner()
-    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", "s.json")
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", str(tmp_path / "s.json"))
     monkeypatch.setenv("BH_HQ_AUTHORITY_MIN_REMAINING", "6h")
     result = runner.invoke(app, ["hq", "authority", "status"])
     assert result.exit_code == 0, result.output
@@ -226,7 +226,7 @@ def test_cli_operator_settings_threads_through_status_and_refusal(tmp_path, monk
 def test_release_upgrade_accepts_operator_settings(tmp_path, monkeypatch):
     plane = FakeSql(NOW + 100, runtime=False)
     plane.release_upgrade = lambda *a, **k: {"ok": True}
-    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", "s.json")
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", str(tmp_path / "s.json"))
     monkeypatch.setattr(hq_operator_settings, "operator_plane", lambda p: plane)
     result = CliRunner().invoke(app, ["host", "release-upgrade", "plan", "frame-1"])
     assert result.exit_code == 0, result.output
@@ -254,7 +254,7 @@ def test_operator_settings_ceiling_key_is_carried_not_rejected(tmp_path):
         hq_operator_settings.load_settings(bad)
 
 
-def test_renew_resolves_ceiling_from_operator_settings(monkeypatch):
+def test_renew_resolves_ceiling_from_operator_settings(tmp_path, monkeypatch):
     seen = {}
     plane = FakeSql(NOW + 100, runtime=False)
     plane.authority_max_duration_s = "2h"
@@ -264,7 +264,7 @@ def test_renew_resolves_ceiling_from_operator_settings(monkeypatch):
         return "newhead"
 
     plane.renew = renew
-    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", "s.json")
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", str(tmp_path / "s.json"))
     monkeypatch.setattr(hq_operator_settings, "operator_plane", lambda p: plane)
     result = CliRunner().invoke(
         app,
@@ -290,7 +290,7 @@ def _flat(output):
     return " ".join(re.sub(r"[│╭╮╰╯─]", " ", output).split())
 
 
-def _renew(monkeypatch, *duration):
+def _renew(monkeypatch, tmp_path, *duration):
     seen = {}
     plane = FakeSql(NOW + 100, runtime=False)
     plane.authority_max_duration_s = None
@@ -300,7 +300,7 @@ def _renew(monkeypatch, *duration):
         return "newhead"
 
     plane.renew = renew
-    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", "s.json")
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", str(tmp_path / "s.json"))
     monkeypatch.setattr(hq_operator_settings, "operator_plane", lambda p: plane)
     args = ["hq", "authority", "renew", "--expected-revision", "r", "--operator-key", "k"]
     result = CliRunner().invoke(app, [*args, *duration, "--confirm"])
@@ -311,15 +311,15 @@ def _renew(monkeypatch, *duration):
     ("raw", "seconds"),
     [("36h", 129_600), ("7d", 604_800), ("2w", 1_209_600), ("90m", 5_400), ("3600", 3_600)],
 )
-def test_duration_flag_reaches_the_plane_as_integer_seconds(monkeypatch, raw, seconds):
+def test_duration_flag_reaches_the_plane_as_integer_seconds(tmp_path, monkeypatch, raw, seconds):
     """bh-qtnn4 on the public parser= seam (bh-q2a2k): every spelling lands as an int."""
-    result, seen = _renew(monkeypatch, "--duration", raw)
+    result, seen = _renew(monkeypatch, tmp_path, "--duration", raw)
     assert result.exit_code == 0, result.output
     assert seen["duration"] == seconds and type(seen["duration"]) is int
 
 
-def test_omitted_duration_stays_none(monkeypatch):
-    result, seen = _renew(monkeypatch)
+def test_omitted_duration_stays_none(tmp_path, monkeypatch):
+    result, seen = _renew(monkeypatch, tmp_path)
     assert result.exit_code == 0, result.output
     assert seen["duration"] is None
 
@@ -328,8 +328,8 @@ def test_omitted_duration_stays_none(monkeypatch):
     ("raw", "problem"),
     [("soon", "invalid duration 'soon'"), ("0", "must be positive"), ("-5h", "invalid duration")],
 )
-def test_bad_duration_is_a_usage_error_naming_the_problem(monkeypatch, raw, problem):
-    result, seen = _renew(monkeypatch, "--duration", raw)
+def test_bad_duration_is_a_usage_error_naming_the_problem(tmp_path, monkeypatch, raw, problem):
+    result, seen = _renew(monkeypatch, tmp_path, "--duration", raw)
     assert result.exit_code == 2, result.output
     assert "Invalid value for '--duration'" in _flat(result.output)
     assert problem in _flat(result.output)
@@ -370,7 +370,7 @@ def test_hint_defaults_to_seven_day_ceiling(monkeypatch):
 
 
 @pytest.mark.parametrize("source", ["settings", "env"])
-def test_hint_honours_30d_ceiling_and_round_trips(monkeypatch, source):
+def test_hint_honours_30d_ceiling_and_round_trips(tmp_path, monkeypatch, source):
     plane = FakeSql(NOW + 3600, runtime=False)
     monkeypatch.delenv("BH_HQ_AUTHORITY_MAX_DURATION", raising=False)
     if source == "settings":
@@ -382,7 +382,7 @@ def test_hint_honours_30d_ceiling_and_round_trips(monkeypatch, source):
     words = _hint_args(line)
     seen = {}
     plane.renew = lambda **kw: seen.update(kw) or "newhead"
-    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", "s.json")
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", str(tmp_path / "s.json"))
     monkeypatch.setattr(hq_operator_settings, "operator_plane", lambda p: plane)
     result = CliRunner().invoke(app, ["hq", "authority", "renew", *_renew_flags(words)])
     assert result.exit_code == 0, result.output
@@ -522,11 +522,11 @@ def test_unreadable_binding_is_not_bound(monkeypatch):
     [(tolerance.BYPASS_FLEET, 0, True), (tolerance.POLICY_FLEET, 1, False)],
     ids=["tolerated", "frame_policy"],
 )
-def test_cli_status_and_check_agree_with_frames(monkeypatch, fleet, exit_code, bound):
+def test_cli_status_and_check_agree_with_frames(tmp_path, monkeypatch, fleet, exit_code, bound):
     current = tolerance.snapshot(tolerance.H1, fleet, now=NOW)
     plane = BindingSql(monkeypatch, NOW + 3 * 86400, current, runtime=False)
     monkeypatch.setattr(hq_operator_settings, "operator_plane", lambda path: plane)
-    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", "s.json")
+    monkeypatch.setenv("BH_HQ_OPERATOR_SETTINGS", str(tmp_path / "s.json"))
     monkeypatch.delenv(expiry.MIN_REMAINING_ENV, raising=False)
     runner = CliRunner()
     status = runner.invoke(app, ["hq", "authority", "status"])

@@ -28,6 +28,12 @@ refused, ``operator_signature_required``: the frame then plans its admission and
 to the operator to sign (:mod:`beadhive.hq_admission_signing`), and a later join applies the
 signed plan. The frame stays bound to its own admission route throughout; the operator never
 calls it and the operator key never reaches the frame.
+
+Trust profile (bh-sfp9o.4): join admits only where the fleet's admission rule does without a
+grant — ``open`` (registration) and ``trusted`` (join), or a trusted fleet default with no
+profile named (0.24.0). Under ``verified`` / ``attested``, or a ``hq.admission_policy: manual``
+override, join is refused and the frame waits for an operator grant
+(:func:`beadhive.hq_admission.join_permitted`).
 """
 
 from __future__ import annotations
@@ -67,6 +73,25 @@ DEFAULT_AUDIENCE = "beadhive"
 
 def _api(plane) -> bool:
     return getattr(plane, "config_backend", None) == "api"
+
+
+def learn_fleet_default(plane) -> None:
+    """On ``hq.route: api``, read the bound config once before the open-admission guard when
+    this host has not learned a trusted fleet yet (bh-obx3g): the read observes the committed
+    fleet default (:meth:`~beadhive.hq_control_plane.ApiControlPlane._bound_snapshot`), so a
+    host pinned ``trusted`` in a fleet whose authority is unsigned learns it with no hand-seeded
+    state. A signed-mode host's verifier refuses an unsigned authority first and learns
+    nothing; that refusal (``authority_signature``) is raised as is, since it names the fix
+    (bh-tat5i). Any other failure is left to the guard, which refuses as before."""
+    if not _api(plane) or hq_authority_enforce.fleet_trusted():
+        return
+    try:
+        plane.config_store().load_snapshot()
+    except HqPlaneRefused as exc:
+        if exc.code == "authority_signature":
+            raise
+    except (ValueError, OSError):
+        return
 
 
 def operator_state(plane) -> tuple[str, dict]:
@@ -132,6 +157,7 @@ def request(plane, host_id: str, public_key: str) -> tuple:
     """
     from .host_heartbeat_core import ObservationAuthority
 
+    learn_fleet_default(plane)
     open_admission_guard({})
     manifest = committed_manifest(plane, host_id)
     if (
@@ -189,6 +215,18 @@ def admitted(plane, host_id: str) -> bool:
     return False
 
 
+def admission_guard(profile=None) -> None:
+    """Refuse join unless the trust profile's admission rule admits without a grant."""
+    from . import hq_admission
+
+    profile = profile if profile is not None else hq_authority_enforce.trust_profile()
+    if not hq_admission.join_permitted(profile):
+        raise ControlPlaneError(
+            f"open admission refused: {hq_admission.join_refusal(profile)}; the operator "
+            "grants this frame (`bh hq authority grant` and `bh host` lifecycle admit)"
+        )
+
+
 def join(
     plane,
     host_id: str,
@@ -207,12 +245,15 @@ def join(
     frame (``bh hq authority join`` passes :func:`~beadhive.hq_admission_signing.default_path`
     unless ``--record`` names one); without it an admission that needs the operator's signature
     is refused, naming that command. Refused unless this process has learned a trusted fleet
-    default.
+    default and the fleet trust profile admits by registration or join
+    (:func:`admission_guard`).
 
     ``hive_targets`` (``registry.all_hive_targets``'s ``(prefix, dir)`` pairs) turns on the
     writer-placement report (:func:`with_prior_placements`, bh-7e01c); ``None`` reports
     nothing."""
+    learn_fleet_default(plane)
     open_admission_guard({})
+    admission_guard()
     if admitted(plane, host_id):
         return with_prior_placements(
             plane,

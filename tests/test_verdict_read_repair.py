@@ -20,6 +20,8 @@ from typer.testing import CliRunner
 
 from beadhive import host, validation_ledger, validation_records, work, worktree
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 CMD = "just check"
 KEY = validation_ledger.cmd_hash(CMD)
 
@@ -75,7 +77,9 @@ def _rewrite(repo, run):
 # ---- read-repair -------------------------------------------------------------------------------
 
 
-def test_crash_after_green_manifest_reuses_the_green_without_rerunning(tmp_path, monkeypatch):
+def test_crash_after_green_manifest_reuses_the_green_without_rerunning(
+    tmp_cwd, tmp_path, monkeypatch
+):
     """The #89 shape end to end: the gate ran green, the owner died before the pointer sync, the
     invocation failed — and the next reuse boundary still hits instead of re-running the gate."""
     ws_root = tmp_path / "ws"

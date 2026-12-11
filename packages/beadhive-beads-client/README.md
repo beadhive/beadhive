@@ -52,6 +52,13 @@ every compatibility or administrative row is accepted by `require_cli`.
 Dedicated HTTP routes are supported for comments, claim release, and metadata
 compare-and-set, while guarded issue update owns label changes.
 
+The stored-settings plane is read-only here: `list_settings()` (`config.list`)
+and `get_setting(key)` (`config.get`), the rows `bd config list` / `bd config
+get` read (`work.config.list` / `work.config.get`, bh-6jtufc). The service
+withholds a setting whose key names a credential (`token`, `secret`,
+`password`, an API-key spelling) as `redacted` with no `value`; a caller that
+needs `bd`'s answer must not read that as unset.
+
 Beads v1.3 has no gate lookup, create, or resolve route. Generic issue creation
 cannot set `await_type` or atomically reproduce `bd gate create --blocks`, and
 generic close is not a proven gate resolution. Review and kickoff gate

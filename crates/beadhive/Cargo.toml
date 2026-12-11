@@ -1,0 +1,63 @@
+[package]
+name = "beadhive"
+description = "The native `bh` front end for Beadhive: a multicall binary that forwards every command to the Python payload"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Publishing stays impossible until the OPERATOR calls for it (bh-ajspqt): flip this to
+# `["crates-io"]` in the release commit that is to be published, per docs/RELEASE-BUMP.md. Every
+# tag runs the literal `cargo publish --dry-run` in release.yml's `crate-dry-run` job, which
+# patches its own ephemeral checkout first, because `cargo publish` refuses `publish = false`
+# even with --dry-run (locally: `just rust-package`, `cargo package`). `beadhive` is the ONLY
+# crate name this repo publishes (ADR amendment A3).
+publish = false
+build = "build.rs"
+
+# One binary, invoked under five names (symlink or hardlink): `bh`, `bh-mcp`, `bh-host-daemon`,
+# `beadlog` and `beadhive-frame-bridge`. The name it was invoked as picks the payload entry point.
+[[bin]]
+name = "bh"
+path = "src/main.rs"
+
+# cargo-dist skips a `publish = false` package unless told otherwise: the release workflow builds
+# this crate's archives with `dist build` (root Cargo.toml `[workspace.metadata.dist]`, ADR A6).
+# crates.io stays off.
+[package.metadata.dist]
+dist = true
+
+[build-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true
+
+[features]
+# Off by default (ADR A12, "D+B"): uv is a prerequisite of the standalone shim. The first-run
+# download of a hash-pinned uv (`src/acquire.rs`) stays in the tree for a later decision, but
+# its HTTP client, TLS stack and archive readers are not even compiled unless this is set.
+# READ THE B1 NOTE AT THE TOP OF `src/acquire.rs` BEFORE ENABLING IT.
+uv-download = ["dep:ureq", "dep:flate2", "dep:tar"]
+
+[dependencies]
+dirs = "6.0.0"
+flate2 = { version = "1.1.11", optional = true }
+# The host runtime's JSON documents (switch.json, the release seal, runtime.json); already
+# in the lockfile as a build dependency.
+serde_json = "1"
+sha2 = "0.10.9"
+tar = { version = "0.4.46", default-features = false, optional = true }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
+
+# Unix-only, on purpose (ADR Decision 2 item 6): signal forwarding for the spawn-and-wait path.
+# The Windows alternative is recorded in the TODO(bh-0mq18t) in src/process.rs and ADR Decision 2 (a console control
+# handler and a job object, behind the same `process` abstraction).
+[target.'cfg(unix)'.dependencies]
+# `extended-siginfo` gives each delivery's origin (`si_code`), so a signal the kernel sent for a
+# terminal (already delivered to the child's process group) is told apart from a kill(2).
+signal-hook = { version = "0.3", features = ["extended-siginfo"] }
+# Safe `kill(2)`, `fsync`/`F_FULLFSYNC` and `fcntl` descriptor flags (this crate forbids
+# `unsafe`).
+# `fs`: fsync and macOS `F_FULLFSYNC` for the release pointer's write order (src/runtime).
+rustix = { version = "1", default-features = false, features = ["std", "process", "fs"] }

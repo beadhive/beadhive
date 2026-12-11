@@ -204,6 +204,10 @@ attest-stateful:
 # Root tests that compose public workspace-package surfaces plus every compatibility contract.
 # The registry is independent of Pants' optional proven-tests manifest.
 attest-root-composition:
+    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, pants, bd-cli,
+    # hq-storage, hq-storage-dolt) do not select architecture-contracts or packages;
+    # keep the generated module inventory honest here too (pure local check).
+    uv run python scripts/render_module_inventory.py --check
     just root-composition-native
     just root-workspace-check
 
@@ -220,6 +224,9 @@ attest-architecture-contracts:
 # own whole-tree recipe (no Pants CAS reuse in native mode). beadhive-bd-cli has its own key
 # below (bh-vq34o).
 attest-packages:
+    # A packages-only change selects this key but not architecture-contracts; keep the generated
+    # module inventory honest here too (pure local check, no network).
+    uv run python scripts/render_module_inventory.py --check
     just packages-check
     just beads-client-check
 
@@ -232,6 +239,102 @@ attest-bd-cli:
 # both change together with the port contract, and neither is composed by root yet.
 attest-hq-storage:
     just hq-storage-check
+
+# The Rust workspace key (bh-iu0zyc, bh-k0z8wb). With no root Cargo.toml (this tree until the
+# crates/ workspace lands) there is nothing to check and the key passes. The leaves are invoked as
+# `just <leaf>` lines so check-attest-catalog can prove the partition; the guard exits first.
+attest-rust:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # A crates-only change selects this key but not architecture-contracts, so the generated module
+    # inventory is checked here too (a local check, no network). A tree without the generator (a
+    # throwaway workspace) has no inventory to check.
+    if [ -f scripts/render_module_inventory.py ]; then
+        uv run python scripts/render_module_inventory.py --check
+    fi
+    if [ ! -f Cargo.toml ]; then
+        # A check that cannot run fails (ADR Decision 9 rule 4): Rust sources without a root manifest.
+        if [ -e crates ] || [ -e Cargo.lock ]; then
+            echo "attest-rust: crates/ or Cargo.lock exists without a root Cargo.toml; cannot check" >&2
+            exit 1
+        fi
+        echo "attest-rust: no Cargo workspace (no Cargo.toml at the repo root); nothing to check"
+        exit 0
+    fi
+    just rust-fmt-check
+    just rust-lint
+    just rust-test
+    just rust-deny
+
+# Rust leaves: each is a shebang recipe that sources the lazy sccache wiring first. Format runs
+# under the pinned nightly named by rustfmt-nightly.toml (`date = "..."`), never a bare `cargo fmt`
+# (stable rustfmt silently ignores the nightly-only import options).
+rust-fmt:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all
+
+rust-fmt-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+    [ -n "$date" ] || { echo "rust-fmt: no date = \"...\" line in rustfmt-nightly.toml" >&2; exit 1; }
+    cargo "+nightly-$date" fmt --all -- --check
+
+rust-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo clippy --workspace --all-targets -- -D warnings
+
+rust-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo test --workspace
+
+rust-deny:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    # Invoke cargo-deny directly: `cargo deny` resolves the subcommand with $CARGO_HOME/bin AHEAD
+    # of PATH, so an older `cargo install`ed copy there would shadow the mise pin.
+    deny="$(mise which cargo-deny 2>/dev/null || command -v cargo-deny || true)"
+    [ -n "$deny" ] || { echo "rust-deny: cargo-deny not found (mise install)" >&2; exit 1; }
+    "$deny" --version
+    "$deny" check
+
+rust-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    cargo build --workspace
+
+# The crates.io dry run (bh-ajspqt): package the `beadhive` crate and build it FROM THE TARBALL
+# (cargo's own verify step), so an input that is not packaged fails here. This is deliberately
+# `cargo package`, not `cargo publish --dry-run`: the manifest keeps `publish = false`, which
+# `cargo publish` refuses even with --dry-run. Nothing here uploads or needs a token. A real
+# publish is an operator step (docs/RELEASE-BUMP.md, "Vendored crate inputs and publishing the
+# crate").
+rust-package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    python3 scripts/sync-crate-vendor.py --check
+    cargo package -p beadhive --locked
+
+rust-check: rust-fmt-check rust-lint rust-test rust-deny
+
+# sccache hit rate, or why the cache is off.
+rust-cache-stats:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    if [ -n "${RUSTC_WRAPPER:-}" ]; then "$RUSTC_WRAPPER" --show-stats; else echo "sccache not found; compiler cache disabled"; fi
 
 # The demos execute declared application and fixture inputs, and config owners carry the same
 # selector. They therefore run for graph-implicated code/config changes without taxing docs-only
@@ -254,8 +357,13 @@ architecture-check:
     uv run python scripts/check_package_imports.py
     uv run python scripts/check_declared_dependencies.py
     uv run python scripts/check_test_wall_clock.py
+    uv run python scripts/check_data_read_anchors.py
     uv run python scripts/check_pants_ownership.py
     uv run python scripts/pants_ci.py verify
+
+# regenerate the checked-in module inventory (docs/design/module-inventory-v1.json)
+module-inventory:
+    uv run python scripts/render_module_inventory.py
 
 # Lifecycle gates cannot require the full-gate receipt they are in the process of establishing.
 # This explicit entry point checks the same structural evidence and freshness invariants for
@@ -270,17 +378,23 @@ architecture-structural-check:
     uv run python scripts/run_checks_concurrently.py --jobs 4 \
         "uv run python scripts/render_transport_composition_evidence.py --check" \
         "uv run python scripts/check_native_impact_map.py" \
+        "uv run python scripts/sync-shim-version.py --check" \
+        "uv run python scripts/sync-crate-vendor.py --check" \
         "uv run python scripts/check_import_boundaries.py" \
         "uv run python scripts/check_package_imports.py" \
         "uv run python scripts/check_declared_dependencies.py" \
         "uv run python scripts/check_test_wall_clock.py" \
+        "uv run python scripts/check_data_read_anchors.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
         "uv run python scripts/render_transport_inventory.py --check" \
+        "uv run python scripts/render_module_inventory.py --check" \
         "uv run python -m beadhive.daemon_openapi --check" \
         "uv run python -m beadhive.gateway_contract --check" \
         "uv run python scripts/render_telemetry_schema.py --check" \
         "uv run python scripts/generate_contract_release.py --check" \
         "uv run python scripts/generate_contract_release_evidence.py --check" \
+        "uv run python scripts/generate_plugin_wire_schemas.py --check" \
+        "uv run python scripts/record_plugin_conformance.py --check" \
         "uv run python scripts/check_wire_schema_compat.py"
 
 # Fast (~20 s) early warning that checked-in generated evidence is current, naming the generator
@@ -313,6 +427,8 @@ wire-schema-compat:
     uv run python scripts/render_telemetry_schema.py --check
     uv run python scripts/generate_contract_release.py --check
     uv run python scripts/generate_contract_release_evidence.py --check
+    uv run python scripts/generate_plugin_wire_schemas.py --check
+    uv run python scripts/record_plugin_conformance.py --check
     uv run python scripts/check_wire_schema_compat.py
 
 # RELEASE ONLY — validates evidence captured by real Darwin, Linux, and container targets.
@@ -494,6 +610,11 @@ push remote="origin" branch="main":
     @just _refuse-if-bump-pending
     ./scripts/push-main.sh {{ remote }} {{ branch }}
 
+# Fast-forward main to an attested-green staging tip (work.integration_branch, bh-8a4yr5). Refuses
+# without a green attestation for that exact tree; never rewrites main.
+promote-staging hive="":
+    uv run python scripts/promote-staging.py {{ hive }}
+
 # The pending-bump check `release` waits on, factored out because a second copy of a safety
 # check is a second thing to forget to update.
 #
@@ -510,6 +631,14 @@ _await-bump-gate:
     else \
         just _require "release await" bh-ku9n9.7 warn "a PENDING BUMP GATE IS NOT CHECKED"; \
     fi
+
+# Shared-integration hives only (bh-ox5obz): fetch origin and refuse a release cut over commits
+# other frames pushed (origin ahead / diverged / unpushed non-bump work). A hive not in shared mode
+# fetches nothing and passes. Runs this tree's own script, not the installed `bh`: it
+# is not a CLI verb (a new verb or flag is a wire-catalog change), and an older installed `bh` has
+# none of it. `just bump` gets the same check through `bh release preflight`.
+_release-origin remote="origin":
+    uv run python scripts/release_origin_check.py '' {{ remote }}
 
 # `just push`'s pre-flight (bh-8c2yo): REFUSE, don't wait, when a bump-gate marker still names
 # HEAD's tree — `release await` (above) answers "is it green yet"; this answers "is a release in
@@ -671,9 +800,10 @@ cve-report: sbom
 image-cve-report: image-sbom
     @scripts/image-cve-gate.sh {{image_cve_mode}} dist/image-sbom.cdx.json
 
-# format
+# format: Python with ruff, and the Rust workspace (nightly rustfmt) when there is one
 fmt:
     uv run ruff format
+    @if [ -f Cargo.toml ]; then just rust-fmt; fi
 
 # Test selection (a pytest -m expression). FAST excludes the slow real-bd integration harness;
 # FULL ("") runs the complete suite. Valid `set`: "not integration" (FAST) | "integration" | "" (FULL).
@@ -687,12 +817,21 @@ FULL := ""
 export PYTEST_XDIST_AUTO_NUM_WORKERS := shell("workers=${PYTEST_XDIST_AUTO_NUM_WORKERS:-16}; case $workers in 0|*[!0-9]*) echo 'PYTEST_XDIST_AUTO_NUM_WORKERS must be a positive integer' >&2; exit 2;; *) printf %s $workers;; esac")
 test_timeout_seconds := env_var_or_default("BH_TEST_TIMEOUT_SECONDS", "900")
 # The live partition owns shared local Dolt/runtime fixtures and therefore has a stricter,
-# host-independent ceiling than unit work.  This host currently uses half of its 32 cores.
+# host-independent ceiling than unit work.
 # BH_GRANT_CPUS (a validation broker grant, bh-9oc32) replaces the fixed/auto worker count of the
 # *-native recipes as `-n ${BH_GRANT_CPUS:-<current count>}`: unset (engine slots) it expands to
 # exactly the count below, byte for byte. It is read by the recipe shell, so it never enters the
 # command text the ledger hashes.
-integration_workers := "16"
+# INTEGRATION RUNS 24 WORKERS ON THE SLOTS PATH ONLY (bh-rhedjj). The lane is CPU-bound on real bd
+# and Dolt subprocesses. Alone, at 16 workers it used 17.3 of the host's 32 cores with 20 busy
+# host-wide; at 24 it took 650 s instead of 919 s with 26 busy. That is the slots engine's case: a
+# gate's keys run one at a time, and at the default single host slot nothing else validates
+# beside the lane. (A host that raises work.validation_slots to 2 can run 24 + 16 = 40 workers.)
+# Under a broker grant BH_GRANT_CPUS replaces this, and the integration reservation's cpu_max stays
+# 16 so integration plus stateful's floor of 8 fits a 24-CPU budget. More than 24 buys nothing:
+# the run kept 11.6 of BH_DOLT_SLOTS=12 busy, and its ~15,700 CPU-seconds already fill the host
+# (docs/TEST_PROCESS_POLICY.md, "Integration lane at 24 workers").
+integration_workers := "24"
 # xdist scheduler for the integration and stateful lanes. `worksteal` hands unstarted tests to idle
 # workers; set BH_TEST_DIST=load to opt out. Longest-first collection order is a separate switch
 # (BH_TEST_DURATION_ORDER=0; durations from tests/harness/test_durations.json, refreshed by
@@ -752,8 +891,12 @@ root-composition-validate:
 # workers. Keep the same complete collection, fixed worker bound, and watchdog deadline.
 # WORKSTEAL PACKING (bh-ey9wj), as on test-integration-land: wall 596/622 s -> ~530 s, idle tail
 # ~90 s -> ~12 s per worker (docs/TEST_PROCESS_POLICY.md). BH_TEST_WORKSTEAL_PACK=0 turns it off.
+# DATA READ GUARD (bh-i9pldi): BH_DATA_READ_GUARD defaults to enforce on every run of this lane, so
+# an unmarked or out-of-glob checkout read fails on its first run (docs/TEST_PROCESS_POLICY.md).
+# An explicit BH_DATA_READ_GUARD=report|off in the caller's env wins. Only this recipe defaults
+# it on; the other lanes keep the default (off).
 stateful-native: root-composition-validate
-    BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+    BH_DATA_READ_GUARD=${BH_DATA_READ_GUARD:-enforce} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
         ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{stateful_workers}}} tests --dist {{test_dist}} \
         -m "not integration and not pants_profile" \
         $(uv run python scripts/root_composition_tests.py --ignore-args)
@@ -828,7 +971,7 @@ packages-check:
     uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
     ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
         --package beadhive-package-template --package beadhive-core \
-        --package beadhive-plugins --package beadhive-worktrees \
+        --package beadhive-plugins --package beadhive-plugin-sdk --package beadhive-worktrees \
         --package beadhive-validation-broker --package beadlog \
         --package beadlog-sources --package beadhive-backfill --package beadlog-xtdb
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
@@ -836,6 +979,7 @@ packages-check:
     ./scripts/hermetic.sh uv build --package beadhive-package-template --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-core --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-plugins --no-build-isolation
+    ./scripts/hermetic.sh uv build --package beadhive-plugin-sdk --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-worktrees --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-validation-broker --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadlog --no-build-isolation
@@ -1105,7 +1249,9 @@ oracle-record *flags:
 # bump version (pyproject.toml) + uv.lock + CHANGELOG.md, tag, and commit as one unit
 # (--changelog keeps them atomic — never a version bump without its changelog entry or vice
 # versa). uv.lock rides along via commitizen's pre_bump_hooks (see pyproject.toml), so the tag
-# covers a lockfile that already matches the new version.
+# covers a lockfile that already matches the new version. The Cargo workspace version moves the
+# same way (commitizen version_files for Cargo.toml; the same hook refreshes Cargo.lock offline), so
+# the release commit carries Cargo.toml and Cargo.lock too (bh-vhh6cu).
 #
 # GREEN IS PROVEN BEFORE THE BUMP, AND THE BUMP'S OWN TREE IS GATED AFTER IT (bh-ku9n9.7,
 # docs/design/attested-green-adr.md). Both lines are load-bearing and neither is a nicety.
@@ -1198,6 +1344,7 @@ release-preview *flags:
 release tag="" remote="origin":
     @just _await-bump-gate
     @python3 scripts/release_transaction.py verify "`scripts/release-pin.sh`" --tag "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
+    @just _release-origin {{ remote }}
     ./scripts/push-main.sh {{ remote }} main "{{ if tag == "" { "v" + `scripts/release-pin.sh` } else { tag } }}"
 
 # ---- local builds are STAMPED (bh-7hacm) ----------------------------------------------------
@@ -1236,6 +1383,47 @@ build:
 # build a PUBLISHABLE wheel/sdist — the deliberate opt-out from stamping, and what CI runs
 build-release:
     uv build
+
+# ADR A12, bh-jvgomt.3. Release-shaped, like `build-release` (unstamped). The platform wheel is a
+# REPACK of the pure one (scripts/platform-wheel.py): the same files plus the binary as `bh`, so
+# hatchling stays the only build backend and the sdist stays pure Python. Cross-target wheels are
+# the release runners' (bh-lnjw6p), each repacking the one pure wheel with its own binary.
+# build the pure wheel and THIS host's platform wheel (the Rust `bh` inside) into `out`
+wheels out="dist/wheels":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . "{{justfile_directory()}}/scripts/rust-env.sh"
+    out="{{out}}"
+    version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    cargo build --release --locked -p beadhive
+    target_dir="$(cargo metadata --format-version 1 --no-deps | uv run python -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+    mkdir -p "$out"
+    rm -f "$out"/beadhive-"$version"-*.whl
+    uv build --wheel --out-dir "$out"
+    uv run python scripts/platform-wheel.py --wheel "$out/beadhive-$version-py3-none-any.whl" \
+        --shim "$target_dir/release/bh" --target "$host" --out "$out"
+
+# Proves the Rust `bh` runs the payload with no bootstrapper, parity with the pure wheel's Python
+# `bh`, and that uv and pip prefer the platform wheel. Slow and networked (uv resolves the
+# dependencies): an explicit recipe, not part of any gate. `scratch` must be on disk, not tmpfs.
+# install both `just wheels` wheels into scratch uv tool dirs under `scratch` and prove them
+wheels-smoke scratch out="dist/wheels":
+    uv run python scripts/wheel-smoke.py --wheels "{{out}}" --scratch "{{scratch}}"
+
+# G1 (ADR, bh-knk293): the warm shim's overhead over running the payload directly, in the wheel and
+# the standalone channel. A quiet-host perf case (BH_PERF_TESTS=1), never part of a gate: builds the
+# wheels into `scratch`/wheels, installs them into scratch dirs there (never the real uv
+# tool dir), and asserts overhead p50 <= 20 ms. `scratch` must be on disk, not tmpfs.
+# measure the G1 warm shim overhead in both channels, under `scratch`
+perf-g1 scratch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just wheels "{{scratch}}/wheels"
+    rm -rf "{{scratch}}/run"
+    BH_PERF_TESTS=1 BH_G1_WHEELS="{{scratch}}/wheels" BH_G1_SCRATCH="{{scratch}}/run" \
+        BH_G1_REPORT="{{scratch}}/g1-report.json" \
+        uv run python scripts/pytest_with_report.py tests/test_shim_overhead_perf.py -m perf -s -p no:cacheprovider
 
 # install bh on PATH (~/.local/bin/bh) — includes the otel extra so the installed bh
 # can export OpenTelemetry out of the box (fastmcp ships as a core dependency).

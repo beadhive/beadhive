@@ -23,6 +23,8 @@ import pytest
 from beadhive import config as config_mod
 from beadhive import mcp as mcp_mod
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 
 def test_config_set_emits_resources_updated_for_config(monkeypatch):
     """subscribe(message_handler) + config_set → resources/updated notification for beadhive://config.

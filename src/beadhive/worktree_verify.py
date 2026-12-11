@@ -120,6 +120,13 @@ def _verify_dir_is_orphan(*args, **kwargs):
     return _call_facade("_verify_dir_is_orphan", *args, **kwargs)
 
 
+def _reclaim_pants_cache(checkout: Path) -> None:
+    """Reclaim an ephemeral verify checkout's Pants root (see ``reclaim_pants_cache``)."""
+    from beadhive.validation_run_root import reclaim_pants_cache
+
+    reclaim_pants_cache(checkout)
+
+
 def _verify_dir_candidates(*args, **kwargs):
     return _call_facade("_verify_dir_candidates", *args, **kwargs)
 
@@ -184,6 +191,9 @@ class SharedCheckout:
 
     path: Path
     env: Mapping[str, str] = field(default_factory=dict)
+    #: This key's broker admission facts (``wait_seconds``, ``command_wait_seconds``,
+    #: ``load_at_admission``), recorded in its run record in place of a host slot's.
+    admission: Mapping[str, object] | None = None
 
 
 def impl__rules(cfg, entry):
@@ -564,6 +574,7 @@ def impl_sweep_verify_dirs(entry, grace=_VERIFY_GRACE_SECONDS, ttl=_VERIFY_TTL_S
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(d)], check=False)
         if d.exists():  # not (or no longer) a registered worktree — plain filesystem leftover
             shutil.rmtree(d, ignore_errors=True)
+        _reclaim_pants_cache(d)
         _remove_verify_marker(d, marker_root=marker_root)
         run_id = marker.get("run_id") if isinstance(marker, dict) else None
         if isinstance(run_id, str):
@@ -739,6 +750,7 @@ def impl_shared_verify_checkout(entry, branch: str, label: str):
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(tmp)], check=False)
         if tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
+        _reclaim_pants_cache(tmp)
         _remove_verify_marker(tmp, marker_root=_verify_marker_root(main))
 
 
@@ -866,7 +878,7 @@ def _impl_clean_checkout_unadmitted(
             command_hash=validation_ledger.cmd_hash(cmd),
             command=cmd,
             owner_start=_pid_start(os.getpid()),
-            admission=_permit_record(permit),
+            admission=_permit_record(permit) or _shared_admission(shared),
         )
         if failed is not None:
             validation_records.finish_run(
@@ -900,6 +912,7 @@ def _impl_clean_checkout_unadmitted(
         _run_git(["git", "-C", str(main), "worktree", "remove", "--force", str(tmp)], check=False)
         if tmp.exists():  # git refused (locked / half-registered): never strand the checkout
             shutil.rmtree(tmp, ignore_errors=True)
+        _reclaim_pants_cache(tmp)
         _remove_verify_marker(tmp, marker_root=_verify_marker_root(main))
 
     run_record = None
@@ -930,7 +943,7 @@ def _impl_clean_checkout_unadmitted(
             command=cmd,
             owner_start=_pid_start(os.getpid()),
             artifact_root_config=artifact_root_config,
-            admission=_permit_record(permit),
+            admission=_permit_record(permit) or _shared_admission(shared),
             priority=priority_policy,
             memory=memory_policy,
         )
@@ -1109,6 +1122,8 @@ def _impl_clean_checkout_unadmitted(
             )
             if finished is not None:
                 _echo_execution_outcome(finished)
+                if line := validation_records.admission_line(finished):
+                    typer.echo(line)
         validation_ledger.record(  # best-effort compatibility index + execution use
             entry,
             validated_sha,
@@ -1378,6 +1393,11 @@ def _impl_clean_checkout_scoped(
             )
 
 
+def _shared_admission(shared) -> dict | None:
+    admission = getattr(shared, "admission", None)
+    return dict(admission) if admission else None
+
+
 def _permit_record(permit) -> dict | None:
     if permit is None:
         return None
@@ -1385,6 +1405,9 @@ def _permit_record(permit) -> dict | None:
         "slot": permit.slot,
         "queue_seconds": permit.queue_seconds,
         "memory": getattr(permit, "memory", None),
+        "wait_seconds": getattr(permit, "wait_seconds", None),
+        "command_wait_seconds": getattr(permit, "wait_seconds", None),
+        "load_at_admission": getattr(permit, "load", None),
     }
 
 

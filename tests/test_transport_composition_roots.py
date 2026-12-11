@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ast
 import importlib
-import json
 import os
+import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -15,7 +16,6 @@ import pytest
 from beadhive import operation_catalog
 from beadhive.kernel import operations
 from beadhive.transport_inventory import document, registration_drift, validate_registration_drift
-from harness.shared_build import build_count, build_once
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "beadhive"
@@ -32,6 +32,7 @@ def _module_path(module: str) -> Path:
     return SOURCE.parent / Path(*module.split(".")).with_suffix(".py")
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml", "src/beadhive/bootstrap/**"])
 def test_installed_transport_entrypoints_are_thin_bootstrap_modules() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     # `beadlog` is the vendored BeadHive-free library's own CLI (bh-7br2h), not a transport root.
@@ -82,10 +83,14 @@ def test_daemon_entrypoint_preserves_flagless_start_and_rejects_unknown_flags(
     assert starts == [True]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_production_code_never_depends_back_on_bootstrap() -> None:
     offenders: list[str] = []
+    # `python -m beadhive` is itself a process root, the one the Rust `bh` runs (ADR A12): it may
+    # name bootstrap, and nothing else (below), so nothing can depend on it in turn.
+    main = SOURCE / "__main__.py"
     for path in SOURCE.rglob("*.py"):
-        if "bootstrap" in path.relative_to(SOURCE).parts:
+        if "bootstrap" in path.relative_to(SOURCE).parts or path == main:
             continue
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
@@ -99,7 +104,22 @@ def test_production_code_never_depends_back_on_bootstrap() -> None:
                 offenders.append(path.relative_to(ROOT).as_posix())
     assert offenders == []
 
+    main_imports = {
+        node.module
+        for node in ast.walk(ast.parse(main.read_text(), filename=str(main)))
+        if isinstance(node, ast.ImportFrom) and node.module != "__future__"
+    }
+    assert main_imports == {"beadhive.bootstrap", "beadhive.bootstrap.cli"}
+    assert not any(isinstance(n, ast.Import) for n in ast.walk(ast.parse(main.read_text())))
 
+
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/adapters/cli/**",
+        "src/beadhive/mcp.py",
+        "src/beadhive/transport_inventory.py",
+    ]
+)
 def test_kernel_operation_catalog_is_the_compatibility_identity() -> None:
     assert operation_catalog is operations
     assert operation_catalog.OperationSpec is operations.OperationSpec
@@ -141,70 +161,120 @@ def test_checked_inventory_names_every_installed_composition_root() -> None:
             assert "tests/test_transport_inventory.py" in row["test_closure"]
 
 
-COMPOSITION_BUILD = "transport-composition-evidence"
+@pytest.fixture(scope="module")
+def evidence_script():
+    """The composition-evidence script that ``architecture-structural-check`` runs with --check.
 
-
-def _render_under_failing_git(fake_bin: Path) -> str:
-    fake_git = fake_bin / "git"
-    fake_git.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
-    fake_git.chmod(0o755)
+    It imports a scripts/ sibling by bare name, so scripts/ goes on ``sys.path`` for the import.
+    """
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
-        from scripts import render_transport_composition_evidence as composition_evidence_script
-
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
-            return composition_evidence_script.render()
+        from scripts import render_transport_composition_evidence
     finally:
         sys.path.remove(str(ROOT / "scripts"))
+    return render_transport_composition_evidence
 
 
-@pytest.fixture(scope="session")
-def composition_evidence(tmp_path_factory: pytest.TempPathFactory) -> dict:
-    """Render the live evidence once per RUN, in-process, with a failing ``git`` first on PATH.
-
-    Rendering succeeding under the failing ``git`` proves the evidence needs no unreachable git
-    object; ``render()`` is the same live semantic validation ``--check`` performs. The render is
-    shared across xdist workers through ``build_once``; each test gets a private parsed copy.
-    """
-    fake_bin = tmp_path_factory.mktemp("failing-git")
-    return json.loads(
-        build_once(tmp_path_factory, COMPOSITION_BUILD, lambda: _render_under_failing_git(fake_bin))
-    )
-
-
-def test_live_composition_evidence_is_current_and_closes_every_root(composition_evidence) -> None:
-    evidence = composition_evidence
-    assert evidence["format_version"] == 1
-    assert evidence["validation_cadence"] == "strict"
-    assert evidence["artifact_drift_gate"] == "just transport-artifact-check"
-    assert {row["surface"] for row in evidence["roots"]} == set(ROOTS)
-    for row in evidence["roots"]:
-        drift = row["registration_drift"]
-        assert drift["matches"] is True
-        assert drift["delta"] == 0
-        assert drift["additions"] == []
-        assert drift["removals"] == []
-        assert drift["declared"] == drift["observed"]
-        assert drift["declared_count"] == drift["observed_count"] == len(drift["declared"])
-        exclusions = drift["comparison"]["excluded_declarations"]
-        if row["surface"] == "operator-api":
-            assert exclusions == ["OPTIONS *"]
-            assert drift["comparison"]["projection_declaration_count"] == 16
-            assert "OpenAPI" in drift["comparison"]["exclusion_reason"]
-        else:
-            assert exclusions == []
-            assert drift["comparison"]["projection_declaration_count"] == len(drift["declared"])
-    assert all(not row["current_shape"]["cycle_member"] for row in evidence["roots"])
+def _evidence_root(surface: str) -> dict:
+    declared = ["one", "two"]
+    excluded = ["OPTIONS *"] if surface == "operator-api" else []
+    return {
+        "surface": surface,
+        "current_shape": {"cycle_member": False},
+        "registration_drift": {
+            "surface": surface,
+            "declared": declared,
+            "observed": list(declared),
+            "declared_count": 2,
+            "observed_count": 2,
+            "additions": [],
+            "removals": [],
+            "delta": 0,
+            "matches": True,
+            "comparison": {
+                "excluded_declarations": excluded,
+                "projection_declaration_count": 16 if excluded else 2,
+                "exclusion_reason": "an OpenAPI contract extension" if excluded else None,
+            },
+        },
+    }
 
 
-def test_live_composition_evidence_does_not_require_an_unreachable_git_object(
-    composition_evidence, tmp_path_factory
+def _valid_evidence() -> dict:
+    return {
+        "format_version": 1,
+        "validation_cadence": "strict",
+        "artifact_drift_gate": "just transport-artifact-check",
+        "roots": [_evidence_root(surface) for surface in ROOTS],
+    }
+
+
+def _root(evidence: dict, surface: str) -> dict:
+    return next(row for row in evidence["roots"] if row["surface"] == surface)
+
+
+def _drift(evidence: dict, surface: str) -> dict:
+    return _root(evidence, surface)["registration_drift"]
+
+
+EVIDENCE_MUTATIONS = {
+    "format-version": lambda e: e.update(format_version=2),
+    "lenient-cadence": lambda e: e.update(validation_cadence="lenient"),
+    "renamed-drift-gate": lambda e: e.update(artifact_drift_gate="just architecture-check"),
+    "missing-root": lambda e: e["roots"].remove(_root(e, "gateway")),
+    "extra-root": lambda e: e["roots"].append(_evidence_root("websocket")),
+    "registration-drift": lambda e: _drift(e, "mcp").update(
+        additions=["three"], observed=["one", "three", "two"], delta=1, matches=False
+    ),
+    "operator-api-exclusion-dropped": lambda e: _drift(e, "operator-api")["comparison"].update(
+        excluded_declarations=[]
+    ),
+    "operator-api-count": lambda e: _drift(e, "operator-api")["comparison"].update(
+        projection_declaration_count=15
+    ),
+    "operator-api-reason": lambda e: _drift(e, "operator-api")["comparison"].update(
+        exclusion_reason="unexplained"
+    ),
+    "cli-exclusion": lambda e: _drift(e, "cli")["comparison"].update(excluded_declarations=["one"]),
+    "cycle-member": lambda e: _root(e, "cli")["current_shape"].update(cycle_member=True),
+}
+
+
+def test_composition_evidence_validation_accepts_the_pinned_document(evidence_script) -> None:
+    evidence_script.validate_document(_valid_evidence())
+
+
+@pytest.mark.parametrize("mutation", EVIDENCE_MUTATIONS)
+def test_composition_evidence_validation_rejects_pinned_field_drift(
+    evidence_script, mutation: str
 ) -> None:
-    # The shared render ran with a failing ``git`` first on PATH and still succeeded, and it was
-    # built exactly once for the whole run.
-    assert composition_evidence["roots"]
-    assert build_count(tmp_path_factory, COMPOSITION_BUILD) == 1
+    # ``document()`` ends in ``validate_document``, so the recipe's ``--check`` fails on each of
+    # these; this pins the validator itself, which the live render cannot exercise.
+    evidence = _valid_evidence()
+    EVIDENCE_MUTATIONS[mutation](evidence)
+    with pytest.raises(RuntimeError, match="failed validation"):
+        evidence_script.validate_document(evidence)
+
+
+@pytest.mark.reads_repo(paths=["git:*"])
+def test_check_renders_under_a_git_that_always_fails(
+    evidence_script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``main`` (every mode, --check included) renders inside ``failing_git``: evidence that
+    # needs a git object fails the recipe instead of passing on a developer checkout.
+    real_git = shutil.which("git")
+    assert real_git is not None
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    path_before = os.environ["PATH"]
+    with evidence_script.failing_git():
+        on_path = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True)
+        absolute = subprocess.run(
+            [real_git, "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True
+        )
+    assert on_path.returncode == evidence_script.FAILING_GIT_EXIT
+    assert absolute.returncode != 0
+    assert os.environ["PATH"] == path_before
+    assert "GIT_DIR" not in os.environ
 
 
 @pytest.mark.parametrize("surface", ROOTS)

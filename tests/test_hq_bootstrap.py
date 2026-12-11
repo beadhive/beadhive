@@ -162,16 +162,20 @@ def test_selected_sql_store_readiness_uses_engine_and_origin_facts(tmp_path, mon
         return SimpleNamespace(returncode=0, stdout="hash\trefs/dolt/data\n")
 
     monkeypatch.setattr(host_provision, "run", origin)
-    assert host_provision._sql_store_state(hive, {}) == host_provision.STORE_UNBOOTSTRAPPED
+    assert host_provision._store_state(hive, {}) == host_provision.STORE_UNBOOTSTRAPPED
     assert len(calls) == 1
     monkeypatch.setattr(
         host_provision, "run", lambda *_args, **_kw: SimpleNamespace(returncode=0, stdout="")
     )
-    assert host_provision._sql_store_state(hive, {}) == host_provision.STORE_UNPUBLISHED
+    assert host_provision._store_state(hive, {}) == host_provision.STORE_UNPUBLISHED
     monkeypatch.setattr(
-        host_provision, "run", lambda *_args, **_kw: SimpleNamespace(returncode=128, stdout="")
+        host_provision,
+        "run",
+        lambda *_args, **_kw: SimpleNamespace(
+            returncode=128, stdout="", stderr="fatal: could not read from remote"
+        ),
     )
-    assert host_provision._sql_store_state(hive, {}) == host_provision.STORE_UNAVAILABLE
+    assert host_provision._store_state(hive, {}) == host_provision.STORE_UNREACHABLE
 
     (beads / "metadata.json").write_text('{"dolt_mode":"server"}')
     (database / ".dolt").mkdir(parents=True)
@@ -183,9 +187,9 @@ def test_selected_sql_store_readiness_uses_engine_and_origin_facts(tmp_path, mon
             return SimpleNamespace(returncode=0, stdout="[]")
 
     monkeypatch.setattr(host_provision.engine, "get_engine", lambda _cfg: FakeEngine())
-    assert host_provision._sql_store_state(hive, {}) == host_provision.STORE_READY
+    assert host_provision._store_state(hive, {}) == host_provision.STORE_READY
     (database / ".dolt").rmdir()
-    assert host_provision._sql_store_state(hive, {}) == host_provision.STORE_UNAVAILABLE
+    assert host_provision._store_state(hive, {}) == host_provision.STORE_UNOPENABLE
 
 
 def test_selected_sql_bead_sync_dry_run_needs_no_hq_checkout(tmp_path, monkeypatch):
@@ -200,8 +204,8 @@ def test_selected_sql_bead_sync_dry_run_needs_no_hq_checkout(tmp_path, monkeypat
     monkeypatch.setattr(registry, "hive_dir", lambda _entry: hive)
     monkeypatch.setattr(
         host_provision,
-        "_sql_store_state",
-        lambda _hive, _cfg: host_provision.STORE_UNBOOTSTRAPPED,
+        "_classify_store",
+        lambda _hive, _cfg, **_kw: host_provision.StoreProbe(host_provision.STORE_UNBOOTSTRAPPED),
     )
     outcome = host_provision._step_bead_sync(dry_run=True)
     assert outcome.status == "would" and "would bootstrap first" in outcome.detail
@@ -251,12 +255,9 @@ def test_selected_sql_hydrates_once_then_reuses_engine_store_without_hq_git(tmp_
     first = host_provision._step_bead_sync(dry_run=False)
     second = host_provision._step_bead_sync(dry_run=False)
     assert first.status == second.status == "done"
-    assert actions == [
-        ("bootstrap", hive),
-        ("sync", "bh"),
-        ("probe", ("list", "--json", "--limit", "1", "--readonly")),
-        ("sync", "bh"),
-    ]
+    probe = ("probe", ("list", "--json", "--limit", "1", "--readonly"))
+    # Bootstrap once, verify it opened, sync; the re-run finds it ready and only syncs.
+    assert actions == [("bootstrap", hive), probe, ("sync", "bh"), probe, ("sync", "bh")]
     assert not hq.exists()
 
 

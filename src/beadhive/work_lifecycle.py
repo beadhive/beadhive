@@ -110,6 +110,8 @@ class SelectedIssues:
                 "lifecycle_route_fallback", operation="work.issue.get", detail=str(exc)
             )
             return bd_cli.issues(self._main)
+        # the command's own bead/config reads ride the session it now holds (bh-6jtufc)
+        self._stack.enter_context(beads_routing.bind_reads(self._main, session))
         return core.SessionIssues(session, observer=TelemetryRoutingObserver())
 
     @property
@@ -129,14 +131,19 @@ class SelectedIssues:
 class ShellWorkspace:
     """Worktree, identity, claim-record, state-sync and dispatch-gate capabilities."""
 
-    def __init__(self, cfg: Any, hive: str, main: Path, entry: Any) -> None:
+    def __init__(
+        self, cfg: Any, hive: str, main: Path, entry: Any, refreshed: list[str] | None = None
+    ) -> None:
         self._cfg = cfg
         self._hive = hive
         self._main = main
         self._entry = entry
+        self._refreshed = refreshed
 
     def refresh(self) -> None:
-        _work()._pull_state(self._cfg, self._main)
+        failure = _work()._pull_state(self._cfg, self._main)
+        if self._refreshed is not None:  # the caller's copy of the outcome (bh-s295ru)
+            self._refreshed.append(failure if isinstance(failure, str) else "")
 
     def publish(self, actor: str, message: str) -> None:
         _work()._push_state(self._cfg, self._main, actor, message, entry=self._entry)
@@ -241,16 +248,19 @@ class GuardedFrameLease:
         return getattr(self.leases, name)
 
     def acquire(self, bead, *, actor):
-        from . import bd_floor, frame_eligibility
+        from . import bd_floor, guard
 
-        frame_eligibility.require_intake(hive_dir=self.main)
+        guard.require_capability("claim", hive_dir=self.main)
         bd_floor.require_atomic_claim()
         return self.leases.acquire(bead, actor=actor)
 
 
 @contextmanager
-def commands(cfg: Any, hive: str, main: Path, entry: Any) -> Iterator[Any]:
-    """One command's ``LifecycleCommands`` with every port bound; closes any session it opened."""
+def commands(
+    cfg: Any, hive: str, main: Path, entry: Any, refreshed: list[str] | None = None
+) -> Iterator[Any]:
+    """One command's ``LifecycleCommands`` with every port bound; closes any session it opened.
+    `refreshed`, when given, collects why each state refresh failed (``""``: it did not)."""
     core = _core()
     main = Path(main)
     with ExitStack() as stack:
@@ -260,7 +270,7 @@ def commands(cfg: Any, hive: str, main: Path, entry: Any) -> Iterator[Any]:
             bd_cli.state_operations(main),
             bd_cli.state_reads(main),
             bd_cli.gate_operations(main),
-            ShellWorkspace(cfg, hive, main, entry),
+            ShellWorkspace(cfg, hive, main, entry, refreshed),
             TyperOutput(main),
             observer=TelemetryLifecycleObserver(cfg, entry),
             policy=core.LifecyclePolicy(cli_name=config.BINARY_ALIAS),
@@ -312,7 +322,7 @@ def assign(bead: str, to: str, as_: str, hive: str, preview: bool, as_json: bool
     if preview:
         work._print_work_preview(cfg, hive, bead, to, op="assign", as_json=as_json)
         return
-    work.guard.guard_primary(hive, cfg=cfg, verb="work assign")
+    work.guard.guard_capability("claim", hive, cfg=cfg, verb="work assign")
     entry, main, _target, _branch = work.worktree.locate(cfg, hive, bead)
     actor = _actor(cfg, entry, as_)
     with _failing_closed(), commands(cfg, hive, main, entry) as lifecycle:
@@ -337,7 +347,7 @@ def claim(
         actor = _actor(cfg, entry, as_)
         work._print_work_preview(cfg, hive, bead, actor, op="claim", as_json=as_json)
         return
-    work.guard.guard_primary(hive, cfg=cfg, verb="work claim")
+    work.guard.guard_capability("claim", hive, cfg=cfg, verb="work claim")
     if collapse:
         if bead or group:
             typer.echo("✗ pass either <id>, --group, or --collapse — not more than one", err=True)
@@ -370,13 +380,22 @@ def claim_single_bead(cfg: Any, hive: str, bead: str, as_: str) -> Any:
     otel.set_bead(bead)
     entry, main, _target, _branch = work.worktree.locate(cfg, hive, bead)
     actor = _actor(cfg, entry, as_)
-    with _failing_closed(), commands(cfg, hive, main, entry) as lifecycle:
+    refreshed: list[str] = []
+    with _failing_closed(), commands(cfg, hive, main, entry, refreshed) as lifecycle:
         outcome = lifecycle.claim(bead, actor)
     checkout = outcome.checkout
     entry = checkout.handle or entry
     if outcome.disposition == "claimed":  # a re-attach of a held claim is not a first claim
         # the started milestone (bh-dev42): free unless opted in, never fails the claim
         work.work_intake.on_work_claimed(cfg, entry, Path(main), [bead], actor, hive)
+        # open hives only (bh-s295ru, D4): warn about other frames' claims on the same modules
+        importlib.import_module("beadhive.open_overlap").after_claim(
+            cfg,
+            Path(main),
+            bead,
+            outcome.issue.get("labels") or [],
+            refresh_failure=next((reason for reason in refreshed if reason), ""),
+        )
     return work.ClaimResult(
         entry=entry,
         main=Path(main),

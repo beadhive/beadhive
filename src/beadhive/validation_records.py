@@ -16,7 +16,7 @@ import signal
 import stat
 import statistics
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
@@ -46,6 +46,57 @@ _MANIFEST_CACHE_DEPTH = 0
 
 def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat()
+
+
+#: Reads the 1/5/15-minute load average; ``os.getloadavg`` by default, a planted tuple in tests.
+LoadProvider = Callable[[], tuple[float, float, float]]
+
+
+def load_snapshot(provider: LoadProvider | None = None) -> dict | None:
+    """The 1- and 5-minute load average now, or ``None`` where the host cannot report one."""
+    try:
+        one, five, _fifteen = (provider or os.getloadavg)()
+    except (OSError, AttributeError, ValueError):
+        return None
+    return {"load1": round(float(one), 2), "load5": round(float(five), 2)}
+
+
+def admission_view(run: dict | None) -> dict:
+    """The admission-wait and load facts of a run record; every field is ``None`` when absent.
+
+    Reads records written before these fields existed without error.
+    """
+    raw = (run or {}).get("admission")
+    admission = raw if isinstance(raw, dict) else {}
+    wait = admission.get("wait_seconds")
+    if wait is None:
+        wait = admission.get("queue_seconds")
+    return {
+        "wait_seconds": wait,
+        "command_wait_seconds": admission.get("command_wait_seconds"),
+        "load_at_admission": admission.get("load_at_admission"),
+        "load_at_completion": admission.get("load_at_completion"),
+    }
+
+
+def _load_text(load: object) -> str:
+    if not isinstance(load, dict):
+        return "n/a"
+    return f"{load.get('load1')}/{load.get('load5')}"
+
+
+def admission_line(run: dict | None) -> str | None:
+    """One summary line of the run's admission wait and host load, or ``None`` with no facts."""
+    view = admission_view(run)
+    if view["wait_seconds"] is None and view["load_at_admission"] is None:
+        return None
+    wait = view["wait_seconds"]
+    waited = f"{float(wait):.3f}s" if wait is not None else "n/a"
+    return (
+        f"  admission wait {waited}; load 1m/5m at admission "
+        f"{_load_text(view['load_at_admission'])}, at completion "
+        f"{_load_text(view['load_at_completion'])}"
+    )
 
 
 def _atomic_json(path: Path, value: dict) -> None:
@@ -199,6 +250,7 @@ def begin_run(
     admission: dict | None = None,
     priority: dict | None = None,
     memory: dict | None = None,
+    load_provider: LoadProvider | None = None,
 ) -> dict | None:
     """Allocate an independent running record using mkdir as the atomic claim."""
     root = _validation_root(hive, create=True)
@@ -257,6 +309,13 @@ def begin_run(
                 "slot": admission.get("slot"),
                 "queue_seconds": admission.get("queue_seconds"),
                 "memory": admission.get("memory"),
+                # Admission wait (queue plus any memory-floor wait), time from command start to
+                # first admission, and the host load when the run started executing.
+                "wait_seconds": admission.get("wait_seconds", admission.get("queue_seconds")),
+                "command_wait_seconds": admission.get("command_wait_seconds"),
+                "load_at_admission": admission.get("load_at_admission")
+                or load_snapshot(load_provider),
+                "load_at_completion": None,
             }
             if isinstance(admission, dict)
             else None,
@@ -510,6 +569,7 @@ def finish_run(
     signal_number: int | None = None,
     reason: str | None = None,
     protocol: dict | None = None,
+    load_provider: LoadProvider | None = None,
 ) -> dict | None:
     """Atomically transition running to completed with a fail-closed typed verdict.
 
@@ -542,6 +602,8 @@ def finish_run(
         reason=reason,
         finished_at=_now(),
     )
+    if isinstance(current.get("admission"), dict):
+        current["admission"]["load_at_completion"] = load_snapshot(load_provider)
     root = _validation_root(hive)
     if root is None:
         return None

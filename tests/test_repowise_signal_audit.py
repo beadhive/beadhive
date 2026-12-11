@@ -3,6 +3,10 @@
 import re
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["docs/design/repowise-signal-audit.md"])
+
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "docs" / "design" / "repowise-signal-audit.md"
 

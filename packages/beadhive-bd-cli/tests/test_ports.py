@@ -21,10 +21,13 @@ from beadhive_bd_cli import (
     CliLeases,
     CliMoleculeFiler,
     CliPlanningGates,
+    CliReviewSession,
+    CliStateLabels,
     CliStateOperations,
     CliStateReads,
     names_bead,
 )
+from beads_v1_3.models import AddCommentRequest, IssuePatchBody, UpdateIssueRequest
 
 BEAD = "mr-7"
 MAIN = Path("/hive/main")
@@ -248,6 +251,38 @@ def test_state_route_is_bd_set_state_attributed_to_the_actor():
     assert failure.value.exit_code == 2
 
 
+def test_comment_event_state_is_a_label_swap_and_one_comment_never_set_state():
+    """bh-vx6qni.4: off the writer under open + shared, review state is recorded through
+    ``CliStateLabels`` (label add / remove, comments add): no ``bd set-state``, so no child
+    event bead."""
+    bd = FakeBd(show=[{"id": BEAD, "labels": ["component:x", "review:pending"]}])
+    states = core.CommentEventStates(CliStateLabels(bd, MAIN), clock=lambda: "T")
+
+    states.set_state(
+        BEAD, "review", "changes-requested", reason="changes requested by r/b", actor="r/b"
+    )
+
+    calls = [_argv(call) for call in bd.calls]
+    assert calls[0] == ("", ["show", BEAD, "--json"])
+    assert calls[1:3] == [
+        ("r/b", ["label", "add", BEAD, "review:changes-requested"]),
+        ("r/b", ["label", "remove", BEAD, "review:pending"]),
+    ]
+    actor, comment = calls[3]
+    assert actor == "r/b" and comment[:3] == ["comments", "add", BEAD]
+    assert comment[3].startswith("bh:state-event review=changes-requested\n")
+    assert not any("set-state" in args for _actor, args in calls)
+
+
+def test_a_refused_label_or_comment_write_maps_onto_the_state_failure():
+    labels = CliStateLabels(FakeBd(fail={"comments add": 3}), MAIN)
+    with pytest.raises(core.StateUpdateFailed) as failure:
+        labels.add_comment(BEAD, "x", actor="r/b")
+    assert failure.value.exit_code == 3
+    with pytest.raises(core.StateUpdateFailed):
+        CliStateLabels(FakeBd(fail={f"show {BEAD}": 1}), MAIN).labels(BEAD)
+
+
 def test_names_bead_matches_a_whole_id_never_a_longer_siblings_prefix():
     assert names_bead("blocks bh-epic.1\n\nReason: x", "bh-epic.1")
     assert not names_bead("blocks bh-epic.10", "bh-epic.1")
@@ -348,3 +383,38 @@ def test_planning_gate_conventions_are_attributed_bd_calls():
             ],
         ),
     ]
+
+
+def test_review_session_reads_and_writes_over_attributed_bd_calls():
+    """bh-vx6qni.6: the bd route of the core's three review session operations."""
+    bd = FakeBd(
+        show=[{"id": BEAD, "status": "in_progress", "assignee": "dev/a", "labels": ["x:1"]}]
+    )
+    session = CliReviewSession(bd, MAIN)
+    with session as opened:
+        issue = opened.get_issue(BEAD)
+        assert (issue.status, issue.assignee, issue.labels) == ("in_progress", "dev/a", ["x:1"])
+        request = UpdateIssueRequest(
+            actor="rev/z", patch=IssuePatchBody(remove_labels=["review:pending"])
+        )
+        opened.update_issue(BEAD, request)
+        opened.add_comment(BEAD, AddCommentRequest(author="rev/z", text="fix it"))
+    assert [_argv(c) for c in bd.calls] == [
+        ("", ["show", BEAD, "--json"]),
+        ("rev/z", ["label", "remove", BEAD, "review:pending"]),
+        ("rev/z", ["comments", "add", BEAD, "fix it"]),
+    ]
+
+
+def test_review_session_failures_are_runtime_errors_the_core_reports():
+    bd = FakeBd(fail={"label remove": 3, "comments add": 4})
+    session = CliReviewSession(bd, MAIN)
+    request = UpdateIssueRequest(
+        actor="rev/z", patch=IssuePatchBody(remove_labels=["review:pending"])
+    )
+    with pytest.raises(RuntimeError, match="label remove failed"):
+        session.update_issue(BEAD, request)
+    with pytest.raises(RuntimeError, match="comments add failed"):
+        session.add_comment(BEAD, AddCommentRequest(author="rev/z", text="t"))
+    with pytest.raises(RuntimeError, match="returned no issue"):
+        CliReviewSession(FakeBd(show=None), MAIN).get_issue(BEAD)

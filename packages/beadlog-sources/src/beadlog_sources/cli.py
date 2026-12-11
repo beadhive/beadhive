@@ -369,6 +369,9 @@ def main(
     runner: Runner | None = None,
 ) -> int:
     """Console entry point of ``beadlog``."""
+    # The Rust `bh` shim's loop guard (bh-dtlxfa): it covers shim-to-shim hops only, so it must
+    # not reach this process's children (the shim also answers to `beadlog`).
+    os.environ.pop("BH_SHIM_EXEC_PID", None)
     out = stdout or sys.stdout
     err = stderr or sys.stderr
     try:
@@ -395,5 +398,27 @@ def main(
         return 1
 
 
+def run_as_console_script() -> int:
+    """``python -P -m beadlog_sources.cli``, as the Rust ``bh`` front door runs ``beadlog``.
+
+    It never executes the ``beadlog`` console script (ADR amendment A12), so what differs is
+    put back first, as ``beadhive.bootstrap.run_as_console_script`` does for the beadhive
+    entry points (this library does not depend on beadhive): ``sys.argv[0]`` becomes the path
+    the shim was started as (``BH_SHIM_ARGV0``, unset here) or ``beadlog``, and ``__main__``
+    loses the ``__spec__`` / ``__package__`` that make argparse print ``python -m ...`` as
+    the program name.
+    """
+    sys.argv[0:1] = [os.environ.pop("BH_SHIM_ARGV0", "") or "beadlog"]
+    main_module = sys.modules.get("__main__")
+    if main_module is not None:
+        main_module.__spec__ = None
+        main_module.__package__ = None
+    return main()
+
+
 if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+    # Under the real module name, never the ``__main__`` copy: its exception classes are the
+    # ones every other import of this module raises.
+    from beadlog_sources import cli as _cli
+
+    raise SystemExit(_cli.run_as_console_script())

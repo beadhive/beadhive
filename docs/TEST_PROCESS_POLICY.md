@@ -109,6 +109,68 @@ Watch item: `tests/test_hq_authority_backend.py::test_real_foreign_holder_takeov
 failed once under 3-way concurrency during bh-p4bbw. Host contention is unconfirmed; if it recurs,
 diagnose contention before reaching for retries or longer sleeps.
 
+## Tests that read the checkout as data (bh-063kta)
+
+A test whose outcome depends on the content of checkout files or git state declares it with
+`@pytest.mark.reads_repo(paths=[...])` (globs relative to the repository root, `git:HEAD` or
+`git:index` for git state, `**` for a whole-tree scanner). Host reads are disclosed with
+`@pytest.mark.reads_host(kinds=[...])`, which never selects anything. A shared fixture declares
+its reads with `@reads_repo_fixture(paths=[...])` from `tests/harness/data_read_guard.py`, and
+every test that uses it gets the marker. A module that reads the checkout at import time uses a
+module `pytestmark`. The design and the false-positive classes are in
+[the S2 spike](spikes/bh-i6gua.8-repo-host-data-readers.md).
+
+Two checks cover the declarations. Both fail: the static backstop in the structural gate, and
+the data-read guard, which `just stateful-native` (the recipe behind the `stateful` key, so
+`check`, `submit` and every other run of that lane) runs in `enforce` mode (bh-i9pldi):
+
+- **The data-read guard** (`tests/harness/data_read_guard.py`, registered by the root conftest).
+  `BH_DATA_READ_GUARD=off` (the default) installs nothing. `report` installs one audit hook per
+  worker, never fails, and writes a merged JSON report (schema
+  `bh.data-read-guard.report/v1`) to `$BH_DATA_READ_GUARD_REPORT`, or to
+  `$BH_TEST_REPORT_DIR/data-read-guard.json` when only that is set, plus a terminal summary.
+  `enforce` fails an unmarked reader or an out-of-glob read at teardown, and an unmarked
+  import-time read at collection. Only `stateful-native` defaults to `enforce` (an explicit
+  `BH_DATA_READ_GUARD` in the caller's env wins); every other lane keeps `off`. A `git`, `just`, `bh`,
+  `python -m beadhive` or repo-script child started in the checkout counts as a read; the
+  exempt git calls are `--global`/`--system`, `config --file` outside the checkout,
+  `--version`, `check-ref-format` and `git workspace`. A child's own reads are invisible
+  in-process, so the rule is fail-closed: git counts as `git:<subcommand>` (any `git:` glob
+  covers it), while a `bh` or `python -m beadhive` child, any repo script (its own location
+  makes the checkout its target, whatever its cwd) and a `just` that runs a recipe or
+  evaluates the justfile (`--dry-run` included) count as `**`. Only a `just` introspection
+  flag (`--list`, `--summary`, `--dump`, `--show`, `--variables`, `--groups`) counts as
+  `justfile`. A test that starts such a child declares `paths=["**"]`, or stops spawning.
+- **The static backstop** (`scripts/check_data_read_anchors.py`, in
+  `architecture-structural-check`). A test module that anchors on the repository root and
+  declares no `reads_repo` marker fails with the anchor's line. The modules that predate the
+  guard are listed under `[pending]` in `tests/data_read_anchor_allowlist.toml`; declaring a
+  marker in one makes its entry stale, and a stale entry fails, so the list only shrinks.
+
+**Fixing an enforce failure.** The message names the test, the file read and the declared globs.
+Either the read is genuine and the test declares it, or the read is a leak and the test stops
+doing it:
+
+- *Unmarked reader or out-of-glob read that the test really needs*: add or widen
+  `@pytest.mark.reads_repo(paths=[...])` with the narrowest honest glob (a module `pytestmark`
+  for import-time reads), or `reads_repo_fixture` on the shared fixture. A spawned repo script,
+  `bh`, `python -m beadhive` or recipe-running `just` needs `paths=["**"]`.
+- *A read the test does not need* (cwd still the checkout, a bare `git` with no `-C`, a helper
+  that anchors on the repo root): pin the cwd to `tmp_path`, pass `-C`/`cwd=`, or inject the
+  data, so the read disappears. Do not declare a leak to silence it.
+- Never declare `reads_host` to cover a checkout read; it is disclosure only.
+- Reproduce one failure with `BH_DATA_READ_GUARD=enforce uv run pytest <test>`; use `report`
+  (below) to list every read of the whole lane.
+
+To produce a report for the stateful lane, run its pytest command inside the fence with the
+report path in a directory the fence binds writable:
+
+```sh
+mkdir -p /path/to/reports
+BH_TEST_REPORT_DIR=/path/to/reports BH_DATA_READ_GUARD=report \
+  BH_DATA_READ_GUARD_REPORT=/path/to/reports/data-read-guard.json just stateful-native
+```
+
 ## Staged hq-service session test (bh-zephr)
 
 `tests/test_hq_session_staged_e2e.py` drives session renew then evidence through the HQ port (the
@@ -1079,3 +1141,110 @@ The triage beads cut the stateful lane under slots from 526.5 s to 431 s (-18%).
 
 The durations file behind worksteal packing is regenerated from these lanes' reports with
 `just refresh-test-durations` (bh-0br25). Re-run it after a change that moves test durations.
+
+## Integration lane at 24 workers (bh-rhedjj)
+
+**Question.** By 2026-12 the integration key held 631 tests and took about 1,000 s of every attest
+and full gate (936-1,042 s over the seven newest gate runs at a 14-CPU grant). Can it be halved,
+to 520 s, without timing-dependent tests?
+
+**Answer.** Not on this host, and the reason is CPU. Three changes cut the lane measured alone from
+**919 s to 650 s** (-29%) with the same 631 node ids: a fresh collection index, a fresh durations
+file, and 24 workers instead of 16. The lane spends about 15,700 CPU-seconds of real `bd` and
+Dolt work. At 520 s that is 30 of the host's 32 cores for the whole run, with no startup and no
+tail. Halving it needs less `bd` and Dolt work per test, or fewer tests (bh-aps2a), not more
+scheduling.
+
+The 650 s run used 24 workers outside the broker, and 24 workers apply to the slots path only.
+The gates on this factory run under the broker, where integration keeps 16 CPUs (see "Where 24
+workers apply"). There the refreshed index and durations file are the part that helps.
+
+### Method
+
+Both runs: `BH_DOLT_SLOTS=12 BH_TEST_TIMEOUT_SECONDS=2400 BH_TEST_SCHEDULE_TELEMETRY=1
+BH_TEST_REPORT_DIR=<dir> just test-integration-land`, with no broker grant, so `-n` is
+`integration_workers`. Each ran inside a `systemd-run --user --scope` for cgroup CPU and memory
+accounting, under the shared validation lock, started at load5 at most 12, on the shared 32-core
+host. A `/proc/stat` sampler logged host CPU every 5 s. The before run used a scratch checkout of
+main `f74aeff2` and started at load5 11.3. The after run used the bead branch and started at load5
+7.6. Both had about 3 cores of other developers' work beside them.
+
+### Results
+
+| | Before (16 workers) | After (24 workers) |
+| --- | ---: | ---: |
+| Wall, pytest / recipe (s) | 919 / 929 | **650** / 668 |
+| Result | 626 passed, 5 skipped | 626 passed, 5 skipped |
+| Busy test-seconds (busy / workers) | 12,547 (784 s) | 14,920 (622 s) |
+| Collection per worker, median (s) | 62.6 (pre-filter in FALLBACK) | 10.3 |
+| Idle tail per worker, median / max (s) | 85 / 113 | 16 / 26 |
+| Busy share of worker time | 85% | 96% |
+| Slot hold total / mean slots held | 6,384 s / 7.7 of 12 | 7,241 s / 11.6 of 12 |
+| Slot wait total (s) | 0 | 150 |
+| Lane CPU (cgroup), CPU-s / mean cores | 16,038 / 17.3 | 15,689 / 23.5 |
+| Host busy cores (`/proc/stat`), iowait | 20.2 of 32, 0.1% | 25.9 of 32, 0.0% |
+| Load1 median | 25.8 | 42.9 |
+| Cgroup `memory.peak` | not recorded | 9.25 GiB |
+
+The slowest tests and per-file totals of both runs are in the bead's notes. The slowest single
+test is `test_two_store_bootstrap_int.py::test_managed_bootstrap_selects_private_data_and_never_reads_origin`
+(182-185 s), so the tail floor is far below the wall.
+
+### What each change bought
+
+- **Collection index.** Every gate since at least 2026-12-04 printed `collection prefilter:
+  FALLBACK to full collection: global digest mismatch`. Each worker imported the whole suite
+  (22,258 items) to keep 631: 62.6 s before its first test. `just collection-index-refresh` brings
+  that to 10.3 s at 24 workers. About 50 s of wall. The index goes stale whenever a conftest or
+  its harness imports change, by design (see the bh-l1jje section); refresh it after such a merge.
+- **Durations file.** `tests/harness/test_durations.json` dated from 2026-10-14 and lacked 258 of
+  the 631 tests, so packing guessed their weight. Regenerated from the newest full-lane reports.
+  The idle tail fell from 85 s to 16 s per worker (median).
+- **24 workers.** At 16 workers the lane used 17.3 cores and the host 20.2, with 37% idle and no
+  iowait. Load average (26 at 16 workers) overstated CPU pressure: it counts the many short-lived
+  `bd`, `git` and `dolt` processes. At 24 workers the host ran 26-28 cores busy, and each test ran
+  slower: busy test-seconds rose 19%, from 12,547 to 14,920. The test runtime conformance kit
+  (+47%) and the fence suites (+18-19%) slowed most.
+
+### Where 24 workers apply
+
+- **Slots engine.** `integration_workers` is the recipe's `-n` when no broker grant is set. A
+  gate's keys run one at a time, and at the default single host slot nothing else validates
+  beside the lane, which is the measured case. A host that raises `work.validation_slots` to 2
+  can run 24 + 16 = 40 workers on 32 cores.
+- **Local engine (the broker).** The grant replaces `-n`, and the integration reservation keeps
+  `cpu_max` 16. This factory's broker budget is 24 CPUs. integration is submitted first, so at
+  `cpu_max` 24 it would take the whole budget, and stateful and every short key would wait out
+  its run. At 16, integration and stateful's `cpu_min` 8 fill the budget at t0 and the short keys
+  follow when a lane frees its CPUs.
+- **Expected gate effect.** Under the broker the lane keeps 16 workers, so only the index and
+  durations refresh help: collection per worker fell from 62.6 s to about 10 s, and the median
+  idle tail from 85 s to 16 s (before at 16 workers, after at 24). The refreshed lane was not
+  measured at 16 workers. Taking those two savings off 919 s gives an estimate of about 800 s.
+
+### Why 520 s is out of reach here
+
+- **CPU.** A `-n 4` profile of 87 integration tests with `bd` and `git` shims on `PATH` spent
+  1,593 of their 1,757 test-seconds inside `bd` subprocesses, and those calls were CPU-bound
+  (1,330 CPU-seconds). One embedded `bd init` costs about 8 CPU-seconds, and a `bd list` about
+  0.55. Dolt `sql-server` CPU comes on top. The lane is about 15,700 CPU-seconds at either worker
+  count. That is 490 s on all 32 cores with nothing else running, and 520 s needs 94% of the
+  host for the whole run. More workers only add contention: at 24 workers the busy test-seconds
+  rose 19%.
+- **Dolt slots.** At `BH_DOLT_SLOTS=12` the 259 slot-holding tests are a second floor. They held
+  6,384 s at 16 workers, which is 532 s over 12 slots. At 24 workers they held 7,241 s, which is
+  603 s. The after run kept 11.6 of 12 slots busy on average, so it is slot-bound. A broker grant
+  sets the slots from `dolt-servers` (16), which lowers that floor to about 450 s. It does not lower
+  the CPU floor.
+- **Beyond 24 workers.** A greedy longest-first simulation over the before-run durations gives
+  541 s at 24 workers and 541 s at 28 or 32 workers at 12 slots. At 16 slots it gives 534 s at 24
+  workers and 403 s at 32 workers. Both figures assume test durations do not grow with
+  contention, and the after run shows they do.
+
+### Follow-ups
+
+- Less `bd` work per test. Most of the remaining cost is repeated `bd init` per store (7-11 s each)
+  and real `bd` calls in contract suites. Candidates are per-worker templates where a test does
+  not depend on a store's history, and moving pure-protocol cases onto the fakes. The second
+  continues bh-utvyj.
+- bh-aps2a: retire integration tests that duplicate coverage elsewhere.

@@ -1,0 +1,1 @@
+{"format": 1, "nonce": "0123456789abcdef0123456789abcdef", "from": "0.44.4", "to": "0.45.0", "started_at": "2026-12-04T19:40:00Z", "gate_s": 600, "attempt": {"n": 1, "ready": "ready"}, "failures": 0, "state": "held", "reason": "operator-rollback", "held_since": "2026-12-04T19:50:00Z"}

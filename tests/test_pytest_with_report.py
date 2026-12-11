@@ -50,6 +50,7 @@ def test_unwritable_report_directory_warns_once_without_changing_pytest_argv(
     assert capsys.readouterr().err.count("running pytest without a report") == 1
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_unwritable_report_directory_preserves_pytest_exit_code(tmp_path: Path) -> None:
     result = subprocess.run(
         [
@@ -127,6 +128,7 @@ def test_timing_reader_ranks_files_and_cases(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_every_direct_justfile_pytest_invocation_uses_the_report_launcher() -> None:
     direct = [
         line

@@ -12,6 +12,8 @@ import pytest
 from beadhive import config_schema, validation_admission, work_submission, worktree_verify
 from harness.processes import process_context
 
+pytestmark = pytest.mark.reads_host(kinds=["proc"])
+
 
 def test_priority_command_default_argv_applies_nice_and_ionice(monkeypatch):
     monkeypatch.delenv("BH_VALIDATION_PRIORITY", raising=False)
@@ -424,6 +426,7 @@ def _parallel_check_worker(slot_root, hive_root, cohort, results):
             head_full_sha=lambda *_args: "a" * 40,
             clean_checkout=worktree_verify.impl_clean_checkout,
             integration_base=lambda *_args: "main",
+            measuring_base=lambda *_args, **_kwargs: "main",
         ),
         validation_admission=validation_admission,
         validation_ledger=worktree_verify.validation_ledger,
@@ -856,3 +859,78 @@ def test_slot_root_is_the_platformdirs_user_cache_dir(monkeypatch):
         assert validation_admission.slot_root() == Path(
             "/home/pin/Library/Caches/beadhive/validation-slots"
         )
+
+
+def test_permit_record_carries_wait_memory_and_load():
+    permit = validation_admission.Permit(
+        slot=2,
+        queue_seconds=1.5,
+        memory={"wait_seconds": 2.0},
+        load={"load1": 0.5, "load5": 0.25},
+    )
+
+    record = worktree_verify._permit_record(permit)
+
+    assert record == {
+        "slot": 2,
+        "queue_seconds": 1.5,
+        "memory": {"wait_seconds": 2.0},
+        "wait_seconds": 3.5,
+        "command_wait_seconds": 3.5,
+        "load_at_admission": {"load1": 0.5, "load5": 0.25},
+    }
+    assert worktree_verify._permit_record(None) is None
+
+
+def test_shared_admission_copies_the_checkout_facts():
+    facts = {"wait_seconds": 4.0, "command_wait_seconds": 6.0, "load_at_admission": {"load1": 1}}
+    shared = worktree_verify.SharedCheckout(path=Path("/x"), admission=facts)
+
+    copied = worktree_verify._shared_admission(shared)
+
+    assert copied == facts
+    assert copied is not facts
+    assert (
+        worktree_verify._shared_admission(worktree_verify.SharedCheckout(path=Path("/x"))) is None
+    )
+
+
+def test_unadmitted_check_records_permit_admission_and_echoes_summary(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from beadhive import validation_bypass, validation_records, work_backup, work_submission
+
+    permit = validation_admission.Permit(
+        slot=2,
+        queue_seconds=1.5,
+        memory={"wait_seconds": 2.0},
+        load={"load1": 3.25, "load5": 2.5},
+    )
+    target = tmp_path / "wt"
+    target.mkdir()
+    api = MagicMock()
+    api.worktree.locate.return_value = ("entry", tmp_path, target, "wt/bead/x")
+    api._batch_worktree.return_value = (None, None)
+    api._checked_sha.return_value = ""  # skip the selective path: plain command path
+    api.config.validate_cmd.return_value = "true"
+    api.shlex.split.side_effect = lambda c: [c]
+    api.run.return_value = SimpleNamespace(returncode=0)
+    api.missing_binary.return_value = False
+    api.validation_records.begin_run.return_value = {"run_id": "r1", "artifacts": {}}
+    api.validation_records.admission_line = validation_records.admission_line
+    finished = {"admission": {"slot": 2, "wait_seconds": 3.5}}
+    api.validation_records.finish_run.return_value = finished
+    monkeypatch.setattr(validation_bypass, "maybe_record", lambda *a, **k: False)
+    monkeypatch.setattr(work_backup, "checkpoint_worktree", lambda **k: None)
+
+    work_submission._impl_check_unadmitted(api, "x", "hive", permit=permit)
+
+    admission = api.validation_records.begin_run.call_args.kwargs["admission"]
+    assert admission["slot"] == 2
+    assert admission["wait_seconds"] == 3.5
+    assert admission["command_wait_seconds"] == 3.5
+    assert admission["load_at_admission"] == {"load1": 3.25, "load5": 2.5}
+    expected = validation_records.admission_line(finished)
+    assert expected
+    api.typer.echo.assert_any_call(expected)

@@ -71,6 +71,12 @@ class Published:
         return self.ok
 
 
+@pytest.fixture(autouse=True)
+def _cwd_off_the_checkout(tmp_cwd):
+    """Managers, their watchdogs and the manager processes these tests start inherit the cwd:
+    keep it the test's ``tmp_path``, never the checkout (bh-xma5bg)."""
+
+
 def _request(tmp_path: Path, **kw) -> seat_manager.SeatRequest:
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)

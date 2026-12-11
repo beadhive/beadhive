@@ -29,19 +29,34 @@ Beadhive host runtime owns it; commands never start, stop, or address `bd serve`
 
 Two behaviors, decided per command before its first Beads operation:
 
-- **Fail closed:** `bh work approve` / `bounce`. With no running service they refuse and name
-  `bh host beads start`; there is no `bd` fallback.
+- **Fail closed:** API-only commands. With no running service they refuse and name
+  `bh host beads start`; there is no `bd` fallback. No `bh work` verb is API-only any
+  more: `approve` and `bounce`, the last two, joined the cutover cohort below in bh-vx6qni.6. A
+  hive that has not opted in sees the same refusal there by default.
 - **Core only by default; `bd` only when the hive opts in:** the work and planning cohorts cut
   over to `beadhive-core` (bh-sy36q) — `assign`, `claim`, `resume`, `abandon`, submit's bead-state
-  half, `next`, unbounded `ready --json`, `schedule`, `bh plan file`, and the local loop's molecule,
-  swarm, poll and routing reads. What they do when no capable service can be used (none running,
-  an embedded-Dolt hive, a missing capability) is the hive's `work.beads.route` (bh-m36pc):
+  half, `approve` / `bounce`, `next`, unbounded `ready --json`, `schedule`, `bh plan file`, and
+  the local loop's molecule, swarm, poll and routing reads. What they do when no capable service
+  can be used (none running, an embedded-Dolt hive, a missing capability) is the hive's
+  `work.beads.route` (bh-m36pc):
 
   | `work.beads.route` | No capable service |
   |---|---|
   | `api` (default) | The command fails closed with one `✗` line naming `bh host beads start --hive <hive>` and this key (exit 1). No `bd` route is selected. |
   | `api+cli-fallback` | The command takes its named `bd` compatibility route for the whole command, decided before the first Beads operation (the bh-sy36q.6 behavior). |
   | `cli` | Every cutover command takes its `bd` route, without resolving the service. |
+
+  `approve` and `bounce` (bh-vx6qni.6) join this cohort. They were fail-closed-always under
+  bh-ie41e.5 ("no `bd` fallback"); that is **narrowed for hives that opt in** — a hive on
+  `cli` or `api+cli-fallback` runs them through `bd` (the issue read, the stale-label cleanup,
+  the feedback comment, gate resolution and review state), so every write passes the open
+  allow-list and prints the readiness warning. The default `api` is unchanged: with no service
+  they still fail closed, now also naming this key. Off the writer under `open` +
+  `work.integration.mode: shared` (lease held elsewhere) the bd route records review state as a
+  label swap plus a comment event — `bounce` sets `review:changes-requested` (plus the feedback
+  comment), `approve` sets `review:approved` and removes the stale `review:pending` — never
+  `bd set-state`; with the lease missing or released the writes are refused. Anywhere else it
+  uses `set-state`, as the API route does.
 
   Set it per hive (`managed_repos[].work.beads.route`) or globally (`work.beads.route`). An unknown
   value stops the command with exit 2. The `bd` route is never a retry: once a command has selected
@@ -52,6 +67,18 @@ Two behaviors, decided per command before its first Beads operation:
   so Beadhive development fails closed when its supervised Beads service is unavailable.
 
   Details: `packages/beadhive-core/README.md`, "CLI composition cutover".
+
+- **The shell's own reads, while a session is open (bh-6jtufc):** once `assign`, `claim`,
+  `resume`, `abandon`, submit's bead-state half, `approve` or `bounce` has opened its API session,
+  the same command's other bead and config reads for that hive (`bd show`, `bd list --parent`,
+  `bd config list` for the `bh.` policy rows, `bd config get`) are answered over it instead of
+  spawning `bd`. Nothing opens a session for this, and a read the session cannot answer exactly
+  as `bd` would still goes to `bd`: a `bd list` flag other than `--all` / `--include-infra`, a
+  missing capability, or a setting the service redacts by name (it withholds keys containing
+  `token`, `secret`, `password` or an API-key spelling, `bh.pairing.secret_scan.*` included),
+  or a settings list that comes back paged. A checkout this frame forwards
+  (`bh hive forward point`) binds nothing: its `bd` reads and writes go to the primary, so the
+  session's reads would lag them. A read that fails over the session is not retried through `bd`.
 
 ## Commands
 

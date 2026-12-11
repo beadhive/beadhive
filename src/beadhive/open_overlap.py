@@ -1,0 +1,236 @@
+"""Claim-time module overlap warning for ``open`` hives (bh-s295ru, D4: warn, never refuse).
+
+Under an effective ``open`` write policy several frames claim beads of one hive on their own
+replicas.  After a claim, and after a hive-data pull, this module maps the bead's ``path:`` and
+``component:`` labels to modules through the module inventory
+(``docs/design/module-inventory-v1.json``) and lists the in-progress claims of OTHER frames that
+touch the same modules.  It only prints: the claim's exit code and result never change.
+
+Label to module rules:
+
+* ``path:<p>`` -> ``module_inventory.module_for_path(<p>, inventory)``; an unowned path (or a
+  path the inventory cannot map) is *unmapped*.
+* ``component:<name>`` -> the module whose id is ``<name>``, else the first existing id of
+  ``modules/<name>``, ``kernel/<name>``, ``adapters/<name>``, ``integrations/<name>``,
+  ``packages/<name>``, ``packages/beadhive-<name>``, ``crates/<name>`` (``-`` and ``_`` are
+  interchangeable); a name matching none is *unmapped*.
+
+A claim's frame is its ``claim-frame:<frame>`` label when pairing recorded one.  Without it
+(pairing not yet written) the frame is unknown: the warning says so and names the assignee, and
+the same-frame row cannot apply, so such a claim is warned about even if it is this frame's own.
+A claim whose frame is this frame is the same frame and never warned.
+
+The hive-data pull is the claim's own refresh (``work._pull_state``, run first in
+``LifecycleCommands.claim``): its outcome is passed in as ``refresh_failure``; this module never
+pulls a second time.  The policy gate is ``write_policy.for_dir(...).open``, so the hive's writer
+frame warns as well as its replicas.
+
+The outcome lines (each a plain stderr line, none when there is nothing to say):
+
+* no ``path:`` / ``component:`` label -> one "no footprint" line;
+* labels that map to no module -> one line naming them;
+* the claim's hive-data refresh failed or timed out, or other claims cannot be read -> one
+  "skipped" line with the reason; the inventory is missing or unreadable -> one "skipped" line;
+* one warning per other bead sharing a module: bead id, frame, shared module ids.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import sys
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from . import log
+
+__all__ = ["INVENTORY", "after_claim", "footprint", "lines", "modules_for"]
+
+INVENTORY = "docs/design/module-inventory-v1.json"
+CLAIM_FRAME = "claim-frame:"
+_LAYERS = ("modules", "kernel", "adapters", "integrations", "packages", "crates")
+
+#: ``claims() -> in-progress claims`` (``failover_reclaim.Claim``-shaped: bead, assignee, labels).
+ClaimReader = Callable[[], Sequence[Any]]
+
+
+def footprint(labels: Iterable[str]) -> tuple[list[str], list[str]]:
+    """``(paths, components)`` of a bead's ``path:`` and ``component:`` labels, sorted."""
+    paths, components = set(), set()
+    for label in labels:
+        text = str(label)
+        if text.startswith("path:") and text[5:]:
+            paths.add(text[5:])
+        elif text.startswith("component:") and text[10:]:
+            components.add(text[10:])
+    return sorted(paths), sorted(components)
+
+
+def _component_module(name: str, ids: set[str]) -> str | None:
+    spellings = [name, name.replace("-", "_"), name.replace("_", "-")]
+    for spelling in spellings:
+        candidates = [spelling] + [f"{layer}/{spelling}" for layer in _LAYERS]
+        candidates.append(f"packages/beadhive-{spelling}")
+        for candidate in candidates:
+            if candidate in ids:
+                return candidate
+    return None
+
+
+def modules_for(labels: Iterable[str], inventory: Mapping[str, Any]) -> tuple[set[str], list[str]]:
+    """``(module ids, unmapped label names)`` for a bead's footprint labels."""
+    module_inventory = importlib.import_module("beadhive.module_inventory")
+    ids = {str(m["id"]) for m in inventory["modules"]}
+    paths, components = footprint(labels)
+    found: set[str] = set()
+    unmapped: list[str] = []
+    for path in paths:
+        try:
+            module = module_inventory.module_for_path(path, inventory)
+        except ValueError:
+            module = None
+        if module:
+            found.add(module)
+        else:
+            unmapped.append(f"path:{path}")
+    for name in components:
+        module = _component_module(name, ids)
+        if module:
+            found.add(module)
+        else:
+            unmapped.append(f"component:{name}")
+    return found, unmapped
+
+
+def _frame_of(claim: Any) -> str | None:
+    """The claim's frame from its ``claim-frame:`` label, ``None`` when pairing has none."""
+    for label in sorted(str(item) for item in claim.labels):
+        if label.startswith(CLAIM_FRAME) and label[len(CLAIM_FRAME) :]:
+            return label[len(CLAIM_FRAME) :]
+    return None
+
+
+def _load_inventory(root: Path) -> Mapping[str, Any]:
+    document = json.loads((Path(root) / INVENTORY).read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or not isinstance(document.get("modules"), list):
+        raise ValueError("no modules list")
+    return document
+
+
+def lines(
+    *,
+    bead: str,
+    labels: Iterable[str],
+    this_frame: str,
+    root: Path,
+    refresh_failure: str = "",
+    claims: ClaimReader,
+) -> list[str]:
+    """The overlap output for claiming `bead` on an ``open`` hive (see the module doc)."""
+    if refresh_failure:
+        return [
+            f"overlap check skipped: hive-data pull failed ({refresh_failure}); the claim proceeds"
+        ]
+    try:
+        inventory = _load_inventory(root)
+    except (OSError, ValueError) as exc:
+        return [
+            f"overlap check skipped: module inventory unavailable ({INVENTORY}: {exc}); "
+            "the claim proceeds"
+        ]
+    labels = list(labels)
+    paths, components = footprint(labels)
+    if not paths and not components:
+        return [f"{bead}: no footprint (no path: or component: label), overlap not checked"]
+    mine, unmapped = modules_for(labels, inventory)
+    if not mine:
+        return [
+            f"{bead}: overlap not checked; labels map to no inventory module: {', '.join(unmapped)}"
+        ]
+    try:
+        others = list(claims())
+    except Exception as exc:  # noqa: BLE001 - the overlap check never fails a claim
+        return [
+            f"overlap check skipped: other frames' claims unreadable ({exc}); the claim proceeds"
+        ]
+    out = []
+    for claim in sorted(others, key=lambda c: str(c.bead)):
+        frame = _frame_of(claim)
+        if str(claim.bead) == bead or (frame is not None and frame == this_frame):
+            continue
+        shared, _ = modules_for(claim.labels, inventory)
+        shared &= mine
+        if shared:
+            who = frame if frame else f"unknown (assignee {claim.assignee or '?'})"
+            out.append(
+                f"⚠ overlap: {claim.bead} (frame {who}) is in progress on the same "
+                f"module(s) as {bead}: {', '.join(sorted(shared))}. Not refused: expect merge "
+                "conflicts there."
+            )
+    return out
+
+
+# ---- the claim hook ------------------------------------------------------------------------
+
+
+def _default_claims(main: Path) -> ClaimReader:
+    def read() -> Sequence[Any]:
+        node = importlib.import_module("beadhive.fence_data").node_for(Path(main))
+        if node is None:
+            raise RuntimeError("the hive's data is not readable here")
+        return node.claims()
+
+    return read
+
+
+def _this_frame(cfg: Any, main: Path) -> str:
+    """This process's frame: off the writer, the frame it is; on the writer, the writer's own."""
+    write_policy = importlib.import_module("beadhive.write_policy")
+    where = write_policy.off_primary(cfg=cfg, hive_dir=main)
+    if where is not None:
+        return str(where.this_frame or "")
+    guard = importlib.import_module("beadhive.guard")
+    state = guard.writer_state(cfg=cfg, hive_dir=main)
+    if state is not None:
+        return str(state[1] or "")
+    lease = guard.primary_state("", cfg=cfg, hive_dir=main)
+    return str(lease[1] or "") if lease is not None else ""
+
+
+def after_claim(
+    cfg: Any,
+    main: Path,
+    bead: str,
+    labels: Iterable[str],
+    *,
+    refresh_failure: str = "",
+    echo: Callable[[str], None] | None = None,
+    claims: ClaimReader | None = None,
+    is_open: bool | None = None,
+    this_frame: str | None = None,
+) -> list[str]:
+    """Print the overlap output for a just-made claim; returns the lines printed.  Only under an
+    effective ``open`` write policy (the writer's frame included): every other policy prints
+    nothing.  `refresh_failure` is the claim's own refresh outcome.  Never raises."""
+    try:
+        if is_open is None:
+            policy = importlib.import_module("beadhive.write_policy").for_dir(Path(main), cfg)
+            is_open = bool(policy is not None and policy.open)
+        if not is_open:
+            return []
+        out = lines(
+            bead=bead,
+            labels=labels,
+            this_frame=_this_frame(cfg, Path(main)) if this_frame is None else this_frame,
+            root=Path(main),
+            refresh_failure=refresh_failure,
+            claims=claims or _default_claims(Path(main)),
+        )
+    except Exception as exc:  # noqa: BLE001 - the overlap check never fails a claim
+        log.get_logger(__name__).warning("overlap_check_failed", bead=bead, error=str(exc))
+        return []
+    emit = echo or (lambda text: print(text, file=sys.stderr))
+    for line in out:
+        emit(line)
+    return out

@@ -19,6 +19,10 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(
+    paths=["docker-bake.hcl", "docker/Dockerfile", "docker/managed-settings.json"]
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 BAKE = (ROOT / "docker-bake.hcl").read_text()
 DOCKERFILE = (ROOT / "docker" / "Dockerfile").read_text()

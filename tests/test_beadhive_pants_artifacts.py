@@ -58,6 +58,7 @@ def test_installed_root_and_plugin_wheels_resolve_the_backend(tmp_path: Path) ->
     subprocess.run([sys.executable, "-c", RESOLVE], cwd=checkout, env=env, check=True)
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/BUILD"])
 def test_bh_pex_declares_the_plugin_in_its_build_closure() -> None:
     build = (ROOT / "src" / "beadhive" / "BUILD").read_text()
     pex_target = build.split("pex_binary(", 1)[1]

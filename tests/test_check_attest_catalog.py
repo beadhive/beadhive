@@ -3,6 +3,10 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_attest_catalog.py"
 SPEC = importlib.util.spec_from_file_location("check_attest_catalog", SCRIPT)
@@ -136,7 +140,10 @@ def test_architecture_key_owns_the_bootstrap_safe_gate_recipe() -> None:
 
 def test_catalog_names_match_pants_tag_slugs() -> None:
     build_text = "\n".join(path.read_text() for path in ROOT.rglob("BUILD"))
-    for key in MODULE.KEY_RECIPES:
+    # `rust` is native-only: Pants has no Rust support and owns crates/ only as an inert files
+    # target (no attest tag; rust-front-end-python-payload-adr A4), so it has no Pants slug.
+    native_only = {"rust"}
+    for key in MODULE.KEY_RECIPES.keys() - native_only:
         assert f"attest:{key}" in build_text
 
 

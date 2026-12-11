@@ -33,6 +33,8 @@ _load_cache: dict[tuple[tuple, tuple], str] = {}
 _SQL_EFFECTIVE_MAX = 4
 _sql_effective: OrderedDict[tuple[str, str], str] = OrderedDict()
 _sql_effective_lock = threading.Lock()
+#: The committed SQL fleet.yaml's validated mapping, keyed by its content digest (one entry).
+_sql_fleet: dict[str, object] = {}
 
 
 @dataclass(frozen=True)
@@ -215,7 +217,13 @@ def load_host(api):
         document = load_host_raw_for_repair(api)
     except YAMLError:
         raise api.ConfigError("host configuration YAML syntax invalid") from None
-    _validate_settings(api, document, scope="host")
+    # A byte-identical HOST this code already validated on this host is not re-validated by
+    # every process (bh-jnx6ag): the check is a pure function of those bytes and this code.
+    digest = _stable_host_digest(api, signature)
+    if digest is None or not _host_validated(digest):
+        _validate_settings(api, document, scope="host")
+        if digest is not None:
+            _remember_host_validated(digest)
     _remember_host(signature, document)
     return document
 
@@ -312,6 +320,33 @@ def _sql_attachment(api, host=None, *, hive_local=False):
     return attach_fleet_config(bootstrap=host.get("hq") or {}, **extra)
 
 
+def _effective_sql_snapshot(api, host=None, *, hive_local=False):
+    """The committed snapshot an ordinary effective read uses: the elected-tenure cache
+    (:mod:`beadhive.hq_tenure_cache`, bh-ofszz), refreshed by the host daemon, falling back to
+    one live per-process read that seeds it. Mutations, seeds, backend switches and readbacks
+    keep calling :func:`_sql_attachment` directly: nothing that publishes reads the cache.
+
+    With the cache off (:func:`beadhive.hq_tenure_cache.enabled`: no trust profile learned and
+    no ``hq.tenure_cache`` set) this is exactly the live read, `hive_local` included. With it on,
+    a hive-local read the cache cannot serve still gets the bounded-age degraded snapshot
+    (bh-kjxe9); that snapshot never seeds the cache."""
+    from . import hq_tenure_cache
+    from .hq_sql_config import SqlConfigUnavailable
+
+    host = host if host is not None else api.load_host()
+    if not hq_tenure_cache.enabled(host):
+        # main's exact call shapes: the flag is passed only when set
+        if hive_local:
+            return _sql_attachment(api, host, hive_local=True)[1]
+        return _sql_attachment(api, host)[1]
+    try:
+        return hq_tenure_cache.read_snapshot(host, lambda: _sql_attachment(api, host)[1])
+    except SqlConfigUnavailable:
+        if not hive_local:
+            raise
+        return _sql_attachment(api, host, hive_local=True)[1]
+
+
 def _fleet_document(api, snapshot):
     document = next((item for item in snapshot.documents if item.path == "fleet.yaml"), None)
     if document is None:
@@ -340,8 +375,28 @@ def load_fleet(api):
     active = _fleet_transaction.get()
     if active is not None:
         return _fleet_document(api, active.snapshot)
-    # Only an ordinary read outside any transaction, inside a hive-local command, may degrade.
-    return _fleet_document(api, _sql_attachment(api, hive_local=_hive_local_reads.get())[1])
+    # Only an ordinary read outside any transaction, inside a hive-local command, may degrade
+    # to main's bounded-age cached verified snapshot (bh-kjxe9).
+    snapshot = _effective_sql_snapshot(api, host, hive_local=_hive_local_reads.get())
+    # Like `_load_sql`'s derivation memo: a byte-identical committed fleet.yaml is parsed and
+    # validated once per process (bh-ofszz); each caller gets its own copy to edit.
+    document = next(
+        (item for item in getattr(snapshot, "documents", ()) if item.path == "fleet.yaml"), None
+    )
+    key = (
+        hashlib.sha256(document.content.encode("utf-8")).hexdigest()
+        if document is not None and isinstance(document.content, str)
+        else None
+    )
+    with _sql_effective_lock:
+        fleet = _sql_fleet.get(key) if key is not None else None
+    if fleet is None:
+        fleet = _fleet_document(api, snapshot)
+        if key is not None:
+            with _sql_effective_lock:
+                _sql_fleet.clear()
+                _sql_fleet[key] = fleet
+    return deepcopy(fleet)
 
 
 def fleet_snapshot(api):
@@ -373,8 +428,18 @@ def publish_fleet_document(api, path: str, content: str | None):
     if content is None and not found:
         raise FileNotFoundError(path)
     published = store.publish_snapshot(tuple(documents), expected_revision=snapshot.commit_revision)
-    clear_load_cache()
+    _published_new_revision()
     return published
+
+
+def _published_new_revision() -> None:
+    """This host just moved HQ's committed revision: drop the elected-tenure cache record so
+    every process on the host reads it afresh (a publisher elsewhere is learned at the next
+    refresh; the reader's floor also keys the record), then the process-local memos."""
+    from .hq_tenure_cache import invalidate
+
+    invalidate()
+    clear_load_cache()
 
 
 @contextmanager
@@ -422,6 +487,11 @@ def clear_load_cache() -> None:
         _process_entry = _process_host = None
     with _sql_effective_lock:
         _sql_effective.clear()
+        _sql_fleet.clear()
+    _drop_shared_effective()  # a write on this host: no other process may reuse the old read
+    from .hq_tenure_cache import reset
+
+    reset()  # the tenure cache's per-process memo (its on-disk record is the daemon's)
 
 
 config_publish_signal.subscribe(clear_load_cache)  # a direct store publish (bh-pc9rf)
@@ -483,15 +553,29 @@ def _load_sql(api, host) -> str:
 
     ``host`` is the HOST mapping ``_load_uncached`` already parsed and passed through
     ``sql_selected`` (which also pins an active transaction's binding), so it is not re-read
-    twice more here. The committed snapshot is fetched on EVERY call — that read is what
-    requalifies the current revision, the rollback floor and the snapshot's finite validity,
-    and a revision change or outage surfaces immediately. Only the pure derivation from the
-    returned bytes (fleet.yaml parse + settings validation + merge, ~0.5 s) is memoized,
-    keyed by the exact fleet.yaml content and HOST, so a byte-identical revision is not
-    re-parsed by every seam of a long validation run (bh-931we).
+    twice more here. The committed snapshot comes from the elected-tenure cache (bh-ofszz):
+    the host daemon requalifies the revision, the rollback floor and the snapshot's validity on
+    its refresh timer, and a command reads its record (or, with no current record, reads HQ
+    once per process and seeds it). The pure derivation from the returned bytes (fleet.yaml
+    parse + settings validation + merge, ~0.5 s) is memoized, keyed by the exact fleet.yaml
+    content and HOST, so a byte-identical revision is not re-parsed by every seam of a long
+    validation run (bh-931we).
     """
     active = _fleet_transaction.get()
-    snapshot = active.snapshot if active is not None else _sql_attachment(api, host)[1]
+    if active is not None:
+        return _derive_sql(api, host, active.snapshot)
+    shared, before = _shared_effective(host)
+    if shared is not None:
+        return shared
+    read_started = _wall_clock()
+    snapshot = _effective_sql_snapshot(api, host)
+    payload = _derive_sql(api, host, snapshot)
+    _remember_shared_effective(host, snapshot, payload, read_started=read_started, before=before)
+    return payload
+
+
+def _derive_sql(api, host, snapshot) -> str:
+    """The effective JSON payload of `snapshot` under `host` (memoized on exact bytes)."""
     document = next((item for item in snapshot.documents if item.path == "fleet.yaml"), None)
     key = None
     if document is not None and isinstance(document.content, str):
@@ -515,6 +599,368 @@ def _load_sql(api, host) -> str:
             while len(_sql_effective) > _SQL_EFFECTIVE_MAX:
                 _sql_effective.popitem(last=False)
     return payload
+
+
+# ---- the cross-process effective-config cache (bh-jnx6ag) -----------------------------------
+#
+# Every ``bh`` process used to read and verify the committed HQ snapshot from scratch (about
+# 3.5 s of a ``bh bd show`` that ``bd`` answers in 0.4 s, bh-qrsec): the elected-tenure cache
+# (bh-ofszz) is off on a host that never learned a trust profile, and the in-process memos
+# (bh-931we, bh-pc9rf) die with the process. This cache lets the next process on the host reuse
+# the effective config one process just derived from a snapshot it read *live and verified*
+# (`_effective_sql_snapshot` → the store's ``load_snapshot``: document hashes, publication
+# witness, rollback floor; on ``hq.route: api`` the signed-authority binding too).
+#
+# It sits at this seam, so both central routes use it. It is used only in ``trusted`` authority
+# mode, the mode in which a cached verified snapshot may already stand in for a live read
+# (``load_snapshot_or_cached``, bh-kjxe9) and in which no operator signature is verified; a
+# ``signed`` host keeps one live, signature-verified read per command. An entry is served only
+# while ALL of:
+#
+# * its owner-only regular file (this uid, no group/world bits, not a symlink) parses, carries
+#   this schema and its payload digest;
+# * the code identity, HQ route, HOST layer (the validated mapping's digest) and resolved
+#   authority mode equal the current ones (a switch to ``signed`` never reuses an entry);
+# * the host's restore floor (``hq.sql.floor_path`` / ``hq.api.floor_path``) is the same
+#   owner-only file with the same bytes (a floor raise or a new verified revision misses);
+# * the clock is inside the snapshot's own validity window — ``[fetched_at, valid_until)``,
+#   ``hq.sql.cache_ttl`` / the api validity, and never past :data:`SHARED_EFFECTIVE_MAX_S`.
+#   That is the window the store itself declared the snapshot valid for, and the bound the
+#   in-process memo already accepts (:data:`PROCESS_LOAD_TTL_SECONDS`).
+#
+# Anything else is a miss: the full live read and every check run as before, and the entry is
+# rewritten. Only a snapshot read live during this very call seeds an entry (a tenure-cache or
+# degraded snapshot never does), and only with no fleet transaction active. A same-host publish
+# or config write drops every entry (:func:`clear_load_cache`). ``BH_HQ_CONFIG_CACHE=off``
+# turns the cache off (the variable is unset by default).
+
+SHARED_EFFECTIVE_ENV = "BH_HQ_CONFIG_CACHE"
+SHARED_EFFECTIVE_DIR = "hq-effective-config"
+SHARED_EFFECTIVE_SCHEMA = 1
+#: Hard ceiling on one entry's reuse, whatever validity a snapshot names (``hq.sql.cache_ttl``'s
+#: own maximum).
+SHARED_EFFECTIVE_MAX_S = 300.0
+#: Entries kept per host (one per code identity and HOST layer); the oldest are pruned.
+SHARED_EFFECTIVE_MAX_ENTRIES = 16
+#: HOST byte digests one code identity has validated (one verdict file per code identity).
+SHARED_HOST_VERDICTS_MAX = 8
+#: Injectable wall clock (snapshot validity is wall-clock); tests fake it, nothing sleeps.
+_wall_clock: Callable[[], float] = time.time
+_code_identity_memo: list[str] = []
+
+
+def _shared_enabled() -> bool:
+    value = os.environ.get(SHARED_EFFECTIVE_ENV, "").strip().lower()
+    return value not in ("0", "off", "false", "no")
+
+
+def _digest_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _code_identity() -> str:
+    """The code an entry was derived with: every ``.py`` source file of this package (path,
+    size, mtime) and the installed-distribution directory. A reinstall, an added or upgraded
+    dependency and a checkout edit of a ``.py`` file all change it. Only ``.py`` files are
+    hashed: a change confined to bundled data files (templates, JSON) does not change it.
+    About 5 ms, once per process. ``""`` when it cannot be read: callers then reuse nothing."""
+    if not _code_identity_memo:
+        import sysconfig
+
+        root = Path(__file__).resolve().parent
+        parts, pending = [str(root)], [root]
+        try:
+            while pending:
+                with os.scandir(pending.pop()) as entries:
+                    for item in entries:
+                        if item.is_dir(follow_symlinks=False):
+                            if item.name != "__pycache__":
+                                pending.append(Path(item.path))
+                        elif item.name.endswith(".py"):
+                            info = item.stat(follow_symlinks=False)
+                            parts.append(f"{item.path}:{info.st_size}:{info.st_mtime_ns}")
+            # Resolved: the same environment is named through symlinked paths too.
+            purelib = os.path.realpath(sysconfig.get_paths()["purelib"])
+            parts.append(f"{purelib}:{os.stat(purelib).st_mtime_ns}")
+        except (OSError, KeyError):
+            _code_identity_memo.append("")
+        else:
+            _code_identity_memo.append(_digest_text("|".join(sorted(parts))))
+    return _code_identity_memo[0]
+
+
+def _shared_dir() -> Path | None:
+    try:
+        # Resolved late, like the tenure cache: the facade imports this module.
+        from importlib import import_module
+
+        return import_module("beadhive.config").home() / "state" / SHARED_EFFECTIVE_DIR
+    except Exception:  # noqa: BLE001 - no home: no cache
+        return None
+
+
+def _owner_only_bytes(path: Path) -> bytes | None:
+    """`path`'s bytes iff it is a regular file of this uid with no group/world bits.
+
+    Opened without following a final symlink (``O_NOFOLLOW``) and checked on the open
+    descriptor (``fstat``), so the bytes returned are the bytes of the file that passed the
+    check: a symlink or a swap between the check and the read is a miss, never a reuse."""
+    import stat as _stat
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None  # missing, unreadable, or a symlink (ELOOP)
+    try:
+        info = os.fstat(fd)
+        if (
+            not _stat.S_ISREG(info.st_mode)
+            or info.st_mode & 0o077
+            or (hasattr(os, "getuid") and info.st_uid != os.getuid())
+        ):
+            return None
+        chunks = []
+        while chunk := os.read(fd, 1 << 16):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _shared_key(host) -> dict | None:
+    """What an entry must match besides the floor and the clock, or ``None`` (no cache)."""
+    from . import hq_authority_enforce
+    from .hq_port import configured_route
+
+    try:
+        route = configured_route(host)
+        hq = host.get("hq") or {}
+        floor_path = (hq.get("api" if route == "api" else "sql") or {}).get("floor_path")
+        if not isinstance(floor_path, str) or not Path(floor_path).is_absolute():
+            return None  # no restore floor to key on: every read stays live
+        mode = hq_authority_enforce.mode()
+        if mode != "trusted":
+            # Only where a cached verified snapshot may already stand in for a live read
+            # (``load_snapshot_or_cached``, bh-kjxe9): a signed host keeps one live,
+            # signature-verified read per command, exactly as before.
+            return None
+        code = _code_identity()
+        if not code:
+            return None
+        key = {
+            "code": code,
+            "route": route,
+            "host": _digest_text(json.dumps(host, sort_keys=True, separators=(",", ":"))),
+            "authority_mode": mode,
+            "floor_path": floor_path,
+        }
+    except Exception:  # noqa: BLE001 - any doubt is a miss, never a reuse
+        return None
+    return key
+
+
+def _shared_path(key: Mapping) -> Path | None:
+    directory = _shared_dir()
+    if directory is None:
+        return None
+    return directory / f"{_digest_text(key['code'] + '|' + key['host'])[:32]}.json"
+
+
+def _shared_effective(host) -> tuple[str | None, tuple | None]:
+    """``(payload, before)``: the effective payload a recent verified read on this host left
+    (``None``: miss), and what a seeding read must still find afterwards (``None``: nothing to
+    key on, so no seeding)."""
+    if not _shared_enabled():
+        return None, None
+    key = _shared_key(host)
+    path = _shared_path(key) if key is not None else None
+    if path is None:
+        return None, None
+    floor = _owner_only_bytes(Path(key["floor_path"]))
+    before = (key, floor)
+    raw = _owner_only_bytes(path)
+    if raw is None or floor is None:
+        return None, before
+    try:
+        entry = json.loads(raw)
+        payload = entry["payload"]
+        fetched_at = float(entry["fetched_at"])
+        valid_until = float(entry["valid_until"])
+        matches = (
+            entry["schema"] == SHARED_EFFECTIVE_SCHEMA
+            and all(entry[name] == value for name, value in key.items())
+            and entry["floor"] == hashlib.sha256(floor).hexdigest()
+            and isinstance(payload, str)
+            and entry["payload_sha256"] == _digest_text(payload)
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None, before
+    now = _wall_clock()
+    if (
+        not matches
+        or valid_until - fetched_at > SHARED_EFFECTIVE_MAX_S
+        or not fetched_at <= now < valid_until
+    ):
+        return None, before
+    return payload, before
+
+
+def _remember_shared_effective(
+    host, snapshot, payload: str, *, read_started: float, before: tuple | None
+) -> None:
+    """Seed the entry from a snapshot this call read live and verified. Best effort.
+
+    Only when nothing moved under the read: the same key (authority mode included) and the
+    same restore-floor bytes before and after it. A read that moved the floor (a new revision,
+    or a concurrent reader's) seeds nothing; the next read on the settled floor does."""
+    if before is None or not _shared_enabled():
+        return
+    fetched_at = getattr(snapshot, "fetched_at", None)
+    valid_until = getattr(snapshot, "valid_until", None)
+    revision = getattr(snapshot, "commit_revision", None)
+    if not all(
+        isinstance(value, int | float) and not isinstance(value, bool)
+        for value in (fetched_at, valid_until)
+    ):
+        return
+    if fetched_at < read_started:
+        return  # served from a cache (tenure, degraded, in-process): not a fresh verification
+    valid_until = min(float(valid_until), float(fetched_at) + SHARED_EFFECTIVE_MAX_S)
+    if not fetched_at <= _wall_clock() < valid_until:
+        return
+    key = _shared_key(host)
+    path = _shared_path(key) if key is not None else None
+    if path is None:
+        return
+    floor = _owner_only_bytes(Path(key["floor_path"]))
+    if floor is None or (key, floor) != before:
+        return
+    if key["route"] != "api":
+        # The live read just advanced the floor to this revision; another head means a
+        # concurrent newer read, and its own process seeds instead.
+        try:
+            if json.loads(floor).get("head") != revision:
+                return
+        except (ValueError, AttributeError):
+            return
+    entry = {
+        **key,
+        "schema": SHARED_EFFECTIVE_SCHEMA,
+        "floor": hashlib.sha256(floor).hexdigest(),
+        "revision": revision,
+        "fetched_at": float(fetched_at),
+        "valid_until": valid_until,
+        "payload": payload,
+        "payload_sha256": _digest_text(payload),
+    }
+    _write_shared(path, entry)
+
+
+def _write_shared(path: Path, entry: dict) -> None:
+    import stat as _stat
+
+    directory = path.parent
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = os.lstat(directory)
+        if not _stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
+            return  # a directory others can write is no place to keep a verified read
+        fd, temporary = tempfile.mkstemp(dir=directory, prefix=".entry-", suffix=".tmp")
+    except OSError:
+        return
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:  # mkstemp: 0600, this uid
+            json.dump(entry, handle, separators=(",", ":"))
+        os.replace(temporary, path)
+    except OSError:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        return
+    _prune_shared(directory)
+
+
+def _prune_shared(directory: Path) -> None:
+    try:
+        entries = sorted(
+            (item.stat().st_mtime_ns, item.name, item)
+            for item in directory.glob("*.json")
+            if item.is_file()
+        )
+        for _, _, item in entries[:-SHARED_EFFECTIVE_MAX_ENTRIES]:
+            item.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _stable_host_digest(api, signature: tuple | None) -> str | None:
+    """The digest of the HOST bytes just parsed, iff the file's signature (taken before the
+    parse) still holds after reading them: the digest then names exactly what was parsed."""
+    if not _shared_enabled() or signature is None or signature[1:] == (None,):
+        return None
+    path = Path(signature[0])
+    try:
+        raw = path.read_bytes()
+        if _file_signature(path) != signature:
+            return None
+    except OSError:
+        return None
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _host_verdict_path() -> Path | None:
+    code = _code_identity()
+    directory = _shared_dir() if code else None
+    return None if directory is None else directory / f"host-{code[:32]}.json"
+
+
+def _host_verdicts(path: Path) -> list[str]:
+    raw = _owner_only_bytes(path)
+    if raw is None:
+        return []
+    try:
+        entry = json.loads(raw)
+        if entry["schema"] != SHARED_EFFECTIVE_SCHEMA or entry["code"] != _code_identity():
+            return []
+        return [str(item) for item in entry["validated"]][-SHARED_HOST_VERDICTS_MAX:]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def _host_validated(digest: str) -> bool:
+    """Whether this code already validated these exact HOST bytes on this host."""
+    path = _host_verdict_path()
+    return path is not None and digest in _host_verdicts(path)
+
+
+def _remember_host_validated(digest: str) -> None:
+    path = _host_verdict_path()
+    if path is None:
+        return
+    validated = [item for item in _host_verdicts(path) if item != digest] + [digest]
+    entry = {
+        "schema": SHARED_EFFECTIVE_SCHEMA,
+        "code": _code_identity(),
+        "validated": validated[-SHARED_HOST_VERDICTS_MAX:],
+    }
+    _write_shared(path, entry)
+
+
+def _drop_shared_effective() -> None:
+    """Forget every entry on this host (a same-host publish or config write). Never raises."""
+    directory = _shared_dir()
+    if directory is None:
+        return
+    try:
+        for item in directory.glob("*.json"):
+            item.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _layer_key(api) -> tuple | None:
@@ -877,7 +1323,7 @@ def save_fleet(api, data) -> None:
     _fleet_document(api, replace(snapshot, documents=documents))
     published = store.publish_snapshot(documents, expected_revision=snapshot.commit_revision)
     _fleet_document(api, published)
-    clear_load_cache()
+    _published_new_revision()
 
 
 def guard_hq_registry_controller(api) -> None:

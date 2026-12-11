@@ -19,10 +19,23 @@ import re
 from importlib.resources import files
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
 
 from beadhive import deps
 from beadhive.setup import BEST_EFFORT_DOLT_VERSION, SUPPORTED_DOLT_VERSION, dolt_fix_advisory
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "INSTALL.md",
+        "docker/toolchain-metadata.json",
+        "docs/DOLT.md",
+        "flake.nix",
+        "justfile",
+        "src/beadhive/setup.py",
+        "src/beadhive/templates/**",
+    ]
+)
 
 FLAKE = Path(__file__).resolve().parent.parent / "flake.nix"
 METADATA = FLAKE.parent / "docker" / "toolchain-metadata.json"

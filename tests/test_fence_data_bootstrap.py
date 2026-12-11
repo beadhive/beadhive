@@ -89,12 +89,13 @@ def test_bh_host_daemon(fresh_port, monkeypatch):
     boot.main()
 
 
-def test_beadhive_frame_bridge(fresh_port, monkeypatch):
+def test_beadhive_frame_bridge(fresh_port, monkeypatch, tmp_path):
     import uvicorn
 
     from beadhive.bootstrap import frame_bridge as boot
 
     _stub_authority(monkeypatch)
+    monkeypatch.setenv("BH_HOME", str(tmp_path))  # the bridge records its own version there
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     monkeypatch.setattr(sys, "argv", ["beadhive-frame-bridge"])
     boot.main()
@@ -107,6 +108,7 @@ def test_python_m_heartbeat_sender(fresh_port):
         heartbeat_sender.main(["--no-such-verb"])  # registration runs before argument parsing
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml"])
 def test_every_console_script_is_covered():
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
     assert set(scripts.values()) == {

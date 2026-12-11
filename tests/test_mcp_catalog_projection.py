@@ -12,6 +12,8 @@ from beadhive import host_daemon
 from beadhive import mcp as mcp_mod
 from beadhive import operation_catalog as catalog
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 
 def _live_inventory(server):
     from fastmcp import Client

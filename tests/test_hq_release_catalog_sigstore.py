@@ -273,3 +273,14 @@ def test_the_real_library_still_has_the_surface_the_adapter_calls():
     assert callable(Verifier.production) and callable(Bundle.from_json)
     assert callable(TrustedRoot.from_file) and hasattr(Bundle, "signing_certificate")
     assert {"identity", "issuer"} <= set(inspect.signature(Identity).parameters)
+
+
+def test_the_run_invocation_claim_is_read_when_the_certificate_carries_it(stand_in):
+    """Fulcio's Run Invocation URI (OID .21) binds per-artifact provenance to the manifest's run
+    (bh-crgwa7); a certificate without it verifies with an empty value."""
+    _calls, state = stand_in
+    run = "https://github.com/beadhive/beadhive/actions/runs/47750954557/attempts/1"
+    state.certificate = _certificate(claims={**CLAIMS, "21": run})
+    assert _verify().run_invocation == run
+    state.certificate = _certificate()
+    assert _verify().run_invocation == ""

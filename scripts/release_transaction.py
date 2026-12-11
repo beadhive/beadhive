@@ -20,6 +20,9 @@ RELEASE_FILES = {
     "uv.lock",
     "server.json",
 }
+# A tree with a Cargo workspace also moves the crate's version and lock (bh-vhh6cu).
+if (ROOT / "Cargo.toml").is_file():
+    RELEASE_FILES |= {"Cargo.toml", "Cargo.lock"}
 
 
 class Refusal(RuntimeError):

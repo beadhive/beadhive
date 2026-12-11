@@ -1,6 +1,6 @@
 # Rust front end ADR — a native `bh` over an exact-version Python payload, the catalog as the contract
 
-**Status:** **ACCEPTED, with amendments A1–A11** (verdict: GO with conditions). The acceptance
+**Status:** **ACCEPTED, with amendments A1–A14** (verdict: GO with conditions). The acceptance
 is the operator's approval of the review gate of decision bead `bh-4ac0he`. **Approving that gate
 is the acceptance**; there is no separate sign-off, and this record takes effect on the date the
 gate is approved, as recorded on the bead. Until then this text is the recommendation, and if
@@ -104,9 +104,9 @@ build dependencies and has drifted to 0.8.3.
 | 5 | Eligibility | Decided **per operation from the catalog**. At first every operation marked `hq_write`, `interactive` or `secret_material`, and every `privileged` operation, always delegates. Relaxing that for one operation is an operator-approved amendment. |
 | 6 | Versions | **Lockstep.** The shim checks the payload's package version **and** wire release version and refuses any mismatch or a deprecated wire release. Enforced by a **custom uv bootstrapper** inside the shim; PyApp rejected (A5). |
 | 7 | PyPI and crates.io | The PyPI `beadhive` name **stays the Python payload** until a later decision (M3); binary-only at M5. The crates.io crate is **`beadhive` only** (A3). Released with cargo-dist's `dist build` in our own workflow, for three targets (A2, A6). |
-| 8 | End state | **All of bh in Rust** (operator, 2026-12-01). Hot/simple first, with `config set`/`unset` moved early; the `bh-plugin/1` boundary before any plugin-hosting subsystem; ecosystem-heavy last; M5 retires Python (A7, A8). |
+| 8 | End state | **All of bh in Rust** (operator, 2026-12-01). Hot/simple first, with `config set`/`unset` moved early; the `bh-plugin/1` boundary before any plugin-hosting subsystem; ecosystem-heavy last; M5 retires Python (A7, A8). The port unit is an existing Python module, modularized first if it is still flat, and every module is tracked with its interface in one inventory (A14). |
 | 9 | Migration rules | Adopted from **rust-anything's method** (operator-introduced, 2026-12-01). The oracle is **our own**, borrowing rust-anything's formats and gate checks; the tool is an optional cross-check only (A9). |
-| 10 | Workspace | A **Cargo workspace in this repo** (`crates/`, operator, 2026-11-29) with beadhive-app's toolchain pin, formatting, lints and cargo-deny, and **lazy** sccache wiring, applied in M1. `SCCACHE_BASEDIRS` showed no measurable effect (A4). |
+| 10 | Workspace | A **Cargo workspace in this repo** (`crates/`, operator, 2026-11-29) with beadhive-app's toolchain pin, formatting, lints and cargo-deny, and **lazy** sccache wiring, applied in M1. `SCCACHE_BASEDIRS` showed no measurable effect (A4). The workspace grows to one crate per ported module, in the layering of the modular-dependency ADR (A14). |
 
 ### The operator's decisions, and where each is recorded
 
@@ -123,10 +123,13 @@ marked as such.
 | 2026-11-29 · 5 | The M0 decision bead recommends GO/NO-GO; on NO-GO it drafts a gap-closing proposal; the operator approves the ADR and the verdict | Approval is not delegated | Header, [GO criteria](#go-criteria-g1g9), [Amendments](#amendments) |
 | 2026-12-01 · 6 | The end state is all-Rust; plugins cross a language-neutral boundary; Python is retired at the end | Python is transitional scaffolding, not a permanent tier | [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then) |
 | 2026-12-01 · 7 | Evaluate rust-anything in M0 and adopt its methods as plan rules whatever the verdict | None stated beyond the decision: the methods become plan rules regardless of the tool verdict | [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), `bh-y2pzwq` |
-| 2026-12-01 · 8 | The crates.io crate is named `beadhive`, and only `beadhive`; no other name is published or reserved | `bh` is taken; one name (comment on `bh-4ac0he`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A3](#a3--the-cratesio-crate-is-beadhive-and-only-beadhive) |
-| 2026-12-01 · 9 | Intel (x86_64) macOS support is dropped; G3 is scored on three targets | `cryptography` 49 and later ship no Intel-macOS wheels, so the payload cannot install there (comment on `bh-4ac0he`; `bh-wtk4pb`) | [Decision 2](#decision-2--windows-is-deferred-but-intentional), [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [G3](#go-criteria-g1g9), [A2](#a2--intel-x86_64-macos-dropped) |
+| 2026-12-01 · 8 | The crates.io crate is named `beadhive`, and only `beadhive`; no other name is published or reserved | `bh` is taken; one name (comment on `bh-4ac0he`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A3](#a3--the-cratesio-crate-is-beadhive-and-only-beadhive), [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim) |
+| 2026-12-01 · 9 | Intel (x86_64) macOS support is dropped; G3 is scored on three targets | `cryptography` 49 and later ship no Intel-macOS wheels, so the payload cannot install there (comment on `bh-4ac0he`; `bh-wtk4pb`) | [Decision 2](#decision-2--windows-is-deferred-but-intentional), [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [G3](#go-criteria-g1g9), [A2](#a2--intel-x86_64-macos-dropped), [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim) |
 | 2026-12-01 · 10 | Four answers to the dependency inventory: yaml-edit pinned, with yamlpatch as the fallback; `cosign` verification; help by content, not bytes; `config set`/`unset` early, host-level only | Comment on `bh-4ac0he` | [Decision 4](#decision-4--recognise-or-delegate-bh_native0), [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then), [Decision 9](#decision-9--migration-rules-adopted-from-rust-anything), [A8](#a8--the-operators-four-dependency-answers) |
-| 2026-12-01 · 11 | Keep the remote branch `spike/bh-jq2kyn-release-dry-run` until the migrations finish; delete it only in M5 or when the operator says so | It holds the dry run's workflow and files at their real paths (comment on `bh-2y1exo`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A10](#a10--the-release-dry-run-branch-is-kept-until-m5) |
+| 2026-12-01 · 11 | Keep the remote branch `spike/bh-jq2kyn-release-dry-run` until the migrations finish; delete it only in M5 or when the operator says so | It holds the dry run's workflow and files at their real paths (comment on `bh-2y1exo`) | [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload), [A10](#a10--the-release-dry-run-branch-is-kept-until-m5), [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim) |
+| 2026-12-02 · 12 | The wheel is the primary binary channel (platform wheels plus a pure wheel); the shim runs the payload by module; uv is a prerequisite for the standalone archives; the G4 offline bundle is deferred out of M1 | M1 re-plan (`bh-jvgomt`): the shim downloading its own uv was too costly (`bh-7yc7wi` review) | [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim), [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload) |
+| 2026-12-04 · 13 | Four local release-pointer operations (`status`, `switch`, `rollback`, `prune`) are exempt from the privileged clause and live in Rust as `bh-host-launch` subcommands; Python verbs are thin wrappers until the M2 native-ownership table | Operator request in the `bh-6qky65` replan: the launcher must run the switch logic natively anyway, and the operations touch no authority, HQ state, secrets or system units | [A13](#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause), [Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog) |
+| 2026-12-05 · 14 | The existing uv packages and capability modules are the guide for the crate map: a crate ports one bounded module, flat code is modularized before it is ported, and modules and their interfaces are tracked in a checked-in inventory | The packages are already subsystems with clean interfaces; Cargo can enforce the layering the Python checker enforces today (operator planning session, 2026-12-05) | [A14](#a14--the-existing-module-boundaries-set-the-crate-map), [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then), [Decision 10](#decision-10--a-cargo-workspace-in-this-repo-configured-like-our-rust-repos) |
 
 ## Decision 1 — Rust, not Go
 
@@ -273,6 +276,9 @@ The privileged clause was answered by the operator on 2026-12-01. It stays in fo
 HQ authority verification port (tier 1 of the [M4 order](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then))
 lands. Lifting it then is an amendment to this record, like any other relaxation below.
 
+**Amended, A13:** four local release-pointer operations are exempt from the privileged clause; see
+[A13](#a13--local-release-pointer-operations-are-exempt-from-the-privileged-clause).
+
 At wire 2.38.0 that rule covers 21 of 296 operations:
 
 | Rule | Operations | Examples |
@@ -395,7 +401,9 @@ M3 decides whether the name moves to a binary wheel built with maturin `bindings
 makes it binary-only. The release dry run showed a `bindings = "bin"` wheel builds and installs
 ([`bh-jq2kyn` E9](../spikes/bh-jq2kyn-release-pipeline.md#e9-maturin-bindings--bin)). If the
 name moves, **the payload distribution must be renamed first**, or the shim's
-`uv pip install beadhive==<version>` installs the shim itself (amended, A6). Until then:
+`uv pip install beadhive==<version>` installs the shim itself (amended, A6; amended, A12: the
+shim never executes a `bh` console script, so that collision cannot occur, and the PyPI
+distribution becomes the primary binary channel from the first M1 release). Until then:
 
 - the shim is distributed as prebuilt, attested binaries (GitHub release assets, Homebrew
   bottles instead of today's from-source formula, and an installer), shipped in lockstep with the
@@ -812,6 +820,8 @@ decisions they change carry an "amended, A*n*" note in place.
   spawn-and-wait path. PyApp is rejected because it cannot express the lockstep refusals.
 - **M1 adds:** a first-run lock, a warm-path integrity policy, uv acquisition and a pinned Python
   minor version.
+- **Amended, A12:** uv acquisition is dropped for the wheel channel and replaced by a uv
+  prerequisite for the standalone archives; see [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim).
 
 ### A6 — release tooling: `dist build` in our own workflow
 
@@ -828,6 +838,9 @@ decisions they change carry an "amended, A*n*" note in place.
   - cargo-binstall is deferred;
   - `index.json` is vendored into the crate for `cargo publish`;
   - a maturin binary wheel is viable, but the payload distribution is renamed first.
+- **Amended, A12:** the rename-first rule is replaced, because the shim never executes a `bh`
+  console script; the wheel is now the primary binary channel. See
+  [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim).
 
 ### A7 — the plugin boundary is `bh-plugin/1`, option (a)
 
@@ -898,3 +911,276 @@ decisions they change carry an "amended, A*n*" note in place.
      and smoke-installed with no network in each release runner.
   4. **uv acquisition:** settled and recorded. The recommendation is a hash-pinned download on
      first run, with a `BH_UV` override and a `PATH` uv used only on a version match.
+
+  **Amended, A12:** condition 3 is deferred out of M1 and condition 4 is settled by A12 points 4
+  and 5 (a uv prerequisite, no self-download); G1 and G2 stand. See
+  [A12](#a12--the-wheel-is-the-primary-binary-channel-uv-is-a-prerequisite-for-the-standalone-shim).
+
+### A12 — the wheel is the primary binary channel; uv is a prerequisite for the standalone shim
+
+- **Date and source:** 2026-12-02, operator decision in the M1 re-plan (`bh-jvgomt`), after
+  `bh-7yc7wi`'s review showed the cost of the shim downloading its own uv.
+- **What changes:**
+  - [Decision 7](#decision-7--the-pypi-name-stays-the-python-payload) (the PyPI name and the
+    "rename the payload distribution first" rule);
+  - [A5](#a5--the-payload-bootstrapper-custom-on-uv-pyapp-rejected) ("M1 adds … uv acquisition");
+  - [A6](#a6--release-tooling-dist-build-in-our-own-workflow) (artifact families);
+  - [A11](#a11--m1-acceptance-conditions-from-the-partial-criteria) (conditions 3 and 4).
+  - `bh-e5v6fw` is resolved.
+- **The decision:**
+  1. **Primary channel.** From the first M1 release, the PyPI distribution `beadhive` publishes:
+     - platform wheels for the three supported targets, each carrying the Rust front door as
+       `bh` beside the Python payload;
+     - a pure `py3-none-any` wheel of the same version, with the Python `bh`, for every other
+       platform.
+
+     The other entry points stay Python until they are ported.
+  2. **The shim never executes a `bh` console script.** It runs the payload by module
+     (`python -m beadhive …`) in every channel. This replaces "rename the payload distribution
+     first": the collision E9 warned about cannot occur.
+  3. **In the wheel channel** the shim uses the interpreter of its own environment. Lockstep is
+     structural (one artifact): no per-version directory, stamp, first-run lock or uv.
+  4. **Standalone archives** (GitHub Release assets, Homebrew bottles) keep A5's bootstrapper
+     (per-version environments, stamp, refusals, lock). **uv is a prerequisite:** `BH_UV`, or a
+     `PATH` uv at or above a stated minimum, else exit 69 with an install hint. Homebrew declares
+     the dependency.
+  5. **The self-download of uv** (`bh-7yc7wi`, a hash-pinned first-run download) is kept in the
+     tree behind an off-by-default cargo feature. It is not built into releases or tested in the
+     gate. Reviving it is a future decision.
+  6. **A11 condition 3 (the G4 offline bundle) is deferred out of M1.** A11 condition 4 is
+     settled by points 4–5. G1 and G2 stand.
+- **Why:**
+  - Every command ported to Rust reaches every `uv tool install` user immediately, with almost
+    no distribution machinery.
+  - The shim carries no network, TLS or archive code.
+  - The rollback path Decision 7 wanted is kept: the pure wheel remains for every platform, and
+    the platform wheels can be yanked independently.
+- **Risk accepted:** on the three targets, `uv tool install beadhive` now installs the Rust front
+  door for every user at once. The shim delegates 100% of commands (static fallback share
+  296/296), and parity is pinned by the M2 oracle corpus and the wheel bead's smokes, so
+  behaviour is unchanged until commands are ported.
+- **Open points resolved:**
+  - the sdist stays pure Python;
+  - the uv minimum for the standalone channel is 0.12.1, a floor and not an exact match;
+  - the wheel build mechanism is a repack of the hatchling pure wheel with the built `bh`
+    added (`scripts/platform-wheel.py`, `just wheels`), not maturin or a hatch build hook
+    (`bh-jvgomt.3`).
+  - the frame-release manifest stays the v1 predicate, signed over the pure wheel only; no v2
+    with shim digests (`bh-lnjw6p`, the bead operator answer 6 assigned it to). The frame's
+    measured identity is the `beadhive/` payload, byte-identical in all four wheels, and the
+    shim forwards every command; the archives, installer and platform wheels carry build
+    provenance from the same run, verified in it, and the catalog imports the pure wheel.
+    Revisit when the first command is ported to Rust and the binary executes frame behaviour.
+    **Reopened and amended 2026-12-07**; see the amendment below.
+  - the standalone installer's path is `~/.beadhive/bin`, not cargo-dist's `~/.cargo/bin`
+    (operator, 2026-12-03; `install-path`, overridable per install with `BEADHIVE_INSTALL_DIR`).
+
+> **Amendment 2026-12-07 (`bh-crgwa7`, sub-epic `bh-geecpt`; host runtime ADR Decision 10 and
+> D14).** The revisit trigger has fired: a platform wheel's shim now runs the launcher
+> (`bh-host-launch`), which the pure-wheel catalog row does not cover. The predicate decision
+> stands: the release manifest stays v1, signed over the pure wheel, and no v2 with shim digests
+> is introduced. "The catalog imports the pure wheel" is amended: **the catalog also holds one
+> row per published distribution** (the pure wheel, each platform wheel and the sdist), each
+> `(version, target, kind, sha256)`.
+>
+> - **Source.** The sha256 is the one the release run's `attest-artifacts` build provenance
+>   (`https://slsa.dev/provenance/v1`) names for that file. `bh hq release-catalog import`
+>   looks the provenance up by each sha256 PyPI lists; the attestation service's 404 means
+>   nothing attests it. It verifies the provenance with the catalog's identity policy, and
+>   requires:
+>   - the certificate's source digest to equal the manifest's `commit`;
+>   - the certificate's workflow run (Run Invocation URI, attempt ignored) to be the run that
+>     signed the release manifest, so a rehearsal of `release.yml` on the same tag never counts;
+>   - the statement to name that file at that sha256, and the pure wheel's sha256 to equal the
+>     manifest row's.
+>
+>   PyPI only says which files exist. A file whose kind or target the importing `bh` does not
+>   know (a future target), or two files for one artifact, is skipped with a warning in the
+>   result and the log; staging fails closed on the missing row. A release before 0.44.0, the
+>   first with `attest-artifacts`, has no build provenance and imports its manifest row only. From
+>   0.44.0 on, missing or unverifiable provenance refuses the import, and so does any other
+>   mismatch. Every check runs before the first write.
+> - **Writes.** On the SQL route the manifest row and every artifact row are one commit, so a
+>   failure leaves neither. On the api route each row is one signed import through hq-service's
+>   existing route: manifest first, the pure wheel's artifact row last, so that row marks a
+>   complete set. A re-run of `import`, or the auto-import's opt-in backfill
+>   (`hq.release_catalog.backfill`, host-local, default off, capped per tick) of catalogued,
+>   unrevoked versions from 0.44.0 that lack it, fills in what an interrupted import left out.
+>   A provenance bundle above hq-service's 16 KiB limit (real bundles are about 13 KB) is
+>   imported without its bundle on that route, reported as `inserted-without-bundle` with a
+>   warning.
+> - **Use.** Staging verifies the installed artifact against its row and seals
+>   `artifact_verified` (`bh-do0bcq`). Frame adoption waits for that, as Decision 10 of the host
+>   runtime ADR says.
+> - **Not covered yet.** The standalone archives, installer, checksum list and Homebrew bottles
+>   keep build provenance only, because staging installs wheels. `verify` and `revoke` act on the
+>   manifest row only.
+
+### A13 — local release-pointer operations are exempt from the privileged clause
+
+- **Date and source:** 2026-12-04 (accepted by the operator), operator request in the
+  `bh-6qky65` replan, after the
+  [host runtime release-pointer ADR](host-runtime-release-pointer-adr.md) (decision bead
+  `bh-yc4ooz`) placed every `bh host runtime` verb in Python because privileged operations always
+  delegate. The operation ids `host.runtime-*` are placeholders until the catalog entries exist.
+- **What changes:**
+  - [Decision 5](#decision-5--delegation-eligibility-comes-from-the-catalog), the privileged
+    clause: four named operations are exempt before the HQ authority port lands.
+  - Host runtime ADR Decision 9 (placement): the switch logic for these operations lives in Rust
+    from the first slice.
+- **The decision:**
+  1. **Exempt operations.** `host.runtime-status`, `host.runtime-switch`,
+     `host.runtime-rollback` and `host.runtime-prune` may enter the native-ownership table while
+     the privileged clause is otherwise in force. Every other `bh host runtime` operation
+     (`stage`, `confirm`, `adopt`, `unadopt`, `launcher-restore`, `rollout run`) and
+     `host.release-upgrade` keep delegating.
+  2. **Conditions, enforced by the catalog and checked at build time.** An exempt operation:
+     - carries none of `hq_write`, `interactive` or `secret_material`;
+     - reads and writes only the invoking account's `$BH_HOME` (`releases/`, `current`,
+       `previous`, `switch.json`, `switch.lock`, `runtime.json`), never a system unit, never as
+       root, never through `sudo`;
+     - performs no HQ, network or catalog I/O. `switch` trusts the seal that `stage` (Python,
+       catalog-verified) wrote, and refuses an unsealed release;
+     - runs one subprocess at most: the `from` release's `bh config validate` before a rollback,
+       with the exit-code contract of the host runtime ADR Decision 13 and a bounded timeout;
+     - **delegates on a frame.** On a host with a frame grant the switch belongs to the parked
+       rollout flow, which reads HQ state, so the native path refuses to own it and hands it to
+       Python.
+  3. **One implementation now.** Until the native-ownership table exists (M2, `bh-sywt02` and
+     `bh-fplzbl`), the logic is built once in the Rust pointer crate and exposed as subcommands of
+     `bh-host-launch`, which is not a catalogued operation. The Python verbs are thin wrappers
+     that call them. When the table lands, the four operations move into it and the wrappers are
+     deleted: no Python switch logic is written to be ported later.
+  4. **Lifting the rest** of the privileged clause still waits for the HQ authority port, as
+     Decision 5 says.
+- **Why:**
+  - The four operations touch nothing the privileged clause protects: no authority, HQ state,
+    secrets or system units. Their risk is local file consistency, which the record-first write
+    order and start-time reconcile already cover, in Rust, in the launcher.
+  - The launcher must run this exact logic natively anyway (it reconciles and rolls back when the
+    payload is broken), so a Python copy would be a second implementation of the same state
+    machine, plus a cross-language contract test to keep them equal.
+- **Risk accepted:**
+  - A bug in native switch logic can leave `current` on the wrong release on a non-frame host.
+    Mitigation: the reconcile table, the CAS on `switch.json`, and rollback on both paths
+    rehearsed on `beadhive-scratch` before any frame adopts.
+  - Two code paths decide whether an operation may run natively (catalog flags plus this named
+    exemption). The exemption is a closed list in the generated tree, so a fifth operation cannot
+    join it without amending this record.
+- **Effect on the `bh-6qky65` sub-epics:**
+  - A (`bh-wuu7dn`): `bh-fnxq4y` (Rust pointer primitive) grows to include `status`, `switch`,
+    `rollback` and `prune` as `bh-host-launch` subcommands; `bh-3tjjct` (Python writer and
+    contract test) shrinks to a Python *reader* used by B's gate and freeze, which repairs a stale
+    record by calling `bh-host-launch reconcile` instead of writing it itself; `bh-vukgy5` keeps
+    `stage` in Python and makes the other four thin wrappers.
+  - B (`bh-7r6859`): unchanged.
+  - M2: one follow-up issue, filed when `bh-fplzbl` is planned, to move the four operations into
+    the native-ownership table and delete the wrappers.
+
+### A14 — the existing module boundaries set the crate map
+
+- **Date and source:** 2026-12-05, from an operator planning session. The operator's point: the
+  uv workspace already builds modules that are subsystems with good interfaces, and the port
+  should use that modularization as its guide.
+- **What changes:**
+  - [Decision 8](#decision-8--the-end-state-is-all-rust-what-stays-python-until-then): the order
+    of porting gains a rule about the *unit* of a port.
+  - [Decision 10](#decision-10--a-cargo-workspace-in-this-repo-configured-like-our-rust-repos):
+    the workspace grows beyond one crate.
+  - Two records become inputs to the port:
+    - [modular-dependency-and-test-closure-adr.md](modular-dependency-and-test-closure-adr.md),
+      which supplies the layering and the test closures;
+    - [package-class-library-vs-plugin-adr.md](package-class-library-vs-plugin-adr.md), which
+      supplies the package classes.
+  - [A3](#a3--the-cratesio-crate-is-beadhive-and-only-beadhive) is flagged, not changed (item 7).
+- **Evidence** (static scan of main at `8e6e5821`, 2026-12-05):
+
+  | Where | Lines | Shape |
+  |---|---|---|
+  | 17 uv packages under `packages/` | about 92k, of which 31k is the generated beads OpenAPI client | Bounded. Root imports each one through 1 to 12 public module paths and never imports a private (`_`-prefixed) module. `beadhive-core` and `beadhive-bd-cli` are a port and its adapter, which root loads by module name. Every package is classed as a library or a plugin. |
+  | Root `modules/`, `kernel/`, `adapters/`, `integrations/`, `bootstrap/` | about 54k | Laid out per the modular-dependency ADR. Its import checker (`scripts/check_import_boundaries.py`) enforces the allowed-direction table, with 84 ledger entries (76 exceptions and 8 facades). |
+  | Flat root `src/beadhive/*.py` | about 216k, in 413 files | Not yet bounded. It holds most hot paths: `guard`, `work_*`, `hq_*`, `host_*` and `cli`. |
+
+  The boundaries that exist are good. The work they do not cover is the flat root, which is
+  about three quarters of the root code.
+- **The decision:**
+  1. **A crate ports one module.** Every Rust crate corresponds to exactly one module that is
+     already bounded on the Python side. That module is one of:
+     - a library-class uv package;
+     - a capability module (`modules/<capability>`);
+     - a named kernel;
+     - an adapter, an integration, or bootstrap.
+
+     No crate spans two modules. A module may split into several crates only along its own
+     domain, contracts and application layers.
+  2. **Package classes carry over.**
+     - A library package becomes a library crate under the same `beadhive-*` name. Its public
+       API is the module's recorded interface (item 6).
+     - A plugin package becomes an out-of-process plugin over `bh-plugin/1`, as Decision 8
+       step 2 already says.
+  3. **The layering carries over.** The allowed-direction table in Decision 1 of the
+     modular-dependency ADR is the rule for crate dependencies. Cargo already refuses cycles
+     between crates. A workspace check compares `cargo metadata` against the inventory's
+     allowed dependencies, so a direction the table forbids fails the `rust` key.
+  4. **Modularize before porting.** Flat-root code is first moved into a bounded module with
+     `bh:modularize`, in Python, without changing behaviour. A port bead names the module it
+     ports. The planner does not file a port bead for flat code. The port's oracle includes that
+     module's test closure (modular-dependency ADR, Decision 4), alongside the replay corpus.
+     - **Exemption:** M2 (`bh-3pt7x8`) and the M3 command-profile items proceed as planned,
+       because they are thin dispatch and lookup paths. Each of their port beads still records
+       the module it touches. The rule binds from M4.
+  5. **Contracts first.** A module's contract types are published in a wire release
+     (`docs/schemas/wire`) before a crate consumes them across the process boundary, consistent
+     with [Decision 3](#decision-3--the-process-boundary-first-the-catalog-is-the-contract).
+  6. **One module inventory: just enough tracking.**
+     - **Where:** a generated, checked-in `docs/design/module-inventory-v1.json`, regenerated by
+       a script and drift-checked under the `architecture-contracts` impact key.
+     - **What it lists, per module:**
+       - an id and a kind (`package-library`, `package-plugin`, `capability`, `kernel`,
+         `adapter`, `integration`, `bootstrap`, `crate` or `flat-root`). `flat-root` is the one
+         module that owns `src/beadhive/*.py` and every directory under it that no other module
+         claims, the unbounded flat code that item 4 modularizes before it is ported;
+       - the path globs it owns;
+       - its **public interface**, as names only: the import paths other modules use, a
+         capability's `contracts` package, and later a crate's `pub` items;
+       - its allowed dependencies;
+       - its impact key;
+       - its port status: `python`, `modularizing`, `porting` or `rust`.
+     - **Sources:** the package `pyproject.toml` files, the `modules/` tree, the
+       import-boundary exception ledger and the crates' `Cargo.toml` files, which the generator
+       parses in place today. `cargo metadata` is deferred to item 3's workspace check.
+     - **Uses:**
+       - this ADR uses it to track the port;
+       - multi-writer hives use it to map a bead's `path:` and `component:` labels to modules
+         for the claim-time overlap warning (trust-profiles ADR, shared-integration amendment).
+     - **Out of scope:** footprints at finer grain, interference lanes and landing sequencers.
+       The impact-partitioned-frames proposal stays a local draft.
+  7. **A3 is flagged, not changed.** `cargo publish` needs every dependency of `beadhive` to
+     come from a registry. Once `beadhive` depends on an internal crate, publishing only
+     `beadhive` is impossible, and the per-tag `cargo publish --dry-run` (`bh-ajspqt`) starts
+     failing.
+     - **Meanwhile:** internal crates are `publish = false`. The bead that adds the first
+       internal dependency of `beadhive` moves the guard to a workspace dry run. Multi-package
+       `cargo publish --workspace` is available in Cargo 1.97.1, this repo's pinned toolchain
+       (checked on 2026-12-06 with `cargo publish --help`; the command itself was not run).
+     - **When crates.io comes up** (deferred until the port is substantially done): the operator
+       decides between amending A3 to allow `beadhive-*` names and folding the internal crates
+       into `beadhive` as modules.
+- **Why:**
+  - The interfaces exist and are clean, so a port that follows them inherits a bounded surface
+    and a bounded test closure instead of inventing both.
+  - Cargo enforces the direction table at compile time. The Python checker needs an exception
+    ledger to do the same.
+  - The same boundaries are the units a multi-writer hive spreads work across, so one inventory
+    serves both the port and parallel development.
+- **Risk accepted:**
+  - Hot flat paths (`guard`, `work_*`, `hq_*`) wait for a modularize step before they are
+    ported. Mitigation: the M2/M3 exemption, and modularize beads are Python-only and
+    patch-safe, so they can run ahead of the port.
+  - The inventory can lag the code. Mitigation: it is generated, and drift fails a gate key.
+- **Effect on milestones:**
+  - M2: unchanged.
+  - M3: each port bead records its module id.
+  - M4: every subsystem in Decision 8's tier lists that is still flat gets a modularize bead
+    filed before its port bead.
+  - The inventory bead is filed in the multi-writer molecule of 2026-12-05.

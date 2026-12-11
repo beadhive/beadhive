@@ -30,9 +30,24 @@ default) with three values, resolved by :func:`route`:
 
 An unknown value is refused loudly (:class:`BeadsRouteConfigInvalid`, exit 2), never defaulted.
 
-``approve`` / ``bounce`` (:mod:`beadhive.work_review`, bh-bwnys.1) are deliberately NOT routed
-through here: they have no CLI-compatibility implementation to fall back to and fail closed when no
-service is running.
+``approve`` / ``bounce`` (:mod:`beadhive.work_review`, bh-bwnys.1) join the cohort
+(bh-vx6qni.6): :func:`route` selects their session there too (``CliReviewSession`` is their ``bd``
+route), so the default ``api`` still fails closed with no service and a hive that opts in runs
+them through ``bd``.
+
+**Route-aware shell reads (bh-6jtufc).** A seam that holds an open API session also binds it to
+:mod:`beadhive.bd`'s read port (:func:`bind_reads`), so ``bd.show`` / ``child_rows`` /
+``children`` / ``config_list`` / ``config_get`` calls for the same hive made while the session is
+open are answered over it (:class:`SessionBeadReads`) instead of spawning ``bd``. Nothing opens a
+session for this: a read is moved only where the 0.31 s open is already paid. No session bound —
+the ``cli`` route, a fallback-selected command, another hive, a worktree path, a FORWARDED
+checkout — and every read is the ``bd`` subprocess it always was.
+
+Read-after-write: on a checkout that does not forward, the command's ``bd`` subprocess writes and
+its session reads reach the same Dolt server, and each session read is a fresh request after the
+write's process has exited (committed), so a read sees the command's earlier writes. On a
+forwarded checkout ``bd`` (reads and writes) goes to the primary while the session would read
+this frame's own service, so no session is bound there (:func:`bind_reads`).
 
 ``beadhive_core`` is resolved lazily by name — ``src/beadhive`` never imports a workspace package
 statically (``scripts/check_package_imports.py``).
@@ -40,13 +55,16 @@ statically (``scripts/check_package_imports.py``).
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import re
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 import typer
 
-from . import host_beads, registry
+from . import bd, host_beads, log, registry
 from .config_consumer_ports import work_settings as config
 
 ROUTE_API = "api"
@@ -170,3 +188,195 @@ def unavailable_errors() -> tuple[type[BaseException], ...]:
     client = importlib.import_module("beadhive_beads_client")
     service = importlib.import_module("beadhive_beads_client.service")
     return (client.IncompatibleService, service.ServiceError, _core().SessionUnavailable)
+
+
+# ---- route-aware shell reads (bh-6jtufc) -----------------------------------------------------
+
+_UTC = re.compile(r"\+00:00$")
+
+#: ``bd list`` flags the session's ``issues.list`` spells (as ``all_`` / ``include_infra``). A
+#: ``child_rows`` read carrying any other flag is not served: ``bd`` answers it.
+_LIST_FLAGS = frozenset({"--all", "--include-infra"})
+
+
+def spelled_as_bd(value: Any) -> Any:
+    """``value`` with its ``..._at`` timestamps spelled as ``bd`` prints them (``Z``, not
+    ``+00:00``), so a row from either route renders identically. A ``metadata`` document is
+    DATA, never touched: it is stored and compared whole, and a string inside it that looks like
+    a timestamp is the document's own.
+
+    Measured on bd 1.3.4 (bh-6jtufc): with this respelling, ``get_issue`` (no comments, no
+    dependents) equals ``bd show --json`` and ``list_issues(parent=…, sort="priority")`` equals
+    ``bd list --parent … --limit 0`` field for field."""
+    if isinstance(value, dict):
+        return {
+            key: (
+                item
+                if key == "metadata"
+                else _UTC.sub("Z", item)
+                if key.endswith("_at") and isinstance(item, str)
+                else spelled_as_bd(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [spelled_as_bd(item) for item in value]
+    return value
+
+
+def _read_failures() -> tuple[type[BaseException], ...]:
+    """A failed read over an open session: the client's typed errors (all ``RuntimeError``),
+    transport errors, and a malformed answer (a missing or mistyped field of a typed model)."""
+    httpx = importlib.import_module("httpx")
+    return (
+        RuntimeError,
+        OSError,
+        ValueError,
+        KeyError,
+        AttributeError,
+        TypeError,
+        httpx.HTTPError,
+    )
+
+
+class SessionBeadReads:
+    """:class:`beadhive.bd.SessionReads` over one OPEN, context-verified ``BeadsSession``.
+
+    Each read answers exactly as its ``bd`` route does — ``bd show``'s object, ``bd list
+    --parent``'s rows, ``bd config``'s map — or raises :class:`beadhive.bd.NotServed` before
+    sending anything when it cannot: the session lacks the capability, a ``bd list`` flag has no
+    API spelling, or a setting asked for is redacted by name (the service withholds e.g.
+    ``bh.pairing.secret_scan.*``; reading that as "unset" would change the policy).
+
+    A read that FAILS once sent is not replayed through ``bd`` (the route rule every cohort
+    follows); it returns the ``None`` the ``bd`` route returns for a failed read, and logs.
+    """
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+
+    def _require(self, capability: str) -> None:
+        context = getattr(self._session, "context", None)
+        capabilities = getattr(context, "capabilities", None)
+        if not isinstance(capabilities, (list, tuple, set, frozenset)):
+            raise bd.NotServed(capability)
+        if capability not in capabilities:
+            raise bd.NotServed(capability)
+
+    def _call(self, operation: str, *args: Any, **kwargs: Any) -> Any:
+        return _core().default_table().call_api(self._session, operation, *args, **kwargs)
+
+    @staticmethod
+    def _failed(operation: str, exc: BaseException) -> None:
+        log.get_logger("beadhive.bd").warning(
+            "session_read_failed", operation=operation, error=str(exc) or type(exc).__name__
+        )
+
+    def show(self, bead: str) -> dict | None:
+        self._require("issues.get")
+        client = importlib.import_module("beadhive_beads_client")
+        try:
+            return spelled_as_bd(self._call("work.issue.get", bead).to_dict())
+        except client.ServiceProblem as exc:
+            if getattr(exc.problem, "code", "") != "not_found":
+                self._failed("work.issue.get", exc)
+            return None
+        except _read_failures() as exc:
+            self._failed("work.issue.get", exc)
+            return None
+
+    def child_rows(
+        self, parent: str, extra: Sequence[str], *, include_closed: bool
+    ) -> list[dict] | None:
+        flags = set(extra)
+        if include_closed:
+            flags.add("--all")
+        if not flags <= _LIST_FLAGS:
+            raise bd.NotServed(f"bd list flags {sorted(flags - _LIST_FLAGS)}")
+        self._require("issues.list")
+        rows: list[dict] = []
+        cursor: str | None = None
+        try:
+            while True:
+                page = self._call(
+                    "work.issue.list",
+                    parent=parent,
+                    sort="priority",  # ``bd list``'s order; the API's default is by creation
+                    limit=0,  # ``--limit 0``: no window
+                    cursor=cursor,
+                    all_="--all" in flags,
+                    include_infra="--include-infra" in flags,
+                )
+                rows.extend(spelled_as_bd(item.to_dict()) for item in page.items)
+                cursor = page.next_cursor if page.has_more else None
+                if not isinstance(cursor, str) or not cursor:
+                    return rows
+        except _read_failures() as exc:
+            self._failed("work.issue.list", exc)
+            return None
+
+    @staticmethod
+    def _value(setting: Any) -> str:
+        value = getattr(setting, "value", None)
+        return value if isinstance(value, str) else ""
+
+    def _config_list(self, prefix: str) -> dict:
+        page = self._call("work.config.list")
+        if page.has_more:  # one page is the whole store today; a partial map would read as unset
+            raise bd.NotServed("the settings list has more than one page")
+        wanted = [item for item in page.items if str(item.key).startswith(prefix)]
+        if any(item.redacted for item in wanted):
+            raise bd.NotServed("a requested setting is redacted by the service")
+        return {str(item.key): self._value(item) for item in wanted}
+
+    def config_list(self, prefix: str) -> dict | None:
+        if not prefix:  # the whole map: ``bd config list``'s envelope is not the service's to fake
+            raise bd.NotServed("config list without a key prefix")
+        self._require("config.list")
+        try:
+            return self._config_list(prefix)
+        except _read_failures() as exc:
+            self._failed("work.config.list", exc)
+            return None
+
+    def config_get(self, key: str) -> dict | None:
+        self._require("config.get")
+        try:
+            setting = self._call("work.config.get", key)
+            if setting.redacted:
+                raise bd.NotServed("the setting is redacted by the service")
+            # ``bd config get --json`` also prints its envelope's ``schema_version``; that is
+            # bd's output version, not the setting's, and no reader consumes it
+            return {"key": key, "value": self._value(setting)}
+        except _read_failures() as exc:
+            self._failed("work.config.get", exc)
+            return None
+
+
+def _forwarded(main: Path) -> bool:
+    """Whether ``main``'s checkout carries a forward marker (``bh hive forward point``).
+
+    Deliberately wider than the engine's own forward decision (which also drops the marker under
+    an ``open`` / ``fenced`` write policy): declining to bind costs only the ``bd`` subprocess
+    reads of before, while binding on a forwarded checkout would read this frame's service while
+    ``bd`` writes reach the primary — a stale read after the command's own write."""
+    try:
+        return importlib.import_module("beadhive.hive_forward").read_marker(main) is not None
+    except Exception:  # noqa: BLE001 - an unreadable marker: assume forwarding, keep the bd route
+        return True
+
+
+@contextlib.contextmanager
+def bind_reads(main: Path, session: Any) -> Iterator[None]:
+    """Serve :mod:`beadhive.bd`'s reads for the hive at ``main`` from ``session`` — already open
+    and context-verified by the caller's seam — until the block exits. Enter it AFTER the session
+    (an ``ExitStack`` unwinds it first).
+
+    A forwarded checkout (:func:`_forwarded`) binds nothing: its ``bd`` reads and writes go to the
+    primary's server, so every read keeps that ``bd`` route."""
+    if _forwarded(main):
+        log.get_logger("beadhive.bd").debug("session_reads_not_bound", reason="forwarded")
+        yield
+        return
+    with bd.serving_reads(main, SessionBeadReads(session)):
+        yield

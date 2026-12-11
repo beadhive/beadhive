@@ -1,0 +1,16 @@
+# Formatting is mechanical and never a review topic. Copied from beadhive-app's rustfmt.toml
+# (ADR Decision 10). Options marked (nightly) need the date-pinned nightly in
+# rustfmt-nightly.toml: run `just rust-fmt`, never a bare `cargo fmt`, which ignores them silently.
+unstable_features = true
+
+edition = "2021"
+max_width = 100
+
+# (nightly) One import block: std, external, crate, alphabetised within each.
+group_imports = "StdExternalCrate"
+imports_granularity = "Module"
+
+# (nightly) Comments carry the reasoning, so wrap them like the code.
+wrap_comments = true
+comment_width = 90
+format_code_in_doc_comments = true

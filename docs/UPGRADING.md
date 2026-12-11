@@ -5,6 +5,42 @@ surface — what you must run, what's safe to delete, and what must never be cop
 machines. For the mechanical per-commit list, see [CHANGELOG.md](../CHANGELOG.md); this file
 exists for the releases where "read the changelog" isn't enough to act on.
 
+## 0.44.1 → 0.44.2 — a frame rebind keeps the frame's principal (needs hq-service v0.1.9)
+
+**Read this first:**
+
+- With hq-service v0.1.9 (`bh-hq-2n6v`), a frame's SQL principal is minted once at admission and
+  kept in `hq_principal_registry`. `bh hq authority rebind --frame` no longer renames it, and
+  **no Gateway binding (`hq-authn.json`) edit follows a rebind**.
+- bh 0.44.2 (`bh-fkuzyn`) frames take their principal from `GET /eligibility` instead of
+  re-deriving it from the current grant, and bh 0.44.2 operator hosts accept a v0.1.9 rebind plan
+  (`summary.principals_kept`) instead of refusing it.
+- No new config key and no wire-schema change.
+
+**Deploy order.**
+
+1. hq-service v0.1.9 (all replicas that serve operator applies together).
+2. bh 0.44.2 on **every frame and operator host**.
+3. Then principal-changing frame rebinds.
+
+A 0.44.1 frame re-derives its principal, so after such a rebind it is refused
+`unprovisioned_principal`. A 0.44.1 operator host refuses the rebind against v0.1.9 and asks you to
+upgrade hq-service to v0.1.8; that advice is wrong for v0.1.9. Upgrade bh instead, and do not work
+around the refusal while any frame runs 0.44.1.
+
+**Against older services.** Against hq-service v0.1.8, bh 0.44.2 behaves as 0.44.1: the rebind
+carries the route to the new name, and you re-point the Gateway binding to `principal_after`.
+Against v0.1.7 or older it still refuses, and now says to upgrade to v0.1.9.
+
+**Direct-SQL route.** Nothing changes for the frame, which never re-derived its principal. The
+SQL route's refusal of a principal-changing frame rebind now carries bh's own code,
+`rebind_changes_derived_principal`, instead of hq-service's retired `rebind_would_orphan_route`;
+scripts that match the old code should match the new one. A frame rebound with
+`BH_HQ_REBIND_SQL_ONLY_FLEET=1` can now move to `hq.route: api` against hq-service v0.1.9 or
+later.
+
+See [HQ.md](HQ.md#authority-rebind) for the rebind section in full.
+
 ## 0.42.4 → 0.42.5 — rebind reminder and an ambiguity field (additive)
 
 **Read this first:**
@@ -1769,7 +1805,10 @@ bh hq authority publish-manifest --manifest ~/HOST_ID.yaml --confirm
   a trusted fleet it keeps the authority operator-signed (see above). Only a key-less trusted
   fleet, whose authority is unsigned and whose hosts are pinned `hq.authority_mode: trusted`, may
   leave it out. A refusal `operator_signature_required` says why and names the key: the
-  authority is operator-signed, or the fleet is signed.
+  authority is operator-signed, or the fleet is signed. After a key-less publication every host
+  in signed mode refuses the unsigned authority, naming `hq.authority_mode: trusted`; a host
+  pinned trusted learns the trusted fleet from it and joins without a hand-seeded state file
+  (HQ.md, "Trusted fleets and `hq.route: api` hosts").
 - If it reports `did not complete`, run the same command again: bh has already re-sent the
   apply, and a new plan sees the committed manifest and only rebinds. `stale_revision`,
   `plan_expired` or `plan_mismatch`: run it again.

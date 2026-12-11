@@ -56,6 +56,12 @@ _UNAVAILABLE = (OSError, KeyError, ValueError)
 _MISSING_PACKAGE = (ModuleNotFoundError,)
 
 
+def _external_gate_open(kernel: object) -> bool:
+    if isinstance(kernel, Mapping):
+        return kernel.get("allow_external_entry_points") is True
+    return bool(getattr(kernel, "allow_external_entry_points", False))
+
+
 @dataclass(frozen=True)
 class ImpactBackendProvider:
     """A first-party ``build.impact`` runtime binding, named by the provider's ``plugin_id``.
@@ -131,7 +137,10 @@ def collect_impact_backends(
     plugin without a runtime binding, or whose backend cannot be built for this checkout, yields
     no backend; :func:`select_resolver` then reports the configured name as not available.
     """
-    discovery = discover_plugins(
+    discover = discover_plugins
+    if _external_gate_open(plugin_kernel):  # gate on: also read process manifests
+        from ..kernel.plugins.process_gate import discover_for_root as discover
+    discovery = discover(
         tuple(sources) if sources is not None else (builtin_manifest_source(),),
         config=plugin_kernel,
         beadhive_version=BEADHIVE_COMPATIBILITY_VERSION,

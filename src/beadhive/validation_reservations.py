@@ -10,15 +10,20 @@ is the only source.
 ``work.attest.keys[].resources`` REPLACES a key's default wholesale. An unknown key resolves to
 :data:`FALLBACK`, never an error, so a new catalog key admits conservatively instead of failing.
 
-``integration`` reserves up to 16 CPUs (bh-itn9m), the recipe's fixed worker count
-(``integration_workers``), so under the local engine it runs the same ``-n`` it runs under slots.
-It used to stop at ``cpu_max`` 8 (the bh-5mdar.2 knee, measured on a smaller selection) and ran
-~780 s side by side against ~520 s alone at 16 workers: submitted in catalog order, ``stateful``
-flexed to 16 first. It is now the gate's laggard (expected 519 s vs stateful's 289 s, both
-measured alone at 16 workers on main 96188a28) and ``run_group`` submits it first (laggard-first
-submission), so it flexes to its whole 16 before shorter keys claim CPU; ``stateful`` (8..16)
-still gets at least its ``cpu_min`` 8 beside it on a 32-CPU host. integration's ``cpu_min`` 8 is
-the same watchdog floor as stateful's.
+``integration`` reserves up to 16 CPUs (bh-itn9m). That was the recipe's fixed worker count
+(``integration_workers``) until bh-rhedjj raised the slots path to 24. The reservation stays 16 so
+that integration's ``cpu_max`` plus stateful's ``cpu_min`` 8 fits a 24-CPU broker budget (this
+factory's ``work.validation_broker`` budget). At ``cpu_max`` 24, integration, submitted first,
+would take such a budget whole, and stateful and every short key would wait the lane out. Under the
+slots engine a gate's keys run one at a time, and at the default single host slot nothing else
+validates beside the lane, so it uses 24 workers there. The reservation used to stop at ``cpu_max``
+8 (the bh-5mdar.2 knee, measured on a smaller selection) and the lane ran ~780 s side by side
+against ~520 s alone at 16 workers: submitted in catalog order, ``stateful`` flexed to 16 first. It
+is now the gate's laggard (expected 519 s vs stateful's 289 s, both measured alone at 16 workers on
+main 96188a28) and ``run_group`` submits it first (laggard-first submission), so it flexes to its
+whole 16 before shorter keys claim CPU; ``stateful`` (8..16) still gets at least its ``cpu_min`` 8
+beside it: exactly 8 on a 24-CPU budget, up to 16 on 32. integration's ``cpu_min`` 8 is the same
+watchdog floor as stateful's.
 
 ``integration`` also takes its Dolt concurrency from the grant (bh-itn9m, bh-0pjeb D4):
 ``test-integration-land`` sets ``BH_DOLT_SLOTS`` from ``BH_GRANT_DOLT_SERVERS`` when a grant is
@@ -83,10 +88,14 @@ DEFAULT_RESERVATIONS: Mapping[str, Reservation] = {
     "docs": _res(1, 2, 256),
     "unit": _res(1, 1, 256),
     "hq-storage": FALLBACK,
+    "rust": _res(2, 4, 2048),
 }
 
 #: Median wall seconds at ``cpu_max`` (bh-5mdar.2; integration and stateful re-measured alone at
-#: 16 workers for bh-itn9m).
+#: 16 workers for bh-itn9m). integration's 519 s predates the lane's growth to 631 tests: it took
+#: 919 s alone at 16 workers before bh-rhedjj's index and durations refresh, and the refreshed
+#: lane was not re-measured at 16. bh-rhedjj leaves the broker path unchanged; integration stays
+#: the longest key.
 DEFAULT_EXPECTED_SECONDS: Mapping[str, float] = {
     "stateful": 289.0,
     "integration": 519.0,
@@ -97,6 +106,7 @@ DEFAULT_EXPECTED_SECONDS: Mapping[str, float] = {
     "architecture-contracts": 102.0,
     "docs": 8.0,
     "unit": 2.0,
+    "rust": 20.0,
 }
 
 

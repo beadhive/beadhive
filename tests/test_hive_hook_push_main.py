@@ -440,6 +440,7 @@ def _run_hook(tmp_path: Path, *, bh: str | None, just_exit: int = 0, refs: str |
     )
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_hook_asks_bh_for_a_verdict_and_skips_the_gate_on_a_hit(tmp_path):
     res = _run_hook(tmp_path, bh="exit 0")
 
@@ -448,6 +449,7 @@ def test_the_hook_asks_bh_for_a_verdict_and_skips_the_gate_on_a_hit(tmp_path):
     assert "JUST-RAN" not in res.stdout  # the whole point: the gate did not run
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_hook_runs_the_full_gate_when_bh_reports_a_miss(tmp_path):
     res = _run_hook(tmp_path, bh="exit 1")
 
@@ -455,6 +457,7 @@ def test_the_hook_runs_the_full_gate_when_bh_reports_a_miss(tmp_path):
     assert "JUST-RAN check-all-native" in res.stdout
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_bh_that_is_not_installed_runs_the_full_gate(tmp_path):
     """127. The lookup is an optimisation, so an absent `bh` must cost a gate run — the
     alternative (delegating the whole gate to the verb) would silently push main UNGATED on
@@ -465,6 +468,7 @@ def test_a_bh_that_is_not_installed_runs_the_full_gate(tmp_path):
     assert "JUST-RAN check-all-native" in res.stdout
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_bh_that_crashes_runs_the_full_gate(tmp_path):
     res = _run_hook(tmp_path, bh="echo 'Traceback (most recent call last):' >&2; exit 70")
 
@@ -472,6 +476,7 @@ def test_a_bh_that_crashes_runs_the_full_gate(tmp_path):
     assert "JUST-RAN check-all-native" in res.stdout
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_red_gate_after_a_missed_lookup_still_fails_the_push(tmp_path):
     """The fallback is the WHOLE gate, not a decorative one: its exit code still governs."""
     res = _run_hook(tmp_path, bh="exit 1", just_exit=3)
@@ -480,6 +485,7 @@ def test_a_red_gate_after_a_missed_lookup_still_fails_the_push(tmp_path):
     assert "gate FAILED" in res.stderr
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_push_that_touches_no_integration_ref_never_consults_bh(tmp_path):
     """A bead-branch push costs neither a gate nor a lookup — the ref filter still comes first."""
     res = _run_hook(tmp_path, bh="exit 0", refs="refs/heads/wt/bead/issue/x abc refs/heads/x d\n")
@@ -488,6 +494,7 @@ def test_a_push_that_touches_no_integration_ref_never_consults_bh(tmp_path):
     assert "BH-RAN" not in res.stderr and "JUST-RAN" not in res.stdout
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_branch_deletion_never_consults_bh(tmp_path):
     """`git push origin :main` pushes no tree, so there is nothing to attest OR to gate."""
     res = _run_hook(tmp_path, bh="exit 0", refs=f"(delete) {ZERO} refs/heads/main abc\n")
@@ -496,6 +503,7 @@ def test_a_branch_deletion_never_consults_bh(tmp_path):
     assert "BH-RAN" not in res.stderr
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_hook_passes_the_sha_being_pushed_not_the_local_ref_name(tmp_path):
     """`git push HEAD:main` from a side branch: the tree to attest is the one named by the sha
     on git's stdin. Sending the ref name instead would resolve to the wrong tree — or to
@@ -508,6 +516,7 @@ def test_the_hook_passes_the_sha_being_pushed_not_the_local_ref_name(tmp_path):
 # ---- the two things this must not quietly become ---------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["lefthook.yml"])
 def test_the_hook_is_still_a_lefthook_job_and_never_a_hand_installed_hook():
     """Standing lefthook policy: lefthook is the SINGLE git-hook entrypoint, so anything wanting
     a git lifecycle point is a JOB here. A tool writing `.git/hooks/pre-push` directly evicts
@@ -521,6 +530,9 @@ def test_the_hook_is_still_a_lefthook_job_and_never_a_hand_installed_hook():
     assert "push-main" not in prepush.hook_script("mr")
 
 
+@pytest.mark.reads_repo(
+    paths=["docs/WORK.md", "docs/design/attested-green-adr.md", "scripts/main-push-gate.sh"]
+)
 def test_the_ssh_keepalive_caveat_is_recorded_where_a_reader_will_hit_it():
     """bh-ku9n9.5 asks for this explicitly. The lookup makes the ~371s path RARER, and the
     obvious misreading is that it made the bh-53o8f transport failure go away. It did not: a
@@ -701,6 +713,7 @@ def test_flag_off_never_consults_attested_green_and_matches_legacy_output(hive, 
     assert calls == []
 
 
+@pytest.mark.reads_repo(paths=["scripts/main-push-gate.sh"])
 def test_the_hook_file_gains_no_flag_logic():
     assert "accept_attested_green" not in GATE_SCRIPT.read_text()
 
@@ -857,6 +870,7 @@ def test_legacy_miss_prints_exactly_the_lookup_detail(hive):
     assert res.output == detail + "\n"
 
 
+@pytest.mark.reads_repo(paths=["scripts/main-push-gate.sh"])
 def test_the_gate_script_stays_one_verb_call_and_keeps_the_legacy_gate_and_recording():
     text = GATE_SCRIPT.read_text()
     assert 'hive hook push-main "$gate" --gate "$gate_cmd"; then' in text

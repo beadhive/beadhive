@@ -26,16 +26,21 @@ keep working.
 It is a module entrypoint (``python -m beadhive.heartbeat_sender``), not a new ``bh`` leaf, so
 the published operation catalog and every wire schema stay byte-identical for 0.22.x.
 
-Usage (run with the interpreter of the attested ``bh`` install)::
+Usage, through the stable ``bh`` entry point (what the generated units run; install the units
+this way so they resolve through the ``bh`` you reach on ``PATH``)::
 
-    python -m beadhive.heartbeat_sender conformance      # one conformance-job run
-    python -m beadhive.heartbeat_sender beat             # one signed beat (cached conformance)
-    python -m beadhive.heartbeat_sender renew            # one session-row renewal (switched)
-    python -m beadhive.heartbeat_sender status           # cache age vs. the documented bound
-    python -m beadhive.heartbeat_sender units            # print the units for this platform
-    python -m beadhive.heartbeat_sender units --install  # write them (does not start them)
-    python -m beadhive.heartbeat_sender units --install --replace  # drop operator edits
-    python -m beadhive.heartbeat_sender units --remove   # delete them
+    bh _service heartbeat-sender conformance      # one conformance-job run
+    bh _service heartbeat-sender beat             # one signed beat (cached conformance)
+    bh _service heartbeat-sender renew            # one session-row renewal (switched)
+    bh _service heartbeat-sender status           # cache age vs. the documented bound
+    bh _service heartbeat-sender units            # print the units for this platform
+    bh _service heartbeat-sender units --install  # write them (does not start them)
+    bh _service heartbeat-sender units --install --replace  # drop operator edits
+    bh _service heartbeat-sender units --remove   # delete them
+
+``python -m beadhive.heartbeat_sender <verb>`` with the attested install's interpreter runs the
+same verbs; installed that way, units resolve through that env's own ``bin`` (with a warning)
+when no stable ``bh`` is on ``PATH``.
 
 Start / stop / verify, systemd (Linux)::
 
@@ -60,11 +65,16 @@ Start / stop / verify, launchd (macOS)::
     launchctl bootout gui/$(id -u)/dev.beadhive.heartbeat-conformance
     launchctl bootout gui/$(id -u)/dev.beadhive.session-renew
 
-Every unit carries ``HOME``, ``BH_HOME``, ``PATH`` (and ``GIT_WORKSPACE`` when set) from the
-installing environment and a ``WorkingDirectory`` (default: that ``HOME``;
-``--working-directory`` overrides). Reinstalling over existing units keeps the operator's
-environment, ``WorkingDirectory`` and extra LaunchAgent keys; a ``systemd`` directive bh does not
-generate refuses with a diff until ``--replace`` (bh-atdi0, :mod:`beadhive.service_units`).
+Every unit runs the sender through the stable ``bh`` entry point the operator reaches bh by,
+never the installing interpreter or a symlink-resolved, versioned path
+(:mod:`beadhive.service_launcher`, bh-3n5p1h), so the unit follows the installed release instead
+of pinning the one that wrote it. It carries ``HOME``, ``BH_HOME`` (and ``GIT_WORKSPACE`` when
+set) from the installing environment, a generated ``PATH`` (the entry point's directory,
+``BH_UNIT_PATH_EXTRA``, system directories; never the installing shell's, bh-nopyf) and a
+``WorkingDirectory`` (default: that ``HOME``; ``--working-directory`` overrides). Reinstalling
+over existing units keeps the operator's environment, ``WorkingDirectory`` and extra LaunchAgent
+keys; a ``systemd`` directive bh does not generate refuses with a diff until ``--replace``
+(bh-atdi0, :mod:`beadhive.service_units`).
 
 Retiring the factory shim: stop and disable ``beadhive-factory-heartbeat.timer`` /
 ``.service`` *before* enabling these timers, so only one sender advances ``seq``.
@@ -82,7 +92,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import heartbeat_conformance as hc
-from . import service_units
+from . import service_launcher, service_units
 from .heartbeat_diagnostics import describe
 
 SYSTEMD_BEAT = "beadhive-heartbeat"
@@ -110,10 +120,12 @@ def _environment() -> dict[str, str]:
     without ``HOME`` they resolve the wrong bh config and credential store (bh-atdi0)."""
     from .heartbeat_report import bh_home
 
+    found = service_launcher.entry("bh") or service_launcher.install_entry("bh")
+    entry_dir = os.path.dirname(found.path) if found else os.path.dirname(sys.executable)
     values = {
         "HOME": service_units.install_home(),
         "BH_HOME": str(bh_home()),
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": service_launcher.unit_path(entry_dir),
     }
     workspace = os.environ.get("GIT_WORKSPACE")
     if workspace:
@@ -123,8 +135,15 @@ def _environment() -> dict[str, str]:
     return values
 
 
-def _argv(python: str, verb: str) -> list[str]:
-    return [python, "-m", "beadhive.heartbeat_sender", verb]
+def _launcher(python: str | None) -> list[str]:
+    """The argv prefix a unit runs the sender with: the stable ``bh`` entry point
+    (``bh _service heartbeat-sender``), or the legacy ``<python> -m`` form when ``python`` is
+    given explicitly or no entry point exists (a source checkout)."""
+    return service_launcher.service_argv("heartbeat-sender", python=python)
+
+
+def _argv(launcher: list[str], verb: str) -> list[str]:
+    return [*launcher, verb]
 
 
 def _quote(value: str) -> str:
@@ -139,8 +158,11 @@ def systemd_units(
     env: dict[str, str] | None = None,
     working_directory: str | None | object = _UNSET,
 ) -> list[UnitFile]:
-    """The six user units. ``working_directory`` defaults to the unit's ``HOME``."""
-    python = python or sys.executable
+    """The six user units. ``working_directory`` defaults to the unit's ``HOME``.
+
+    ``python`` pins the legacy ``<python> -m`` form; by default the units run the stable ``bh``
+    entry point (:func:`_launcher`)."""
+    launcher = _launcher(python)
     env = _environment() if env is None else env
     if working_directory is _UNSET:
         working_directory = service_units.working_directory(env)
@@ -149,7 +171,7 @@ def systemd_units(
     )
 
     def service(description: str, verb: str, timeout: int, nice: int) -> bytes:
-        exec_start = " ".join(_quote(part) for part in _argv(python, verb))
+        exec_start = " ".join(_quote(part) for part in _argv(launcher, verb))
         return (
             "[Unit]\n"
             f"Description={description}\n"
@@ -230,7 +252,7 @@ def launchd_payloads(
     working_directory: str | None | object = _UNSET,
 ) -> dict[str, dict]:
     """The three LaunchAgent payloads by file name (``launchd_units`` serialises them)."""
-    python = python or sys.executable
+    launcher = _launcher(python)
     env = _environment() if env is None else env
     if working_directory is _UNSET:
         working_directory = service_units.working_directory(env)
@@ -239,7 +261,7 @@ def launchd_payloads(
     def agent(label: str, verb: str, every: int, timeout: int) -> tuple[str, dict]:
         payload = {
             "Label": label,
-            "ProgramArguments": _argv(python, verb),
+            "ProgramArguments": _argv(launcher, verb),
             "EnvironmentVariables": env,
             "RunAtLoad": True,
             "StartInterval": every,
@@ -373,6 +395,7 @@ def status(now: float | None = None) -> dict:
     return {
         "cache": str(path),
         "measured_at": None if cached is None else hc.stamp(cached.measured_at),
+        "measured_by_release": None if cached is None else cached.release,
         "age_seconds": None if cached is None else round(now - cached.measured_at, 1),
         "bound_seconds": hc.CONFORMANCE_MAX_AGE_SECONDS,
         "fresh": checks[hc.AGE_CHECK_ID]["status"] == "pass",
@@ -382,10 +405,62 @@ def status(now: float | None = None) -> dict:
     }
 
 
+def _heartbeat_succeeded() -> None:
+    """Tell the host daemon a heartbeat landed: it refreshes the elected-tenure cache on each
+    successful heartbeat as well as on its timer (bh-ofszz). Best-effort, and only where the
+    cache is on (bh-sfp9o.6), so a host without it writes nothing new."""
+    from .config_consumer_ports import daemon_settings
+    from .hq_tenure_cache import enabled, mark_heartbeat
+
+    try:
+        if not enabled(daemon_settings.load_host()):
+            return
+    except Exception:  # noqa: BLE001 - an unreadable HOST document: no cache to refresh
+        return
+    mark_heartbeat()
+
+
+#: The process-version record role of each long-running verb (``process_versions``).
+_ROLES = {
+    "beat": ("heartbeat-beat", 2 * hc.INTERVAL_SECONDS + BEAT_TIMEOUT_SECONDS),
+    "conformance": (
+        "heartbeat-conformance",
+        2 * hc.CONFORMANCE_INTERVAL_SECONDS + CONFORMANCE_TIMEOUT_SECONDS,
+    ),
+    "renew": ("session-renew", 2 * hc.RENEW_INTERVAL_SECONDS + RENEW_TIMEOUT_SECONDS),
+}
+
+
+def record_process(argv: list[str]) -> None:
+    """Record this run's own package version for ``bh doctor`` / ``bh host eligible``
+    (bh-3n5p1h). Only the service entry points call it (``bh _service heartbeat-sender`` and
+    ``python -m``), never :func:`main`, so a library caller writes nothing. ``renew --loop`` is
+    resident: its record is live while its pid is."""
+    from . import process_versions
+
+    verb = argv[0] if argv else ""
+    if verb not in _ROLES:
+        return
+    role, live_for = _ROLES[verb]
+    resident = verb == "renew" and "--loop" in argv[1:]
+    process_versions.record(role, live_for_seconds=None if resident else float(live_for))
+
+
+def forget_process(argv: list[str]) -> None:
+    """Drop a resident run's record when it exits (``renew --loop``); a timer run's record
+    expires by itself."""
+    from . import process_versions
+
+    if argv[:1] == ["renew"] and "--loop" in argv[1:]:
+        process_versions.forget(_ROLES["renew"][0])
+
+
 def _beat(free_sessions: int) -> str:
     from .heartbeat_report import send_cached_beat
 
-    return send_cached_beat(free_sessions=free_sessions)
+    digest = send_cached_beat(free_sessions=free_sessions)
+    _heartbeat_succeeded()
+    return digest
 
 
 def _select_port():
@@ -420,6 +495,7 @@ def _renew(*, loop: bool, interval: float) -> int:
     try:
         if not loop:
             route = renewer.tick()
+            _heartbeat_succeeded()
             print(json.dumps({"renewed": route.session}))
             return 0
         stop = threading.Event()
@@ -428,7 +504,9 @@ def _renew(*, loop: bool, interval: float) -> int:
             # Transport exceptions may carry credential references: allow-listed text only.
             print(f"session renewal failed ({describe(exc)}); retrying", file=sys.stderr)
 
-        renewer.run(interval_s=interval, stop=stop.wait, on_error=report)
+        renewer.run(
+            interval_s=interval, stop=stop.wait, on_error=report, on_success=_heartbeat_succeeded
+        )
         return 0
     except NotSwitched:
         print(
@@ -567,6 +645,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         for path in written:
             print(f"wrote {path}")
+        print(f"units run: {' '.join(_launcher(None))} <verb>", file=sys.stderr)
         for item in kept:
             print(f"kept operator-set {item}", file=sys.stderr)
         return 0
@@ -581,4 +660,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    record_process(sys.argv[1:])
+    try:
+        raise SystemExit(main())
+    finally:
+        forget_process(sys.argv[1:])

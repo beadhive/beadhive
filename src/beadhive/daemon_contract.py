@@ -199,13 +199,55 @@ class ReadinessStatus(StrEnum):
     UNKNOWN = "unknown"
 
 
+class HealthRuntimeAlert(WireModel):
+    """One active host-runtime alert (docs/HOST-RUNTIME.md, "Runtime alerts"): its code,
+    severity and since when. The wording, which names releases, is only in the control record."""
+
+    code: str = Field(min_length=1)
+    severity: Literal["warning", "error"]
+    since: str | None
+
+
+class HealthCrashLoop(WireModel):
+    """The launcher's start history as the daemon read it. ``crash_looping`` is ``None``
+    (unknown) when the history cannot be read; that never fails health."""
+
+    history: Literal["absent", "ok", "unreadable"]
+    crash_looping: bool | None
+    quick_exits: int = Field(ge=0)
+    backoff_until: str | None
+
+
+class HealthRuntime(WireModel):
+    """The host runtime's alerts: nothing in it changes state."""
+
+    alerts: tuple[HealthRuntimeAlert, ...]
+    crash_loop: HealthCrashLoop | None
+
+
 class HealthResponse(WireModel):
-    """Public, deliberately minimal response.  No identity or dependency details."""
+    """Public, deliberately minimal response: no identity, no release names and no dependency
+    status. The additive ``runtime`` member's alert codes do reveal host configuration:
+    ``sync-loop-unavailable`` says ``hive.sync`` is configured and ``tenure-loop-unavailable``
+    that the SQL-HQ elected-tenure cache is (an accepted disclosure, bh-7r6859.4)."""
 
     schema_version: Literal[1] = WIRE_SCHEMA_VERSION
     status: HealthStatus
     ready: bool
     contract: str = CONTRACT_VERSION
+    # Additive after the published v1 baseline (bh-7r6859.4): emitted by the host daemon,
+    # optional on the wire.
+    runtime: HealthRuntime | None = Field(
+        default=None, json_schema_extra={ADDITIVE_RESPONSE_FIELD: True}
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_runtime(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Producers without runtime alerts keep the exact baseline shape.
+        data = handler(self)
+        if self.runtime is None:
+            data.pop("runtime", None)
+        return data
 
 
 class DependencyStatus(WireModel):

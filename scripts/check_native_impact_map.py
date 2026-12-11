@@ -31,6 +31,11 @@ ROOT_COMPOSITION_KEY = "root-composition"
 # architecture-contracts key owns them, so it must be selected for every path stateful is.
 STATEFUL_KEY = "stateful"
 STRUCTURAL_KEY = "architecture-contracts"
+# The keys whose command runs root pytest (`stateful-native` and `root-composition-native` are
+# disjoint partitions of it).  A root source module whose change selects neither would let the
+# selective gate pass without running its tests (bh-i6qhl1), so each must select every one.
+ROOT_PYTEST_KEYS = (STATEFUL_KEY, ROOT_COMPOSITION_KEY)
+ROOT_SOURCE_PREFIX = "src/beadhive/"
 
 
 def tracked_files(repo: Path) -> tuple[str, ...]:
@@ -54,6 +59,25 @@ def structural_selection_errors(rules: dict[str, tuple[str, ...]]) -> list[str]:
     ]
 
 
+def root_pytest_selection_errors(
+    rules: dict[str, tuple[str, ...]], paths: tuple[str, ...]
+) -> list[str]:
+    """Every tracked root source module must select every root pytest key."""
+    errors: list[str] = []
+    sources = [p for p in paths if p.startswith(ROOT_SOURCE_PREFIX) and p.endswith(".py")]
+    for name in ROOT_PYTEST_KEYS:
+        patterns = rules.get(name)
+        if patterns is None:
+            continue  # a missing key is reported by the catalog check
+        missed = [p for p in sources if not any(matches_path(p, pat) for pat in patterns)]
+        if missed:
+            errors.append(
+                f"{name}: these root source modules match no {name} selector, so a change to "
+                f"them would skip the root pytest tests ({name} key): " + ", ".join(missed)
+            )
+    return errors
+
+
 def check(repo: Path, attest: AttestConfig, paths: tuple[str, ...] | None = None) -> list[str]:
     errors: list[str] = []
     keys = attest_keys(attest)
@@ -72,6 +96,7 @@ def check(repo: Path, attest: AttestConfig, paths: tuple[str, ...] | None = None
     errors += structural_selection_errors(rules)
 
     paths = tracked_files(repo) if paths is None else paths
+    errors += root_pytest_selection_errors(rules, paths)
     uncovered = [
         path
         for path in paths

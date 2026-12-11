@@ -158,6 +158,73 @@ def test_sql_load_requalifies_every_read_and_never_serves_a_stale_revision(
             config.load()
 
 
+def test_sql_load_reads_the_tenure_cache_and_learns_a_revision_at_the_next_refresh(
+    selected_sql_host, monkeypatch
+):
+    """bh-ofszz supersedes bh-931we's "every `config.load()` reads HQ": an ordinary load reads
+    the elected-tenure cache (one HQ read per process when nothing seeded it), so a revision
+    published elsewhere is learned when the record goes stale — one refresh interval, on a fake
+    clock here — not on the very next call. The pure derivation of identical committed bytes
+    stays memoized, callers still own isolated copies, and once the record is stale an HQ
+    refusal fails closed with no cached fallback."""
+    from beadhive import hq_tenure_cache
+
+    store, host_path, bootstrap = selected_sql_host
+    del bootstrap["hq"]["mode"]  # fleet-only key: the committed fleet document carries it
+    # The cache is off for a fleet with no trust profile (main's bh-931we read, above); a host
+    # turns it on explicitly here (bh-sfp9o.6).
+    bootstrap["hq"]["tenure_cache"] = True
+    host_path.write_text(json.dumps(bootstrap))
+    now = [time.time()]
+    monkeypatch.setattr(hq_tenure_cache, "clock", lambda: now[0])
+    attach = config_store._sql_attachment
+    reads, derived = [], []
+    monkeypatch.setattr(
+        config_store,
+        "_sql_attachment",
+        lambda api, host=None: (reads.append(1), attach(api, host))[1],
+    )
+    fleet_document = config_store._fleet_document
+    monkeypatch.setattr(
+        config_store,
+        "_fleet_document",
+        lambda api, snapshot: (
+            derived.append(snapshot.commit_revision),
+            fleet_document(api, snapshot),
+        )[1],
+    )
+
+    first = config.load()
+    first["mutated"] = True  # callers own isolated copies, memo or not
+    second = config.load()
+    assert "mutated" not in second
+    assert len(reads) == 1  # the second load is served by the cache the first one seeded
+    assert derived == ["1"]  # identical bytes: parsed + validated once
+
+    store.publish_snapshot(
+        (FleetConfigDocument("fleet.yaml", "hq:\n  mode: dolt-server\ndelimiter: /\n"),),
+        expected_revision="1",
+    )
+    config_store.clear_load_cache()  # a new process
+    assert "delimiter" not in config.load()  # still within the refresh interval
+    stale_after = hq_tenure_cache.current_policy(config.load_host()).stale_after
+    now[0] += stale_after + 1
+    config_store.clear_load_cache()
+    assert config.load()["delimiter"] == "/"
+    assert len(reads) == 2
+    assert derived == ["1", "1", "2"]  # each new process derives its revision once
+
+    def expired(api, host=None):
+        raise config.ConfigError("committed HQ configuration expired")
+
+    monkeypatch.setattr(config_store, "_sql_attachment", expired)
+    now[0] += stale_after + 1
+    for _ in range(2):
+        config_store.clear_load_cache()
+        with pytest.raises(config.ConfigError, match="expired"):
+            config.load()
+
+
 def test_active_sql_edit_rejects_switch_to_git_before_any_write(selected_sql_host):
     store, host_path, bootstrap = selected_sql_host
     with config._write_transaction(config.SCOPE_FLEET):
@@ -710,6 +777,7 @@ def test_host_rm_commits_selected_roster_without_hq_checkout(selected_sql, tmp_p
     assert not hq_dir.exists()
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/hq-status-v1.schema.json"])
 def test_hq_status_reports_config_revision_separately_from_absent_beads(selected_sql, monkeypatch):
     schema = json.loads(
         (Path(__file__).parents[1] / "docs/schemas/hq-status-v1.schema.json").read_text()
@@ -736,6 +804,7 @@ def test_hq_status_reports_config_revision_separately_from_absent_beads(selected
     }
 
 
+@pytest.mark.reads_repo(paths=["docs/schemas/hq-status-v1.schema.json"])
 def test_hq_status_keeps_present_beads_channel_usable(selected_sql, monkeypatch):
     schema = json.loads(
         (Path(__file__).parents[1] / "docs/schemas/hq-status-v1.schema.json").read_text()

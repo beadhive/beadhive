@@ -32,6 +32,14 @@ Pinned to hq-service v0.1.0 (commit 4e0fc6b, which includes the bh-hq-91a molecu
   `rebind_policy_ambiguous` message now reads "the managed hives that admit the frame ..." and
   `_comment` lists the `POST /manifests/{host_id}/publish/{plan,apply}` routes. No status or
   retryable flag changed. Recopy from a later tag, do not edit.
+- `operator_v1/rebind-frame-keeps-principal.json`,
+  `operator_v1/rebind-frame-candidate-keeps-principal.json` and
+  `operator_v1/rebind-frame-keeps-carried-principal.json` (bh-fkuzyn): copied verbatim from
+  hq-service `conformance/operator/v1/cases` at tag v0.1.9 (42b670f, the release carrying
+  bh-hq-2n6v: a frame rebind keeps the principal its incarnation was registered under and lists
+  it as `principals_kept`). `refusal-codes.json` stays at v0.1.8 (v0.1.9 drops
+  `rebind_would_orphan_route`, which a v0.1.8 service still answers and the fake still serves).
+  Recopy from a later tag, do not edit.
 - `reads_v0.1.0.json`: hand-built from hq-service `store/reads.go` (the JSON tags of
   `ConfigRead`, `HistoryRead`, `EligibilityRead`, `Liveness`, `ReleaseRead`, `HiveLeaseRead`) and
   `docs/DESIGN.md` "Reads"; the config document digest is `ordered_documents_digest` of the

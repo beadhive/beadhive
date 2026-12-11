@@ -116,6 +116,7 @@ def test_prepare_checks_local_store_and_sandbox_on_distinct_devices(tmp_path, mo
         pants_cache.prepare(layout, min_free_bytes=100, min_free_inodes=0)
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_active_process_blocks_cleanup_and_exact_recovery(tmp_path, monkeypatch) -> None:
     layout = _layout(tmp_path)
     pants_cache.prepare(layout, min_free_bytes=0, min_free_inodes=0)
@@ -204,6 +205,7 @@ def test_failed_command_stays_red_and_names_native_fallback(tmp_path, monkeypatc
     assert pants_cache.FALLBACK == "just check"
 
 
+@pytest.mark.reads_repo(paths=["docs/PANTS.md", "pants.toml"])
 def test_status_is_machine_readable_and_remote_defaults_stay_off(tmp_path) -> None:
     layout = _layout(tmp_path)
     report = json.loads(json.dumps(pants_cache.status(layout)))
@@ -224,3 +226,55 @@ def test_status_is_machine_readable_and_remote_defaults_stay_off(tmp_path) -> No
         "PANTS_REMOTE_OAUTH_BEARER_TOKEN",
     ):
         assert option in docs
+
+
+def test_reclaim_removes_only_the_finished_checkouts_root_and_keeps_the_store(tmp_path) -> None:
+    environ = {"BH_PANTS_CACHE_ROOT": str(tmp_path / "host-cache")}
+    finished = _layout(tmp_path, "verify")
+    sibling = _layout(tmp_path, "other")
+    pants_cache.prepare(finished, min_free_bytes=0, min_free_inodes=0)
+    pants_cache.prepare(sibling, min_free_bytes=0, min_free_inodes=0)
+    (finished.local_store / "entry").write_text("shared")
+
+    assert pants_cache.reclaim_worktree_root(finished.repository, environ) is True
+
+    assert not finished.worktree_root.exists()
+    assert sibling.worktree_root.is_dir()
+    assert (finished.local_store / "entry").read_text() == "shared"
+    assert pants_cache.reclaim_worktree_root(finished.repository, environ) is False
+
+
+def test_reclaim_works_after_the_checkout_directory_is_gone(tmp_path) -> None:
+    environ = {"BH_PANTS_CACHE_ROOT": str(tmp_path / "host-cache")}
+    layout = _layout(tmp_path, "gone")
+    pants_cache.prepare(layout, min_free_bytes=0, min_free_inodes=0)
+    layout.repository.rmdir()
+
+    assert pants_cache.reclaim_worktree_root(layout.repository, environ) is True
+    assert not layout.worktree_root.exists()
+
+
+def test_cleanup_still_refuses_while_a_lease_is_held_and_default_age_is_bounded(tmp_path) -> None:
+    layout = _layout(tmp_path, "held")
+    pants_cache.prepare(layout, min_free_bytes=0, min_free_inodes=0)
+    with pants_cache.cache_lease(layout, exclusive=False):
+        with pytest.raises(pants_cache.CacheActiveError):
+            pants_cache.cleanup_stale_worktrees(layout, 0)
+    assert pants_cache.DEFAULT_MAX_AGE_DAYS == 7.0
+
+
+def test_verify_checkout_teardown_reclaims_its_pants_root(tmp_path, monkeypatch) -> None:
+    from beadhive import worktree_verify
+
+    cache = tmp_path / "host-cache"
+    monkeypatch.setenv("BH_PANTS_CACHE_ROOT", str(cache))
+    checkout = tmp_path / "bh-verify-checkout"
+    checkout.mkdir()
+    layout = pants_cache.cache_layout(checkout)
+    pants_cache.prepare(layout, min_free_bytes=0, min_free_inodes=0)
+    assert layout.worktree_root.is_dir()
+
+    worktree_verify._reclaim_pants_cache(checkout)
+
+    assert not layout.worktree_root.exists()
+    assert layout.local_store.is_dir()

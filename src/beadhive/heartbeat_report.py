@@ -231,8 +231,13 @@ def measure_conformance(cfg=_UNSET, caps=_UNSET, host_id=_UNSET) -> list[dict]:
 
 
 def refresh_conformance():
-    """One conformance-job run: measure and atomically publish the local cache."""
-    return heartbeat_conformance.refresh(measure_conformance, path=conformance_cache_path())
+    """One conformance-job run: measure and atomically publish the local cache, stamped with
+    this job's own package version (bh-3n5p1h)."""
+    from .process_versions import installed_version
+
+    return heartbeat_conformance.refresh(
+        measure_conformance, path=conformance_cache_path(), release=installed_version()
+    )
 
 
 class CategorisedHeartbeatError(HeartbeatError):
@@ -324,7 +329,8 @@ def require_release_admitted(measured, desired, read_row):
     if policy is None:
         raise AdmissionRefused(
             "pin_mismatch",
-            "installed release differs from reviewed grant; operator upgrade required",
+            "installed release differs from reviewed grant; operator upgrade required "
+            "(see docs/design/frame-release-upgrade-runbook.md, Active frame release rotation)",
         )
     # Under a release range the grant admits a catalogued version set, not one digest:
     # refuse only when the measured release is outside it (catalog AS OF the verified head).

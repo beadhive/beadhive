@@ -291,13 +291,17 @@ class SqlRuntimeOperator:
         (``expected_revision`` must still be the head, and is fenced again after the read):
 
         * session evidence: the incarnation's evidence row, accepted only for the grant's
-          current epoch and only once measured (the frame account alone can write it);
+          current epoch, only once measured, and only while fresh by the committed
+          ``evidence_ttl_s`` (the frame account alone can write it);
         * signed liveness: the newest heartbeat in the frame's inbox that verifies against the
           grant's key and binds to the exact committed incarnation
-          (:func:`beadhive.hq_sql_runtime.newest_signed_heartbeat`).
+          (:func:`beadhive.hq_sql_runtime.newest_signed_heartbeat`);
+        * a service route (renewing through hq-service, no signed inbox): the newest accepted
+          beat on the incarnation's floor, verified as :meth:`evidence` verifies receipts.
 
-        A frame with no such evidence for its current epoch is simply absent: stale-epoch,
-        unmeasured, unverifiable or missing evidence never counts as a known release.
+        A frame with no such evidence for its current epoch is simply absent: stale,
+        stale-epoch, unmeasured, unverifiable or missing evidence never counts as a known
+        release.
         """
         from .hq_sql_runtime import PrincipalBinding
 
@@ -333,6 +337,7 @@ class SqlRuntimeOperator:
                             route,
                             record,
                             now=self.clock(),
+                            head=head,
                         )
                         if release is not None:
                             found[(frame, slot)] = release
@@ -347,7 +352,21 @@ class SqlRuntimeOperator:
             connection.close()
 
     @staticmethod
-    def _carrier_release(sql, route, record, *, now):
+    def _carrier_release(sql, route, record, *, now, head=None):
+        """The release one grant attests on its carrier, or ``None`` (unknown).
+
+        Three carriers, each bound to the exact committed incarnation (bh-gq3um, bh-61i4p):
+
+        * session evidence, only when its row is for the grant's epoch, measured, AND fresh by
+          the committed ``hq_liveness_policy`` ``evidence_ttl_s``, aged by the server's clock
+          (:func:`_evidence_fresh`). A stale row (for example one left behind after a frame
+          moved to hq-service) never wins; the next carrier is consulted instead, so an older
+          accepted signed beat of the same incarnation can then attest the release;
+        * the newest signed heartbeat in the incarnation's own inbox;
+        * on a service route (no signed inbox: it renews through hq-service), the newest
+          ACCEPTED beat: the ``hq_live_receipts`` row on the ``hq_live_floors`` floor, verified
+          against the grant's key and bound to the incarnation (:func:`_accepted_beat_release`).
+        """
         from .hq_sql_runtime import newest_signed_heartbeat
 
         epoch = record["authority"]["epoch"]
@@ -363,9 +382,11 @@ class SqlRuntimeOperator:
                 and row[0] == epoch
                 and row[1]
                 and row[4] is not None  # measured: the seeded row is unmeasured (NULL stamp)
+                and len(row) > 5
+                and _evidence_fresh(sql, row[5], head=head)
             ):
                 return str(row[1])
-        if routed_to_inbox(route.inbox_table, route.principal, epoch):
+        if routed_to_inbox(route.inbox_table, route.principal, route.epoch):
             beat = newest_signed_heartbeat(
                 sql.inbox_heartbeats(route.inbox_table), route, record, now=now
             )
@@ -373,7 +394,8 @@ class SqlRuntimeOperator:
                 release = json.loads(beat[3]).get("release")
                 if isinstance(release, dict) and release.get("id"):
                     return str(release["id"])
-        return None
+            return None
+        return _accepted_beat_release(sql, route, record)
 
     def publish(
         self,
@@ -932,6 +954,94 @@ class SqlRuntimeOperator:
             raise SqlOperatorError("inbox prune unavailable") from None
         finally:
             connection.close()
+
+
+#: The committed TTL bounds ``hq_liveness_policy`` accepts (1 s to 7 days); outside is refused.
+_MAX_TTL_SECONDS = 7 * 24 * 3600
+
+
+def _evidence_fresh(sql, age_us, *, head) -> bool:
+    """Whether an evidence row is within the committed ``evidence_ttl_s``.
+
+    ``age_us`` is the row's age by the HQ server's own clock, taken in the same read as the row
+    (``TIMESTAMPDIFF(MICROSECOND, measured_at, UTC_TIMESTAMP(6))``, as the eligibility
+    statement takes it), so an operator clock running behind cannot make a stale row fresh
+    again (bh-uelcyl). The TTL is the operator's committed ``hq_liveness_policy`` row (``AS OF
+    head`` when given); an absent, ambiguous or out-of-range policy, an unreadable age, or a
+    stamp more than :data:`~beadhive.hq_sql_runtime.SIGNED_LIVENESS_SKEW_SECONDS` in the
+    server's future is not fresh. The fake SQL adapter pins the server age in tests."""
+    from .hq_sql_runtime import SIGNED_LIVENESS_SKEW_SECONDS
+
+    if isinstance(age_us, bool):
+        return False
+    try:
+        age = int(age_us)
+    except (TypeError, ValueError):
+        return False
+    rows = list(sql.liveness_policy(at=head) or ())
+    if len(rows) != 1:
+        return False
+    ttl = rows[0][1]
+    if type(ttl) is not int or not 1 <= ttl <= _MAX_TTL_SECONDS:
+        return False
+    return -SIGNED_LIVENESS_SKEW_SECONDS * 1_000_000 <= age < ttl * 1_000_000
+
+
+def _accepted_beat_release(sql, route, record) -> str | None:
+    """The release of the newest accepted beat of one incarnation, or ``None``.
+
+    hq-service accepts a service route's beats into ``hq_live_receipts`` and advances
+    ``hq_live_floors`` in the same transaction. The beat counts only when it is the receipt on
+    the floor (sequence, digest and first-seen), its envelope verifies against the grant's key
+    with that digest and stored lease body, and its lease binds the exact committed
+    incarnation: frame, holder, instance, epoch and key from the registry route, audience,
+    config revision and beadyard from the grant (hq-service ``readHeartbeat`` + ``beatMatches``).
+    Anything else is unknown, never an error: the receipt rows are not this reader's to trust.
+    """
+    authority = record["authority"]
+    frame, holder, epoch = route.frame_id, route.holder_identity, route.epoch
+    floor = sql.floor(frame, holder, epoch)
+    if floor is None or floor[0] < 1 or floor[2] is None:
+        return None
+    for sequence, digest, first_seen, body, envelope_body, signer in (
+        sql.latest_receipts(frame, holder, epoch) or ()
+    ):
+        if (sequence, digest) != (floor[0], floor[1]):
+            continue
+        if first_seen != floor[2]:
+            return None
+        try:
+            if isinstance(envelope_body, (bytes, bytearray, memoryview)):
+                envelope_body = bytes(envelope_body).decode()
+            lease, verified_digest = verify_heartbeat(
+                json.loads(envelope_body), granted_public_key=record["public_key"]
+            )
+        except (ValueError, TypeError, KeyError):
+            return None
+        if isinstance(body, str):
+            body = body.encode()
+        elif isinstance(body, (bytearray, memoryview)):
+            body = bytes(body)
+        if (
+            verified_digest != digest
+            or canonical(lease.model_dump(mode="json", exclude_none=True)) != body
+            or signer != authority["key_fingerprint"]
+            or lease.seq != sequence
+            or lease.frame_id != frame
+            or lease.holderIdentity != holder
+            or lease.instance_ref != route.instance_ref
+            or lease.epoch != epoch
+            or lease.key_id != route.signer_fingerprint
+            or lease.audience != authority["audience"]
+            or lease.config_revision != authority["config_revision"]
+            or lease.beadyard_id != authority.get("beadyard_id")
+        ):
+            return None
+        release = lease.model_dump(mode="json").get("release")
+        if isinstance(release, dict) and release.get("id"):
+            return str(release["id"])
+        return None
+    return None
 
 
 def _inspection_refusal(missing) -> str:

@@ -207,7 +207,7 @@ def test_sql_rebind_frame_then_renew_succeeds_on_the_provisioned_principal(
             frame.read_eligibility(_manifest())
 
         # Without the opt-in the SQL route cannot know hq-service does not serve this frame.
-        with pytest.raises(ControlPlaneError, match="rebind_would_orphan_route") as refused:
+        with pytest.raises(ControlPlaneError, match="rebind_changes_derived_principal") as refused:
             operator.renew(expected="head-1", operator_key="k", frame=FRAME)
         assert "BH_HQ_REBIND_SQL_ONLY_FLEET=1" in str(refused.value)
         assert "hq.route: api operator host" in str(refused.value)

@@ -14,6 +14,7 @@ import types
 import typing
 from pathlib import Path
 
+import pytest
 from click import Context
 from fastmcp import Client
 from jsonschema import Draft202012Validator
@@ -24,6 +25,15 @@ from beadhive.adapters.cli.declarations import GROUP_DEFAULT_COMMANDS
 from beadhive.cli import app
 from beadhive.mcp import build_server
 from beadhive.operation_catalog import document, operations
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/wire/index.json",
+        "docs/schemas/wire/v*/**",
+        "src/beadhive/**",
+        "git:*",
+    ]
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 _WIRE_ROOT = ROOT / "docs" / "schemas" / "wire"
@@ -301,8 +311,12 @@ def test_every_projection_declares_granularity_progress_and_interactivity() -> N
     # `work outbox send-approved` (bh-pc9rf), then `work outbox reopen` (bh-ih484), then
     # `work validation reindex` (bh-0qazu), then `work delivery sweep` (bh-qwv0t),
     # then `backfill decide` and `backfill view decisions` (bh-2sicb), then
-    # `host release-check` (bh-vw6x2), then `hq publish-registration` (bh-8nla1l)
-    assert len(cli) == 311
+    # `host release-check` (bh-vw6x2), then `hq publish-registration` (bh-8nla1l), then the
+    # six `host runtime` verbs (bh-vukgy5), then `work close`, `hq why` and `hive frames`
+    # (bh-sfp9o, wire 2.42.0), then `host runtime launcher-restore` (bh-luz16s) and
+    # `host runtime adopt` and `unadopt` (bh-2x5kma, wire 2.43.0), then `work refresh`
+    # (bh-d7bncq, wire 2.44.0)
+    assert len(cli) == 324
     assert {
         "hq beadyard",
         "hq beadyard-adopt",
@@ -655,7 +669,7 @@ def test_convention_8_scans_every_live_description_probe_and_test_filename() -> 
     scanned = {**cli_texts, **mcp_texts, **filename_texts}
 
     # Core catalog and package manifests are the two explicit CLI authorities.
-    assert len(cli_texts) == (311 - len(GROUP_DEFAULT_COMMANDS) + len(MANIFEST_CLI_COMMANDS)) * 2
+    assert len(cli_texts) == (324 - len(GROUP_DEFAULT_COMMANDS) + len(MANIFEST_CLI_COMMANDS)) * 2
     assert {"cli:host eligible:help", "cli:host eligible:docstring"} <= cli_texts.keys()
     assert mcp_counts == {"tools": 10, "resources": 21, "probes": 1}
     assert len(filename_texts) == len(test_files) > 0

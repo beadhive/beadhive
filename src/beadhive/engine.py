@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -406,22 +407,143 @@ def _conflict_tables(val) -> list[str]:
 
 
 def _forwarded(cwd, env):
-    """The forward write path (bh-g7dlo): ``(env, refusal)`` for a bd bh runs in ``cwd``.
+    """The forward write path (bh-g7dlo): ``(env, refusal, forwarded)`` for a bd bh runs in
+    ``cwd``.
 
     A checkout this frame forwards (``bh hive forward point``) gets bd's server environment for
     the current primary (re-pointed first when the cached placement moved); every other
     checkout keeps ``env`` unchanged. A refused forward is returned as ``refusal`` and the
     caller fails closed without running bd. Resolved dynamically like ``host_fence`` below, to
-    keep the forward module out of this legacy cycle."""
+    keep the forward module out of this legacy cycle.
+
+    A hive whose write policy is not ``forward`` never forwards (bh-sxhnq): under ``open`` the
+    marker and ``host.forward`` are ignored and bd writes this replica's own data; under
+    ``fenced`` only the writer frame writes."""
     if cwd is None:
-        return env, None
+        return env, None, False
     hive_forward = importlib.import_module("beadhive.hive_forward")
+    if hive_forward.read_marker(cwd) is None:
+        return env, None, False
+    if importlib.import_module("beadhive.write_policy").ignores_forwarding(cwd):
+        return env, None, False
     try:
         if hive_forward.ensure_current(cwd) is None:
-            return env, None
-        return hive_forward.bd_env(cwd, base=env), None
+            return env, None, False
+        return hive_forward.bd_env(cwd, base=env), None, True
     except hive_forward.ForwardError as exc:
-        return env, str(exc)
+        return env, str(exc), False
+
+
+#: bd verbs that never write a bead, so bd's ``dolt.auto-commit`` cannot matter to them: they skip
+#: the ``hive.sync.auto_commit`` lookup (bh-midl0).
+_AUTO_COMMIT_EXEMPT = frozenset(
+    {
+        "show",
+        "list",
+        "ready",
+        "sql",
+        "export",
+        "search",
+        "stats",
+        "count",
+        "blocked",
+        "status",
+        "info",
+        "where",
+        "version",
+        "help",
+        "doctor",
+        "config",
+        "dolt",
+        "vc",
+        "federation",
+        "history",
+        "diff",
+    }
+)
+
+
+#: bd verbs that move, configure or administer the store rather than author beads in it. They
+#: never need the replica's identity, and the identity probe must not stand in their way.
+_IDENT_EXEMPT_VERBS = frozenset(
+    {
+        "backup",
+        "bootstrap",
+        "config",
+        "doctor",
+        "dolt",
+        "federation",
+        "init",
+        "migrate",
+        "repo",
+        "sql",
+        "sync",
+        "vc",
+    }
+)
+
+
+def _replica_ident_refusal(cwd, args) -> str | None:
+    """Give a pulled, cut-over replica its node-local ``bh_local_ident`` before a bd WRITE runs
+    against it (bh-7yuny, bh-0tjiq): ``None`` to go ahead, else an actionable refusal.
+
+    The identity table is ``dolt_ignore``'d, so it never arrives by sync; without it every
+    guarded write on the replica dies inside the guard trigger with ``Error 1146: table not
+    found: bh_local_ident``, which names no cause and no remedy. Provisioned here, by the verb
+    that needs it, so no cutover CLI, HQ clone or runtime frame is required. Reads never pay
+    for it, and a checkout is checked once per process
+    (:func:`beadhive.fence_data.ensure_replica_ident`)."""
+    if cwd is None:
+        return None
+    guard = importlib.import_module("beadhive.guard")
+    if guard.bd_verb(args) in _IDENT_EXEMPT_VERBS:
+        return None
+    writes = (
+        guard.is_bd_write(args)
+        or guard.is_intake_create(args)
+        # Older than the lease gate's subcommand table: `is_bd_write` now counts `comments add`
+        # itself (`_BD_WRITE_SUBCOMMANDS`). Kept as a wider, fail-closed net for any `add` token.
+        or (guard.bd_verb(args) == "comments" and "add" in args)
+    )
+    if not writes:
+        return None
+    role = "replica"
+    write_policy = importlib.import_module("beadhive.write_policy")
+    try:
+        open_write = write_policy.open_write(Path(cwd))
+    except Exception as exc:  # noqa: BLE001 - an unreadable fence fails closed, named
+        return f"cannot decide the hive's write policy here: {exc}"
+    if open_write is not None:
+        # Under `open` a non-primary write lands on this replica's own data (bh-sxhnq): only
+        # the allowed operations, a `branch` guard role, and one readiness warning per command.
+        # `work.integration.mode: shared` adds the review lifecycle's gate and
+        # commit-linkage writes (bh-vx6qni.4), warned with the accepted merge risk.
+        kind = write_policy.classify(args).kind
+        shared = kind in write_policy.SHARED_OPERATIONS and write_policy.shared_mode(open_write)
+        refusal = write_policy.open_refusal(args, open_write.where, shared=shared)
+        if not refusal and kind in write_policy.ALLOCATES_IDS:
+            refusal = write_policy.counter_id_refusal(args, open_write.where, _id_mode(cwd))
+        if refusal:
+            return refusal
+        role = "branch" if open_write.where.cut_over else role
+        if shared:
+            open_write = write_policy.OpenWrite(
+                open_write.policy, open_write.where, open_write.entry, shared=True
+            )
+        write_policy.readiness(open_write, verb=f"bd {guard.bd_verb(args)}")
+    fence_data = importlib.import_module("beadhive.fence_data")
+    return fence_data.ensure_replica_ident(Path(cwd), role=role)
+
+
+def _id_mode(cwd) -> str | None:
+    """The hive's bd ``issue_id_mode`` at `cwd` (``""``: bd's default, hash ids), or ``None``
+    when it cannot be read. A ``config`` read: no identity, no open decision, no warning —
+    over the command's open Beads session when one is bound for `cwd` (bh-6jtufc)."""
+    key = importlib.import_module("beadhive.write_policy").ID_MODE_KEY
+    data = importlib.import_module("beadhive.bd").config_get(key, cwd)
+    if not isinstance(data, dict):
+        return None
+    return str(data.get("value") or "")
 
 
 def _forward_noop(cwd, args):
@@ -466,6 +588,7 @@ class Engine(Protocol):
         env=None,
         hive_aware: bool = True,
         no_work_markers: tuple[str, ...] = (),
+        forward: bool | None = None,
         timeout_info=None,
     ):
         """Invoke the backend through the one bounded subprocess seam.
@@ -474,6 +597,8 @@ class Engine(Protocol):
         child's OS cwd for bd paths that consult git config. ``capture=False`` is the streaming
         variant. ``no_work_markers`` promotes bd's known exit-0 failure reports to a normal
         non-zero result instead of asking each caller to rediscover that edge case.
+        ``forward`` (default: ``hive_aware``) routes a forwarded checkout's bd to the hive's
+        primary (``docs/FORWARD-WRITE-PATH.md``).
         """
         ...
 
@@ -555,6 +680,14 @@ class Engine(Protocol):
 
     def bootstrap(self, cwd, *, env=None):
         """Fresh-clone hydration — materialize bead state with no prior local store."""
+        ...
+
+    def bootstrap_plan(self, cwd, *, env=None, timeout: float = STATE_TIMEOUT):
+        """READ-ONLY: what :meth:`bootstrap` would do for ``cwd`` (``bd bootstrap --dry-run
+        --json``) — the backend's own plan, so a caller can tell a recoverable store from a
+        blocked one before mutating anything. Writes no bead state and creates no database; a
+        caller that must not start a server either passes ``BEADS_DOLT_AUTO_START=0`` in
+        ``env``."""
         ...
 
     def backup(self, cwd, dest, *, actor: str = ""):
@@ -704,20 +837,36 @@ class BdEngine:
         env=None,
         hive_aware=True,
         no_work_markers=(),
+        forward=None,
         timeout_info=None,
     ):
-        """Run one bounded bd process while preserving its real invocation variants."""
+        """Run one bounded bd process while preserving its real invocation variants.
+
+        ``forward`` (default: ``hive_aware``) applies the forward write path to the directory
+        bd acts on: ``cwd``, or the process cwd when it is ``None``. The ``bh bd`` passthrough
+        runs bd against the process cwd (``hive_aware=False``) and asks for it explicitly
+        (bh-7yuny); ``bd init`` / ``bootstrap`` build a LOCAL store and never forward."""
         cmd = ["bd"]
         if hive_aware and cwd is not None:
             cmd += ["-C", str(cwd)]
         if actor:
             cmd += ["--actor", actor]
         cmd += list(args)
-        if hive_aware:
-            env, refusal = _forwarded(cwd, env)
+        if hive_aware and cwd is not None and args and str(args[0]) not in _AUTO_COMMIT_EXEMPT:
+            # hive.sync.auto_commit (bh-midl0): a hive set to `batch` runs bh's bd writes with
+            # bd's own BD_DOLT_AUTO_COMMIT=batch; any other hive leaves `env` untouched.
+            env = importlib.import_module("beadhive.hive_sync_settings").bd_env(cwd, env)
+        if hive_aware if forward is None else forward:
+            target = cwd if cwd is not None or forward is None else Path.cwd()
+            env, refusal, forwarded = _forwarded(target, env)
+            if refusal is None and not forwarded:
+                refusal = _replica_ident_refusal(target, args)
             if refusal is not None:
+                message = f"bh: {refusal}\n"
+                if not capture:  # a streamed bd would have printed its own failure here
+                    sys.stderr.write(message)
                 return subprocess.CompletedProcess(
-                    args=cmd, returncode=1, stdout="", stderr=f"bh: {refusal}\n"
+                    args=cmd, returncode=1, stdout="", stderr=message
                 )
         kw = {"check": False, "capture": capture, "timeout": timeout}
         if text_input is not None:
@@ -820,6 +969,7 @@ class BdEngine:
             capture=True,
             hive_aware=False,
             pin_process_cwd=True,
+            forward=True,
         )
 
     def commit_state(self, cwd, actor="", message=""):
@@ -845,6 +995,9 @@ class BdEngine:
         skipped = _forward_noop(cwd, ["dolt", "push"])
         if skipped is not None:
             return skipped
+        diverted = self._open_policy_push(cwd, actor, message, commit=commit)
+        if diverted is not None:
+            return diverted
         committed = self.commit_state(cwd, actor=actor, message=message) if commit else None
         args = ["dolt", "push"]
         if remote:
@@ -961,6 +1114,61 @@ class BdEngine:
                 stderr=f"{prior}\n{detail}".lstrip(),
             )
         return pushed
+
+    def _open_policy_push(self, cwd, actor, message, *, commit=True):
+        """Under the ``open`` write policy a non-primary replica never pushes ``main``: commit,
+        then publish its local ``main`` only to ``refs/dolt/frame/<id>`` (bh-sxhnq), which the
+        writer merges. ``None`` for every other policy, and on the writer itself. ``commit=False``
+        (the background half of ``work.state_push``, bh-ez4hp4) skips the commit the verb
+        already made and checked."""
+        if cwd is None:
+            return None
+        write_policy = importlib.import_module("beadhive.write_policy")
+        try:
+            open_write = write_policy.open_write(Path(cwd))
+        except Exception as exc:  # noqa: BLE001 - an unreadable fence never pushes main
+            return subprocess.CompletedProcess(
+                args=["bd", "dolt", "push"],
+                returncode=1,
+                stdout="",
+                stderr=f"cannot decide the hive's write policy here: {exc}",
+            )
+        if open_write is None:
+            return None
+        publish = importlib.import_module("beadhive.write_policy_publish")
+        frame = open_write.where.this_frame
+        committed = (
+            self._state_call(["dolt", "commit", "-m", message], cwd, actor=actor)
+            if commit
+            else None
+        )
+        failed = (
+            importlib.import_module("beadhive.fence_orphan")._failed_commit(committed)
+            if committed is not None
+            else ""
+        )
+        if failed:
+            return subprocess.CompletedProcess(
+                args=["bd", "dolt", "commit"],
+                returncode=1,
+                stdout="",
+                stderr=f"commit before publishing the frame ref failed: {failed}",
+            )
+        try:
+            ref = publish.publish(Path(cwd), frame)
+        except publish.PublishError as exc:
+            return subprocess.CompletedProcess(
+                args=["bd", "dolt", "push"], returncode=1, stdout="", stderr=f"{exc}\n"
+            )
+        return subprocess.CompletedProcess(
+            args=["bd", "dolt", "push"],
+            returncode=0,
+            stdout=(
+                f"{open_write.where.prefix}: write policy open — published this replica's main "
+                f"to {ref} (never main); the writer {open_write.where.writer or '?'} merges it\n"
+            ),
+            stderr="",
+        )
 
     def _fence_remote(self, cwd, remote, cfg):
         """The remote the Git epoch fence addresses for a push to ``remote``, or ``""`` when no
@@ -1508,6 +1716,21 @@ class BdEngine:
             ["bootstrap", "--non-interactive"],
             cwd=cwd,
             env=env,
+            hive_aware=False,
+            pin_process_cwd=True,
+        )
+
+    def bootstrap_plan(self, cwd, *, env=None, timeout=STATE_TIMEOUT):
+        # bd documents `bootstrap --dry-run` as the safe inspection step: it skips the
+        # metadata repair and every write, and always exits 0 with the plan on stdout. Run with
+        # the same process-cwd shape as `bootstrap` above so bd plans for exactly the store it
+        # would hydrate.
+        return self.invoke(
+            ["bootstrap", "--dry-run", "--json"],
+            cwd=cwd,
+            capture=True,
+            env=env,
+            timeout=timeout,
             hive_aware=False,
             pin_process_cwd=True,
         )

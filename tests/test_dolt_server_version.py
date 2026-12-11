@@ -31,6 +31,8 @@ from beadhive.dolt_server_version import (
     require_supported_dolt_version,
 )
 
+pytestmark = pytest.mark.reads_repo(paths=["packages/**", "src/beadhive/**"])
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "beadhive"
 
 
@@ -394,6 +396,13 @@ SITES = {
         "frame composite endpoint identity mismatch",
         lambda c, mp: _composite(_runtime(_Connection(c), mp)),
     ),
+    "runtime.read_peer_liveness": (
+        "SqlRuntimeError",
+        "peer liveness endpoint identity mismatch",
+        lambda c, mp: _runtime(_Connection(c), mp).read_peer_liveness(
+            "frame", "holder", "ref", enforce=False
+        ),
+    ),
     "runtime._require_runtime_identity": (
         "SqlRuntimeError",
         "HQ runtime principal, database, branch or version mismatch",
@@ -751,16 +760,17 @@ def test_every_dolt_version_read_is_a_tested_site():
         for path in _scanned()
         if _relevant(path.read_text())
     }
-    # bh-bwo53 found sixteen, bh-arwla added the release catalog store. Each is a SITES entry
-    # above, so a new read needs a refusal test; fewer means the scan stopped seeing reads.
+    # bh-bwo53 found sixteen, bh-arwla added the release catalog store, bh-gq3um the peer
+    # liveness read. Each is a SITES entry above, so a new read needs a refusal test; fewer
+    # means the scan stopped seeing reads.
     assert {name: count for name, count in reads.items() if count} == {
         "hq_sql_config.py": 1,
         "hq_sql_operator.py": 1,
         "hq_sql_receiver.py": 4,
-        "hq_sql_runtime.py": 10,
+        "hq_sql_runtime.py": 11,
         "hq_release_catalog.py": 1,
     }
-    assert len(SITES) == 17
+    assert len(SITES) == 18
 
 
 _READ = "    u, d, b, version = sql.identity()\n"

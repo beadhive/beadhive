@@ -178,6 +178,165 @@ class StateOperations(Protocol):
     ) -> None: ...
 
 
+class StateLabels(Protocol):
+    """The two already-allowed writes :class:`CommentEventStates` records a transition with: the
+    ``<dimension>:<value>`` label cache and a bead comment. Each write raises
+    :class:`StateUpdateFailed` when it is refused or fails."""
+
+    def labels(self, bead: str) -> Sequence[str]: ...
+
+    def add_label(self, bead: str, label: str, *, actor: str) -> None: ...
+
+    def remove_label(self, bead: str, label: str, *, actor: str) -> None: ...
+
+    def add_comment(self, bead: str, text: str, *, actor: str) -> None: ...
+
+
+#: The first line of a state-transition comment (:func:`state_event_comment`).
+STATE_EVENT_MARKER = "bh:state-event"
+_STATE_EVENT_HEAD = re.compile(
+    rf"^{re.escape(STATE_EVENT_MARKER)} (?P<dimension>[a-z0-9_-]+)=(?P<value>[a-z0-9_-]+)$"
+)
+_EVENT_FIELD = re.compile(r"^(?P<name>Reason|Sha|Actor|At): ?(?P<value>.*)$")
+_SUBMITTED_SHA = re.compile(r"\bsubmitted ([0-9a-f]{7,40})\b")
+
+
+def state_event_comment(
+    dimension: str, value: str, *, reason: str, actor: str, at: str, sha: str = ""
+) -> str:
+    """The comment text recording one ``<dimension>=<value>`` transition: the event ``bd
+    set-state`` would write as a child event bead, carried by a comment instead.
+
+    Its second line is the event bead's own title (``State change: review → pending``), so a
+    reader that classifies event beads by title classifies the parsed comment identically
+    (:func:`state_event_from_comment`)."""
+    lines = [
+        f"{STATE_EVENT_MARKER} {dimension}={value}",
+        f"State change: {dimension} → {value}",
+        f"Reason: {' '.join(reason.split())}",
+    ]
+    if sha:
+        lines.append(f"Sha: {sha}")
+    lines += [f"Actor: {actor}", f"At: {at}"]
+    return "\n".join(lines)
+
+
+def state_event_from_comment(comment: Mapping[str, object], bead: str = "") -> dict | None:
+    """The event-bead-shaped row a state-transition comment records, or ``None`` for any other
+    comment. Its ``title`` / ``description`` / ``created_at`` match what ``bd set-state`` writes
+    on its event bead, so event readers take both sources alike; ``source`` is ``comment``."""
+    text = str(comment.get("text") or "")
+    head, _, rest = text.partition("\n")
+    match = _STATE_EVENT_HEAD.match(head.strip())
+    if match is None:
+        return None
+    dimension, value = match["dimension"], match["value"]
+    fields: dict[str, str] = {}
+    for line in rest.splitlines():
+        found = _EVENT_FIELD.match(line.strip())
+        if found and found["name"] not in fields:
+            fields[found["name"]] = found["value"].strip()
+    reason = fields.get("Reason", "")
+    description = f"Set {dimension} to {value}" + (f"\n\nReason: {reason}" if reason else "")
+    owner = str(comment.get("issue_id") or bead)
+    return {
+        "id": f"{owner}#comment-{comment.get('id') or ''}",
+        "issue_type": "event",
+        "source": "comment",
+        "parent": owner,
+        "title": f"State change: {dimension} → {value}",
+        "description": description,
+        "sha": fields.get("Sha", ""),
+        "actor": fields.get("Actor", "") or str(comment.get("author") or ""),
+        "created_at": fields.get("At", "") or str(comment.get("created_at") or ""),
+        "status": "closed",
+    }
+
+
+def state_events_from_comments(comments: object, bead: str = "") -> list[dict]:
+    """Every state-transition event in a ``bd comments <bead> --json`` result (``[]`` for
+    anything that is not a list)."""
+    if not isinstance(comments, list):
+        return []
+    events = (state_event_from_comment(row, bead) for row in comments if isinstance(row, Mapping))
+    return [event for event in events if event is not None]
+
+
+class CommentEventStates:
+    """``StateOperations`` that records a transition WITHOUT ``bd set-state``: a
+    ``<dimension>:<value>`` label swap plus a bead comment carrying the event (state, sha,
+    actor, time, reason). bh-vx6qni.4, amendment 1.
+
+    ``bd set-state`` writes its event as a CHILD event bead (``<bead>.N``): a child create, which
+    no replica may make until frame-scoped child ids exist (gastownhall/beads#4796). A non-writer
+    frame under ``open`` + ``work.integration.mode: shared`` therefore records review state with
+    two writes it is already allowed: the label (which ``bd state`` reads) and the comment (which
+    the event readers parse with :func:`state_event_from_comment`). The shell selects this port
+    only there; a writer, and every other mode, keeps the set-state route.
+
+    The writes run label add, stale-label removal, then the comment. When one fails, the writes
+    already made are undone (best effort) before :class:`StateUpdateFailed` is raised, so a
+    refused transition does not leave the bead reading the new state without its event."""
+
+    def __init__(
+        self,
+        labels: StateLabels,
+        *,
+        clock: Callable[[], str],
+        sha_of: Callable[[str], str] | None = None,
+    ) -> None:
+        self._labels = labels
+        self._clock = clock
+        self._sha_of = sha_of
+
+    def set_state(self, bead: str, dimension: str, value: str, *, reason: str, actor: str) -> None:
+        label = f"{dimension}:{value}"
+        current = list(self._labels.labels(bead))
+        stale = [old for old in current if old.startswith(f"{dimension}:") and old != label]
+        done: list[tuple[str, str]] = []
+        try:
+            if label not in current:
+                self._labels.add_label(bead, label, actor=actor)
+                done.append(("added", label))
+            for old in stale:
+                self._labels.remove_label(bead, old, actor=actor)
+                done.append(("removed", old))
+            text = state_event_comment(
+                dimension,
+                value,
+                reason=reason,
+                actor=actor,
+                at=self._clock(),
+                sha=self._sha(bead, reason),
+            )
+            self._labels.add_comment(bead, text, actor=actor)
+        except StateUpdateFailed:
+            self._undo(bead, done, actor)
+            raise
+
+    def _sha(self, bead: str, reason: str) -> str:
+        """The reviewed commit: the submit reason's ``submitted <sha>``, else ``sha_of``."""
+        submitted = _SUBMITTED_SHA.search(reason)
+        if submitted:
+            return submitted.group(1)
+        if self._sha_of is None:
+            return ""
+        try:
+            return self._sha_of(bead)
+        except Exception:  # noqa: BLE001 - the sha is context for the event, never a refusal
+            return ""
+
+    def _undo(self, bead: str, done: Sequence[tuple[str, str]], actor: str) -> None:
+        for step, label in reversed(done):
+            try:
+                if step == "added":
+                    self._labels.remove_label(bead, label, actor=actor)
+                else:
+                    self._labels.add_label(bead, label, actor=actor)
+            except StateUpdateFailed:
+                pass
+
+
 class ReviewObserver(Protocol):
     """Observer notification for completed review transitions and advisory policy hits."""
 
@@ -229,6 +388,11 @@ class ReviewPolicy:
 
     cli_name: str = "bh"
     self_review: SelfReviewPolicy = "hard"
+    #: Record ``review:approved`` on every approval, not only when it clears a
+    #: changes-requested bounce. The shell sets it where review state is a label swap plus a
+    #: comment event (a non-writer frame under open + shared, bh-vx6qni.6), so the approval is
+    #: an event and the stale ``review:pending`` label is swapped out with it.
+    record_approval: bool = False
 
 
 SessionFactory = Callable[[], AbstractContextManager[BeadsSession]]
@@ -433,6 +597,9 @@ class ReviewCommands:
         if review_state(labels) == CHANGES_REQUESTED:
             reason = f"approved by {actor} (clears stale changes-requested)"
             self._set_state(run, bead, APPROVED, reason, actor)
+            return
+        if self._policy.record_approval:
+            self._set_state(run, bead, APPROVED, f"approved by {actor}", actor)
             return
         stale = [label for label in labels if label.startswith(f"{REVIEW_DIMENSION}:")]
         if not stale:

@@ -99,6 +99,18 @@ The coordinator holds a shared lease for the complete Pants process. Cleanup and
 an exclusive nonblocking lease and therefore refuse to run while any coordinated Pants process is
 active.
 
+Lifecycle of a per-checkout root. A long-lived worktree keeps its root until cleanup ages it out.
+An ephemeral validation verify checkout is different: its path is unique to one run, so its root
+could never be reused. `bh` therefore removes that checkout's root (never `local-store`) in the
+same teardown that removes the checkout (the shared and clean verify checkouts, the validation run
+directory's materialised checkout, and the orphan reaper), so a run leaves nothing under
+`worktrees/`. It assumes no Pants process of that checkout is alive at teardown; the reaper path
+tolerates a live child of an already abandoned run. Known gap: `BH_PANTS_SANDBOX_ROOT` lives outside
+the cache root and is not reclaimed. This is best effort and skipped when the Pants package is absent;
+anything
+missed is picked up by `cleanup`, whose exclusive nonblocking lease is unchanged. The default
+`--max-age-days` is 7.
+
 The preflight defaults reserve 2 GiB and 50,000 inodes. Operators can increase these thresholds
 with `BH_PANTS_MIN_FREE_BYTES` and `BH_PANTS_MIN_FREE_INODES`; reducing them is an explicit host
 choice. Pants separately bounds process and file stores at 2 GiB each in `pants.toml`. Every run
@@ -110,8 +122,8 @@ authoritative fallback.
 Maintenance is deliberately surgical:
 
 ```console
-# Remove inactive worktree cache roots older than 30 days; never the shared store.
-uv run python scripts/pants_cache.py cleanup --max-age-days 30
+# Remove inactive worktree cache roots older than 7 days (the default); never the shared store.
+uv run python scripts/pants_cache.py cleanup --max-age-days 7
 # Remove one known-corrupt content-addressed entry after Pants diagnostics identify it.
 uv run python scripts/pants_cache.py recover-local files/a/<full-entry-name>
 # Reset one mutable cache for only this checkout.

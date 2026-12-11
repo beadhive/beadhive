@@ -129,8 +129,8 @@ above revert one feature each; `work.attest.impact.backend: native-full` (see
 
 ### Fleet example: the approved bh profiles
 
-This is hive bh's operator-selected policy (2026-10-14), after the configurable-profile fix
-(0.25.1), published at HQ revision `i0tfpfh7u0qj46cktgmtn3dat8jp5sol`.
+This is a dated snapshot (2026-10-14, before the `rust` key) of hive bh's operator-selected
+policy, after the configurable-profile fix (0.25.1), published at HQ revision `i0tfpfh7u0qj46cktgmtn3dat8jp5sol`.
 `fast` and `inner` are this hive's subset names, not prescribed profiles.
 Wall times were measured at `2e60e00f`.
 
@@ -205,13 +205,38 @@ attestation without interpreting key evidence as aggregate proof.
 | `docs` | `just attest-docs` | `attest:docs` | Markdown lint |
 | `unit` | `just attest-unit` | `attest:unit` | Ruff and licence policy |
 | `stateful` | `just attest-stateful` | `attest:stateful` | Native stateful suite (hermetic fence) |
-| `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts` |
+| `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts`; also runs the module-inventory drift check |
 | `integration` | `just attest-integration` | `attest:integration` | Landing integration tests |
 | `architecture-contracts` | `just attest-architecture-contracts` | `attest:architecture-contracts` | Architecture, transport, wire, and proof contracts |
-| `packages` | `just attest-packages` | `attest:packages` | Ruff and sandboxed tests for every other `packages/*` distribution |
+| `packages` | `just attest-packages` | `attest:packages` | Ruff and sandboxed tests for every other `packages/*` distribution; also runs the module-inventory drift check |
 | `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and sandboxed tests for `packages/beadhive-bd-cli` only |
 | `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and sandboxed tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
+| `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, cargo-deny; also runs the module-inventory drift check |
 | `demos` | `just attest-demos` | `attest:demos` | Local-loop and live-ingress operator demos |
+
+The `rust` key (`just attest-rust`) is the Cargo workspace gate (bh-k0z8wb, Decision 10 of
+`docs/design/rust-front-end-python-payload-adr.md`). The workspace is the root `Cargo.toml` with
+its members under `crates/` (bh-3aosny). With no root `Cargo.toml` the recipe prints
+`no Cargo workspace` and exits 0, so it is safe on a tree that predates the workspace; a `crates/`
+directory or `Cargo.lock` without a root `Cargo.toml` fails instead. With a root manifest it
+runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rust-lint`, `rust-test`
+and `rust-deny`, each sourcing `scripts/rust-env.sh`. That helper finds cargo on `PATH` or in
+rustup's proxy directory and cargo-deny on `PATH` or through `mise which`, and wires sccache
+lazily: `CARGO_INCREMENTAL=0` only when a wrapper resolves, otherwise it stays unset.
+`CARGO_BUILD_JOBS` follows the broker grant (`BH_GRANT_CPUS`) first, then an inherited value,
+else 4 (the key reserves 2 to 4 CPUs, 2048 MB). On a memory-backed checkout root it moves
+`CARGO_TARGET_DIR` to disk. The key was published at HQ revision
+`lfi1ntem0og0des68hv0pf7ilobt56il`, with `rust` added to the `fast` and `inner` subsets, when its
+recipe landed on main with M1.0 (bh-wln2rd). An active key without its recipe, or a recipe without
+its catalog entry, trips the drift check.
+
+Cross-worktree cache check (bh-7snv6m, 2026-12-09): `just rust-build` in a second worktree of the
+same tree, against an empty cache populated by a first worktree, hit 26 of 29 compile requests
+(89.7%; Rust 25 of 28) with the default per-worktree `SCCACHE_BASEDIRS`, so no wiring change was
+needed. Wall time was 13 s cold and 10 s warm because this workspace is small. The rate is
+reported by `just rust-cache-stats`. Caveat: the measurement used an isolated cache (its own
+`SCCACHE_DIR` and port), only `just rust-build` on a small workspace; clippy and test were not
+measured.
 
 `packages` owns the template, Beads client, core, plugins, and worktrees distributions. The
 template in `packages/_template` gives each package recursive source, resource, and test
@@ -430,8 +455,10 @@ for each unaffected key with no run on the base:
 
 A root must still read as a current, fresh, qualifying green run of the same command, and its
 recorded commit must resolve locally to that exact tree; otherwise it is skipped. Each distinct
-root is resolved once, **root to head directly**, and the key carries only when that receipt has
-no fallback, no unowned path, no global input and lists the key unaffected. The carried record
+root is resolved once, **root to head directly**, over the same keys as the base receipt (so a
+path owned by any active key, such as a docs page under the `docs` key, is owned in the root span
+too), and the key carries only when that receipt has no fallback, no unowned path, no global input
+and lists the key unaffected. The carried record
 keeps the root's `source_tree`, `source_run_id` and `at`, so TTL still runs from the root run.
 A base whose own verdict is current (green, red or unknown) is never routed around. The evaluator
 prints the root tree and the receipt digest for every such carry. `high_water: false` restores
@@ -459,6 +486,11 @@ work:
 Normal `bh work check`, `submit`, `review --run`, `merge`, `finish`, and
 `bh release attest --if-needed` consumers then resolve keys and print whether each key ran,
 carried (including source tree and receipt digest), or remained unknown.
+
+`check` and `submit` measure a bead from its fork point, the merge-base of the bead branch and
+its integration base, in every integration mode. Source changes that other beads land on the
+container or `main` after the fork are not part of the bead's receipt, so a docs-only bead still
+carries the keys its own paths leave unaffected.
 
 Batch lifecycle boundaries use the same proof model. `bh work submit --group` resolves the
 shared batch branch once and records or safely carries a green verdict for each key it proves.
@@ -560,7 +592,27 @@ Fail-fast is opt-in per process: `BH_VALIDATION_FAIL_FAST=1` stops launching fur
 the first blocking result (a red precheck, a red key, or a required key's UNKNOWN). Keys not
 started are reported as `not run — fail-fast after <key>` and stay unproven, so the boundary
 still fails. Without the variable every key runs and reports, as before. A red precheck alone
-therefore still runs every pending key; the early exit needs the variable.
+therefore still runs every pending key; the early exit needs the variable or the config key below.
+
+`work.validate.fail_fast` (a string, default unset) is the config twin, so an operator can turn it
+on per hive or per host instead of every shell and brief setting the variable. Like
+`work.validate.precheck` it is a string entry in the free-form `work.validate` map, not a phase
+command and not a schema change. Quote it: `fail_fast: "on"` (also `"1"`, `"true"`, `"yes"`,
+case-insensitive). An unquoted YAML `true` is refused by the config loader (`bh config validate`
+reports a schema type error), and any other string means off. The variable wins whenever it is
+set and non-empty, truthy or not:
+
+| `BH_VALIDATION_FAIL_FAST` | `work.validate.fail_fast` | red precheck | red blocking key |
+|---|---|---|---|
+| unset or empty | unset | all keys run | all keys run |
+| unset | `"on"` | no key runs | later keys not run |
+| unset | `"off"` or any other string | all keys run | all keys run |
+| unset | unquoted `true` | refused by the loader | same |
+| `1` | `"off"` or unset | stops | stops |
+| `0` | `"on"` | runs all | runs all |
+
+The full-gate phases (`molecule`, `merge-main`, `push-main`, `postland`) honour it too. The
+repository ships it unset.
 
 A developer seat sets it on the validation command itself:
 

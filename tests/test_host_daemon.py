@@ -634,6 +634,7 @@ def test_installed_daemon_commands_render_verified_status_and_run_foreground(mon
     assert calls == [{"listener_host": "::1", "listener_port": 9001, "shutdown_budget": 2.5}]
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml"])
 def test_daemon_entrypoint_is_installed_and_ordinary_imports_do_not_load_runtime():
     pyproject = Path("pyproject.toml").read_text()
     assert 'bh-host-daemon = "beadhive.bootstrap.host:main"' in pyproject

@@ -87,7 +87,7 @@ class _RecipeWorkspace:
     run: RecipeExec
     overlay: Mapping[str, str] = field(default_factory=dict)
 
-    def execute(self, key: GroupKey, grant: Grant) -> int:
+    def execute(self, key: GroupKey, grant: Grant, admission: object = None) -> int:
         return self.run(key.command, self.checkout, key_environ(grant, self.overlay), key.name)
 
 
@@ -218,7 +218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         entry=entry,
         cwd=Path.cwd(),
         engine=engine,
-        fail_fast=fail_fast_enabled(),
+        fail_fast=fail_fast_enabled(cfg, entry),
     )
 
 

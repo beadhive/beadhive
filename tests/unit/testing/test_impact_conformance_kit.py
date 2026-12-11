@@ -195,6 +195,7 @@ def test_fixture_ground_truth():
         build_impact_fixture("reference", global_input="app/core.py")
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/testing/impact/**"])
 def test_kit_imports_only_the_impact_contract_and_the_testing_package():
     """A backend package imports the kit through the ``beadhive.testing`` allowlist entry; the kit
     must not drag adapters, bootstrap, or another module's internals in behind it."""

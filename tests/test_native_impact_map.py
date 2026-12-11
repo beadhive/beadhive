@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
-from scripts.check_native_impact_map import check
+from scripts.check_native_impact_map import ROOT_COMPOSITION_KEY, STATEFUL_KEY, check
 
 from beadhive.adapters.impact_paths import (
     PACKAGE_TESTS,
@@ -11,7 +12,7 @@ from beadhive.adapters.impact_paths import (
     PathsImpactBackend,
     root_composition_package_patterns,
 )
-from beadhive.bootstrap.impact import attest_keys
+from beadhive.bootstrap.impact import attest_keys, impact_resolver
 from beadhive.modules.config.contracts import AttestConfig
 from beadhive.modules.work.contracts.impact_resolution import FailClosedResolver
 from beadhive.modules.work.domain.impact import AttestKey, ChangedPath
@@ -246,6 +247,7 @@ def test_bd_cli_change_selects_dedicated_key_and_root_composition(tmp_path: Path
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 @pytest.mark.parametrize(
     ("path", "expected"),
     (
@@ -278,6 +280,7 @@ def test_realistic_package_dependency_selection(path: str, expected: tuple[str, 
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 @pytest.mark.parametrize("path", ("pyproject.toml", "uv.lock"))
 def test_root_dependency_metadata_invalidates_bd_cli(path: str) -> None:
     root = Path(__file__).parents[1]
@@ -290,6 +293,7 @@ def test_root_dependency_metadata_invalidates_bd_cli(path: str) -> None:
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 @pytest.mark.parametrize(
     "path",
     (
@@ -313,6 +317,7 @@ def test_shared_package_gate_inputs_invalidate_both_package_keys(path: str) -> N
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 def test_root_source_invalidates_root_composition_not_packages() -> None:
     root = Path(__file__).parents[1]
 
@@ -326,6 +331,7 @@ def test_root_source_invalidates_root_composition_not_packages() -> None:
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 def test_release_readme_invalidates_root_composition_only() -> None:
     root = Path(__file__).parents[1]
 
@@ -337,6 +343,7 @@ def test_release_readme_invalidates_root_composition_only() -> None:
     assert receipt.fallback_reason == ""
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 def test_worktree_compatibility_ledger_invalidates_root_composition() -> None:
     root = Path(__file__).parents[1]
 
@@ -367,6 +374,7 @@ def test_wheel_vendored_root_counts_as_root_workspace_dependency(tmp_path: Path)
     assert root_composition_package_patterns(repo) == ("packages/beadhive-core/*",)
 
 
+@pytest.mark.reads_repo(paths=["packages/**", "pyproject.toml"])
 def test_real_root_composition_maps_all_consumed_workspace_packages() -> None:
     root = Path(__file__).parents[1]
     expected = {f"packages/{package}/*" for package in PACKAGE_TESTS}
@@ -382,6 +390,7 @@ def test_real_root_composition_maps_all_consumed_workspace_packages() -> None:
         "packages/beadhive-hq-storage-dolt/*",
         "packages/beadhive-hq-storage/*",
         "packages/beadhive-pants/*",
+        "packages/beadhive-plugin-sdk/*",
         "packages/beadhive-plugins/*",
         "packages/beadhive-tracker-github/*",
         "packages/beadhive-validation-broker/*",
@@ -525,3 +534,128 @@ def test_architecture_contracts_must_cover_every_stateful_selector(tmp_path: Pat
     assert any(
         "'scripts/*' is not covered by architecture-contracts" in error for error in drifted
     ), drifted
+
+
+_ROOT_PYTEST_KEYS = (ROOT_COMPOSITION_KEY, STATEFUL_KEY)
+
+# Selector snapshot of the live catalog's keys that matter here (read from the factory's config on
+# 2026-12-08, never written back).  The live catalog is checked against real tracked files by
+# scripts/check_native_impact_map.py; this snapshot lets the real resolver path run hermetically.
+_LIVE_SNAPSHOT = {
+    "docs": "*.md",
+    STATEFUL_KEY: (
+        "src/*\ntests/*\nscripts/*\ndocs/design/*.json\ndocs/proof/*.json\ndocs/schemas/*.json\n"
+        "docs/schemas/*.jsonl\npyproject.toml\nuv.lock\njustfile\nserver.json"
+    ),
+    ROOT_COMPOSITION_KEY: (
+        "src/*\ntests/*\nscripts/*\ndocs/design/*.json\ndocs/proof/*.json\ndocs/schemas/*.json\n"
+        "docs/schemas/*.jsonl\ndocs/design/*.md\nREADME.md\npyproject.toml\nuv.lock\njustfile\n"
+        f"packages/_template/*\n{ROOT_COMPOSITION}"
+    ),
+}
+
+
+def _live_snapshot_attest() -> AttestConfig:
+    return AttestConfig.model_validate(
+        {
+            "impact": {"backend": "paths"},
+            "keys": [
+                {"name": name, "cmd": f"just attest-{name}", "selectors": {"paths": paths}}
+                for name, paths in _LIVE_SNAPSHOT.items()
+            ],
+        }
+    )
+
+
+def _git_change(tmp_path: Path, path: str) -> tuple[Path, str, str]:
+    """A real git repo whose HEAD modifies ``path`` over its base commit."""
+    repo = _repo(tmp_path)
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("one\n")
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    target.write_text("two\n")
+    git("commit", "-q", "-am", "change")
+    return repo, base, git("rev-parse", "HEAD")
+
+
+def _select(tmp_path: Path, path: str):
+    """Select keys through the production binding (impact_resolver: real git diff, the real
+    FailClosedResolver and PathsImpactBackend), as bh work check does."""
+    repo, base, head = _git_change(tmp_path, path)
+    attest = _live_snapshot_attest()
+    receipt = impact_resolver(attest, repo=str(repo)).resolve(
+        str(repo), base, head, attest_keys(attest)
+    )
+    return receipt
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/beadhive/work_merge.py",
+        "src/beadhive/worktree.py",
+        "src/beadhive/work_shared_land.py",
+    ],
+)
+def test_root_module_change_selects_every_root_pytest_key(tmp_path: Path, path: str) -> None:
+    receipt = _select(tmp_path, path)
+
+    assert receipt.fallback_reason == ""
+    assert set(_ROOT_PYTEST_KEYS) <= set(receipt.invalidated_keys), receipt.invalidated_keys
+
+
+def test_docs_only_change_selects_no_root_pytest_key(tmp_path: Path) -> None:
+    receipt = _select(tmp_path, "docs/guide.md")
+
+    assert receipt.invalidated_keys == ("docs",)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        # root-composition legitimately owns the README and the design prose; stateful does not.
+        ("README.md", {"docs", ROOT_COMPOSITION_KEY}),
+        ("docs/design/notes.md", {"docs", ROOT_COMPOSITION_KEY}),
+    ],
+)
+def test_root_composition_docs_select_only_root_composition(
+    tmp_path: Path, path: str, expected: set[str]
+) -> None:
+    receipt = _select(tmp_path, path)
+
+    assert set(receipt.invalidated_keys) == expected
+    assert STATEFUL_KEY not in receipt.invalidated_keys
+
+
+def test_catalog_check_rejects_root_module_that_selects_no_root_pytest_key(tmp_path: Path) -> None:
+    narrowed = _attest().model_dump()
+    for key in narrowed["keys"]:
+        if key["name"] == "stateful":
+            key["selectors"] = {"paths": "tests/*"}
+    errors = check(
+        _repo(tmp_path),
+        AttestConfig.model_validate(narrowed),
+        ("src/beadhive/work_merge.py", "src/beadhive/worktree.py"),
+    )
+
+    assert any(
+        error.startswith("stateful: these root source modules") and "work_merge.py" in error
+        for error in errors
+    )
+    assert not any(
+        error.startswith("root-composition: these root source modules") for error in errors
+    )

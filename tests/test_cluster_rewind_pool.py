@@ -13,6 +13,8 @@ import pytest
 from harness import cluster_rewind
 from harness.cluster_rewind import ClusterPool, RewindLeak
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "other"])
+
 
 class FakeTarget:
     def __init__(self, key):

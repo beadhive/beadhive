@@ -80,6 +80,12 @@ def main() -> None:
     if _requests_root_version(sys.argv[1:]):
         print(importlib.metadata.version("beadhive"))
         return
+    if sys.argv[1:2] == ["_service"]:
+        # A generated service unit runs its in-tree module through the stable `bh` entry
+        # point (bh-3n5p1h, service_launcher): no command tree, no config memo.
+        from .service_launcher import run_service
+
+        raise SystemExit(run_service(sys.argv[2:]))
     local_reclaim = _local_reclaim_argv(sys.argv[1:])
     if local_reclaim is not None:
         from .worktree_local_reclaim import main as local_reclaim_main
@@ -123,6 +129,12 @@ def main() -> None:
                 cli_fastpath.prepare(argv)  # bd write / work leaf: the full tree's startup reads
                 cli_root.run(fast)
                 return
+        from . import cli_plugin_mounts
+
+        if not _completing() and not cli_plugin_mounts.verb_needs_plugin_groups(
+            _invoked_verb(argv)
+        ):
+            cli_plugin_mounts.defer()  # no plugin module is imported for a non-plugin verb
         from . import cli
 
         cli.main()

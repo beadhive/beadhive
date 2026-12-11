@@ -14,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from beadhive import hq_authority_enforce
+from beadhive import heartbeat_diagnostics, hq_authority_enforce
 from beadhive.hq_port import HqRefused, HqUnavailable
 from beadhive.hq_service_adapter import PREFIX, select_hq_port
 from beadhive.hq_sql_signatures import sign_authority
@@ -60,7 +60,7 @@ def _envelope(keys, head, revision=2, **extra):
     }
 
 
-def _port(tmp_path, keys, routes, monkeypatch):
+def _port(tmp_path, keys, routes, monkeypatch, *, operator_key=True):
     calls = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -85,6 +85,8 @@ def _port(tmp_path, keys, routes, monkeypatch):
             },
         }
     }
+    if not operator_key:
+        del cfg["hq"]["api"]["operator_public_key"]
     return select_hq_port(cfg), calls
 
 
@@ -149,6 +151,77 @@ def test_unsigned_marker_is_refused_in_signed_mode(tmp_path, keys, monkeypatch):
     with pytest.raises(HqRefused) as err:
         port.read_authority(deadline=_later())
     assert err.value.code == "authority_signature"
+
+
+def test_an_unsigned_authority_names_the_trusted_pin_and_learns_nothing(
+    tmp_path, keys, monkeypatch
+):
+    """bh-tat5i: the refusal names ``hq.authority_mode: trusted`` and the docs section, prints
+    whole through the secret-free diagnostics, and nothing is learned or floored from it."""
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv(hq_authority_enforce.MODE_ENV, raising=False)
+    hq_authority_enforce.reset_cache()
+    env = {**_envelope(keys, H1), "signature": hq_authority_enforce.UNSIGNED_SIGNATURE}
+    port, _ = _port(tmp_path, keys, {"/config": {"authority": env}}, monkeypatch)
+    with pytest.raises(HqRefused) as err:
+        port.read_config(deadline=_later())
+    assert err.value.code == "authority_signature"
+    message = err.value.reason
+    assert message == hq_authority_enforce.API_UNSIGNED_REFUSAL
+    assert "UNSIGNED" in message and "hq.authority_mode: trusted" in message
+    assert hq_authority_enforce.API_TRUSTED_DOCS in message and "--operator-key" in message
+    assert heartbeat_diagnostics.safe_message(message) == message
+    assert not (tmp_path / "floor" / "api.json").exists()
+    assert not (tmp_path / "home" / "state" / hq_authority_enforce.FLEET_STATE).exists()
+
+
+@pytest.mark.parametrize("signature", [hq_authority_enforce.UNSIGNED_SIGNATURE, None])
+def test_an_unsigned_authority_without_an_operator_key_names_the_trusted_pin(
+    tmp_path, keys, monkeypatch, signature
+):
+    """bh-2lov5r: a signed-mode host with no ``hq.api.operator_public_key`` that reads an
+    UNSIGNED authority (key-less trusted fleet) gets the actionable trusted-pin refusal, not the
+    missing-key text, and still fails closed: nothing is learned or floored."""
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv(hq_authority_enforce.MODE_ENV, raising=False)
+    hq_authority_enforce.reset_cache()
+    env = {**_envelope(keys, H1), "signature": signature}
+    routes = {"/authority": env, "/config": {"authority": env}, "/history": _history(H1)}
+    for read in ("read_authority", "read_config"):
+        port, _ = _port(tmp_path, keys, routes, monkeypatch, operator_key=False)
+        with pytest.raises(HqRefused) as err:
+            getattr(port, read)(deadline=_later())
+        assert err.value.code == "authority_signature"
+        assert err.value.reason == hq_authority_enforce.API_UNSIGNED_REFUSAL
+        assert heartbeat_diagnostics.safe_message(err.value.reason) == err.value.reason
+    assert not (tmp_path / "floor" / "api.json").exists()
+    assert not (tmp_path / "home" / "state" / hq_authority_enforce.FLEET_STATE).exists()
+
+
+def test_a_signed_authority_without_an_operator_key_keeps_the_missing_key_refusal(
+    tmp_path, keys, monkeypatch
+):
+    """bh-2lov5r: a SIGNED record on a host with no operator key cannot be verified, so it keeps
+    the missing-key refusal (fail closed, nothing floored)."""
+    env = _envelope(keys, H1)
+    routes = {"/authority": env, "/history": _history(H1)}
+    port, _ = _port(tmp_path, keys, routes, monkeypatch, operator_key=False)
+    with pytest.raises(HqUnavailable) as err:
+        port.read_authority(deadline=_later())
+    reason = str(err.value)
+    assert "hq.api.operator_public_key is not set; refusing unverified authority" in reason
+    assert not (tmp_path / "floor" / "api.json").exists()
+
+
+def test_an_unsigned_authority_on_a_host_pinned_signed_names_the_fleet_conflict(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "home"))
+    hq_authority_enforce.reset_cache()
+    assert hq_authority_enforce.record_fleet_default("trusted", via="test")
+    monkeypatch.setenv(hq_authority_enforce.MODE_ENV, "signed")
+    assert hq_authority_enforce.api_unsigned_refusal() == hq_authority_enforce.conflict_message()
+    hq_authority_enforce.reset_cache()
 
 
 def test_rolled_back_sequence_is_refused(tmp_path, keys, monkeypatch):

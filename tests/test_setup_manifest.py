@@ -107,9 +107,10 @@ def test_probe_tools_still_probes_in_image(manifest, monkeypatch):
 # ---- regression: no manifest => today's behavior, unchanged ---------------------
 
 
-def test_absent_manifest_runs_the_probe_path(monkeypatch, capsys):
+def test_absent_manifest_runs_the_probe_path(tmp_path, monkeypatch, capsys):
     """REGRESSION: with no manifest (every non-container host) `setup check` probes as before
     and writes a cache with no image tag."""
+    monkeypatch.chdir(tmp_path)  # the probe path checks the hive at the cwd (bh-7ztjdv)
     probed = {n: {"found": True, "version": "1.0"} for n, _, _ in setup_mod.PROBE_TABLE}
     monkeypatch.setattr(setup_mod, "probe_tools", lambda: probed)
 
@@ -131,6 +132,7 @@ def test_unusable_manifest_falls_back_to_probing(body, tmp_path, monkeypatch, ca
     p = tmp_path / "image-manifest.json"
     p.write_text(body)
     monkeypatch.setenv("BH_IMAGE_MANIFEST", str(p))
+    monkeypatch.chdir(tmp_path)  # the probe path checks the hive at the cwd (bh-7ztjdv)
     probed = {n: {"found": True, "version": "1.0"} for n, _, _ in setup_mod.PROBE_TABLE}
     monkeypatch.setattr(setup_mod, "probe_tools", lambda: probed)
 

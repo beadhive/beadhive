@@ -54,9 +54,9 @@ def _unavailable(message, code, exc):
 
 
 def _frame_rebind_caveat(route):
-    """The qualification of the ``hive_policy_bound`` repair (bh-vjfwrc): on the api route the
-    frame rebind renames the frame's SQL principal; on the direct-SQL route the frame keeps its
-    provisioned one (bh-hdx4c7)."""
+    """The qualification of the ``hive_policy_bound`` repair (bh-vjfwrc, bh-fkuzyn): on the api
+    route hq-service v0.1.9 keeps the frame's principal (v0.1.8 renames it and needs a Gateway
+    re-point); on the direct-SQL route the frame keeps its provisioned one (bh-hdx4c7)."""
     from .hq_rebind_principal import caveat
 
     return caveat(route)
@@ -1791,7 +1791,54 @@ class SqlControlPlane:
     def observe(self, manifest, *, now=None, observer_dir=None):
         if observer_dir is not None:
             raise ControlPlaneError("SQL observer storage is protected server-local custody")
+        peer = self._peer_observation(manifest, now=now)
+        if peer is not None:
+            return peer
         return self.read_eligibility(manifest, now=now)[2]
+
+    def _peer_observation(self, manifest, *, now=None):
+        """Another frame's display liveness from hq-service's rows (bh-gq3um), or ``None``
+        when `manifest` is this host's own incarnation (its registry route is this binding's
+        principal), which keeps the full eligibility composite.
+
+        The composite reads only this host's own principal, so every other frame used to fail
+        its identity check and show stale with no LAST_SEEN. A frame that renews through
+        hq-service is judged on its ``hq_live_incarnations`` row
+        (:func:`beadhive.hq_sql_peer_liveness.judge`); a frame without one stays unavailable,
+        with that reason. Read-only and never used to admit a write."""
+        import math
+
+        from .hq_sql_peer_liveness import judge
+
+        at = self.clock() if now is None else now
+        if type(at) not in (int, float) or not math.isfinite(at):
+            raise ControlPlaneError("eligibility clock invalid")
+        try:
+            read = self._runtime_authority().read_peer_liveness(
+                manifest.frame_id,
+                manifest.host_id,
+                manifest.instance_ref,
+                enforce=authority_enforced(),
+            )
+            if read is None:
+                return None
+            route, slot, record, live, policy = read
+            if getattr(manifest, "beadyard_id", None) != record["authority"].get("beadyard_id"):
+                raise ControlPlaneError("frame belongs to a different beadyard")
+            if live is None:
+                raise ControlPlaneError("frame has no hq-service liveness row")
+            return judge(
+                live,
+                policy,
+                now=at,
+                principal=route.principal,
+                epoch=route.epoch,
+                candidate=slot == "candidate",
+            )
+        except ValueError as exc:
+            if isinstance(exc, ControlPlaneError):
+                raise
+            raise ControlPlaneError(f"qualified SQL peer liveness unavailable: {exc}") from None
 
     def watch_state(self, frame):
         try:
@@ -2204,10 +2251,11 @@ class SqlControlPlane:
         frame logs in as the account provisioned for it, its registry row is found by that
         authenticated account (``route_at``) and matched to the grant by incarnation (frame,
         holder, instance, epoch, key), and the director's failover reads the registry the same
-        way. hq-service, which fronts the same registry, keys a frame by the derived name, so
-        this route refuses a principal-changing frame rebind (:meth:`_refuse_principal_move`)
-        unless the operator asserts the fleet is SQL-only. bh-fkuzyn plans a principal no
-        rebind ever renames.
+        way. hq-service v0.1.9 (bh-hq-2n6v) reads the registry that way too, but v0.1.8 and
+        frames on bh older than 0.44.2 (bh-fkuzyn) key a frame by the derived name, and this host
+        cannot tell which serve the fleet, so this route refuses a principal-changing frame
+        rebind (:meth:`_refuse_principal_move`) unless the operator asserts the fleet is
+        SQL-only.
         """
         from .hq_hive_policy import project_hive_policies
 
@@ -2248,13 +2296,14 @@ class SqlControlPlane:
         asserted an SQL-only fleet (bh-hdx4c7).
 
         This route publishes the authority and leaves the principal registry alone. bh's SQL
-        readers find the frame by its provisioned account, so for them that is safe. But
-        ``hq.route`` is per host and hq-service fronts the same registry, keying a frame by
-        the name its grant derives: a frame served through hq-service would then be refused
-        ``unprovisioned_principal``, and an api rebind could not carry its route later. Nothing
-        in HQ state tells reliably which frames hq-service serves, so the operator says so
-        with ``BH_HQ_REBIND_SQL_ONLY_FLEET=1``. Refused, nothing published; a rebind that changes no
-        derived principal (the grant already on the target revision) passes."""
+        readers find the frame by its provisioned account, so for them that is safe, and so
+        is hq-service v0.1.9 with frames on bh 0.44.2 or later (both resolve the registered
+        principal by incarnation, bh-hq-2n6v / bh-fkuzyn). But ``hq.route`` is per host, and
+        hq-service v0.1.8 or a frame on an older bh keys a frame by the name its grant derives:
+        a frame served that way would be refused ``unprovisioned_principal``. Nothing in HQ
+        state tells reliably which service and frame clients serve the fleet, so the operator
+        says so with ``BH_HQ_REBIND_SQL_ONLY_FLEET=1``. Refused, nothing published; a rebind
+        that changes no derived principal (the grant already on the target revision) passes."""
         from . import hq_rebind_principal
 
         moves = hq_rebind_principal.state_moves(before, after, frame)
@@ -3696,8 +3745,13 @@ class ApiControlPlane:
             raise self._api_read_error("read_config", exc) from None
         snapshot = self._snapshot(result)
         # The bound head names the operator's config: its fleet default is authorised when
-        # verified (signed), as the SQL binding learns it.
-        authority_mode.observe_fleet_default(snapshot, authorised=authority_enforced(), via="api")
+        # verified (signed), as the SQL binding learns it. Unverified (trusted), only a host
+        # pinned trusted adopts a trusted default, from the unsigned authority it already
+        # honours (bh-obx3g); a signed host never reaches here with an unsigned record.
+        if authority_enforced():
+            authority_mode.observe_fleet_default(snapshot, authorised=True, via="api")
+        else:
+            authority_mode.observe_pinned_fleet_default(snapshot)
         self._remember(snapshot, head)
         return snapshot
 

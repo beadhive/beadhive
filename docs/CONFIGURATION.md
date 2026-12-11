@@ -128,8 +128,24 @@ boundaries.
 | `hq.sql_guard` | HOST-only, `warn` / `refuse` / `off`, unset by default (bh-d9anb). What a host that is not the marked hq-service host (or is `hq.route: api`) gets when something opens HQ SQL. Unset in 0.40.0: an `hq.route: api` host warns and an `hq.route: sql` host is untouched and silent (the warning plus refuse become the default in a later release, not 0.41.0). `warn` writes one stderr line per process, opener and call site (`warning: HQ SQL opener <name> is retired off the hq-service host (<why>; called from <module.function>). ...`) and changes no exit code, stdout or JSON. `refuse` raises `SqlPlaneRetired` before connecting. `off` is silent. The guard is never a fallback: it does not pick a route. `BH_HQ_SQL_GUARD` overrides it for one process. `bh doctor` prints this host's `hq.route`, `hq.service_host`, `hq.sql` status and `hq.sql_guard` under `# HQ route` (`unset` when not set), and warns on a lingering `hq.sql` block off the service host. |
 | `hq.api` | HOST-only endpoint for `hq.route: api`: `url` (Gateway `hq` plane base URL) or `unix_socket` (its proxy socket, absolute path), and `client_cert` + `client_key` (this frame's mTLS identity, set together) and `ca_cert`, all absolute PEM paths. The caller's identity is the credential the Gateway authenticates, never a request field. Methods with no hq-service route yet (design section 4) raise `HqUnavailable`; they never fall back to SQL. Session renew signs with this host's recorded frame signing key (`host.yaml` `signing_key`, an absolute path, the key `heartbeat_sender beat` signs with) and a beat built from the same cached-conformance generator; with either missing or unusable it raises `HqUnavailable` and sends nothing. The renew `seq` is owned by the client: strictly increasing per frame, holder and epoch, kept in `$BH_HOME/heartbeat/hq-renew-seq-*.json` (mode 0600, no key material); lost state or a `seq_not_advanced` refusal rebases the next fresh beat above the wall clock, and an unanswered beat is resent byte for byte while fresh. A fresh beat still reads this host's SQL frame authority for its grant-bound fields, so an `api` host with no SQL frame runtime cannot renew yet. No separate setting. |
 | `hq.authority_expiry_recheck_s` | HOST-only. Seconds (non-negative number, default `300`) that a command reuses its last read of the HQ authority status for the expiry warning. `0` re-reads on every command. The first read of a process uses the default; the value is learned from the host config that read already loads. |
-| `hq.admission_policy` | Currently `manual`; frame admission remains an explicit protected action in a signed fleet. In a trusted fleet (`hq.default_authority_mode: trusted`) registering frames are open-admitted instead (see below). |
-| `hq.default_authority_mode` | FLEET default HQ authority mode for frames whose `hq.authority_mode` is `inherit`: `signed` (default; the key is absent) or `trusted`. Set it only with `bh hq authority mode-trusted` / `mode-signed` (`bh hq authority mode` shows it). Raising it to `trusted` needs the operator key once: frames learn it only from an operator-authorised read (on SQL HQ the authority re-signed against the new config head - the key is frame-relevant, so a key-less edit fences signed frames instead of downgrading them; on Git HQ the operator-signed config commit). Lowering it to `signed` always takes effect. The learned value is kept per host in `$BH_HOME/state/hq-fleet-authority-mode.json`. A trusted fleet also open-admits registering frames: `bh hq authority join` (run automatically on registration where the frame holds HQ authority-write access) records the frame's holder identity, instance and runtime key as an active incarnation with no grant, enrollment or operator key; cordon, drain and retire still apply. A frame pinned `hq.authority_mode: signed` refuses to work in a trusted fleet with an actionable message. **Mixed versions:** 0.23.x rejects the key (strict fleet schema) - upgrade every frame and operator host to 0.24.0 before `mode-trusted`; `mode-signed` removes the key again. **Trust delta:** in a trusted fleet anything that can reach HQ with write access and register can join. |
+| `hq.admission_policy` | FLEET override of the trust profile's admission knob: `open` (registration alone admits) or `manual` (an operator grant admits; under `attested` the grant also needs three fresh authenticated heartbeats). Unset (default), `hq.trust_profile` supplies it: `open` for the open profile, `manual` otherwise, with the `trusted` profile admitting through `bh hq authority join` (as a 0.24.0 trusted fleet, `hq.default_authority_mode: trusted` with no profile, still does). It may only require more trust than the profile; a loosening value (`open` under `verified`) is refused unless the operator key signs it, and named in `bh doctor`. The learned value is kept per host in `$BH_HOME/state/hq-fleet-admission-policy.json` ([Admission](HQ.md#trust-profile-admission)). |
+| `hq.default_authority_mode` | FLEET default HQ authority mode for frames whose `hq.authority_mode` is `inherit`: `signed` (default; the key is absent) or `trusted`. Set it only with `bh hq authority mode-trusted` / `mode-signed` (`bh hq authority mode` shows it). Raising it to `trusted` needs the operator key once: frames learn it only from an operator-authorised read (on SQL HQ the authority re-signed against the new config head - the key is frame-relevant, so a key-less edit fences signed frames instead of downgrading them; on Git HQ the operator-signed config commit). Lowering it to `signed` always takes effect. On `hq.route: api` a host pinned `hq.authority_mode: trusted` also adopts `trusted` from the unsigned authority it already accepts, counted only while that pin holds ([HQ.md](HQ.md#trusted-fleet-api-hosts)). The learned value is kept per host in `$BH_HOME/state/hq-fleet-authority-mode.json`. A trusted fleet also open-admits registering frames: `bh hq authority join` (run automatically on registration where the frame holds HQ authority-write access) records the frame's holder identity, instance and runtime key as an active incarnation with no grant, enrollment or operator key; cordon, drain and retire still apply. A frame pinned `hq.authority_mode: signed` refuses to work in a trusted fleet with an actionable message. **Mixed versions:** 0.23.x rejects the key (strict fleet schema) - upgrade every frame and operator host to 0.24.0 before `mode-trusted`; `mode-signed` removes the key again (or keeps it, set to `signed`, when `hq.trust_profile`'s authority column is `trusted`). It is the trust profile's first column: set explicitly, it overrides that column. **Trust delta:** in a trusted fleet anything that can reach HQ with write access and register can join. |
+| `hq.trust_profile` | FLEET trust profile: `open`, `trusted`, `verified` (default; the key is absent) or `attested`. Sets authority, admission, placement, off-primary write policy and tenure together, plus a capability ceiling ([HQ trust profiles](HQ.md#trust-profiles)). Its authority column is `hq.default_authority_mode` unless that is set explicitly (`open`/`trusted` run `trusted`, `verified`/`attested` run `signed`). Publish it only with `bh hq authority profile-<name> --confirm`: raising trust needs the operator key once, lowering always takes effect; the learned value is kept per host in `$BH_HOME/state/hq-fleet-trust-profile.json`. |
+| `hq.placement_mode` | HOST override of the profile's placement knob: `director` or `self`. Unsigned, so it may only require more trust than the profile; a loosening value is refused (named in `bh doctor`) and the profile's value stays. Unset by default. |
+| `hq.tenure` | HOST override of the profile's tenure knob, in seconds. Under `open` it is the tenure ceiling (default 24 h) and may only shorten it; under the other profiles it adds a bound below the hive's `failover_after` or heartbeat TTL. Unset by default. |
+| `hq.tenure_refresh` | HOST: seconds between the host daemon's refreshes of the elected-tenure cache (the verified HQ config snapshot and the per-capability `author` / `claim` decisions, `$BH_HOME/state/hq-tenure-cache.json`). Unset: a quarter of the shorter of `failover_after` and the tenure; never longer than the tenure. Outside `attested` it is the revocation latency: a cordon published at HQ is learned at the next refresh. The daemon also refreshes after each successful heartbeat. |
+| `hq.tenure_cache` | HOST: whether ordinary commands read the elected-tenure cache instead of HQ (SQL route only). On, a command makes no HQ connection while the record is current, keeps working while HQ is unreachable until the tenure lapses (one warning per hour), and after the lapse continues only `author` / `claim` under `open` and `trusted`; a command with no current record (fresh host, daemon down) reads HQ once and seeds it. The placement CAS, state pushes, authority writes and fleet-config publications always read HQ. Unset (default), the cache is on only once this host has learned an explicit `hq.trust_profile`, and off for a fleet that names none, which keeps one HQ read per command with its bounded retry and hive-local degrade. `true` turns it on without a profile; `false` turns it off. `BH_HQ_TENURE_CACHE=off` or `=on` outranks the key. It is never used on `hq.route: api`, whatever the key or the variable says ([Elected-tenure cache](HQ.md#tenure-cache)). |
+| `hive.write_policy` | FLEET default of the off-primary write policy: `fenced`, `forward` or `open` ([Write policies](HQ.md#write-policies)); `managed_repos[].hive.write_policy` overrides it per hive. Unset, the trust profile supplies it (`open` for `open`, `forward` for `trusted`, `verified` and `attested`), and `forward` reads as `fenced` for a hive with no forwarder configured on the host. The fleet layer is honoured as-is when the fleet runs `trusted` authority; under `signed` authority it may only require more trust than the profile (`open` < `forward` < `fenced`). A host may also set it in `host.yaml`; that host override may only require more trust again, and a loosening value is refused. |
+| `hive.readiness_warning` | FLEET default, per-hive override `managed_repos[].hive.readiness_warning`: `on` (default) or `off`. The one console warning per command that a non-primary write under `open` prints. Never a refusal; the event is counted either way. |
+| `hive.readiness_window` | FLEET: ISO-8601 duration over which `bh doctor` counts readiness warnings per hive (default `P7D`). Events are kept in `$BH_HOME/state/write-policy-readiness.jsonl`. |
+| `hive.sync.auto_commit` | FLEET default, per-hive override `managed_repos[].hive.sync.auto_commit`: `on` (default) or `batch` (trust-profiles ADR section 5, bh-midl0). Maps onto bd's `dolt.auto-commit`: in a `batch` hive bh runs its bd writes with `BD_DOLT_AUTO_COMMIT=batch`, so local writes stay in the working set until the next flush (a daemon push, or a durable verb's push, commits them first). No tracked `.beads/config.yaml` is rewritten; an explicit `BD_DOLT_AUTO_COMMIT` in the environment wins. |
+| `hive.sync.auto_push.enabled` | FLEET default, per-hive override: `false` (default). `true` makes the host daemon push this host's hive data on the timer and after `max_pending` commits. Only the writer pushes `main` (the same `bh_writer` check as a manual push); a replica under the `open` write policy publishes only `refs/dolt/frame/<id>`; any other non-writer pushes nothing and records a `skipped` outcome. |
+| `hive.sync.auto_push.interval` | FLEET default, per-hive override: time between pushes while anything is pending (`30s` / `5m` / `2h` / `1d` or ISO-8601; default `5m`). **Provisional** until the push-cadence spike `bh-infra-b7at` reports a measured cadence. |
+| `hive.sync.auto_push.max_pending` | FLEET default, per-hive override: push early once this many local commits are pending (default `50`; the count is refreshed at most once a minute). |
+| `hive.sync.auto_push.retry_backoff` | FLEET default, per-hive override: `<first>..<cap>` exponential backoff while the remote is unavailable (default `30s..10m`). A failed background push never blocks a verb. |
+| `hive.sync.auto_pull.enabled` | FLEET default, per-hive override: `false` (default). `true` makes the host daemon pull on a timer. On the hive's writer under the `open` write policy it runs the frame-ref merge instead (every published `refs/dolt/frame/<id>`, never `--strategy`; a conflicting ref is held and recorded and blocks neither the other refs, the pushes nor any verb). |
+| `hive.sync.auto_pull.interval` | FLEET default, per-hive override: time between pulls (default `15m`; provisional like the push interval). |
+| `hive.sync.durable_verbs` | FLEET default, per-hive override: verbs that push synchronously, from `submit`, `finish`, `close` (default `[submit, finish]`). `submit` and `finish` are required (partitioning ADR condition 18: lifecycle state is never published ahead of its commits). Other verbs may pass `--await-sync` (`bh work close --await-sync`) to wait for the daemon's flush that includes their commits. Outcomes are kept in `$BH_HOME/state/hive-sync.json`; `bh doctor` shows pending commits, the last push, the last error and the next retry per hive. |
 | `hq.sql.enabled` | Selects SQL only when true and the reader/trust binding validates. |
 | `hq.sql.reader` | Required SQL configuration reader connection. |
 | `hq.sql.publisher` | Optional separately credentialed fleet-config publisher connection. |
@@ -145,13 +161,14 @@ boundaries.
 | `BH_HQ_SQL_HIVE_LEASE` (env) | Hive-lease acceptance under signed liveness: `proposal` (default) or `receiver`. `proposal` resolves the holder from this frame's verified signed proposals whose epoch equals the hive's current `refs/bh/epoch` fence; ties and conflicts fail closed. `receiver` restores 0.22.7 behavior, where only the receiver's protected row counts. Ignored in `receiver` liveness mode, and for any hive whose placement row the director wrote (0.23.0 drops the proposal resolver for it, so a frame's own proposal on that hive is refused); any other value is an error. See [the 0.22.8 release note](releases/signed-hive-lease-0.22.8.md). |
 | `BH_HQ_AUTHORITY_MODE` (env) | Process-level override for `hq.authority_mode`: `signed`, `trusted` or `inherit`. Resolution order: this env var > deprecated `BH_HQ_AUTHORITY_ENFORCE` > `hq.authority_mode` (host config, or the operator settings file when `BH_HQ_OPERATOR_SETTINGS` is set) > `inherit` (= the learned fleet default, else `signed`). An invalid value fails closed to `signed` with an error. |
 | `BH_HQ_AUTHORITY_ENFORCE` (env) | **Deprecated; use `BH_HQ_AUTHORITY_MODE=trusted`.** `true` (default) or `false`. `false` resolves to `trusted` with a deprecation warning and keeps its **old content waiver**: unlike `trusted` it also ignores cordon, admission state, release pins and caps, so the frame is self-asserted. UNSUPPORTED, dev/prototype only; to be removed (`bh-ihckx`, 0.24.1). Per host and per process environment; no fleet publish or `host.yaml` key. Any other value is an error. See [HQ - deprecated switch](HQ.md#unsupported-disabling-hq-authority-enforcement). |
+| `BH_HQ_CONFIG_CACHE` (env) | Process-level opt-out for the cross-process effective-config cache (on by default; `off`, `0`, `false` or `no` turns it off). In `trusted` authority mode only (a `signed` host keeps one live, signature-verified read per command), a `bh` process that read and verified the committed HQ config live leaves the effective config it derived, owner-only under `$BH_HOME/state/hq-effective-config/`, and the next process on the host reuses it instead of reading HQ while the HOST file, the code, the HQ route, the authority mode and the restore floor (`hq.sql.floor_path`, or `hq.api.floor_path` on `hq.route: api`) are unchanged and the snapshot is still inside its own validity (`hq.sql.cache_ttl`, never more than 300 s). Anything else is a live read with every check, which rewrites the entry. A host with no restore floor never reuses. A byte-identical HOST file is also schema-checked once per installed code, not per process. See [HQ - cross-process config cache](HQ.md#config-cache). |
 | `BH_FRAME_HEARTBEAT` (env) | **Transitional** (retired with the heartbeat/receiver model, bh-qlgmm). `required` (default; unset or empty also means required) or `advisory`; any other value is an error. `advisory` keeps publishing and verifying heartbeats but stops a stale or missing beat from failing the `authenticated_fresh_heartbeat` eligibility predicate (a `waived` warning is printed to stderr); every other predicate, including the lease-derived ones, still fails closed. On a frame whose incarnation is data-switched to session rows (0.23.0) it is logged as ignored and has no effect. It is a **single-executor-frame escape only**: it must be cleared on every frame before any additional executor frame is admitted. Per process environment; no `host.yaml` key or fleet publish, so older readers sharing the HOST file are unaffected. Retire it in gated steps: (A1) the frame's eligibility reads session rows, or the decoupled heartbeat sender has run with no lapse for one full-gate soak window; (A2) unset `BH_FRAME_HEARTBEAT` in every unit, shim and profile on the frame and restart them; (A3) confirm `bh host eligible --hive <prefix> --json` stays eligible through a full gate with no `waived` warnings in the journal; (A4) only then remove the code. Never delete the code first. Rollback before A4: set `advisory` again (single-frame only). See [rotation window](design/frame-release-upgrade-runbook.md) for what it does not cover. |
 | `hq.sql.<role>.*` | Per role (`reader`, `publisher`, `runtime`, `observer`, `authority_writer`): `host`, `port`, `database`, `user`, `tls_mode`, `server_name`, `ca_file`, `credential.config_path/profile/key`, and `connect_timeout`, `read_timeout`, `write_timeout`, `operation_timeout`. |
 | `BH_HQ_OPERATOR_SETTINGS` (env) | Path to a JSON/YAML file with an `hq.sql` section (`reader`, `authority_writer`, `runtime: null`, pins, optional `authority_max_duration_s` (ceiling for opt-in `--duration`; default unlimited), optional `authority_mode` under `hq` (`trusted` lets key-less operator commands publish), optional `inbox_retention_s`, and for the director `placement_writer`) that supplies the operator binding for `bh hq authority rebind\|grant\|observe\|bind-beadyard\|status\|check\|prune-inbox`, `bh host release-upgrade plan\|apply\|check` and the frame lifecycle verbs `bh host admit\|cordon\|drain\|park\|resume\|quarantine\|frame-retire\|emergency-admit\|emergency-revoke` (wire 2.9.0, bh-siluj; needed on an operator host that is also a frame) instead of this host's `host.yaml`. From 0.23.0 the `--operator-settings <file>` flag on the same verbs takes precedence over this env var. Refused when it binds `runtime` or lacks `authority_writer`. `bh hq placement` and the host daemon's failover loop read the same file for `hq.sql.placement_writer` (see below). Shape and laptop renew procedure: [HQ](HQ.md#authority-laptop-renew). |
 | `BH_HQ_INBOX_RETENTION` (env) | Retention margin for `bh hq authority prune-inbox` (duration such as `1h`, `2d`; default `1h`). A signed-mode heartbeat row is pruned only once its signed `renewTime` + lease + 30 s skew + this margin has passed, and the newest verified beat is always kept. `hq.sql.inbox_retention_s` in the `BH_HQ_OPERATOR_SETTINGS` file wins over it. Operator-side only; nothing prunes unless the operator runs the verb. See [HQ](HQ.md#signed-mode-inbox-retention). |
 | `BH_HQ_AUTHORITY_MIN_REMAINING` (env) | Floor for `bh hq authority check` (overridden by `--min-remaining`, 0.23.0+; duration, default `0`: fail only when expired or config-unbound). |
 | `BH_HQ_AUTHORITY_WARN_WITHIN` (env) | Lead time for authority-expiry warnings (only for an authority opted into a finite expiry with `--duration`; a default non-expiring authority never warns) (duration such as `6h`, `2d`; default `24h`). Environment-only by design: a fleet key would move the HQ head and a host key would break older readers. See [HQ](HQ.md#authority-expiry). |
-| `host.forward.enabled` | Opt-in per frame (default `false`): bh's bd for a cut-over hive forwards claim, create and close to the hive's current primary. See [FORWARD-WRITE-PATH.md](FORWARD-WRITE-PATH.md). |
+| `host.forward.enabled` | Opt-in per frame (default `false`, host-local): every bd that bh runs for a pointed cut-over hive (`bh work` and the `bh bd` passthrough: create, update, claim, comment, dep, close) writes on the hive's current primary, under the primary's guard. See [FORWARD-WRITE-PATH.md](FORWARD-WRITE-PATH.md). |
 | `host.forward.endpoints.<frame>.*` | The hive server of primary frame `<frame>`: same fields as `hq.sql.<role>.*` (`host`, `port`, `database`, this frame's `user`, `tls_mode`, `server_name`, `ca_file`, `credential`). `tls_mode: required` needs `ca_file` and `server_name`. |
 | `host.forward.serve.enabled` | Opt-in per frame (default `false`): this frame's hive server takes forwarders; `bh doctor` reports its watched globals, read-only root and grant conformance. |
 | `host.forward.serve.operators` | Logins that are not forwarders (default `root`, `watchdog`; Dolt's built-ins always). Every other account must hold the table-scoped forwarder shape. |
@@ -159,10 +176,14 @@ boundaries.
 | `host.forward.serve.quiesce_before_reset` | Kill forwarder sessions before a divert reset (default `true`). |
 | `host.forward.serve.watched`, `unwatched` | Overrides, additions and removals for the watched globals (default `dolt_force_transaction_commit=0`, `dolt_transaction_commit=0`, `read_only=0`, `max_connections=100`). |
 | `host.forward.serve.root_path` | The hive server's `DOLT_ROOT_PATH`, checked read-only by `bh doctor` (default empty: not checked). |
+| `hive.adopt_existing` | Opt-in per host (default `false`): `bh hive add` and `bh hive onboard` adopt an existing hive's own prefix and project id — read from a local checkout's store, then from the remote's `refs/dolt/data` (a shallow `dolt clone` under bh's cache dir) — instead of deriving them from the repo name; the project id is recorded on the `managed_repos` entry. Onboarding a registered hive then needs no `--clone-url`, and a zero-footprint clone bootstraps into the hive's own shared-server database (the sanitized prefix), never bd's generic `beads` (bh-m2irb). |
+| `hive.adopt_probe_timeout` | Seconds a remote identity probe may take before falling back to the derived prefix (default `120`). |
 | `hq.sql.placement_writer` | The **director credential** (0.23.0): same fields as `hq.sql.<role>.*`. Read **only from the operator settings file** (`BH_HQ_OPERATOR_SETTINGS` or `--operator-settings`), never from `host.yaml` or fleet config; the file is refused when it also binds `hq.sql.runtime`. It holds `UPDATE` on `hq_live_hive_leases` and `INSERT/UPDATE/DELETE` on `hq_live_failover_policy`, no other write right. Used by `bh hq placement` and by the host daemon's failover loop. No setup step creates it; provision it by hand: [Provision the director account](design/hq-placement-runbook.md#provision-the-director-account). |
 | `hq.sql.release_catalog` | The **release catalog writer** (bh-vfrem.4): same fields as `hq.sql.<role>.*`. Read **only from the operator settings file**, never from `host.yaml` or fleet config; refused beside `hq.sql.runtime`. Holds `INSERT` on `hq_release_catalog` (plus `EXECUTE` on `dolt_add`/`dolt_commit`) and no other write right. Used by `bh hq release-catalog import\|verify\|revoke`; see [HQ](HQ.md#release-catalog). |
 | `hq.release_catalog.auto_import` | HOST-local opt-in (default `false`): the host daemon imports each new PyPI release into the signed release catalog on a timer, with the same verification as `bh hq release-catalog import`. Needs `dolt-server` HQ, a settings file with `hq.sql.release_catalog` and `beadhive[release-verify]`; the daemon refuses to start otherwise. |
 | `hq.release_catalog.interval_seconds` | Seconds between PyPI listings while `auto_import` is on (default `3600`, range `(0, 86400]`). |
+| `hq.release_catalog.backfill` | HOST-local opt-in (default `false`, since 0.45.2; bh-crgwa7): with `auto_import` on, also re-import catalogued, unrevoked versions from 0.44.0 on that lack their per-artifact rows, oldest first. Idempotent; a refused backfill never blocks a newer release. A host key, never a fleet key. See [HQ](HQ.md#release-catalog). |
+| `hq.release_catalog.backfill_max_versions` | Most versions the backfill re-imports per tick (default `1`, range `1`–`50`). Each version costs about six unauthenticated GitHub API calls (limit 60 an hour); a rate limit (403/429) ends the tick without using an attempt. |
 | `hq.release_catalog.operator_settings` | Absolute path of the settings file carrying `hq.sql.release_catalog` (else `BH_HQ_OPERATOR_SETTINGS`). |
 | `hq.release_catalog.trusted_root` | Absolute path of a pinned Sigstore `trusted_root.json` for offline verification (default empty: refresh the TUF root online). |
 | `host.daemon.failover.enabled` | Opt-in (default `false`): the host daemon runs the director's unattended failover loop. Needs `dolt-server` HQ and a settings file with `placement_writer`; the daemon refuses to start otherwise. |
@@ -172,6 +193,7 @@ boundaries.
 | `failover_after`, `executor_floor` (**not config keys**) | Failover thresholds are per role and per hive and live in HQ **data**, in the `hq_live_failover_policy` table beside the placement row (`scope`, `setting`, `seconds`; scope is a hive prefix or the fleet default `*`). They are never `host.yaml` or fleet-config keys. Defaults: `executor` 3600 s (60 min), `transient` 1800 s (30 min); a viewer is never placed. The executor floor (setting `executor_floor`, fleet scope only) defaults to 2700 s (45 min). Set them with `bh hq placement policy` ([runbook, section 6](design/hq-placement-runbook.md)). Validation is on write and on load and a bad value is refused, never clamped: below the hard bounds (bd lease TTL plus reclaim grace, 15 min; `2 x (session TTL + sync interval)`, 10 min on `dolt-server` HQ) is refused, an `executor` value below the floor is refused, and a floor below a hard bound is refused. A floor from the hard bound up to 35.4 min (the measured false-stale stretch) is accepted with a warning. A row refused on load falls back to the fleet row, then the code default. |
 | `BH_FORWARD_QUIESCE` (env) | `off` disables the forwarder-session kill before a divert reset. |
 | `BH_FORWARD_PASSWORD` (env) | A forwarder's password when no fnox `credential` is configured. |
+| `BH_FENCE_HELD_SESSION` (env) | Opt-in, default off (bh-a0ijl6). `1` (or `true`, `yes`, `on`) sends the server-mode fence engine's SQL (fence reads and writes, `CALL DOLT_FETCH`, `DOLT_RESET`, `DOLT_PUSH` of a frame branch, and the host daemon's `hive.sync` pending read) over one held PyMySQL session per hive database, as bd's own login, instead of one `bd sql` process per call. `bd dolt commit` and `bd dolt push` stay bd. The session is used only where bh can prove bd's endpoint: it checks `database()` and the store's `_project_id` against `.beads/metadata.json`. Under `BEADS_DOLT_SERVER_TLS` it connects as bd's `tls=true` does: verified TLS, the server's name checked, trust from `SSL_CERT_FILE` / `SSL_CERT_DIR` in bd's environment or the system's. A forwarded checkout, a unix socket, a credential command, a bd credentials file, or `dolt.host` / `dolt.port` in bd's `config.yaml` keep `bd sql`, with the reason logged once (`fence_held_session_off`). A connect that fails before anything is sent hands that call to `bd sql`; one that fails other than refused (a wrong login, an unknown database, a timeout) keeps that database on `bd sql` for 30 seconds before the next attempt. No config key. |
 | `managed_repos[].frame_policy.config_revision` | Required policy revision label for a frame-managed hive. |
 | `managed_repos[].frame_policy.requires` | Optional requirements: `isolation`, `trust_zone`, `arch`, `harness`, `harnesses`, and positive `max_sessions`. |
 | `host.instance_ref` | HOST-only string (default empty). The substrate-owned instance identity of a frame (`host.frame_id` set), published in its host manifest by `bh host init`; `bh host init --instance-ref` overrides it. Never inferred: a frame role without it is refused naming this key. Not a fleet key. |
@@ -219,17 +241,32 @@ Settings `schema_version: 1`, SQL storage metadata v3, signed Git carrier v2, fr
 domain/API versions and the versioned `docs/schemas/wire` snapshots are separate contracts;
 an added config key does not itself require a wire-schema bump.
 
-### Proposed keys (not shipped) {#hq-proposed-keys}
+### Trust-profile keys {#hq-trust-profile-keys}
 
 The [trust profiles and capabilities ADR](design/hq-trust-profiles-and-capabilities-adr.md)
-(2026-10-09, status proposed) names keys that do not exist yet and are listed here only so the
-table above is not read as the whole intended surface: `hq.trust_profile` (fleet: `open`,
-`trusted`, `verified`, `attested`; `verified` equals today's defaults), `host.roles` (a set
-composed from `viewer`, `planner`, `operator`, `transient`, `executor`, `director`; `host.role`
-stays as a one-element alias), `hq.placement_mode` (`director`, `self`), `hive.write_policy`
-(`fenced`, `forward`, `open`), `hq.tenure` and `hq.tenure_refresh`, `hive.adopt_existing`, and
-the `hive.sync.*` batch auto-commit, auto-push and auto-pull settings. Setting any of them on a
-0.24.0 host is a schema error.
+(accepted): every key it names has shipped and is in the table above: `hq.trust_profile`,
+`hq.admission_policy`, `hq.placement_mode`, `hq.tenure`, `hq.tenure_refresh`, `hq.tenure_cache`,
+`hive.write_policy`, `hive.readiness_warning`, `hive.readiness_window`, `hive.adopt_existing`
+and the `hive.sync.*` family. Its 2026-12-05 amendment adds the per-hive
+[`work.integration.mode`](#work-integration-mode) and
+[`work.integration.max_retries`](#work-integration-shared-land). `bh config schema --json` and the generated
+[`config-v1`](../src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json) artifact
+carry them. `host.roles` is a field of the host manifest (`hosts/<host_id>.yaml`,
+`bh host init --role operator,executor`), not of `config.yaml`; see
+[Host roles](FRAME-FLEET-MEMBERSHIP.md#host-roles).
+
+**Migration.**
+
+- `host.role` -> `host.roles`: no migration is required. A manifest with only `host.role` reads
+  as the one-element set and serialises exactly as before; record several with a comma-separated
+  `bh host init --role` ([Host roles](FRAME-FLEET-MEMBERSHIP.md#host-roles)).
+- `hq.default_authority_mode` -> the profile's authority column: nothing to rewrite. An
+  explicit `hq.default_authority_mode` keeps overriding that column, and a fleet that set
+  `hq.default_authority_mode: trusted` and names no profile keeps 0.24.0's behaviour (the
+  `verified` profile with `trusted` authority and join auto-admit). To adopt a profile's
+  admission, placement, write-policy and tenure knobs together, publish it with
+  `bh hq authority profile-<name> --confirm`; `mode-trusted` / `mode-signed` still set the
+  authority mode alone. See [Migrating to trust profiles](HQ.md#trust-profile-migration).
 
 ## `config.yaml` schema
 
@@ -443,6 +480,69 @@ may read and check. `plugin_kernel` is core-owned discovery policy:
 `enabled.<plugin_id>` (a boolean override; `false` always wins), `capability_owners`
 (`capability.id@MAJOR` to plugin id) and `allow_external_entry_points` (default `false`). Both
 are **host-owned**: a fleet push cannot switch a plugin on. Both are absent by default.
+
+#### Out-of-process plugins (`bh-plugin/1`) {#out-of-process-plugins}
+
+A plugin can run as its own process and speak `bh-plugin/1` instead of being imported (wire
+release 2.39.0). This is **off by default** and changes nothing until both gates are open:
+
+1. `plugin_kernel.allow_external_entry_points: true`; and
+2. `plugin_kernel.enabled.<plugin_id>: true`, the per-plugin opt-in. Unlike a built-in plugin, a
+   process plugin is never on by default, and `false` or an absent key keeps it unloaded.
+
+The plugin is then selected for a slot by `plugin_kernel.capability_owners`, for example
+`worktree.manager@1: my-manager`. An owner that names a third-party id (anything but `native`)
+is a process plugin. Today only the `worktree.manager@1` slot has a published payload schema,
+so it is the one slot a process plugin can serve. `worktrees.manager` stays `native`.
+
+An owner that cannot be used (a closed gate, a plugin that is not installed, a failed discovery
+or handshake) makes the worktree command refuse with the reason. It never falls back to the
+built-in manager.
+
+A Python plugin is written with the stdlib-only `beadhive-plugin-sdk` package
+(`packages/beadhive-plugin-sdk/README.md`): it serves the provider class that implements the port
+in process today, unchanged, and keeps the protocol's rules (full duplex, shutdown then EOF,
+valid Unicode, refusals that name the field).
+
+A plugin is installed as one directory per plugin id below a plugin root: `<root>/<id>/manifest.json`
+beside the executable the manifest's `runtime.executable` names. The roots are the
+`BH_PLUGIN_PATH` list (default `~/.beadhive/plugins`). Discovery reads the manifest files and
+starts nothing; the process starts when the slot is first used. The host passes the plugin only
+its own `plugins.<plugin_id>` settings and a scrubbed environment (`PATH`, `HOME`, locale and
+temp-directory variables), so an ambient token such as `GH_TOKEN` is not inherited.
+
+Safety rules the host enforces:
+
+- The executable and `manifest.json` must resolve inside the plugin's directory. Anything that
+  fails the trust rules below is refused as a manifest source failure.
+- The `initialize` digest covers the manifest only. It ties the running plugin to the manifest
+  discovery validated; it does not hash the executable, so the trust rules below are what
+  protect the executable.
+- Version probes of declared executables (for example `git`) run only after discovery validated
+  the manifest, on a plain basename, with the same scrubbed environment.
+- `BH_PLUGIN_HANDSHAKE_TIMEOUT` (seconds, default 30, `0` for none) bounds the handshake and
+  `BH_PLUGIN_CALL_TIMEOUT` (default none) bounds each reply wait. A plugin that exits, hangs
+  past a deadline or sends garbage is reported as one error naming it (`✗ plugin '<id>'
+  failed: ...`, exit 1) and torn down at once.
+- A request the plugin refuses as invalid (`-32602`, for example a bytes-form path with an empty
+  identity) is reported as a worktree manager error carrying the plugin's message.
+- With the gates on, `bh doctor` and build-verify also read the process manifests, so a
+  configured owner is not reported as missing. They start no plugin. The only thing they run is a
+  `--version` probe of the executables a process plugin's own manifest declares (scrubbed
+  environment, plain basenames); built-in plugins' executables are not probed.
+- A plugin that fails (exits, hangs, or sends an invalid reply) stays failed for the life of the
+  bh process: later calls raise the same error and the plugin is not respawned.
+- The plugin's directory, every directory between it and the executable, and every ancestor of
+  the plugin directory must be trusted: owned by you or root, and not writable by group or
+  others. The ancestor walk ends at your home directory when the plugin root is inside it, and
+  otherwise goes all the way to `/`. A sticky directory that is not yours (`/tmp`) is accepted as
+  an ancestor. Inside a user namespace (a container or sandbox) an owner the kernel cannot map
+  (the overflow uid, `nobody`, when no mapped range contains it) counts as root there; on a
+  normal host it does not. The plugin path is walked component by component without resolving
+  it first: the directory holding every component, link or not, and every link target's chain,
+  must be trusted. The plugin is spawned with its resolved directory as its working directory.
+  The checks are repeated immediately before every spawn. If a refusal says "writable by group
+  or others" because your umask is `002`, run the `chmod g-w,o-w` it prints.
 
 #### Third-party plugin settings {#third-party-plugin-settings}
 
@@ -1171,6 +1271,44 @@ Sets a single dotted-path key and persists the config via the round-trip `ruamel
 Pass `--json` to parse the value as a JSON literal — required for lists and maps, and for
 forcing a string `"true"` / `"true"` without coercion.
 
+**Live-reader preflight (`--scope fleet`, bh-3n5p1h):** a key new to the fleet document is checked
+against the release every live reader actually runs, not only `bh --version`: this host's bh
+processes and installed units, and every fleet frame's attested release (the evidence its beat,
+session renewal or conformance job published). A key with a recorded minimum reader release
+(`fleet_reader_guard.KEY_MIN_READER`) is refused while any reader runs an older release; a key
+without one warns about readers older than the publishing CLI. A reader whose version is unknown
+never refuses. `BH_FLEET_READER_GUARD` (env, per host; deliberately not a config key) selects
+`refuse` (default), `warn` (publish with a warning) or `off`.
+
+**Value floors (bh-q2tud6):** a value can be the new thing too. A key that already exists keeps
+its older readers only while its value stays one they accept: the v0.44.4 schema accepts only
+`hq.admission_policy: manual` (`const`), so setting `open` over an existing `manual` makes every
+0.44.x reader reject the whole fleet document although the key is not new. A release that widens
+an enum or const records the floor of each widened value in `fleet_reader_guard.VALUE_MIN_READER`;
+a publish that sets such a value over a different one (or onto an absent key) is checked against
+the readers like a new key, in the fleet form (`--scope fleet`) and the per-hive override form
+(`hives.<id>.<key>`), and is refused or warned about by the same `BH_FLEET_READER_GUARD` mode.
+Today the only entries are `hq.admission_policy: open` and `hq.admission_policy: null` (the
+schema default; v0.44.4 rejects it, so the `{"admission_policy": null}` mapping form is floored),
+both **0.45.0**; `manual` has no floor, and rewriting the value already in the document reads no
+readers. Keys inside `managed_repos[]` entries (`project_id`, `hive.*`) are floored too, whether set
+with `--json` or moved by `bh config split`. The other fleet writers
+that bypass `bh config set` are covered in [HOST-RUNTIME.md](HOST-RUNTIME.md) (fleet config writers).
+
+**Switch freeze (host runtime ADR Decision 12):** a key new to the fleet document, or a value with a
+floor (above), is also refused
+while **any** frame's release switch is `pending` or `held` (or unreadable, which fails closed).
+This host's `switch.json` is read through the reconcile rule
+(`host_runtime_reader.read`; Python never writes switch state), and other frames' rollout reports
+are read when the rollout record lands. The refusal names the frame, its exits (`bh host runtime
+confirm`, `bh host runtime rollback`) and the `BH_FLEET_READER_GUARD=warn` escape. **One held frame
+freezes new-key publishing fleet-wide**, deliberately: during an unconfirmed switch the frame's beat
+attests `to`, so a key `from` cannot read could break the rollback. **A manual switch on another
+host is invisible** to the guard (only rollout reports and this host's own `switch.json` are read);
+an operator switching a host by hand outside a rollout owns that risk. `confirmed`, `rolled-back`
+and `aborted` records do not freeze. Releases older than the one that ships this rule cannot
+honour it.
+
 **Validation:** `otel.protocol` is validated against `grpc | http/protobuf` (error + no
 write on mismatch). Any `*.enabled` key must receive a boolean (error otherwise), and a JSON
 write to `work.routing.tiers` validates every model, bound, and endpoint before persisting.
@@ -1433,7 +1571,10 @@ Resolves per-hive `entry.work.beads.route` > global `work.beads.route` > `api`.
 | `work.beads.route` | `api` | `api` \| `api+cli-fallback` \| `cli` | `api`: fail closed, naming `bh host beads start --hive <hive>` and this key. `api+cli-fallback`: select the `bd` route before execution when no capable session opens. `cli`: always the `bd` route. An unknown value is refused (exit 2), never defaulted. |
 
 See [BEADS-SERVICE.md](BEADS-SERVICE.md) for the full behavior table.
-`bh work approve` / `bounce` are outside this key and always fail closed without a service.
+`bh work approve` / `bounce` (bh-vx6qni.6) are in this key's cohort: on `cli` they take their `bd`
+route, on `api+cli-fallback` when no capable session opens, and on the default `api` they fail
+closed without a service, naming this key. Review gates are hash-id beads, so off the writer they
+need a hive whose `issue_id_mode` is not `counter`.
 
 ### bd's own routing keys (`routing.mode`, `routing.default`) {#bd-routing-keys}
 
@@ -1451,6 +1592,7 @@ routing rule bh uses instead is in
 
 | Key | Default | Values | Effect |
 |---|---|---|---|
+| `work.validate.fail_fast` | unset | string, per hive or global (host layer too); quote it: `"on"` (`"1"`/`"true"`/`"yes"` too) | Stop launching further validation keys after the first red precheck or blocking key, at every phase including the full-gate ones. A string entry in the `work.validate` map like `precheck`, not a phase command. An unquoted YAML `true` is refused by the loader. `BH_VALIDATION_FAIL_FAST` wins whenever it is set and non-empty. Rollback: remove it or set `"off"`. |
 | `work.gate.model` | `legacy` | `legacy` \| `keys`, per hive or global | `keys` evaluates every selective boundary (including post-land, union and the push-main miss path) per key through its phase profile, with the runtime catalog drift check and a fallback to the phase's `work.validate` command on drift. Rollback: set `legacy`. |
 | `work.gate.profiles.<phase>` | unset (`default`, itself `all`) | `all`, a subset name, or a key list | Keys a phase requires under `model: keys`. Phases: `check`, `submit`, `review`, `merge`, `merge-main`, `molecule`, `postland`, `union`, `release`, `push-main`, plus `default`. Every phase accepts project-defined named subsets or key lists; projects own their strictness and policy. Rollback: remove the entry. |
 | `work.gate.subsets.<name>` | none | list of key names | Named key subsets a profile may reference. Rollback: remove the entry. |
@@ -1528,6 +1670,149 @@ Dolt data only, but it is gated on this
 frame holding the hive lease and passing the writer fence, and can refuse there (bh-yfmxj6).
 Do not use `bh hive sync remotes <hive> --push` for this: it also pushes git code branches,
 including a `main` that is being held unpushed (bh-1upygq).
+
+## `work.integration.mode` — shared integration for open hives {#work-integration-mode}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.integration.mode` | `local` | `local`, `shared`; per hive (`managed_repos[].work.integration.mode`) or fleet | Who executes and publishes a hive's git integration ([trust-profiles ADR, amendment 2026-12-05](design/hq-trust-profiles-and-capabilities-adr.md#amendment-2026-12-05-shared-integration-for-open-hives)). `local` keeps today's behaviour: under the `open` [write policy](HQ.md#write-policies) a frame that is not the hive's writer holds `author` and `claim` only. `shared`, honoured only when the hive's effective write policy is `open`, adds `execute` and `publish`: a non-writer frame's `bh work next`, `loop`, `submit`, `merge` and `finish` pass the guard (`bh work check` asks no capability), and for every capability the frame holds the guard and its in-process rechecks (including minting a claim's fencing token, under the writer's lease epoch) ask only the frame's eligibility, never a hive lease held by another frame; a hive with no lease at all still refuses. `publish` off the writer covers only the git verbs `submit`, `merge` and `finish`, granted only to those verbs' own publish check: a direct `bd dolt push` and the intake outbox stay with the writer, so a merge off the writer drafts no intake merge milestone (no `delivery:merged`, no outbox record; the merge itself still lands), `push_state` publishes only to `refs/dolt/frame/<id>`, and the in-data fence on Dolt `main` is untouched. Each such command prints the readiness warning once, naming the accepted merge risk, and counts the event; `hive.readiness_warning: off` silences the console line only. Under any other policy `shared` is **inert**: it changes no decision, and `bh doctor` and `bh hq why <hive>` say so. Rollback: `local`. |
+
+Opting in accepts a merge risk: textual and semantic conflicts, lost push races and double
+claims between frames. Nothing prevents them; validation, the secret scan and the lease on the
+push catch what would break the integration branch, and the warnings and reports make the rest
+visible. Keep concurrent beads on separate modules with `path:` and `component:` labels (the
+claim-time overlap warning reads them through `docs/design/module-inventory-v1.json`). The
+operator guide and the rollout runbook, with rollback and how to read the double-claim counts
+after a week, are in [MULTI-WRITER.md](MULTI-WRITER.md). The keys that go with the mode are
+`work.integration.max_retries` (below), `work.integration_branch` (default `main`),
+`work.push_remote` (default `origin`; `upstream` is refused in shared mode) and, for review,
+[`work.beads.route`](#work-beads).
+
+**Resolution**, as for `hive.write_policy`: the hive's own `managed_repos[].work.integration.mode`,
+else the fleet default `work.integration.mode`, honoured as-is when the fleet runs `trusted`
+authority and otherwise only able to tighten (`shared` -> `local`). A `work.integration.mode` in
+the host's own `host.yaml` may only tighten again: `local` there turns a `shared` hive back to
+`local` on that host, and `shared` there over a `local` fleet is refused and named in `bh doctor`.
+
+`bh doctor` prints the effective mode under each hive in the write-policy section, with `inert`
+when the policy is not `open` and, while it is active, the merge-risk warnings counted over
+`hive.readiness_window`. `bh hq why <hive> --capability execute|publish` decides a non-writer's
+`execute` and `publish` in the write-policy layer when the mode is active, and carries the mode
+as `detail.integration_mode`.
+
+### A staging integration branch {#work-integration-staging}
+
+`work.integration_branch` (default `main`) may name a **staging** branch that is not always green,
+for a hive in shared mode. Frames then fetch, merge, validate and push that branch exactly as
+they would `main`, and `main` is never pushed by a land. `main` moves only by an explicit
+fast-forward promotion of a staging tip that has a green attestation:
+
+```sh
+just promote-staging [hive]      # scripts/promote-staging.py
+```
+
+The promotion fetches `<remote>/<integration_branch>` and `<remote>/main`, refuses unless `main`
+is an ancestor of the staging tip (a fast-forward), refuses unless that exact tree has a green
+attestation (the same lookup the main-push gate and the release pre-flight use,
+`prepush.check_push_main`), then pushes `<tip>:main` with a lease on the fetched `main` and no
+force. With the key unset (or set to `main`) nothing changes and the promotion has nothing to do.
+It is a script, not a `bh work` verb, so it adds no operation to the wire catalog.
+
+### Bead writes off the writer {#work-integration-shared-bead-writes}
+
+Under plain `open` a non-writer's bd writes are limited to comments, labels, notes, status,
+dependencies, claims and close. While the mode is active the same frame may also make the
+review lifecycle's gate and linkage writes (bh-vx6qni.4), and only those:
+
+| Operation | bd write | Written by |
+|---|---|---|
+| review-gate create | `bd gate create --blocks <bead>` with the review reason `bh:review <sha>` | `bh work submit` |
+| gate resolve | `bd gate resolve <gate>` | `bh work approve`, `bounce`, a resubmit superseding its old gate |
+| commit linkage | `bd update <bead> --set-metadata git.commits=<json>`, no other key or field | `bh work submit`, `merge` |
+
+Each lands on the frame's own replica and is published only to `refs/dolt/frame/<id>`, with the
+readiness warning (naming the accepted merge risk) once per command and a counted event, like the
+other `open` writes. They are allowed only while another frame holds the hive: a missing or
+released lease refuses, as for the guard. A review gate is a top-level bead, so it needs bd's hash
+ids: on a hive whose `issue_id_mode` is `counter` (or unreadable) the gate is refused (bh-xwy5x).
+Everything else stays refused off the writer: any other metadata key or update field, a gate that
+is not a review gate, top-level create, and child create (until gastownhall/beads#4796).
+
+`bd set-state` stays refused too: it records each change as a child event bead (`<bead>.N`). So
+on such a frame `bh work submit`, `approve` and `bounce` record review state without it, as a
+`review:*` label swap plus a bead comment carrying the event (`bh:state-event review=<value>`,
+then the reason, sha, actor and time). Both writes are plain `open` operations. `bh work resume`
+and `bd state` read the label; `bh work next` and the flow metrics read the comment events as
+well as the event beads. A writer frame, and every other mode, keeps `bd set-state`. (`approve`
+and `bounce` also open a Beads API session, which a frame has only while its `bh host beads`
+service runs; see [BEADS-SERVICE.md](BEADS-SERVICE.md).)
+
+`bd gate list` and `bd gate show` are reads, allowed on any host; `bd gate check` stays a write.
+They let a non-writer's claim and merge see an intake-hold gate, and let a resubmit supersede its
+previous review gate, leaving exactly one open. A submit refused after its review gate opened
+resolves that gate again and says what it wrote; commit linkage is recorded only after the
+review state.
+
+The writer's frame-ref merge takes these rows. Gates arrive as new rows under their own hash ids.
+When a frame and `main` changed different cells of one bead (the frame linked commits, the writer
+re-prioritised it), the merge takes the frame's cells and keeps `main`'s; the outcome lists the
+bead under `cell_merged`. Only the bookkeeping cells every write moves (`updated_at`, `row_lock`)
+may differ on both sides; the later `updated_at` is kept. The same cell changed on both sides is a
+real conflict: the frame ref is held and reported, and nothing is forced.
+
+### The shared land {#work-integration-shared-land}
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.integration.max_retries` | `3` | integer `>= 0`; per hive or fleet | How many times a shared land retries after losing the push race (another frame pushed the integration branch first). `0` gives up at the first lost race. |
+
+While the mode is active, `bh work merge <id>` and `bh work finish <epic>` land onto the
+integration branch (`work.integration_branch`, default `main`) by publishing it; a land into a
+molecule container stays local. For each land, holding the local merge slot:
+
+1. Fetch `<remote>/<integration_branch>` with an explicit refspec, where the remote is
+   `work.push_remote` (default `origin`), and fast-forward the local branch to it. The land
+   refuses, and nothing lands, when the fetch fails or the local branch has commits the remote
+   does not have (when those are only unpublished `chore(merge): bead|molecule <id>` bubbles, the
+   message says how to drop them). `work.push_remote: upstream` is refused: shared integration
+   fetches from and pushes to the same remote, and `upstream` is pull-only. The land guards
+   (history budget, already-landed check, epic audit) measure against that fetched tip.
+2. Merge `--no-ff` onto the fetched tip, with the same rebase-retry and conflict handling as a
+   local land. A textual conflict bounces the bead (or epic) to `review=changes-requested`
+   naming the conflicting paths, and pushes nothing.
+3. Validate exactly as a local land does under `work.validation`
+   ([validation modes](WORK.md#validation-modes--keeping-the-integration-branch-green)): a
+   bead's combined tip under `relaxed` and `conservative`, a molecule's post-land run under
+   `conservative` or when the tip moved. A red result resets the unpushed merge and bounces the
+   bead; the epic stays open.
+4. Run the secret scan (`bh.pairing.secret_scan.*`) over the new commits. A finding refuses the
+   push. So does a missing scanner: when `bh.pairing.secret_scan.command` is not installed,
+   every shared land is refused (nothing pushed) until you install it or set
+   `bh.pairing.secret_scan.enabled=false`.
+5. Push with `--force-with-lease=refs/heads/<branch>:<fetched sha>` and read git's per-ref
+   status. A lost race resets the unpushed merge, refetches, re-merges and revalidates (a moved
+   target misses the validation ledger and runs in full), up to `max_retries` times. A
+   receiving-side ref-transaction loss (`cannot lock ref ... but expected`, `failed to update
+   ref`) counts as a lost race too. Any other refusal stops at once. A push with no per-ref
+   verdict (the remote was unreachable mid-push) has an unknown outcome: the bead stays
+   unclosed, and re-running the verb reconciles it, recording the land if the merge did reach
+   the remote.
+
+Only the local, unpushed merge is ever reset; a pushed tip is never rewritten and nothing is
+force-pushed. The bead is closed (and its commit linkage written) only after the push is
+confirmed, so a refused or exhausted land leaves it approved and unlanded with a message saying
+why; re-run the same verb. With the pairing backup on, the backup is still pushed before that
+state. `bh work merge --group` onto the integration branch is refused in shared mode; land a batch
+through its molecule container instead.
+
+**Measuring verbs.** In shared mode a bead that forks from the integration branch itself is
+measured against the remote-tracking `origin/<branch>`, not local `<branch>`, which lags when
+other frames push: the submit history budget, the selective-validation base (the bead's fork
+point), `bh work show`, `bh work refine`, the claim preview and the stale-child re-point. Read
+verbs never fetch (the shared claim already did) and fall back to local `<branch>` with a
+one-line warning if the ref is absent. `bh work submit` fetches first; if the fetch fails it
+keeps the existing ref with a note, and if the ref is absent it refuses and prints the
+`git fetch` that fixes it. Local mode is unchanged.
 
 ## `work.runtime` — what wakes the lifecycle
 

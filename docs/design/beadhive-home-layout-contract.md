@@ -66,6 +66,26 @@ is the `config.py` (or module-local) function that resolves its path — `doctor
 | `.env` | machine-local | `config.env_file()` | Secrets (tokens, etc.) for the compose stack. Never synced, never templated after the initial copy. |
 | `.env.example` | artifact | (copied from `config.template("env.example")` by `bh config init`) | Reference copy of the template; not read by anything, safe to overwrite/delete. |
 | `setup-state.json` | regenerable | `setup.setup_state_path()` | `bh setup check`'s dependency-probe cache. Deleting it just forces one re-probe. |
+| `payload/` | regenerable | the Rust `bh` shim (`crates/beadhive`, `payload` module) | One Python environment per payload version, `payload/<version>/`, each with its `.bh-stamp`, plus a `<version>.lock` first-run lock and, while an install is in progress or was interrupted, a `<version>.installing` marker beside it. Written only by the native shim, never by the Python payload (bh-dtlxfa; [ADR Decision 6](rust-front-end-python-payload-adr.md#decision-6--lockstep-versions-package-and-wire)). Deleting a version's directory makes the next `bh` reinstall it; older versions are kept so a rollback is instant, and nothing prunes them yet. |
+
+**The release-pointer host runtime** adds the rows below. The accepted
+[host-runtime-release-pointer-adr.md](host-runtime-release-pointer-adr.md) (`bh-yc4ooz`) decides
+them and [HOST-RUNTIME.md](../HOST-RUNTIME.md) is the normative on-disk contract (fields, states,
+write order, JSON Schemas). The native pointer primitive (`bh-host-launch`,
+`crates/beadhive/src/runtime/`) is the only writer of `switch.json`, `current` and `previous`,
+and of `launcher/` except for the two Python verbs `adopt` and `launcher-restore`; staging writes
+`releases/<v>/`, and `adopt` writes `bin/` and `adopt/`.
+
+| entry | class | accessor | notes |
+|---|---|---|---|
+| `releases/` | regenerable | (none yet; the Rust pointer primitive) | One sealed wheel-channel environment per release, `releases/<v>/`, with `.bh-release` (the seal) and `.inuse` (a shared lock held by every process running it), plus a `<v>.lock` install lock and a `<v>.installing` marker beside it. Written only by staging and the pointer primitive. Prune removes unprotected releases; a release that is `current`, `previous` or an unconfirmed `to`/`from` is never removed. |
+| `current`, `previous` | machine-local | (none yet) | Relative symlinks to `releases/<v>`. `current` is what every managed unit and `<bin>` link resolves through; `previous` moves only at confirm. Losing them loses which release the host runs, not shared truth. |
+| `switch.json`, `switch.lock` | machine-local | (none yet) | The record of the in-flight or last switch, and the lock every writer of it and of the pointers holds. This host's own bookkeeping, never synced. Rewritten whole in a record-first order; repaired by reconcile. |
+| `runtime.json` | machine-local | (none yet) | The host runtime knobs (`keep`, `gate_s`, `ready_timeout_s`, `max_failures`, `held_max`, `frame_evidence.in_process`, `rollout.pull`, `rollout.max_unavailable`, and the launcher's `launcher.*` timings and crash-loop backoff keys; [HOST-RUNTIME.md](../HOST-RUNTIME.md#runtimejson) lists them all), outside the strict config. Absent means all defaults. |
+| `start-history.json` | regenerable | (none; the launcher's start mode) | The launcher's start history: its last `exec` of the daemon outside a switch and the quick exits in a row before it, from which it detects a supervisor restart burst, backs off and reports `crash-looping`. Written only by `bh-host-launch`'s start mode (temporary `start-history.json.new`, flush, rename, under `switch.lock` for the write), never by Python. Deleting it only forgets the current burst. |
+| `launcher/` | regenerable | (none yet) | `bh-host-launch` and `bh-host-launch.previous`, the daemon unit's program, copied out of a release only at confirm (or installed once from the writing binary when absent), plus `promoted` (the nonce of the switch whose launcher is installed) and its temporary `promoted.new`. |
+| `bin/` | regenerable | `host_runtime_adopt.bin_dir_for` | The default `<bin>`: one link per entry point, `<name>` -> `$BH_HOME/current/bin/<name>`, made by `bh host runtime adopt` (`BEADHIVE_INSTALL_DIR` replaces it when the standalone installer used one). Anything that was there is kept as `<name>.pre-adopt` until `unadopt` puts it back. |
+| `adopt/` | machine-local | `host_runtime_adopt.record_path` | `adopt.json`, the record of what `bh host runtime adopt` changed outside `releases/` and `launcher/` (links and the daemon unit), and `units/`, the daemon unit as it was before adopt. Written before each change so `unadopt` can reverse it; deleted by `unadopt`. Losing it loses the way back to the pre-adopt unit, so do not delete it by hand. |
 
 **What a fresh host must obtain** (durable, not locally re-derivable): `hq/` (via `bh hq
 clone`), plus whatever `retros/`-equivalent notes the operator personally keeps — nothing

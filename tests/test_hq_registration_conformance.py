@@ -27,9 +27,13 @@ def _corpus() -> Path | None:
 
 CORPUS = _corpus()
 CASES = sorted((CORPUS / "cases").glob("*.json")) if CORPUS is not None else []
-pytestmark = pytest.mark.skipif(
-    not CASES, reason="registration corpus not found (set HQ_REGISTRATION_CORPUS or GIT_WORKSPACE)"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not CASES,
+        reason="registration corpus not found (set HQ_REGISTRATION_CORPUS or GIT_WORKSPACE)",
+    ),
+    pytest.mark.reads_host,
+]
 
 
 @pytest.mark.parametrize("path", CASES, ids=[p.stem for p in CASES])

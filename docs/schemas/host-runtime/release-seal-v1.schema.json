@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beadhive.dev/schemas/host-runtime/release-seal-v1.schema.json",
+  "title": "Host runtime release seal (releases/<v>/.bh-release, format 1)",
+  "description": "Written last, after verification; a release directory without it is never pointed at. Normative spec: docs/HOST-RUNTIME.md. Readers ignore unknown keys inside a known format.",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "wire_release",
+    "measured_digest",
+    "artifact_sha256",
+    "target",
+    "artifact_verified",
+    "extras",
+    "catalog_row",
+    "sealed_at"
+  ],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "version": {
+      "$ref": "#/$defs/version",
+      "description": "Equals the <v> of the directory the seal is in."
+    },
+    "wire_release": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The wire release the payload speaks."
+    },
+    "measured_digest": {
+      "$ref": "#/$defs/digest",
+      "description": "Measured digest of the staged beadhive/ payload, computed by the current release's code."
+    },
+    "artifact_sha256": {
+      "$ref": "#/$defs/digest",
+      "description": "sha256 of the installed artifact."
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Platform target of the artifact, for example x86_64-unknown-linux-gnu."
+    },
+    "artifact_verified": {
+      "type": "boolean",
+      "description": "True only when staging found the platform wheel's sha256 equal to its active per-artifact catalog row and the version's manifest row active; false otherwise. Frame adoption and rollout refuse false."
+    },
+    "allow_unverified_launcher": {
+      "type": "boolean",
+      "default": false,
+      "description": "True when a non-frame host adopted with --allow-unverified-launcher. Absent means false. stage also carries it from the seal current names into a new seal on a non-frame host, before sealing; it is never added on a frame."
+    },
+    "extras": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "description": "pip extras installed, sorted. Carried to the next release."
+    },
+    "catalog_row": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object"
+        }
+      ],
+      "description": "The catalog row the staging check matched, as the stager recorded it; null on a host with no catalog."
+    },
+    "sealed_at": {
+      "$ref": "#/$defs/timestamp"
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "64 lowercase hex digits.",
+      "not": {
+        "pattern": "\\s"
+      }
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "description": "RFC 3339 UTC, whole seconds, trailing Z.",
+      "not": {
+        "pattern": "\\s"
+      }
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)*((a|b|rc)[0-9]+)?(\\.post[0-9]+)?(\\.dev[0-9]+)?(\\+[a-z0-9]+(\\.[a-z0-9]+)*)?$",
+      "description": "Canonical PEP 440 release version, the <v> of releases/<v>. Rejects empty, '.', '..', whitespace and separators.",
+      "not": {
+        "pattern": "\\s"
+      }
+    }
+  }
+}

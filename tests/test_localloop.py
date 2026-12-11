@@ -47,6 +47,8 @@ from beadhive.model_routing import ModelBlockedVerdict, ModelSelection
 from beadhive.runtime import GateResolution, RoleOutcome
 from harness.readiness import ReadyFifo, wait_pid_gone
 
+pytestmark = pytest.mark.reads_host(kinds=["bh-home"])
+
 STUB_SEAT = Path(__file__).parent / "fixtures" / "stub_seat.py"
 
 
@@ -996,6 +998,37 @@ async def test_closed_bounce_history_reaches_the_loop_breaker(tmp_path, fakebd):
 
 
 @async_test
+async def test_comment_recorded_bounces_reach_the_loop_breaker_too(tmp_path, fakebd, monkeypatch):
+    """bh-vx6qni.4: off the writer under open + shared a bounce is a label swap plus a comment
+    event, never an event bead; on such a hive the loop reads the comment events beside the
+    event beads, so one bead-recorded and one comment-recorded bounce trip the same limit."""
+    from beadhive import work_metrics, write_policy
+
+    bounce = {"issue_type": "event", "status": "closed", "title": "review -> changes-requested"}
+    fakebd(
+        FakeBd(
+            children=[_child("b1", status="in_progress", labels=["review:changes-requested"])],
+            events={"b1": [{**bounce, "id": "b1.e1"}]},
+        )
+    )
+    comment = {**bounce, "id": "b1#comment-c1", "source": "comment"}
+    seen: list[tuple[str, bool]] = []
+    monkeypatch.setattr(write_policy, "runs_shared", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        work_metrics,
+        "comment_events",
+        lambda bead, cwd, *, shared=None: seen.append((bead, shared)) or [comment],
+    )
+
+    molecule = _loop(tmp_path).load_molecule(budget=1)
+    verdict = work_next.decide(molecule)
+
+    assert seen == [("b1", True)]
+    assert [e["id"] for e in molecule.events["b1"]] == ["b1#comment-c1", "b1.e1"]
+    assert (verdict.action, verdict.reason) == ("escalate", "repeated_changes_requested")
+
+
+@async_test
 async def test_molecule_filters_detached_prefix_rows_but_keeps_historical_events(tmp_path, fakebd):
     event = {"id": "b1.event", "issue_type": "event", "status": "closed"}
     fakebd(
@@ -1838,6 +1871,7 @@ def _shipped_bundle():
     return json.loads(config.asset("seat-bundle.json").read_text())
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_the_shipped_bundle_covers_every_role_the_loop_can_spawn():
     """A missing seat is not a soft failure: `resolve_bundle_seat` PANICS on a role the bundle
     does not declare, so an unlisted role turns a working dispatch into a dead one."""
@@ -1845,6 +1879,7 @@ def test_the_shipped_bundle_covers_every_role_the_loop_can_spawn():
     assert set(localloop.ROLE_FOR_ACTION.values()) <= declared
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_every_shipped_seat_declares_a_non_empty_roster():
     """A seat that declares no permissions — or three empty buckets — falls back to
     `closed_rules()`, which is the very default this bundle exists to replace. Declaring a mode
@@ -1855,6 +1890,7 @@ def test_every_shipped_seat_declares_a_non_empty_roster():
         assert buckets, f"{role} would resolve back to closed_rules()"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_no_shipped_seat_asks_because_nobody_is_at_the_terminal():
     """Under headless `-p` an `ask` is a refusal, so an ask rule is a denial with a friendly
     name. This is the specific shape that made the original failure hard to read."""
@@ -1862,6 +1898,7 @@ def test_no_shipped_seat_asks_because_nobody_is_at_the_terminal():
         assert not (spec.get("permissions") or {}).get("ask"), f"{role} would stall on an ask"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_read_only_seats_are_read_only_by_DENY_not_by_mode():
     """Operator direction 2026-08-12: every seat runs `auto`, because `plan` also blocks tool
     calls a reviewer legitimately needs. That moves the reviewer/warden read-only property off
@@ -1873,6 +1910,7 @@ def test_read_only_seats_are_read_only_by_DENY_not_by_mode():
         assert "Bash(git commit*)" in deny, f"{role} could commit"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_every_shipped_seat_runs_a_mode_that_can_be_dispatched_unattended():
     """`manual` prompts and `plan` forbids writes; both are refusals for an unattended seat.
     Operator direction is `auto` everywhere for now (see the read-only test above for how the
@@ -1881,6 +1919,7 @@ def test_every_shipped_seat_runs_a_mode_that_can_be_dispatched_unattended():
     assert set(modes.values()) == {"auto"}, modes
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/assets/seat-bundle.json"])
 def test_the_shipped_bundle_never_grants_the_two_history_destroying_verbs():
     """CLAUDE.md: `bd compact` / `bd flatten` are one-way and destroy the only record of when
     each lifecycle stage happened. No seat may reach them without a human."""
@@ -1892,6 +1931,7 @@ def test_the_shipped_bundle_never_grants_the_two_history_destroying_verbs():
 # ---- the demo is isolated ------------------------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_demo_refuses_to_touch_real_state(tmp_path):
     """The demo stands up a scratch hive in a temp dir and must NEVER reach `~/.beadhive`, a
     registered hive's `.beads/`, or this repo's own beads. That discipline is what made the
@@ -2333,6 +2373,7 @@ def test_a_violation_names_the_cause_not_only_the_paths(tmp_path, monkeypatch):
     assert "hive_schema.refresh" in text
 
 
+@pytest.mark.reads_repo(paths=["scripts/demo_local_loop.py"])
 def test_the_measured_cause_of_run_3_is_recorded_where_the_violation_prints_it():
     """bh-ik08j AC4: run 3's cause must be identified by measurement or explicitly recorded —
     'not quietly dropped because the symptom went away'. It WAS identified (a `bh doctor` run:
@@ -2563,7 +2604,7 @@ def test_the_sigterm_handler_degrades_instead_of_refusing_to_start():
 
 
 @async_test
-async def test_a_developer_seat_is_refused_the_main_clone(tmp_path, fakebd):
+async def test_a_developer_seat_is_refused_the_main_clone(tmp_cwd, tmp_path, fakebd):
     """`workspace_for` defaulted to `hive_dir` and `_act` routed `resume`/`review`/`merge`/
     `finish` through `_spawn_for` with no `workspace=`. `work.py::loop` never passes
     `workspace_for`, so in the only real deployment a resume handed a developer seat — which
@@ -2629,7 +2670,7 @@ async def test_a_resume_with_no_worktree_yet_provisions_one_instead_of_dead_endi
     await loop.shutdown()
 
 
-def test_resolve_workspace_falls_back_to_the_clone_but_never_silently(tmp_path, caplog):
+def test_resolve_workspace_falls_back_to_the_clone_but_never_silently(tmp_cwd, tmp_path, caplog):
     """An unresolvable bead falls back to the main clone — and `_spawn_for`'s refusal is what
     keeps that fallback safe for a developer seat."""
     assert localloop.resolve_workspace(tmp_path, "nope-does-not-exist") == str(tmp_path)

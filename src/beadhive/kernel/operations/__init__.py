@@ -118,6 +118,7 @@ hive disable|feature:string:r,hive_id:string:o
 hive enable|feature:string:r,hive_id:string:o
 hive fence|action:string:r,hive_id:string:r,others_published:boolean:o,branch:string:o,as_json:boolean:o
 hive forward|action:string:r,hive_id:string:r,account:string:o,password_stdin:boolean:o,as_json:boolean:o
+hive frames|action:string:r,hive_id:string:r,frame:string:o,bead:string:o,take:string:o,as_json:boolean:o
 hive hook install|hive_id:string:o
 hive hook pre-push|hive_id:string:o
 hive hook push-main|rev:string:r,gate:string:o,hive_id:string:o
@@ -187,6 +188,15 @@ host frame-retire|action:string:r,frame_id:string:r,expected:string:o,expected_h
 host release-upgrade|action:string:r,frame_id:string:r,expected:string:o,expected_host_id:string:o,expected_epoch:integer:o,expected_release:string:o,expected_config_head:string:o,release_id:string:o,release_digest:string:o,profile:string:o,config_revision:string:o,expires_at:number:o,plan_sha256:string:o,operator_key:string:o,confirm:boolean:o,operator_settings:string:o,frame_address:string:o,password_stdin:boolean:o,target_route:string:o
 host release-check|release:string:r,digest:string:o,as_json:boolean:o
 host rm|host_id:string:r,dry_run:boolean:o,confirm:boolean:o,force:boolean:o
+host runtime adopt|allow_unverified_launcher:boolean:o,wheel:string:o,as_json:boolean:o
+host runtime confirm|nonce:string:o,state:string:o,as_json:boolean:o
+host runtime launcher-restore|as_json:boolean:o
+host runtime prune|dry_run:boolean:o,reference_release:array:o,as_json:boolean:o
+host runtime rollback|reason:string:o,check_timeout:integer:o,nonce:string:o,state:string:o,as_json:boolean:o
+host runtime stage|version:string:r,extra:array:o,wheel:string:o,as_json:boolean:o
+host runtime status|as_json:boolean:o
+host runtime switch|version:string:r,nonce:string:o,state:string:o,as_json:boolean:o
+host runtime unadopt|force:boolean:o,as_json:boolean:o
 host show|host_id:string:r,as_json:boolean:o
 hq bd|
 hq authority|action:string:r,record:string:o,frame:string:o,public_key:string:o,generation:string:o,expected:string:o,operator_key:string:o,interpreter:string:o,confirm_server_custody:boolean:o,server_root:string:o,socket_path:string:o,policy_digest:string:o,role:string:o,holder_id:string:o,duration:integer:o,client_interpreter:string:o,confirm:boolean:o,operator_settings:string:o,max_duration:string:o,min_remaining:string:o,spec:string:o,allow_downgrade:boolean:o,allow_unknown_readers:boolean:o,plan_sha256:string:o,verb:string:o,plan:boolean:o,manifest:string:o
@@ -204,6 +214,7 @@ hq push|dry_run:boolean:o
 hq release-catalog|action:string:r,version:string:o,reason:string:o,all_:boolean:o,bundle:string:o,wheel:string:o,trusted_root:string:o,operator_settings:string:o
 hq restore|list_only:boolean:o,from_dir:string:o,level:string:o,dry_run:boolean:o,confirm:boolean:o
 hq status|as_json:boolean:o
+hq why|hive:string:r,capability:string:o,as_json:boolean:o
 hub|
 label allowed|
 label docs|
@@ -283,6 +294,7 @@ work bounce|bead:string:r,message:string:o,as_:string:o,hive:string:o
 work brief|bead:string:r,hive:string:o
 work check|bead:string:r,hive:string:o
 work claim|bead:string:o,as_:string:o,group:string:o,collapse:string:o,hive:string:o,preview:boolean:o,as_json:boolean:o
+work close|bead:string:r,reason:string:o,await_sync:boolean:o,await_timeout:integer:o,as_:string:o,hive:string:o
 work delivery blocked|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
 work delivery deprioritised|work:string:r,reason:string:r,as_:string:o,hive:string:o,as_json:boolean:o
 work delivery release|tag:string:r,as_:string:o,hive:string:o,as_json:boolean:o
@@ -318,6 +330,7 @@ work promote|bead:string:r,as_:string:o,hive:string:o
 work readiness|molecule:string:r,hive:string:o,as_json:boolean:o
 work ready|hive:string:o
 work refine|bead:string:r,plan:string:o,autosquash:boolean:o,since:string:o,dry_run:boolean:o,hive:string:o
+work refresh|epic:string:r,as_:string:o,hive:string:o
 work reject|bead:string:r,reason:string:r,as_:string:o,hive:string:o
 work reroute|bead:string:r,to:string:o,super_:string:o,as_:string:o,hive:string:o
 work resume|bead:string:r,as_:string:o,hive:string:o
@@ -436,13 +449,13 @@ _HIDDEN_PATHS = {
     "hive context",
     "hive fence",
     "hive forward",
+    "hive frames",
     "hive sync-remote",
     "host adopt",
     "host daemon remove",
     "host dispatch run",
     "host packup",
     "host release",
-    "hq placement",
     "hq release-catalog",
     "statusline",
 }
@@ -472,6 +485,7 @@ host beads|false|
 host daemon|false|
 host dispatch|false|
 host lease|false|
+host runtime|false|
 hq|false|Fleet / HQ
 label|false|Hive
 mcp|false|Admin / infra
@@ -1040,7 +1054,13 @@ def _build_operations() -> tuple[OperationSpec, ...]:
         secret_material = path in _SECRET_PATHS
         privilege = (
             "privileged"
-            if hq_write or secret_material or name == "host.release-upgrade"
+            # `bh host runtime` (host runtime ADR Decision 9): privileged, so the native
+            # front door always delegates them; Rust ADR A13's exemption for status, switch,
+            # confirm, rollback and prune applies when the native-ownership table lands.
+            if hq_write
+            or secret_material
+            or name == "host.release-upgrade"
+            or path.startswith("host runtime ")
             else (
                 "unprivileged-read"
                 if path in _READ_PATHS or name in _MCP_RESOURCES

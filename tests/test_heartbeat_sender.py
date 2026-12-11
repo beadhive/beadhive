@@ -159,6 +159,9 @@ def test_launchd_units_derive_timing_from_the_in_tree_constants():
     assert renew["ProgramArguments"] == [PY, "-m", "beadhive.heartbeat_sender", "renew"]
 
 
+@pytest.mark.reads_repo(
+    paths=["src/beadhive/heartbeat_report.py", "src/beadhive/heartbeat_sender.py"]
+)
 def test_ttl_has_one_in_tree_source():
     """No sender module restates the TTL: only heartbeat_conformance names the number."""
     from pathlib import Path
@@ -214,12 +217,15 @@ def test_docstring_documents_start_stop_and_verify():
 
 @pytest.fixture
 def installing(monkeypatch, tmp_path):
-    """An installing environment: HOME, BH_HOME, PATH from the operator's shell."""
+    """An installing environment: HOME, BH_HOME, PATH from the operator's shell, and the
+    stable entry-point directory units run through."""
     from beadhive import heartbeat_report
 
     home = tmp_path / "operator-home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", "/opt/bh/bin:/usr/bin")
+    monkeypatch.setenv("BH_UNIT_BIN_DIR", "/opt/stable/bin")
+    monkeypatch.delenv("BH_UNIT_PATH_EXTRA", raising=False)
     monkeypatch.delenv("GIT_WORKSPACE", raising=False)
     monkeypatch.setattr(heartbeat_report, "bh_home", lambda: home / ".beadhive")
     return home
@@ -231,7 +237,8 @@ def test_launchd_units_carry_home_bh_home_and_working_directory(installing):
         assert payload["EnvironmentVariables"] == {
             "HOME": str(installing),
             "BH_HOME": str(installing / ".beadhive"),
-            "PATH": "/opt/bh/bin:/usr/bin",
+            # Generated, never the installing shell's PATH (bh-nopyf).
+            "PATH": sender.service_launcher.unit_path("/opt/stable/bin"),
         }
         assert payload["WorkingDirectory"] == str(installing)
     custom = sender.launchd_units(PY, working_directory="/srv/frame")
@@ -318,7 +325,10 @@ def test_reinstall_keeps_systemd_environment_and_refuses_to_drop_other_directive
 # ---- session refusal diagnostics (bh-y65wd) -----------------------------------------------
 
 SECRET = "SECRET-tok3n"
-LOCAL_CAUSE = "installed release differs from reviewed grant; operator upgrade required"
+LOCAL_CAUSE = (
+    "installed release differs from reviewed grant; operator upgrade required "
+    "(see docs/design/frame-release-upgrade-runbook.md, Active frame release rotation)"
+)
 SESSION_VERBS = {"conformance": "session evidence", "renew": "session renewal"}
 ANCHOR = FrameAnchor(
     principal="frame_principal_a", frame="frame-a", epoch=3, holder="host-a", instance="inst-a"
@@ -534,6 +544,7 @@ def test_renew_loop_failure_prints_the_same_safe_description(monkeypatch, capsys
     assert "hq-service refusal code=grant_retired, HTTP 409" in err and SECRET not in err
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_fixed_session_refusal_messages_are_all_printable():
     """Drift guard: a new or reworded fixed message on these modules would be withheld."""
     names = {"HeartbeatError", "HqUnavailable", "HqRefused"}

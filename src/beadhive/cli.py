@@ -23,12 +23,12 @@ from . import (
     backfill_cli,
     bd_passthrough_cli,
     checkpoint,
+    cli_plugin_mounts,
     cli_root,
     complexity_backfill,
     config,
     dep_cli,
     dolt,
-    gitworkspace_plugin,
     host_cli,
     hq_authority_cli,
     hq_placement_cli,
@@ -105,11 +105,15 @@ hq_app = typer.Typer(
 )
 setup_app = typer.Typer(no_args_is_help=True, help="Post-install dependency check + cached gate.")
 hq_app.command("authority")(otel.trace_verb("hq.authority")(hq_authority_cli.authority_cmd))
-# Hidden operator/director placement verb (bh-16347.5): documented only in
-# docs/design/hq-placement-runbook.md while 0.23.0 is dormant, like `bh hive fence`.
-hq_app.command("placement", hidden=True)(
-    otel.trace_verb("hq.placement")(hq_placement_cli.placement_cmd)
-)
+# Operator/director placement verb (bh-16347.5; documented since bh-vl0r3): the director CAS
+# that verified/attested fleets place through, and the director fallback a trusted fleet's
+# self-placement refusal prints. Runbook: docs/design/hq-placement-runbook.md.
+hq_app.command(
+    "placement",
+    help="director placement: show, seed, place, release, check or policy for a hive's "
+    "placement row (the director CAS; dry run unless --confirm). Runbook: "
+    "docs/design/hq-placement-runbook.md.",
+)(otel.trace_verb("hq.placement")(hq_placement_cli.placement_cmd))
 # Hidden signed release catalog (bh-vfrem.4): import/verify/revoke, behind beadhive[release-verify].
 hq_app.command("release-catalog", hidden=True)(
     otel.trace_verb("hq.release-catalog")(hq_release_catalog_cli.release_catalog_cmd)
@@ -177,12 +181,17 @@ def _plugin_config_snapshot() -> dict:
 # `bh plugin orca sync`).  The outer adapter snapshots canonical policy once; static registry
 # inventory alone cannot make a disabled command executable.
 _PLUGIN_CONFIG = _plugin_config_snapshot()
-_PLUGIN_MOUNTS = plugins.cli_mounts(_PLUGIN_CONFIG, None)
-for _mount in _PLUGIN_MOUNTS:
-    plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
-for _mount in plugins.projected_cli_mounts(_PLUGIN_CONFIG, None):
-    plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
-_MANIFEST_COMMANDS = plugins.projected_cli_commands(_PLUGIN_CONFIG, None)
+if cli_plugin_mounts.deferred():
+    # A verb that never touches a plugin group (bh-fxmuta): no plugin module is imported.
+    _PLUGIN_MOUNTS: tuple[plugins.CliMount, ...] = ()
+    _MANIFEST_COMMANDS: tuple[str, ...] = ()
+else:
+    _PLUGIN_MOUNTS = plugins.cli_mounts(_PLUGIN_CONFIG, None)
+    for _mount in _PLUGIN_MOUNTS:
+        plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
+    for _mount in plugins.projected_cli_mounts(_PLUGIN_CONFIG, None):
+        plugin_app.add_typer(_mount.app, name=_mount.plugin_id)
+    _MANIFEST_COMMANDS = plugins.projected_cli_commands(_PLUGIN_CONFIG, None)
 _CATALOG_PARENTS = {row.path for row in _parent_declarations()}
 app._bh_manifest_commands = frozenset(_MANIFEST_COMMANDS)
 app._bh_manifest_parents = frozenset(
@@ -210,7 +219,10 @@ def _canonically_disabled_optional_plugins(cfg: dict) -> frozenset[str]:
 # no `enabled` flag to loop over, so it is not in plugins.registry() (bh-hsus.4). It is however
 # the one dep with a real `bh plugin`-shaped surface, so `bh plugin git-workspace groups`
 # mounts here explicitly instead — same `bh plugin <name>` mount point, one dep-owned exception.
-plugin_app.add_typer(gitworkspace_plugin.cli, name="git-workspace")
+if not cli_plugin_mounts.deferred():
+    from . import gitworkspace_plugin
+
+    plugin_app.add_typer(gitworkspace_plugin.cli, name="git-workspace")
 
 # Module-level singleton for the repeatable `--plugin` option — an inline `list[str]` default
 # would trip ruff B008 (mutable-literal in a default call); shared by hive init + hive onboard.
@@ -1075,6 +1087,41 @@ def hq_status(
     from . import hq
 
     hq.status(as_json=as_json)
+
+
+@hq_app.command(
+    "why",
+    help="read-only: walk the layers that decide a write on <hive> from this host (config, "
+    "forward, capability predicates, hive lease, writer fence) and print the first that refuses "
+    "with the one command that fixes it. Exits 1 when a layer refuses.",
+)
+def hq_why_cmd(
+    hive: str = typer.Argument(..., help="the hive (prefix, name or triplet)"),
+    capability: str = typer.Option(
+        "publish",
+        "--capability",
+        "-c",
+        help="the write capability to explain: author, claim, execute or publish",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit the decision as JSON"),
+):
+    # Lazy: `bh hq why --help` must not load config or reach HQ (bh-o01m6).
+    from . import capabilities, hq_why
+
+    if capability not in capabilities.WRITE_CAPABILITIES:
+        typer.echo(
+            f"✗ --capability must be one of {', '.join(capabilities.WRITE_CAPABILITIES)} "
+            f"(got {capability!r})",
+            err=True,
+        )
+        raise typer.Exit(2)
+    report = hq_why.walk(hq_why.WhyContext(hive, capability))
+    if as_json:
+        jsonout.emit(report.as_dict())
+    else:
+        typer.echo(hq_why.render(report))
+    if not report.allowed:
+        raise typer.Exit(1)
 
 
 @hq_app.command(
@@ -3106,6 +3153,60 @@ def hive_forward_cmd(
     )
 
 
+# ---- hive frames: merge open-policy frame refs into main (bh-sfp9o.5) ----------------------
+# Trust-profiles ADR section 4, "Merging frame refs"; documented in docs/HQ.md (write policies).
+
+
+@hive_app.command("frames", hidden=True)
+def hive_frames_cmd(
+    action: str = typer.Argument(..., metavar="ACTION", help="status | merge | resolve"),
+    hive_id: str = typer.Argument(..., metavar="HIVE_ID", help="the hive to act on"),
+    frame: str = typer.Option(
+        "", "--frame", help="merge: only this frame's ref; resolve: the frame whose ref conflicts"
+    ),
+    bead: str = typer.Option(
+        "", "--bead", help="resolve: the recorded conflicting bead (or <table>:<key> row)"
+    ),
+    take: str = typer.Option(
+        "", "--take", help="resolve: main (keep main's rows) | frame (take the frame's rows)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit the outcomes as JSON"),
+):
+    """OPERATOR verb — the writer merges open-policy frame refs (refs/dolt/frame/<id>).
+
+    status: read-only — the recorded merge outcome per frame ref.
+
+    merge: on the writer, merge every published frame ref (or --frame) into local main without
+    --strategy. A conflicting ref is held unmerged and its rows recorded; the others merge.
+
+    resolve: on the writer, take main's or the frame's side for one recorded conflicting
+    --bead of --frame; the merge completes once every recorded bead has a side. Refused
+    without --take."""
+    from . import hive_frames_cli
+
+    if action not in hive_frames_cli.ACTIONS:
+        typer.echo(
+            f"✗ unknown action {action!r} (expected one of {', '.join(hive_frames_cli.ACTIONS)})",
+            err=True,
+        )
+        raise typer.Exit(2)
+    if (bead or take) and action != "resolve":
+        typer.echo("✗ --bead / --take apply to resolve only", err=True)
+        raise typer.Exit(2)
+    cfg = config.load()
+    entry = registry.resolve_hive(cfg, hive_id)
+    hive_frames_cli.run(
+        action,
+        cfg=cfg,
+        entry=entry,
+        hive_dir=registry.hive_dir(entry),
+        frame=frame,
+        bead=bead,
+        take=take,
+        as_json=as_json,
+    )
+
+
 # ---- hive hook: git-hook entrypoints for an external dispatcher (bh-smcj) -----
 
 hive_hook_app = typer.Typer(
@@ -3422,7 +3523,7 @@ def hive_policy(
     if action == "get":
         typer.echo(_policy_value_text(policy_mod.read(main).get(key)))
         return
-    guard.guard_primary(hive_id, cfg=cfg, verb=f"hive policy {action}")
+    guard.guard_capability("author", hive_id, cfg=cfg, verb=f"hive policy {action}")
     actor = identity.resolve_actor("", "")
     try:
         if action == "set":
@@ -4055,15 +4156,30 @@ def config_schema_cmd(as_json: bool = typer.Option(False, "--json", help="machin
         typer.echo(f"{row}  {f.description}" if f.description else row)
 
 
+#: `config validate` exit-code contract (ADR host-runtime-release-pointer Decision 13): 0 passes,
+#: 1 is a schema refusal ONLY, 75 (EX_TEMPFAIL) is a load/transport failure or a missing config
+#: (nothing was validated), 70 (EX_SOFTWARE) is an uncaught internal error. Scoped to validate.
+VALIDATE_EXIT_INCONCLUSIVE = 75
+VALIDATE_EXIT_INTERNAL = 70
+
+
+def _load_failure_types() -> tuple[type[BaseException], ...]:
+    # One list with the host daemon's load-inconclusive (host runtime ADR Decision 5).
+    from .host_runtime_gate import load_failure_types
+
+    return load_failure_types()
+
+
 def _load_config_or_exit():
     """Return (usable or diagnostic-only source, rejection) for config validate."""
     try:
         return config.load(), None
     except FileNotFoundError:
+        # No config to refuse: inconclusive (75), not a schema refusal (1).
         typer.echo(
             f"no config found — scaffold it with `{config.BINARY_ALIAS} config init`.", err=True
         )
-        raise typer.Exit(1) from None
+        raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
     except config.ConfigError as exc:
         # Validation is an explicit repair-only diagnostic. A rejected source
         # cannot become a usable settings view, but its raw keys must remain
@@ -4121,9 +4237,65 @@ def config_validate(
 ):
     """Run the schema validator over the resolved config: print problems plus the legacy-name
     migration table, exit 1 on any error (a wrong-type value or an unknown/renamed key), else 0.
+    Exit 75 = config could not be loaded (HQ/SQL outage, I/O error, no config file): inconclusive.
+    Exit 70 = unexpected internal error: inconclusive. Exit 1 is a schema refusal only.
     When the config is stale (missing/old schema_version or a renamed key), append a paste-ready
     agentic-update offer. `--fix` prints just that prompt. A missing config file prints
     `bh config init` guidance rather than a traceback."""
+    try:
+        _run_config_validate(fix)
+    except typer.Exit:
+        raise
+    except _schema_refusal_type() as exc:
+        # A SQL-route document refusal is a schema refusal, same as ConfigError (exit 1).
+        typer.echo(f"✗ {exc}", err=True)
+        raise typer.Exit(1) from None
+    except _load_failure_types() as exc:
+        typer.echo(
+            f"config could not be loaded ({_failure_detail(exc)}); validation is inconclusive.",
+            err=True,
+        )
+        raise typer.Exit(VALIDATE_EXIT_INCONCLUSIVE) from None
+    except Exception as exc:  # noqa: BLE001 - contract: never a bare traceback/exit 1
+        typer.echo(
+            f"config validation failed unexpectedly ({type(exc).__name__}); inconclusive.",
+            err=True,
+        )
+        raise typer.Exit(VALIDATE_EXIT_INTERNAL) from None
+
+
+def _schema_refusal_type() -> type[BaseException]:
+    from .hq_sql_config import SqlConfigDocumentInvalid
+
+    return SqlConfigDocumentInvalid
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """Value-free detail for an inconclusive load: layer, class, plus an errno name or a refusal
+    code (never message text)."""
+    import errno
+    import re
+
+    from .hq_control_plane import ControlPlaneError
+    from .hq_port import HqError, HqRefused
+    from .hq_sql_config import SqlConfigError
+
+    if isinstance(exc, SqlConfigError):
+        layer = "SQL config"
+    elif isinstance(exc, (HqError, ControlPlaneError)):
+        layer = "HQ plane"
+    else:
+        layer = "config file I/O"
+    detail = f"{layer}: {type(exc).__name__}"
+    if isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        detail += f", {errno.errorcode[exc.errno]}"
+    code = getattr(exc, "code", None) if isinstance(exc, HqRefused) else None
+    if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+        detail += f": {code}"
+    return detail
+
+
+def _run_config_validate(fix: bool) -> None:
     from . import config_validate as cv
 
     cfg, rejection = _load_config_or_exit()
@@ -4224,6 +4396,48 @@ def config_get(
     _echo_value(res["value"])
 
 
+def _fleet_key_exists(key: str) -> bool:
+    """Whether the fleet document already carries ``key`` (unreadable counts as present:
+    ``set_value`` reports an unusable fleet document itself)."""
+    try:
+        return bool(config.get_value(key, scope=config.SCOPE_FLEET)["ok"])
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _fleet_key_value(key: str):
+    """The fleet document's current value of ``key``; ``None`` when absent or unreadable."""
+    try:
+        res = config.get_value(key, scope=config.SCOPE_FLEET)
+        return res["value"] if res["ok"] else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _fleet_reader_preflight(key: str, raw: str, as_json: bool, scope: str | None) -> None:
+    """Refuse (or warn about) any key the write makes NEW to the fleet document while a live
+    reader runs a release that would reject it (bh-3n5p1h, :mod:`beadhive.fleet_reader_guard`)."""
+    parts = config._split_key(key)
+    hive_override = scope is None and len(parts) > 2 and parts[0] == "hives"
+    if scope != config.SCOPE_FLEET and not hive_override:
+        return
+    from . import fleet_reader_guard
+
+    try:
+        value = config.coerce_value(raw, as_json)
+    except ValueError:
+        return  # set_value reports the unparseable value itself
+    # Leaf by leaf: a parent that already exists must not carry a new key past the guard.
+    refusal, warnings = fleet_reader_guard.preflight(
+        key, value, exists=_fleet_key_exists, current=_fleet_key_value
+    )
+    for warning in warnings:
+        typer.echo(f"⚠ {warning}", err=True)
+    if refusal is not None:
+        typer.echo(f"✗ {refusal}", err=True)
+        raise typer.Exit(1)
+
+
 @config_app.command("set", help="set a dotted config key (bool/int coercion; --json for maps).")
 def config_set(
     key: str = typer.Argument(..., help="dotted.key path into the config"),
@@ -4231,7 +4445,9 @@ def config_set(
     as_json: bool = typer.Option(False, "--json", help="parse value as JSON (lists/maps/literals)"),
     scope: str = typer.Option("", "--scope", help=_SCOPE_HELP + " (default: host)"),
 ):
-    res = config.set_value(key, value, as_json=as_json, scope=_resolve_scope(scope))
+    resolved = _resolve_scope(scope)
+    _fleet_reader_preflight(key, value, as_json, resolved)
+    res = config.set_value(key, value, as_json=as_json, scope=resolved)
     _echo_problems(res["problems"])
     if not res["ok"]:
         raise typer.Exit(1)
@@ -4901,7 +5117,11 @@ def backup_reclaim_cmd(
 # provisional Typer registrations in place so historical app identities remain compatible.
 CLI_PROJECTION = _project_cli_tree(
     app,
-    unavailable_optional_plugins=_canonically_disabled_optional_plugins(_PLUGIN_CONFIG),
+    unavailable_optional_plugins=(
+        cli_plugin_mounts.PLUGIN_GROUP_IDS
+        if cli_plugin_mounts.deferred()
+        else _canonically_disabled_optional_plugins(_PLUGIN_CONFIG)
+    ),
 )
 
 

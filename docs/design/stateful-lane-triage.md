@@ -78,7 +78,7 @@ That is why both A child beads depend on `bh-i3nc3`.
 | ID | Group | Seam or fixture | Child |
 |---|:---:|---|:---:|
 | A1 | A | `backend` fixture (`_PreparedHq`): keep real. A collection hook adds `integration` to every item whose `fixturenames` include `backend`. `test_hq_seed_roundtrip_int.py` also signs with real `ssh-keygen` | G1 |
-| A2 | A | `tests/spikes/test_bh_u562_3_unified_host_transport.py`: real stdio + streamable-HTTP MCP servers (spike evidence; overlaps A3) | G2 |
+| A2 | A | `tests/spikes/bh_u562_3_unified_host_transport.py`: real stdio + streamable-HTTP MCP servers (spike evidence; overlaps A3) | G2 |
 | A3 | A | `test_daemon_mcp_http` parity: a real `python -m beadhive.mcp` stdio child against the ASGI HTTP app | G2 |
 | A4 | A | `test_daemon_live_contract` composition: a spawned live-contract scenario process | G2 |
 | A5 | A | `test_mcp_call_every_tool`: a real child whose venv vanishes mid-session (bh-fwhlu) | G2 |
@@ -196,9 +196,9 @@ estimated residual for B and C.
 | 77 | `tests/test_test_closure_operational_report.py::test_checked_report_accounts_for_every_current_closure_without_inventing_savings` | 20.5 | R | R | - | 20.5 | n/a (already deleted) |
 | 78 | `tests/test_wire_schemas.py::test_actual_gate_cli_rejects_breaking_catalog_changes[projection]` | 20.4 | B | B6 | G5 | 19.4 | None; one real-CLI case kept (A12) |
 | 79 | `tests/test_work.py::test_concurrent_submit_processes_share_host_capacity_and_coalesce_retry[2]` | 20.1 | A | A11 | G2 | 20.1 | host-slot coalescing at main-bound gates only |
-| 80 | `tests/spikes/test_bh_u562_3_unified_host_transport.py::test_every_current_tool_has_real_stdio_and_streamable_http_parity[stateless]` | 19.2 | A | A2 | G2 | 19.2 | None; spike evidence at main-bound gates only |
+| 80 | `tests/spikes/bh_u562_3_unified_host_transport.py::test_every_current_tool_has_real_stdio_and_streamable_http_parity[stateless]` | 19.2 | A | A2 | G2 | 19.2 | None; spike evidence at main-bound gates only |
 | 81 | `tests/test_test_closures.py::test_unsafe_or_non_test_pytest_selector_fails_closed[README.md]` | 19.1 | R | R | - | 19.1 | n/a (already deleted) |
-| 82 | `tests/spikes/test_bh_u562_3_unified_host_transport.py::test_every_current_tool_has_real_stdio_and_streamable_http_parity[sessionful]` | 19.1 | A | A2 | G2 | 19.1 | None; spike evidence at main-bound gates only |
+| 82 | `tests/spikes/bh_u562_3_unified_host_transport.py::test_every_current_tool_has_real_stdio_and_streamable_http_parity[sessionful]` | 19.1 | A | A2 | G2 | 19.1 | None; spike evidence at main-bound gates only |
 | 83 | `tests/test_test_closures.py::test_unsafe_or_non_test_pytest_selector_fails_closed[tests/closures.toml]` | 18.9 | R | R | - | 18.9 | n/a (already deleted) |
 | 84 | `tests/test_capability_closeout.py::test_capability_closeout_proves_every_acceptance_boundary` | 18.8 | C | C10 | G6 | 18.3 | None |
 | 85 | `tests/test_test_closures.py::test_unsafe_or_non_test_pytest_selector_fails_closed[tests/../README.md]` | 18.7 | R | R | - | 18.7 | n/a (already deleted) |
@@ -294,7 +294,7 @@ the median test is under 0.5 s; only duration packing helps (see the durations p
 | `tests/test_gateway_contract.py` | 12 | 52.9 | C | G7 | 0.0 | 15.0 | 0.0 | Session-shared baseline render for the other generation tests |
 | `tests/test_mcp_resource.py` | 23 | 49.3 | C | G10 | 0.0 | 25.0 | 0.0 | Profiled: `operations()` / `_cli_projection` dominate; same once-per-process registry |
 | `tests/test_herdr_plugin.py` | 178 | 49.3 | none | - | 0.0 | 0.0 | 0.0 | 178 CliRunner tests at 0.28 s median; packing only |
-| `tests/spikes/test_bh_u562_3_unified_host_transport.py` | 3 | 46.4 | A | G2 | 46.4 | 0.0 | 0.0 | Whole spike file moves |
+| `tests/spikes/bh_u562_3_unified_host_transport.py` | 3 | 46.4 | A | G2 | 46.4 | 0.0 | 0.0 | Whole spike file moves |
 | `tests/test_pytest_with_report.py` | 8 | 44.3 | A | G2 | 41.7 | 0.0 | 0.0 |  |
 | `tests/test_transport_inventory.py` | 10 | 44.2 | C | G10 | 0.0 | 15.0 | 0.0 | Projection building over `operations()`; memoize per process |
 | `tests/test_machine_json.py` | 24 | 43.4 | B | G3 | 0.0 | 38.7 | 0.0 |  |

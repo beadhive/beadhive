@@ -7,6 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from harness.data_read_guard import reads_repo_fixture
+
+pytestmark = pytest.mark.reads_repo(paths=["git:*"])
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/capability_closeout.py"
 
@@ -24,6 +28,7 @@ def _module():
 
 
 @pytest.fixture(scope="module")
+@reads_repo_fixture(paths=["docs/design/capability-module-dependency-map.json", "git:*"])
 def proof() -> dict:
     """One real build of the proof from the frozen measured revision, shared by the tests."""
     return _module().build_proof()

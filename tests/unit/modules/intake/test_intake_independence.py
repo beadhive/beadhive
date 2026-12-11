@@ -310,6 +310,7 @@ def test_g7_a_module_layer_is_not_a_legacy_file(tmp_path: Path) -> None:
     assert legacy_importers_of_intake_internals(source_root) == []
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_g7_real_tree_has_no_legacy_importer_of_intake_internals() -> None:
     assert (_SOURCE_ROOT / "beadhive" / "state.py").is_file()  # the facade is scanned and clean
     assert legacy_importers_of_intake_internals(_SOURCE_ROOT) == []
@@ -318,6 +319,7 @@ def test_g7_real_tree_has_no_legacy_importer_of_intake_internals() -> None:
 # -- the enumerable dependency surface ---------------------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/modules/intake/**"])
 def test_module_imports_only_the_stdlib_itself_and_the_tracker_contracts() -> None:
     allowed_prefixes = ("beadhive.modules.intake", "beadhive.modules.tracker.contracts")
     for path in sorted(_MODULE_ROOT.rglob("*.py")):
@@ -329,6 +331,7 @@ def test_module_imports_only_the_stdlib_itself_and_the_tracker_contracts() -> No
             assert name.startswith(allowed_prefixes), f"{relative}: unexpected import {name}"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/modules/intake/domain/**"])
 def test_domain_depends_on_the_standard_library_and_itself_only() -> None:
     for path in sorted((_MODULE_ROOT / "domain").rglob("*.py")):
         relative = path.relative_to(_SOURCE_ROOT)
@@ -339,6 +342,7 @@ def test_domain_depends_on_the_standard_library_and_itself_only() -> None:
             ), f"{relative}: domain imports {name}"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/modules/intake/**"])
 def test_intake_never_imports_the_trackers_application_layer() -> None:
     """Gap G5's contract, as a source-level fact next to the checker's negative control."""
     for path in sorted(_MODULE_ROOT.rglob("*.py")):

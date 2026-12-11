@@ -13,6 +13,233 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.46.1 (2026-12-08)
+
+### Fix
+
+- **work**: recognise reviewed leaf and batch bubbles already on the epic base
+- **host**: classify bead stores by an engine probe, not directory presence
+- **worktree**: warn when git worktree discovery fails instead of reporting empty
+- **pants**: reclaim the cache root of an ephemeral verify checkout at teardown
+- **host-provision**: dry-run exits nonzero on a failed step and mirrors the pull-only skip
+- **host-provision**: dry-run bead sync preflights peers through the read-only status seam
+
+## v0.46.0 (2026-12-08)
+
+### Feat
+
+- **work**: approve and bounce join the work.beads.route cohort with a bd route (bh-vx6qni.6)
+- **hive**: open + shared records review state as a label swap and comment event off the writer (bh-vx6qni.4)
+- **hive**: frame-ref merge takes rows whose two sides changed different cells (bh-vx6qni.4)
+- **hive**: open + shared allows review-gate create, gate resolve and commit linkage off the writer (bh-vx6qni.4)
+- **work**: non-writer merge and finish under open + shared take a host-local lock, not the bd merge slot
+- **work**: overlap and double-claim warnings for open hives (bh-s295ru)
+- **work**: shared-mode land onto the fetched integration tip with a lease push and bounded retry (bh-4nozqp)
+- **worktrees**: shared-mode worktrees fork from the fetched origin integration branch (bh-fk2xdd)
+- **hive**: add work.integration.mode and let open + shared execute and publish off the writer
+- **arch**: generate a checked module inventory with a path-to-module helper and drift check
+
+### Fix
+
+- **work**: a non-writer merge bounce records review:changes-requested through the state port
+- **release**: no fetch in a failed push, scope release text to tagged pushes, tighten bump match and push-remote check (bh-ox5obz)
+- **release**: fetch and compare origin before a shared-mode release, reject a moved origin atomically (bh-ox5obz)
+- **work**: measure beads against origin/<integration_branch> in shared mode (bh-vx6qni.3)
+- **arch**: enforce inventory totality in the gate and run the drift check from the packages and rust keys
+
+## v0.45.2 (2026-12-08)
+
+### Feat
+
+- **runtime**: staging verifies the installed artifact against its per-artifact catalog row and seals artifact_verified (bh-do0bcq)
+- **hq**: per-artifact release catalog rows from the release run's build provenance (bh-crgwa7)
+
+## v0.45.1 (2026-12-07)
+
+### Fix
+
+- **tests**: give every test its own seeded Dolt root (bh-m3bp1q)
+
+## v0.45.0 (2026-12-07)
+
+### Feat
+
+- **config**: fleet_reader_guard refuses a new fleet key while a switch is pending or held (bh-l1jpac)
+- **host-runtime**: runtime alerts in /health and the control record
+- **host-runtime**: status shows held-for and the held_max alert
+- **sync**: hive.sync batch auto-commit, daemon auto-push and auto-pull, bh work close --await-sync (bh-midl0)
+- **hive**: bh hive frames status|merge|resolve; doctor and hq why report held frame refs (bh-sfp9o.5)
+- **hive**: merge open-policy frame refs into main without --strategy (bh-sfp9o.5)
+- **hive**: hive.write_policy fenced|forward|open with profile defaults; open writes on the replica (bh-sxhnq)
+- **hq**: elected-tenure cache in the host daemon, commands read it instead of HQ (bh-ofszz)
+- **wire**: exempt only the hq.placement hidden-to-visible flip from the same-major catalog gate (bh-vl0r3)
+- **hq**: self-placement for bh host lease adopt under the open and trusted trust profiles (bh-vl0r3)
+- **hq**: enforce each trust profile's admission rule; hq.admission_policy manual|open (bh-sfp9o.4)
+- **hq**: bh hq why profile layer reports a refused trust-profile override (bh-bc2rj)
+- **hq**: hq.trust_profile fleet key with open, trusted, verified and attested profiles (bh-bc2rj)
+- **hq**: bh hq why <hive> names the refusing layer and its fix (bh-4pki5)
+- **fleet**: host.roles as a composable set of capability bundles (bh-t1xwp)
+- **hive**: hive.adopt_existing reads the store's own prefix and project id on add and onboard (bh-m2irb)
+- **hq**: guard_capability in front of every write verb, author consulting identity, admission and cordon only
+- **host**: bh host runtime adopt and unadopt; install refuses a launcher-fronted unit
+- **runtime**: crash-loop backoff before exec outside a switch
+- **host**: health gate, load-inconclusive hold, control-record refresh and host config freeze
+- **runtime**: bh-host-launch ready, the compare-and-set attempt.ready writer the daemon calls
+- **host**: bh host runtime launcher-restore, launcher timings in runtime.json, and wire release 2.41.0
+- **runtime**: bh-host-launch start mode: start-time reconcile, start rules, attempts, unplanned-exit counting and rollback
+- **host**: bh host runtime stage, and status/switch/confirm/rollback/prune as thin wrappers over bh-host-launch
+- **runtime**: status and reconcile read an unopenable switch.json or pointer as unreadable
+- **runtime**: read-only Python reader of switch.json and runtime.json, repaired through bh-host-launch reconcile
+- **runtime**: add the release pointer primitive and bh-host-launch subcommands
+- **config**: make `config validate` exit codes distinguish outage from refusal
+- **host**: units resolve through a stable path and every long-running bh process reports its own version
+
+### Fix
+
+- **config**: floor null admission_policy and keys inside list entries (bh-q2tud6)
+- **config**: fleet reader guard floors widened values, not only new keys (bh-q2tud6)
+- **config**: row-specific recovery and a frame label in the fleet switch refusal (bh-l1jpac)
+- **guard**: ask only frame eligibility, not the lease, on the open passthrough
+- **guard**: consult frame eligibility before the open-policy and forwarded allows
+- **guard**: keep main's full claim checks when no trust profile grants the narrowing
+- **onboard**: seed the attach-case config.yaml after an adopted bootstrap
+- **guard**: consult main's local_only_owner predicate for every capability
+- **hq**: keep the elected-tenure cache off for a fleet with no trust profile
+- **config**: read bh hq why and self-placement config through a consumer port
+- **hive**: keep metadata.last_import_time frame-local in the frame-ref merge (bh-midl0)
+- **hq**: flush the trusted-mode banner so it always precedes command output (bh-ofszz)
+- **hq**: trusted-mode frames honour the committed trust profile as-is, raises included (bh-bc2rj)
+- **forward**: passthrough writes and forwarded claims reach the primary
+- **fence**: provision a pulled replica's bh_local_ident on demand
+- **forward**: grant forwarders SELECT on bd's recursive CTE names
+- **report**: surface bd's whole error instead of the first line of its JSON
+- **config**: host.forward is a host-local key
+- **host**: gate carry advice on frame, harden adopt temporaries and test the stage wiring
+- **host**: stage carries allow_unverified_launcher into later seals on non-frame hosts
+- **host**: unadopt never removes a unit backup when the adoption record is lost
+- **host**: unadopt restarts the restored unit once its pre-adopt links are back
+- **host**: finish an interrupted adopt, reload on repair, keep an existing launcher, guard unadopt
+- **runtime**: harden the release pointer against hostile layouts and root
+- **docs**: wrap the config validate exit-code paragraph
+- **config**: treat an unrecognized SQL document path as a schema refusal
+- **config**: classify SQL-route document refusals as schema refusals in config validate
+
+## v0.44.4 (2026-12-04)
+
+### Fix
+
+- **hq**: refuse an unsigned api authority with the trusted-pin text even without an operator key
+- **hq**: judge session-evidence freshness by server time in the SQL reader guard
+
+## v0.44.3 (2026-12-04)
+
+### Fix
+
+- **hq**: let a host pinned trusted learn a key-less trusted fleet on the api route
+- **hq**: name the trusted pin when a signed api host refuses an unsigned authority
+- **hq**: show other frames fresh in host list from hq-service liveness
+- **hq**: attest a service-route frame's release and require fresh session evidence
+- **heartbeat**: point a non-admitted release refusal at the rotation runbook
+
+## v0.44.2 (2026-12-04)
+
+### Fix
+
+- **hq**: take a frame's principal from hq-service and honour principals_kept on rebind
+
+## v0.44.1 (2026-12-03)
+
+### Fix
+
+- **hq**: fleet config publish names the consequence and exact rebind commands
+
+## v0.44.0 (2026-12-03)
+
+### Feat
+
+- **release**: repack dist archives into Homebrew bottles
+- **release**: the standalone installer installs bh to ~/.beadhive/bin
+- **release**: build, attest, verify and publish every artifact family, with a rehearsal mode
+- **release**: release-assets.py checks the release's exact artifact set and auditwheel's tag
+- **release**: platform-wheel.py refuses a macOS tag older than the binary's minimum
+- **dist**: platform wheels repacked from the pure wheel with the Rust bh, and `just wheels`
+- **dist**: python -m entry points for every command the shim runs
+- **dist**: the shim runs the payload by module, and finds its own environment in the wheel channel
+- **release**: bh release learns the Cargo workspace and the artifact set
+- **setup**: detect a duplicate bh on PATH in setup check and doctor
+- **dist**: tested spawn-and-wait with kill-only signal forwarding and a loop guard that survives spawn
+- **dist**: acquire uv for the payload from a hash-pinned first-run download
+- **dist**: install and check the payload per version with a stamp, four refusals and a first-run lock
+- **dist**: the beadhive crate, a multicall bh binary that forwards to the Python payload
+- **dist**: add the Cargo workspace with Decision 10 conventions
+- **catalog**: ship the wire release in the wheel so the payload can report it
+
+### Fix
+
+- **release**: the checksum-list check skips dist's trailing empty line and wants exactly 3 archives
+- **release**: an exact checksum list, source-ref verification and no curl-piped rustup
+- **hq**: the release catalog imports the pure wheel when PyPI lists platform wheels
+- **release**: the bump receipt requires server.json to name the new version
+- **dist**: compile the wheel test helper Env::python on Unix only
+- **dist**: the wheel channel needs a RECORD that owns the shim, and runs the owner's Python minor
+- **release**: recognise the real bump file set and a Cargo-only preview
+- **doctor**: report a non-warning duplicate bh in the Install section
+- **setup**: make the duplicate-bh scan read-only and crash-proof
+- **release**: sync mode no longer compares the previous HEAD tag
+- **dist**: hold stdin while waiting for a signalled probe, start the forwarder before the child
+- **dist**: make the payload install crash-safe and hold its lock through uv
+- **dist**: drop the shim loop guard at payload startup and classify payload/
+- **dist**: make the shim tests ETXTBSY-proof and name the shim in the loop refusal
+- **dist**: stop the shim exec'ing itself, skip non-executables and tighten build checks
+- **build**: run cargo-deny directly in rust-deny and correct the mise pin comments
+- **validation**: prefer the mise-pinned cargo-deny and address review nits
+- **validation**: make the rust recipes find their toolchain and honour the grant first
+- **catalog**: leave editable builds unstamped and clean up the staging dir
+
+### Refactor
+
+- **dist**: make uv a prerequisite and put the self-download behind uv-download
+
+### Perf
+
+- **dist**: a G1 quiet-host case for warm shim overhead in both channels
+
+## v0.43.0 (2026-12-02)
+
+### BREAKING CHANGE
+
+- Intel macOS is no longer supported.
+
+### Feat
+
+- **plugins**: a stdlib-only beadhive-plugin-sdk package for bh-plugin/1 plugins
+- **plugins**: the Python host side of bh-plugin/1, off by default (bh-icjn2i)
+- **plugins**: record bh-plugin/1 conformance fixtures and settle its three open rules
+- **setup**: drop Intel macOS support — setup check and the setup guide refuse it
+- **plugins**: publish the bh-plugin/1 contract in wire release 2.39.0
+
+### Fix
+
+- **validation**: make attest-rust fail when it cannot run and honour the grant
+- **plugins**: a provider's own wire error is a typed error, never invalid params
+- **plugins**: classify SDK failures by whether the provider ran, and fence stdin
+- **plugins**: match the home-stop rule to its docs and stop a 120 s test (bh-icjn2i)
+- **plugins**: walk the whole plugin path for symlinks, secure-path style (bh-icjn2i)
+- **plugins**: malformed errors, overflow uid and link holders in the process host (bh-icjn2i)
+- **plugins**: close the remaining review gaps in the process host (bh-icjn2i)
+- **plugins**: harden the process host after review (bh-icjn2i)
+- **plugins**: make bh-plugin/1 full duplex, coalesce credit and refuse an unnamed bytes path
+- **setup**: ignore a stale unsupported-platform cache and point back to setup check
+- **setup**: tell Rosetta users the real remedy and surface the platform at the gate
+- **plugins**: refuse port signatures and defaults the payload generator cannot publish
+
+### Perf
+
+- **plugins**: compose the bh plugin groups only for bh plugin, not for every command
+- **cli**: cache the work leaf inventory per process
+- **cli**: run every bh work leaf on a work-only command tree
+- **config**: import the HQ document validator on first validation
+
 ## v0.42.6 (2026-12-01)
 
 ### Fix

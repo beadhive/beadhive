@@ -95,6 +95,9 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_workspace_native_gate.py",
     ),
     "beadhive-beads-client": (
+        "tests/harness/bd_serve.py",  # the conformance bd_hive's disposable bd serve (bh-1q9kbi)
+        "tests/test_bd_session_reads.py",
+        "tests/test_bd_session_reads_real_service.py",
         "tests/test_beads_routing.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_dispatch_state.py",
@@ -105,6 +108,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_work_queue.py",
         "tests/test_work_reads.py",
         "tests/test_work_review_shell.py",
+        "tests/test_work_review_route.py",
     ),
     "beadhive-core": (
         "tests/test_beads_routing.py",
@@ -116,6 +120,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_work_queue.py",
         "tests/test_work_reads.py",
         "tests/test_work_review_shell.py",
+        "tests/test_work_review_route.py",
     ),
     # Root tests that compose the HQ storage port (bh-wnhkn scaffold; bh-xxkf7.7 registration).
     "beadhive-hq-storage": (
@@ -160,16 +165,33 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/unit/modules/work/test_impact_pants.py",
         "tests/unit/modules/work/test_impact_plugin_backends.py",
     ),
+    # The stdlib-only plugin SDK (bh-yogyfo): the wire codec the product host shares, the port
+    # description and the plugin server, held to the recorded fixtures through the real host.
+    "beadhive-plugin-sdk": (
+        # A fixture module, not a test: it imports this package, so root composition
+        # requires every direct importer to be registered.
+        "tests/fixtures/plugin_sdk/worktree_native_plugin.py",
+        "tests/test_check_declared_dependencies.py",
+        "tests/test_plugin_conformance.py",
+        "tests/test_plugin_process_host.py",
+        "tests/test_plugin_sdk_host.py",
+        "tests/test_plugin_wire_schemas.py",
+    ),
     "beadhive-plugins": (
         "tests/test_build_verify_surfaces.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_github_projection.py",
+        "tests/test_plugin_conformance.py",
+        "tests/test_plugin_process_host.py",
+        "tests/test_plugin_sdk_host.py",
+        "tests/test_plugin_wire_schemas.py",
         "tests/test_plugins.py",
         "tests/test_two_store_e2e_int.py",
     ),
     # Root tests that adapt today's host slots to the validation broker port (bh-uljpc), select
     # the broker engine (bh-qrixp), resolve per-key reservations (bh-9oc32), set up a run
-    # inside its execution root (bh-mf1o4) and run a gate's keys side by side (bh-qhrl6).
+    # inside its execution root (bh-mf1o4) and run a gate's keys side by side (bh-qhrl6), submit's
+    # included (bh-dub6mf).
     # The GitHub tracker adapter plugin (bh-h8kab, bh-51fdo): the real built-in manifest, the lazy
     # provider row and the known-adapter table against the packaged manifest.
     "beadhive-tracker-github": (
@@ -188,9 +210,17 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_validation_run_root.py",
         "tests/test_validation_side_by_side.py",
         "tests/test_validation_side_by_side_gate.py",
+        "tests/test_validation_submit_side_by_side.py",
     ),
     "beadhive-worktrees": (
+        # A fixture module, not a test: it imports this package, so root composition
+        # requires every direct importer to be registered.
+        "tests/fixtures/plugin_sdk/worktree_native_plugin.py",
         "tests/test_check_declared_dependencies.py",
+        "tests/test_plugin_conformance.py",
+        "tests/test_plugin_process_host.py",
+        "tests/test_plugin_sdk_host.py",
+        "tests/test_plugin_wire_schemas.py",
         "tests/test_retire.py",
         "tests/test_worktree.py",
         "tests/test_worktree_inventory_boundaries.py",
@@ -248,6 +278,10 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_backfill_verdicts_cli.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_complexity_backfill.py",
+        # The wire 2.39.0 bh-plugin/1 payload artifacts promote its evidence and judge schemas.
+        "tests/test_plugin_conformance.py",
+        "tests/test_plugin_process_host.py",
+        "tests/test_plugin_wire_schemas.py",
     ),
     # The XTDB loader library (dev/CI group only): root reaches it only through the opt-in plugin
     # (bh-qjrj9), so its root closure is the plugin's store CLI and the real-XTDB load.

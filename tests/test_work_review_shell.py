@@ -18,9 +18,9 @@ import pytest
 from typer.testing import CliRunner
 
 import beadhive_core as core
-from beadhive import bd, cli, work, work_review
+from beadhive import bd, cli, config_store, work, work_review
 from beadhive_beads_client import BeadsSession, ExpectedContext, RemoteEndpoint
-from test_work import hive
+from test_work import CONFIG_YAML, hive
 
 __all__ = ["hive"]
 
@@ -100,6 +100,10 @@ def test_approve_without_a_running_service_names_the_start_command(hive, recorde
         json.dumps({"dolt_mode": "server", "dolt_database": "mr", "project_id": "p"})
     )
     runner = recorded()
+    # The default route: the suite's FakeBd-backed config opts into the bd route, which would
+    # select it instead of failing closed (bh-vx6qni.6).
+    hive.cfg_path.write_text(CONFIG_YAML.replace("api+cli-fallback", "api"))
+    config_store.clear_load_cache()
 
     result = CliRunner().invoke(
         cli.app, ["work", "approve", BEAD, "--as", "rev/bob", "--hive", "myrepo"]
@@ -108,6 +112,7 @@ def test_approve_without_a_running_service_names_the_start_command(hive, recorde
     assert result.exit_code == 1
     assert "✗ Beads service unavailable:" in result.stderr
     assert "bh host beads start --hive" in result.stderr
+    assert "work.beads.route is 'api'" in result.stderr
     assert runner.calls == []
 
 

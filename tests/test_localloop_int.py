@@ -25,15 +25,17 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
-from beadhive import beads_routing, localloop
+from beadhive import beads_routing, dispatch_state, localloop
 from beadhive.run import run
 from beadhive.state import CAUSE_RUN_BLOCKED, CAUSE_RUN_CANCELLED, DISPATCH_DIM
-from harness.beads import bd, bd_json, init_embedded, skip_if_no_bd
+from harness.beads import bd, bd_json, skip_if_no_bd
 from harness.readiness import ReadyFifo
+from harness.server_store import init_server, server_template, stores
 
 pytestmark = [pytest.mark.integration, skip_if_no_bd]
 
@@ -49,9 +51,10 @@ STUB_SEAT = Path(__file__).parent / "fixtures" / "stub_seat.py"
 
 @pytest.fixture(autouse=True)
 def _bd_cli_fallback_route(monkeypatch):
-    """These hives are unregistered embedded-Dolt stores with no Beads service: opt into the bd
-    CLI route exactly as a hive would with ``work.beads.route: api+cli-fallback`` (bh-m36pc); the
-    default ``api`` route fails closed."""
+    """These hives are unregistered stores the product cannot resolve a Beads service for: opt
+    into the bd CLI route exactly as a hive would with ``work.beads.route: api+cli-fallback``
+    (bh-m36pc); the default ``api`` route fails closed. ``make_hive`` hands the dispatch reads the
+    store's own service through the session seam instead (bh-9u3pu8)."""
     monkeypatch.setattr(
         beads_routing, "configured_route", lambda *_a, **_k: beads_routing.ROUTE_API_CLI_FALLBACK
     )
@@ -68,14 +71,18 @@ def async_test(fn):
 # ---- a real scratch hive ----------------------------------------------------------------------
 
 
-def _hive(path: Path, prefix: str) -> Path:
-    """A real git clone + a real embedded-`bd` store, with a root commit.
+#: Every scratch hive is a copy of ONE run-wide template (bh-9u3pu8): the bead ids differ per
+#: test only by store, never by prefix, and no assertion here depends on a prefix.
+_PREFIX = "ll"
+
+
+def _build_hive(path: Path) -> None:
+    """A real git clone + a real server-mode `bd` store (``bd init --server``), with a root commit.
 
     The commit is not decoration: `git worktree add` needs something to fork from, and
     :func:`_worktree` below provisions one PER BEAD because the loop refuses to spawn a
     `developer` seat whose workspace is the main clone (see `_claimer`).
     """
-    path.mkdir(parents=True, exist_ok=True)
     run(["git", "init", "-q", "-b", "main"], cwd=str(path), check=True, capture=True)
     for key, value in (("user.name", "int test"), ("user.email", "int@example.invalid")):
         run(["git", "config", key, value], cwd=str(path), check=True, capture=True)
@@ -85,8 +92,31 @@ def _hive(path: Path, prefix: str) -> Path:
         check=True,
         capture=True,
     )
-    init_embedded(path, prefix)
-    return path
+    init_server(path, _PREFIX)
+
+
+@pytest.fixture
+def make_hive(tmp_path_factory, tmp_path: Path, monkeypatch) -> Iterator[Callable[..., Path]]:
+    """``make_hive(path, api=True)``: a fresh copy of the sealed template at ``path``, with its own
+    ``dolt sql-server`` (stopped by pid at teardown).
+
+    The loop's ``bd`` calls inherit the test's environment, so its sandbox port is pinned to the
+    store's own server. With ``api`` the loop's dispatch reads (molecule progress, swarm members,
+    the ready poll, event rows, local-loop state) take the Beads API route over the store's own
+    disposable ``bd serve``, through the product's session seam
+    (``dispatch_state.session_factory``); without it they take the CLI-compatibility route of the
+    local no-server tier."""
+    template = server_template(tmp_path_factory, "localloop-hive", _build_hive)
+    with stores(tmp_path) as held:
+
+        def make(path: Path, *, api: bool = True) -> Path:
+            store = held.copy_to(template, path)
+            store.pin_ambient_port(monkeypatch)
+            if api:
+                monkeypatch.setattr(dispatch_state, "session_factory", store.session_factory())
+            return store.path
+
+        yield make
 
 
 def _worktree(main: Path, bead: str) -> str:
@@ -209,11 +239,11 @@ def _loop(main: Path, epic: str, *, actor="dev/int", briefs=None, **kw):
 
 
 @async_test
-async def test_an_open_human_gate_keeps_its_bead_out_of_the_ready_set(tmp_path):
+async def test_an_open_human_gate_keeps_its_bead_out_of_the_ready_set(tmp_path, make_hive):
     """`bd gate check` runs at the head of every pass and never resolves a human gate, so the
     bead behind it is never ready and never spawned. The runtime cannot advance a decision a
     person owes — and the person needs no runtime running to give it."""
-    main = _hive(tmp_path / "hive", "hg")
+    main = make_hive(tmp_path / "hive")
     epic, (gated,) = _seed(main, ["behind a human gate"])
     bd(
         "gate",
@@ -254,7 +284,9 @@ async def test_an_open_human_gate_keeps_its_bead_out_of_the_ready_set(tmp_path):
 
 
 @async_test
-async def test_restart_mid_molecule_neither_double_claims_nor_leaves_a_seat_spending(tmp_path):
+async def test_restart_mid_molecule_neither_double_claims_nor_leaves_a_seat_spending(
+    tmp_path, make_hive
+):
     """The headline durability property, driven end to end.
 
     Loop A claims a bead and spawns a (hanging) seat, then DISAPPEARS the way a `kill -9` leaves
@@ -262,7 +294,7 @@ async def test_restart_mid_molecule_neither_double_claims_nor_leaves_a_seat_spen
     starts against the same hive and must (1) not claim that bead a second time, (2) reap the
     orphaned seat rather than leave it spending, and (3) still drive the molecule to completion.
     """
-    main = _hive(tmp_path / "hive", "rs")
+    main = make_hive(tmp_path / "hive")
     epic, (first, second) = _seed(main, ["the one in flight when the loop dies", "the next one"])
 
     loop_a = _loop(main, epic, briefs={first: "STUB_HANG=true"})
@@ -316,10 +348,13 @@ async def test_restart_mid_molecule_neither_double_claims_nor_leaves_a_seat_spen
 
 
 @async_test
-async def test_a_fresh_loop_re_derives_the_same_world_from_bd(tmp_path):
+async def test_a_fresh_loop_re_derives_the_same_world_from_bd(tmp_path, make_hive):
     """Restart is a no-op *by construction*: two loops that never met must see the same molecule,
-    because the whole decision input comes from `bd` and nothing is cached or persisted."""
-    main = _hive(tmp_path / "hive", "rd")
+    because the whole decision input comes from `bd` and nothing is cached or persisted.
+
+    On the CLI-compatibility route (the local no-server tier, which must keep working): the other
+    loop tests read over the Beads API."""
+    main = make_hive(tmp_path / "hive", api=False)
     epic, ids = _seed(main, ["one", "two", "three"])
     bd("close", ids[0], "--reason", "already done", cwd=main, capture=True)
 
@@ -334,10 +369,10 @@ async def test_a_fresh_loop_re_derives_the_same_world_from_bd(tmp_path):
 
 
 @async_test
-async def test_cancelling_releases_the_claim_without_waiting_out_the_lease_ttl(tmp_path):
+async def test_cancelling_releases_the_claim_without_waiting_out_the_lease_ttl(tmp_path, make_hive):
     """The lease TTL is 5 minutes and `bd reclaim` is the only recovery for a holder that DIED.
     A run this loop stopped on purpose must be re-dispatchable on the very next pass instead."""
-    main = _hive(tmp_path / "hive", "cr")
+    main = make_hive(tmp_path / "hive")
     epic, (bead,) = _seed(main, ["a hanging seat"])
 
     loop = _loop(main, epic, briefs={bead: "STUB_HANG=true"})
@@ -355,11 +390,11 @@ async def test_cancelling_releases_the_claim_without_waiting_out_the_lease_ttl(t
 
 
 @async_test
-async def test_a_failure_cause_is_a_real_event_bead_and_a_label(tmp_path):
+async def test_a_failure_cause_is_a_real_event_bead_and_a_label(tmp_path, make_hive):
     """`bd set-state` atomically writes BOTH: an event bead (the source of truth, from which
     retry counts are DERIVED) and a `dispatch:<value>` label (the fast-lookup cache). Asserted
     against real bd because the two-writes-in-one behavior is bd's, not ours."""
-    main = _hive(tmp_path / "hive", "fc")
+    main = make_hive(tmp_path / "hive")
     epic, (bead,) = _seed(main, ["a bead the seat reports blocked"])
 
     loop = _loop(main, epic, briefs={bead: "STUB_STATUS=blocked"})
@@ -394,11 +429,11 @@ def _snapshot(main: Path) -> list[dict]:
 
 
 @async_test
-async def test_a_dry_pass_over_a_seeded_hive_mutates_nothing(tmp_path):
+async def test_a_dry_pass_over_a_seeded_hive_mutates_nothing(tmp_path, make_hive):
     """THE HARD REQUIREMENT. A decide-only pass over a seeded scratch hive produces a REAL
     decision (a bead really would be dispatched) and provably changes NOTHING — bead count and
     every bead's full state byte-identical before and after, not just "no exception"."""
-    main = _hive(tmp_path / "hive", "dr")
+    main = make_hive(tmp_path / "hive")
     epic, (bead,) = _seed(main, ["would be dispatched"])
 
     before = _snapshot(main)
@@ -420,7 +455,7 @@ async def test_a_dry_pass_over_a_seeded_hive_mutates_nothing(tmp_path):
 
 
 @async_test
-async def test_a_dry_pass_proves_the_never_act_guard_rather_than_assuming_it(tmp_path):
+async def test_a_dry_pass_proves_the_never_act_guard_rather_than_assuming_it(tmp_path, make_hive):
     """Deliberately make a dry pass attempt a write, and confirm the guard actually catches it
     (bh-bwcxx's lesson: a guard nobody has watched fail is not evidence). `_act` is the ONE call
     site that claims/provisions/spawns/writes; invoking it directly against a `dry_run=True`
@@ -428,7 +463,7 @@ async def test_a_dry_pass_proves_the_never_act_guard_rather_than_assuming_it(tmp
     landing the write, and the hive must be provably untouched afterward."""
     from beadhive import work_next
 
-    main = _hive(tmp_path / "hive", "gd")
+    main = make_hive(tmp_path / "hive")
     epic, (bead,) = _seed(main, ["would be dispatched"])
     before = _snapshot(main)
 
@@ -555,10 +590,12 @@ def test_a_missing_ps_binary_is_named_not_left_to_an_exception_group(monkeypatch
 
 
 @async_test
-async def test_a_missing_seat_program_leaves_the_bead_unclaimed_in_a_real_store(tmp_path):
+async def test_a_missing_seat_program_leaves_the_bead_unclaimed_in_a_real_store(
+    tmp_path, make_hive
+):
     """GitHub issue 39 against real `bd`: with no `bh-developer` on the seat's PATH the pass
     halts before `bd update --claim`, so the bead is still open, unassigned and unclaimed."""
-    main = _hive(tmp_path / "hive", "sp")
+    main = make_hive(tmp_path / "hive")
     epic, (bead,) = _seed(main, ["needs a developer seat"])
     before = _row(bead, main)
     empty = tmp_path / "no-seats"

@@ -25,6 +25,7 @@ members = [
     "beadhive-hq-storage-dolt",
     "beadhive-package-template",
     "beadhive-pants",
+    "beadhive-plugin-sdk",
     "beadhive-plugins",
     "beadhive-tracker-github",
     "beadhive-validation-broker",
@@ -153,7 +154,7 @@ wheels = [
 
 [[package]]
 name = "beadhive"
-version = "0.42.6"
+version = "0.46.1"
 source = { editable = "." }
 dependencies = [
     { name = "attrs" },
@@ -239,6 +240,7 @@ pants = [
     { name = "beadhive-pants" },
 ]
 plugins = [
+    { name = "beadhive-plugin-sdk" },
     { name = "beadhive-plugins" },
 ]
 validation-broker = [
@@ -315,7 +317,10 @@ hq-storage = [
     { name = "beadhive-hq-storage-dolt", editable = "packages/beadhive-hq-storage-dolt" },
 ]
 pants = [{ name = "beadhive-pants", editable = "packages/beadhive-pants" }]
-plugins = [{ name = "beadhive-plugins", editable = "packages/beadhive-plugins" }]
+plugins = [
+    { name = "beadhive-plugin-sdk", editable = "packages/beadhive-plugin-sdk" },
+    { name = "beadhive-plugins", editable = "packages/beadhive-plugins" },
+]
 validation-broker = [{ name = "beadhive-validation-broker", editable = "packages/beadhive-validation-broker" }]
 worktrees = [{ name = "beadhive-worktrees", editable = "packages/beadhive-worktrees" }]
 
@@ -436,6 +441,11 @@ requires-dist = [
     { name = "beadhive", editable = "." },
     { name = "typer", specifier = ">=0.12,<0.30" },
 ]
+
+[[package]]
+name = "beadhive-plugin-sdk"
+version = "0.1.0"
+source = { editable = "packages/beadhive-plugin-sdk" }
 
 [[package]]
 name = "beadhive-plugins"

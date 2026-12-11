@@ -20,6 +20,8 @@ if str(_REPO_ROOT) not in sys.path:
 
 from scripts import check_import_boundaries as boundaries  # noqa: E402
 
+pytestmark = pytest.mark.reads_repo(paths=["src/beadhive/modules/tracker/**"])
+
 _EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 _TRACKER = Path("beadhive/modules/tracker")
 _CONTRACTS = _TRACKER / "contracts/ports.py"

@@ -35,6 +35,7 @@ brief → claim → (work in worktree) → show → refine → check → submit 
 | `bh work bounce <id> -m "<reason>"` | **Reviewer.** Send a submitted bead back for changes: resolve every open review gate (no orphan left blocking a later merge) then set `review:changes-requested`. With no open gate it warns and still records the bounce. Points the developer at `resume`. |
 | `bh work resume <id> [--as …]` | After review returns `changes-requested`: re-attach a fresh worktree on the bead branch, print the feedback, re-assert the claim (GCs any review gate a raw bounce left open). Address it and `submit` again. |
 | `bh work abandon <id> [--rm]` | Atomically release your claim, or reclaim an expired foreign lease as an operator, then **re-read the bead to prove it**. `--rm` removes an already released worktree; it refuses before changing a held claim. A ✓ means the bead is open and unassigned. |
+| `bh work close <id> [--reason R] [--await-sync] [--await-timeout S]` | Close a bead. A local write: with `hive.sync.auto_push` on, the host daemon publishes it on its next flush. `--await-sync` asks the daemon for a flush now and waits (default 600 s) for the push that started after the close; with no auto-push it pushes synchronously instead. With `close` in `hive.sync.durable_verbs` it always pushes synchronously, as `submit` and `finish` do ([CONFIGURATION](CONFIGURATION.md), `hive.sync`). |
 | `bh work land <id>` | **PR-governed hives only** (`work.landing: pr`, or `review_gate: gh:pr`): complete a `pr-pending` landing once GitHub reports the PR MERGED — resolve the `gh:pr` gate, close the bead/epic with the squash-proof close_reason. See [PR-governed landing](#pr-governed-landing--worklanding-pr). |
 
 Abandon uses the explicit `BH_DEV` identity before configuration defaults; for example,
@@ -349,7 +350,13 @@ work:
   landing: local                 # how merge/finish land on the SHARED integration branch:
                                  # local (--no-ff merge, default) | pr (push + GitHub PR;
                                  # PR-only-main repos — see "PR-governed landing" below)
-  push_remote: origin            # remote branch pushes target (submit's gh:* publish + landing: pr)
+  push_remote: origin            # remote branch pushes target (submit's gh:* publish + landing: pr);
+                                 # also the remote a shared land fetches from and pushes to
+                                 # (never `upstream` there)
+  integration:
+    mode: local                  # local (default) | shared: opt-in multi-writer landing, honoured
+                                 # only under the `open` write policy (see "Multi-writer hives")
+    max_retries: 3               # shared land: retries after a lost push race
   state_push: sync               # sync | background: where assign/submit push bead state.
                                  # background commits inline and pushes in a detached child;
                                  # for single-host or forwarded hives: other hosts may see an
@@ -425,12 +432,18 @@ parent's `BH_*`, `GIT_*` and ssh-agent variables (never a stale `BH_GRANT_*` or
 `BH_VALIDATION_LEASE`), and records its own run and ledger verdict under the same `cmd_hash` as a
 sequential run. The **failure policy** is that the group finishes: a red key does not cancel its
 siblings, every key gets a verdict, and the gate's aggregate (and with it the boundary's rollback or
-bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` still stops further keys
-from starting (running keys finish). A key the engine cannot run (it can never fit the budget, the
-engine errors, or setup fails) runs afterwards on today's sequential slots path, with a warning. The
-gate reports each key's wall time and the group wall. `just check-all-native` does the same with its
-`attest-*` recipes when `BH_VALIDATION_BROKER_ENGINE` names the local engine (a clean-checkout
-validation exports it when config selects `local`). Under `engine: slots` nothing of this runs.
+bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
+`work.validate.fail_fast: "on"`, a quoted string like `precheck`; see `docs/ATTEST-KEYS.md`,
+full-gate phases `molecule`, `merge-main`, `push-main` and `postland` included) still stops
+further keys from starting (running keys finish). A key the engine cannot run (it can never fit
+the budget, the engine errors, or setup fails) runs afterwards on today's sequential slots path,
+with a warning. The gate reports each key's wall time, the group wall and the sum of key walls.
+Every lifecycle gate runs its keys this way: `check`, `submit` (bh-dub6mf; it used to run them one
+after another, paying their sum), `review --run`, `merge`, `finish`, post-land and the push hook.
+`just check-all-native`
+does the same with its `attest-*` recipes when `BH_VALIDATION_BROKER_ENGINE` names the local
+engine (a clean-checkout validation exports it when config selects `local`). Under `engine: slots`
+nothing of this runs.
 
 `work.validation_broker.roots` (bh-mf1o4, local engine only, empty by default) names the
 **execution roots** the local engine may place key runs on: each an existing absolute directory
@@ -553,6 +566,22 @@ until they pass is exactly how a flaky suite is laundered into green, so
 
 So tier 2 saves the gate exactly nothing. It buys a developer seconds instead of minutes, and it
 produces the retry history that makes flakes visible for the first time.
+
+### Post-fix developer check — `BH_CHECK_POST_FIX=1`
+
+After a red full `bh work check`, `BH_CHECK_POST_FIX=1 bh work check <id>` re-runs only the
+cases the latest full-red check for that bead and branch reported failing, through
+`work.validate_subset`, on the edited (committed) tree. It is **opt-in** and per invocation; it
+needs `work.validate_subset` set.
+
+- A pass exits **3**, deliberately non-zero: it is a partial developer signal, **never a
+  verdict**. Nothing is recorded green, so `submit`, `merge`, `finish` and attest still require
+  the full check. A still-failing subset exits with its own code.
+- Exporting the variable persistently (shell profile, session env) makes **every** `check`
+  partial and exit 3 on a pass; set it only on the command line you mean.
+- When the prior evidence is missing, mismatched, for another tree/bead/branch, or the
+  validation command changed since the failing run, bh prints the reason and runs the ordinary
+  full check instead.
 
 ## The always-run set — `work.always_run`
 
@@ -1144,6 +1173,29 @@ upstream into the container by hand: the lifecycle writes and validates the cano
 bubble. A hand-made refresh is rejected by the next lifecycle operation that touches the
 container, including child dispatch, a single-child merge, or a batch merge.
 
+To refresh the container without dispatching a child, run the same lifecycle refresh directly:
+
+```bash
+bh work refresh <epic> --as disp/<name>
+```
+
+It takes the same guards as `start` (an open, `kickoff=approved` epic and a dispatcher seat),
+refuses a container that already carries a hand-made refresh, and writes the same canonical
+`chore(merge): refresh wt/bead/epic/<epic> from <upstream>` bubble. A container already current
+through its own refresh history is a no-op.
+
+If the lifecycle refresh conflicts, `assign` / `claim` warn, abort the merge, and leave the
+container stale; dispatch continues from the stale base. `bh work refresh` instead refuses
+(non-zero exit), aborts the merge, leaves the seat clean, and lists the conflicted paths. Either
+way, resolve the conflict in a reviewed child that absorbs the integration base, regenerating
+generated files with their scripts rather than hand-editing them. That child's absorb merge is not
+a refresh: until the container records one, `bh work submit` / `bh work finish` of the epic refuse
+with "first-parent spine leaves the review range" and name the next step. Run
+`bh work refresh <epic>` once the child has landed. If the base has moved past the tip the child
+absorbed, it merges as usual. If the container already contains the base tip through that child's
+merge, it records the canonical refresh bubble directly: first parent the current container tip,
+second parent the base tip, and the container's own tree, so it adds no content.
+
 `bh work merge <bead>` lands each bead into `wt/bead/epic/<epic>` (not `main`). When all beads are
 merged, the dispatcher runs the wrap-up verb:
 
@@ -1255,6 +1307,34 @@ leaving `push-main` unset simply keeps today's behaviour.
 runs the full gate (~371s here) inside the push, holding a connection git opened before the hook
 started — so push `main` with `just push` (`scripts/push-main.sh`), which sets
 `ServerAliveInterval` and verifies the remote actually moved (bh-53o8f).
+
+## Multi-writer hives — `work.integration.mode: shared` {#multi-writer}
+
+A hive that opts in (`hive.write_policy: open` plus `work.integration.mode: shared`, both off by
+default) lets every eligible frame run `submit`, `merge` and `finish`, not only the writer. The
+operator guide, the accepted risk and the rollout runbook are in
+[MULTI-WRITER.md](MULTI-WRITER.md); the key reference is
+[`work.integration.mode`](CONFIGURATION.md#work-integration-mode). What changes in this document's
+verbs while the mode is active:
+
+- **Worktrees** (`claim`, `assign`, `resume`, container refresh) fork from a freshly fetched
+  `<push_remote>/<integration_branch>`; a failed fetch refuses.
+- **`merge` and `finish`** land by fetch, `--no-ff` merge onto the fetched tip, the configured
+  validation, a secret scan, then a `--force-with-lease` push; a lost race refetches and retries up
+  to `work.integration.max_retries` (default `3`), and a textual conflict bounces the bead. The bead
+  closes only after the push lands ([the shared land](CONFIGURATION.md#work-integration-shared-land)).
+- **`finish`** asks the `publish` capability like `merge --molecule`; **`check`** asks none.
+- **Measuring verbs** (`submit`'s history budget, `show`, `refine`, the claim preview) measure
+  against `<push_remote>/<integration_branch>`, not the local branch.
+- **`claim`** warns when another frame's in-progress claim shares a module with this bead's
+  `path:` / `component:` labels (never a refusal), and a double claim found by the writer's
+  frame-ref merge is reported on the bead and counted by `bh doctor`. Label every bead so the
+  warning can see it.
+- **Review state** off the writer is a `review:*` label swap plus a comment event, and review
+  gates carry hash ids.
+
+The accepted risk is merge conflicts and double claims; see
+[the accepted risk](MULTI-WRITER.md#the-accepted-risk) for what the gates catch and the known gaps.
 
 ## PR-governed landing — `work.landing: pr`
 

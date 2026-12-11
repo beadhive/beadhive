@@ -40,6 +40,42 @@ symbols = 0
     return path
 
 
+def _write_root_manifest(
+    root: Path,
+    *,
+    public_facades: tuple[str, ...] = (),
+    composition_boundaries: tuple[str, ...] = (),
+    legacy_implementations: tuple[str, ...] = (),
+) -> Path:
+    classes = [("package_metadata", ("src/beadhive/__init__.py",))]
+    classes.extend(
+        (role, paths)
+        for role, paths in (
+            ("public_facade", public_facades),
+            ("composition_boundary", composition_boundaries),
+            ("legacy_implementation", legacy_implementations),
+        )
+        if paths
+    )
+    rows = ["format_version = 1", ""]
+    for role, paths in classes:
+        rows.extend(
+            [
+                "[[root_class]]",
+                f'role = "{role}"',
+                'owner = "fixture owner"',
+                'rationale = "fixture classification"',
+                "paths = [",
+                *(f'  "{path}",' for path in paths),
+                "]",
+                "",
+            ]
+        )
+    path = root / "root-ownership.toml"
+    path.write_text("\n".join(rows), encoding="utf-8")
+    return path
+
+
 def _boundary_exception(*, omit: str = "", **overrides: str) -> str:
     fields = {
         "id": "application-cli-app",
@@ -65,6 +101,28 @@ def _boundary_exception(*, omit: str = "", **overrides: str) -> str:
         'docs = "fixture", external = "none" }'
     )
     return "\n".join(lines)
+
+
+def _facade(*, facade_path: str) -> str:
+    return f"""
+[[facade]]
+id = "fixture-facade"
+status = "active"
+facade_path = "{facade_path}"
+preserved_symbols = ["public_api"]
+target_owner_package = "modules/orders"
+successor = "bh-inqwc"
+reason = "test fixture facade"
+consumer_inventory.production = "fixture"
+consumer_inventory.tests = "fixture"
+consumer_inventory.docs = "fixture"
+consumer_inventory.external = "none"
+executable_test = "tests/test_import_boundaries.py"
+test_closure = "focused"
+introduced_commit = "fixture-introduction"
+last_verified_commit = "fixture-verification"
+expiry_trigger = "remove after the fixture consumer inventory reaches zero"
+"""
 
 
 def test_allowed_application_imports_its_domain_without_executing_source(tmp_path: Path) -> None:
@@ -243,6 +301,81 @@ def test_empty_ownership_or_expiry_metadata_is_rejected(tmp_path: Path, field: s
     assert any(f"{field} must be a non-empty string" in error for error in result.errors)
 
 
+def test_registered_root_facade_is_allowed_without_importing_source(tmp_path: Path) -> None:
+    source_root = tmp_path / "src"
+    _write_source(tmp_path, "beadhive/__init__.py")
+    _write_source(
+        tmp_path,
+        "beadhive/orders.py",
+        "public_api = object()\nraise RuntimeError('the root guard imported production source')\n",
+    )
+    facade_path = "src/beadhive/orders.py"
+
+    result = boundaries.check(
+        source_root,
+        _write_ledger(tmp_path, _facade(facade_path=facade_path)),
+        _write_root_manifest(tmp_path, public_facades=(facade_path,)),
+    )
+
+    assert result.errors == ()
+
+
+def test_documented_root_composition_boundary_is_allowed(tmp_path: Path) -> None:
+    source_root = tmp_path / "src"
+    _write_source(tmp_path, "beadhive/__init__.py")
+    _write_source(
+        tmp_path,
+        "beadhive/process_root.py",
+        "def main() -> int:\n    return 0\n",
+    )
+
+    result = boundaries.check(
+        source_root,
+        _write_ledger(tmp_path),
+        _write_root_manifest(
+            tmp_path,
+            composition_boundaries=("src/beadhive/process_root.py",),
+        ),
+    )
+
+    assert result.errors == ()
+
+
+def test_unowned_root_implementation_is_rejected(tmp_path: Path) -> None:
+    source_root = tmp_path / "src"
+    _write_source(tmp_path, "beadhive/__init__.py")
+    _write_source(tmp_path, "beadhive/unowned.py", "def behavior() -> None: ...\n")
+
+    result = boundaries.check(
+        source_root,
+        _write_ledger(tmp_path),
+        _write_root_manifest(tmp_path),
+    )
+
+    assert len(result.errors) == 1
+    message = result.errors[0]
+    assert message.startswith("unowned package-root implementation: src/beadhive/unowned.py;")
+    assert "add 'src/beadhive/unowned.py' to a [[root_class]] paths list" in message
+    assert "root-ownership.toml" in message
+
+
+def test_root_facade_classification_requires_active_ledger_record(tmp_path: Path) -> None:
+    source_root = tmp_path / "src"
+    _write_source(tmp_path, "beadhive/__init__.py")
+    _write_source(tmp_path, "beadhive/unregistered_facade.py", "public_api = object()\n")
+    facade_path = "src/beadhive/unregistered_facade.py"
+
+    result = boundaries.check(
+        source_root,
+        _write_ledger(tmp_path),
+        _write_root_manifest(tmp_path, public_facades=(facade_path,)),
+    )
+
+    assert result.errors == (
+        f"root public facade is not active in exception ledger: {facade_path}",
+    )
+
+
 def test_domain_import_of_opentelemetry_sdk_fails(tmp_path: Path) -> None:
     source_root = tmp_path / "src"
     _write_source(
@@ -259,6 +392,7 @@ def test_domain_import_of_opentelemetry_sdk_fails(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_real_opentelemetry_imports_are_confined_to_adapter_and_composition_owners() -> None:
     _modules, edges, _dynamic = boundaries.collect_imports(_REPO_ROOT / "src")
     opentelemetry_edges = tuple(
@@ -286,6 +420,7 @@ def test_real_opentelemetry_imports_are_confined_to_adapter_and_composition_owne
     ]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_worktree_routes_do_not_pull_bd_cli_into_the_legacy_cycle() -> None:
     modules, edges, _dynamic = boundaries.collect_imports(_REPO_ROOT / "src")
     components, _cyclic = boundaries._cyclic_edges(modules, edges)

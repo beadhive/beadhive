@@ -14,4 +14,8 @@ BEADHIVE_COMPATIBILITY_VERSION = "0.15.1"
 #: The plugin-kernel version manifests are checked against (``compatibility.plugin_kernel``).
 PLUGIN_KERNEL_VERSION = "1.0.0"
 
-__all__ = ["BEADHIVE_COMPATIBILITY_VERSION", "PLUGIN_KERNEL_VERSION"]
+#: The wire release a host speaks bh-plugin/1 against (``initialize`` ``host.wire_release``). It
+#: is the latest published release's version, held equal by ``tests/test_plugin_process_host.py``.
+PLUGIN_WIRE_RELEASE = "2.44.0"
+
+__all__ = ["BEADHIVE_COMPATIBILITY_VERSION", "PLUGIN_KERNEL_VERSION", "PLUGIN_WIRE_RELEASE"]

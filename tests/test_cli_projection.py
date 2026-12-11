@@ -102,8 +102,11 @@ def test_assembled_tree_is_entirely_catalog_derived_and_idempotent() -> None:
     # `work validation reindex` (bh-0qazu, wire 2.26.0), then `work delivery sweep` (bh-qwv0t),
     # then `backfill decide` and `backfill view decisions` (bh-2sicb, wire 2.30.0), then
     # `host release-check` (bh-vw6x2, wire 2.37.0), then `hq publish-registration`
-    # (bh-8nla1l, wire 2.38.0)
-    assert len(declarations) == 311
+    # (bh-8nla1l, wire 2.38.0), then the six `host runtime` verbs (bh-vukgy5), then
+    # `work close`, `hq why` and `hive frames` (bh-sfp9o, wire 2.42.0), then
+    # `host runtime launcher-restore` (bh-luz16s) and `host runtime adopt` and `unadopt`
+    # (bh-2x5kma, wire 2.43.0), then `work refresh` (bh-d7bncq, wire 2.44.0)
+    assert len(declarations) == 324
     assert {
         "hq.beadyard",
         "hq.beadyard-adopt",
@@ -114,8 +117,8 @@ def test_assembled_tree_is_entirely_catalog_derived_and_idempotent() -> None:
         == "host eligible"
     )
     # + work thread (bh-o9rep), work labels and work triage (bh-v3fe7), work validation (bh-0qazu),
-    # backfill view (bh-cyqgr)
-    assert len(parents) == 47
+    # backfill view (bh-cyqgr), host runtime (bh-vukgy5)
+    assert len(parents) == 48
     assert cli.CLI_PROJECTION.paths == tuple(row.path for row in declarations)
     assert cli.CLI_PROJECTION.operations == tuple(row.operation for row in declarations)
     assert cli.CLI_PROJECTION.parents == tuple(row.path for row in parents)
@@ -178,9 +181,13 @@ def test_generated_projection_preserves_help_and_every_migrated_flag() -> None:
     # groups (bh-v3fe7) only ADD: dropping them leaves the bh-u3a53 digest
     # bfaeb8ba9168088715af40d27a1eb485baad3dcdde692755adf127b6dd9de026. The `validation` group
     # (bh-0qazu) only ADDS: dropping it leaves the bh-ih484 digest
-    # ce6b8883e9e93a4e0faa89c3fd9145eeb410950f6ded1519d20ce1ea6009a5fe.
+    # ce6b8883e9e93a4e0faa89c3fd9145eeb410950f6ded1519d20ce1ea6009a5fe. `work close` (hive.sync,
+    # bh-midl0; merged with main in bh-sfp9o.6) only ADDS: dropping it leaves main's digest
+    # 2fa3806b9bbd73f1ddbaef63a4b3169b794dd6f8636f574f0b5eecefd65ba547. `work refresh`
+    # (bh-d7bncq) only ADDS: dropping it leaves the previous digest
+    # a53ff3ae143a30b6400d82338b25ca0aa2741d1278c5ef9ec7c9915585dd8d90.
     assert _digest(_click_inventory(work.app)) == (
-        "2fa3806b9bbd73f1ddbaef63a4b3169b794dd6f8636f574f0b5eecefd65ba547"
+        "457b0bd6bc29b65222361bfcb322f308a3d53480f03cad47c0426888fc3033af"
     )
     assert _digest(_click_inventory(plan.app)) == (
         "7156c6aeee559e071428f3e3856586da7500742420cbec3286bbf95db4493f19"
@@ -194,8 +201,10 @@ def test_generated_projection_preserves_help_and_every_migrated_flag() -> None:
         # `work backup` (state/work pairing, bh-cqvj6) joins the command list; the intake verbs
         # and the `delivery` / `outbox` groups (bh-73td2) join after it, then `thread` (bh-o9rep),
         # then `needs-info` and `wake` (bh-61xkc), then `investigate` (bh-u3a53), then the
-        # `labels` and `triage` groups (bh-v3fe7), then the `validation` group (bh-0qazu).
-        ("work",): "b06d3c2de7897d8c5b284d054fa8dca18185fcb9331957f8e4bde2157906b084",
+        # `labels` and `triage` groups (bh-v3fe7), then the `validation` group (bh-0qazu), then
+        # `close` (hive.sync, bh-midl0; merged with main in bh-sfp9o.6), then `refresh`
+        # (bh-d7bncq).
+        ("work",): "b565f7a223d873717db14dac2143f327377cc91be0abdaac2fb397e09b5bc886",
         ("plan",): "fbc6d3a66870dbee5175f04e6228acaf4a2c3f80c1e4164649207e5edaf3a0c7",
     }
     for path, digest in expected_help.items():
