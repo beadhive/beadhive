@@ -29,6 +29,8 @@ from beadhive.kernel import operations
 pytestmark = pytest.mark.reads_repo(
     paths=[
         "docs/schemas/wire/**",
+        "scripts/check_wire_schema_compat.py",
+        "scripts/publish_wire_release.py",
     ]
 )
 

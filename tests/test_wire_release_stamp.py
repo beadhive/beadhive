@@ -20,6 +20,8 @@ import pytest
 
 from beadhive import wire_release
 
+pytestmark = pytest.mark.reads_repo(paths=["docs/schemas/wire/index.json"])
+
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = ROOT / "docs" / "schemas" / "wire" / "index.json"
 
@@ -34,7 +36,6 @@ def _hook() -> ModuleType:
     return module
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/index.json"])
 def test_record_reads_latest_from_the_live_index() -> None:
     index = json.loads(INDEX.read_text())
     got = wire_release.record_from_index(INDEX)
@@ -44,7 +45,6 @@ def test_record_reads_latest_from_the_live_index() -> None:
     assert got["deprecated"] is False
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/index.json"])
 def test_record_follows_a_changed_latest(tmp_path: Path) -> None:
     index = json.loads(INDEX.read_text())
     index["releases"].append({"version": "99.0.0", "major": 99, "manifest": "v99.0.0/release.json"})
@@ -54,7 +54,6 @@ def test_record_follows_a_changed_latest(tmp_path: Path) -> None:
     assert wire_release.record_from_index(fake)["wire_release"] == "99.0.0"
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/index.json"])
 def test_source_checkout_falls_back_to_the_index() -> None:
     assert wire_release.record() == wire_release.record_from_index(INDEX)
 
@@ -78,7 +77,6 @@ def _hook_instance(monkeypatch: pytest.MonkeyPatch, target: str = "wheel") -> ob
     return object.__new__(hook_cls)
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/index.json"])
 def test_build_hook_stamps_the_wheel_and_cleans_up(monkeypatch: pytest.MonkeyPatch) -> None:
     hook = _hook_instance(monkeypatch)
     build_data: dict = {"force_include": {}}
@@ -125,7 +123,6 @@ def test_record_names_a_latest_missing_from_releases(tmp_path: Path) -> None:
         wire_release.record_from_index(fake)
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/index.json"])
 def test_module_path_prints_one_json_object() -> None:
     out = subprocess.run(
         [sys.executable, "-m", "beadhive.wire_release"],
