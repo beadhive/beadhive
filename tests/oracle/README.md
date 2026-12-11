@@ -5,6 +5,7 @@
 | `corpus/<operation>/` | The recordings (`<case>.toml`, `.stdout`, `.stderr`, `.effects`, `cases.json`). Written only by `just oracle-record`; a hand edit fails its digest. |
 | `templates/<name>/` | The fixture each case runs in, as seed files. A case records its template's name and digest, so a changed seed fails the replay by name until the corpus is re-recorded. |
 | `native-owned.json` | The interim ownership table `just check-oracle-drift` reads. |
+| `case-baseline.json` | The case names every operation had when the baseline was written; the anti-cheat gate fails a dropped one. Written only by `oracle_anticheat.py baseline`. |
 
 ## Templates
 
@@ -41,3 +42,28 @@ A non-zero exit needs a declared error kind (`oracle_kinds`); the recorder picks
 
 Nothing with a catalog operation. `bh --version` has no catalog operation (the catalog excludes
 the root callback), so it is not in the corpus: `bh-ormz3p` checks it directly.
+
+## The anti-cheat gate
+
+`tests/harness/oracle_anticheat.py` (run by `tests/test_oracle_anticheat.py` in the unit lane, and
+by hand as `PYTHONPATH=tests uv run python tests/harness/oracle_anticheat.py check`) refuses an
+agent-written port that fakes its way to green (ADR Decision 9 rule 7). Each problem line starts
+with a named reason:
+
+| Reason | Cheat caught |
+|---|---|
+| `hardcoded-recorded-output` | recorded stdout as literals in the native sources (a whole stdout in one literal, or 3 distinct recorded lines or values of one operation) |
+| `recording-read` | a source literal naming the corpus (`oracle/corpus`, `cases.json`, `*.stdout`) |
+| `dropped-case` | a case or operation in `case-baseline.json` that is no longer recorded |
+| `digest` | a deleted or edited digest, a deleted `cases.json`, a missing case file |
+| `payload-spawn` | python or uv started outside the shim's delegation module (`process.rs`, `uv.rs`) |
+| `spawn-target` | a spawn the scan cannot resolve to a literal `bd` or `git`, or any other program |
+| `unscanned-source` | `include!` or `#[path]` pulling in code the scan never reads |
+| `check-cannot-run` | no sources, no recordings, an unreadable or empty baseline or ownership file, a blind scan |
+
+A legitimate port may spawn `bd` and `git` anywhere. The scan covers every native source file and
+every recorded case, so it means something before any operation is native-owned. Loosenings are
+flags on the verdict's first line: `allowed-case-drop` (`--allow-case-drop op/case`),
+`recorded-literal-excused` (a `// recorded-literal: <reason>` comment) and
+`recorded-literal-tolerated` (one or two recorded values found). Thresholds are in the module
+docstring.

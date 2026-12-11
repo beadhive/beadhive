@@ -1,0 +1,90 @@
+{
+  "format_version": 1,
+  "operations": {
+    "bd": [
+      "comments",
+      "comments-json",
+      "comments-none",
+      "comments-not-found",
+      "list",
+      "list-all",
+      "list-bad-status",
+      "list-json",
+      "list-status-closed",
+      "passthrough-disabled",
+      "search",
+      "search-bad-flag",
+      "search-json",
+      "search-no-match",
+      "show",
+      "show-closed",
+      "show-json",
+      "show-not-found",
+      "show-without-an-id"
+    ],
+    "config.get": [
+      "as-a-hive-sees-it",
+      "int",
+      "list",
+      "map",
+      "missing-key",
+      "scope-host",
+      "string"
+    ],
+    "config.set": [
+      "bool",
+      "int",
+      "json-list",
+      "schema-violation",
+      "scope-host",
+      "string"
+    ],
+    "config.unset": [
+      "key",
+      "missing-key",
+      "scope-host",
+      "whole-section"
+    ],
+    "hive.context": [
+      "hook-json-in-hive",
+      "hook-json-outside-a-hive",
+      "text-in-hive",
+      "text-outside-a-hive"
+    ],
+    "work.brief": [
+      "brief",
+      "brief-for-a-hive",
+      "brief-without-acceptance",
+      "missing-bead"
+    ],
+    "work.issue": [
+      "not-found",
+      "show",
+      "show-json",
+      "show-with-a-dependency",
+      "usage-error-no-id"
+    ],
+    "work.list": [
+      "bad-status",
+      "list",
+      "list-json",
+      "list-status-open"
+    ],
+    "work.ready": [
+      "bad-flag",
+      "ready",
+      "ready-json"
+    ],
+    "work.show": [
+      "branch-not-found",
+      "json",
+      "log",
+      "log-and-stat"
+    ],
+    "worktree.path": [
+      "by-bead",
+      "by-ref",
+      "no-managed-worktree"
+    ]
+  }
+}
