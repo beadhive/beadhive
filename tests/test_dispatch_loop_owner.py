@@ -131,7 +131,8 @@ def test_run_refuses_naming_gc_and_builds_no_driver(monkeypatch, tmp_path):
     assert "owned by gc" in result.output
 
 
-def test_work_next_refuses_under_loop_gc(monkeypatch):
+def test_work_next_refuses_under_loop_gc(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # no --hive: the hive at the cwd, a temp tree (bh-7ztjdv)
     monkeypatch.setattr(dispatch_loop_owner, "hive_delegated", lambda cfg, entry: True)
     monkeypatch.setattr(guard, "guard_primary", lambda *a, **k: None)
     result = runner.invoke(app, ["work", "next", "--as", "dev/x"])

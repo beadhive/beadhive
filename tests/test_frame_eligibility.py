@@ -177,7 +177,7 @@ def test_container_never_satisfies_kvm_or_malformed_requirements(candidate, requ
 
 
 def test_sql_and_bound_missing_manifest_never_allow_legacy(tmp_path, monkeypatch):
-    for binding in [{"authority_anchor": "protected"}]:
+    for binding in [{"authority_anchor": str(tmp_path / "protected")}]:
         monkeypatch.setattr(config, "load_host", lambda binding=binding: {"hq": binding})
         assert not policy.decision_for("host", hq_dir=tmp_path).allowed
     monkeypatch.setattr(config, "load_host", lambda: {"hq": {"mode": "dolt-server"}})
