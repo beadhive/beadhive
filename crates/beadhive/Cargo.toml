@@ -28,7 +28,14 @@ path = "src/main.rs"
 dist = true
 
 [build-dependencies]
+# build.rs validates the operation catalog against its JSON Schema (buildscript/schema.rs), whose
+# `pattern` keyword needs a regex engine. Build-time only: nothing of it is in `bh`.
+regex = { version = "1.12", default-features = false, features = ["std", "unicode"] }
 serde_json = "1"
+
+[dev-dependencies]
+# tests/catalog_build.rs compiles build.rs's own modules (buildscript/*.rs) to drive its refusals.
+regex = { version = "1.12", default-features = false, features = ["std", "unicode"] }
 
 [lints]
 workspace = true

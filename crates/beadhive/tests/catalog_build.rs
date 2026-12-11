@@ -1,0 +1,393 @@
+//! The build's catalog checks (bh-sywt02): `build.rs` refuses a deprecated `latest` and a
+//! catalog that fails its schema, and the generated tree covers every operation of the
+//! release it ships.
+//!
+//! The refusals are tested on the modules `build.rs` itself runs (`buildscript/*.rs`,
+//! compiled here by `#[path]`): `build.rs` propagates each of their errors out of `main`,
+//! which fails the build. The inputs are the crate's vendored copies of the wire release,
+//! mutated in memory; nothing is written.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "../buildscript/codegen.rs"]
+#[allow(dead_code, unreachable_pub)]
+mod codegen;
+#[path = "../buildscript/schema.rs"]
+#[allow(dead_code, unreachable_pub)]
+mod schema;
+#[path = "../buildscript/wire.rs"]
+#[allow(dead_code, unreachable_pub)]
+mod wire;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use beadhive::catalog;
+use serde_json::{json, Value};
+
+fn vendored(rel: &str) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("vendor")
+        .join(rel);
+    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
+}
+
+fn index() -> Value {
+    vendored("wire/index.json")
+}
+
+fn latest() -> String {
+    wire::latest_release(&index()).unwrap()
+}
+
+fn catalog_json() -> Value {
+    vendored(&format!("wire/v{}/operation-catalog-v1.json", latest()))
+}
+
+fn schema_json() -> Value {
+    vendored(&format!(
+        "wire/v{}/operation-catalog-v1.schema.json",
+        latest()
+    ))
+}
+
+/// The value at JSON pointer `pointer`.
+fn at<'v>(value: &'v Value, pointer: &str) -> &'v Value {
+    value
+        .pointer(pointer)
+        .unwrap_or_else(|| panic!("no {pointer}"))
+}
+
+/// The value at JSON pointer `pointer`, to mutate.
+fn at_mut<'v>(value: &'v mut Value, pointer: &str) -> &'v mut Value {
+    value
+        .pointer_mut(pointer)
+        .unwrap_or_else(|| panic!("no {pointer}"))
+}
+
+/// Sets the field `key` of the object at `pointer`.
+fn set(value: &mut Value, pointer: &str, key: &str, new: Value) {
+    at_mut(value, pointer)
+        .as_object_mut()
+        .unwrap()
+        .insert(key.to_string(), new);
+}
+
+fn text<'v>(value: &'v Value, pointer: &str) -> &'v str {
+    at(value, pointer).as_str().unwrap()
+}
+
+fn array<'v>(value: &'v Value, pointer: &str) -> &'v [Value] {
+    at(value, pointer).as_array().unwrap()
+}
+
+/// The first operation, and its CLI projection.
+const OP: &str = "/operations/0";
+const CLI: &str = "/operations/0/surfaces/cli";
+
+// --- a deprecated `latest` -----------------------------------------------------------
+
+#[test]
+fn the_shipped_latest_is_not_deprecated_and_is_compiled_in() {
+    assert_eq!(latest(), beadhive::WIRE_RELEASE);
+}
+
+#[test]
+fn a_deprecated_latest_fails_the_build() {
+    let mut index = index();
+    let latest = latest();
+    let entry = at_mut(&mut index, "/releases")
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r.get("version") == Some(&json!(latest)))
+        .unwrap();
+    set(entry, "", "deprecated", Value::Bool(true));
+    let err = wire::latest_release(&index).unwrap_err();
+    assert!(
+        err.contains(&format!("`latest` {latest} is deprecated")),
+        "{err}"
+    );
+    assert!(wire::deprecated_releases(&index).unwrap().contains(&latest));
+}
+
+#[test]
+fn a_latest_without_a_release_entry_fails_the_build() {
+    let mut index = index();
+    set(&mut index, "", "latest", json!("99.0.0"));
+    let err = wire::latest_release(&index).unwrap_err();
+    assert!(err.contains("the deprecation check cannot run"), "{err}");
+}
+
+// --- a schema-invalid catalog --------------------------------------------------------
+
+#[test]
+fn the_shipped_catalog_satisfies_its_schema() {
+    schema::validate(&schema_json(), &catalog_json()).unwrap();
+}
+
+/// Each mutation breaks one schema rule; each must be refused with its instance path.
+#[test]
+fn a_schema_invalid_catalog_fails_the_build() {
+    type Mutation = fn(&mut Value);
+    let cases: &[(&str, Mutation, &str)] = &[
+        (
+            "unknown kind",
+            |c| set(c, OP, "kind", json!("teleport")),
+            "/operations/0/kind",
+        ),
+        (
+            "missing privilege",
+            |c| {
+                at_mut(c, OP).as_object_mut().unwrap().remove("privilege");
+            },
+            "missing required property `privilege`",
+        ),
+        (
+            "extra property",
+            |c| set(c, OP, "sneaky", json!(1)),
+            "property `sneaky` is not allowed",
+        ),
+        (
+            "bad name pattern",
+            |c| set(c, OP, "name", json!("Work Claim")),
+            "does not match",
+        ),
+        (
+            "wrong type",
+            |c| set(c, "/operations/0/constraints", "hq_write", json!("no")),
+            "is not of type boolean",
+        ),
+        (
+            "wrong format_version",
+            |c| set(c, "", "format_version", json!(2)),
+            "/format_version",
+        ),
+        (
+            "empty surfaces",
+            |c| set(c, OP, "surfaces", json!({})),
+            "minProperties",
+        ),
+        // An if/then/else rule: `fine` granularity must carry a null reason.
+        (
+            "conditional rule",
+            |c| {
+                let granularity = json!({"mode": "fine", "reason": "because"});
+                set(c, CLI, "granularity", granularity);
+            },
+            "/granularity/reason",
+        ),
+        // An anyOf rule: an MCP projection needs a tool or a resource.
+        (
+            "anyOf rule",
+            |c| {
+                let ops = at_mut(c, "/operations").as_array_mut().unwrap();
+                let mcp = ops
+                    .iter_mut()
+                    .find_map(|op| op.pointer_mut("/surfaces/mcp"))
+                    .unwrap();
+                let mcp = mcp.as_object_mut().unwrap();
+                mcp.remove("tool");
+                mcp.remove("resource");
+            },
+            "matches none of `anyOf`",
+        ),
+    ];
+    let schema = schema_json();
+    for (name, mutate, expected) in cases {
+        let mut catalog = catalog_json();
+        mutate(&mut catalog);
+        let err = schema::validate(&schema, &catalog)
+            .err()
+            .unwrap_or_else(|| panic!("{name}: a schema-invalid catalog passed"));
+        assert!(err.contains(expected), "{name}: {err}");
+    }
+}
+
+#[test]
+fn a_schema_the_validator_cannot_apply_fails_instead_of_passing() {
+    let catalog = catalog_json();
+    let mut schema = schema_json();
+    set(
+        &mut schema,
+        "/$defs/Operation",
+        "dependentRequired",
+        json!({"name": ["kind"]}),
+    );
+    let err = schema::validate(&schema, &catalog).unwrap_err();
+    assert!(
+        err.contains("`dependentRequired` is not supported"),
+        "{err}"
+    );
+
+    let mut schema = schema_json();
+    set(&mut schema, "/$defs/Operation", "required", json!("name"));
+    let err = schema::validate(&schema, &catalog).unwrap_err();
+    assert!(err.contains("malformed `required`"), "{err}");
+
+    let mut schema = schema_json();
+    set(&mut schema, "/$defs/Operation", "type", json!("dict"));
+    let err = schema::validate(&schema, &catalog).unwrap_err();
+    assert!(err.contains("malformed `type`"), "{err}");
+
+    let mut schema = schema_json();
+    set(
+        &mut schema,
+        "/properties/operations",
+        "items",
+        json!({"$ref": "other.json#/x"}),
+    );
+    let err = schema::validate(&schema, &catalog).unwrap_err();
+    assert!(err.contains("only a local"), "{err}");
+
+    let mut schema = schema_json();
+    set(
+        &mut schema,
+        "/properties/operations",
+        "items",
+        json!({"$ref": "#/$defs/Nope"}),
+    );
+    let err = schema::validate(&schema, &catalog).unwrap_err();
+    assert!(err.contains("resolves to nothing"), "{err}");
+}
+
+// --- the generated tree's cross-reference checks ---------------------------------------
+
+#[test]
+fn the_shipped_catalog_generates() {
+    let generated = codegen::generate(&catalog_json(), &[]).unwrap();
+    assert_eq!(
+        generated.operations,
+        array(&catalog_json(), "/operations").len()
+    );
+}
+
+#[test]
+fn a_duplicate_command_path_fails_the_build() {
+    let mut catalog = catalog_json();
+    let path = at(&catalog, "/operations/1/surfaces/cli/path").clone();
+    set(&mut catalog, CLI, "path", path);
+    let err = codegen::generate(&catalog, &[]).unwrap_err();
+    assert!(err.contains("is defined more than once"), "{err}");
+}
+
+#[test]
+fn an_unmapped_cli_parameter_fails_the_build() {
+    let mut catalog = catalog_json();
+    let parameters = at_mut(&mut catalog, "/operations/0/surfaces/cli/parameters");
+    parameters.as_array_mut().unwrap().push(json!("phantom"));
+    let err = codegen::generate(&catalog, &[]).unwrap_err();
+    assert!(err.contains("`phantom`"), "{err}");
+}
+
+#[test]
+fn a_subcommand_under_no_group_fails_the_build() {
+    let mut catalog = catalog_json();
+    set(&mut catalog, CLI, "path", json!("orphan group verb"));
+    let err = codegen::generate(&catalog, &[]).unwrap_err();
+    assert!(
+        err.contains("neither a `cli_parents` group nor a command"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unknown_or_repeated_owned_operation_fails_the_build() {
+    let catalog = catalog_json();
+    let err = codegen::generate(&catalog, &["no.such-op".into()]).unwrap_err();
+    assert!(err.contains("does not define"), "{err}");
+    let twice = vec!["work.claim".to_string(), "work.claim".to_string()];
+    let err = codegen::generate(&catalog, &twice).unwrap_err();
+    assert!(err.contains("more than once"), "{err}");
+}
+
+// --- coverage: the compiled-in tree against the release it was built from -------------
+
+/// Every operation of the release is compiled in, with its facts, and every CLI path
+/// (aliases included) resolves through the tree to it. The count is the release's own,
+/// not a constant.
+#[test]
+fn the_generated_tree_covers_every_operation_of_the_release() {
+    let catalog = catalog_json();
+    let operations = array(&catalog, "/operations");
+    assert_eq!(catalog::operations().len(), operations.len());
+    assert_eq!(beadhive::OPERATIONS_TOTAL, operations.len());
+
+    let mut paths = 0;
+    for op in operations {
+        let name = text(op, "/name");
+        let compiled = catalog::operation(name).unwrap_or_else(|| panic!("{name} missing"));
+        assert_eq!(compiled.parameters.len(), array(op, "/parameters").len());
+        let kind = match compiled.kind {
+            catalog::Kind::Action => "action",
+            catalog::Kind::ReadResource => "read-resource",
+        };
+        assert_eq!(kind, text(op, "/kind"), "{name}");
+        let privilege = match compiled.privilege {
+            catalog::Privilege::UnprivilegedRead => "unprivileged-read",
+            catalog::Privilege::OrdinaryMutation => "ordinary-mutation",
+            catalog::Privilege::Privileged => "privileged",
+        };
+        assert_eq!(privilege, text(op, "/privilege"), "{name}");
+        let flag = |pointer: &str| at(op, pointer).as_bool().unwrap();
+        let constraints = &compiled.constraints;
+        assert_eq!(
+            constraints.interactive,
+            flag("/constraints/interactive"),
+            "{name}"
+        );
+        assert_eq!(
+            constraints.hq_write,
+            flag("/constraints/hq_write"),
+            "{name}"
+        );
+        assert_eq!(
+            constraints.secret_material,
+            flag("/constraints/secret_material"),
+            "{name}"
+        );
+        assert_eq!(
+            compiled.mcp.is_some(),
+            op.pointer("/surfaces/mcp").is_some(),
+            "{name}"
+        );
+
+        let Some(cli) = op.pointer("/surfaces/cli") else {
+            assert!(compiled.cli.is_none(), "{name}");
+            continue;
+        };
+        let command = compiled.cli.as_ref().unwrap();
+        let mut projections = vec![(cli, None)];
+        for alias in array(cli, "/aliases") {
+            projections.push((alias, Some(text(alias, "/path"))));
+        }
+        assert_eq!(command.aliases.len(), projections.len() - 1, "{name}");
+        for (projection, alias) in projections {
+            let path = text(projection, "/path");
+            let target = catalog::command(path).unwrap_or_else(|| panic!("`{path}` missing"));
+            assert_eq!(target.operation.name, name, "{path}");
+            assert_eq!(target.alias.map(|a| a.path), alias, "{path}");
+            let cli_names: Vec<&str> = array(projection, "/parameters")
+                .iter()
+                .map(|p| p.as_str().unwrap())
+                .collect();
+            let compiled_names: Vec<&str> = target.parameters().iter().map(|p| p.name).collect();
+            assert_eq!(compiled_names, cli_names, "{path}");
+            let hidden = at(projection, "/effective_hidden").as_bool().unwrap();
+            assert_eq!(target.hidden(), hidden, "{path}");
+            paths += 1;
+        }
+    }
+    assert_eq!(count_targets(catalog::tree()), paths);
+
+    let groups: BTreeSet<&str> = array(&catalog, "/cli_parents")
+        .iter()
+        .map(|g| text(g, "/path"))
+        .collect();
+    let compiled: BTreeSet<&str> = catalog::groups().iter().map(|g| g.path).collect();
+    assert_eq!(compiled, groups);
+}
+
+fn count_targets(node: &catalog::Node) -> usize {
+    usize::from(node.target.is_some()) + node.children.iter().map(count_targets).sum::<usize>()
+}
