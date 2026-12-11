@@ -118,7 +118,7 @@ def test_arg_table_covers_every_registered_tool():
     assert _tool_names(mcp_mod.build_server()) == set(TOOL_ARGS)
 
 
-def test_every_registered_tool_survives_being_called(_stub_mutators):
+def test_every_registered_tool_survives_being_called(tmp_cwd, _stub_mutators):
     """Invoke the whole tool surface. A tool may REFUSE the request; it may not be undialable."""
     pytest.importorskip("fastmcp")
     server = mcp_mod.build_server()

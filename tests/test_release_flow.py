@@ -411,7 +411,7 @@ def test_an_empty_rev_refuses_the_bump(hive):
     assert _run(hive, "preflight", "", "--gate", GATE_CMD).exit_code == 1
 
 
-def test_no_managed_hive_refuses_the_bump(hive, monkeypatch):
+def test_no_managed_hive_refuses_the_bump(tmp_cwd, hive, monkeypatch):
     monkeypatch.setattr(config, "load", lambda *a, **k: {"managed_repos": []})
 
     assert runner.invoke(app, ["release", "preflight", hive["sha"]]).exit_code == 1
@@ -964,7 +964,7 @@ def test_pending_fails_open_on_an_unconfigured_phase(hive):
     assert _pending(hive).exit_code == 1
 
 
-def test_pending_fails_open_when_no_hive_is_managed(hive, monkeypatch):
+def test_pending_fails_open_when_no_hive_is_managed(tmp_cwd, hive, monkeypatch):
     monkeypatch.setattr(config, "load", lambda *a, **k: {"managed_repos": []})
 
     assert runner.invoke(app, ["release", "pending", hive["sha"]]).exit_code == 1

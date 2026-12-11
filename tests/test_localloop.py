@@ -2604,7 +2604,7 @@ def test_the_sigterm_handler_degrades_instead_of_refusing_to_start():
 
 
 @async_test
-async def test_a_developer_seat_is_refused_the_main_clone(tmp_path, fakebd):
+async def test_a_developer_seat_is_refused_the_main_clone(tmp_cwd, tmp_path, fakebd):
     """`workspace_for` defaulted to `hive_dir` and `_act` routed `resume`/`review`/`merge`/
     `finish` through `_spawn_for` with no `workspace=`. `work.py::loop` never passes
     `workspace_for`, so in the only real deployment a resume handed a developer seat — which
@@ -2670,7 +2670,7 @@ async def test_a_resume_with_no_worktree_yet_provisions_one_instead_of_dead_endi
     await loop.shutdown()
 
 
-def test_resolve_workspace_falls_back_to_the_clone_but_never_silently(tmp_path, caplog):
+def test_resolve_workspace_falls_back_to_the_clone_but_never_silently(tmp_cwd, tmp_path, caplog):
     """An unresolvable bead falls back to the main clone — and `_spawn_for`'s refusal is what
     keeps that fallback safe for a developer seat."""
     assert localloop.resolve_workspace(tmp_path, "nope-does-not-exist") == str(tmp_path)

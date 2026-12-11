@@ -499,6 +499,9 @@ def hive(tmp_path, monkeypatch, tmp_path_factory):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # The process cwd is the temp tree, not the checkout (bh-xma5bg): submit's validation
+    # watchdog and any git the product runs without a cwd start here, not in the real clone.
+    monkeypatch.chdir(tmp_path)
     return SimpleNamespace(
         main=main,
         wts=tmp_path / "wts",
@@ -508,6 +511,11 @@ def hive(tmp_path, monkeypatch, tmp_path_factory):
         templates=templates,
         monkeypatch=monkeypatch,
     )
+
+
+def test_the_hive_fixture_runs_in_its_temp_tree(hive):
+    """bh-xma5bg: submit's validation watchdog and no-cwd product git start here."""
+    assert Path.cwd().resolve() == hive.root.resolve()
 
 
 @pytest.fixture

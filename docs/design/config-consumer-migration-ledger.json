@@ -91,7 +91,7 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 79,
+        "line": 80,
         "path": "tests/test_always_run.py",
         "target": "beadhive.config.load"
       },
@@ -581,7 +581,7 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 132,
+        "line": 133,
         "path": "tests/test_converge.py",
         "target": "beadhive.config.load"
       },
@@ -1680,35 +1680,35 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 71,
+        "line": 78,
         "path": "tests/test_mcp_labels_validation_resource.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 91,
+        "line": 98,
         "path": "tests/test_mcp_labels_validation_resource.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 114,
+        "line": 121,
         "path": "tests/test_mcp_labels_validation_resource.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 131,
+        "line": 138,
         "path": "tests/test_mcp_labels_validation_resource.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 147,
+        "line": 154,
         "path": "tests/test_mcp_labels_validation_resource.py",
         "target": "beadhive.config.load"
       },
@@ -2415,77 +2415,77 @@
       {
         "facade_target": "beadhive.config.work_identity",
         "kind": "direct-facade",
-        "line": 1219,
+        "line": 1227,
         "path": "tests/test_work.py",
         "target": "beadhive.config.work_identity"
       },
       {
         "facade_target": "beadhive.config.work_identity",
         "kind": "direct-facade",
-        "line": 1239,
+        "line": 1247,
         "path": "tests/test_work.py",
         "target": "beadhive.config.work_identity"
       },
       {
         "facade_target": "beadhive.config.review_gate",
         "kind": "direct-facade",
-        "line": 1744,
+        "line": 1752,
         "path": "tests/test_work.py",
         "target": "beadhive.config.review_gate"
       },
       {
         "facade_target": "beadhive.config.validate_cmd",
         "kind": "direct-facade",
-        "line": 1891,
+        "line": 1899,
         "path": "tests/test_work.py",
         "target": "beadhive.config.validate_cmd"
       },
       {
         "facade_target": "beadhive.config.validate_cmd",
         "kind": "direct-facade",
-        "line": 2257,
+        "line": 2265,
         "path": "tests/test_work.py",
         "target": "beadhive.config.validate_cmd"
       },
       {
         "facade_target": "beadhive.config.validation_mode",
         "kind": "direct-facade",
-        "line": 2335,
+        "line": 2343,
         "path": "tests/test_work.py",
         "target": "beadhive.config.validation_mode"
       },
       {
         "facade_target": "beadhive.config.work_value",
         "kind": "direct-facade",
-        "line": 2763,
+        "line": 2771,
         "path": "tests/test_work.py",
         "target": "beadhive.config.work_value"
       },
       {
         "facade_target": "beadhive.config.validate_cmd",
         "kind": "direct-facade",
-        "line": 2918,
+        "line": 2926,
         "path": "tests/test_work.py",
         "target": "beadhive.config.validate_cmd"
       },
       {
         "facade_target": "beadhive.config.work_value",
         "kind": "direct-facade",
-        "line": 2949,
+        "line": 2957,
         "path": "tests/test_work.py",
         "target": "beadhive.config.work_value"
       },
       {
         "facade_target": "beadhive.config.validation_mode",
         "kind": "direct-facade",
-        "line": 6875,
+        "line": 6883,
         "path": "tests/test_work.py",
         "target": "beadhive.config.validation_mode"
       },
       {
         "facade_target": "beadhive.config.max_commits",
         "kind": "direct-facade",
-        "line": 8424,
+        "line": 8432,
         "path": "tests/test_work.py",
         "target": "beadhive.config.max_commits"
       },
