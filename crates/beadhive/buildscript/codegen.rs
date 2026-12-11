@@ -10,7 +10,10 @@
 //! - every proper prefix of a command path is a `cli_parents` group or a command;
 //! - every CLI parameter maps to an operation parameter (through `parameter_map`), and
 //!   every alias default names one;
-//! - every ownership-table entry is an operation of this release, listed once.
+//! - every ownership-table entry is an operation of this release, listed once;
+//! - the conventional flag spellings (`policy.naming.parameters`, which the schema leaves
+//!   open) have exactly the shape below, each parameter named once;
+//! - a passthrough command declares a mode this module knows.
 //!
 //! Shared by `build.rs` and `tests/catalog_build.rs` (by `#[path]`).
 
@@ -68,6 +71,7 @@ pub(crate) fn generate(catalog: &Value, native: &[String]) -> Result<Generated, 
 
     let groups = groups(catalog, &mut trie)?;
     check_prefixes(&trie, "")?;
+    let spellings = spellings(catalog)?;
 
     out.push_str("/// Every operation of the release, in name order.\n");
     out.push_str("static OPERATIONS: &[&Operation] = &[");
@@ -76,6 +80,9 @@ pub(crate) fn generate(catalog: &Value, native: &[String]) -> Result<Generated, 
     }
     out.push_str("];\n\n/// The `cli_parents` groups, in path order.\n");
     writeln!(out, "static GROUPS: &[Group] = &[{groups}];\n").map_err(|e| e.to_string())?;
+    out.push_str("/// The conventional flag spellings, in parameter order.\n");
+    writeln!(out, "static SPELLINGS: &[Spelling] = &[{spellings}];\n")
+        .map_err(|e| e.to_string())?;
     out.push_str("/// The command tree's root: the bare `bh`.\nstatic TREE: Node = ");
     node(&mut out, "", "", &trie)?;
     out.push_str(";\n\n");
@@ -165,7 +172,7 @@ fn operation(out: &mut String, trie: &mut Trie, i: usize, op: &Value) -> Result<
             format!(
                 "Some(Command {{ path: {path:?}, hidden: {hidden}, passthrough: {}, parameters: \
                  &[{params}], aliases: &[{aliases}] }})",
-                cli.get("passthrough").is_some()
+                passthrough(cli, &at)?
             )
         }
     };
@@ -191,6 +198,92 @@ fn operation(out: &mut String, trie: &mut Trie, i: usize, op: &Value) -> Result<
         option(optional_text(op, "alias_of", &at)?),
     )
     .map_err(|e| e.to_string())
+}
+
+/// The `Option<Passthrough>` literal for a command: `None`, or the mode and the two
+/// parser settings the catalog declares.
+fn passthrough(cli: &Value, at: &str) -> Result<String, String> {
+    let Some(settings) = cli.get("passthrough") else {
+        return Ok("None".to_string());
+    };
+    let at = format!("{at} passthrough");
+    let mode = match text(settings, "mode", &at)? {
+        "opaque-argv" => "OpaqueArgv",
+        other => return Err(format!("{at}: unknown mode `{other}`")),
+    };
+    Ok(format!(
+        "Some(Passthrough {{ mode: PassthroughMode::{mode}, allow_extra_args: {}, \
+         ignore_unknown_options: {} }})",
+        flag(settings, "allow_extra_args", &at)?,
+        flag(settings, "ignore_unknown_options", &at)?
+    ))
+}
+
+/// Renders `SPELLINGS` from `policy.naming.parameters`: for each conventional parameter,
+/// the long flag it is spelled with and its short flag (declared, declared absent with
+/// `null`, or not declared). The schema types `policy` as any object, so the shape is
+/// checked here and anything else fails the build rather than being dropped.
+fn spellings(catalog: &Value) -> Result<String, String> {
+    let at = "policy.naming.parameters";
+    let table = field(field(catalog, "policy", "catalog")?, "naming", "policy")?;
+    let table = object(table, "parameters", "policy.naming")?;
+    let mut rows = BTreeMap::new();
+    for (convention, entry) in table {
+        let here = format!("{at}.{convention}");
+        let fields = entry
+            .as_object()
+            .ok_or_else(|| format!("{here} is not an object"))?;
+        if let Some(key) = fields
+            .keys()
+            .find(|k| !matches!(k.as_str(), "name" | "flag" | "short"))
+        {
+            return Err(format!("{here}: unknown key `{key}`"));
+        }
+        let name = text(entry, "name", &here)?;
+        let long = text(entry, "flag", &here)?;
+        if !is_flag(long, true) {
+            return Err(format!("{here}: `flag` `{long}` is not a long flag"));
+        }
+        let short = match entry.get("short") {
+            None => "Short::Unspecified".to_string(),
+            Some(Value::Null) => "Short::Forbidden".to_string(),
+            Some(Value::String(s)) if is_flag(s, false) => format!("Short::Flag({s:?})"),
+            Some(other) => return Err(format!("{here}: `short` {other} is not a short flag")),
+        };
+        let row = format!(
+            "Spelling {{ parameter: {name:?}, convention: {convention:?}, flag: {long:?}, \
+             short: {short} }}, "
+        );
+        if rows.insert(name, row).is_some() {
+            return Err(format!(
+                "{at}: parameter `{name}` is spelled more than once"
+            ));
+        }
+    }
+    if rows.is_empty() {
+        return Err(format!("{at} is empty"));
+    }
+    Ok(rows.into_values().collect())
+}
+
+/// `--word[-word...]` (long) or `-c` (short), lower-case ASCII.
+fn is_flag(text: &str, long: bool) -> bool {
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.split('-').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            })
+    };
+    match (long, text.strip_prefix("--"), text.strip_prefix('-')) {
+        (true, Some(rest), _) => word(rest),
+        (false, None, Some(rest)) => {
+            rest.len() == 1 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+        }
+        _ => false,
+    }
 }
 
 /// `CliParameter` literals for a CLI projection (a command or an alias).
