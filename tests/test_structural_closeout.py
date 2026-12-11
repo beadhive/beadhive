@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(paths=["docs/design/structural-quality-baseline.md"])
+
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER = ROOT / "docs" / "design" / "structural-quality-baseline.md"
 

@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(paths=[".mise.toml", "Brewfile", "scripts/**"])
+
 ROOT = Path(__file__).resolve().parent.parent
 BREWFILE = ROOT / "Brewfile"
 MISE_TOML = ROOT / ".mise.toml"

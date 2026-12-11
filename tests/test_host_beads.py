@@ -23,6 +23,8 @@ from typer.testing import CliRunner
 from beadhive import host_beads, registry
 from beadhive.cli import app
 
+pytestmark = pytest.mark.reads_host(kinds=["proc"])
+
 runner = CliRunner()
 
 # Answers only the negotiation routes on 127.0.0.1, with the bd serve process contract (argv,

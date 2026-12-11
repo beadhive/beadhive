@@ -107,6 +107,7 @@ def test_port_api_version_is_one() -> None:
     assert PORT_API_VERSION == 1
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/modules/tracker/**"])
 def test_tracker_module_is_standard_library_only() -> None:
     files = sorted(_MODULE_ROOT.rglob("*.py"))
     assert len(files) >= 7
@@ -311,6 +312,9 @@ def test_label_ownership_is_by_prefix() -> None:
     assert not owned.owns("bug") and not LabelOwnership(prefixes=()).owns("bh:x")
 
 
+@pytest.mark.reads_repo(
+    paths=["src/beadhive/modules/tracker/**", "src/beadhive/testing/tracker/**"]
+)
 def test_tracker_packages_import_no_spike_prototype() -> None:
     """The bh-gj1hb prototypes were ported, never imported."""
     roots = (_MODULE_ROOT, _SRC / "beadhive" / "testing" / "tracker")

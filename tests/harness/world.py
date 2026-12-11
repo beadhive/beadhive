@@ -451,6 +451,12 @@ class World:
         monkeypatch.setenv("BEADS_SHARED_SERVER_DIR", str(self.shared_server))
         monkeypatch.setenv("BEADS_DOLT_SERVER_PORT", str(self.shared_port))
         self._monkeypatch = monkeypatch
+        # The process cwd is this World's temp tree, never the checkout pytest started in
+        # (bh-xma5bg). Product git that resolves its repository from the cwd (no `cwd=`, no
+        # `-C`) and every child a test starts without a cwd (`bh`, `python -m beadhive`, the
+        # validation watchdog) would otherwise run against the operator's real clone. A test
+        # that needs a hive as its cwd still moves there with `chdir` below.
+        monkeypatch.chdir(self.tmp)
 
         self.cfg_path.write_text("providers: [github]\nmanaged_repos: []\n")
         # A World stands in for a PROVISIONED machine, so it owes the same two files `bh config

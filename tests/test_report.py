@@ -292,7 +292,7 @@ def test_invalid_new_bead_labels_block_the_report(tmp_path, monkeypatch):
 # ---- CLI: --description / piped stdin ---------------------------------------
 
 
-def test_cli_report_reads_description_from_nontty_stdin(monkeypatch):
+def test_cli_report_reads_description_from_nontty_stdin(tmp_cwd, monkeypatch):
     """bh-u0qd: `bh report` with no `--description` reads the body from non-TTY stdin."""
     from typer.testing import CliRunner
 
@@ -315,7 +315,7 @@ def test_cli_report_reads_description_from_nontty_stdin(monkeypatch):
     assert captured["description"] == "the full report body\n"
 
 
-def test_cli_report_description_flag_wins_over_stdin(monkeypatch):
+def test_cli_report_description_flag_wins_over_stdin(tmp_cwd, monkeypatch):
     """An explicit `--description` is used as-is; stdin is not consulted."""
     from typer.testing import CliRunner
 

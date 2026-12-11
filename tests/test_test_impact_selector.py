@@ -13,6 +13,13 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "packages/beadhive-pants/src/beadhive_pants/impact_selector.py",
+        "scripts/test_impact_selector.py",
+    ]
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "test_impact_selector.py"
 GOLDEN = ROOT / "tests" / "fixtures" / "test-impact-selector" / "cases.json"

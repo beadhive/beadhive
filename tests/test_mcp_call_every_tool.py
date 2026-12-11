@@ -38,6 +38,8 @@ from beadhive import config as config_mod
 from beadhive import mcp as mcp_mod
 from beadhive import work as work_mod
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 # One inert argument set per tool. Every entry either fails input validation before touching
 # anything or is read-only — the point is to reach `Tool.run`, not to mutate a hive. The two that
 # cannot be made inert by argument alone (config_set writes, work_refine touches git) are stubbed
@@ -116,7 +118,7 @@ def test_arg_table_covers_every_registered_tool():
     assert _tool_names(mcp_mod.build_server()) == set(TOOL_ARGS)
 
 
-def test_every_registered_tool_survives_being_called(_stub_mutators):
+def test_every_registered_tool_survives_being_called(tmp_cwd, _stub_mutators):
     """Invoke the whole tool surface. A tool may REFUSE the request; it may not be undialable."""
     pytest.importorskip("fastmcp")
     server = mcp_mod.build_server()

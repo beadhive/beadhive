@@ -794,6 +794,7 @@ def _imports_tenure_cache(path: Path) -> bool:
     return False
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_architecture_no_cache_for_placement_pushes_or_authority_writes():
     importers = {path.stem for path in SRC.rglob("*.py") if _imports_tenure_cache(path)}
     assert importers <= ALLOWED_IMPORTERS, importers - ALLOWED_IMPORTERS

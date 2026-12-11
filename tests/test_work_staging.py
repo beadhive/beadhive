@@ -14,6 +14,8 @@ from beadhive import config_store, host, work, work_backup, work_promote, worktr
 from test_work import _git, _take_to_approved, fakebd, hive
 from test_work_shared_land import Scans, _configure, _sha
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 __all__ = ["fakebd", "hive"]
 
 

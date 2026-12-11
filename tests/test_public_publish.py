@@ -26,6 +26,8 @@ def ws(tmp_path, monkeypatch):
     (public_root / ".beads").mkdir(parents=True)
     monkeypatch.setenv("GIT_WORKSPACE", str(root))
     monkeypatch.delenv(BEADS_DIR_ENV, raising=False)
+    # cwd off the checkout (bh-xma5bg): `git ls-remote` would read its repository config.
+    monkeypatch.chdir(tmp_path)
     return public_root
 
 

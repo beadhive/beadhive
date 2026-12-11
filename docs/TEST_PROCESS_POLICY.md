@@ -109,6 +109,68 @@ Watch item: `tests/test_hq_authority_backend.py::test_real_foreign_holder_takeov
 failed once under 3-way concurrency during bh-p4bbw. Host contention is unconfirmed; if it recurs,
 diagnose contention before reaching for retries or longer sleeps.
 
+## Tests that read the checkout as data (bh-063kta)
+
+A test whose outcome depends on the content of checkout files or git state declares it with
+`@pytest.mark.reads_repo(paths=[...])` (globs relative to the repository root, `git:HEAD` or
+`git:index` for git state, `**` for a whole-tree scanner). Host reads are disclosed with
+`@pytest.mark.reads_host(kinds=[...])`, which never selects anything. A shared fixture declares
+its reads with `@reads_repo_fixture(paths=[...])` from `tests/harness/data_read_guard.py`, and
+every test that uses it gets the marker. A module that reads the checkout at import time uses a
+module `pytestmark`. The design and the false-positive classes are in
+[the S2 spike](spikes/bh-i6gua.8-repo-host-data-readers.md).
+
+Two checks cover the declarations. Both fail: the static backstop in the structural gate, and
+the data-read guard, which `just stateful-native` (the recipe behind the `stateful` key, so
+`check`, `submit` and every other run of that lane) runs in `enforce` mode (bh-i9pldi):
+
+- **The data-read guard** (`tests/harness/data_read_guard.py`, registered by the root conftest).
+  `BH_DATA_READ_GUARD=off` (the default) installs nothing. `report` installs one audit hook per
+  worker, never fails, and writes a merged JSON report (schema
+  `bh.data-read-guard.report/v1`) to `$BH_DATA_READ_GUARD_REPORT`, or to
+  `$BH_TEST_REPORT_DIR/data-read-guard.json` when only that is set, plus a terminal summary.
+  `enforce` fails an unmarked reader or an out-of-glob read at teardown, and an unmarked
+  import-time read at collection. Only `stateful-native` defaults to `enforce` (an explicit
+  `BH_DATA_READ_GUARD` in the caller's env wins); every other lane keeps `off`. A `git`, `just`, `bh`,
+  `python -m beadhive` or repo-script child started in the checkout counts as a read; the
+  exempt git calls are `--global`/`--system`, `config --file` outside the checkout,
+  `--version`, `check-ref-format` and `git workspace`. A child's own reads are invisible
+  in-process, so the rule is fail-closed: git counts as `git:<subcommand>` (any `git:` glob
+  covers it), while a `bh` or `python -m beadhive` child, any repo script (its own location
+  makes the checkout its target, whatever its cwd) and a `just` that runs a recipe or
+  evaluates the justfile (`--dry-run` included) count as `**`. Only a `just` introspection
+  flag (`--list`, `--summary`, `--dump`, `--show`, `--variables`, `--groups`) counts as
+  `justfile`. A test that starts such a child declares `paths=["**"]`, or stops spawning.
+- **The static backstop** (`scripts/check_data_read_anchors.py`, in
+  `architecture-structural-check`). A test module that anchors on the repository root and
+  declares no `reads_repo` marker fails with the anchor's line. The modules that predate the
+  guard are listed under `[pending]` in `tests/data_read_anchor_allowlist.toml`; declaring a
+  marker in one makes its entry stale, and a stale entry fails, so the list only shrinks.
+
+**Fixing an enforce failure.** The message names the test, the file read and the declared globs.
+Either the read is genuine and the test declares it, or the read is a leak and the test stops
+doing it:
+
+- *Unmarked reader or out-of-glob read that the test really needs*: add or widen
+  `@pytest.mark.reads_repo(paths=[...])` with the narrowest honest glob (a module `pytestmark`
+  for import-time reads), or `reads_repo_fixture` on the shared fixture. A spawned repo script,
+  `bh`, `python -m beadhive` or recipe-running `just` needs `paths=["**"]`.
+- *A read the test does not need* (cwd still the checkout, a bare `git` with no `-C`, a helper
+  that anchors on the repo root): pin the cwd to `tmp_path`, pass `-C`/`cwd=`, or inject the
+  data, so the read disappears. Do not declare a leak to silence it.
+- Never declare `reads_host` to cover a checkout read; it is disclosure only.
+- Reproduce one failure with `BH_DATA_READ_GUARD=enforce uv run pytest <test>`; use `report`
+  (below) to list every read of the whole lane.
+
+To produce a report for the stateful lane, run its pytest command inside the fence with the
+report path in a directory the fence binds writable:
+
+```sh
+mkdir -p /path/to/reports
+BH_TEST_REPORT_DIR=/path/to/reports BH_DATA_READ_GUARD=report \
+  BH_DATA_READ_GUARD_REPORT=/path/to/reports/data-read-guard.json just stateful-native
+```
+
 ## Staged hq-service session test (bh-zephr)
 
 `tests/test_hq_session_staged_e2e.py` drives session renew then evidence through the HQ port (the

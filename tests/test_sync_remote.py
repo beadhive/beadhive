@@ -24,6 +24,8 @@ from beadhive.engine import FederationPeer, FederationStatus
 from beadhive.identity import workspace_root
 from beadhive.sync_remote import SyncStatus, assess_hive
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "home", "git-global"])
+
 _ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 # Strips CSI (ANSI) escape sequences — e.g. `\x1b[1m`, `\x1b[38;5;208m` — so a plain-substring

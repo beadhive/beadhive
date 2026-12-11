@@ -108,6 +108,7 @@ def test_python_m_heartbeat_sender(fresh_port):
         heartbeat_sender.main(["--no-such-verb"])  # registration runs before argument parsing
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml"])
 def test_every_console_script_is_covered():
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
     assert set(scripts.values()) == {

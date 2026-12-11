@@ -411,7 +411,7 @@ def test_an_empty_rev_refuses_the_bump(hive):
     assert _run(hive, "preflight", "", "--gate", GATE_CMD).exit_code == 1
 
 
-def test_no_managed_hive_refuses_the_bump(hive, monkeypatch):
+def test_no_managed_hive_refuses_the_bump(tmp_cwd, hive, monkeypatch):
     monkeypatch.setattr(config, "load", lambda *a, **k: {"managed_repos": []})
 
     assert runner.invoke(app, ["release", "preflight", hive["sha"]]).exit_code == 1
@@ -964,7 +964,7 @@ def test_pending_fails_open_on_an_unconfigured_phase(hive):
     assert _pending(hive).exit_code == 1
 
 
-def test_pending_fails_open_when_no_hive_is_managed(hive, monkeypatch):
+def test_pending_fails_open_when_no_hive_is_managed(tmp_cwd, hive, monkeypatch):
     monkeypatch.setattr(config, "load", lambda *a, **k: {"managed_repos": []})
 
     assert runner.invoke(app, ["release", "pending", hive["sha"]]).exit_code == 1
@@ -1612,6 +1612,7 @@ def _push_script(hive, *args: str):
     )
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_release_push_lands_main_and_its_tag_together(hive):
     """One `git push --atomic`: git updates both refs or neither. That is what removes the state
     bh-zfvbp measured, where `just push` reported verified success on a half-done release."""
@@ -1624,6 +1625,7 @@ def test_the_release_push_lands_main_and_its_tag_together(hive):
     assert "atomic push" in res.stderr
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_push_verifies_the_tag_against_the_remote_not_a_local_ref(hive):
     """Same discipline the branch already had, and the discipline that caught every failure in
     the incident: the success line is earned from `ls-remote`, not from git's exit code."""
@@ -1635,6 +1637,7 @@ def test_the_push_verifies_the_tag_against_the_remote_not_a_local_ref(hive):
     assert "point of no return" in res.stderr
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_push_refuses_rather_than_landing_main_without_the_named_tag(hive):
     """Asked to publish a tag that does not exist locally, the answer is to push NOTHING. Pushing
     main alone would close the undo path and release nothing — the worst of the two states."""
@@ -1647,6 +1650,7 @@ def test_the_push_refuses_rather_than_landing_main_without_the_named_tag(hive):
     assert _git("ls-remote", "--heads", "origin", "main", cwd=hive["repo"]) == ""  # nothing left
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_an_ordinary_push_with_no_tag_is_unchanged(hive):
     """The general path stays exactly as it was — no `--atomic`, no tag talk. bh-zfvbp owns
     teaching it to DISCOVER an unpushed bump tag; this bead only adds the capability."""

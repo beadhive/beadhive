@@ -34,6 +34,8 @@ from beadhive.host_heartbeat_core import HeartbeatLease, VerifiedObservation
 from beadhive.host_lease_contracts import HostLease, now_stamp
 from beadhive.hq_document_validation import DocumentValidationError, validate_settings_mapping
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 ENV = hq_authority_enforce.ENFORCE_ENV
 RELEASE = {"id": "release", "digest": "sha256:" + "1" * 64}
 CAPS = dict(

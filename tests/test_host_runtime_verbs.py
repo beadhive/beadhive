@@ -22,6 +22,13 @@ from typer.testing import CliRunner
 from beadhive import host_cli
 from beadhive import host_runtime_verbs as verbs
 
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/host-runtime/examples/valid/release-seal.json",
+        "src/beadhive/host_runtime_verbs.py",
+    ]
+)
+
 _SRC = Path(verbs.__file__)
 _NONCE = "0123456789abcdef0123456789abcdef"
 

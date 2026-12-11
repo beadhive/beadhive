@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from beadhive import (
     config_schema,
     host,
@@ -33,6 +35,8 @@ from beadhive import (
     worktree,
 )
 from harness.validation_state import runs as validation_runs
+
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "home", "git-global"])
 
 # A pytest-shaped JUnit report claiming a clean sweep. Deliberately all-green: it is the payload
 # that would launder a pass if `rc` were ever anything but authoritative.
@@ -78,6 +82,7 @@ def _hive(tmp_path, monkeypatch):
     monkeypatch.setenv("BH_WORKTREES", str(tmp_path / "wts"))
     (tmp_path / "home").mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)  # cwd off the checkout: the validation watchdog inherits it
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
 

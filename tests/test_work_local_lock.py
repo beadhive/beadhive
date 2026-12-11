@@ -23,6 +23,8 @@ from beadhive import guard, work, work_local_lock, work_merge, worktree
 from test_work import _commit, _land_two_bead_molecule, _take_to_approved, _wt_of, fakebd, hive
 from test_work_shared_land import Race, _is_ancestor, _sha, _share
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 __all__ = ["fakebd", "hive"]
 
 

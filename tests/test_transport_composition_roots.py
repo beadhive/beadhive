@@ -32,6 +32,7 @@ def _module_path(module: str) -> Path:
     return SOURCE.parent / Path(*module.split(".")).with_suffix(".py")
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml", "src/beadhive/bootstrap/**"])
 def test_installed_transport_entrypoints_are_thin_bootstrap_modules() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     # `beadlog` is the vendored BeadHive-free library's own CLI (bh-7br2h), not a transport root.
@@ -82,6 +83,7 @@ def test_daemon_entrypoint_preserves_flagless_start_and_rejects_unknown_flags(
     assert starts == [True]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_production_code_never_depends_back_on_bootstrap() -> None:
     offenders: list[str] = []
     # `python -m beadhive` is itself a process root, the one the Rust `bh` runs (ADR A12): it may
@@ -111,6 +113,13 @@ def test_production_code_never_depends_back_on_bootstrap() -> None:
     assert not any(isinstance(n, ast.Import) for n in ast.walk(ast.parse(main.read_text())))
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/adapters/cli/**",
+        "src/beadhive/mcp.py",
+        "src/beadhive/transport_inventory.py",
+    ]
+)
 def test_kernel_operation_catalog_is_the_compatibility_identity() -> None:
     assert operation_catalog is operations
     assert operation_catalog.OperationSpec is operations.OperationSpec
@@ -247,6 +256,7 @@ def test_composition_evidence_validation_rejects_pinned_field_drift(
         evidence_script.validate_document(evidence)
 
 
+@pytest.mark.reads_repo(paths=["git:*"])
 def test_check_renders_under_a_git_that_always_fails(
     evidence_script, monkeypatch: pytest.MonkeyPatch
 ) -> None:

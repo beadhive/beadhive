@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.data_read_guard import reads_repo_fixture
 from harness.shared_build import build_count, build_once
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -25,6 +26,7 @@ LEDGER_BUILD = "config-dependency-ledger"
 
 
 @pytest.fixture(scope="session")
+@reads_repo_fixture(paths=["src/beadhive/**", "tests/**"])
 def rendered_ledger(tmp_path_factory) -> str:
     """Build the live ledger once per RUN (not per xdist worker); consumers only read the text."""
     module = _ledger_module()
@@ -37,6 +39,7 @@ def built(rendered_ledger) -> tuple:
     return _ledger_module(), json.loads(rendered_ledger)
 
 
+@pytest.mark.reads_repo(paths=["docs/design/config-consumer-migration-ledger.json"])
 def test_checked_config_dependency_ledger_is_current(rendered_ledger):
     module = _ledger_module()
     checked = module.DEFAULT_LEDGER.read_text(encoding="utf-8")

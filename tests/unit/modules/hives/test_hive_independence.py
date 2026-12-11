@@ -14,6 +14,8 @@ import threading
 from dataclasses import fields
 from pathlib import Path
 
+import pytest
+
 
 def test_hives_module_import_has_no_outer_runtime_or_effects(monkeypatch) -> None:
     forbidden_imports = (
@@ -86,6 +88,7 @@ def test_hive_dtos_exclude_transport_presentation_vocabulary() -> None:
     assert retirement_names.isdisjoint(retirement_presentation)
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/modules/hives/**"])
 def test_public_hives_api_excludes_presentation_functions_methods_and_dependencies() -> None:
     module_root = Path(__file__).parents[4] / "src" / "beadhive" / "modules" / "hives"
     forbidden_names = {

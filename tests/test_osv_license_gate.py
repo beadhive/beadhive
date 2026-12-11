@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 GATE = Path(__file__).resolve().parent.parent / "scripts" / "osv-license-gate.sh"
 
 _SUMMARY = [{"name": "MIT", "count": 41}]

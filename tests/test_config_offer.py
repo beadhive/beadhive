@@ -77,6 +77,7 @@ def test_validate_appends_offer_on_stale_config(cfg_at):
     assert f"schema version {SCHEMA_VERSION}" in result.output
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_validate_prints_no_offer_on_clean_config(cfg_at):
     dst = cfg_at("")
     shutil.copy(config.template("config.example.yaml"), dst)
@@ -95,6 +96,7 @@ def test_fix_prints_just_the_prompt(cfg_at):
     assert "✗" not in result.output
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/templates/config.example.yaml"])
 def test_fix_on_clean_config_says_nothing_to_fix(cfg_at):
     dst = cfg_at("")
     shutil.copy(config.template("config.example.yaml"), dst)

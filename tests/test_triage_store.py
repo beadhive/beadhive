@@ -32,9 +32,13 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 import beadhive
 from beadhive import host, test_report, triage_store, validation_ledger, worktree
 from harness.validation_state import runs as validation_runs
+
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
 
 #: The child's pause between its two lines in the streaming test. Long enough that a
 #: flush-at-exit regression collapses the gap to ~0 and fails, short enough to stay cheap.
@@ -78,6 +82,7 @@ def _hive(tmp_path, monkeypatch):
     monkeypatch.setenv("BH_WORKTREES", str(tmp_path / "wts"))
     (tmp_path / "home").mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)  # cwd off the checkout: the validation watchdog inherits it
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
 

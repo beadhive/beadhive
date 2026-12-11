@@ -20,6 +20,13 @@ from beadhive import config as config_mod
 from beadhive import mcp as mcp_mod
 from beadhive import validate as validate_mod
 
+
+@pytest.fixture(autouse=True)
+def _cwd_off_the_checkout(tmp_cwd):
+    """The resource resolves the current hive from the process cwd: keep it the test's temp
+    tree, never the checkout (bh-xma5bg)."""
+
+
 # ---- helpers -----------------------------------------------------------------
 
 

@@ -16,6 +16,8 @@ from beadhive import public_readers, state_stream
 from beadhive.agent_run_summary import AgentRunState, AgentRunSummary, Freshness
 from beadhive.state_stream_process import StreamProcessScope
 
+pytestmark = pytest.mark.reads_host(kinds=["proc"])
+
 NOW = datetime(2026, 8, 24, tzinfo=UTC).isoformat().replace("+00:00", "Z")
 DIGEST = "sha256:" + "a" * 64
 

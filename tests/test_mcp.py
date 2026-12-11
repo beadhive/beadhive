@@ -26,6 +26,8 @@ from beadhive import mcp as mcp_mod
 from beadhive import otel as otel_mod
 from beadhive import registry as registry_mod
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 
 def test_importing_ws_mcp_does_not_require_fastmcp():
     # The module imports cleanly even with the extra absent: fastmcp is imported lazily.
@@ -252,7 +254,7 @@ def test_plan_check_stub_only_spec_is_valid_with_warning():
     assert result.data["stubbed_acceptance"] == ["a"]
 
 
-def test_plan_file_invalid_spec_maps_to_tool_error():
+def test_plan_file_invalid_spec_maps_to_tool_error(tmp_cwd):
     pytest.importorskip("fastmcp")
     from fastmcp import Client
     from fastmcp.exceptions import ToolError
@@ -496,7 +498,7 @@ def test_tool_emits_ok_counter_and_latency_when_otel_on(monkeypatch):
     assert rec.args[0] >= 0.0
 
 
-def test_tool_error_emits_error_outcome(monkeypatch):
+def test_tool_error_emits_error_outcome(tmp_cwd, monkeypatch):
     pytest.importorskip("fastmcp")
     from fastmcp import Client
     from fastmcp.exceptions import ToolError

@@ -9,6 +9,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+import pytest  # noqa: E402
 from scripts import check_pants_ownership as ownership  # noqa: E402
 
 
@@ -35,6 +36,7 @@ def test_report_lists_every_unowned_path_and_has_no_allowlist_escape_hatch() -> 
     assert "No allowlist" in text
 
 
+@pytest.mark.reads_repo(paths=["docs/ATTEST-KEYS.md", "justfile", "scripts/main-push-gate.sh"])
 def test_main_fails_closed_when_a_file_is_unowned(monkeypatch) -> None:
     monkeypatch.setattr(ownership, "tracked_files", lambda: {"a", "b"})
     monkeypatch.setattr(ownership, "pants_owned_files", lambda: {"a"})
@@ -42,6 +44,7 @@ def test_main_fails_closed_when_a_file_is_unowned(monkeypatch) -> None:
     assert ownership.main() == 1
 
 
+@pytest.mark.reads_repo(paths=["docs/ATTEST-KEYS.md", "justfile", "scripts/main-push-gate.sh"])
 def test_main_succeeds_when_every_tracked_file_is_owned(monkeypatch) -> None:
     monkeypatch.setattr(ownership, "tracked_files", lambda: {"a", "b"})
     monkeypatch.setattr(ownership, "pants_owned_files", lambda: {"a", "b", "BUILD"})
@@ -49,6 +52,7 @@ def test_main_succeeds_when_every_tracked_file_is_owned(monkeypatch) -> None:
     assert ownership.main() == 0
 
 
+@pytest.mark.reads_repo(paths=["docs/ATTEST-KEYS.md", "justfile", "scripts/main-push-gate.sh"])
 def test_main_fails_closed_on_a_query_error(monkeypatch) -> None:
     def _raise() -> set[str]:
         raise ownership.OwnershipCheckError("pants unavailable")

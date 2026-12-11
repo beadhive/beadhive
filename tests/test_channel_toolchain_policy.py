@@ -37,6 +37,7 @@ def _candidate(tmp_path: Path, *, metadata: object, flake_version: str = "1.3.0"
     return tmp_path
 
 
+@pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
 def test_current_release_candidate_is_channel_eligible() -> None:
     assert POLICY.check(ROOT) == "1.3.4"
 

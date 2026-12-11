@@ -1388,7 +1388,9 @@ def test_qualified_baml_launch_propagates_distinct_outer_and_provider_identity(
     assert "secret task text" not in context
 
 
-def test_unqualified_headless_native_child_receives_core_launch_receipt(monkeypatch, tmp_path):
+def test_unqualified_headless_native_child_receives_core_launch_receipt(
+    tmp_cwd, monkeypatch, tmp_path
+):
     from beadhive import cli, localloop, role_execution
 
     plan = role_execution.RoleLaunchPlan(

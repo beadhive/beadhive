@@ -1,0 +1,73 @@
+# Exemptions for scripts/check_data_read_anchors.py, the static backstop of the data-read guard
+# (bh-063kta; docs/spikes/bh-i6gua.8-repo-host-data-readers.md, verdict condition 3).
+#
+# A test module that anchors on the repository root (a `Path(__file__)` chain reaching the root,
+# `.rootpath`, or an imported harness root constant) must declare
+# `@pytest.mark.reads_repo(paths=[...])` somewhere in the module. Two ways out of that rule:
+#
+# - `[[allow]]`: a permanent exemption with a `reason`, e.g. a module whose root anchor only loads
+#   code (`sys.path`, `spec_from_file_location`) and reads no data. Prefer declaring a marker.
+# - `[pending].modules`: the unmarked root-anchoring modules that predate the guard. The
+#   declaration bead (bh-52i1pm) marks them and deletes each line here.
+#
+# An entry whose module no longer has an undeclared root anchor is reported stale and must be
+# deleted, so both lists only shrink. `uv run python scripts/check_data_read_anchors.py --list`
+# prints the modules that currently have an undeclared root anchor.
+
+[pending]
+bead = "bh-52i1pm"
+reason = "unmarked root-anchoring module that predates the data-read guard; declare reads_repo and delete the line"
+modules = [
+    "tests/contracts/test_agent_launch_compatibility.py",
+    "tests/contracts/test_hive_lifecycle_compatibility.py",
+    "tests/contracts/test_plugin_discovery_contract.py",
+    "tests/contracts/test_worktree_capability_compatibility.py",
+    "tests/test_attestation_provider.py",
+    "tests/test_backfill_bd.py",
+    "tests/test_backfill_commit_linkage.py",
+    "tests/test_bd_cli.py",
+    "tests/test_bd_cli_boundary.py",
+    "tests/test_beadlog_store_import_isolation.py",
+    "tests/test_cache_locality_benchmark.py",
+    "tests/test_check_declared_dependencies.py",
+    "tests/test_check_package_imports.py",
+    "tests/test_check_test_wall_clock.py",
+    "tests/test_cli_fastpath.py",
+    "tests/test_cli_fastpath_bd.py",
+    "tests/test_cli_fastpath_work.py",
+    "tests/test_cli_plugin_mounts.py",
+    "tests/test_config_store_binding.py",
+    "tests/test_dolt_globals_watchdog_int.py",
+    "tests/test_dolt_server_sweep.py",
+    "tests/test_duration_order.py",
+    "tests/test_epoch_fencing_int.py",
+    "tests/test_frame_bridge_live.py",
+    "tests/test_frame_release_upgrade_cli_int.py",
+    "tests/test_gate_lock_gitignore_int.py",
+    "tests/test_hq_git_broker.py",
+    "tests/test_hq_sql_config_int.py",
+    "tests/test_hq_sql_runtime_int.py",
+    "tests/test_intake_outbox_pacing_github.py",
+    "tests/test_integration_template_churn.py",
+    "tests/test_modularization_closeout.py",
+    "tests/test_pants_ci.py",
+    "tests/test_platform_wheel.py",
+    "tests/test_plugin_conformance.py",
+    "tests/test_plugin_process_host.py",
+    "tests/test_plugin_sdk_host.py",
+    "tests/test_plugin_wire_schemas.py",
+    "tests/test_plugins.py",
+    "tests/test_release_assets.py",
+    "tests/test_release_manifest.py",
+    "tests/test_repair_duplicate_delivery_script.py",
+    "tests/test_run_checks_concurrently.py",
+    "tests/test_validation_recipes.py",
+    "tests/test_validation_records_standalone.py",
+    "tests/test_validation_reservations.py",
+    "tests/test_validation_run_root.py",
+    "tests/test_workspace_native_gate.py",
+    "tests/test_worktree_local_reclaim.py",
+    "tests/test_xdist_benchmark.py",
+    "tests/unit/bootstrap/test_tracker_github_label_prune.py",
+    "tests/unit/modules/config/test_pure_independence.py",
+]

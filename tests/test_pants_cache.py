@@ -116,6 +116,7 @@ def test_prepare_checks_local_store_and_sandbox_on_distinct_devices(tmp_path, mo
         pants_cache.prepare(layout, min_free_bytes=100, min_free_inodes=0)
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_active_process_blocks_cleanup_and_exact_recovery(tmp_path, monkeypatch) -> None:
     layout = _layout(tmp_path)
     pants_cache.prepare(layout, min_free_bytes=0, min_free_inodes=0)
@@ -204,6 +205,7 @@ def test_failed_command_stays_red_and_names_native_fallback(tmp_path, monkeypatc
     assert pants_cache.FALLBACK == "just check"
 
 
+@pytest.mark.reads_repo(paths=["docs/PANTS.md", "pants.toml"])
 def test_status_is_machine_readable_and_remote_defaults_stay_off(tmp_path) -> None:
     layout = _layout(tmp_path)
     report = json.loads(json.dumps(pants_cache.status(layout)))

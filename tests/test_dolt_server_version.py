@@ -31,6 +31,8 @@ from beadhive.dolt_server_version import (
     require_supported_dolt_version,
 )
 
+pytestmark = pytest.mark.reads_repo(paths=["packages/**", "src/beadhive/**"])
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "beadhive"
 
 

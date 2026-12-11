@@ -16,6 +16,7 @@ import pytest
 ROOT = Path(__file__).parents[1]
 
 
+@pytest.mark.reads_repo(paths=["deploy/systemd/beadhive-frame-bridge-dev.service.example"])
 def test_frame_bridge_service_is_capability_free_and_loopback_network_only() -> None:
     unit = (ROOT / "deploy/systemd/beadhive-frame-bridge-dev.service.example").read_text(
         encoding="utf-8"
@@ -26,6 +27,7 @@ def test_frame_bridge_service_is_capability_free_and_loopback_network_only() -> 
     assert "NoNewPrivileges=true" in unit
 
 
+@pytest.mark.reads_repo(paths=["pyproject.toml", "docs/FRAME_BRIDGE_V1.md"])
 def test_frame_bridge_is_the_only_core_bridge_process_command() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     scripts = project["project"]["scripts"]
@@ -53,6 +55,8 @@ def _real_user_uv_env() -> dict[str, str]:
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="wheel build needs the uv binary")
+# The uv build child reads more of the checkout than declared; the guard audits only this process.
+@pytest.mark.reads_repo(paths=["pyproject.toml", "src/beadhive/**"])
 def test_wheel_contains_only_the_frame_bridge_core_entry_point(tmp_path: Path) -> None:
     """Prove the installed artifact, not only the source manifest, carries the rename."""
     output = tmp_path / "dist"
@@ -91,6 +95,7 @@ def test_wheel_contains_only_the_frame_bridge_core_entry_point(tmp_path: Path) -
     assert "beadhive-gateway" not in parser["console_scripts"]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/frame_bridge_runtime.py"])
 def test_legacy_gateway_modules_and_environment_aliases_are_absent() -> None:
     assert not (ROOT / "src/beadhive/remote_gateway.py").exists()
     assert not (ROOT / "src/beadhive/remote_gateway_runtime.py").exists()

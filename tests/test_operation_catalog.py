@@ -14,6 +14,7 @@ import types
 import typing
 from pathlib import Path
 
+import pytest
 from click import Context
 from fastmcp import Client
 from jsonschema import Draft202012Validator
@@ -24,6 +25,15 @@ from beadhive.adapters.cli.declarations import GROUP_DEFAULT_COMMANDS
 from beadhive.cli import app
 from beadhive.mcp import build_server
 from beadhive.operation_catalog import document, operations
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        "docs/schemas/wire/index.json",
+        "docs/schemas/wire/v*/**",
+        "src/beadhive/**",
+        "git:*",
+    ]
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 _WIRE_ROOT = ROOT / "docs" / "schemas" / "wire"

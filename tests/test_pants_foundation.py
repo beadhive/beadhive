@@ -7,6 +7,19 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.reads_repo(
+    paths=[
+        ".gitignore",
+        "3rdparty/python/beadhive.lock",
+        "3rdparty/python/beadhive.lock.metadata",
+        "pants.toml",
+        "src/beadhive/**",
+        "tests/BUILD",
+    ]
+)
+
 ROOT = Path(__file__).parents[1]
 
 

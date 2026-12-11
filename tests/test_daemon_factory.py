@@ -592,8 +592,9 @@ def test_read_run_rejects_a_post_inventory_symlinked_root_and_closes_descriptors
 
 
 def test_factory_reads_hq_dependency_without_fetching_legacy_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_cwd: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # tmp_cwd: the product starts its HQ readiness probe child with no cwd (bh-xma5bg).
     cfg = {
         "managed_repos": [
             {

@@ -32,6 +32,8 @@ import pytest
 from beadhive import config, host, prepush, registry, validation_ledger, worktree
 from harness.validation_state import pointer as verdict_pointer
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 GATE_CMD = "just check-all"  # what `push-main` would run on a miss
 
 
@@ -66,6 +68,7 @@ def hive(tmp_path, monkeypatch):
 
     monkeypatch.setenv("GIT_WORKSPACE", str(ws_root))
     monkeypatch.setenv("BH_WORKTREES", str(tmp_path / "wts"))
+    monkeypatch.chdir(tmp_path)  # cwd off the checkout: the validation watchdog inherits it
     entry = {
         "provider": "github",
         "org": "myorg",

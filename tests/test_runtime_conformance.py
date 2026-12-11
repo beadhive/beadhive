@@ -72,6 +72,7 @@ def _local(env: RuntimeEnv) -> LocalRuntime:
     return LocalRuntime(seat_command=env.seat_command, terminate_grace=1.0, envelope_grace=1.0)
 
 
+@pytest.mark.reads_repo(paths=["**"])
 class TestLocalRuntimeConformance(RuntimeConformanceSuite):
     """Hermetic: the JSON FileHive (no bd needed)."""
 
@@ -174,10 +175,12 @@ def _failures(factory, tmp_path) -> dict[str, str]:
     return {r.check: r.message for r in _run(factory, tmp_path) if not r.passed}
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_well_behaved_fake_passes(tmp_path):
     assert _failures(_FakeRuntime, tmp_path) == {}
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_runtime_without_the_optional_capabilities_is_still_a_conforming_runtime(tmp_path):
     """cancel / notify / close / adoptable are optional (bh-lhxy8): a third-party runtime that
     implements only the three protocol verbs is still a `Runtime` and still passes the kit."""
@@ -191,11 +194,13 @@ def test_a_runtime_without_the_optional_capabilities_is_still_a_conforming_runti
     assert _failures(_FakeRuntime, tmp_path) == {}
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_go_on_a_filehive_carries_the_caveat(tmp_path):
     text = verdict(_run(_FakeRuntime, tmp_path))
     assert text.startswith("GO (FileHive: bd-level lifecycle writes NOT exercised)")
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_stale_answering_runtime_is_not_yet_not_no_go(tmp_path):
     _StaleAnswerer.finished = set()
     results = _run(_StaleAnswerer, tmp_path)
@@ -206,6 +211,7 @@ def test_stale_answering_runtime_is_not_yet_not_no_go(tmp_path):
     assert verdict(results).startswith("NOT YET")
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_crashing_runtime_is_gc_fixable_not_yet(tmp_path):
     class Crashes(_FakeRuntime):
         def schedule(self, *a, **kw):
@@ -218,6 +224,7 @@ def test_a_crashing_runtime_is_gc_fixable_not_yet(tmp_path):
     assert verdict(results).startswith("NOT YET")
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_polling_uses_the_injected_clock_and_sleep(tmp_path):
     class NeverFinishes(_FakeRuntime):
         def observe(self, handle):
@@ -256,6 +263,7 @@ def test_stale_records_never_answer_a_new_session_in_bh_sink_reader():
     assert outcome.from_metadata(metadata, "old", bead_id="b").status == "done"
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_label_writing_runtime_fails_naming_invariant_and_class(tmp_path):
     failed = _failures(_LabelWriter, tmp_path)
     message = failed["no_lifecycle_writes"]
@@ -266,6 +274,7 @@ def test_label_writing_runtime_fails_naming_invariant_and_class(tmp_path):
     assert verdict(_run(_LabelWriter, tmp_path)).startswith("NO-GO")
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_session_id_ignoring_runtime_fails_structural(tmp_path):
     failed = _failures(_IgnoresSessionId, tmp_path)
     message = failed["schedule_handle_shape"]
@@ -274,6 +283,7 @@ def test_session_id_ignoring_runtime_fails_structural(tmp_path):
     assert "runtime-made-this-up" in message
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_gate_hook_that_redispatches_is_caught(tmp_path):
     class Redispatcher(_FakeRuntime):
         def on_gate_resolved(self, resolution):
@@ -486,6 +496,7 @@ def _sink_round_trip(env: RuntimeEnv) -> None:
     assert found is not None and found.status == "failed"
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_sink_round_trip_is_not_a_conformance_check(tmp_path):
     """The kit-only sink round trip never calls the runtime, so the verdict must ignore it."""
     assert "sink-round-trip" not in INVARIANTS
@@ -675,6 +686,7 @@ def test_loop_probe_blames_a_non_adoptable_runtime_that_writes_the_handle_key(bd
     assert caught.value.invariant.fix_class == STRUCTURAL
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_loop_probe_on_a_file_hive_is_bh_side_never_gc_fixable(tmp_path):
     results = run_conformance(_FakeRuntime, hive=FileHive(tmp_path / "h"), timeout=10.0, loop=True)
     (loop_result,) = [r for r in results if r.check == "loop_drives_one_turn"]
@@ -841,6 +853,7 @@ class _ReopensACrashedBead(_Recording):
             self.env.hive.set_status(handle.bead_id, "open")
 
 
+@pytest.mark.reads_repo(paths=["**"])
 class TestRecordingRuntimeConformance(RuntimeConformanceSuite):
     def make_hive(self, root):
         return FileHive(root / "hive")
@@ -875,6 +888,7 @@ def _assert_never_recording_runtime_fails_every_check(hive, tmp_path):
         assert caught.value.invariant.fix_class == GC_FIXABLE
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_runtime_that_discards_stdout_and_records_nothing_fails_the_kit(tmp_path):
     _assert_never_recording_runtime_fails_every_check(FileHive(tmp_path / "h"), tmp_path)
 
@@ -885,6 +899,7 @@ def test_a_runtime_that_records_nothing_fails_the_kit_on_a_real_bd_store(bd_hive
     _assert_never_recording_runtime_fails_every_check(bd_hive, tmp_path)
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_an_exit_code_only_runtime_fails_only_the_verdict_check(tmp_path):
     """It passes the six ADR turn checks and both crash checks: only a verdict the exit status
     cannot express shows that it never read the seat's result."""
@@ -896,6 +911,7 @@ def test_an_exit_code_only_runtime_fails_only_the_verdict_check(tmp_path):
     assert verdict(results).startswith("NOT YET")
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_silent_exit_zero_read_as_done_fails_the_verdict_check(tmp_path):
     env = _patient_env(FileHive(tmp_path / "h"), tmp_path)
     with pytest.raises(ConformanceFailure) as caught:
@@ -908,6 +924,7 @@ def test_a_silent_exit_zero_read_as_done_fails_the_verdict_check(tmp_path):
 _CRASH_CHECKS = (check_crashed_seat_nonzero_exit, check_crashed_seat_signal)
 
 
+@pytest.mark.reads_repo(paths=["**"])
 @pytest.mark.parametrize("check", _CRASH_CHECKS)
 def test_done_for_a_crashed_seat_fails_the_crash_check(tmp_path, check):
     with pytest.raises(ConformanceFailure) as caught:
@@ -917,6 +934,7 @@ def test_done_for_a_crashed_seat_fails_the_crash_check(tmp_path, check):
     assert "observe() answered 'done'" in message and "GC-fixable" in message
 
 
+@pytest.mark.reads_repo(paths=["**"])
 @pytest.mark.parametrize("check", _CRASH_CHECKS)
 def test_running_for_ever_after_a_crashed_seat_fails_the_crash_check(tmp_path, check):
     """No record is ever written for the empty stdout, so the FakeClock ends the wait."""
@@ -927,6 +945,7 @@ def test_running_for_ever_after_a_crashed_seat_fails_the_crash_check(tmp_path, c
     assert "still answered running" in message
 
 
+@pytest.mark.reads_repo(paths=["**"])
 @pytest.mark.parametrize("check", _CRASH_CHECKS)
 def test_a_lifecycle_write_made_only_for_a_crash_is_structural(tmp_path, check):
     with pytest.raises(ConformanceFailure) as caught:
@@ -938,6 +957,7 @@ def test_a_lifecycle_write_made_only_for_a_crash_is_structural(tmp_path, check):
 # ---- the hive's own seat is held to the same contract --------------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["**"])
 @pytest.mark.parametrize("turn", kit_seat.TURNS)
 def test_the_kits_seat_records_nothing_and_ends_each_turn_as_scripted(tmp_path, turn):
     _verify_hive_seat(_env(FileHive(tmp_path / "h"), tmp_path), turn)
@@ -1069,6 +1089,7 @@ def test_a_hive_whose_seat_cannot_even_launch_is_an_invalid_run_too(tmp_path):
     _assert_invalid_run(run_conformance(_Recording, hive=hive), "FileNotFoundError")
 
 
+@pytest.mark.reads_repo(paths=["**"])
 def test_the_runner_runs_the_hives_seat_before_any_runtime_and_not_between_checks(
     tmp_path, monkeypatch
 ):

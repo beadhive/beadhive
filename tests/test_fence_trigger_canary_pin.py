@@ -45,6 +45,7 @@ def _tripwire_message(outside):
     )
 
 
+@pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
 def test_every_pin_source_is_inside_the_configured_ranges():
     outside = _outside(tc.pinned_versions(ROOT), tc.canary_ranges())
     assert not outside, _tripwire_message(outside)
@@ -163,6 +164,7 @@ def test_the_proof_line_names_the_exact_versions():
     assert line == "bd 1.3.4 (in <1.4,>=1.3.0), dolt 2.7.7 (in ===2.3.5 || ===2.7.7)"
 
 
+@pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
 def test_a_dolt_other_than_the_pin_is_named_as_not_the_pin():
     """bh-e11pm: the gate takes whatever ``dolt`` is on PATH. A run on another accepted version
     says so instead of passing as evidence for the pin."""
@@ -175,6 +177,7 @@ def test_a_dolt_other_than_the_pin_is_named_as_not_the_pin():
     assert issubclass(tc.ToolchainPinMismatch, UserWarning)
 
 
+@pytest.mark.reads_repo(paths=["flake.nix"])
 def test_the_canary_wiring_is_documented_beside_the_pins():
     flake = (ROOT / "flake.nix").read_text()
     for release in ("beadsRelease = pkgs:", "doltRelease = pkgs:"):
@@ -185,6 +188,7 @@ def test_the_canary_wiring_is_documented_beside_the_pins():
         )
 
 
+@pytest.mark.reads_repo(paths=["justfile", "pyproject.toml"])
 def test_the_fence_canary_recipe_selects_the_marker():
     justfile = (ROOT / "justfile").read_text()
     match = re.search(r"^fence-canary:\n((?:    .*\n)+)", justfile, re.MULTILINE)
@@ -193,6 +197,7 @@ def test_the_fence_canary_recipe_selects_the_marker():
     assert '"fence_canary:' in markers
 
 
+@pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json"])
 def test_the_generated_metadata_still_names_both_tools():
     names = {
         row["name"] for row in json.loads((ROOT / "docker/toolchain-metadata.json").read_text())
@@ -200,6 +205,7 @@ def test_the_generated_metadata_still_names_both_tools():
     assert {"dolt", "bd"} <= names
 
 
+@pytest.mark.reads_repo(paths=["docker/toolchain-metadata.json", "flake.nix"])
 def test_every_dolt_pin_has_a_measured_trigger_profile():
     """bh-rvznw: the engine canary asserts per measured Dolt band, so a pin with no band fails
     here (fast gate) as well as in the canary, whatever the range says."""

@@ -777,6 +777,7 @@ def _spawn_seat_callers() -> set[tuple[str, str]]:
     return found
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/**"])
 def test_spawn_seat_has_a_single_loop_side_caller_inside_local_runtime():
     """The operator decision: ONE spawn path. Inside the dispatch tier only
     ``LocalRuntime.schedule`` starts a seat — LocalLoop has no direct-spawn branch left.
@@ -837,6 +838,7 @@ def test_local_runtime_reports_no_system_without_a_routing_decision(tmp_path, mo
 # ---- the protocol is a leaf (no localloop <-> runtime cycle) -------------------------------------
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/runtime/protocol.py"])
 def test_the_runtime_protocol_module_imports_no_beadhive_module_at_run_time():
     """``beadhive.runtime.protocol`` is what ``localloop`` imports, so it must never import
     ``localloop`` or the registry in ``beadhive.runtime`` — or anything else from bh at run time

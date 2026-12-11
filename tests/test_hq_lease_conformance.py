@@ -49,9 +49,12 @@ def _corpus() -> Path | None:
 
 CORPUS = _corpus()
 CASES = sorted((CORPUS / "cases").glob("*.json")) if CORPUS is not None else []
-pytestmark = pytest.mark.skipif(
-    not CASES, reason="hive-lease corpus not found (set HQ_LEASE_CORPUS or GIT_WORKSPACE)"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not CASES, reason="hive-lease corpus not found (set HQ_LEASE_CORPUS or GIT_WORKSPACE)"
+    ),
+    pytest.mark.reads_host,
+]
 
 
 def _database(rows: dict) -> sqlite3.Connection:

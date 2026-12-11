@@ -357,6 +357,7 @@ architecture-check:
     uv run python scripts/check_package_imports.py
     uv run python scripts/check_declared_dependencies.py
     uv run python scripts/check_test_wall_clock.py
+    uv run python scripts/check_data_read_anchors.py
     uv run python scripts/check_pants_ownership.py
     uv run python scripts/pants_ci.py verify
 
@@ -383,6 +384,7 @@ architecture-structural-check:
         "uv run python scripts/check_package_imports.py" \
         "uv run python scripts/check_declared_dependencies.py" \
         "uv run python scripts/check_test_wall_clock.py" \
+        "uv run python scripts/check_data_read_anchors.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
         "uv run python scripts/render_transport_inventory.py --check" \
         "uv run python scripts/render_module_inventory.py --check" \
@@ -889,8 +891,12 @@ root-composition-validate:
 # workers. Keep the same complete collection, fixed worker bound, and watchdog deadline.
 # WORKSTEAL PACKING (bh-ey9wj), as on test-integration-land: wall 596/622 s -> ~530 s, idle tail
 # ~90 s -> ~12 s per worker (docs/TEST_PROCESS_POLICY.md). BH_TEST_WORKSTEAL_PACK=0 turns it off.
+# DATA READ GUARD (bh-i9pldi): BH_DATA_READ_GUARD defaults to enforce on every run of this lane, so
+# an unmarked or out-of-glob checkout read fails on its first run (docs/TEST_PROCESS_POLICY.md).
+# An explicit BH_DATA_READ_GUARD=report|off in the caller's env wins. Only this recipe defaults
+# it on; the other lanes keep the default (off).
 stateful-native: root-composition-validate
-    BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
+    BH_DATA_READ_GUARD=${BH_DATA_READ_GUARD:-enforce} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
         ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{stateful_workers}}} tests --dist {{test_dist}} \
         -m "not integration and not pants_profile" \
         $(uv run python scripts/root_composition_tests.py --ignore-args)

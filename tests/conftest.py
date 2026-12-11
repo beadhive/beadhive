@@ -20,6 +20,8 @@ _plugins = [
     "harness.schedule_telemetry",
     "harness.worksteal_pack",
     "harness.collection_prefilter",
+    # bh-063kta: inert unless BH_DATA_READ_GUARD=report|enforce (no audit hook when off).
+    "harness.data_read_guard",
 ]
 if find_spec("stateful_fixtures") is not None:  # pants: no-infer-dep
     _plugins.append("stateful_fixtures")
@@ -82,6 +84,19 @@ def _conformance_remeasure_off(monkeypatch: pytest.MonkeyPatch) -> None:
     the retry sets the env itself and injects a fake sleeper."""
     monkeypatch.setenv("BH_CONFORMANCE_RETRIES", "0")
     monkeypatch.setenv("BH_CONFORMANCE_RETRY_DELAY", "0")
+
+
+@pytest.fixture
+def tmp_cwd(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Make the test's ``tmp_path`` the process cwd (bh-xma5bg) and return it.
+
+    pytest starts in the checkout, so anything that inherits the cwd works on the operator's
+    real clone: product ``git`` run without ``cwd=``/``-C``, and every child started without a
+    cwd (``bh``, ``python -m beadhive``, the validation and seat watchdogs). ``World`` and
+    ``test_work``'s ``hive`` pin their own temp tree; a module whose tests start such children
+    from a bare ``tmp_path`` requests this (usually through a module autouse fixture)."""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
 
 
 @pytest.fixture(scope="session")

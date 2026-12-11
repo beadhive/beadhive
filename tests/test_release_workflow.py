@@ -11,6 +11,8 @@ from types import ModuleType
 import pytest
 from ruamel.yaml import YAML
 
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "release.yml"
 STABLE_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "promote-stable.yml"

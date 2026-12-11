@@ -92,6 +92,7 @@ class _PassThrough:
         self._procs.append(
             subprocess.Popen(
                 argv,
+                cwd=self.env.workspace.parent,  # never the checkout (bh-xma5bg)
                 env=self._child_env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -125,6 +126,7 @@ class _PassThrough:
             proc.wait(timeout=HANG_GUARD)
 
 
+@pytest.mark.reads_repo(paths=["**"])
 class TestManagedRuntimeConformance(RuntimeConformanceSuite):
     """Hermetic: the JSON FileHive (the result reaches it through observe's publish)."""
 

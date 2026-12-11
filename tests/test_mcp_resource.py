@@ -200,7 +200,7 @@ def test_work_intake_resource_is_registered():
     assert "beadhive://work/intake" in uris
 
 
-def test_work_intake_resource_returns_rows_and_dupes(monkeypatch):
+def test_work_intake_resource_returns_rows_and_dupes(tmp_cwd, monkeypatch):
     """Reading beadhive://work/intake returns a dict with 'rows' and 'dupes' keys."""
     pytest.importorskip("fastmcp")
     from beadhive import triage as triage_mod

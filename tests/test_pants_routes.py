@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("pants_routes", ROOT / "scripts/pants_routes.py")
 assert SPEC and SPEC.loader
@@ -160,6 +162,7 @@ def test_dependent_route_records_the_reviewed_transitive_edge(monkeypatch, capsy
     assert receipt["invalidation_cause"] == routes.QUALIFIED_SOURCE
 
 
+@pytest.mark.reads_repo(paths=["justfile"])
 def test_justfile_exposes_all_routes_without_replacing_native() -> None:
     text = (ROOT / "justfile").read_text(encoding="utf-8")
     for recipe in (
