@@ -12,6 +12,10 @@ A root anchor is any of, in a ``test_*.py`` / ``*_test.py`` module outside ``tes
   ``dirname``; ``resolve()``/``absolute()``/``abspath``/``realpath`` are transparent) that
   reaches the repository root or above it;
 - ``.rootpath`` / ``.rootdir`` (pytest's root);
+- ``<module>.__file__`` of an imported repository module (``from beadhive import engine`` then
+  ``Path(engine.__file__)``; ``import beadhive.engine``; ``importlib.import_module("...")``): a
+  module under ``src/`` or ``packages/*/src`` always sits inside the checkout, so any chain from
+  it reads repository data (bh-7puk9q);
 - a name imported from a non-test module under ``tests/`` (``harness/**``,
   ``stateful_fixtures.py``, ...) whose module-level value is such a chain.
 
@@ -22,9 +26,9 @@ it (module ``pytestmark``, a class or function decorator, or a ``reads_repo_fixt
 the check; the runtime guard checks each test.
 
 ``tests/data_read_anchor_allowlist.toml`` exempts modules: ``[[allow]]`` entries with a reason,
-and ``[pending]`` ``modules``, the unmarked root-anchoring modules that predate the guard, which
-the declaration bead drains. An entry whose module no longer has an undeclared anchor is stale
-and fails, so both lists only shrink.
+and ``[pending]`` ``modules`` (plus any ``[pending.<name>]`` sub-table's), the unmarked
+root-anchoring modules that predate the guard, which the declaration beads drain. An entry whose
+module no longer has an undeclared anchor is stale and fails, so both lists only shrink.
 """
 
 from __future__ import annotations
@@ -67,13 +71,18 @@ def _func_name(node: ast.expr) -> str | None:
     return None
 
 
-def _level(node: ast.AST) -> int | None:
-    """How many directories above ``__file__`` the expression reaches (0: the file itself)."""
+def _level(node: ast.AST, files: frozenset[ast.AST] = frozenset()) -> int | None:
+    """How many directories above ``__file__`` the expression reaches (0: the file itself).
+
+    ``files`` holds the ``<repo module>.__file__`` attribute nodes, which count as ``__file__``.
+    """
     if isinstance(node, ast.Name) and node.id == "__file__":
+        return 0
+    if node in files:
         return 0
     if isinstance(node, ast.Attribute):
         if node.attr == "parent":
-            base = _level(node.value)
+            base = _level(node.value, files)
             return None if base is None else base + 1
         return None
     if isinstance(node, ast.Subscript):
@@ -83,18 +92,18 @@ def _level(node: ast.AST) -> int | None:
             and isinstance(node.slice, ast.Constant)
             and isinstance(node.slice.value, int)
         ):
-            base = _level(node.value.value)
+            base = _level(node.value.value, files)
             return None if base is None else base + node.slice.value + 1
         return None
     if isinstance(node, ast.Call):
         name = _func_name(node.func)
         if isinstance(node.func, ast.Attribute) and name in _TRANSPARENT_METHODS:
-            return _level(node.func.value)
+            return _level(node.func.value, files)
         if name == "dirname" and len(node.args) == 1:
-            base = _level(node.args[0])
+            base = _level(node.args[0], files)
             return None if base is None else base + 1
         if name in _TRANSPARENT_FUNCS and len(node.args) == 1:
-            return _level(node.args[0])
+            return _level(node.args[0], files)
     return None
 
 
@@ -106,6 +115,8 @@ class _Index:
         self.loads: dict[str, list[ast.Name]] = {}
         self.seeds: list[ast.AST] = []
         self.imports: list[ast.ImportFrom] = []
+        self.bindings: dict[str, str] = {}  # local name -> dotted module it was imported as
+        self.file_attrs: list[ast.Attribute] = []  # every `<expr>.__file__`
         self.declares = False
         stack = [tree]
         while stack:
@@ -121,12 +132,70 @@ class _Index:
                 if node.id == "reads_repo_fixture":
                     self.declares = True
             elif isinstance(node, ast.Attribute):
+                if node.attr == "__file__":
+                    self.file_attrs.append(node)
                 if node.attr in _ROOT_ATTRS:
                     self.seeds.append(node)
                 elif node.attr in ("reads_repo", "reads_repo_fixture"):
                     self.declares = True
             elif isinstance(node, ast.ImportFrom):
                 self.imports.append(node)
+                if not node.level and node.module:
+                    for alias in node.names:
+                        self.bindings[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.asname:
+                        self.bindings[alias.asname] = alias.name
+                    else:
+                        top = alias.name.split(".")[0]
+                        self.bindings[top] = top
+
+
+def _dotted(node: ast.AST, bindings: dict[str, str]) -> str | None:
+    """The dotted module an expression names: an imported name, an attribute chain off one, or
+    ``importlib.import_module("<constant>")``."""
+    if isinstance(node, ast.Name):
+        return bindings.get(node.id)
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value, bindings)
+        return None if base is None else f"{base}.{node.attr}"
+    if (
+        isinstance(node, ast.Call)
+        and _func_name(node.func) in {"import_module", "__import__"}
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    ):
+        return node.args[0].value
+    return None
+
+
+def _source_roots(root: Path) -> list[Path]:
+    return [root / "src", *sorted(root.glob("packages/*/src"))]
+
+
+def _is_repo_module(root: Path, dotted: str) -> bool:
+    """The dotted name is a module (or package) whose source is in this checkout's ``src`` trees."""
+    parts = dotted.split(".")
+    for base in _source_roots(root):
+        if base.joinpath(*parts).with_suffix(".py").is_file():
+            return True
+        if base.joinpath(*parts, "__init__.py").is_file():
+            return True
+    return False
+
+
+def _repo_file_attrs(index: _Index, root: Path | None) -> list[ast.Attribute]:
+    """``<repo module>.__file__`` nodes: the base resolves to a module under a source tree."""
+    if root is None:
+        return []
+    out = []
+    for node in index.file_attrs:
+        dotted = _dotted(node.value, index.bindings)
+        if dotted is not None and _is_repo_module(root, dotted):
+            out.append(node)
+    return out
 
 
 def _joins(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> tuple[list[str], ast.AST]:
@@ -210,16 +279,20 @@ def _uses_only_fixtures(index: _Index, name: str, prefix: list[str], depth: int 
 
 
 def _anchors(
-    rel: str, index: _Index, *, by_use: bool = True
+    rel: str, index: _Index, *, by_use: bool = True, root: Path | None = None
 ) -> list[tuple[int, str, str | None, list[str]]]:
     """Root anchors in one module: (line, description, assigned name, constant prefix).
 
-    ``by_use`` drops a named anchor whose every use joins into ``tests/fixtures``.
+    ``by_use`` drops a named anchor whose every use joins into ``tests/fixtures``. ``root``
+    enables the ``<repo module>.__file__`` anchors, which need the checkout to resolve imports.
     """
     depth = len(Path(rel).parts)
+    module_files = _repo_file_attrs(index, root)
+    files = frozenset(module_files)
     out = []
-    for seed in index.seeds:
-        if isinstance(seed, ast.Attribute):
+    for seed in [*index.seeds, *module_files]:
+        is_module = seed in files
+        if isinstance(seed, ast.Attribute) and not is_module:
             node: ast.AST = seed
             level, what = depth, f".{seed.attr}"
         else:
@@ -229,15 +302,19 @@ def _anchors(
                 # `.resolve` / `.parents` are links of the chain only with their call/subscript
                 grand = index.parents.get(parent) if isinstance(parent, ast.Attribute) else None
                 for link in (parent, grand):
-                    link_level = _level(link) if link is not None else None
+                    link_level = _level(link, files) if link is not None else None
                     if link_level is not None:
                         node, level = link, link_level
                         break
                 else:
                     break
-            if level < depth:
+            if is_module:
+                what = "repo module __file__"
+                level = depth  # a src/ module is inside the checkout: the root, whatever the chain
+            elif level < depth:
                 continue
-            what = "__file__ chain" if level == depth else "__file__ chain above the root"
+            else:
+                what = "__file__ chain" if level == depth else "__file__ chain above the root"
         prefix = [".."] * (level - depth)
         segments, outer = _joins(node, index.parents)
         if _is_fixture(prefix, segments):
@@ -288,7 +365,9 @@ def root_constants(root: Path) -> dict[str, set[str]]:
             continue
         names = {
             name
-            for _line, _what, name, _prefix in _anchors(rel.as_posix(), _Index(tree), by_use=False)
+            for _line, _what, name, _prefix in _anchors(
+                rel.as_posix(), _Index(tree), by_use=False, root=root
+            )
             if name is not None
         }
         module_level = {
@@ -340,7 +419,7 @@ def findings(root: Path) -> list[Finding]:
             continue
         found = [
             Finding(rel.as_posix(), line, what)
-            for line, what, _n, _p in _anchors(rel.as_posix(), index)
+            for line, what, _n, _p in _anchors(rel.as_posix(), index, root=root)
         ]
         for node in index.imports:
             target = _import_target(root, rel, node)
@@ -370,7 +449,11 @@ def _allowlist(root: Path) -> tuple[dict[str, str], set[str], list[str]]:
             errors.append(f"{ALLOWLIST.as_posix()}: [[allow]] entry {entry!r} needs path + reason")
             continue
         allow[module] = reason
-    pending = set(data.get("pending", {}).get("modules", []))
+    table = data.get("pending", {})
+    pending = set(table.get("modules", []))
+    for sub in table.values():  # a [pending.<name>] sub-table drains under its own bead
+        if isinstance(sub, dict):
+            pending.update(sub.get("modules", []))
     return allow, pending, errors
 
 

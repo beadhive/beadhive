@@ -272,6 +272,7 @@ def test_explicit_backends_are_used_as_given(monkeypatch, tmp_path, explicit):
     assert isinstance(resolver, FailClosedResolver if explicit else NativeFullResolver)
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/selective_validation.py"])
 def test_selective_validation_neither_imports_nor_constructs_a_backend():
     tree = ast.parse(Path(selective_validation_module.__file__).read_text(encoding="utf-8"))
     imported = {

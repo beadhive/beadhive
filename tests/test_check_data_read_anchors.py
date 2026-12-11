@@ -103,3 +103,76 @@ def test_allowlisted_modules_pass_and_stale_entries_fail(tmp_path: Path) -> None
 
     root2 = _tree(tmp_path / "noreason", files, '[[allow]]\npath = "tests/test_y.py"\n')
     assert any("needs path + reason" in e for e in backstop.check(root2))
+
+
+MODULE_TREE = {"src/beadhive/__init__.py": "", "src/beadhive/engine.py": "X = 1\n"}
+MODULE_ANCHOR = (
+    "from pathlib import Path\nfrom beadhive import engine\n\n"
+    "def test_a():\n    Path(engine.__file__).read_text()\n"
+)
+
+
+def test_an_imported_repo_module_file_anchor_fails_with_the_anchor_line(tmp_path: Path) -> None:
+    _tree(tmp_path, {**MODULE_TREE, "tests/test_x.py": MODULE_ANCHOR})
+    errors = backstop.check(tmp_path)
+    assert len(errors) == 1
+    assert errors[0].startswith("tests/test_x.py:5: anchors on the repository root")
+    assert "repo module __file__" in errors[0]
+
+
+def test_the_same_module_anchor_with_a_reads_repo_marker_passes(tmp_path: Path) -> None:
+    marked = "import pytest\n" + MODULE_ANCHOR.replace(
+        "def test_a", "@pytest.mark.reads_repo(paths=['src/beadhive/engine.py'])\ndef test_a"
+    )
+    _tree(tmp_path, {**MODULE_TREE, "tests/test_x.py": marked})
+    assert backstop.check(tmp_path) == []
+
+
+def test_other_module_file_spellings_fire(tmp_path: Path) -> None:
+    files = {
+        **MODULE_TREE,
+        "tests/test_dotted.py": "import beadhive.engine\nimport pathlib\n"
+        "SRC = pathlib.Path(beadhive.engine.__file__).read_text()\n",
+        "tests/test_alias.py": "import beadhive.engine as eng\nimport os\n"
+        "D = os.path.dirname(eng.__file__)\n",
+        "tests/test_pkg.py": "import beadhive\nfrom pathlib import Path\n"
+        "P = Path(beadhive.__file__).parent / 'engine.py'\n",
+        "tests/test_importlib.py": "import importlib\nfrom pathlib import Path\n"
+        "S = Path(importlib.import_module('beadhive.engine').__file__)\n",
+        "tests/test_local.py": "from pathlib import Path\n\ndef test_a():\n"
+        "    from beadhive import engine as e\n    Path(e.__file__).exists()\n",
+    }
+    _tree(tmp_path, files)
+    assert {e.split(":")[0] for e in backstop.check(tmp_path)} == {
+        "tests/test_dotted.py",
+        "tests/test_alias.py",
+        "tests/test_pkg.py",
+        "tests/test_importlib.py",
+        "tests/test_local.py",
+    }
+
+
+def test_module_file_of_a_non_repo_module_does_not_fire(tmp_path: Path) -> None:
+    files = {
+        **MODULE_TREE,
+        "tests/test_stdlib.py": "import json\nfrom pathlib import Path\nP = Path(json.__file__)\n",
+        "tests/test_harness.py": "from harness import clock\nfrom pathlib import Path\n"
+        "P = Path(clock.__file__)\n",  # tests/ is not repository data
+        "tests/harness/clock.py": "",
+    }
+    _tree(tmp_path, files)
+    assert backstop.check(_tree(tmp_path, files)) == []
+
+
+def test_a_pending_entry_exempts_a_module_file_anchor_until_it_is_marked(tmp_path: Path) -> None:
+    pending = PENDING.format(modules='"tests/test_x.py"')
+    _tree(tmp_path, {**MODULE_TREE, "tests/test_x.py": MODULE_ANCHOR}, pending)
+    assert backstop.check(tmp_path) == []
+
+
+def test_a_pending_sub_table_drains_under_its_own_bead_and_goes_stale(tmp_path: Path) -> None:
+    sub = '[pending.module_file]\nbead = "bh-y"\nreason = "r"\nmodules = ["tests/test_x.py"]\n'
+    _tree(tmp_path, {**MODULE_TREE, "tests/test_x.py": MODULE_ANCHOR}, sub)
+    assert backstop.check(tmp_path) == []
+    _tree(tmp_path, {"tests/test_x.py": "def test_a():\n    pass\n"}, sub)
+    assert "stale entry tests/test_x.py" in backstop.check(tmp_path)[0]
