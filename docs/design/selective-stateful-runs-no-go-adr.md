@@ -3,7 +3,7 @@
 **Status:** accepted (operator, 2026-12-08; decision bead `bh-d4px1`) · **Date:** 2026-12-08 ·
 **Decision bead:** `bh-d4px1` · **Spike epic:** `bh-ej102` · **Supersedes:** nothing ·
 **Amends:** nothing
-**Amended by:** Amendment 1 (proposed, `bh-i6gua.10`)
+**Amended by:** Amendment 1 (accepted 2026-12-11, `bh-i6gua.10`)
 **Related:** the spike write-up
 [docs/spikes/bh-7uaoi-selective-validation-shadow.md](../spikes/bh-7uaoi-selective-validation-shadow.md),
 [attest-keys-single-gate-model-adr.md](attest-keys-single-gate-model-adr.md) (unchanged), and the
@@ -67,9 +67,10 @@ stays required before submit and before main, as it is today.
   real seat manager with `--hive-dir` (fault F4 was caught by neither lane). A follow-up bead
   can add one non-integration round-trip test.
 
-## Amendment 1 (proposed, 2026-12-10): test-level selection revisited — bh-i6gua
+## Amendment 1 (2026-12-10, accepted 2026-12-11): test-level selection revisited — bh-i6gua
 
-**Status:** proposed, pending operator acceptance. · **Decision bead:** `bh-i6gua.10` ·
+**Status:** accepted (operator, 2026-12-11; decision bead `bh-i6gua.10`).
+· **Decision bead:** `bh-i6gua.10` ·
 **Spike epic:** `bh-i6gua` · **Evidence:**
 [S1 coverage-map shadow](../spikes/bh-i6gua.7-coverage-map-shadow.md),
 [S2 repo/host data readers](../spikes/bh-i6gua.8-repo-host-data-readers.md),
@@ -78,6 +79,34 @@ stays required before submit and before main, as it is today.
 The Consequences section above named `bh-i6gua` as the place to revisit selection and listed
 three prerequisites. That spike epic has reported. The original NO-GO stands, and this amendment
 records two further verdicts.
+
+### Scope
+
+This amendment covers the Python stateful lane as it is today: pytest over `tests/`.
+
+- **This amendment's NO-GO covers coverage-map selection over that lane only.** It does not
+  decide per-crate selection for Rust. The Consequences section above stands: once the Rust port
+  moves a meaningful share of the stateful tests into Cargo crates, selection is reconsidered per
+  crate from Cargo's declared dependency graph, which needs no coverage map.
+- **The marker's contract carries into Rust unchanged.**
+  - A test whose outcome depends on checkout data (the tree, the git directory or git metadata)
+    declares the paths it reads. Under enforcement, an undeclared checkout read fails.
+  - Host reads are disclosure only, as in the GO section below, and never fail a test.
+  - Cargo's graph maps a changed file to a crate by its directory. It does not see a test that
+    reads checkout files at run time, embeds files from outside its crate, or starts `git` or
+    `bh` in the checkout. So the marker stays required there.
+- **Only the enforcement mechanism is Python-specific.** For the Python lane, the GO section
+  proposes a `sys.addaudithook` guard. For Rust tests the mechanism is chosen again when the
+  per-crate question is reopened. Candidates include:
+  - a lint on checkout-anchored paths, for example clippy `disallowed_methods`;
+  - a sandbox that exposes only declared inputs, for example Landlock.
+
+  Neither has been evaluated.
+- **Mixed Python and Rust period.** Python tests start the Rust `bh` binary as a child process,
+  and the guard cannot see what a child process reads. The spawn rule closes that gap: S2's
+  fail-closed rule (binding condition 1 below) counts any `git`, `just`, `bh`,
+  `python -m beadhive` or repo-script process whose working directory or target is the checkout
+  as a checkout read. It exempts only the `git` calls S2 lists.
 
 ### NO-GO: coverage-map selection inside the stateful key
 
