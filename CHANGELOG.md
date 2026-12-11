@@ -13,6 +13,79 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.47.0 (2026-12-11)
+
+### Feat
+
+- **oracle**: fail an edited, dropped or reordered line of the switch audit log with a gate script
+- **catalog**: refuse always-delegate operations and unaudited ownership-table changes at build time
+- **oracle**: anti-cheat gate checks for ported commands
+- **catalog**: wire types for the M3 result schema, Python json.dumps bytes and the jsonout envelope
+- **catalog**: generate passthrough settings and the policy's flag spellings
+- **catalog**: compile the operation catalog into the crate and generate the command tree
+- **work**: bh work refresh <epic> performs the lifecycle container refresh without dispatching a child
+- **validation**: record admission wait and host load in every validation run record
+- **validation**: rerun prior failures after a fix as developer-only feedback
+- **validation**: work.validate.fail_fast string entry beside BH_VALIDATION_FAIL_FAST
+- **work**: promote main from an attested-green staging tip in shared mode
+- **oracle**: declared refusal error kind with exact stderr
+- **oracle**: make the fixture template part of the corpus, picked per operation
+- **oracle**: parallel replay runner with per-case fixtures and a release drift gate
+- **oracle**: first-party effect dumpers for beads, git, config layers and fake-service logs
+- **oracle**: compare errors by kind, with a defined bd-passthrough kind
+- **oracle**: named noise normalizers, each printed on the verdict's first line
+- **oracle**: replay case format with digests and full provenance
+
+### Fix
+
+- **validation**: select the source-compile test for a packages-only change
+- **hq**: remove the invalid escape in the hq_sql_session docstring
+- **oracle**: close the anti-cheat gate's crates-only, spawn-form and baseline-shrink bypasses
+- **tests**: format the guard and wrap the policy doc line
+- **config**: stop plugin_root re-reading the rejected package-anchor manifest
+- **tests**: CLI_ROUTE_CASE uses the retained diamond shape
+- **scripts**: fail transport composition --check under a failing git and on pinned-field drift
+- **work**: measure selective validation from the fork point in local mode
+- **validation**: resolve high-water root spans over the base receipt's key scope
+- **validation**: record admission facts and summary on the non-selective check path
+- **validation**: accept the admission argument in the recipe workspace
+- **hive**: the open-policy bd write classifier knows every bd global value flag
+- **guard**: open + shared admits an unenrolled host only on a lease held elsewhere
+- **work**: keep the writer bounce argv, and say bounced only when the state write landed
+- **work**: require every root source module to select the root pytest keys (bh-i6qhl1)
+- **hive**: keep a frame-ref conflict row's primary key as a tuple
+- **oracle**: report unreadable files as labels and redact the host values in the leak scan
+- **oracle**: read scanned files leniently and cover copy_template and TemplateCache.get in the builder digest
+- **oracle**: keep host values out of failing frames, cover the whole builder in its digest
+- **oracle**: record config bytes and tool versions, name leaks without printing them
+- **oracle**: flag an empty drift table, keep unrun cases out of DRIFT, isolate TMPDIR
+- **oracle**: order symmetric alias ties by individualising, and keep dependents as edges
+- **oracle**: record which refs each git ref contains and declare the integration ref
+- **oracle**: require declared loosenings and snapshot bead ids before every run
+- **oracle**: alias only minted bead ids and keep nested bead keys
+- **oracle**: parse config layers as bh does and keep their YAML types
+- **oracle**: record each git ref's merge base against the integration branch
+- **oracle**: flag a plain-callable effects dumper as undeclared
+- **oracle**: resolve the fleet layer path without importing the config module
+- **oracle**: declare every effects-dumper loosening and close the masking gaps
+- **oracle**: scan every group leaf line and test via the real CLI handler
+- **oracle**: require a lowercase letter in class names, bd-only passthrough
+- **oracle**: scope and pin bd-passthrough, tighten exception kinds
+- **oracle**: fingerprint the revision guard and tighten the Dolt hash form
+- **oracle**: narrow the revision, worktree and lease normalizers and pin their patterns
+- **oracle**: close the digest and empty-corpus bypasses in the replay case format
+
+### Perf
+
+- **beads**: held DB-API session for the fence engine behind BH_FENCE_HELD_SESSION
+- **beads**: route-aware bead and config reads over the open Beads session
+- **fence**: one bd sql per BdServerEngine batch; drop the stale ';' refusal
+- **tests**: allocate stateful sandbox directories in O(1)
+- **validation**: run submit's keys side by side, as check and finish already do
+- **tests**: build integration templates once per worker, not once per module visit
+- **config**: reuse the verified HQ effective config across bh processes
+- **test**: run the integration lane on 24 workers on the slots path (bh-rhedjj)
+
 ## v0.46.1 (2026-12-08)
 
 ### Fix
