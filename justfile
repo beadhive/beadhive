@@ -357,6 +357,7 @@ architecture-check:
     uv run python scripts/check_package_imports.py
     uv run python scripts/check_declared_dependencies.py
     uv run python scripts/check_test_wall_clock.py
+    uv run python scripts/check_data_read_anchors.py
     uv run python scripts/check_pants_ownership.py
     uv run python scripts/pants_ci.py verify
 
@@ -383,6 +384,7 @@ architecture-structural-check:
         "uv run python scripts/check_package_imports.py" \
         "uv run python scripts/check_declared_dependencies.py" \
         "uv run python scripts/check_test_wall_clock.py" \
+        "uv run python scripts/check_data_read_anchors.py" \
         "uv run python scripts/render_operation_catalog.py --check" \
         "uv run python scripts/render_transport_inventory.py --check" \
         "uv run python scripts/render_module_inventory.py --check" \
