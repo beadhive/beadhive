@@ -130,8 +130,8 @@ the data-read guard, which `just stateful-native` (the recipe behind the `statef
   `bh.data-read-guard.report/v1`) to `$BH_DATA_READ_GUARD_REPORT`, or to
   `$BH_TEST_REPORT_DIR/data-read-guard.json` when only that is set, plus a terminal summary.
   `enforce` fails an unmarked reader or an out-of-glob read at teardown, and an unmarked
-  import-time read at collection. Only `stateful-native` defaults to `enforce` (an explicit `BH_DATA_READ_GUARD` in the caller's
-  env wins); every other lane keeps `off`. A `git`, `just`, `bh`,
+  import-time read at collection. Only `stateful-native` defaults to `enforce` (an explicit
+  `BH_DATA_READ_GUARD` in the caller's env wins); every other lane keeps `off`. A `git`, `just`, `bh`,
   `python -m beadhive` or repo-script child started in the checkout counts as a read; the
   exempt git calls are `--global`/`--system`, `config --file` outside the checkout,
   `--version`, `check-ref-format` and `git workspace`. A child's own reads are invisible

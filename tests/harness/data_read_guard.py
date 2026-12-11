@@ -136,9 +136,24 @@ _JUST_INTROSPECTION = frozenset(
 )
 #: ``just`` options that take one separate value (skipped so the value is not read as the recipe).
 _JUST_VALUE_OPTIONS = frozenset(
-    {"-c", "--command", "--color", "--chooser", "--command-color", "--dotenv-filename",
-     "--dotenv-path", "-E", "--shell", "--shell-arg", "--list-heading", "--list-prefix",
-     "--timestamp-format", "--dump-format", "--completions", "--fmt-width"}
+    {
+        "-c",
+        "--command",
+        "--color",
+        "--chooser",
+        "--command-color",
+        "--dotenv-filename",
+        "--dotenv-path",
+        "-E",
+        "--shell",
+        "--shell-arg",
+        "--list-heading",
+        "--list-prefix",
+        "--timestamp-format",
+        "--dump-format",
+        "--completions",
+        "--fmt-width",
+    }
 )
 #: ``just --set NAME VALUE`` takes two.
 _JUST_TWO_VALUE_OPTIONS = frozenset({"--set"})
