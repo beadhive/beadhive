@@ -503,6 +503,7 @@ def test_adhoc_cli_runs_guarded_and_reports_peak(tmp_path):
         capture_output=True,
         text=True,
         check=False,
+        cwd=tmp_path,  # never the checkout (bh-xma5bg)
         env=env,
         timeout=120,
     )

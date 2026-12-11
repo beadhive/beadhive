@@ -68,6 +68,7 @@ def hive(tmp_path, monkeypatch):
 
     monkeypatch.setenv("GIT_WORKSPACE", str(ws_root))
     monkeypatch.setenv("BH_WORKTREES", str(tmp_path / "wts"))
+    monkeypatch.chdir(tmp_path)  # cwd off the checkout: the validation watchdog inherits it
     entry = {
         "provider": "github",
         "org": "myorg",

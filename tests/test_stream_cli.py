@@ -269,6 +269,7 @@ def test_real_cli_signal_exit_is_native_and_reaps_backend_tree(
     command = Path(sys.executable).parent / "bh"
     proc = subprocess.Popen(
         [str(command), "stream", "--scope", "hub"],
+        cwd=tmp_path,  # never the checkout (bh-xma5bg)
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

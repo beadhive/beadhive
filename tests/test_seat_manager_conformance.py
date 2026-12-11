@@ -92,6 +92,7 @@ class _PassThrough:
         self._procs.append(
             subprocess.Popen(
                 argv,
+                cwd=self.env.workspace.parent,  # never the checkout (bh-xma5bg)
                 env=self._child_env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

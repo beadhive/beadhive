@@ -61,6 +61,7 @@ def _hive(tmp_path, monkeypatch):
     monkeypatch.setenv("BH_WORKTREES", str(tmp_path / "wts"))
     (tmp_path / "home").mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)  # cwd off the checkout: the validation watchdog inherits it
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
 
