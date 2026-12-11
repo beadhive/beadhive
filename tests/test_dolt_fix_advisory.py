@@ -154,11 +154,12 @@ def test_doctor_silent_on_a_fixed_build(monkeypatch):
     assert doctor._bd_dolt_fix_warnings() == []
 
 
-def test_setup_check_surfaces_the_advisory(monkeypatch, capsys):
+def test_setup_check_surfaces_the_advisory(tmp_path, monkeypatch, capsys):
     """End-to-end through the command an operator actually runs. `found` stays true — an
     affected bd is present and works — so setup still PASSES; this is advisory, not a gate."""
     from beadhive import setup as setup_mod
 
+    monkeypatch.chdir(tmp_path)  # `setup check` probes the hive at the cwd (bh-7ztjdv)
     monkeypatch.setattr(
         setup_mod,
         "probe_tools",

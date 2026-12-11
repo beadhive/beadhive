@@ -498,6 +498,7 @@ def test_bd_import_with_none_cwd_reaches_run_with_real_none(monkeypatch, tmp_pat
     )
     src = tmp_path / "backfill.jsonl"  # absolute path — readable without needing cwd to resolve
     src.write_text('{"id":"x-1","title":"A"}\n')
+    monkeypatch.chdir(tmp_path)  # cwd=None means the process cwd: a temp tree (bh-7ztjdv)
 
     assert bd._import([str(src)], None) == 0
 
@@ -1140,7 +1141,8 @@ def test_origin_derived_from_source_system_without_double_stamping():
 # ---- register round-trip ----------------------------------------------------
 
 
-def test_bd_passthrough(monkeypatch):
+def test_bd_passthrough(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # cwd mode runs on the hive at the cwd: a temp tree (bh-7ztjdv)
     calls = []
     monkeypatch.setattr(bd, "_run", lambda cmd, **k: calls.append(cmd) or Completed(0, "", ""))
     monkeypatch.setattr(bd.validate, "has_violations", lambda **k: False)
@@ -1167,7 +1169,8 @@ def test_bd_passthrough(monkeypatch):
     assert calls[-1] == ["bd", "create", "x"]
 
 
-def test_bd_create_blocks_on_violations(monkeypatch):
+def test_bd_create_blocks_on_violations(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # cwd mode runs on the hive at the cwd: a temp tree (bh-7ztjdv)
     monkeypatch.setattr(bd, "_run", lambda *a, **k: Completed(0, "", ""))
     monkeypatch.setattr(
         bd, "workspace_identity", lambda cwd=None: ("github", "agentguides", "infra")

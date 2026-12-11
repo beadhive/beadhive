@@ -434,15 +434,16 @@ def test_hive_commit_reads_the_vc_status_commit_field(tmp_path, monkeypatch):
     assert hub._hive_commit({}, tmp_path) == "abc123"
 
 
-def test_hive_commit_returns_none_on_a_failed_or_unparseable_response(monkeypatch):
+def test_hive_commit_returns_none_on_a_failed_or_unparseable_response(tmp_path, monkeypatch):
+    # The hive is a temp tree, not "." (the checkout): bd's forward check reads its marker.
     monkeypatch.setattr(bd, "_run", lambda cmd, **k: Completed(1, "", "boom"))
-    assert hub._hive_commit({}, ".") is None
+    assert hub._hive_commit({}, tmp_path) is None
 
     monkeypatch.setattr(bd, "_run", lambda cmd, **k: Completed(0, "not json", ""))
-    assert hub._hive_commit({}, ".") is None
+    assert hub._hive_commit({}, tmp_path) is None
 
     monkeypatch.setattr(bd, "_run", lambda cmd, **k: Completed(0, '{"no_commit_key": 1}', ""))
-    assert hub._hive_commit({}, ".") is None
+    assert hub._hive_commit({}, tmp_path) is None
 
 
 def test_sync_reconciles_stale_hub_registration(tmp_path, monkeypatch, capsys):
