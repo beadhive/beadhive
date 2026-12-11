@@ -3,7 +3,7 @@
 **Status:** accepted (operator, 2026-12-08; decision bead `bh-d4px1`) · **Date:** 2026-12-08 ·
 **Decision bead:** `bh-d4px1` · **Spike epic:** `bh-ej102` · **Supersedes:** nothing ·
 **Amends:** nothing
-**Amended by:** Amendment 1 (proposed, `bh-i6gua.10`)
+**Amended by:** Amendment 1 (accepted 2026-12-11, `bh-i6gua.10`)
 **Related:** the spike write-up
 [docs/spikes/bh-7uaoi-selective-validation-shadow.md](../spikes/bh-7uaoi-selective-validation-shadow.md),
 [attest-keys-single-gate-model-adr.md](attest-keys-single-gate-model-adr.md) (unchanged), and the
@@ -67,9 +67,10 @@ stays required before submit and before main, as it is today.
   real seat manager with `--hive-dir` (fault F4 was caught by neither lane). A follow-up bead
   can add one non-integration round-trip test.
 
-## Amendment 1 (proposed, 2026-12-10): test-level selection revisited — bh-i6gua
+## Amendment 1 (2026-12-10, accepted 2026-12-11): test-level selection revisited — bh-i6gua
 
-**Status:** proposed, pending operator acceptance. · **Decision bead:** `bh-i6gua.10` ·
+**Status:** accepted (operator, 2026-12-11; decision bead `bh-i6gua.10`).
+· **Decision bead:** `bh-i6gua.10` ·
 **Spike epic:** `bh-i6gua` · **Evidence:**
 [S1 coverage-map shadow](../spikes/bh-i6gua.7-coverage-map-shadow.md),
 [S2 repo/host data readers](../spikes/bh-i6gua.8-repo-host-data-readers.md),
