@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
-from beadhive import config
+from beadhive import config, config_paths
 
 # ---- claude_source ----
 
@@ -135,6 +136,34 @@ def test_claude_marketplace_keeps_package_anchor_when_manifest_present(tmp_path,
     monkeypatch.setenv("GIT_WORKSPACE", str(tmp_path / "ws"))
     cfg = {"managed_repos": []}
     assert config.claude_marketplace(cfg, None) == str(tmp_path.resolve())
+
+
+def test_plugin_root_fallback_does_not_reread_the_package_anchor(tmp_path, monkeypatch):
+    """bh-7ztjdv: with no local marketplace vending the plugin, ``plugin_root`` falls back to
+    the package anchor WITHOUT opening the anchor's manifest again (``_marketplace_root`` has
+    already rejected it). Under an editable install that anchor is the source checkout, so the
+    re-read made every ``bh doctor`` read the checkout's ``.claude-plugin/marketplace.json``."""
+    anchor = tmp_path / "checkout"
+    package_file = anchor / "src" / "beadhive" / "config.py"  # parents[2] == anchor
+    package_file.parent.mkdir(parents=True)
+    package_file.touch()
+    api = SimpleNamespace(
+        __file__=str(package_file),
+        _Env=lambda: SimpleNamespace(plugin_dir=None),
+        load=dict,
+        claude_plugin_name=lambda cfg: "bh",
+        _marketplace_root=lambda cfg, plugin: None,
+    )
+    opened = []
+    real_read_text = Path.read_text
+
+    def spy(self, *args, **kwargs):
+        opened.append(Path(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy)
+    assert config_paths.plugin_root(api, {}) == anchor.resolve()
+    assert [p for p in opened if p.is_relative_to(tmp_path)] == []
 
 
 def test_claude_marketplace_explicit_absolute_path_resolves_without_anchor(tmp_path):
