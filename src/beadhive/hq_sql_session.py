@@ -32,8 +32,8 @@ wildcard or TLS-optional account and any hive database co-hosted on the HQ serve
 
 git HQ is untouched: it keeps the signed ``HeartbeatLease`` and gets no session row.
 
-Storage (bh-xnn5p): every statement -- the DDL, the renewal and evidence ``UPDATE``\ s and the
-eligibility read -- is the HQ storage port's Dolt adapter's
+Storage (bh-xnn5p): every statement -- the DDL, the renewal and evidence ``UPDATE`` statements and
+the eligibility read -- is the HQ storage port's Dolt adapter's
 (:mod:`beadhive_hq_storage_dolt`, through :func:`beadhive.hq_storage_composition.
 runtime_statements` on the caller's own cursor). This module validates identifiers and values
 and owns the freshness THRESHOLDS: the eligibility read returns each row's age by the HQ
