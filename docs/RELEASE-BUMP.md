@@ -84,13 +84,14 @@ the wire release a built crate embeds (`--embedded-wire`).
 ## Vendored crate inputs and publishing the crate (bh-ajspqt)
 
 `cargo package` / `cargo publish` build from a tarball of `crates/beadhive` alone, but `build.rs`
-reads three repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
+reads four repo files outside it. They are vendored under `crates/beadhive/vendor/`, and
 `build.rs` prefers those copies:
 
 | vendored copy | repo source |
 |---|---|
 | `vendor/wire/index.json` | `docs/schemas/wire/index.json` |
 | `vendor/wire/v<latest>/operation-catalog-v1.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.json` |
+| `vendor/wire/v<latest>/operation-catalog-v1.schema.json` | `docs/schemas/wire/v<latest>/operation-catalog-v1.schema.json` |
 | `vendor/native-owned.json` | `tests/oracle/native-owned.json` |
 
 (The payload version is `CARGO_PKG_VERSION`, and `uv-pin.json` already lives in the crate.)

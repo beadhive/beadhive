@@ -24,6 +24,8 @@ from harness.fake_hq_service import FakeHqService
 from harness.hive import make_hive
 from harness.oracle_errors import OracleError
 
+pytestmark = pytest.mark.reads_repo(paths=["docs/schemas/wire/**"])
+
 FENCED = pytest.mark.skipif(
     os.environ.get("BH_HERMETIC_FENCE") != "1", reason="drives real bh/bd: fenced runs only"
 )
