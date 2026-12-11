@@ -513,6 +513,11 @@ def hive(tmp_path, monkeypatch, tmp_path_factory):
     )
 
 
+def test_the_hive_fixture_runs_in_its_temp_tree(hive):
+    """bh-xma5bg: submit's validation watchdog and no-cwd product git start here."""
+    assert Path.cwd().resolve() == hive.root.resolve()
+
+
 @pytest.fixture
 def fakebd(monkeypatch):
     fb = FakeBd()

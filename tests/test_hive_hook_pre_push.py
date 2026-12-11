@@ -32,10 +32,11 @@ CODE_PUSH = "refs/heads/main abc123 refs/heads/main def456\n"
 
 
 @pytest.fixture
-def fence(monkeypatch):
+def fence(monkeypatch, tmp_cwd):
     """Record every `check_fence` call and script its verdict, so these tests exercise the
     HOOK CONTRACT (filtering, stdin, exit codes) without standing up a lease/HQ world —
-    `check_fence`'s own primary/not-primary logic is covered by the host-lease suites."""
+    `check_fence`'s own primary/not-primary logic is covered by the host-lease suites. The hook
+    resolves its hive from the process cwd, so ``tmp_cwd`` keeps that off the checkout."""
     calls: list = []
     verdict = {"ok": True, "detail": ""}
 

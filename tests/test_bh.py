@@ -1220,7 +1220,7 @@ def test_bd_create_blocks_on_violations(tmp_path, monkeypatch):
     bd.passthrough("cwd", None, ["ready"])  # does not raise
 
 
-def test_bd_create_violation_message_names_real_cli(monkeypatch):
+def test_bd_create_violation_message_names_real_cli(tmp_cwd, monkeypatch):
     # bh-nqyv: the label-violation error names the real `bh label validate` verb, not a bare
     # retired `ws ...` command.
     monkeypatch.setattr(
@@ -1375,7 +1375,7 @@ def test_union_globs_per_hive_override_wins():
 
 
 @pytest.mark.reads_repo(paths=["tests/fixture_config.yaml"])
-def test_register_preserves_comments_and_flow(cfg_path):
+def test_register_preserves_comments_and_flow(tmp_cwd, cfg_path):
     registry.register("github", "briancripe", "newthing", "newthing", "prototype")
     text = cfg_path.read_text()
     # comments survive
