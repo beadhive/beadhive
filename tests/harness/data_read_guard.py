@@ -134,6 +134,16 @@ _IMPORT_SCAN_DEPTH = 40
 _JUST_INTROSPECTION = frozenset(
     {"-l", "--list", "--summary", "--dump", "-s", "--show", "--variables", "--groups"}
 )
+#: ``just`` options that take one separate value (skipped so the value is not read as the recipe).
+_JUST_VALUE_OPTIONS = frozenset(
+    {"-c", "--command", "--color", "--chooser", "--command-color", "--dotenv-filename",
+     "--dotenv-path", "-E", "--shell", "--shell-arg", "--list-heading", "--list-prefix",
+     "--timestamp-format", "--dump-format", "--completions", "--fmt-width"}
+)
+#: ``just --set NAME VALUE`` takes two.
+_JUST_TWO_VALUE_OPTIONS = frozenset({"--set"})
+#: ``python`` options whose value is the next argv word (``-W x``, ``-X dev``), not the script.
+_PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "-Q", "--check-hash-based-pycs"})
 _GIT_EXEMPT_SUBCOMMANDS = frozenset({"", "version", "help", "check-ref-format", "workspace"})
 _GIT_VALUE_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 
@@ -516,24 +526,49 @@ def classify_spawn(
     in_checkout = checkout.in_checkout(base)
     if a0 == "just":
         justfile = None
-        for i, a in enumerate(parts[1:], start=1):
+        introspection = False
+        i = 1
+        # Options precede the first positional (the recipe or its arguments); a flag after it
+        # is a recipe argument, not a just option, so it must not downgrade the spawn.
+        while i < len(parts):
+            a = parts[i]
+            if not a.startswith("-") or a == "-":
+                break
             if a in ("-f", "--justfile") and i + 1 < len(parts):
                 justfile = _join(base, parts[i + 1])
+                i += 2
             elif a.startswith("--justfile="):
                 justfile = _join(base, a.split("=", 1)[1])
+                i += 1
             elif a in ("-d", "--working-directory") and i + 1 < len(parts):
                 base = _join(base, parts[i + 1])
+                i += 2
+            elif a.startswith("--working-directory="):
+                base = _join(base, a.split("=", 1)[1])
+                i += 1
+            elif a in _JUST_VALUE_OPTIONS and i + 1 < len(parts):
+                i += 2
+            elif a in _JUST_TWO_VALUE_OPTIONS and i + 2 < len(parts):
+                i += 3
+            else:
+                introspection = introspection or a in _JUST_INTROSPECTION
+                i += 1
         if justfile is not None:
-            if not checkout.in_checkout(justfile):
+            if checkout.in_checkout(justfile):
+                target = checkout.relative(justfile)
+            elif checkout.in_checkout(base):
+                # A justfile outside the checkout still runs its recipes with the checkout as
+                # cwd (``-d``), so they can read anything there: fail closed.
+                return Spawn("just", "**", source=justfile)
+            else:
                 return None
-            target = checkout.relative(justfile)
         elif checkout.in_checkout(base):
             target = "justfile"
         else:
             return None
         # Introspection parses the justfile and runs nothing; anything else runs recipes or
         # evaluates backtick assignments (``--dry-run`` included), which can read anything.
-        if any(a in _JUST_INTROSPECTION for a in parts[1:]):
+        if introspection:
             return Spawn("just", target)
         return Spawn("just", "**", source=target)
     if a0 == "bh":
@@ -544,16 +579,21 @@ def classify_spawn(
                 return _script(_join(base, a), checkout)
         return None
     if a0.startswith("python") or parts[0] == sys.executable:
-        if "-m" in parts:
-            i = parts.index("-m")
-            mod = parts[i + 1] if i + 1 < len(parts) else ""
-            if mod == "beadhive" or mod.startswith("beadhive."):
-                return Spawn("python -m beadhive", "**") if in_checkout else None
-            return None
-        for a in parts[1:]:
-            if a.startswith("-"):
-                if a == "-c":
-                    return None
+        i = 1
+        while i < len(parts):
+            a = parts[i]
+            if a == "-m":
+                mod = parts[i + 1] if i + 1 < len(parts) else ""
+                if mod == "beadhive" or mod.startswith("beadhive."):
+                    return Spawn("python -m beadhive", "**") if in_checkout else None
+                return None
+            if a == "-c":
+                return None
+            if a in _PYTHON_VALUE_OPTIONS:
+                i += 2
+                continue
+            if a.startswith("-") and a != "-":
+                i += 1
                 continue
             return _script(_join(base, a), checkout)
         return None
