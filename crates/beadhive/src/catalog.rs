@@ -24,7 +24,10 @@
 //! does not say whether a parameter is positional or an option, nor spell its flag (only
 //! the policy's seven conventional parameters, such as `as_json` as `--json`, are spelled
 //! out in `policy`). [`CliParameter`] carries exactly what the catalog says and nothing
-//! guessed.
+//! guessed; the policy's spellings are in [`spellings`], and they apply to a parameter
+//! only where it is an option, which the catalog leaves to the CLI. `tests/tree_diff.rs`
+//! holds this tree to Typer's (bh-tprdxv) and names on its verdict what it can only
+//! compare by parameter name.
 
 pub use crate::WIRE_RELEASE;
 
@@ -58,6 +61,23 @@ pub fn group(path: &str) -> Option<&'static Group> {
         .binary_search_by(|g| g.path.cmp(path))
         .ok()
         .and_then(|i| GROUPS.get(i))
+}
+
+/// The catalog's conventional flag spellings (`policy.naming.parameters`), in parameter
+/// order.
+#[must_use]
+pub fn spellings() -> &'static [Spelling] {
+    SPELLINGS
+}
+
+/// The conventional spelling of the operation parameter `parameter` (for example
+/// `as_json` as `--json`), if the catalog declares one.
+#[must_use]
+pub fn spelling(parameter: &str) -> Option<&'static Spelling> {
+    SPELLINGS
+        .binary_search_by(|s| s.parameter.cmp(parameter))
+        .ok()
+        .and_then(|i| SPELLINGS.get(i))
 }
 
 /// The root of the command tree: the bare `bh`, whose children are the top-level words.
@@ -201,12 +221,59 @@ pub struct Command {
     pub path: &'static str,
     /// Hidden from help (`effective_hidden`).
     pub hidden: bool,
-    /// Takes opaque downstream argv (`bh bd ...`, `bh git ...`).
-    pub passthrough: bool,
+    /// Takes opaque downstream argv (`bh bd ...`, `bh git ...`): how, or `None` when it
+    /// does not.
+    pub passthrough: Option<Passthrough>,
     /// Its CLI parameters, in the command's order.
     pub parameters: &'static [CliParameter],
     /// Its aliases.
     pub aliases: &'static [&'static Alias],
+}
+
+/// How a passthrough command takes its downstream argv.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Passthrough {
+    /// The passthrough mode.
+    pub mode: PassthroughMode,
+    /// Extra arguments are kept for the downstream command.
+    pub allow_extra_args: bool,
+    /// Unknown options are kept for the downstream command rather than refused.
+    pub ignore_unknown_options: bool,
+}
+
+/// A passthrough mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassthroughMode {
+    /// `opaque-argv`: everything after the path goes downstream as it is.
+    OpaqueArgv,
+}
+
+/// A conventional flag spelling from the catalog's `policy.naming.parameters`.
+///
+/// It says how the operation parameter `parameter` is spelled where a command takes it as
+/// an option. Catalog format 1 does not say which parameters are options, so a command
+/// may take the same parameter positionally.
+#[derive(Debug)]
+pub struct Spelling {
+    /// The operation parameter, for example `as_json`.
+    pub parameter: &'static str,
+    /// The policy's name for the convention, for example `machine_output`.
+    pub convention: &'static str,
+    /// The long flag, for example `--json`.
+    pub flag: &'static str,
+    /// The short flag.
+    pub short: Short,
+}
+
+/// What a conventional spelling says about the short flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Short {
+    /// The policy does not mention one.
+    Unspecified,
+    /// The policy says there is none (`"short": null`, for example `--hive`).
+    Forbidden,
+    /// The policy names it, for example `-f` for `--force`.
+    Flag(&'static str),
 }
 
 /// A CLI alias of a command: its own path, parameters and defaults.
@@ -395,6 +462,39 @@ mod tests {
         assert_eq!(wt.alias_of, Some("worktree"));
         assert!(tree().child("wt").unwrap().hidden);
         assert!(!group("work").unwrap().hidden);
+    }
+
+    #[test]
+    fn passthrough_commands_carry_their_mode_and_settings() {
+        let bd = command("bd").unwrap().operation.cli.as_ref().unwrap();
+        assert_eq!(
+            bd.passthrough,
+            Some(Passthrough {
+                mode: PassthroughMode::OpaqueArgv,
+                allow_extra_args: true,
+                ignore_unknown_options: true,
+            })
+        );
+        let claim = command("work claim")
+            .unwrap()
+            .operation
+            .cli
+            .as_ref()
+            .unwrap();
+        assert!(claim.passthrough.is_none());
+    }
+
+    #[test]
+    fn the_policy_spells_its_conventional_parameters() {
+        assert!(spellings()
+            .windows(2)
+            .all(|w| matches!(w, [a, b] if a.parameter < b.parameter)));
+        let json = spelling("as_json").unwrap();
+        assert_eq!((json.flag, json.short), ("--json", Short::Unspecified));
+        assert_eq!(spelling("hive").unwrap().short, Short::Forbidden);
+        assert_eq!(spelling("force").unwrap().short, Short::Flag("-f"));
+        assert_eq!(spelling("as_").unwrap().convention, "actor");
+        assert!(spelling("plan_path").is_none());
     }
 
     #[test]

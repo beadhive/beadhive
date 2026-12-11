@@ -391,3 +391,130 @@ fn the_generated_tree_covers_every_operation_of_the_release() {
 fn count_targets(node: &catalog::Node) -> usize {
     usize::from(node.target.is_some()) + node.children.iter().map(count_targets).sum::<usize>()
 }
+
+// --- bh-tprdxv: passthrough settings and the conventional flag spellings ---------------
+
+/// The index of the first operation whose CLI command is a passthrough.
+fn first_passthrough(catalog: &Value) -> usize {
+    array(catalog, "/operations")
+        .iter()
+        .position(|op| op.pointer("/surfaces/cli/passthrough").is_some())
+        .unwrap()
+}
+
+#[test]
+fn a_passthrough_mode_the_build_does_not_know_fails_the_build() {
+    let mut catalog = catalog_json();
+    let pointer = format!(
+        "/operations/{}/surfaces/cli/passthrough",
+        first_passthrough(&catalog)
+    );
+    set(&mut catalog, &pointer, "mode", json!("rewrite-argv"));
+    let err = codegen::generate(&catalog, &[]).unwrap_err();
+    assert!(err.contains("unknown mode `rewrite-argv`"), "{err}");
+}
+
+/// `policy` is an open object in the schema, so the build checks the spellings' shape
+/// itself and refuses anything it would otherwise drop or misread.
+#[test]
+fn a_malformed_conventional_spelling_fails_the_build() {
+    const TABLE: &str = "/policy/naming/parameters";
+    type Plant = fn(&mut Value);
+    let cases: [(&str, Plant); 7] = [
+        ("unknown key `alias`", |c| {
+            set(c, &format!("{TABLE}/force"), "alias", json!("--overwrite"));
+        }),
+        ("is not a long flag", |c| {
+            set(c, &format!("{TABLE}/force"), "flag", json!("-force"));
+        }),
+        ("is not a short flag", |c| {
+            set(c, &format!("{TABLE}/force"), "short", json!("--f"));
+        }),
+        ("is not a short flag", |c| {
+            set(c, &format!("{TABLE}/force"), "short", json!(true));
+        }),
+        ("no `name`", |c| {
+            at_mut(c, &format!("{TABLE}/force"))
+                .as_object_mut()
+                .unwrap()
+                .remove("name");
+        }),
+        ("`force` is spelled more than once", |c| {
+            set(
+                c,
+                TABLE,
+                "overwrite",
+                json!({"name": "force", "flag": "--overwrite"}),
+            );
+        }),
+        ("policy.naming.parameters is empty", |c| {
+            set(c, "/policy/naming", "parameters", json!({}));
+        }),
+    ];
+    for (expected, plant) in cases {
+        let mut catalog = catalog_json();
+        plant(&mut catalog);
+        let err = codegen::generate(&catalog, &[]).unwrap_err();
+        assert!(err.contains(expected), "{expected}: {err}");
+    }
+}
+
+/// The compiled-in spellings and passthrough settings are the release's own.
+#[test]
+fn the_generated_spellings_and_passthrough_are_the_releases() {
+    let catalog = catalog_json();
+    let table = at(&catalog, "/policy/naming/parameters")
+        .as_object()
+        .unwrap();
+    assert_eq!(catalog::spellings().len(), table.len());
+    for (convention, entry) in table {
+        let spelling = catalog::spelling(text(entry, "/name")).unwrap();
+        assert_eq!(spelling.convention, convention);
+        assert_eq!(spelling.flag, text(entry, "/flag"), "{convention}");
+        match (entry.get("short"), spelling.short) {
+            (None, catalog::Short::Unspecified)
+            | (Some(Value::Null), catalog::Short::Forbidden) => {}
+            (Some(Value::String(declared)), catalog::Short::Flag(generated)) => {
+                assert_eq!(generated, declared, "{convention}");
+            }
+            (declared, generated) => panic!("{convention}: {declared:?} against {generated:?}"),
+        }
+    }
+
+    let mut passthrough = 0;
+    for op in array(&catalog, "/operations") {
+        let Some(cli) = op.pointer("/surfaces/cli") else {
+            continue;
+        };
+        let name = text(op, "/name");
+        let compiled = catalog::operation(name).unwrap().cli.as_ref().unwrap();
+        match (cli.get("passthrough"), compiled.passthrough) {
+            (None, None) => {}
+            (Some(declared), Some(generated)) => {
+                assert_eq!(text(declared, "/mode"), "opaque-argv", "{name}");
+                assert_eq!(
+                    generated.mode,
+                    catalog::PassthroughMode::OpaqueArgv,
+                    "{name}"
+                );
+                let flag = |key: &str| declared.get(key).and_then(Value::as_bool).unwrap();
+                assert_eq!(
+                    generated.allow_extra_args,
+                    flag("allow_extra_args"),
+                    "{name}"
+                );
+                assert_eq!(
+                    generated.ignore_unknown_options,
+                    flag("ignore_unknown_options"),
+                    "{name}"
+                );
+                passthrough += 1;
+            }
+            (declared, generated) => panic!("{name}: {declared:?} against {generated:?}"),
+        }
+    }
+    assert!(
+        passthrough > 0,
+        "the release declares no passthrough command"
+    );
+}
