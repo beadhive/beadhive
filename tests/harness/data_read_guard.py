@@ -526,6 +526,7 @@ def classify_spawn(
     in_checkout = checkout.in_checkout(base)
     if a0 == "just":
         justfile = None
+        workdir = None
         introspection = False
         i = 1
         # Options precede the first positional (the recipe or its arguments); a flag after it
@@ -541,10 +542,10 @@ def classify_spawn(
                 justfile = _join(base, a.split("=", 1)[1])
                 i += 1
             elif a in ("-d", "--working-directory") and i + 1 < len(parts):
-                base = _join(base, parts[i + 1])
+                workdir = _join(base, parts[i + 1])
                 i += 2
             elif a.startswith("--working-directory="):
-                base = _join(base, a.split("=", 1)[1])
+                workdir = _join(base, a.split("=", 1)[1])
                 i += 1
             elif a in _JUST_VALUE_OPTIONS and i + 1 < len(parts):
                 i += 2
@@ -553,6 +554,10 @@ def classify_spawn(
             else:
                 introspection = introspection or a in _JUST_INTROSPECTION
                 i += 1
+        if workdir is not None:
+            base = workdir
+        elif justfile is not None:
+            base = os.path.dirname(justfile)  # just runs recipes in the justfile's directory
         if justfile is not None:
             if checkout.in_checkout(justfile):
                 target = checkout.relative(justfile)

@@ -696,6 +696,7 @@ def test_spawn_classification(tmp_path: Path) -> None:
     assert _spawn(["just", "--list"], repo, co) == guard.Spawn("just", "justfile")
     assert _spawn(["just", "--justfile", out + "/j"], repo, co) is None
     assert _spawn(["just", "-f", repo + "/justfile", "--summary"], out, co).path == "justfile"
+    assert _spawn(["just", "-f", repo + "/justfile", "-d", out, "x"], out, co).path == "**"
     assert _spawn(["bh", "work", "show"], repo, co) == guard.Spawn("bh", "**")
     assert _spawn(["bh", "work", "show"], out, co) is None
     assert _spawn([sys.executable, "-m", "beadhive"], repo, co).path == "**"
