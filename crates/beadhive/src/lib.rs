@@ -67,6 +67,7 @@ mod stamp;
 mod testing;
 mod uv;
 mod wheel;
+pub mod wire;
 
 use guard::Loop;
 pub use guard::{LOOP_GUARD_VAR, MAX_HOPS};

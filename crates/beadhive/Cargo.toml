@@ -34,6 +34,10 @@ regex = { version = "1.12", default-features = false, features = ["std", "unicod
 serde_json = "1"
 
 [dev-dependencies]
+# tests/schema_compile.rs: the Rust half of the schema-compile differential (bh-j2yucg, from the
+# bh-n0tooh spike). Offline: `resolve-file` only, no HTTP resolution and no TLS stack. Test-only;
+# nothing of it is in `bh`.
+jsonschema = { version = "0.65", default-features = false, features = ["resolve-file"] }
 # tests/catalog_build.rs compiles build.rs's own modules (buildscript/*.rs) to drive its refusals.
 regex = { version = "1.12", default-features = false, features = ["std", "unicode"] }
 
@@ -50,9 +54,18 @@ uv-download = ["dep:ureq", "dep:flate2", "dep:tar"]
 [dependencies]
 dirs = "6.0.0"
 flate2 = { version = "1.1.11", optional = true }
-# The host runtime's JSON documents (switch.json, the release seal, runtime.json); already
-# in the lockfile as a build dependency.
-serde_json = "1"
+# `Serialize`, to drive serde_json's serializer with the Python-compatible formatter of
+# `src/wire` (bh-j2yucg); already in the lockfile through serde_json.
+serde = "1"
+# The host runtime's JSON documents (switch.json, the release seal, runtime.json) and the wire
+# types (`src/wire`, bh-j2yucg).
+# - `preserve_order`: an object keeps its keys in document order, as Python's dict does, so a
+#   `--json` payload re-emits in the order Python wrote it. CRATE-WIDE (feature unification):
+#   every `Map` in this crate is insertion-ordered, not sorted. The runtime writes its keys in
+#   a fixed insertion order and sorts the one keyed map it builds (`prune`'s releases).
+# - `float_roundtrip`: a parsed float is the correctly rounded double, so the shortest repr
+#   Python wrote parses back to the same value and re-emits identically.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.10.9"
 tar = { version = "0.4.46", default-features = false, optional = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
