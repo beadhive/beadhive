@@ -19,7 +19,10 @@ from beadhive import mcp as mcp_mod
 from test_work import fake_build_verifier, fakebd, hive  # noqa: F401 — fixtures resolved by name
 
 # The build verifier is incidental to these tests; keep the real Pants run out of doctor_payload.
-pytestmark = pytest.mark.usefixtures("fake_build_verifier")
+pytestmark = [
+    pytest.mark.usefixtures("fake_build_verifier"),
+    pytest.mark.reads_host(kinds=["proc", "git-global"]),
+]
 
 # The section keys beadhive://doctor exposes (kept in lockstep with doctor.doctor_payload).
 _SECTIONS = {

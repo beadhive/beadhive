@@ -20,6 +20,8 @@ from beadhive import hive as hive_mod
 from beadhive import mcp as mcp_mod
 from beadhive import registry as registry_mod
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 
 def _call_capturing(server, tool: str, args: dict):
     """Call *tool* over the in-memory transport, capturing every resources/updated URI.

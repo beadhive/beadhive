@@ -38,6 +38,8 @@ from beadhive import config as config_mod
 from beadhive import mcp as mcp_mod
 from beadhive import work as work_mod
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 # One inert argument set per tool. Every entry either fails input validation before touching
 # anything or is read-only — the point is to reach `Tool.run`, not to mutate a hive. The two that
 # cannot be made inert by argument alone (config_set writes, work_refine touches git) are stubbed

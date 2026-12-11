@@ -12,6 +12,8 @@ import pytest
 from beadhive import config_schema, validation_admission, work_submission, worktree_verify
 from harness.processes import process_context
 
+pytestmark = pytest.mark.reads_host(kinds=["proc"])
+
 
 def test_priority_command_default_argv_applies_nice_and_ionice(monkeypatch):
     monkeypatch.delenv("BH_VALIDATION_PRIORITY", raising=False)

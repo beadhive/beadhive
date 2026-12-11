@@ -29,7 +29,7 @@ from scripts.check_attest_catalog import native_gate_leaves
 
 from beadhive import test_report
 
-pytestmark = pytest.mark.reads_repo(paths=["**"])
+pytestmark = [pytest.mark.reads_repo(paths=["**"]), pytest.mark.reads_host(kinds=["proc", "other"])]
 
 REPO = Path(__file__).resolve().parent.parent
 WRAPPER = REPO / "scripts" / "hermetic.sh"

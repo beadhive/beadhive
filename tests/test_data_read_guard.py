@@ -527,6 +527,33 @@ def test_enforce_fails_unmarked_and_out_of_glob_reads_with_the_s2_message(
     assert "7 passed, 3 errors" in result.stdout
 
 
+HOST_ONLY_MODULE = (
+    HEADER
+    + "def test_unmarked_host_read():\n"
+    + "    open('/etc/hosts').read()\n"
+    + "@pytest.mark.reads_host(kinds=['etc'])\n"
+    + "def test_disclosed_host_read():\n"
+    + "    open('/etc/hosts').read()\n"
+    + "@pytest.mark.reads_host(kinds=['proc'])\n"
+    + "def test_host_read_of_an_undisclosed_kind():\n"
+    + "    open('/etc/hosts').read()\n"
+    + "@pytest.mark.reads_host\n"
+    + "def test_bare_disclosure():\n"
+    + "    open('/etc/hosts').read()\n"
+)
+
+
+def test_reads_host_is_disclosure_only_and_never_fails_a_test_in_enforce(tmp_path: Path) -> None:
+    root = _project(tmp_path, {"tests/test_h.py": HOST_ONLY_MODULE})
+    report = tmp_path / "report.json"
+    result = _run(root, "enforce", report=report)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "4 passed" in result.stdout and not _errors(result.stdout)
+    data = json.loads(report.read_text())
+    assert data["summary"]["unmarked_checkout_readers"] == 0
+    assert all("violations" not in t for t in data["tests"].values())
+
+
 def test_enforce_fails_an_unmarked_import_time_read_at_collection(tmp_path: Path) -> None:
     unmarked = HEADER + "DOC = (ROOT / 'docs' / 'a.md').read_text()\n" + "def test_x():\n    pass\n"
     root = _project(

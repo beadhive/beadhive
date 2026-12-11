@@ -36,6 +36,8 @@ import typer
 from beadhive import config, converge, host, triage_store, validation_ledger, work, worktree
 from harness.validation_state import pointer as verdict_pointer
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 _FULL_CMD = "the-full-gate"  # a stand-in validate_cmd; never actually spawned where it appears
 
 

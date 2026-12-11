@@ -33,6 +33,8 @@ from test_work import (
     hive,
 )
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 __all__ = ["fakebd", "hive"]  # the shared fixtures, re-exported for pytest
 
 ON = "intake:\n  external:\n    enabled: true\n"

@@ -12,6 +12,8 @@ import pytest
 
 from beadhive import config, config_paths, config_schema, toolchain
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 
 def test_ephemeral_default_true_when_omitted():
     assert config.worktrees_ephemeral({}) is True

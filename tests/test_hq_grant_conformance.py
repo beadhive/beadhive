@@ -29,6 +29,8 @@ import pytest
 from beadhive.host_heartbeat_core import ObservationAuthority
 from beadhive.hq_grant_rules import REFUSALS, GrantRefused, grant_transition
 
+pytestmark = pytest.mark.reads_host(kinds=["home"])
+
 DESIRED = {
     "declared": True,
     "release": {"id": "r1", "digest": "sha256:" + "1" * 64},

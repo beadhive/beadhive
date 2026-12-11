@@ -27,6 +27,8 @@ from beadhive import cli, cli_entrypoint, cli_root, hq_sql_config
 from beadhive import worktree_local_reclaim as lr
 from harness.tree_templates import worker_templates
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "other"])
+
 GIB = 1024**3
 ROOT = Path(__file__).resolve().parents[1]
 

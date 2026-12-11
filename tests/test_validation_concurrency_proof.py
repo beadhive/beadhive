@@ -21,6 +21,8 @@ import pytest
 from beadhive import host, validation_admission, validation_ledger, validation_records, worktree
 from harness.processes import process_context
 
+pytestmark = pytest.mark.reads_host(kinds=["proc"])
+
 
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(

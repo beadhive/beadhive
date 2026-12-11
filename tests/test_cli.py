@@ -29,6 +29,8 @@ from beadhive import cli, config, hive_services, home_migration
 from beadhive.cli import app
 from test_work import fake_build_verifier  # noqa: F401 — fixture resolved by name
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 runner = CliRunner()
 
 # `hive_services` captures the unpatched `hive.onboard` at import time and treats any later

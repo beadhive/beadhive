@@ -30,6 +30,8 @@ from beadhive import (
 )
 from test_worktree import _ensure_hive
 
+pytestmark = pytest.mark.reads_host(kinds=["sys", "git-global"])
+
 GIB = 1024**3
 
 

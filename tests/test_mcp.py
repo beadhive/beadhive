@@ -26,6 +26,8 @@ from beadhive import mcp as mcp_mod
 from beadhive import otel as otel_mod
 from beadhive import registry as registry_mod
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 
 def test_importing_ws_mcp_does_not_require_fastmcp():
     # The module imports cleanly even with the extra absent: fastmcp is imported lazily.

@@ -28,6 +28,8 @@ from beadhive import bd as bd_mod
 from beadhive import fence_data_port, gitref, guard, host, host_lease, registry, work_reads
 from beadhive.writer_adopt import WriterRow
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 PREFIX = "tt"
 THIS = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"

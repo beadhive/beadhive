@@ -20,6 +20,8 @@ from typer.testing import CliRunner
 
 from beadhive import host, validation_ledger, validation_records, work, worktree
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+
 CMD = "just check"
 KEY = validation_ledger.cmd_hash(CMD)
 

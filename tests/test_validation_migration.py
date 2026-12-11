@@ -18,6 +18,8 @@ from beadhive import (
     validation_records,
 )
 
+pytestmark = pytest.mark.reads_host(kinds=["proc", "git-global"])
+
 _REPO = Path(__file__).resolve().parents[1]
 
 

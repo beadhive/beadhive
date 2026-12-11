@@ -47,6 +47,8 @@ from beadhive.model_routing import ModelBlockedVerdict, ModelSelection
 from beadhive.runtime import GateResolution, RoleOutcome
 from harness.readiness import ReadyFifo, wait_pid_gone
 
+pytestmark = pytest.mark.reads_host(kinds=["bh-home"])
+
 STUB_SEAT = Path(__file__).parent / "fixtures" / "stub_seat.py"
 
 
