@@ -25,6 +25,7 @@ def _tree(tmp_path: Path) -> Path:
     (wire / "v1.0.0" / "operation-catalog-v1.schema.json").write_text('{"type": "object"}')
     (tmp_path / "tests" / "oracle").mkdir(parents=True)
     (tmp_path / "tests" / "oracle" / "native-owned.json").write_text('{"native": []}')
+    (tmp_path / "tests" / "oracle" / "native-audit.ndjson").write_text("")
     return tmp_path
 
 

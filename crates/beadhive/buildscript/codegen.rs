@@ -13,7 +13,10 @@
 //! - every ownership-table entry is an operation of this release, listed once;
 //! - the conventional flag spellings (`policy.naming.parameters`, which the schema leaves
 //!   open) have exactly the shape below, each parameter named once;
-//! - a passthrough command declares a mode this module knows.
+//! - a passthrough command declares a mode this module knows;
+//! - no ownership-table entry is an always-delegate operation (ADR Decision 5, with A13's
+//!   four exempt operations), and the table equals what the switch audit log replays to
+//!   (`audit.rs`, Decision 9 rule 8).
 //!
 //! Shared by `build.rs` and `tests/catalog_build.rs` (by `#[path]`).
 
@@ -21,6 +24,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
+
+use super::audit;
+
+/// The four local release-pointer operations A13 exempts from Decision 5's privileged
+/// clause. A closed list: a fifth operation cannot join it without amending the ADR. Each
+/// still has to carry none of `hq_write`, `interactive` and `secret_material`.
+pub(crate) const PRIVILEGED_EXEMPT: [&str; 4] = [
+    "host.runtime.prune",
+    "host.runtime.rollback",
+    "host.runtime.status",
+    "host.runtime.switch",
+];
 
 /// What the build embeds.
 #[derive(Debug)]
@@ -42,12 +57,16 @@ struct Trie {
 }
 
 /// Generates the catalog module's data from a schema-valid `catalog` and the ownership
-/// table's `native` list.
+/// table's `native` list, checked against the switch audit log's text `audit`.
 ///
 /// # Errors
 ///
 /// A field of the wrong shape, or a failed cross-reference check (see the module docs).
-pub(crate) fn generate(catalog: &Value, native: &[String]) -> Result<Generated, String> {
+pub(crate) fn generate(
+    catalog: &Value,
+    native: &[String],
+    audit: &str,
+) -> Result<Generated, String> {
     let mut operations: Vec<&Value> = list(catalog, "operations", "catalog")?.iter().collect();
     let mut named = Vec::with_capacity(operations.len());
     for op in &operations {
@@ -95,7 +114,7 @@ pub(crate) fn generate(catalog: &Value, native: &[String]) -> Result<Generated, 
     )
     .map_err(|e| e.to_string())?;
 
-    ownership(&mut out, &named, native)?;
+    ownership(&mut out, &operations, native, audit)?;
     Ok(Generated {
         source: out,
         operations: operations.len(),
@@ -420,20 +439,56 @@ fn node(out: &mut String, word: &str, path: &str, trie: &Trie) -> Result<(), Str
     Ok(())
 }
 
+/// Why Decision 5 says `op` always delegates, or `None` when it may be native-owned. An
+/// operation whose constraint flags or privilege are not readable fails the build.
+fn always_delegate(op: &Value) -> Result<Option<String>, String> {
+    let name = text(op, "name", "operation")?;
+    let constraints = object(op, "constraints", name)?;
+    for key in ["hq_write", "interactive", "secret_material"] {
+        let set = constraints
+            .get(key)
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("{name}: `constraints.{key}` is missing or not a boolean"))?;
+        if set {
+            return Ok(Some(format!("constraints.{key} is set")));
+        }
+    }
+    if text(op, "privilege", name)? == "privileged" && !PRIVILEGED_EXEMPT.contains(&name) {
+        return Ok(Some("privilege is `privileged`".into()));
+    }
+    Ok(None)
+}
+
 /// Renders the native-ownership table (Rust ADR Decisions 4, 5 and 9 rule 8). Empty until
-/// a port lands; bh-fplzbl adds the eligibility refusal and the switch audit log.
-fn ownership(out: &mut String, operations: &[&str], native: &[String]) -> Result<(), String> {
+/// a port lands. Refuses an operation the release does not define, a duplicate, an
+/// always-delegate operation, and a table the audit log does not replay to.
+fn ownership(
+    out: &mut String,
+    operations: &[&Value],
+    native: &[String],
+    audit: &str,
+) -> Result<(), String> {
+    let mut by_name = BTreeMap::new();
+    for op in operations {
+        by_name.insert(text(op, "name", "operation")?, *op);
+    }
     let mut seen = BTreeSet::new();
     for name in native {
-        if !operations.contains(&name.as_str()) {
+        let Some(op) = by_name.get(name.as_str()) else {
             return Err(format!(
                 "native-owned.json lists `{name}`, which the wire release does not define"
             ));
-        }
+        };
         if !seen.insert(name.as_str()) {
             return Err(format!("native-owned.json lists `{name}` more than once"));
         }
+        if let Some(why) = always_delegate(op)? {
+            return Err(format!(
+                "native-owned.json lists `{name}`, which always delegates to Python ({why}; ADR Decision 5)"
+            ));
+        }
     }
+    audit::check(audit, native)?;
     writeln!(
         out,
         "/// The native-ownership table: operations whose native port is done, in name order.\n\
