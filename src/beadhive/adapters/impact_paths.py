@@ -54,6 +54,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_check_declared_dependencies.py",
         "tests/test_complexity_backfill.py",
         "tests/test_hive_ready.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_work_merge_backfill.py",
     ),
     # The XTDB BeadLog store plugin (bh-qjrj9): the `beadlog.store` composition root, its
@@ -66,6 +67,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_backfill_store_xtdb_int.py",
         "tests/test_beadlog_store_import_isolation.py",
         "tests/test_check_declared_dependencies.py",
+        "tests/test_source_compiles_clean.py",
         "tests/unit/bootstrap/test_beadlog_store_composition.py",
         "tests/unit/bootstrap/test_beadlog_xtdb_plugin_cli.py",
     ),
@@ -86,12 +88,14 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_intake_link_int.py",
         "tests/test_intake_milestones_int.py",
         "tests/test_merge_slot.py",
+        "tests/test_source_compiles_clean.py",
     ),
     # The optional Gas City runtime (bh-1kvun): root never imports it; these root tests pin its
     # import-boundary class and its root-workspace-check wiring.
     "beadhive-gascity": (
         "tests/test_check_declared_dependencies.py",
         "tests/test_check_package_imports.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_workspace_native_gate.py",
     ),
     "beadhive-beads-client": (
@@ -104,6 +108,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_intake_api_store.py",
         "tests/test_intake_api_store_real_service.py",
         "tests/test_plan.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_work_lifecycle_shell.py",
         "tests/test_work_queue.py",
         "tests/test_work_reads.py",
@@ -115,6 +120,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_check_declared_dependencies.py",
         "tests/test_claim_fence.py",
         "tests/test_dispatch_state.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_work_assignment_boundaries.py",
         "tests/test_work_lifecycle_shell.py",
         "tests/test_work_queue.py",
@@ -144,6 +150,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_hq_sql_config_port.py",
         "tests/test_hq_sql_placement.py",
         "tests/test_sender_stall_protocol.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_writer_adopt.py",
         "tests/test_writer_adopt_int.py",
     ),
@@ -157,11 +164,13 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_fence_guard_shapes_int.py",
         "tests/test_fence_orphan_int.py",
         "tests/test_hq_release_catalog_int.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_writer_adopt_int.py",
     ),
     "beadhive-pants": (
         "tests/test_check_declared_dependencies.py",
         "tests/test_selective_validation_impact_golden.py",
+        "tests/test_source_compiles_clean.py",
         "tests/unit/modules/work/test_impact_pants.py",
         "tests/unit/modules/work/test_impact_plugin_backends.py",
     ),
@@ -176,6 +185,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_plugin_process_host.py",
         "tests/test_plugin_sdk_host.py",
         "tests/test_plugin_wire_schemas.py",
+        "tests/test_source_compiles_clean.py",
     ),
     "beadhive-plugins": (
         "tests/test_build_verify_surfaces.py",
@@ -186,6 +196,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_plugin_sdk_host.py",
         "tests/test_plugin_wire_schemas.py",
         "tests/test_plugins.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_two_store_e2e_int.py",
     ),
     # Root tests that adapt today's host slots to the validation broker port (bh-uljpc), select
@@ -197,11 +208,13 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
     "beadhive-tracker-github": (
         "tests/test_check_declared_dependencies.py",
         "tests/test_config_store_binding.py",
+        "tests/test_source_compiles_clean.py",
         "tests/unit/bootstrap/test_tracker_github_composition.py",
         "tests/unit/bootstrap/test_tracker_github_label_prune.py",
     ),
     "beadhive-validation-broker": (
         "tests/test_check_declared_dependencies.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_validation_broker_engine.py",
         "tests/test_validation_broker_slots.py",
         "tests/test_validation_key_runner.py",
@@ -222,6 +235,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_plugin_sdk_host.py",
         "tests/test_plugin_wire_schemas.py",
         "tests/test_retire.py",
+        "tests/test_source_compiles_clean.py",
         "tests/test_worktree.py",
         "tests/test_worktree_inventory_boundaries.py",
         "tests/unit/integrations/test_herdr_binding_conformance.py",
@@ -251,6 +265,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_backfill_verdicts_cli.py",
         "tests/test_check_declared_dependencies.py",
         "tests/test_complexity_backfill.py",
+        "tests/test_source_compiles_clean.py",
     ),
     "beadlog-sources": (
         "tests/test_backfill_bd.py",
@@ -282,6 +297,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_plugin_conformance.py",
         "tests/test_plugin_process_host.py",
         "tests/test_plugin_wire_schemas.py",
+        "tests/test_source_compiles_clean.py",
     ),
     # The XTDB loader library (dev/CI group only): root reaches it only through the opt-in plugin
     # (bh-qjrj9), so its root closure is the plugin's store CLI and the real-XTDB load.
@@ -289,6 +305,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_backfill_store_cli.py",
         "tests/test_backfill_store_xtdb_int.py",
         "tests/test_check_declared_dependencies.py",
+        "tests/test_source_compiles_clean.py",
     ),
 }
 
