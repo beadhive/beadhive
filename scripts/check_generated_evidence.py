@@ -221,6 +221,12 @@ CHECKS: tuple[Check, ...] = (
         "uv run python -m beadhive.gateway_contract --write",
         _command("-m", "beadhive.gateway_contract", "--check"),
     ),
+    Check(
+        "Typer tree dump",
+        "crates/beadhive/tests/fixtures/typer-tree.json",
+        "uv run python scripts/render_typer_tree.py",
+        _command("scripts/render_typer_tree.py", "--check"),
+    ),
 )
 
 
