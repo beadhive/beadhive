@@ -48,7 +48,7 @@ def _stub_ready(monkeypatch, checks: list[hive_ready.Check]) -> None:
     monkeypatch.setattr(hive_ready, "scan", lambda cfg, ident, entry, root: checks)
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-ready-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-ready-v1.schema.json"])
 def test_hive_ready_json_validates_and_preserves_ready_human_bytes_and_exit(
     monkeypatch, capsys
 ) -> None:
@@ -82,7 +82,7 @@ def test_hive_ready_json_validates_and_preserves_ready_human_bytes_and_exit(
     assert payload["checks"][1]["text"] == "  ! optional adapter    temporarily unavailable"
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-ready-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-ready-v1.schema.json"])
 def test_hive_ready_json_preserves_not_ready_exit_and_human_text(monkeypatch, capsys) -> None:
     _stub_ready(
         monkeypatch,
@@ -103,7 +103,7 @@ def test_hive_ready_json_preserves_not_ready_exit_and_human_text(monkeypatch, ca
     assert payload["exit_code"] == 1
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-ready-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-ready-v1.schema.json"])
 def test_hive_ready_outside_workspace_keeps_stderr_human_contract(monkeypatch, capsys) -> None:
     monkeypatch.setattr(config, "load", lambda: {})
     monkeypatch.setattr(hive_ready, "workspace_identity", lambda cwd=None: None)
@@ -145,7 +145,7 @@ def _stub_onboard(monkeypatch, tmp_path: Path, *, fail: bool = False) -> None:
     monkeypatch.setattr(onboard, "build_steps", build_steps)
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-onboard-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-onboard-v1.schema.json"])
 def test_hive_onboard_json_validates_and_carries_exact_human_transcript(
     monkeypatch, tmp_path, capsys
 ) -> None:
@@ -173,7 +173,7 @@ def test_hive_onboard_json_validates_and_carries_exact_human_transcript(
     assert payload["checks"][0]["text"] == "  ✓ identity (workspace identity)  matched"
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-onboard-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-onboard-v1.schema.json"])
 def test_hive_onboard_json_preserves_preflight_failure_exit_and_text(
     monkeypatch, tmp_path, capsys
 ) -> None:
@@ -199,7 +199,7 @@ def test_hive_onboard_json_preserves_preflight_failure_exit_and_text(
     assert payload["checks"][0]["ok"] is False
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-onboard-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-onboard-v1.schema.json"])
 def test_hive_onboard_json_captures_inherited_subprocess_streams(
     monkeypatch, tmp_path, capfd
 ) -> None:
@@ -270,7 +270,7 @@ def test_cli_renders_human_and_json_from_the_same_silent_onboard_result(monkeypa
     assert ready_args == {"verbose": False, "as_json": True}
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-onboard-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-onboard-v1.schema.json"])
 def test_cli_onboard_json_captures_invalid_triplet_before_service_construction() -> None:
     result = runner.invoke(app, ["hive", "onboard", "acme/widget", "--json"])
 
@@ -285,7 +285,7 @@ def test_cli_onboard_json_captures_invalid_triplet_before_service_construction()
     assert payload["text"] == "✗ expected a provider/org/repo triplet, got 'acme/widget'\n"
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-onboard-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-onboard-v1.schema.json"])
 def test_cli_onboard_json_normalizes_executor_typer_exit(monkeypatch) -> None:
     from beadhive import hive_services
 
@@ -308,7 +308,7 @@ def test_cli_onboard_json_normalizes_executor_typer_exit(monkeypatch) -> None:
     assert payload["text"] == "✗ executor refused\n"
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-onboard-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-onboard-v1.schema.json"])
 @pytest.mark.parametrize(
     ("hive_id", "diagnostic"),
     (
@@ -349,7 +349,7 @@ def test_cli_onboard_normalizes_canonical_identity_validation_only_for_json(
     assert payload["text"] == f"✗ invalid hive identity: {diagnostic}\n"
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/bh-hive-onboard-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/bh-hive-onboard-v1.schema.json"])
 @pytest.mark.parametrize(
     ("flags", "diagnostic"),
     (

@@ -57,7 +57,7 @@ print(json.dumps(sorted(name for name in sys.modules if name.startswith('beadhiv
 
 
 @pytest.mark.reads_repo(
-    paths=["src/beadhive/schemas/contracts/v2.0.0/artifacts/operation-catalog-v1.json"]
+    paths=["src/beadhive/schemas/contracts/v*/artifacts/operation-catalog-v1.json"]
 )
 def test_lazy_entrypoint_preserves_the_complete_checked_command_tree() -> None:
     from beadhive.adapters.cli.declarations import GROUP_DEFAULT_COMMANDS

@@ -117,7 +117,7 @@ def _release_documents(root: Path) -> tuple[dict, dict]:
     )
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_bundle_inventory_is_complete_canonical_and_source_owned() -> None:
     release = build_release()
     rendered = render_release(release)
@@ -190,7 +190,7 @@ def test_bundle_inventory_is_complete_canonical_and_source_owned() -> None:
     }
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_gateway_catalog_preserves_published_contracts_before_current_digests() -> None:
     baseline = _artifact(load_published_baseline(), "gateway")["document"]["contracts"]
     gateway = _artifact(build_release(), "gateway")["document"]["contracts"]
@@ -206,8 +206,8 @@ def test_gateway_catalog_preserves_published_contracts_before_current_digests() 
 
 @pytest.mark.reads_repo(
     paths=[
-        "docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json",
-        "src/beadhive/schemas/contracts/baselines/v2.0.0/**",
+        "docs/schemas/wire/v*/plugin-manifest-v1.schema.json",
+        "src/beadhive/schemas/contracts/baselines/v*/**",
     ]
 )
 def test_gateway_candidate_rejects_coherently_substituted_published_bytes(
@@ -231,7 +231,7 @@ def test_gateway_candidate_rejects_coherently_substituted_published_bytes(
         build_release()
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_generator_is_offline_and_byte_identical_across_two_clean_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -274,7 +274,7 @@ def test_two_fresh_processes_generate_byte_identical_release(tmp_path: Path) -> 
     assert _files(first) == _files(second)
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_checked_release_is_current_and_install_lookup_is_path_safe() -> None:
     assert validate_release(release_root()) == ()
     loaded = load_release(release_root())
@@ -283,7 +283,7 @@ def test_checked_release_is_current_and_install_lookup_is_path_safe() -> None:
     assert load_artifact(artifact["id"], release_root()) == artifact["document"]
 
 
-@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/baselines/v2.0.0/**"])
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/baselines/v*/**"])
 def test_published_baseline_is_distinct_complete_and_digest_pinned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -563,7 +563,7 @@ def test_consumer_lookup_fails_closed_before_returning_tampered_bytes(tmp_path: 
         load_artifact(row["id"], root)
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_integrity_gate_rejects_path_escape_symlink_and_metadata_drift(tmp_path: Path) -> None:
     root = tmp_path / "release"
     _write_release_document(root)
@@ -621,7 +621,7 @@ def test_writer_refuses_root_symlink_and_atomically_replaces_nested_symlink(
     assert sentinel.read_text() == "outside\n"
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_compatibility_gate_rejects_removal_rename_and_requiredness() -> None:
     old = _release_document()
 
@@ -782,7 +782,7 @@ def test_append_only_catalog_policy_allows_tail_member_addition(
     assert compatibility_errors(old, additive) == []
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_openapi_policy_rejects_route_method_request_response_and_schema_breaks() -> None:
     old = _release_document()
 
@@ -1857,7 +1857,7 @@ def test_schema_policy_rejects_standard_assertion_narrowing_in_real_write_path(
     assert not target.exists()
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_writer_failure_leaves_existing_target_byte_identical(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1887,7 +1887,7 @@ def test_writer_failure_leaves_existing_target_byte_identical(
     assert _validate(target, old) == ()
 
 
-@pytest.mark.reads_repo(paths=["docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json"])
+@pytest.mark.reads_repo(paths=["docs/schemas/wire/v*/plugin-manifest-v1.schema.json"])
 def test_validate_uses_candidate_exact_tree_and_write_removes_stale_target_entries(
     tmp_path: Path,
 ) -> None:
@@ -1915,8 +1915,8 @@ def _staging_siblings(target: Path) -> list[Path]:
 
 @pytest.mark.reads_repo(
     paths=[
-        "docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json",
-        "src/beadhive/schemas/contracts/v2.0.0/**",
+        "docs/schemas/wire/v*/plugin-manifest-v1.schema.json",
+        "src/beadhive/schemas/contracts/v*/**",
     ]
 )
 @pytest.mark.parametrize("failure_index", range(1, 26))
@@ -1948,7 +1948,7 @@ def test_every_staged_file_write_failure_preserves_existing_release(
     assert _staging_siblings(target) == []
 
 
-@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v2.0.0/**"])
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v*/**"])
 @pytest.mark.parametrize("target_exists", [False, True])
 def test_staging_creation_or_validation_failure_preserves_prior_state(
     tmp_path: Path,
@@ -1972,7 +1972,7 @@ def test_staging_creation_or_validation_failure_preserves_prior_state(
     assert _staging_siblings(target) == []
 
 
-@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v2.0.0/**"])
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v*/**"])
 @pytest.mark.parametrize("target_exists,failed_replace", [(False, 1), (True, 1), (True, 2)])
 def test_every_publish_swap_failure_rolls_back_or_leaves_target_absent(
     tmp_path: Path,
@@ -2002,7 +2002,7 @@ def test_every_publish_swap_failure_rolls_back_or_leaves_target_absent(
     assert _staging_siblings(target) == []
 
 
-@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v2.0.0/**"])
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v*/**"])
 def test_staging_directory_creation_failure_preserves_existing_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2021,7 +2021,7 @@ def test_staging_directory_creation_failure_preserves_existing_release(
     assert _staging_siblings(target) == []
 
 
-@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v2.0.0/**"])
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v*/**"])
 @pytest.mark.parametrize(
     "stale_kind",
     [
@@ -2075,7 +2075,7 @@ def test_stale_file_directory_and_symlink_are_rejected_then_atomically_removed(
     assert _staging_siblings(target) == []
 
 
-@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v2.0.0/inventory.json"])
+@pytest.mark.reads_repo(paths=["src/beadhive/schemas/contracts/v*/inventory.json"])
 def test_canonical_payload_reuse_is_keyed_by_exact_bytes_and_never_passes_drift() -> None:
     """A remembered canonical pass covers only byte-identical payloads (bh-cxjk7)."""
     canonical = (release_root() / "inventory.json").read_bytes()

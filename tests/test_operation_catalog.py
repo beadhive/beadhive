@@ -29,7 +29,7 @@ from beadhive.operation_catalog import document, operations
 pytestmark = pytest.mark.reads_repo(
     paths=[
         "docs/schemas/wire/index.json",
-        "docs/schemas/wire/v2.44.0/**",
+        "docs/schemas/wire/v*/**",
         "src/beadhive/**",
         "git:*",
     ]

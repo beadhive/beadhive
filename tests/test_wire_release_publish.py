@@ -28,9 +28,7 @@ from beadhive.kernel import operations
 
 pytestmark = pytest.mark.reads_repo(
     paths=[
-        "docs/schemas/wire/index.json",
-        "docs/schemas/wire/v1.4.0/**",
-        "docs/schemas/wire/v1.5.0/**",
+        "docs/schemas/wire/**",
     ]
 )
 

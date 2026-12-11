@@ -38,7 +38,13 @@ def _tracked() -> list[str]:
 
 
 @pytest.mark.reads_repo(
-    paths=["crates/beadhive/Cargo.toml", "packages/**", "src/beadhive/**", "git:*"]
+    paths=[
+        "crates/beadhive/Cargo.toml",
+        "docs/design/**",
+        "packages/**",
+        "src/beadhive/**",
+        "git:*",
+    ]
 )
 def test_checked_inventory_is_reproduced_byte_for_byte_and_schema_valid() -> None:
     text = render(build_inventory(ROOT, _tracked()))

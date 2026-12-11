@@ -25,9 +25,9 @@ from beadhive.modules.config.application.schema_artifacts import (
 
 pytestmark = pytest.mark.reads_repo(
     paths=[
-        "docs/schemas/wire/v1.5.0/plugin-manifest-v1.schema.json",
-        "docs/schemas/wire/v1.5.0/release.json",
-        "src/beadhive/schemas/contracts/v2.0.0/artifacts/config-v1.schema.json",
+        "docs/schemas/wire/v*/plugin-manifest-v1.schema.json",
+        "docs/schemas/wire/v*/release.json",
+        "src/beadhive/schemas/contracts/v*/artifacts/config-v1.schema.json",
         "src/beadhive/templates/config.example.yaml",
     ]
 )
