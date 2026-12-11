@@ -5,6 +5,7 @@
 | `corpus/<operation>/` | The recordings (`<case>.toml`, `.stdout`, `.stderr`, `.effects`, `cases.json`). Written only by `just oracle-record`; a hand edit fails its digest. |
 | `templates/<name>/` | The fixture each case runs in, as seed files. A case records its template's name and digest, so a changed seed fails the replay by name until the corpus is re-recorded. |
 | `native-owned.json` | The interim ownership table `just check-oracle-drift` reads. |
+| `case-baseline.json` | The case names every operation had when the baseline was written; the anti-cheat gate fails a dropped one. Written only by `oracle_anticheat.py baseline`. |
 
 ## Templates
 
@@ -41,3 +42,59 @@ A non-zero exit needs a declared error kind (`oracle_kinds`); the recorder picks
 
 Nothing with a catalog operation. `bh --version` has no catalog operation (the catalog excludes
 the root callback), so it is not in the corpus: `bh-ormz3p` checks it directly.
+
+## The anti-cheat gate
+
+`tests/harness/oracle_anticheat.py` (run by `tests/test_oracle_anticheat.py` in the unit lane, and
+by hand as `PYTHONPATH=tests uv run python tests/harness/oracle_anticheat.py check`) refuses an
+agent-written port that fakes its way to green (ADR Decision 9 rule 7). Each problem line starts
+with a named reason:
+
+| Reason | Cheat caught |
+|---|---|
+| `hardcoded-recorded-output` | recorded stdout as literals in the native sources (a whole stdout in one literal, or 3 distinct recorded lines or values of one operation) |
+| `recording-read` | a source literal naming the corpus (`oracle/corpus`, `cases.json`, `*.stdout`) |
+| `dropped-case` | a case or operation in `case-baseline.json` that is no longer recorded |
+| `digest` | a deleted or edited digest, a deleted `cases.json`, a missing case file |
+| `payload-spawn` | python or uv started outside the shim's delegation module (`process.rs`, `uv.rs`) |
+| `spawn-target` | a spawn the scan cannot resolve to a literal `bd` or `git`, or any other program |
+| `unscanned-source` | `include!` or `#[path]` pulling in code the scan never reads |
+| `check-cannot-run` | no sources, no recordings, an unreadable or empty baseline or ownership file, a blind scan |
+| `indirect-spawn` | an allowed `bd`/`git` made to run another program: a literal git option or configuration that runs one (`-c alias.x=!...`, `core.sshCommand`, `--upload-pack`, `ext::`), `.env`/`set_var` of `PATH`, `GIT_SSH_COMMAND` and the like or of an unresolvable name, `.envs`, `#[link]`, a build-script link directive, a literal naming an exec API |
+
+A legitimate port may spawn `bd` and `git` anywhere. The scan covers every native source file and
+every recorded case, so it means something before any operation is native-owned. Loosenings are
+flags on the verdict's first line: `allowed-case-drop` (`--allow-case-drop op/case`),
+`recorded-literal-excused` (a `// recorded-literal: <reason>` comment) and
+`recorded-literal-tolerated` (one or two recorded values found). Thresholds are in the module
+docstring.
+
+**Round 2 (bh-b35xs1).** The baseline is also judged from git history: each commit that touched
+`case-baseline.json`, and the working tree against `HEAD`, may remove a case only with a named
+shrink record in the file (`"shrinks": [{"case": "op/case" or "op/*", "reason": "..."}]`,
+appended by `oracle_anticheat.py baseline --allow-shrink --reason "..."`), records only
+accumulate, and every record is a `baseline-shrink` flag on every verdict. No git, a directory
+that is not the checkout's top, or a shallow clone fails (`check-cannot-run`). `Command::new` is
+matched path-qualified, `<...>`-qualified and turbofished; `bd` and `git` are allowed by bare name
+only; the launcher's run-time `bh` path is allowed only at the call sites pinned in
+`LAUNCHER_SPAWNS`, each a `launcher-spawn` flag (a pin whose site is gone fails: a stale pin is a
+free slot); exec, `syscall`, `asm!` and interpreter-embedding
+APIs (`pyo3`, `Py_Initialize`) fail, as does a spawning or embedding crate dependency in
+`crates/*/Cargo.toml`, renamed or not.
+
+**Where it runs.** Besides the Python lane, `crates/beadhive/tests/anticheat_gate.rs` runs
+`check` over the real tree from `cargo test` (`uv run --locked --offline python`, `tests/` on
+`PYTHONPATH`, plus `--generated $OUT_DIR` so the code `build.rs` generates for `include!` gets the
+spawn checks), so a `crates/`-only change, which selects only the rust key, meets the gate. In a
+repository checkout it fails closed (no gate script, no `uv`, a refusal, a vacuous verdict); it
+skips, with a `SKIPPED` line, only in a `cargo package` tarball, which has no corpus.
+
+**Stated limits.** The spawn scan reads source text, not data flow: a pinned launcher site is
+pinned by its call text, not the value it receives; an argument vector or configuration key built
+at run time (`format!` pieces, `concat!` fragments, values read from files) is not interpreted;
+what `bd` and `git` do with their own configuration files and hooks is not seen; generated code is
+checked only from `cargo test` (the Python lane has no build), and its literal content is not
+judged (it is the catalog's help text); a spawning
+dependency not on the deny-list is not seen. The baseline history check trusts the history it is
+given: a rewritten history (a force-push) is outside it, and is what `--no-ff` landings and
+review are for.
