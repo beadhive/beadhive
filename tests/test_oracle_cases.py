@@ -22,6 +22,8 @@ from harness import oracle_cases as oc
 from harness import oracle_kinds as ok
 from harness import oracle_normalizers as on
 
+pytestmark = pytest.mark.reads_repo(paths=[".python-version", "docs/schemas/wire/**"])
+
 WIRE = oc.latest_wire_release()
 
 

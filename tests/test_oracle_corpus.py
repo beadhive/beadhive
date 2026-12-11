@@ -20,6 +20,8 @@ from harness import oracle_kinds as kinds
 from harness import oracle_runner as rn
 from harness.oracle_errors import OracleError
 
+pytestmark = pytest.mark.reads_repo(paths=["tests/oracle/**", "docs/schemas/wire/**", "git:*"])
+
 FENCED = pytest.mark.skipif(
     os.environ.get("BH_HERMETIC_FENCE") != "1", reason="drives real bh/bd: fenced runs only"
 )
