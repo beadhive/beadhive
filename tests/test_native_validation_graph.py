@@ -161,7 +161,7 @@ def test_recursive_pants_artifact_is_excluded_from_every_native_lane() -> None:
     assert not [
         line
         for line in justfile.splitlines()
-        if not line.startswith("#")
+        if not line.lstrip().startswith("#")
         and "pants" in line.replace("beadhive-pants", "")
         and "pants_profile" not in line
     ]
