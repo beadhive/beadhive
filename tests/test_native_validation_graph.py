@@ -158,13 +158,15 @@ def test_recursive_pants_artifact_is_excluded_from_every_native_lane() -> None:
     test_source = (ROOT / "tests" / "test_beadhive_pants_artifacts.py").read_text()
 
     assert "not integration and not pants_profile" in native
-    assert not [
+    # Executable lines may name the beadhive-pants distribution (a workspace package) and the
+    # pants_profile marker deselection; any other "pants" mention is a surviving Pants recipe.
+    allowed = re.compile(r"beadhive-pants|pants_profile")
+    offenders = [
         line
         for line in justfile.splitlines()
-        if not line.lstrip().startswith("#")
-        and "pants" in line.replace("beadhive-pants", "")
-        and "pants_profile" not in line
+        if not line.lstrip().startswith("#") and "pants" in allowed.sub("", line).lower()
     ]
+    assert offenders == []
     assert "@pytest.mark.pants_profile\n@pytest.mark.skipif(" in test_source
     assert "pants_profile: executes the Pants engine" in pyproject
 

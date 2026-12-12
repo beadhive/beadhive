@@ -242,9 +242,9 @@ template in `packages/_template` gives each package recursive source, resource, 
 targets tagged `attest:packages`; `just pkg <name> check` validates one package during
 development, while `just packages-check` is the whole-tree recipe called by
 `just attest-packages`. Copying the template to a new package and running `uv lock` includes it
-in the workspace and Pants graph. The native catalog lists current package directories
+in the workspace. The native catalog lists current package directories
 explicitly so a new package remains uncovered until its validation ownership is reviewed. Every
-package test runs in its own Pants sandbox. A package
+package test runs under native pytest (`just pkg <name> test`). A package
 backend is selected through plugin manifest discovery and a lazy bootstrap binding; the attest
 key itself does not import or register backend implementations.
 
@@ -283,10 +283,10 @@ partitions, so this optimization removes work only from selective package gates.
 change selects both partitions and the other root keys. An unknown path or an impact backend
 error still falls back to every key.
 
-`root-composition` also owns `root-workspace-check`: the Pants package tests/build and the root
-release smoke artifact. Pants directly imports the root distribution, while the root wheel vendors
+`root-composition` also owns `root-workspace-check`: the package tests/build and the root
+release smoke artifact. The build directly imports the root distribution, while the root wheel vendors
 five workspace libraries including bd-cli, so those operations cannot belong to either isolated
-package key. The full native and Pants gates list this leaf exactly once. Its native selector
+package key. The full native gate lists this leaf exactly once. Its native selector
 includes `src/*`, `README.md`, `scripts/*`, root metadata, every derived consumed package, and
 `docs/design/*.md`; the last pattern covers the compatibility ledger read by a contract test.
 
@@ -311,10 +311,10 @@ corresponding five after keys total 1,080.350 seconds, 140.819 seconds (14.99%) 
 package-only `packages` plus `root-composition` sample remains 73.750 seconds, a 91.6% reduction
 from its 881.544-second pre-split selection.
 
-The Pants proven-tests manifest remains an optional Pants-profile concern. Native architecture
+The Pants proven-tests manifest is a retired Pants-profile concern. Native architecture
 and lifecycle gates do not require an edit to that manifest when a new package test is added.
 `scripts/native_package_tests.py` discovers native package test roots directly from the workspace;
-its behavioral contract executes a newly created package test while both Pants manifests remain
+its behavioral contract executes a newly created package test while the Pants manifests remain
 byte-identical. Because the recipe passes its output through shell command substitution, discovery
 rejects path names containing shell metacharacters or whitespace before emitting the raw argv.
 The root-composition renderer applies the same validation to registered root tests and discovered

@@ -15,6 +15,6 @@ unchanged. Cache status, capacity, isolated mutable reset, inactive cleanup, and
 recovery are documented in `docs/PANTS.md`. Remote reads and writes remain off. Pants or uv/lock
 upgrades invalidate the digest-bound shadow evidence and therefore fail closed before activation.
 
-Exact-tree release attestation now includes `just pants-attest`: pinned version/config/lock/shadow
+Exact-tree release attestation now included `just pants-attest` (since removed, bh-4aol6w): pinned version/config/lock/shadow
 checks, `pants package src/beadhive:bh`, and the qualified Pants tests. It supplements rather than
 replaces the native `just check-all` authority.

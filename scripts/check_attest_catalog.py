@@ -37,8 +37,19 @@ DISCOVERY_SHAPES = (
 )
 
 
+# A recipe definition line; the optional leading ``@`` is just's quiet-recipe form (``@name:``).
+RECIPE_DEF = r"(?m)^@?(_?[A-Za-z0-9][\w-]*)(?:\s[^:\n]*)?:(?!=)"
+
+
+def recipe_names(justfile: str) -> list[str]:
+    """Every recipe the root justfile defines, quiet (``@name:``) recipes included."""
+    return re.findall(RECIPE_DEF, justfile)
+
+
 def _dependencies(justfile: str, recipe: str) -> list[str]:
-    declaration = next(line for line in justfile.splitlines() if line.startswith(f"{recipe}:"))
+    declaration = next(
+        line for line in justfile.splitlines() if line.lstrip("@").startswith(f"{recipe}:")
+    )
     return [
         parenthesized or plain
         for parenthesized, plain in re.findall(r"\(([-\w]+)[^)]*\)|([-\w]+)", declaration)
@@ -47,7 +58,7 @@ def _dependencies(justfile: str, recipe: str) -> list[str]:
 
 
 def _recipe_body(justfile: str, recipe: str) -> list[str]:
-    match = re.search(rf"(?m)^{re.escape(recipe)}:[^\n]*\n((?:    .*\n)+)", justfile)
+    match = re.search(rf"(?m)^@?{re.escape(recipe)}:[^\n]*\n((?:    .*\n)+)", justfile)
     return match.group(1).splitlines() if match else []
 
 
@@ -65,7 +76,7 @@ def fast_keys(justfile: str) -> list[str]:
 def native_gate_leaves(justfile: str) -> list[str]:
     """Every leaf the generated ``check-all-native`` reaches, in attest-* declaration order."""
     leaves: list[str] = []
-    for recipe in re.findall(r"(?m)^(attest-[-\w]+):", justfile):
+    for recipe in re.findall(r"(?m)^@?(attest-[-\w]+):", justfile):
         leaves += _invoked_leaves(_recipe_body(justfile, recipe))
     return leaves
 
@@ -104,7 +115,7 @@ def live_catalog_errors(live: object, justfile: str, docs: str | None = None) ->
     if duplicates:
         errors.append(f"live HQ catalog has duplicate keys {duplicates!r}")
     errors += catalog_key_errors(names, "live HQ catalog")
-    recipes = set(re.findall(r"(?m)^(attest-[-\w]+):", justfile))
+    recipes = set(re.findall(r"(?m)^@?(attest-[-\w]+):", justfile))
     recipe_keys = {recipe.removeprefix("attest-") for recipe in recipes}
     only_live = sorted(set(names) - recipe_keys)
     only_recipes = sorted(recipe_keys - set(names))
@@ -137,7 +148,7 @@ def fast_gate_leaves(justfile: str) -> list[str]:
 def check(justfile: str, push_hook: str | None = None, docs: str | None = None) -> list[str]:
     expected = [leaf for _, leaves in KEY_RECIPES.values() for leaf in leaves]
     errors: list[str] = []
-    recipes = set(re.findall(r"(?m)^(attest-[-\w]+):", justfile))
+    recipes = set(re.findall(r"(?m)^@?(attest-[-\w]+):", justfile))
     errors += catalog_key_errors(
         (name.removeprefix("attest-") for name in recipes), "justfile attest-* recipes"
     )
@@ -150,12 +161,14 @@ def check(justfile: str, push_hook: str | None = None, docs: str | None = None) 
             f"{sorted(expected)!r} != attest-* recipe leaves {sorted(declared_leaves)!r}"
         )
     for leaf in sorted(set(declared_leaves)):
-        if not re.search(rf"(?m)^{re.escape(leaf)}(?:\s[^:\n]*)?:", justfile):
+        if leaf not in recipe_names(justfile):
             errors.append(f"{leaf}: invoked by an attest-* recipe but not a justfile recipe")
     for leaf in sorted(set(declared_leaves)):
         if "pants" in leaf:
             errors.append(f"{leaf}: Pants-only step must not be part of the native gate")
-    for recipe in sorted(re.findall(r"(?m)^(_?[A-Za-z0-9][\w-]*)(?:\s[^:\n]*)?:(?!=)", justfile)):
+    for match in re.finditer(r"(?m)^(?:import|mod)\b.*$", justfile):
+        errors.append(f"{match.group(0).strip()}: import/mod files are invisible to this check")
+    for recipe in sorted(recipe_names(justfile)):
         if "pants" in recipe:
             errors.append(f"{recipe}: Pants recipes were retired; the justfile must carry none")
 
@@ -191,10 +204,6 @@ def check(justfile: str, push_hook: str | None = None, docs: str | None = None) 
             errors.append(f"{alias} must alias exactly one of {allowed!r}, got {selected!r}")
         else:
             selected_profiles[alias] = selected[0]
-    if len(selected_profiles) == 2 and (
-        selected_profiles["check"].split("-")[-1] != selected_profiles["check-all"].split("-")[-1]
-    ):
-        errors.append("check and check-all must select the same profile")
     if push_hook is not None and "check-all" in selected_profiles:
         expected_gate = f'gate_cmd="just {selected_profiles["check-all"]}"'
         if expected_gate not in push_hook:

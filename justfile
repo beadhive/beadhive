@@ -76,7 +76,6 @@ beads-client-check:
     ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py packages/beadhive-beads-client/tests -m 'not real_service'
     ./scripts/hermetic.sh uv build --package beadhive-beads-client --no-build-isolation
 
-
 # Every checked transport declaration: catalog, projection inventory, OpenAPI, gateway and roots.
 transport-artifact-check:
     uv run python scripts/render_operation_catalog.py --check
@@ -161,7 +160,6 @@ gateway-contract-check:
 # FULL GATE: ruff + markdown + licences + the COMPLETE suite + the local-loop demo — what the LAND runs
 check-all: check-all-native
 
-
 # Full native validation runs every core and workspace test directly with pytest; there is no
 # Pants engine prerequisite.
 check-all-native:
@@ -183,9 +181,9 @@ check-all-native:
         just "$recipe"
     done
 
-# Attest-key commands deliberately partition check-all-native, the push gate. Keep this list and the fleet's work.attest.keys
-# catalog aligned; check-attest-catalog verifies the recipe graph so adding a new full-gate step
-# cannot silently fall out of selective CI (bh-1j3ei.5).
+# Attest-key commands deliberately partition check-all-native, the push gate. Keep this list
+# and the fleet's work.attest.keys catalog aligned; check-attest-catalog verifies the recipe
+# graph so adding a new full-gate step cannot silently fall out of selective CI (bh-1j3ei.5).
 attest-docs:
     just lint-md
 
@@ -338,7 +336,6 @@ attest-demos:
     just demo-local-loop
     just demo-live-ingress
 
-
 check-attest-catalog:
     uv run python scripts/check_attest_catalog.py
 
@@ -393,7 +390,6 @@ architecture-structural-check:
 # Selective validation runs it before any lane when `work.validate.precheck` names it.
 generated-evidence-check:
     uv run python scripts/check_generated_evidence.py
-
 
 # Publish the live operation catalog (e.g. after registering a CLI verb) and regenerate every
 # artifact derived from it. Cuts the next minor wire release, or refreshes the one this branch
