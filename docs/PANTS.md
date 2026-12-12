@@ -1,5 +1,8 @@
 # Pants developer foundation
 
+> **Deprecated.** Pants is being retired; see the
+> [Retire Pants ADR](design/retire-pants-adr.md). Native validation is the supported path.
+
 Pants remains an explicit, supported build graph profile. The canonical `uv.lock` and
 `just check-pants` / `just check-all-pants` commands remain available when the hive's primary
 profile is native. Qualified selective routes are described below; uncertain changes fall back
