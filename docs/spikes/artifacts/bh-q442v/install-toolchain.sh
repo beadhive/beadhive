@@ -88,19 +88,21 @@ if [ "${1:-}" = "--rust" ]; then
     rustup show active-toolchain || true
 fi
 
+# Report only from here: `<tool> --version | head -1` can SIGPIPE the producer, so no pipefail.
+set +eo pipefail
 echo "== toolchain (bh-q442v)"
-for tool in bd dolt uv just osv-scanner markdownlint-cli2 jq git node bwrap cargo-deny pants; do
-    path="$(command -v "$tool" || true)"
+first() { "$@" 2>/dev/null | head -1; }
+for tool in bd dolt uv just osv-scanner markdownlint-cli2 jq git node npm bwrap cargo rustc cargo-deny pants; do
+    path="$(command -v "$tool")"
     if [ -z "$path" ]; then
         echo "$tool: absent"
         continue
     fi
     case "$tool" in
-        markdownlint-cli2) ver="$("$tool" --help 2>/dev/null | head -1)" ;;
-        osv-scanner) ver="$("$tool" --version 2>/dev/null | head -1)" ;;
-        *) ver="$("$tool" --version 2>/dev/null | head -1 || "$tool" version 2>/dev/null | head -1)" ;;
+        bd | dolt) ver="$(first "$tool" version)" ;;
+        markdownlint-cli2) ver="$(first "$tool" --help)" ;;
+        *) ver="$(first "$tool" --version)" ;;
     esac
     echo "$tool: $ver ($path)"
 done
-echo "bd version: $(bd version 2>/dev/null | head -1)"
-echo "dolt version: $(dolt version 2>/dev/null | head -1)"
+exit 0
