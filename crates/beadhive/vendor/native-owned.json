@@ -1,4 +1,4 @@
 {
-  "native": [],
+  "native": ["config.get"],
   "python_audit": {}
 }
