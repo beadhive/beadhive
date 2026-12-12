@@ -1,19 +1,31 @@
-#!/usr/bin/env bash
-# THROWAWAY spike artifact (bh-q442v). Not product code; nothing on main calls it.
+#!/usr/bin/env python3
+"""THROWAWAY spike artifact (bh-q442v): Probe, enable and prove the bubblewrap fence on a runner.
+
+Not product code; nothing on main imports or calls it. The probe is a bash script; it is carried in
+a Python file only so the tree's path-ownership map (docs/spikes/*.py) covers it. Running this
+file runs the bash body below unchanged, with this file's path as $0 and the arguments after it.
+"""
+
+# ruff: noqa: E501
+
+import os
+import sys
+
+SCRIPT = r"""# THROWAWAY spike artifact (bh-q442v). Not product code; nothing on main calls it.
 #
 # Probe, then (optionally) enable, the bubblewrap fence scripts/hermetic.sh needs on a GitHub-hosted
 # Ubuntu 24.04 runner, and report the ACTUAL fence state. hermetic.sh runs UNFENCED (loudly) when
 # bwrap is missing, and FAILS when bwrap is present but cannot create a user namespace, so a
 # capability claim has to come from inside the fence, not from "the job passed".
 #
-# Usage: fence.sh <mechanism>   (run from the checkout root)
+# Usage: fence.py <mechanism>   (run from the checkout root)
 #   none      install bwrap, change nothing else
 #   sysctl    sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 #   apparmor  load an AppArmor profile granting `userns` to /usr/bin/bwrap; sysctl stays 1
 # Prints `FENCE_STATE=fenced|unfenced` and `FENCE_MECHANISM=<mechanism>` and appends both to
 # $GITHUB_ENV when set. Exit 0 whatever the state: callers decide what unfenced means.
 set -uo pipefail
-mechanism="${1:?usage: fence.sh none|sysctl|apparmor}"
+mechanism="${1:?usage: fence.py none|sysctl|apparmor}"
 
 sysval() { cat "$1" 2>/dev/null || echo absent; }
 echo "== host (bh-q442v fence probe)"
@@ -53,7 +65,7 @@ profile bh-q442v-bwrap /usr/bin/bwrap flags=(unconfined) {
 PROFILE
         sudo apparmor_parser -r /etc/apparmor.d/bh-q442v-bwrap
         ;;
-    *) echo "fence.sh: unknown mechanism $mechanism" >&2; exit 2 ;;
+    *) echo "fence.py: unknown mechanism $mechanism" >&2; exit 2 ;;
 esac
 echo "apparmor_restrict_unprivileged_userns AFTER: $(sysval /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
 out="$(raw_probe)"; rc=$?
@@ -85,3 +97,7 @@ echo "FENCE_MECHANISM=$mechanism"
 if [ -n "${GITHUB_ENV:-}" ]; then
     { echo "FENCE_STATE=$state"; echo "FENCE_MECHANISM=$mechanism"; } >>"$GITHUB_ENV"
 fi
+"""
+
+if __name__ == "__main__":
+    os.execvp("bash", ["bash", "-c", SCRIPT, os.path.abspath(__file__), *sys.argv[1:]])

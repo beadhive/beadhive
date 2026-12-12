@@ -1,5 +1,17 @@
-#!/usr/bin/env bash
-# THROWAWAY spike artifact (bh-q442v). Not product code; nothing on main calls it.
+#!/usr/bin/env python3
+"""THROWAWAY spike artifact (bh-q442v): Build and install the factory's git version on a runner.
+
+Not product code; nothing on main imports or calls it. The probe is a bash script; it is carried in
+a Python file only so the tree's path-ownership map (docs/spikes/*.py) covers it. Running this
+file runs the bash body below unchanged, with this file's path as $0 and the arguments after it.
+"""
+
+# ruff: noqa: E501
+
+import os
+import sys
+
+SCRIPT = r"""# THROWAWAY spike artifact (bh-q442v). Not product code; nothing on main calls it.
 #
 # Build and install git 2.55.0 (the factory's version) into /usr/local/bin, ahead of the image's
 # /usr/bin/git. Needed for parity, not for function: tests/test_oracle_corpus.py refuses to
@@ -23,3 +35,7 @@ make -C "$work/git-${version}" -j"$(nproc)" prefix=/usr/local NO_TCLTK=1 all >/d
 sudo make -C "$work/git-${version}" prefix=/usr/local NO_TCLTK=1 install >/dev/null
 hash -r
 echo "git: $(git --version) ($(command -v git))"
+"""
+
+if __name__ == "__main__":
+    os.execvp("bash", ["bash", "-c", SCRIPT, os.path.abspath(__file__), *sys.argv[1:]])

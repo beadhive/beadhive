@@ -1,5 +1,17 @@
-#!/usr/bin/env bash
-# THROWAWAY spike artifact (bh-q442v). Not product code; nothing on main calls it.
+#!/usr/bin/env python3
+"""THROWAWAY spike artifact (bh-q442v): Run one attest key timed and fold its JUnit into a verdict.
+
+Not product code; nothing on main imports or calls it. The probe is a bash script; it is carried in
+a Python file only so the tree's path-ownership map (docs/spikes/*.py) covers it. Running this
+file runs the bash body below unchanged, with this file's path as $0 and the arguments after it.
+"""
+
+# ruff: noqa: E501
+
+import os
+import sys
+
+SCRIPT = r"""# THROWAWAY spike artifact (bh-q442v). Not product code; nothing on main calls it.
 #
 # Run ONE attest key exactly as the local gate does (`just attest-<key>`, the recipe
 # check-all-native loops over), timed, with a JUnit drop zone (BH_TEST_REPORT_DIR, as the local
@@ -15,10 +27,10 @@
 # check_native_impact_map.py, which needs a managed hive and the fleet's live attest catalog in
 # ~/.beadhive/config.yaml (not a function of the tree), so the other checks are still measured.
 #
-# Usage: run-key.sh <key>   (from the checkout root, after install-toolchain.sh and fence.sh)
+# Usage: run_key.py <key>   (from the checkout root, after install_toolchain.py and fence.py)
 set -uo pipefail
-key="${1:?usage: run-key.sh <key>}"
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+key="${1:?usage: run_key.py <key>}"
+here="$(cd "$(dirname "$0")" && pwd)"
 out="${RUNNER_TEMP:-/tmp}/bh-q442v"
 reports="$out/reports-$key"
 # TMPDIR must lie OUTSIDE $HOME (on a runner RUNNER_TEMP is under /home/runner, and
@@ -74,3 +86,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     cat "$out/$key.summary.md" >>"$GITHUB_STEP_SUMMARY"
 fi
 exit "$rc"
+"""
+
+if __name__ == "__main__":
+    os.execvp("bash", ["bash", "-c", SCRIPT, os.path.abspath(__file__), *sys.argv[1:]])

@@ -30,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - name: probe the fence
-        run: docs/spikes/artifacts/bh-q442v/fence.sh ${{ matrix.mechanism }}
+        run: docs/spikes/artifacts/bh-q442v/fence.py ${{ matrix.mechanism }}
 
   key:
     name: attest-${{ matrix.key }} ${{ matrix.os }}
@@ -72,9 +72,9 @@ jobs:
           df -h / "$RUNNER_TEMP"
           findmnt -no FSTYPE,SIZE /tmp || true
       - name: install pinned toolchain
-        run: docs/spikes/artifacts/bh-q442v/install-toolchain.sh ${{ matrix.key == 'rust' && '--rust' || '' }}
+        run: docs/spikes/artifacts/bh-q442v/install_toolchain.py ${{ matrix.key == 'rust' && '--rust' || '' }}
       - name: pin git to the factory's version (oracle corpus parity)
-        run: docs/spikes/artifacts/bh-q442v/pin-git.sh
+        run: docs/spikes/artifacts/bh-q442v/pin_git.py
       - name: uv sync (venv + offline cache for the --offline package legs)
         run: |
           # Pin ONE uv cache for the job. Without it, scripts/hermetic.sh's cache-locality step
@@ -94,10 +94,10 @@ jobs:
           du -sh "$(uv cache dir)" .venv
       - name: enable the fence
         run: |
-          docs/spikes/artifacts/bh-q442v/fence.sh sysctl
+          docs/spikes/artifacts/bh-q442v/fence.py sysctl
           echo "BH_GRANT_CPUS=$(nproc)" >>"$GITHUB_ENV"
       - name: run attest-${{ matrix.key }}
-        run: docs/spikes/artifacts/bh-q442v/run-key.sh ${{ matrix.key }}
+        run: docs/spikes/artifacts/bh-q442v/run_key.py ${{ matrix.key }}
       - name: disk and memory after
         if: always()
         run: |

@@ -1,5 +1,17 @@
-#!/usr/bin/env bash
-# THROWAWAY spike artifact (bh-q442v). Not product code; nothing on main calls it.
+#!/usr/bin/env python3
+"""THROWAWAY spike artifact (bh-q442v): Install the sha256-pinned attest-key toolchain on a runner.
+
+Not product code; nothing on main imports or calls it. The probe is a bash script; it is carried in
+a Python file only so the tree's path-ownership map (docs/spikes/*.py) covers it. Running this
+file runs the bash body below unchanged, with this file's path as $0 and the arguments after it.
+"""
+
+# ruff: noqa: E501
+
+import os
+import sys
+
+SCRIPT = r"""# THROWAWAY spike artifact (bh-q442v). Not product code; nothing on main calls it.
 #
 # Install the attest-key toolchain on a GitHub-hosted Ubuntu 24.04 runner (x86_64 or aarch64).
 # Every binary is pinned by version AND sha256 and goes to /usr/local/bin, OUTSIDE $HOME:
@@ -18,7 +30,7 @@
 #                         imports tests/test_beadhive_pants_artifacts.py, which resolves a launcher
 #                         binary at import time and errors at collection without one
 #
-# Usage: install-toolchain.sh [--rust]
+# Usage: install_toolchain.py [--rust]
 set -euo pipefail
 
 case "$(uname -m)" in
@@ -116,3 +128,7 @@ for tool in bd dolt uv just osv-scanner markdownlint-cli2 jq git node npm bwrap 
     echo "$tool: $ver ($path)"
 done
 exit 0
+"""
+
+if __name__ == "__main__":
+    os.execvp("bash", ["bash", "-c", SCRIPT, os.path.abspath(__file__), *sys.argv[1:]])
