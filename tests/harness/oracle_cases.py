@@ -55,6 +55,7 @@ from typing import Any
 
 from harness import oracle_kinds as kinds
 from harness import oracle_normalizers as norms
+from harness import oracle_spawn_slots as spawn_slots
 from harness.oracle_errors import OracleError, UnknownNormalizer
 from harness.oracle_normalizers import Normalizer
 
@@ -236,20 +237,26 @@ def subprocess_runner(
     cwd: Path | None = None,
     timeout: float = 180.0,
 ) -> Runner:
-    """A ``Runner`` that spawns ``argv0 + args`` for real. Fenced: it refuses outside the fence."""
+    """A ``Runner`` that spawns ``argv0 + args`` for real. Fenced: it refuses outside the fence.
+
+    Each spawn holds one run-wide permit (``oracle_spawn_slots``, bh-19uiwt), so a full lane runs at
+    most that many real ``bh`` children at once. ``timeout`` is a hang guard only, and its clock
+    starts once the permit is held: queueing for a permit is never charged to it.
+    """
 
     def run(args: Sequence[str]) -> CommandResult:
         require_fence()
-        proc = subprocess.run(
-            [*argv0, *args],
-            env=dict(env) if env is not None else None,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        with spawn_slots.permit():
+            proc = subprocess.run(
+                [*argv0, *args],
+                env=dict(env) if env is not None else None,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
         return CommandResult(proc.returncode, proc.stdout, proc.stderr)
 
     return run

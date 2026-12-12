@@ -1248,3 +1248,32 @@ test is `test_two_store_bootstrap_int.py::test_managed_bootstrap_selects_private
   not depend on a store's history, and moving pure-protocol cases onto the fakes. The second
   continues bh-utvyj.
 - bh-aps2a: retire integration tests that duplicate coverage elsewhere.
+
+## Real-`bh` spawn cap for the oracle family (bh-19uiwt)
+
+The replay oracle (`tests/test_oracle_*.py`) spawns a real `bh` for every recorded case it
+replays, through `harness.oracle_cases.subprocess_runner`. A drift check replays with several
+threads per test. In the full stateful lane the family has no entries in
+`tests/harness/test_durations.json`, so it sorts to the tail, where the workers reach it together.
+Under host load those spawns hit the runner's 180 s hang guard, and an xdist worker crashed in the
+family (epic bh-l0iwi8).
+
+**The cap.** `subprocess_runner` holds one of `BH_ORACLE_SPAWN_SLOTS` permits (default 4) for the
+life of each spawn (`tests/harness/oracle_spawn_slots.py`). The permits are `flock`-ed files under
+the run's TMPDIR, as for the Dolt slots above: they bound every invocation (`-n 0`, any `--dist`,
+one file run by hand), and the kernel releases a permit when its holder dies. The xdist schedule
+is unchanged, so `stateful-native` keeps worksteal packing.
+
+**Hang guard only.** The runner's `timeout` starts once the permit is held, so queueing is never
+charged to it. The cap is not a retry, a rerun or a longer timeout: a child that never exits
+still fails at the guard (`test_a_child_that_never_exits_still_fails_at_the_hang_guard`).
+
+**Fails closed.** A bad `BH_ORACLE_SPAWN_SLOTS` or a permit directory that cannot be made refuses
+the spawn instead of running it unbounded. `BH_ORACLE_SPAWN_SLOTS=0` is the explicit unbounded
+arm, for measuring the cap against no cap.
+
+**New spawn sites.** `test_every_spawn_site_in_the_oracle_family_is_classified` lists every
+process spawn in the family. A new one fails it until it is classified; a new real-`bh` spawn
+goes through `subprocess_runner` instead.
+
+Measurements (before and after, under load) are in the bead notes of bh-19uiwt.
