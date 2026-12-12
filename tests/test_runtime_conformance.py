@@ -50,6 +50,10 @@ from harness.integration_templates import shared_bd_hive
 
 needs_bd = pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed")
 
+# Every real-bd test spawns the conformance seat script (src/beadhive/runtime/conformance/seat.py),
+# a repo-script spawn the guard counts as a whole-tree read; the scratch bd store reads /proc.
+pytestmark = [pytest.mark.reads_repo(paths=["**"]), pytest.mark.reads_host(kinds=["proc"])]
+
 
 @pytest.fixture(scope="session")
 def bd_hive(tmp_path_factory):

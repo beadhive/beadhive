@@ -518,6 +518,7 @@ def test_a_process_that_never_imports_fence_data_treats_every_hive_as_legacy(tmp
     assert out.stdout.split() == ["None", "None"]
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/fence_data_port.py"])
 def test_the_port_stays_a_leaf_at_module_load():
     tree = ast.parse(Path(fence_data_port.__file__).read_text())
     top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]

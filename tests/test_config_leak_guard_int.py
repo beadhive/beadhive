@@ -17,7 +17,7 @@ from beadhive import config_leak_guard, dolt_remote, engine
 from harness.beads import bd, init_embedded, skip_if_no_bd
 from harness.world import git
 
-pytestmark = [pytest.mark.integration, skip_if_no_bd]
+pytestmark = [pytest.mark.integration, skip_if_no_bd, pytest.mark.reads_host(kinds=["proc"])]
 
 _SYNC = re.compile(r"^sync\.remote\s*:", re.MULTILINE)
 
@@ -161,6 +161,7 @@ def test_leak_finding_detects_planted_sync_remote(tmp_path):
         cfg.write_text(text)
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/engine.py", "src/beadhive/hq.py"])
 def test_every_bd_remote_add_goes_through_the_guard():
     """Source audit: the only ``dolt remote add`` bd invocations are in ``BdEngine._register``
     (plus HQ's first push, wrapped in the guard)."""
