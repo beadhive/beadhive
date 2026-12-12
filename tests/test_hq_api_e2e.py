@@ -210,6 +210,9 @@ def api_frame(tmp_path, monkeypatch, service, no_sql, frame_key):  # noqa: F811
     frozen = types.SimpleNamespace(monotonic=lambda: MONO)
     monkeypatch.setattr(hq_service_adapter, "time", frozen)
     monkeypatch.setattr(hq_frame_grant, "time", frozen)
+    # The control plane takes its port deadlines from the same clock: left real, a host with
+    # under ~1000 s of uptime (a fresh CI runner) computes a deadline already behind MONO.
+    monkeypatch.setattr(hq_control_plane, "time", frozen)
     monkeypatch.setattr(report, "_port_deadline", lambda plane: MONO + 30)
     release = lambda: dict(_manifest().release.model_dump())  # noqa: E731
     monkeypatch.setattr(report, "installed_release", release)
