@@ -1,5 +1,8 @@
 # Pants activation report
 
+> **Deprecated.** Pants is being retired; see the
+> [Retire Pants ADR](design/retire-pants-adr.md). Kept as archive until removal.
+
 The Pants-first decision is activated for one qualified resolution closure. Bazel remains deferred
 in the backlog. Baseline native validation ran the complete fast suite for every edit. Shadow mode
 proved the resolution closure with a same-tree oracle: 43.377 seconds cold, 10.381 seconds warm,
