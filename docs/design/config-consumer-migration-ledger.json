@@ -1155,56 +1155,56 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 247,
+        "line": 251,
         "path": "tests/test_hq_authority_backend.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 248,
+        "line": 252,
         "path": "tests/test_hq_authority_backend.py",
         "target": "beadhive.config.load_host"
       },
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 249,
+        "line": 253,
         "path": "tests/test_hq_authority_backend.py",
         "target": "beadhive.config.hq_dir"
       },
       {
         "facade_target": "beadhive.config.home",
         "kind": "direct-facade",
-        "line": 250,
+        "line": 254,
         "path": "tests/test_hq_authority_backend.py",
         "target": "beadhive.config.home"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 2333,
+        "line": 2337,
         "path": "tests/test_hq_authority_backend.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 2334,
+        "line": 2338,
         "path": "tests/test_hq_authority_backend.py",
         "target": "beadhive.config.load_host"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 2615,
+        "line": 2619,
         "path": "tests/test_hq_authority_backend.py",
         "target": "beadhive.config.load_host"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 2624,
+        "line": 2628,
         "path": "tests/test_hq_authority_backend.py",
         "target": "beadhive.config.load_host"
       },
