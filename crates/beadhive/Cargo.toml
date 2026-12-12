@@ -1,6 +1,6 @@
 [package]
 name = "beadhive"
-description = "The native `bh` front end for Beadhive: a multicall binary that forwards every command to the Python payload"
+description = "The native `bh` front end for Beadhive: a multicall binary that answers its native-owned commands and forwards every other command to the Python payload"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
