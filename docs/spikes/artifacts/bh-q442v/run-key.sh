@@ -21,9 +21,12 @@ key="${1:?usage: run-key.sh <key>}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${RUNNER_TEMP:-/tmp}/bh-q442v"
 reports="$out/reports-$key"
-# TMPDIR must lie OUTSIDE $HOME: on a runner RUNNER_TEMP is under /home/runner, and
-# test_internal_default_derives_from_bh_home_not_tilde asserts a tmp_path is not under $HOME.
-scratch="${PROBE_TMPDIR:-/var/tmp/bh-q442v-tmp}"
+# TMPDIR must lie OUTSIDE $HOME (on a runner RUNNER_TEMP is under /home/runner, and
+# test_internal_default_derives_from_bh_home_not_tilde asserts a tmp_path is not under $HOME)
+# and must stay writable inside the fence: the test watchdog creates its diagnostics directory
+# under TMPDIR from inside it, and only $HOME and /tmp are fresh tmpfs there (the rest of / is
+# read-only; /var/tmp failed with EROFS in run 5). /tmp on a runner is the root disk, not RAM.
+scratch="${PROBE_TMPDIR:-/tmp/bh-q442v-tmp}"
 mkdir -p "$reports" "$scratch"
 export BH_TEST_REPORT_DIR="$reports"
 export TMPDIR="$scratch"
