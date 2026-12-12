@@ -43,6 +43,9 @@ PREPARED_VALIDITY_S = 3600
 #: First element of a prepared HQ's ``once_per_worker`` key: (PREPARED_HQ, kind, prefixes, stale).
 PREPARED_HQ = "prepared-hq"
 
+# frame_process spawns hq_frame_sandbox.__file__ (a script inside the checkout): a whole-tree read.
+pytestmark = pytest.mark.reads_repo(paths=["**"])
+
 
 def frame_process(b, code, *args):
     from beadhive import hq_frame_sandbox

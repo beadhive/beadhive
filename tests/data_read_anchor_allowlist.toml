@@ -8,7 +8,9 @@
 # - `[[allow]]`: a permanent exemption with a `reason`, e.g. a module whose root anchor only loads
 #   code (`sys.path`, `spec_from_file_location`) and reads no data. Prefer declaring a marker.
 # - `[pending].modules`: the unmarked root-anchoring modules that predate the guard. The
-#   declaration bead (bh-52i1pm) marks them and deletes each line here.
+#   declaration bead (bh-52i1pm) marks them and deletes each line here. A `[pending.<name>]`
+#   sub-table (keys `bead`, `reason`, `modules`; unknown keys are an error) lists modules that
+#   drain under their own bead the same way.
 #
 # An entry whose module no longer has an undeclared root anchor is reported stale and must be
 # deleted, so both lists only shrink. `uv run python scripts/check_data_read_anchors.py --list`
@@ -70,4 +72,19 @@ modules = [
     "tests/test_xdist_benchmark.py",
     "tests/unit/bootstrap/test_tracker_github_label_prune.py",
     "tests/unit/modules/config/test_pure_independence.py",
+]
+
+# `<repo module>.__file__` anchors (bh-7puk9q). These modules only compute a PYTHONPATH / script
+# path for a child process from an imported module's __file__; they read no checkout data
+# in-process, so the runtime guard sees nothing. Declare reads_repo (or move the path onto a
+# shared helper) and delete the line.
+[pending.module_file]
+bead = "bh-7puk9q"
+reason = "module __file__ anchor that only builds a child-process path; declare reads_repo or share a helper"
+modules = [
+    "tests/test_bounded_child.py",
+    "tests/test_dispatch_process.py",
+    "tests/test_log.py",
+    "tests/test_state_stream_process.py",
+    "tests/test_triage_store.py",
 ]
