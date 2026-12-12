@@ -70,6 +70,13 @@ serde = "1"
 # - `float_roundtrip`: a parsed float is the correctly rounded double, so the shortest repr
 #   Python wrote parses back to the same value and re-emits identically.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+# The native ports' YAML reads (host config, `src/native/config`): the operator's pick for
+# typed reads (ADR A8 / bh-n0tooh). Pinned EXACTLY: a parser upgrade can change how a plain
+# scalar resolves, which the native config subset relies on (`src/native/config/yaml.rs`
+# audits every scalar through the parser this crate re-exports, `granit_parser`, and
+# delegates on anything ruamel could read differently). Deserialize only: no serializer, no
+# comment capture.
+serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize"] }
 sha2 = "0.10.9"
 tar = { version = "0.4.46", default-features = false, optional = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
