@@ -26,10 +26,3 @@ def short_socket_dir(prefix: str = "bh") -> Path:
     path = Path(tempfile.mkdtemp(prefix=prefix, dir=SHORT_BASE))
     atexit.register(shutil.rmtree, path, ignore_errors=True)
     return path
-
-
-def short_socket_path(name: str = "s.sock", prefix: str = "bh") -> Path:
-    """A socket path in a fresh short directory; asserts it fits ``sun_path``."""
-    path = short_socket_dir(prefix) / name
-    assert len(bytes(path)) < SUN_PATH_LIMIT, path
-    return path

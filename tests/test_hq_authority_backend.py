@@ -223,9 +223,6 @@ class _PreparedHq:
 
     @staticmethod
     def start_broker(remote, endpoint, log_path):
-        # The short broker dir lives outside the restored tree, so a terminated broker's socket file
-        # survives; drop it or the readiness wait below sees the stale file before the new bind.
-        endpoint.unlink(missing_ok=True)
         with log_path.open("w") as log:
             process = subprocess.Popen(
                 [
@@ -346,6 +343,9 @@ def backend(_prepared_hqs, monkeypatch, request):
         if process.poll() is None:
             process.terminate()
         process.wait(timeout=5)
+        # Only this fixture's own terminated broker has its socket removed, so a leaked live broker
+        # still trips the product guard instead of being masked.
+        values["endpoint"].unlink(missing_ok=True)
 
     request.addfinalizer(cleanup)
     prepared.patch_host(monkeypatch, values)
