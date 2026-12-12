@@ -609,21 +609,14 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 124,
+        "line": 126,
         "path": "tests/test_dispatch_process.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 153,
-        "path": "tests/test_dispatch_process.py",
-        "target": "beadhive.config.load"
-      },
-      {
-        "facade_target": "beadhive.config.load",
-        "kind": "direct-facade",
-        "line": 172,
+        "line": 155,
         "path": "tests/test_dispatch_process.py",
         "target": "beadhive.config.load"
       },
@@ -637,35 +630,42 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 185,
+        "line": 176,
         "path": "tests/test_dispatch_process.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 214,
+        "line": 187,
         "path": "tests/test_dispatch_process.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 237,
+        "line": 216,
         "path": "tests/test_dispatch_process.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 254,
+        "line": 239,
+        "path": "tests/test_dispatch_process.py",
+        "target": "beadhive.config.load"
+      },
+      {
+        "facade_target": "beadhive.config.load",
+        "kind": "direct-facade",
+        "line": 256,
         "path": "tests/test_dispatch_process.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.work_identity",
         "kind": "direct-facade",
-        "line": 326,
+        "line": 328,
         "path": "tests/test_dispatch_process.py",
         "target": "beadhive.config.work_identity"
       },

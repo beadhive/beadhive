@@ -17,6 +17,8 @@ import structlog
 
 from beadhive import config, log
 
+pytestmark = pytest.mark.reads_repo(paths=["src/beadhive/**"])  # children import src
+
 # A bare CSI byte — ConsoleRenderer (rich face) emits these; JSONRenderer never does.
 _ANSI = "\x1b["
 

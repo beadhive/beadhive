@@ -73,18 +73,3 @@ modules = [
     "tests/unit/bootstrap/test_tracker_github_label_prune.py",
     "tests/unit/modules/config/test_pure_independence.py",
 ]
-
-# `<repo module>.__file__` anchors (bh-7puk9q). These modules only compute a PYTHONPATH / script
-# path for a child process from an imported module's __file__; they read no checkout data
-# in-process, so the runtime guard sees nothing. Declare reads_repo (or move the path onto a
-# shared helper) and delete the line.
-[pending.module_file]
-bead = "bh-7puk9q"
-reason = "module __file__ anchor that only builds a child-process path; declare reads_repo or share a helper"
-modules = [
-    "tests/test_bounded_child.py",
-    "tests/test_dispatch_process.py",
-    "tests/test_log.py",
-    "tests/test_state_stream_process.py",
-    "tests/test_triage_store.py",
-]
