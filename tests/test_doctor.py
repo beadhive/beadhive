@@ -2758,8 +2758,9 @@ def test_doctor_names_a_required_dep_that_is_not_on_path(monkeypatch):
     or a silent 127 turns a loud failure into a quiet wrong answer."""
     import shutil as _shutil
 
-    real_which = _shutil.which
-    monkeypatch.setattr(_shutil, "which", lambda b, *a, **k: None if b == "bd" else real_which(b))
+    # Every dep resolves except the planted one: the real host's inventory (a runner without
+    # git-workspace, say) must not add warnings the test did not plant.
+    monkeypatch.setattr(_shutil, "which", lambda b, *a, **k: None if b == "bd" else f"/usr/bin/{b}")
 
     warns = doctor._missing_required_dep_warnings()
 
@@ -2779,8 +2780,9 @@ def test_doctor_distinguishes_a_path_problem_from_a_missing_install(monkeypatch,
     (profile_bin / "bd").write_text("#!/bin/sh\n")
     monkeypatch.setattr(doctor.Path, "home", staticmethod(lambda: tmp_path))
 
-    real_which = _shutil.which
-    monkeypatch.setattr(_shutil, "which", lambda b, *a, **k: None if b == "bd" else real_which(b))
+    # Every dep resolves except the planted one: the real host's inventory (a runner without
+    # git-workspace, say) must not add warnings the test did not plant.
+    monkeypatch.setattr(_shutil, "which", lambda b, *a, **k: None if b == "bd" else f"/usr/bin/{b}")
 
     (warn,) = doctor._missing_required_dep_warnings()
 
