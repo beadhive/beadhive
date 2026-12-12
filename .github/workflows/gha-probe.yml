@@ -75,6 +75,11 @@ jobs:
         run: docs/spikes/artifacts/bh-q442v/install-toolchain.sh ${{ matrix.key == 'rust' && '--rust' || '' }}
       - name: uv sync (venv + offline cache for the --offline package legs)
         run: |
+          # Pin ONE uv cache for the job. Without it, scripts/hermetic.sh's cache-locality step
+          # picks the managed durable cache (~/.cache/beadhive/frameworks/uv: same device as .venv
+          # on a runner), which is empty on a fresh host, so the fenced `--offline` syncs miss.
+          export UV_CACHE_DIR="$HOME/.cache/uv"
+          echo "UV_CACHE_DIR=$UV_CACHE_DIR" >>"$GITHUB_ENV"
           uv sync --locked
           # The package legs sync with --offline, so the cache must already hold every wheel AND
           # every build requirement they resolve. packages/_template is outside --all-packages,

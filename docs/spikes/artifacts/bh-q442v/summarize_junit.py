@@ -59,8 +59,9 @@ def verdict(rc: int, junit: dict[str, object], pytest_key: bool) -> str:
 def main(argv: list[str]) -> int:
     key, rc, wall, fence_state, fence_mechanism, reports = argv[1:7]
     junit = tally(Path(reports))
-    # docs, unit, architecture-contracts and rust run no pytest leg, so they have no JUnit.
-    pytest_key = key not in {"docs", "unit", "rust"} and not key.startswith("architecture-")
+    # docs, unit, rust, architecture-contracts and demos run no pytest leg, so have no JUnit.
+    no_junit = {"docs", "unit", "rust", "demos"}
+    pytest_key = key not in no_junit and not key.startswith("architecture-")
     result = {
         "key": key,
         "rc": int(rc),
