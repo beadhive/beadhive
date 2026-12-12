@@ -44,6 +44,23 @@ A non-zero exit needs a declared error kind (`oracle_kinds`); the recorder picks
 Nothing with a catalog operation. `bh --version` has no catalog operation (the catalog excludes
 the root callback), so it is not in the corpus: `bh-ormz3p` checks it directly.
 
+## Native replay
+
+A port is done when its operation's cases replay at 100% against the built shim (ADR Decision 9
+rule 1). `crates/beadhive/tests/native_replay.rs` runs, from `cargo test` (the rust key), for each
+operation in `native-owned.json`:
+
+```sh
+PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_runner.py replay \
+  --corpus tests/oracle/corpus --templates tests/oracle/templates \
+  --bh target/debug/bh --bh-env BH_SHIM_DEV_CHECKOUT=$PWD --only <operation>
+```
+
+`--bh` replaces this environment's console script with the shim; `--bh-env` adds a variable to
+each case's from-scratch environment (a debug shim delegates to the checkout named by
+`BH_SHIM_DEV_CHECKOUT`, so delegated cases replay too). It fails closed: a missing operation, an
+unexecutable `--bh`, a verdict short of the recorded case count.
+
 ## The anti-cheat gate
 
 `tests/harness/oracle_anticheat.py` (run by `tests/test_oracle_anticheat.py` in the unit lane, and
