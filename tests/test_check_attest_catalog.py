@@ -19,16 +19,11 @@ def test_catalog_partitions_check_all() -> None:
     assert MODULE.main() == 0
 
 
-def test_pants_profiles_fail_closed_on_missing_steps() -> None:
+def test_pants_recipes_are_retired_and_cannot_return() -> None:
     source = (ROOT / "justfile").read_text()
     assert MODULE.check(source) == []
-    for recipe, step in (
-        ("check-pants", "test-changed"),
-        ("check-all-pants", "pants-attest"),
-        ("check-all-pants", "pants-artifact-check"),
-    ):
-        declaration = next(line for line in source.splitlines() if line.startswith(f"{recipe}:"))
-        changed = source.replace(declaration, declaration.replace(f" {step}", ""), 1)
+    for recipe in ("check-pants", "pants-attest", "_pants"):
+        changed = source + f"\n{recipe}:\n    true\n"
         assert any(recipe in error for error in MODULE.check(changed))
 
 
@@ -81,16 +76,6 @@ def test_leaf_partition_requires_each_leaf_owned_once_and_the_union_complete() -
     assert MODULE.check(shared)
 
 
-def test_pants_only_steps_cannot_join_a_key() -> None:
-    source = (ROOT / "justfile").read_text()
-    changed = source.replace(
-        "attest-docs:\n    just lint-md\n",
-        "attest-docs:\n    just lint-md\n    just pants-attest\n",
-        1,
-    )
-    assert any("Pants-only step" in error for error in MODULE.check(changed))
-
-
 def test_a_new_attest_recipe_without_its_catalog_pieces_is_named() -> None:
     source = (ROOT / "justfile").read_text() + "\nattest-newkey:\n    just lint-md\n"
     errors = MODULE.check(source)
@@ -108,29 +93,19 @@ def test_recipe_body_is_checked_when_recipe_has_dependencies() -> None:
 
 def test_aliases_select_one_explicit_profile() -> None:
     source = (ROOT / "justfile").read_text()
-    changed = source.replace("check: check-native", "check: check-pants check-native", 1)
+    changed = source.replace("check: check-native", "check: check-native lint", 1)
     assert any("check must alias" in error for error in MODULE.check(changed))
 
 
 def test_alias_and_push_hook_profiles_cannot_drift() -> None:
     source = (ROOT / "justfile").read_text()
-    changed = source.replace("check-all: check-all-native", "check-all: check-all-pants", 1)
-    assert any("same profile" in error for error in MODULE.check(changed))
+    changed = source.replace("check-all: check-all-native", "check-all: check-native", 1)
+    assert any("check-all must alias" in error for error in MODULE.check(changed))
     hook = (ROOT / "scripts" / "main-push-gate.sh").read_text()
     changed_hook = hook.replace(
-        'gate_cmd="just check-all-native"', 'gate_cmd="just check-all-pants"'
+        'gate_cmd="just check-all-native"', 'gate_cmd="just check-all-other"'
     )
     assert any("push hook" in error for error in MODULE.check(source, changed_hook))
-
-
-def test_pants_artifact_proof_cannot_disappear_from_its_recipe() -> None:
-    source = (ROOT / "justfile").read_text()
-    changed = source.replace(
-        "tests/test_beadhive_pants_artifacts.py::test_bh_pex_contains_and_resolves_the_backend",
-        "tests/test_beadhive_pants_artifacts.py::test_bh_pex_declares_the_plugin_in_its_build_closure",
-        1,
-    )
-    assert any("recursive PEX proof" in error for error in MODULE.check(changed))
 
 
 def test_architecture_key_owns_the_bootstrap_safe_gate_recipe() -> None:

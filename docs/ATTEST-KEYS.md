@@ -11,11 +11,10 @@ an opt-in optimization, and uncertainty always costs more validation rather than
 ## This repository's key catalog
 
 The key catalog is configured under `work.attest` in the fleet configuration. The keys partition
-`just check-all-native`, the push gate, and run only the native framework; Pants steps live only
-in the optional `just check-all-pants` profile (whether Pants stays is bh-ahm6x).
-`just check-attest-catalog` checks that partition and both explicit native and Pants recipe
-graphs. The live native profile uses the path backend and keeps the catalog active; uncertainty
-falls back to the complete key set.
+`just check-all-native`, the push gate, and run only the native framework; the Pants recipes were
+removed (bh-4aol6w). `just check-attest-catalog` checks that partition and the explicit native
+recipe graph, and fails on any recipe whose name contains `pants`. The live native profile uses
+the path backend and keeps the catalog active; uncertainty falls back to the complete key set.
 
 `just check-all-native` is generated from the keys: it discovers every `attest-*` recipe with
 `just --summary --unsorted` and runs `just attest-<key>` for each in declaration order, so it has
@@ -355,16 +354,12 @@ vacuously when `bd` is absent. The demos perform their own executable preflight 
 than skip. Their application and fixture inputs are declared in `scripts/BUILD`; code and config
 owners select `attest:demos`, and the demos run hermetically.
 
-The stateful command is itself a checked partition. Tests carrying `pants:proven` run as
-individual sandboxed Pants processes and are omitted from the native pytest collection; every
-other test defaults to native. `scripts/pants_ci.py verify` proves the sets are disjoint and
-exhaustive, rejects a missing source or BUILD override, and is part of both architecture gates.
-Developer checks query changed targets and transitive dependents from the integration merge
-base. A proven-only impact runs only those Pants tests; affected unproven tests run the native
-residual, while global inputs and uncertain or unowned executable changes fail closed to both
-complete partitions. Submit/merge attestation always runs the complete proven closure plus the
-native residual from a clean checkout. `just pants-ci-benchmark-check PATH` verifies an explicitly
-supplied runtime benchmark report. Benchmark samples remain local validation artifacts.
+The stateful command collects every non-integration test natively, including every test tagged
+`pants:proven` (the tag is inert metadata; the native lanes never omit those tests). The
+`pants_ci.py verify` partition proof, the Pants ownership check and the Pants-routed developer
+recipes were removed from `architecture-check` and the justfile (bh-4aol6w); the modules remain
+importable. Tests marked `pants_profile` execute the Pants engine and are deselected by every
+native lane.
 
 ## Receipt and backend contract
 

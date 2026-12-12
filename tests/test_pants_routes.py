@@ -163,12 +163,10 @@ def test_dependent_route_records_the_reviewed_transitive_edge(monkeypatch, capsy
 
 
 @pytest.mark.reads_repo(paths=["justfile"])
-def test_justfile_exposes_all_routes_without_replacing_native() -> None:
+def test_justfile_keeps_native_routes_and_carries_no_pants_recipe() -> None:
     text = (ROOT / "justfile").read_text(encoding="utf-8")
+    assert "pants-test-leaf" not in text
     for recipe in (
-        "pants-test-leaf",
-        "pants-test-changed",
-        "pants-test-dependents",
         "test",
         "check",
         "attest",

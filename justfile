@@ -50,11 +50,10 @@ bootstrap:
 # The enforcing seam is now the LAND itself — `work.validate.molecule` / `.merge-main` for this
 # hive point at `check-all-native`, so `bh work finish` / `merge` runs it from a clean checkout before
 # anything reaches main. The pre-push job stays as the belt to that braces.
-# Native is the selected primary; explicit Pants commands remain stable.
+# Native is the only validation framework (the Pants recipes were removed, bh-4aol6w).
 check: check-native
 
-# Stable fast entry points. Native collects the complete non-integration core suite directly;
-# Pants retains its impact-selected developer route.
+# Stable fast entry points. Native collects the complete non-integration core suite directly.
 # The fast profile is a NAMED KEY SUBSET (attest-keys-single-gate-model-adr.md section 3.7), not a
 # second hand-listed leaf list: it runs `just attest-<key>` for each key in `fast_keys`. Every name
 # must be a real key (check-attest-catalog fails closed on an unknown one). `packages` and
@@ -77,7 +76,6 @@ beads-client-check:
     ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py packages/beadhive-beads-client/tests -m 'not real_service'
     ./scripts/hermetic.sh uv build --package beadhive-beads-client --no-build-isolation
 
-check-pants: lint lint-md license-check architecture-structural-check test-changed
 
 # Every checked transport declaration: catalog, projection inventory, OpenAPI, gateway and roots.
 transport-artifact-check:
@@ -163,10 +161,9 @@ gateway-contract-check:
 # FULL GATE: ruff + markdown + licences + the COMPLETE suite + the local-loop demo — what the LAND runs
 check-all: check-all-native
 
-check-all-pants: require-bd lint lint-md license-check architecture-structural-check architecture-pants-check pants-attest pants-artifact-check stateful-pants stateful-native root-composition-native root-workspace-check test-integration-land demo-local-loop demo-live-ingress packages-check beads-client-check bd-cli-check hq-storage-check
 
-# Full native validation runs every core and workspace test directly with pytest. Pants remains
-# available through check-all-pants; this mode deliberately has no Pants engine prerequisite.
+# Full native validation runs every core and workspace test directly with pytest; there is no
+# Pants engine prerequisite.
 check-all-native:
     #!/usr/bin/env bash
     # Generated from the key recipes, not hand-listed: run `just attest-<key>` for every attest-*
@@ -186,9 +183,7 @@ check-all-native:
         just "$recipe"
     done
 
-# Attest-key commands deliberately partition check-all-native, the push gate. Pants steps belong
-# only to the optional check-all-pants profile, never to a key (native is the primary framework;
-# the keep/demote/retire decision is bh-ahm6x). Keep this list and the fleet's work.attest.keys
+# Attest-key commands deliberately partition check-all-native, the push gate. Keep this list and the fleet's work.attest.keys
 # catalog aligned; check-attest-catalog verifies the recipe graph so adding a new full-gate step
 # cannot silently fall out of selective CI (bh-1j3ei.5).
 attest-docs:
@@ -202,7 +197,7 @@ attest-stateful:
     just stateful-native
 
 # Root tests that compose public workspace-package surfaces plus every compatibility contract.
-# The registry is independent of Pants' optional proven-tests manifest.
+# The registry is independent of the retired Pants proven-tests manifest.
 attest-root-composition:
     # Packages selected only by this key (gascity, tracker-github, plugin-sdk, pants, bd-cli,
     # hq-storage, hq-storage-dolt) do not select architecture-contracts or packages;
@@ -343,23 +338,18 @@ attest-demos:
     just demo-local-loop
     just demo-live-ingress
 
-pants-ci-benchmark-check evidence:
-    uv run python scripts/pants_ci_benchmark.py check {{quote(evidence)}}
 
 check-attest-catalog:
     uv run python scripts/check_attest_catalog.py
 
 # Parse source with the stdlib AST only: no product import, discovery, transport, Dolt, or
-# network — except check_pants_ownership, which queries the local Pants engine (no network;
-# it only reads BUILD files) to keep every tracked file owned (bh-1j3ei.2).
+# network.
 architecture-check:
     uv run python scripts/check_import_boundaries.py
     uv run python scripts/check_package_imports.py
     uv run python scripts/check_declared_dependencies.py
     uv run python scripts/check_test_wall_clock.py
     uv run python scripts/check_data_read_anchors.py
-    uv run python scripts/check_pants_ownership.py
-    uv run python scripts/pants_ci.py verify
 
 # regenerate the checked-in module inventory (docs/design/module-inventory-v1.json)
 module-inventory:
@@ -404,10 +394,6 @@ architecture-structural-check:
 generated-evidence-check:
     uv run python scripts/check_generated_evidence.py
 
-architecture-pants-check:
-    uv run python scripts/check_pants_ownership.py
-    uv run python scripts/check_pants_proven.py
-    uv run python scripts/pants_ci.py verify
 
 # Publish the live operation catalog (e.g. after registering a CLI verb) and regenerate every
 # artifact derived from it. Cuts the next minor wire release, or refreshes the one this branch
@@ -869,17 +855,6 @@ test set=FAST:
     uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
         ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n auto tests {{ if set == "" { "" } else { "-m " + quote(set) } }}
 
-# Developer feedback: query from the integration merge-base and execute only affected proven
-# Pants targets. Affected unproven tests route to the native residual; global, unowned, or failed
-# analysis routes to both complete partitions. The residual is never an unconditional floor.
-test-changed:
-    uv run python scripts/pants_ci.py affected "$(git merge-base "${BH_INTEGRATION_BASE:-main}" HEAD)"
-
-# Pants-backed closure: every graduated target, including reverse dependents from its declared
-# graph. `stateful-native` independently collects all core tests for the Pants-free full mode.
-stateful-pants:
-    uv run python scripts/pants_ci.py all
-
 # Stateful tests include short-deadline process and local-Dolt fixtures. This host currently
 # uses half of its 32 cores for the fixed native fan-out.
 stateful_workers := "16"
@@ -917,42 +892,13 @@ root-composition-native: root-composition-validate
         -m "not integration" \
         $(uv run python scripts/root_composition_tests.py)
 
-# Recursive PEX packaging executes the Pants engine and needs its pinned artifact cache. Keep
-# this one test in the Pants full profile and outside the native collection.
-pants-artifact-check:
-    ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -q \
-        tests/test_beadhive_pants_artifacts.py::test_bh_pex_contains_and_resolves_the_backend
-
 # Advisory only: emit a machine-readable impacted-test plan; never runs tests or changes policy.
 test-impact-plan base head="HEAD":
     uv run python scripts/test_impact_selector.py --base {{quote(base)}} --head {{quote(head)}}
 
-# Explicit qualified Pants routes. These are additive; `just test`/`just check` remain rollback.
-pants-test-leaf target:
-    uv run python scripts/pants_routes.py leaf {{quote(target)}}
-
-pants-test-changed base="HEAD":
-    uv run python scripts/pants_routes.py changed {{quote(base)}}
-
-pants-test-dependents source:
-    uv run python scripts/pants_routes.py dependent {{quote(source)}}
-
-pants-shadow-check evidence:
-    uv run python scripts/pants_shadow_evidence.py --evidence {{quote(evidence)}}
-
-# Required Pants build/test evidence; `check-all` still runs every native phase afterward.
-pants-attest:
-    uv run python scripts/pants_attest.py
-
 # --- in-repo packages (packages/*, bh-3fcl0.1) ------------------------------------------------
 # Glob-shaped once so adding a package edits no recipe here: `pkg` delegates by directory name
 # and `packages-check` addresses the whole tree.
-
-# the pinned Pants launcher behind the shared cache coordinator (any goal and specs)
-_pants *args:
-    uv run python scripts/pants_cache.py run -- \
-        "$(uv run python -c 'from scripts.pants_launcher import launcher; print(launcher())')" \
-        --no-pantsd {{args}}
 
 # run a package-local recipe: `just pkg <name> <recipe> [args]` (packages/<name>/justfile)
 pkg name *args:

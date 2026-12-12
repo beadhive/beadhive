@@ -29,35 +29,6 @@ KEY_RECIPES = {
     "rust": ("attest-rust", ("rust-fmt-check", "rust-lint", "rust-test", "rust-deny")),
 }
 ROOT = Path(__file__).resolve().parents[1]
-PANTS_FULL = (
-    "require-bd",
-    "lint",
-    "lint-md",
-    "license-check",
-    "architecture-structural-check",
-    "architecture-pants-check",
-    "pants-attest",
-    "pants-artifact-check",
-    "stateful-pants",
-    "stateful-native",
-    "root-composition-native",
-    "root-workspace-check",
-    "test-integration-land",
-    "demo-local-loop",
-    "demo-live-ingress",
-    "packages-check",
-    "beads-client-check",
-    "bd-cli-check",
-    "hq-storage-check",
-)
-PANTS_FAST = ("lint", "lint-md", "license-check", "architecture-structural-check", "test-changed")
-# Leaves only the optional Pants profile runs; a key (hence the native gate) must never run one.
-PANTS_ONLY = (
-    "architecture-pants-check",
-    "pants-attest",
-    "pants-artifact-check",
-    "stateful-pants",
-)
 # The shapes that make check-all-native a generated recipe instead of a hand-listed leaf set.
 DISCOVERY_SHAPES = (
     "just --summary --unsorted",
@@ -181,17 +152,12 @@ def check(justfile: str, push_hook: str | None = None, docs: str | None = None) 
     for leaf in sorted(set(declared_leaves)):
         if not re.search(rf"(?m)^{re.escape(leaf)}(?:\s[^:\n]*)?:", justfile):
             errors.append(f"{leaf}: invoked by an attest-* recipe but not a justfile recipe")
-    for leaf in PANTS_ONLY:
-        if leaf in declared_leaves:
+    for leaf in sorted(set(declared_leaves)):
+        if "pants" in leaf:
             errors.append(f"{leaf}: Pants-only step must not be part of the native gate")
-
-    for recipe, required in (
-        ("check-pants", PANTS_FAST),
-        ("check-all-pants", PANTS_FULL),
-    ):
-        declared = _dependencies(justfile, recipe)
-        if sorted(declared) != sorted(required) or len(declared) != len(set(declared)):
-            errors.append(f"{recipe} steps differ: expected {required!r}, got {declared!r}")
+    for recipe in sorted(re.findall(r"(?m)^(_?[A-Za-z0-9][\w-]*)(?:\s[^:\n]*)?:(?!=)", justfile)):
+        if "pants" in recipe:
+            errors.append(f"{recipe}: Pants recipes were retired; the justfile must carry none")
 
     # check-all-native is generated from the attest-* recipes, never hand-listed; check-native is a
     # named key subset. Neither may carry dependencies (that would be a hand-listed leaf set).
@@ -220,7 +186,7 @@ def check(justfile: str, push_hook: str | None = None, docs: str | None = None) 
     selected_profiles: dict[str, str] = {}
     for alias in ("check", "check-all"):
         selected = _dependencies(justfile, alias)
-        allowed = (f"{alias}-native", f"{alias}-pants")
+        allowed = (f"{alias}-native",)
         if len(selected) != 1 or selected[0] not in allowed:
             errors.append(f"{alias} must alias exactly one of {allowed!r}, got {selected!r}")
         else:
@@ -249,12 +215,6 @@ def check(justfile: str, push_hook: str | None = None, docs: str | None = None) 
             if previous != key:
                 errors.append(f"{leaf}: owned by both {previous} and {key}")
 
-    artifact = "\n".join(_recipe_body(justfile, "pants-artifact-check"))
-    if "./scripts/hermetic.sh uv run python scripts/pytest_with_report.py" not in artifact or (
-        "tests/test_beadhive_pants_artifacts.py::test_bh_pex_contains_and_resolves_the_backend"
-        not in artifact
-    ):
-        errors.append("pants-artifact-check must run the recursive PEX proof inside the fence")
     native = "\n".join(_recipe_body(justfile, "stateful-native"))
     if "not integration and not pants_profile" not in native:
         errors.append("stateful-native must exclude the Pants-only artifact proof")
