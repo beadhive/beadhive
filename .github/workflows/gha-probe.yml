@@ -47,6 +47,7 @@ jobs:
           - root-composition
           - integration
           - architecture-contracts
+          - architecture-contracts-residual
           - packages
           - bd-cli
           - hq-storage
@@ -75,7 +76,13 @@ jobs:
       - name: uv sync (venv + offline cache for the --offline package legs)
         run: |
           uv sync --locked
-          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warm-venv" uv sync --locked --all-packages --all-groups -q
+          # The package legs sync with --offline, so the cache must already hold every wheel AND
+          # every build requirement they resolve. packages/_template is outside --all-packages,
+          # and building it resolves hatchling from the index, so warm it explicitly.
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warm-venv"
+          uv sync --locked --all-packages --all-groups -q
+          uv sync --locked --inexact --no-default-groups --package beadhive-package-template -q
+          unset UV_PROJECT_ENVIRONMENT
           uv run python --version
           du -sh "$(uv cache dir)" .venv
       - name: enable the fence

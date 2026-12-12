@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -59,7 +60,7 @@ def main(argv: list[str]) -> int:
     key, rc, wall, fence_state, fence_mechanism, reports = argv[1:7]
     junit = tally(Path(reports))
     # docs, unit, architecture-contracts and rust run no pytest leg, so they have no JUnit.
-    pytest_key = key not in {"docs", "unit", "architecture-contracts", "rust"}
+    pytest_key = key not in {"docs", "unit", "rust"} and not key.startswith("architecture-")
     result = {
         "key": key,
         "rc": int(rc),
@@ -68,6 +69,7 @@ def main(argv: list[str]) -> int:
         "fence_state": fence_state,
         "fence_mechanism": fence_mechanism,
         "pytest_key": pytest_key,
+        "env": "raw-runner" if os.environ.get("PROBE_RAW_ENV") == "1" else "local-key-scrub",
         **junit,
     }
     print("BH_Q442V_RESULT " + json.dumps(result, sort_keys=True))
