@@ -21,9 +21,12 @@ key="${1:?usage: run-key.sh <key>}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${RUNNER_TEMP:-/tmp}/bh-q442v"
 reports="$out/reports-$key"
-mkdir -p "$reports" "$out/tmp"
+# TMPDIR must lie OUTSIDE $HOME: on a runner RUNNER_TEMP is under /home/runner, and
+# test_internal_default_derives_from_bh_home_not_tilde asserts a tmp_path is not under $HOME.
+scratch="${PROBE_TMPDIR:-/var/tmp/bh-q442v-tmp}"
+mkdir -p "$reports" "$scratch"
 export BH_TEST_REPORT_DIR="$reports"
-export TMPDIR="$out/tmp"
+export TMPDIR="$scratch"
 
 sampler() {
     while :; do

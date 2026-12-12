@@ -14,6 +14,9 @@
 #   osv-scanner 2.3.3     the factory's version (license-check); upstream osv-scanner_SHA256SUMS
 #   cargo-deny 0.22.2     .mise.toml pin (rust key only); upstream .sha256
 #   markdownlint-cli2     0.23.2, the factory's version (docs key); npm registry integrity
+#   scie-pants 0.13.2     .mise.toml pin; upstream .sha256. NOT to run Pants: the stateful lane
+#                         imports tests/test_beadhive_pants_artifacts.py, which resolves a launcher
+#                         binary at import time and errors at collection without one
 #
 # Usage: install-toolchain.sh [--rust]
 set -euo pipefail
@@ -37,6 +40,8 @@ declare -A SHA=(
     [osv-arm64]=0a503893df39863edc65edef01fd6d82b45c6e47fa9132538593d5a2d33f2616
     [deny-x86_64]=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
     [deny-aarch64]=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
+    [pants-x86_64]=74a1e53bc50d6ef6ce1bc67bd9f7b48e549505e0a2453ad4d5ccbc72b0bea874
+    [pants-aarch64]=b40b60e50e9cb69e13029e100be995fbfdb3b3799ef1ccff60a81177f78e6b82
 )
 
 work="$(mktemp -d)"
@@ -73,6 +78,10 @@ fetch "https://github.com/google/osv-scanner/releases/download/v2.3.3/osv-scanne
     "${SHA[osv-$deb]}" osv-scanner
 sudo install -m755 "$work/osv-scanner" /usr/local/bin/osv-scanner
 
+fetch "https://github.com/pantsbuild/scie-pants/releases/download/v0.13.2/scie-pants-linux-${tri}" \
+    "${SHA[pants-$tri]}" scie-pants
+sudo install -m755 "$work/scie-pants" /usr/local/bin/scie-pants
+
 # npm checks the registry's sha512 integrity for the pinned version on install.
 sudo npm install -g --no-fund --no-audit markdownlint-cli2@0.23.2 >/dev/null
 
@@ -92,7 +101,7 @@ fi
 set +eo pipefail
 echo "== toolchain (bh-q442v)"
 first() { "$@" 2>/dev/null | head -1; }
-for tool in bd dolt uv just osv-scanner markdownlint-cli2 jq git node npm bwrap cargo rustc cargo-deny pants; do
+for tool in bd dolt uv just osv-scanner markdownlint-cli2 jq git node npm bwrap cargo rustc cargo-deny scie-pants pants; do
     path="$(command -v "$tool")"
     if [ -z "$path" ]; then
         echo "$tool: absent"
@@ -100,6 +109,7 @@ for tool in bd dolt uv just osv-scanner markdownlint-cli2 jq git node npm bwrap 
     fi
     case "$tool" in
         bd | dolt) ver="$(first "$tool" version)" ;;
+        scie-pants) ver="present (launcher only; never run here)" ;;
         markdownlint-cli2) ver="$(first "$tool" --help)" ;;
         *) ver="$(first "$tool" --version)" ;;
     esac
