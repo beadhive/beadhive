@@ -73,6 +73,8 @@ jobs:
           findmnt -no FSTYPE,SIZE /tmp || true
       - name: install pinned toolchain
         run: docs/spikes/artifacts/bh-q442v/install-toolchain.sh ${{ matrix.key == 'rust' && '--rust' || '' }}
+      - name: pin git to the factory's version (oracle corpus parity)
+        run: docs/spikes/artifacts/bh-q442v/pin-git.sh
       - name: uv sync (venv + offline cache for the --offline package legs)
         run: |
           # Pin ONE uv cache for the job. Without it, scripts/hermetic.sh's cache-locality step
