@@ -19,6 +19,10 @@ A root anchor is any of, in a ``test_*.py`` / ``*_test.py`` module outside ``tes
 - a name imported from a non-test module under ``tests/`` (``harness/**``,
   ``stateful_fixtures.py``, ...) whose module-level value is such a chain.
 
+Not detected (the runtime guard is the only net for these): a module bound from
+``importlib.import_module`` to a variable, a name rebound after import, ``sys.modules[...]``
+lookups, ``inspect.getfile``, ``__spec__.origin`` and ``importlib.resources``.
+
 An anchor whose every use joins constant segments into ``tests/fixtures/...`` does not fire (the
 data-read guard exempts fixtures too), and neither does a ``Path(__file__).parent / "fixtures"``
 anchor that stays inside ``tests/``. The granularity is the module: any ``reads_repo`` marker in
@@ -451,9 +455,12 @@ def _allowlist(root: Path) -> tuple[dict[str, str], set[str], list[str]]:
         allow[module] = reason
     table = data.get("pending", {})
     pending = set(table.get("modules", []))
-    for sub in table.values():  # a [pending.<name>] sub-table drains under its own bead
-        if isinstance(sub, dict):
-            pending.update(sub.get("modules", []))
+    for name, sub in table.items():  # a [pending.<name>] sub-table drains under its own bead
+        if not isinstance(sub, dict):
+            continue
+        for key in sorted(set(sub) - {"bead", "reason", "modules"}):
+            errors.append(f"{ALLOWLIST.as_posix()}: [pending.{name}] has unknown key {key!r}")
+        pending.update(sub.get("modules", []))
     return allow, pending, errors
 
 

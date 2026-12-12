@@ -176,3 +176,9 @@ def test_a_pending_sub_table_drains_under_its_own_bead_and_goes_stale(tmp_path: 
     assert backstop.check(tmp_path) == []
     _tree(tmp_path, {"tests/test_x.py": "def test_a():\n    pass\n"}, sub)
     assert "stale entry tests/test_x.py" in backstop.check(tmp_path)[0]
+
+
+def test_a_pending_sub_table_with_an_unknown_key_is_an_error(tmp_path: Path) -> None:
+    sub = '[pending.module_file]\nbead = "bh-y"\nreason = "r"\nmodulez = ["tests/test_x.py"]\n'
+    _tree(tmp_path, {**MODULE_TREE, "tests/test_x.py": MODULE_ANCHOR}, sub)
+    assert any("unknown key 'modulez'" in e for e in backstop.check(tmp_path))

@@ -8,7 +8,9 @@
 # - `[[allow]]`: a permanent exemption with a `reason`, e.g. a module whose root anchor only loads
 #   code (`sys.path`, `spec_from_file_location`) and reads no data. Prefer declaring a marker.
 # - `[pending].modules`: the unmarked root-anchoring modules that predate the guard. The
-#   declaration bead (bh-52i1pm) marks them and deletes each line here.
+#   declaration bead (bh-52i1pm) marks them and deletes each line here. A `[pending.<name>]`
+#   sub-table (keys `bead`, `reason`, `modules`; unknown keys are an error) lists modules that
+#   drain under their own bead the same way.
 #
 # An entry whose module no longer has an undeclared root anchor is reported stale and must be
 # deleted, so both lists only shrink. `uv run python scripts/check_data_read_anchors.py --list`
@@ -82,7 +84,6 @@ reason = "module __file__ anchor that only builds a child-process path; declare 
 modules = [
     "tests/test_bounded_child.py",
     "tests/test_dispatch_process.py",
-    "tests/test_hq_authority_backend.py",
     "tests/test_log.py",
     "tests/test_state_stream_process.py",
     "tests/test_triage_store.py",
