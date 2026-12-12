@@ -16,7 +16,6 @@
     "successor_contracts": "beadhive.modules.config.contracts"
   },
   "current": {
-    "config_patch_point_count": 392,
     "config_patch_points": [
       {
         "facade_target": "beadhive.config.save_fleet",
@@ -2763,7 +2762,6 @@
         "target": "beadhive.config.load"
       }
     ],
-    "production_config_importer_count": 94,
     "production_config_importers": [
       "src/beadhive/activity_publisher.py",
       "src/beadhive/agent_run_summary_reader.py",
@@ -2860,7 +2858,6 @@
       "src/beadhive/toolchain.py",
       "src/beadhive/validate.py"
     ],
-    "production_config_schema_importer_count": 5,
     "production_config_schema_importers": [
       "src/beadhive/daemon_platform.py",
       "src/beadhive/daemon_supervisor.py",
@@ -3340,7 +3337,6 @@
         "rationale": "retained legacy capability outside the work/telemetry/plugin migration batch; removal requires a separately bounded port and its reverse-dependent compatibility closure"
       }
     ],
-    "test_config_importer_count": 199,
     "test_config_importers": [
       "tests/contracts/test_config_contract_compatibility.py",
       "tests/contracts/test_config_resolution_compatibility.py",
@@ -3542,7 +3538,6 @@
       "tests/unit/modules/config/test_consumer_settings.py",
       "tests/unit/test_pure_module_independence.py"
     ],
-    "test_config_schema_importer_count": 29,
     "test_config_schema_importers": [
       "tests/contracts/test_config_contract_compatibility.py",
       "tests/test_attestation_provider.py",
@@ -3578,10 +3573,10 @@
   "removal_prerequisites": [
     "production_config_importers contains only the approved outward legacy adapter",
     "production_config_schema_importers is empty",
-    "config_patch_point_count equals the generated config_patch_points length, and the list is empty or every remaining point has an approved replacement contract",
+    "config_patch_points is empty or every remaining point has an approved replacement contract",
     "CLI, MCP, YAML, environment, schema, facade, and integration compatibility closures are green",
     "a separate reviewed compatibility change authorizes facade removal"
   ],
-  "schema_version": 2,
+  "schema_version": 3,
   "selective_ci_graduation_claimed": false
 }
