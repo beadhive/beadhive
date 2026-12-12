@@ -1,4 +1,19 @@
 # Reviewed architecture-debt ledger. The checker rejects wildcard values and exact-edge drift.
+#
+# Import cycles are recorded per edge, never as an aggregate. Every import edge that sits on a
+# cycle has exactly one exact record: an active [[cycle_exception]] (a reviewed feedback edge
+# with ownership metadata; removing all of them must leave no cycle), or one line in
+# [cycle_snapshot] edges (the other edges of those cycles). The cycle digest and the component,
+# module, edge and symbol counts are derived at check time and printed by
+# scripts/check_import_boundaries.py; they are not committed, so they cannot conflict.
+#
+# A cycle cut deletes only the records of the edges it removes: the cut edge's
+# [[cycle_exception]] block plus each [cycle_snapshot] line the checker reports stale (edges that
+# are no longer on a cycle). A new or changed cyclic edge fails until its exact line is added
+# here as a reviewed change; the checker prints that line. Keep [cycle_snapshot] edges sorted by
+# importer_path, imported_module; `scripts/check_import_boundaries.py --print-cycle-snapshot`
+# renders the table for the live tree. Two branches that delete adjacent lines still conflict
+# textually: keep both deletions, then re-run the checker.
 format_version = 1
 verified_commit = "ad4077d7ee5ae40c966f089920ca794006538090"
 
@@ -71,11 +86,99 @@ last_verified_commit = "bh-3qkmk.5"
 expiry_trigger = "Move the released Development Frame Bridge runtime behind adapters/frame_bridge after its compatibility consumers reach zero."
 
 [cycle_snapshot]
-sha256 = "28cfcb7d6968cbcfd83c2783398cb9f952e085abe7cf97485c0cd644d56d41e9"
-components = 6
-modules = 54
-edges = 143
-symbols = 166
+edges = [
+  { importer_path = "src/beadhive/alerts.py", imported_module = "beadhive.doctor", symbols = ["beadhive.doctor"] },
+  { importer_path = "src/beadhive/backup.py", imported_module = "beadhive.storage_migrate", symbols = ["beadhive.storage_migrate._sanitize_id"] },
+  { importer_path = "src/beadhive/bd.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
+  { importer_path = "src/beadhive/bd.py", imported_module = "beadhive.engine", symbols = ["beadhive.engine"] },
+  { importer_path = "src/beadhive/bd.py", imported_module = "beadhive.guard", symbols = ["beadhive.guard"] },
+  { importer_path = "src/beadhive/bd.py", imported_module = "beadhive.identity", symbols = ["beadhive.identity.resolve_actor", "beadhive.identity.workspace_identity"] },
+  { importer_path = "src/beadhive/bd.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry"] },
+  { importer_path = "src/beadhive/bd.py", imported_module = "beadhive.route", symbols = ["beadhive.route"] },
+  { importer_path = "src/beadhive/bd.py", imported_module = "beadhive.run", symbols = ["beadhive.run", "beadhive.run.run"] },
+  { importer_path = "src/beadhive/bd.py", imported_module = "beadhive.validate", symbols = ["beadhive.validate"] },
+  { importer_path = "src/beadhive/compose.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
+  { importer_path = "src/beadhive/compose.py", imported_module = "beadhive.run", symbols = ["beadhive.run.ok", "beadhive.run.run"] },
+  { importer_path = "src/beadhive/config.py", imported_module = "beadhive.config_edit", symbols = ["beadhive.config_edit"] },
+  { importer_path = "src/beadhive/config.py", imported_module = "beadhive.config_store", symbols = ["beadhive.config_store"] },
+  { importer_path = "src/beadhive/config.py", imported_module = "beadhive.deps", symbols = ["beadhive.deps"] },
+  { importer_path = "src/beadhive/config.py", imported_module = "beadhive.guard", symbols = ["beadhive.guard"] },
+  { importer_path = "src/beadhive/config.py", imported_module = "beadhive.host", symbols = ["beadhive.host"] },
+  { importer_path = "src/beadhive/config.py", imported_module = "beadhive.identity", symbols = ["beadhive.identity"] },
+  { importer_path = "src/beadhive/config.py", imported_module = "beadhive.log", symbols = ["beadhive.log"] },
+  { importer_path = "src/beadhive/config_edit.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry"] },
+  { importer_path = "src/beadhive/config_store.py", imported_module = "beadhive.hq_control_plane", symbols = ["beadhive.hq_control_plane.attach_fleet_config"] },
+  { importer_path = "src/beadhive/credentials.py", imported_module = "beadhive.deps", symbols = ["beadhive.deps"] },
+  { importer_path = "src/beadhive/credentials.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
+  { importer_path = "src/beadhive/deps.py", imported_module = "beadhive.setup", symbols = ["beadhive.setup"] },
+  { importer_path = "src/beadhive/doctor.py", imported_module = "beadhive.host_provision", symbols = ["beadhive.host_provision"] },
+  { importer_path = "src/beadhive/dolt_health.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
+  { importer_path = "src/beadhive/dolt_health.py", imported_module = "beadhive.fleet", symbols = ["beadhive.fleet"] },
+  { importer_path = "src/beadhive/dolt_health.py", imported_module = "beadhive.run", symbols = ["beadhive.run.ps_argv", "beadhive.run.run"] },
+  { importer_path = "src/beadhive/engine.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
+  { importer_path = "src/beadhive/fleet.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
+  { importer_path = "src/beadhive/ghpr.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
+  { importer_path = "src/beadhive/gitref.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
+  { importer_path = "src/beadhive/gitworkspace.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
+  { importer_path = "src/beadhive/gitworkspace.py", imported_module = "beadhive.identity", symbols = ["beadhive.identity.workspace_root"] },
+  { importer_path = "src/beadhive/guard.py", imported_module = "beadhive.gitref", symbols = ["beadhive.gitref"] },
+  { importer_path = "src/beadhive/guard.py", imported_module = "beadhive.host", symbols = ["beadhive.host"] },
+  { importer_path = "src/beadhive/guard.py", imported_module = "beadhive.host_lease", symbols = ["beadhive.host_lease"] },
+  { importer_path = "src/beadhive/guard.py", imported_module = "beadhive.log", symbols = ["beadhive.log"] },
+  { importer_path = "src/beadhive/guard.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry"] },
+  { importer_path = "src/beadhive/herdr_plugin.py", imported_module = "beadhive.herdr_views", symbols = ["beadhive.herdr_views"] },
+  { importer_path = "src/beadhive/hive.py", imported_module = "beadhive.onboard", symbols = ["beadhive.onboard"] },
+  { importer_path = "src/beadhive/host.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
+  { importer_path = "src/beadhive/host_cli.py", imported_module = "beadhive.host_daemon", symbols = ["beadhive.host_daemon"] },
+  { importer_path = "src/beadhive/host_cli.py", imported_module = "beadhive.host_provision", symbols = ["beadhive.host_provision"] },
+  { importer_path = "src/beadhive/host_cli.py", imported_module = "beadhive.host_retire", symbols = ["beadhive.host_retire"] },
+  { importer_path = "src/beadhive/host_daemon.py", imported_module = "beadhive.mcp", symbols = ["beadhive.mcp.build_server"] },
+  { importer_path = "src/beadhive/host_daemon.py", imported_module = "beadhive.operator_sse", symbols = ["beadhive.operator_sse.OperatorEventRelay"] },
+  { importer_path = "src/beadhive/host_lease.py", imported_module = "beadhive.gitref", symbols = ["beadhive.gitref"] },
+  { importer_path = "src/beadhive/host_lease.py", imported_module = "beadhive.log", symbols = ["beadhive.log"] },
+  { importer_path = "src/beadhive/hq.py", imported_module = "beadhive.backup", symbols = ["beadhive.backup"] },
+  { importer_path = "src/beadhive/hq.py", imported_module = "beadhive.hub", symbols = ["beadhive.hub"] },
+  { importer_path = "src/beadhive/hub.py", imported_module = "beadhive.hive", symbols = ["beadhive.hive"] },
+  { importer_path = "src/beadhive/identity.py", imported_module = "beadhive.host", symbols = ["beadhive.host"] },
+  { importer_path = "src/beadhive/identity.py", imported_module = "beadhive.log", symbols = ["beadhive.log"] },
+  { importer_path = "src/beadhive/identity.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
+  { importer_path = "src/beadhive/mcp.py", imported_module = "beadhive.alerts", symbols = ["beadhive.alerts"] },
+  { importer_path = "src/beadhive/mcp.py", imported_module = "beadhive.doctor", symbols = ["beadhive.doctor"] },
+  { importer_path = "src/beadhive/metadata.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
+  { importer_path = "src/beadhive/metadata.py", imported_module = "beadhive.fleet", symbols = ["beadhive.fleet"] },
+  { importer_path = "src/beadhive/metadata.py", imported_module = "beadhive.identity", symbols = ["beadhive.identity"] },
+  { importer_path = "src/beadhive/metadata.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry"] },
+  { importer_path = "src/beadhive/metadata.py", imported_module = "beadhive.safety", symbols = ["beadhive.safety"] },
+  { importer_path = "src/beadhive/onboard.py", imported_module = "beadhive.storage_migrate", symbols = ["beadhive.storage_migrate.SHARED_SERVER_CONFIG_KEY", "beadhive.storage_migrate.SHARED_SERVER_FLAG", "beadhive.storage_migrate.origin_has_dolt_data"] },
+  { importer_path = "src/beadhive/otel.py", imported_module = "beadhive.log", symbols = ["beadhive.log"] },
+  { importer_path = "src/beadhive/otel.py", imported_module = "beadhive.worktree", symbols = ["beadhive.worktree"] },
+  { importer_path = "src/beadhive/registry.py", imported_module = "beadhive.identity", symbols = ["beadhive.identity.resolve_actor", "beadhive.identity.workspace_identity", "beadhive.identity.workspace_root"] },
+  { importer_path = "src/beadhive/registry.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
+  { importer_path = "src/beadhive/repowise_plugin.py", imported_module = "beadhive.gitworkspace", symbols = ["beadhive.gitworkspace"] },
+  { importer_path = "src/beadhive/repowise_plugin.py", imported_module = "beadhive.identity", symbols = ["beadhive.identity.workspace_root"] },
+  { importer_path = "src/beadhive/repowise_plugin.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry"] },
+  { importer_path = "src/beadhive/repowise_plugin.py", imported_module = "beadhive.run", symbols = ["beadhive.run"] },
+  { importer_path = "src/beadhive/route.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
+  { importer_path = "src/beadhive/route.py", imported_module = "beadhive.identity", symbols = ["beadhive.identity.workspace_root"] },
+  { importer_path = "src/beadhive/route.py", imported_module = "beadhive.metadata", symbols = ["beadhive.metadata"] },
+  { importer_path = "src/beadhive/route.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry"] },
+  { importer_path = "src/beadhive/run.py", imported_module = "beadhive.deps", symbols = ["beadhive.deps"] },
+  { importer_path = "src/beadhive/run.py", imported_module = "beadhive.log", symbols = ["beadhive.log"] },
+  { importer_path = "src/beadhive/safety.py", imported_module = "beadhive.engine", symbols = ["beadhive.engine"] },
+  { importer_path = "src/beadhive/state_stream_epic_schedule.py", imported_module = "beadhive.state_stream_polling", symbols = ["beadhive.state_stream_polling.AcceptedExport"] },
+  { importer_path = "src/beadhive/validate.py", imported_module = "beadhive.config", symbols = ["beadhive.config"] },
+  { importer_path = "src/beadhive/validate.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry.closed_dimensions", "beadhive.registry.required_violations"] },
+  { importer_path = "src/beadhive/validate.py", imported_module = "beadhive.run", symbols = ["beadhive.run.run"] },
+  { importer_path = "src/beadhive/work.py", imported_module = "beadhive.work_show", symbols = ["beadhive.work_show"] },
+  { importer_path = "src/beadhive/worktree.py", imported_module = "beadhive.bd", symbols = ["beadhive.bd"] },
+  { importer_path = "src/beadhive/worktree.py", imported_module = "beadhive.ghpr", symbols = ["beadhive.ghpr"] },
+  { importer_path = "src/beadhive/worktree.py", imported_module = "beadhive.host", symbols = ["beadhive.host"] },
+  { importer_path = "src/beadhive/worktree.py", imported_module = "beadhive.identity", symbols = ["beadhive.identity.resolve_actor", "beadhive.identity.workspace_identity"] },
+  { importer_path = "src/beadhive/worktree.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry"] },
+  { importer_path = "src/beadhive/worktree.py", imported_module = "beadhive.run", symbols = ["beadhive.run.missing_binary", "beadhive.run.retry_on_index_lock", "beadhive.run.run"] },
+  { importer_path = "src/beadhive/worktree.py", imported_module = "beadhive.worktree_merge", symbols = ["beadhive.worktree_merge"] },
+  { importer_path = "src/beadhive/worktree_merge.py", imported_module = "beadhive.registry", symbols = ["beadhive.registry"] },
+]
 
 [[cycle_exception]]
 id = "cycle-edge-001"

@@ -11,8 +11,6 @@ if str(_REPO_ROOT) not in sys.path:
 
 from scripts import check_import_boundaries as boundaries  # noqa: E402
 
-_EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-
 
 def _write_source(root: Path, relative: str, source: str = "") -> None:
     path = root / "src" / relative
@@ -20,24 +18,57 @@ def _write_source(root: Path, relative: str, source: str = "") -> None:
     path.write_text(source, encoding="utf-8")
 
 
-def _write_ledger(root: Path, extra: str = "") -> Path:
+def _write_ledger(root: Path, extra: str = "", *, members: tuple[str, ...] = ()) -> Path:
     path = root / "ledger.toml"
+    edges = "".join(f"  {member},\n" for member in members)
     path.write_text(
         f"""\
 format_version = 1
 
 [cycle_snapshot]
-sha256 = "{_EMPTY_SHA256}"
-components = 0
-modules = 0
-edges = 0
-symbols = 0
+edges = [
+{edges}]
 
 {extra}
 """,
         encoding="utf-8",
     )
     return path
+
+
+def _member(importer: str, imported: str, *symbols: str) -> str:
+    """One ``[cycle_snapshot] edges`` record for a fixture module under ``src/beadhive``."""
+    rendered = ", ".join(f'"{symbol}"' for symbol in symbols or (f"beadhive.{imported}",))
+    return (
+        f'{{ importer_path = "src/beadhive/{importer}.py", '
+        f'imported_module = "beadhive.{imported}", symbols = [{rendered}] }}'
+    )
+
+
+def _feedback_edge(importer: str, imported: str, *symbols: str) -> str:
+    """An active ``[[cycle_exception]]`` for a fixture module under ``src/beadhive``."""
+    rendered = ", ".join(f'"{symbol}"' for symbol in symbols or (f"beadhive.{imported}",))
+    return f"""
+[[cycle_exception]]
+id = "cycle-{importer}-{imported}"
+status = "active"
+importer = "beadhive.{importer}"
+importer_path = "src/beadhive/{importer}.py"
+imported_module = "beadhive.{imported}"
+symbols = [{rendered}]
+target_owner_package = "src/beadhive"
+successor = "bh-inqwc"
+reason = "test fixture feedback edge"
+consumer_inventory.production = "fixture"
+consumer_inventory.tests = "fixture"
+consumer_inventory.docs = "fixture"
+consumer_inventory.external = "none"
+executable_test = "tests/test_import_boundaries.py"
+test_closure = "focused"
+introduced_commit = "fixture-introduction"
+last_verified_commit = "fixture-verification"
+expiry_trigger = "remove the exact fixture edge"
+"""
 
 
 def _write_root_manifest(
@@ -457,8 +488,199 @@ def test_new_cycle_fails_without_an_exact_owned_exception(tmp_path: Path) -> Non
 
     result = boundaries.check(source_root, _write_ledger(tmp_path))
 
-    assert any(error.startswith("cycle snapshot changed:") for error in result.errors)
+    unrecorded = [error for error in result.errors if error.startswith("unrecorded import-cycle")]
+    assert [error.split(";")[0] for error in unrecorded] == [
+        "unrecorded import-cycle edge (new, or its symbols changed): "
+        "beadhive.first -> beadhive.second",
+        "unrecorded import-cycle edge (new, or its symbols changed): "
+        "beadhive.second -> beadhive.first",
+    ]
     assert "unowned import cycle: beadhive.first -> beadhive.second" in result.errors
+
+
+def _owned_cycle(tmp_path: Path) -> None:
+    """``first -> second`` (a cycle_snapshot line) closed by ``second -> first`` (an exception)."""
+    _write_source(tmp_path, "beadhive/first.py", "from beadhive import second\n")
+    _write_source(tmp_path, "beadhive/second.py", "from beadhive import first\n")
+
+
+def _owned_ledger(tmp_path: Path, *members: str) -> Path:
+    return _write_ledger(
+        tmp_path,
+        _feedback_edge("second", "first"),
+        members=(_member("first", "second"), *members),
+    )
+
+
+def test_every_cyclic_edge_recorded_exactly_once_passes(tmp_path: Path) -> None:
+    _owned_cycle(tmp_path)
+
+    result = boundaries.check(tmp_path / "src", _owned_ledger(tmp_path))
+
+    assert result.errors == ()
+    assert (result.cyclic_components, result.cyclic_edges) == (1, 2)
+    assert (result.cyclic_modules, result.cyclic_symbols) == (2, 2)
+
+
+def test_new_edge_closing_a_cycle_through_an_owned_exception_fails_and_names_it(
+    tmp_path: Path,
+) -> None:
+    """Acceptance row 3. The feedback-arc check alone passes this tree: with the exception edge
+    removed the graph is acyclic. Only the per-edge records catch the two new cyclic edges."""
+    _owned_cycle(tmp_path)
+    _write_source(
+        tmp_path, "beadhive/first.py", "from beadhive import second\nfrom beadhive import third\n"
+    )
+    _write_source(tmp_path, "beadhive/third.py", "from beadhive import second\n")
+
+    result = boundaries.check(tmp_path / "src", _owned_ledger(tmp_path))
+
+    assert not any(error.startswith("unowned import cycle") for error in result.errors)
+    assert result.errors == (
+        "unrecorded import-cycle edge (new, or its symbols changed): beadhive.first -> "
+        "beadhive.third; remove the import, or add exactly "
+        + _member("first", "third")
+        + " to [cycle_snapshot] edges as a reviewed change",
+        "unrecorded import-cycle edge (new, or its symbols changed): beadhive.third -> "
+        "beadhive.second; remove the import, or add exactly "
+        + _member("third", "second")
+        + " to [cycle_snapshot] edges as a reviewed change",
+    )
+
+    recorded = _owned_ledger(tmp_path, _member("first", "third"), _member("third", "second"))
+    assert boundaries.check(tmp_path / "src", recorded).errors == ()
+
+
+def test_new_symbol_on_a_recorded_cyclic_edge_fails(tmp_path: Path) -> None:
+    _owned_cycle(tmp_path)
+    _write_source(tmp_path, "beadhive/first.py", "from beadhive.second import helper\n")
+
+    errors = boundaries.check(tmp_path / "src", _owned_ledger(tmp_path)).errors
+
+    assert any(
+        error.startswith("unrecorded import-cycle edge") and "beadhive.second.helper" in error
+        for error in errors
+    )
+    assert (
+        "stale cycle_snapshot edge (no longer an import-cycle edge, or its symbols changed); "
+        "delete it: " + _member("first", "second")
+    ) in errors
+
+
+def test_cycle_records_whose_edge_no_longer_exists_are_reported_stale(tmp_path: Path) -> None:
+    """Acceptance row 4: the exception's edge is gone, so it and the line it kept cyclic are
+    both stale."""
+    _owned_cycle(tmp_path)
+    _write_source(tmp_path, "beadhive/second.py", "")
+
+    errors = boundaries.check(tmp_path / "src", _owned_ledger(tmp_path)).errors
+
+    assert errors == (
+        "stale cycle exception (edge or symbols changed): ('beadhive.second', "
+        "'src/beadhive/second.py', 'beadhive.first', ('beadhive.first',))",
+        "stale cycle_snapshot edge (no longer an import-cycle edge, or its symbols changed); "
+        "delete it: " + _member("first", "second"),
+    )
+
+
+def test_missing_cycle_snapshot_table_fails_closed(tmp_path: Path) -> None:
+    _write_source(tmp_path, "beadhive/first.py")
+    ledger = tmp_path / "ledger.toml"
+    ledger.write_text("format_version = 1\n", encoding="utf-8")
+
+    errors = boundaries.check(tmp_path / "src", ledger).errors
+
+    assert errors == ("ledger [cycle_snapshot] table is missing; it must hold an edges list",)
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [
+        pytest.param(
+            '[cycle_snapshot]\nedges = []\nsha256 = "x"\nedges_count = 0\n',
+            "ledger [cycle_snapshot] carries edges_count, sha256; the cycle aggregate is derived "
+            "at check time from the per-edge records, so delete these keys",
+            id="committed-aggregate",
+        ),
+        pytest.param(
+            "[cycle_snapshot]\n",
+            "ledger [cycle_snapshot] edges must be a list of exact edge records",
+            id="no-edges",
+        ),
+        pytest.param(
+            '[cycle_snapshot]\nedges = [{ importer_path = "src/beadhive/first.py" }]\n',
+            "ledger [cycle_snapshot] edges[0]: must have exactly the keys importer_path, "
+            "imported_module, symbols",
+            id="missing-field",
+        ),
+        pytest.param(
+            '[cycle_snapshot]\nedges = [{ importer_path = "src/beadhive/first.py", '
+            'imported_module = "beadhive.second", symbols = [] }]\n',
+            "ledger [cycle_snapshot] edges[0]: importer_path and imported_module must be "
+            "non-empty strings and symbols a non-empty string list",
+            id="empty-symbols",
+        ),
+        pytest.param(
+            '[cycle_snapshot]\nedges = [{ importer_path = "src/beadhive/*.py", '
+            'imported_module = "beadhive.second", symbols = ["beadhive.second"] }]\n',
+            "ledger [cycle_snapshot] edges[0]: wildcards are forbidden",
+            id="wildcard",
+        ),
+    ],
+)
+def test_malformed_cycle_snapshot_fails_closed(tmp_path: Path, table: str, expected: str) -> None:
+    _write_source(tmp_path, "beadhive/first.py")
+    ledger = tmp_path / "ledger.toml"
+    ledger.write_text(f"format_version = 1\n\n{table}", encoding="utf-8")
+
+    assert expected in boundaries.check(tmp_path / "src", ledger).errors
+
+
+def test_duplicate_out_of_order_and_exception_shadowing_records_fail(tmp_path: Path) -> None:
+    _owned_cycle(tmp_path)
+    ledger = _write_ledger(
+        tmp_path,
+        _feedback_edge("second", "first"),
+        members=(
+            _member("second", "first"),
+            _member("first", "second"),
+            _member("first", "second"),
+        ),
+    )
+
+    errors = boundaries.check(tmp_path / "src", ledger).errors
+
+    assert "ledger [cycle_snapshot] edges[1]: out of order; keep edges sorted by " in "".join(
+        errors
+    )
+    assert (
+        "ledger [cycle_snapshot] edges[2]: duplicate edge " + _member("first", "second") in errors
+    )
+    assert (
+        "cycle_snapshot edge duplicates an active cycle_exception; delete it: "
+        + _member("second", "first")
+    ) in errors
+
+
+def test_rendered_cycle_snapshot_records_every_non_exception_cyclic_edge(tmp_path: Path) -> None:
+    _owned_cycle(tmp_path)
+    _write_source(
+        tmp_path, "beadhive/first.py", "from beadhive import second\nfrom beadhive import third\n"
+    )
+    _write_source(tmp_path, "beadhive/third.py", "from beadhive import second\n")
+    ledger = _write_ledger(tmp_path, _feedback_edge("second", "first"))
+
+    rendered = boundaries.render_cycle_snapshot(tmp_path / "src", ledger)
+
+    assert rendered == (
+        "[cycle_snapshot]\nedges = [\n"
+        f"  {_member('first', 'second')},\n"
+        f"  {_member('first', 'third')},\n"
+        f"  {_member('third', 'second')},\n"
+        "]\n"
+    )
+    recorded = _owned_ledger(tmp_path, _member("first", "third"), _member("third", "second"))
+    assert boundaries.check(tmp_path / "src", recorded).errors == ()
 
 
 def test_wildcard_exception_is_rejected(tmp_path: Path) -> None:
