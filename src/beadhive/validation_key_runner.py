@@ -19,7 +19,7 @@ key's own checkout ran before) and then ``work.validation_broker.setup`` (by def
 ``.venv`` under a reader). A failing setup command sends the gate's keys back to the sequential
 slots path. Each key then runs through the same :func:`worktree.clean_checkout`, with
 ``shared=`` naming the checkout and its environment, so it records the same run record and the
-same ledger verdict under the same ``cmd_hash``; its environment is :func:`grant_environ` (the
+same ledger verdict under the same ``cmd_hash``; its environment is :func:`key_environ` (the
 grant reaches the key only there, never its command).
 """
 
@@ -36,7 +36,7 @@ from pathlib import Path
 
 import typer
 
-from beadhive_validation_broker import LEASE_ENV, BrokerPort, Grant, current_owner
+from beadhive_validation_broker import BrokerPort, Grant, current_owner
 
 from . import otel, validation_broker_engine, validation_run_root, validation_side_by_side
 from .validation_reservations import grant_environ
@@ -79,41 +79,27 @@ def run_setup(
             raise SetupFailed(f"setup `{command}` exited {rc}")
 
 
-#: Passed through from the parent for parity with the sequential slots path (whose keys inherit
-#: the whole environment): bh, git and ssh-agent settings. The grant's own variables never come
-#: from the parent; everything else stays behind :func:`grant_environ`'s allow-list.
-PASSTHROUGH_PREFIXES = ("BH_", "GIT_")
-PASSTHROUGH_NAMES = frozenset({"SSH_AUTH_SOCK", "SSH_AGENT_PID"})
-_GRANT_ONLY_PREFIXES = ("BH_GRANT_",)
-_GRANT_ONLY_NAMES = frozenset({LEASE_ENV})
 #: Never reach a key: keys do not choose an engine, and a nested ``check-all-native`` must not
 #: recurse into the local runner.
 _KEY_DROPPED_NAMES = frozenset({validation_broker_engine.ENGINE_ENV})
 
 
-def _passthrough(parent: Mapping[str, str]) -> dict[str, str]:
-    return {
-        name: value
-        for name, value in parent.items()
-        if (name in PASSTHROUGH_NAMES or name.startswith(PASSTHROUGH_PREFIXES))
-        and name not in _GRANT_ONLY_NAMES
-        and name not in _KEY_DROPPED_NAMES
-        and not name.startswith(_GRANT_ONLY_PREFIXES)
-    }
-
-
 def key_environ(grant: Grant, overlay: Mapping[str, str] | None = None) -> dict[str, str]:
-    """A key's environment: :func:`grant_environ` (the allow-listed environment plus the grant),
-    the parent's ``BH_*`` / ``GIT_*`` / ssh-agent variables (never ``BH_GRANT_*`` or
-    ``BH_VALIDATION_LEASE``, which only the grant sets, nor ``BH_VALIDATION_BROKER_ENGINE``,
-    which no key chooses), then the run directory's overlay (``TMPDIR``), with the
-    same telemetry and colour neutrality every validation child gets
-    (``OTEL_SDK_DISABLED=true``, ``NO_COLOR=1``)."""
+    """A key's environment: the parent's, as the slots path hands it to a key, with only the grant
+    added (:func:`grant_environ`: never an inherited ``BH_GRANT_*`` or ``BH_VALIDATION_LEASE``),
+    without ``BH_VALIDATION_BROKER_ENGINE`` (no key chooses an engine), then the run directory's
+    overlay (``TMPDIR``), with the telemetry and colour neutrality every validation child gets
+    (``OTEL_SDK_DISABLED=true``, ``NO_COLOR=1``).
+
+    No allow-list is applied here (bh-6lzzdj): the isolation port applies one to every fenced
+    command, on this engine and on the slots path alike, so the two engines hand a key the same
+    environment and the fence decides what crosses it."""
     from . import worktree_verify
 
     parent = otel.telemetry_neutral_env()
     env = grant_environ(grant, base=parent)
-    env.update(_passthrough(parent))
+    for name in _KEY_DROPPED_NAMES:
+        env.pop(name, None)
     env.update(overlay or {})
     env["OTEL_SDK_DISABLED"] = "true"
     return worktree_verify.impl__color_neutral_env(env)

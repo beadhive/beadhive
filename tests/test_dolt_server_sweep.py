@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.readiness import ReadyFifo, wait_pid_gone
 from harness.world import orphaned_dolt_servers, sweep_orphaned_dolt_servers
 
 
@@ -164,6 +165,53 @@ def test_a_narrow_COLUMNS_does_not_hide_the_orphan(tmp_path, fake_dolt, monkeypa
     shutil.rmtree(cfg.parent)
 
     assert proc.pid in [pid for pid, _cfg in orphaned_dolt_servers(tmp_path)]
+
+
+def test_the_session_sweep_reaps_a_detached_orphan_without_any_pid_namespace(tmp_path):
+    """bh-1e1b9k: the sweep is the backstop for a server nothing else will stop. A PID namespace
+    (the bwrap fence) kills a leaked server when the run ends; the ``none`` adapter, macOS and a
+    bare ``pytest`` have no such thing. So prove the sweep alone does it, on the exact leaked
+    shape: a server detached from a launcher that has already exited (reparented, in its own
+    session), whose config directory is gone.
+
+    No sleeps: the server publishes its pid on a fifo once it is running (readiness handshake),
+    and the end is a pidfd wait on that pid. The sweep is handed ``tmp_path`` as its root, so it
+    can see nothing but this test's own process.
+    """
+    ready = ReadyFifo(tmp_path / "ready")
+    binary = tmp_path / "bin" / "dolt"
+    binary.parent.mkdir()
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import os, signal\n"
+        f"open({str(ready.path)!r}, 'w').write(str(os.getpid()) + '\\n')\n"
+        "signal.pause()\n"
+    )
+    binary.chmod(0o755)
+    cfg = _config(tmp_path, "leaked")
+    launcher = subprocess.run(
+        ["sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "launcher", str(binary), "sql-server",
+         "--config", str(cfg)],
+        start_new_session=True,
+        check=False,
+        timeout=60,
+    )  # fmt: skip
+    assert launcher.returncode == 0  # the launcher is gone; the server is nobody's child
+    pid = ready.wait_pid()
+    try:
+        assert wait_pid_gone(pid, timeout=0) is False, "the server must be running before the sweep"
+        shutil.rmtree(cfg.parent)
+
+        killed = sweep_orphaned_dolt_servers(tmp_path)
+
+        assert pid in [reaped for reaped, _cfg in killed]
+        assert wait_pid_gone(pid, timeout=60), "the sweep reported the kill but the server lives"
+    finally:
+        # Never signal a pid already confirmed dead: the number may have been reused.
+        if wait_pid_gone(pid, timeout=0) is False:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        ready.close()
 
 
 def test_the_sweep_is_a_no_op_when_there_is_nothing_to_reap(tmp_path):

@@ -20,7 +20,7 @@ runs:
         # The installer does use sudo when its prefix is not writable, but on the runner
         # /usr/local/bin is writable yet not owned by the runner user, so `install -d` fails to
         # chmod it; a prefix the runner user owns avoids that.  Outside $HOME because
-        # scripts/hermetic.sh replaces $HOME inside the fence.
+        # the fence (scripts/isolate) replaces $HOME inside it.
         sudo mkdir -p /opt/bh-validate
         sudo chown "$(id -u):$(id -g)" /opt/bh-validate
         mkdir -p /opt/bh-validate/bin
@@ -50,7 +50,7 @@ runs:
     - name: uv sync (venv, and an offline cache for the --offline package legs)
       shell: bash
       run: |
-        # ONE uv cache for the job (bh-q442v E5b): hermetic.sh would otherwise pick the empty
+        # ONE uv cache for the job (bh-q442v E5b): the fence would otherwise pick the empty
         # managed cache on the same device as .venv, and the fenced --offline syncs would miss.
         export UV_CACHE_DIR="$HOME/.cache/uv"
         echo "UV_CACHE_DIR=$UV_CACHE_DIR" >>"$GITHUB_ENV"

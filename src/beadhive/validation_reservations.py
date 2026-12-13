@@ -38,8 +38,11 @@ reservations, so the pool alone never serialises one gate; memory admission boun
 ``stateful`` keeps ``cpu_min`` 8 (the ADR's floor option) rather than scaling
 ``BH_TEST_TIMEOUT_SECONDS``: at 4 workers it took 1,042 s, past the 900 s watchdog.
 
-The grant reaches a key only through :func:`grant_environ`: a clean, allow-listed environment plus
-the grant variables. It is never part of a key's command, so it can never enter ``cmd_hash``.
+The grant reaches a key only through :func:`grant_environ`: the caller's environment without any
+stale grant, plus this grant's variables. It is never part of a key's command, so it can never
+enter ``cmd_hash``. The environment allow-list is not applied here: it belongs to the isolation
+port (``scripts/isolation.py``, profile ``gate`` in ``scripts/isolation-profiles.toml``), which
+applies it to every fenced command on the slots and local engines alike (bh-6lzzdj).
 """
 
 from __future__ import annotations
@@ -47,17 +50,17 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-from beadhive_validation_broker import Grant, Reservation
+from beadhive_validation_broker import LEASE_ENV, Grant, Reservation
 
 from .config_work_settings import attest_config
 
 __all__ = [
     "DEFAULT_EXPECTED_SECONDS",
     "DEFAULT_RESERVATIONS",
-    "ENV_ALLOW_NAMES",
-    "ENV_ALLOW_PREFIXES",
     "EXPECTED_FALLBACK_SECONDS",
     "FALLBACK",
+    "GRANT_ONLY_NAMES",
+    "GRANT_ONLY_PREFIXES",
     "expected_seconds",
     "grant_environ",
     "resolve_reservation",
@@ -139,24 +142,20 @@ def expected_seconds(key: str, cfg: dict | None = None, entry=None) -> float:
     return DEFAULT_EXPECTED_SECONDS.get(key, EXPECTED_FALLBACK_SECONDS)
 
 
-#: What a key may inherit. Everything else (notably ``VIRTUAL_ENV``, which broke three keys in
-#: the sizing campaign, and credentials) is dropped.
-ENV_ALLOW_NAMES = frozenset(
-    {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TZ", "TMPDIR", "CI"}
-)
-ENV_ALLOW_PREFIXES = ("LC_", "UV_", "XDG_", "BH_TEST_", "BH_HERMETIC")
+#: Set only by a grant (:meth:`Grant.env`): one inherited from an enclosing grant is stale.
+GRANT_ONLY_PREFIXES = ("BH_GRANT_",)
+GRANT_ONLY_NAMES = frozenset({LEASE_ENV})
 
 
 def grant_environ(grant: Grant, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """A key's environment: the allow-listed part of *base* plus the grant variables.
-
-    Stale ``BH_GRANT_*`` / ``BH_VALIDATION_LEASE`` in *base* never survive; only this grant's do.
-    """
+    """A key's environment: *base* without any stale ``BH_GRANT_*`` / ``BH_VALIDATION_LEASE``,
+    plus this grant's variables. Nothing else is filtered here: what a fenced command may see is
+    the isolation port's allow-list (module docstring)."""
     source = os.environ if base is None else base
     env = {
         name: value
         for name, value in source.items()
-        if name in ENV_ALLOW_NAMES or name.startswith(ENV_ALLOW_PREFIXES)
+        if name not in GRANT_ONLY_NAMES and not name.startswith(GRANT_ONLY_PREFIXES)
     }
     env.update(grant.env())
     return env

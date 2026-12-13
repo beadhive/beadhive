@@ -580,6 +580,41 @@ the admission seam is its own bead, `bh-upbfl`, which blocks `bh-fmuqq.4`.
 | `bh-o8769.2` doctor support matrix | **Keep, amend** | Report enforcement mechanism, signal availability and platform verification per host. |
 | `bh-alzfb.3` / `bh-69j3d` | **Keep as is** | Operator split of 2026-09-29 stands: `bh-69j3d` is the pre-broker stopgap, `bh-alzfb.3` the broker-scoped policy after `bh-fmuqq.2`. |
 
+### `bh-6lzzdj` — the key environment on the local engine
+
+**Status: Proposed — awaiting operator acceptance.** No seat accepts or decides this entry. Until
+the operator does, the requirement under
+[Shared checkout and environment](#shared-checkout-and-environment) stands as written: "the key
+starts from a clean, allow-listed environment".
+
+`bh-6lzzdj` moved the environment allow-list out of the key runner (`grant_environ`,
+`key_environ`) and into the isolation port: the `gate` profile in
+`scripts/isolation-profiles.toml` (`pass_env` and `pass_env_prefixes`, minus `unset_env`) is
+applied to every fenced command, on the slots engine and the local engine alike. The proposed
+amendment narrows the requirement to: the key's **fenced command** starts from the isolation
+port's allow-listed environment.
+
+What the narrowing exposes. On the **local** engine, a key's unfenced steps (its recipe shell and
+every command the recipe runs outside `scripts/hermetic.sh`) now see the parent's environment plus
+the grant, as slots-path keys already did. A variable the parent holds outside the allow-list, a
+credential included, therefore reaches:
+
+- the `rust` key's `cargo` builds and tests (`rust-lint`, `rust-test`, `rust-deny`), including
+  every crate's `build.rs`;
+- `ruff` (`unit`, `packages`, `root-composition`);
+- the per-tree setup job (`work.validation_broker.setup`, by default
+  `uv sync --all-packages --inexact`);
+- `packages/beadhive-beads-client/regenerate.py`;
+- `scripts/root_composition_tests.py` (the `stateful` and `root-composition` argument builders);
+- `release-smoke-check`.
+
+The fenced command gets only the `gate` profile's allow-list on both engines; on the slots engine,
+where the fence used to receive the whole environment, that is a tightening.
+
+Alternative, if the operator rejects the narrowing: `key_environ` scrubs again for the unfenced
+steps (a key-runner allow-list no wider than the `gate` profile's, so the two cannot drift), and
+the port's allow-list keeps governing the fenced command.
+
 ## Watch upstream
 
 Only relevant once trigger 1 or 5 is in sight. Track HyperQueue PR #1136 (or its successor
@@ -658,12 +693,16 @@ Running a gate side by side (`bh-qhrl6`), as built:
   fallback is the slots engine's port (concurrent waits on host slots). A key the local engine
   refuses, a lost lease, a failed setup or an engine error sends the keys not yet started to
   today's sequential path, loudly; started keys keep their grants.
-- **Key environment.** A key starts from `grant_environ` (the clean allow-list plus the grant)
-  and, for parity with the slots path whose keys inherit the whole environment, also receives
-  the parent's `BH_*`, `GIT_*`, `SSH_AUTH_SOCK` and `SSH_AGENT_PID` (so `BH_DOLT_SLOTS`,
-  `BH_TEST_TIMEOUT_SECONDS`, `BH_HQ_*`, `GIT_WORKSPACE` and the agent reach it). `BH_GRANT_*`
-  and `BH_VALIDATION_LEASE` come only from the grant; every other variable stays behind the
-  allow-list.
+- **Key environment** (as built by `bh-6lzzdj`, pending its proposed amendment under
+  [Downstream amendments (proposed)](#downstream-amendments-proposed); the operator has not
+  accepted it). A key starts from the parent's environment, as a slots-path key does,
+  with the grant added by `grant_environ`: `BH_GRANT_*` and `BH_VALIDATION_LEASE` come only from
+  the grant, and `BH_VALIDATION_BROKER_ENGINE` never reaches a key. Since bh-6lzzdj the
+  environment allow-list is the isolation port's, not the key runner's: the `gate` profile in
+  `scripts/isolation-profiles.toml` (`BH_*`, `GIT_*`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, locale,
+  `UV_*`, `XDG_*`, `PYTEST_*` and a few named variables) is applied to every fenced command on
+  both engines, so a credential outside the allow-list, or named in its `unset_env`, no longer
+  reaches a fenced lane under the slots engine either.
 - **`check-all-native`.** When `BH_VALIDATION_BROKER_ENGINE` is set to anything but `slots`
   (a clean-checkout validation exports it when config selects `local`), the recipe hands its
   discovered `attest-*` recipes to `python -m beadhive.validation_recipes`, the same runner.

@@ -18,12 +18,13 @@ from harness import oracle_cases as oc
 from harness import oracle_corpus as oco
 from harness import oracle_kinds as kinds
 from harness import oracle_runner as rn
+from harness.isolation_port import isolation
 from harness.oracle_errors import OracleError
 
 pytestmark = pytest.mark.reads_repo(paths=["tests/oracle/**", "docs/schemas/wire/**", "git:*"])
 
 FENCED = pytest.mark.skipif(
-    os.environ.get("BH_HERMETIC_FENCE") != "1", reason="drives real bh/bd: fenced runs only"
+    not isolation.inside_fence(), reason="drives real bh/bd: fenced runs only"
 )
 
 CORPUS = oco.CORPUS_ROOT
@@ -252,7 +253,7 @@ def test_the_world_environment_is_built_from_scratch(tmp_path, monkeypatch):
         "PATH", "HOME", "XDG_CONFIG_HOME", "TMPDIR", "BH_HOME", "BH_CONFIG", "BH_WORKTREES",
         "GIT_WORKSPACE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "PAGER", "GIT_PAGER",
         "GIT_TERMINAL_PROMPT", "BD_NON_INTERACTIVE", "BD_DISABLE_METRICS", "NO_COLOR",
-        "BH_SKIP_SETUP_CHECK", "TZ", "LANG", "BH_HERMETIC_FENCE",
+        "BH_SKIP_SETUP_CHECK", "TZ", "LANG", isolation.FENCE_MARKER[0],
     }  # fmt: skip
 
 
@@ -361,7 +362,7 @@ def test_a_failing_leak_check_prints_no_value_even_with_showlocals(tmp_path):
         "PYTHONPATH": str(Path(__file__).resolve().parent),
         "PLANTED_TOKEN": _PLANTED,
         "HOME": str(tmp_path),
-        "BH_HERMETIC_FENCE": os.environ.get("BH_HERMETIC_FENCE", ""),
+        isolation.FENCE_MARKER[0]: os.environ.get(isolation.FENCE_MARKER[0], ""),
     }
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-l", "-p", "no:cacheprovider", "-p", "no:xdist",

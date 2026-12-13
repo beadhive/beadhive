@@ -31,7 +31,7 @@ verdict bh has ever written).
 
 ```yaml
 work:
-  validate_subset: "./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}"
+  validate_subset: "./scripts/isolate --profile gate -- uv run pytest -n auto --pyargs {tests}"
 ```
 
 * One required placeholder, :data:`PLACEHOLDER`, replaced with the shell-quoted, space-joined

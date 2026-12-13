@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""The isolation front door: ``scripts/isolate --profile <name> -- cmd...`` (bh-q41n0z).
+
+Stdlib only: it runs before ``uv`` and without an installed ``bh``. It loads the port,
+``scripts/isolation.py``, from this checkout by file path, and the profile from
+``scripts/isolation-profiles.toml``. The adapter comes from ``BH_ISOLATION=bwrap|container|none``
+(``BH_HERMETIC=0`` is the ``none`` alias); see the port's docstring for the selection rules.
+
+The checkout under test is the directory above this script, never the caller's cwd (G20). Like
+``hermetic.sh``'s ``cd "$(dirname "$0")/.." && pwd``, it is the LOGICAL path: a symlinked
+checkout keeps its symlink path.
+
+**Interpreter fallback.** The port needs Python >= 3.11 (``tomllib``), but ``python3`` on PATH
+may be older (stock macOS ships 3.9). Rather than refuse a run hermetic.sh used to start, an old
+interpreter re-executes this script, in place, under the first suitable one of:
+
+1. ``<checkout>/.venv/bin/python`` when it is executable (``uv sync`` pins its version);
+2. the path ``uv python find '>=3.11'`` prints: INSTALLED interpreters only, never a download
+   (``--no-python-downloads --offline``, ``UV_PYTHON_DOWNLOADS=never``, ``UV_OFFLINE=1``).
+
+``os.execv`` keeps the pid, so ``bwrap --die-with-parent`` still follows the caller (G13), and
+``-I -S`` keeps the caller's ``PYTHON*`` variables and site-packages out of the fence's own code.
+Every interpreter already tried is recorded (by real path) in :data:`TRIED_ENV`, and a tried one
+is never chosen again, so the re-exec chain is finite: no loop. The variable is removed before the
+port runs, so the fenced command never sees it. When no candidate is left, the run fails closed
+by name with exit 125 before the command starts.
+
+Everything up to the version check must parse and run on Python 3.9.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+FRONT_DOOR_EXIT = 125
+MIN_PYTHON = (3, 11)
+TRIED_ENV = "BH_ISOLATE_TRIED_PYTHONS"
+UV_FIND_ARGS = ("python", "find", "--no-python-downloads", "--offline", "--no-project", ">=3.11")
+UV_HANG_GUARD_SECONDS = 60
+
+
+def _fail(reason: str) -> None:
+    sys.stderr.write(f"isolate: IsolationUnavailable: {reason}\n")
+    sys.exit(FRONT_DOOR_EXIT)
+
+
+def _checkout() -> str:
+    script = sys.argv[0]
+    if not os.path.isabs(script):
+        cwd = os.getcwd()
+        logical = os.environ.get("PWD", "")
+        try:
+            if os.path.isabs(logical) and os.path.samefile(logical, cwd):
+                cwd = logical
+        except OSError:
+            pass
+        script = os.path.join(cwd, script)
+    return os.path.normpath(os.path.join(os.path.dirname(script), ".."))
+
+
+def _executable(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _which(name: str, environ) -> str | None:
+    import shutil
+
+    return shutil.which(name, path=environ.get("PATH"))
+
+
+def _uv_python(checkout: str, environ, which, run) -> str | None:
+    """The installed interpreter ``uv python find '>=3.11'`` names, or None. Never downloads."""
+    uv = which("uv", environ)
+    if not uv:
+        return None
+    env = dict(environ)
+    env["UV_PYTHON_DOWNLOADS"] = "never"
+    env["UV_OFFLINE"] = "1"
+    try:
+        found = run(
+            [uv, *UV_FIND_ARGS],
+            cwd=checkout,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=UV_HANG_GUARD_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = (found.stdout or "").strip()
+    if found.returncode != 0 or not os.path.isabs(path) or not _executable(path):
+        return None
+    return path
+
+
+def choose_interpreter(checkout: str, tried, environ, which=_which, run=subprocess.run):
+    """The first suitable interpreter whose real path is not in *tried*, or None."""
+    seen = {os.path.realpath(path) for path in tried}
+    venv = os.path.join(checkout, ".venv", "bin", "python")
+    if _executable(venv) and os.path.realpath(venv) not in seen:
+        return venv
+    found = _uv_python(checkout, environ, which, run)
+    if found and os.path.realpath(found) not in seen:
+        return found
+    return None
+
+
+def ensure_python(
+    checkout: str,
+    version=None,
+    environ=None,
+    executable=None,
+    argv=None,
+    which=_which,
+    run=subprocess.run,
+    execv=os.execv,
+) -> None:
+    """Return on a supported interpreter; otherwise re-exec under one, or fail closed (125)."""
+    version = sys.version_info if version is None else version
+    environ = os.environ if environ is None else environ
+    executable = sys.executable if executable is None else executable
+    argv = sys.argv if argv is None else argv
+    if tuple(version[:2]) >= MIN_PYTHON:
+        environ.pop(TRIED_ENV, None)
+        return
+    tried = [path for path in environ.get(TRIED_ENV, "").split(os.pathsep) if path]
+    if executable and os.path.realpath(executable) not in tried:
+        tried.append(os.path.realpath(executable))
+    python = choose_interpreter(checkout, tried, environ, which=which, run=run)
+    if python is None:
+        found = ".".join(str(part) for part in version[:3])
+        _fail(
+            f"scripts/isolate needs Python >= 3.11 (tomllib); {executable} is {found}, and "
+            f"neither {os.path.join(checkout, '.venv', 'bin', 'python')} nor "
+            f"`uv python find '>=3.11'` (installed interpreters only) offers an untried one "
+            f"({TRIED_ENV}={os.pathsep.join(tried)})"
+        )
+    tried.append(os.path.realpath(python))
+    environ[TRIED_ENV] = os.pathsep.join(tried)
+    try:
+        execv(python, [python, "-I", "-S", argv[0], *argv[1:]])
+    except OSError as err:
+        _fail(f"cannot re-execute scripts/isolate under {python}: {err.strerror or err}")
+
+
+def _port(checkout: str):
+    import importlib.util
+
+    path = os.path.join(checkout, "scripts", "isolation.py")
+    spec = importlib.util.spec_from_file_location("isolation", path)
+    if spec is None or spec.loader is None or not os.path.isfile(path):
+        _fail(f"the isolation port {path} is missing")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+if __name__ == "__main__":
+    checkout = _checkout()
+    ensure_python(checkout)
+    sys.exit(_port(checkout).main(sys.argv[1:], checkout=checkout))

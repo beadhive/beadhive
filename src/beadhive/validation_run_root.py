@@ -8,9 +8,9 @@ key run on exactly one :class:`~beadhive_validation_broker.ExecutionRoot` and na
 * ``checkout/`` — the exact tree, materialised with ``git worktree add --detach`` when the source
   worktree is not already a clean checkout of that tree under the chosen root (a bead worktree on
   an ephemeral tmpfs, say). A source that is one runs in place;
-* ``tmp/`` — the run's ``TMPDIR``. ``scripts/hermetic.sh`` creates its ``bh-hermetic-*`` scratch
-  under ``${TMPDIR}``, so the fence's scratch lands in the same root as the checkout; nothing in
-  the fence changes;
+* ``tmp/`` — the run's ``TMPDIR``. The isolation fence (``scripts/isolate``; ``scripts/hermetic.sh``
+  is its shim) creates its ``bh-hermetic-*`` scratch under ``${TMPDIR}``, so the fence's scratch
+  lands in the same root as the checkout; nothing in the fence changes;
 * ``reports/`` — the run's ``BH_TEST_REPORT_DIR`` drop zone, which the fence binds writable.
 
 so a run never straddles two filesystems. The git object store of a materialised checkout stays
