@@ -77,6 +77,13 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 # delegates on anything ruamel could read differently). Deserialize only: no serializer, no
 # comment capture.
 serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize"] }
+# The native `config set` / `config unset` edits (`src/native/ops/config_write.rs`): a lossless
+# comment-preserving YAML editor (ADR A8 / bh-n0tooh, operator answer 4). Pinned EXACTLY: a
+# minor release can change how an edit is laid out, and the byte-identical-to-ruamel bar
+# (`tests/native_config_edit.rs`, the bh-n0tooh differential) is proven for this release only.
+# yamlpatch, the block-style fallback the spike named, is not needed: every shape yaml-edit
+# cannot reproduce byte for byte delegates to the payload instead.
+yaml-edit = "=0.3.6"
 sha2 = "0.10.9"
 tar = { version = "0.4.46", default-features = false, optional = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
