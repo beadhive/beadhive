@@ -6,9 +6,10 @@
 This generator is the ONLY reader of live bh config; it freezes the effective catalog for the
 current hive into ``docs/design/attest-catalog-snapshot-v1.json``.
 
-``--write`` regenerates the snapshot; ``--check`` fails when the snapshot differs from the live
-catalog (or when no live catalog is available, which cannot be verified). The check is wired
-into ``just generated-evidence-check`` so a fleet-config change cannot leave it stale.
+``--write`` regenerates the snapshot from live config. ``--check`` is hermetic: it fails when the
+snapshot disagrees with the TRACKED catalog (justfile attest-* recipes, docs/ATTEST-KEYS.md,
+KEY_RECIPES) and reads no bh config, so it runs on a CI runner. ``--compare-live`` is an
+on-request report of drift against the live catalog; it prints that it does not gate and exits 0.
 """
 
 from __future__ import annotations
@@ -17,6 +18,13 @@ import argparse
 import json
 import sys
 from pathlib import Path
+
+try:
+    from check_attest_catalog import snapshot_catalog_errors
+except ImportError:  # imported as scripts.generate_attest_catalog_snapshot
+    from scripts.check_attest_catalog import snapshot_catalog_errors
+
+from beadhive.modules.config.contracts import AttestConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = Path("docs/design/attest-catalog-snapshot-v1.json")
@@ -44,12 +52,41 @@ def live_attest():
     return config_work_settings.attest_config(cfg, entry)
 
 
+def check_tracked() -> int:
+    """Hermetic gate: the snapshot equals the tracked catalog; no live config is read."""
+    try:
+        document = json.loads((ROOT / SNAPSHOT).read_text(encoding="utf-8"))
+        attest = AttestConfig.model_validate(document["attest"])
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"attest-catalog-snapshot: cannot read {SNAPSHOT}: {exc}", file=sys.stderr)
+        return 1
+    errors = snapshot_catalog_errors(
+        attest,
+        (ROOT / "justfile").read_text(encoding="utf-8"),
+        (ROOT / "docs" / "ATTEST-KEYS.md").read_text(encoding="utf-8"),
+        f"{SNAPSHOT} snapshot",
+    )
+    if errors:
+        print(
+            "attest-catalog-snapshot: snapshot disagrees with the tracked catalog", file=sys.stderr
+        )
+        for error in errors:
+            print(f"  - {error}", file=sys.stderr)
+        print(f"  regenerate (live config, operator): {REGENERATE}", file=sys.stderr)
+        return 1
+    print("attest-catalog-snapshot: OK (matches the tracked catalog)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true")
     mode.add_argument("--check", action="store_true")
+    mode.add_argument("--compare-live", action="store_true")
     args = parser.parse_args(argv)
+    if args.check:
+        return check_tracked()
     try:
         expected = render(live_attest())
     except (FileNotFoundError, SystemExit) as exc:
@@ -60,10 +97,11 @@ def main(argv: list[str] | None = None) -> int:
         path.write_text(expected, encoding="utf-8")
         print(f"attest-catalog-snapshot: wrote {SNAPSHOT}")
         return 0
-    if not path.is_file() or path.read_text(encoding="utf-8") != expected:
-        print(f"attest-catalog-snapshot: {SNAPSHOT} is stale; run: {REGENERATE}", file=sys.stderr)
-        return 1
-    print("attest-catalog-snapshot: OK")
+    stale = not path.is_file() or path.read_text(encoding="utf-8") != expected
+    print(
+        "attest-catalog-snapshot: live comparison (informational; this does not gate): "
+        + (f"{SNAPSHOT} differs from the live catalog; run: {REGENERATE}" if stale else "same")
+    )
     return 0
 
 
