@@ -2833,6 +2833,9 @@ _KNOWN_HOME_ENTRIES = frozenset(
         # The Rust `bh` shim's per-version Python payload environments (bh-dtlxfa): regenerable,
         # rebuilt by the shim on its next run if removed.
         "payload",
+        # The Rust `bh` shim's opt-in per-invocation fallback counter (bh-fveysw):
+        # `native/counter.on` (marker) and `native/invocations.log[.1]`. Regenerable KPI data.
+        "native",
         # migrate-storage's own bookkeeping — small, machine-local, written at the top level.
         # Classified here (and in the contract doc) by bh-5009a: relocating
         # `storage-migrate-backups/` under `backups/` left these two as the only unexplained
