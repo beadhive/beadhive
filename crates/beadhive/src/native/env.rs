@@ -83,6 +83,15 @@ impl Env {
         }
     }
 
+    /// Whether a variable named `GIT_*` outside `allowed` is set: git's behaviour (the
+    /// repository it finds, its config, its prompts) hangs on these.
+    pub(crate) fn has_other_git_var(&self, allowed: &[&str]) -> bool {
+        self.names().any(|name| {
+            name.to_str()
+                .is_none_or(|n| n.to_ascii_uppercase().starts_with("GIT_") && !allowed.contains(&n))
+        })
+    }
+
     /// Every variable name.
     fn names(&self) -> impl Iterator<Item = &OsStr> {
         self.vars.iter().map(|(k, _)| k.as_os_str())

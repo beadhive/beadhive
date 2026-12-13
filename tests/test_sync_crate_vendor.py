@@ -26,6 +26,8 @@ def _tree(tmp_path: Path) -> Path:
     (tmp_path / "tests" / "oracle").mkdir(parents=True)
     (tmp_path / "tests" / "oracle" / "native-owned.json").write_text('{"native": []}')
     (tmp_path / "tests" / "oracle" / "native-audit.ndjson").write_text("")
+    (tmp_path / "src" / "beadhive" / "assets").mkdir(parents=True)
+    (tmp_path / "src" / "beadhive" / "assets" / "AGF-hint.md").write_text("## AGF\n")
     return tmp_path
 
 
@@ -54,6 +56,15 @@ def test_drift_fails(tmp_path: Path) -> None:
     failed = _run(root, "--check")
     assert failed.returncode == 1
     assert "native-owned.json differs" in failed.stderr
+
+
+def test_the_agf_hint_drift_fails(tmp_path: Path) -> None:
+    root = _tree(tmp_path)
+    _run(root, "--sync")
+    (root / "src" / "beadhive" / "assets" / "AGF-hint.md").write_text("## changed\n")
+    failed = _run(root, "--check")
+    assert failed.returncode == 1
+    assert "vendor/assets/AGF-hint.md differs" in failed.stderr
 
 
 def test_new_wire_release_drifts_and_sync_drops_the_stale_catalog(tmp_path: Path) -> None:

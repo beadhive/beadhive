@@ -114,7 +114,10 @@ pinned by its call text, not the value it receives; an argument vector or config
 at run time (`format!` pieces, `concat!` fragments, values read from files) is not interpreted;
 what `bd` and `git` do with their own configuration files and hooks is not seen; generated code is
 checked only from `cargo test` (the Python lane has no build), and its literal content is not
-judged (it is the catalog's help text); a spawning
+judged (it is the catalog's help text); the AGF hint (`$OUT_DIR/agf_hint.txt`, compiled in by
+`build.rs`) is generated content too and is not scanned at all (`load_generated` reads only
+`*.rs`): its integrity rests on `scripts/sync-crate-vendor.py --check` (the vendored copy equals
+`src/beadhive/assets/AGF-hint.md`) plus the replay, per the operator's 2026-12-13 decision; a spawning
 dependency not on the deny-list is not seen. The baseline history check trusts the history it is
 given: a rewritten history (a force-push) is outside it, and is what `--no-ff` landings and
 review are for.
