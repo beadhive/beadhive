@@ -16,10 +16,10 @@
 //!   word (Decision 4's "parses completely against the generated tree"). The
 //!   `cli_parents` groups are in [`groups`].
 //! - **The native-ownership table** ([`native_owned`], [`is_native_owned`]): the
-//!   operations whose native port is done. Empty until a port lands. The build refuses an
-//!   always-delegate operation in it (Decision 5, with A13's four exempt operations) and
-//!   a table the switch audit log (`tests/oracle/native-audit.ndjson`) does not replay
-//!   to.
+//!   operations whose native port is done (`src/native` answers them). The build refuses
+//!   an always-delegate operation in it (Decision 5, with A13's four exempt operations)
+//!   and a table the switch audit log (`tests/oracle/native-audit.ndjson`) does not
+//!   replay to.
 //!
 //! **Arguments and flags.** Catalog format 1 describes each CLI parameter by its Python
 //! name, the operation parameter it binds, its value type and whether it is required. It
@@ -409,10 +409,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_ownership_table_is_empty_until_a_port_lands() {
-        assert!(native_owned().is_empty());
+    fn the_ownership_table_lists_catalogued_operations_in_order() {
+        assert!(native_owned()
+            .windows(2)
+            .all(|w| matches!(w, [a, b] if a < b)));
+        assert!(native_owned().iter().all(|op| operation(op).is_some()));
+        assert!(native_owned().iter().all(|op| is_native_owned(op)));
         assert!(!is_native_owned("work.claim"));
-        assert_eq!(crate::OPERATIONS_NATIVE, 0);
+        assert_eq!(crate::OPERATIONS_NATIVE, native_owned().len());
     }
 
     #[test]

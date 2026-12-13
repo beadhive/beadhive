@@ -332,16 +332,20 @@ fn eligible(catalog: &Value) -> String {
 }
 
 #[test]
-fn the_shipped_table_and_log_are_empty_and_agree() {
+fn the_shipped_table_and_log_agree() {
     let table = vendored("native-owned.json");
-    assert!(array(&table, "/native").is_empty());
+    let native: Vec<String> = array(&table, "/native")
+        .iter()
+        .map(|op| op.as_str().unwrap().to_string())
+        .collect();
     let log = fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/native-audit.ndjson"),
     )
     .unwrap();
-    assert_eq!(log, "");
-    audit::check(&log, &[]).unwrap();
-    assert!(catalog::native_owned().is_empty());
+    audit::check(&log, &native).unwrap();
+    assert_eq!(catalog::native_owned(), native);
+    // Every entry is a whole line (the log is append-only NDJSON).
+    assert!(log.is_empty() || log.ends_with('\n'));
 }
 
 #[test]
