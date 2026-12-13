@@ -1,4 +1,4 @@
 {
-  "native": ["config.get"],
+  "native": ["config.get", "work.brief", "work.issue", "work.list", "work.ready"],
   "python_audit": {}
 }

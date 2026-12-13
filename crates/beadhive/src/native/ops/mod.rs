@@ -20,6 +20,7 @@ mod hive_context;
 mod work_brief;
 mod work_issue;
 mod work_list;
+mod work_read;
 mod work_ready;
 mod work_show;
 mod worktree_path;
