@@ -358,3 +358,82 @@ def test_a_planted_token_never_reaches_logs_errors_or_records(repo, tmp_path, ca
     )
     assert TOKEN not in repr(ref) and TOKEN not in caplog.text
     assert TOKEN not in sh(bare, "show", f"{ref.head_sha}:{REQUEST_PATH}")
+
+
+# ---- bh-ggzzgt.5: push an already-built request, delete one ref, a non-blocking runner -------
+
+
+def _request(repo, **changes):
+    from beadhive.modules.work.domain.remote_validation import KeyRequest, RemoteRequest
+
+    fields = dict(
+        tree=sh(repo, "rev-parse", "HEAD^{tree}"),
+        commit=head(repo),
+        bead="bh-x1",
+        requester="dev/t",
+        keys=(KeyRequest("docs"), KeyRequest("stateful", 2)),
+        max_parallel=5,
+    )
+    return RemoteRequest(**{**fields, **changes})
+
+
+def test_push_request_pushes_the_given_request_and_verifies_before_pushing(repo, bare):
+    spy = Spy()
+    request = _request(repo)
+    ref = rp.push_request(
+        cfg(), repo=repo, request=request, remote=str(bare), runner=spy, clock=lambda: NOW
+    )
+    assert ref.ref == f"refs/heads/validate/bh-x1-{request.commit[:12]}"
+    assert (ref.commit, ref.tree, ref.bead) == (request.commit, request.tree, request.bead)
+    # The config's keys do not matter: the pushed request file is the backend's request.
+    pushed = json.loads(sh(bare, "show", f"{ref.head_sha}:{REQUEST_PATH}"))
+    assert parse_request(pushed) == request
+    verbs = [call[0] for call in spy.calls]
+    assert verbs.index("show") < verbs.index("push") and verbs.count("push") == 1
+
+
+def test_push_request_refuses_a_disabled_or_unusable_section(repo, bare):
+    spy = Spy(real=False)
+    for config in (cfg(enabled=False), cfg(repository="")):
+        with pytest.raises(rp.RemotePushError):
+            rp.push_request(config, repo=repo, request=_request(repo), remote=str(bare), runner=spy)
+    assert spy.calls == []
+
+
+def test_delete_validate_ref_removes_exactly_that_ref(repo, bare):
+    first = push(repo, bare)
+    sh(repo, "commit", "-q", "--allow-empty", "-m", "feat: d")
+    second = push(repo, bare)
+    spy = Spy()
+    rp.delete_validate_ref(cfg(), repo=repo, ref=first.ref, remote=str(bare), runner=spy)
+    assert sh(bare, "for-each-ref", "--format=%(refname)", "refs/heads/") == second.ref
+    assert spy.calls == [["push", "--quiet", str(bare), f":{first.ref}"]]
+
+
+@pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/validate/../main", "refs/tags/x"])
+def test_delete_validate_ref_refuses_anything_else_before_git_runs(repo, bare, ref):
+    spy = Spy(real=False)
+    with pytest.raises(rp.RemotePushError, match="refusing to push"):
+        rp.delete_validate_ref(cfg(), repo=repo, ref=ref, remote=str(bare), runner=spy)
+    with pytest.raises(rp.RemotePushError, match="disabled"):
+        rp.delete_validate_ref(
+            cfg(enabled=False), repo=repo, ref="refs/heads/validate/bh-x1-" + "a" * 12, runner=spy
+        )
+    assert spy.calls == []
+
+
+def test_run_git_never_waits_on_a_prompt(monkeypatch, tmp_path):
+    seen: list[dict] = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(rp.subprocess, "run", fake_run)
+    rp.run_git(["status"], cwd=tmp_path)
+    rp.run_git(["hash-object", "--stdin"], cwd=tmp_path, input="x")
+    assert seen[0]["stdin"] is subprocess.DEVNULL and "input" not in seen[0]
+    assert seen[1]["input"] == "x" and "stdin" not in seen[1]
+    for kwargs in seen:
+        assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+        assert kwargs["env"]["GCM_INTERACTIVE"] == "never"

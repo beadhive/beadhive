@@ -5,8 +5,10 @@ builds a **wrapper commit W** -- single parent C, tree = C's tree plus the reque
 (:data:`REQUEST_PATH`, from :func:`dump_request`) -- and force-pushes it to
 ``refs/heads/validate/<bead>-<first 12 hex of C>`` (:func:`validate_ref_name`).  bh-ggzzgt.5's
 ``RemoteBackend.submit`` calls :func:`push_validate_ref` and gets back the :class:`RunRef` it
-needs; before trusting any result it calls :func:`verify_wrapper`.  Nothing here is wired into
-``bh work submit`` (bh-lzr6j6) and nothing polls or fetches results (bh-ggzzgt.5).
+needs (through :func:`push_request`, which pushes the backend's own ``RemoteRequest``); before
+trusting any result it calls :func:`verify_wrapper`, and :func:`delete_validate_ref` removes one
+ref when its results are in.  Nothing here is wired into ``bh work submit`` (bh-lzr6j6) and
+nothing polls or fetches results (that is ``remote_backend_gh``, bh-ggzzgt.5).
 
 Standing operator rule, enforced in code: **only refs under** ``refs/heads/validate/`` **are ever
 pushed** (force or delete), never merged, never a PR.  Every push this module makes -- create and
@@ -55,7 +57,9 @@ __all__ = [
     "WrapperMismatch",
     "assert_validate_target",
     "build_wrapper",
+    "delete_validate_ref",
     "prune_validate_refs",
+    "push_request",
     "push_validate_ref",
     "redact",
     "remote_url",
@@ -108,13 +112,17 @@ def run_git(
     env: Mapping[str, str] | None = None,
     input: str | None = None,
 ) -> GitResult:
-    """The real runner: ``git`` with the caller's own auth, never prompting on a terminal."""
-    merged = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
+    """The real runner: ``git`` with the caller's own auth, never prompting on a terminal.
+
+    No prompt can block it: the terminal prompt and Git Credential Manager's interactive mode are
+    off, and stdin is ``/dev/null`` unless ``input`` is given."""
+    merged = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", **(env or {})}
+    stdin = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
     done = subprocess.run(
         ["git", *args],
         cwd=cwd,
         env=merged,
-        input=input,
+        **stdin,
         capture_output=True,
         text=True,
         check=False,
@@ -286,9 +294,7 @@ def push_validate_ref(
     redacted wherever it would surface).  Only the one validate ref is written."""
     if not config.enabled:
         return None
-    problems = config.problems()
-    if problems:
-        raise RemotePushError("work.validation_remote is unusable: " + "; ".join(problems))
+    _usable(config)
     commit_sha = _git(runner, repo, ["rev-parse", "--verify", f"{commit}^{{commit}}"]).strip()
     tree = _git(runner, repo, ["rev-parse", "--verify", f"{commit_sha}^{{tree}}"]).strip()
     request = RemoteRequest(
@@ -299,23 +305,73 @@ def push_validate_ref(
         keys=tuple(KeyRequest(key, config.shard_count(key)) for key in config.keys),
         max_parallel=config.max_parallel,
     )
-    ref_name = validate_ref_name(bead, commit_sha, prefix=config.ref_prefix)
+    return push_request(
+        config, repo=repo, request=request, remote=remote, runner=runner, clock=clock
+    )
+
+
+def push_request(
+    config,
+    *,
+    repo: Path,
+    request: RemoteRequest,
+    remote: str | None = None,
+    runner: GitRunner = run_git,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> RunRef:
+    """Push W for an already-built ``request`` (``RemoteBackend.submit``); return its RunRef.
+
+    The second half of :func:`push_validate_ref`: ``config`` supplies only the repository, the
+    backend name and the ref prefix, and must be enabled and usable.  W is built and checked
+    with :func:`verify_wrapper` BEFORE anything is pushed, so a wrapper that is not exactly C
+    plus the request file never reaches the remote."""
+    if not config.enabled:
+        raise RemotePushError("work.validation_remote is disabled; nothing is pushed")
+    _usable(config)
+    ref_name = validate_ref_name(request.bead, request.commit, prefix=config.ref_prefix)
     assert_validate_target(ref_name, prefix=config.ref_prefix)
     wrapper = build_wrapper(runner, repo, request, when=clock())
-    target = remote or remote_url(config.repository)
-    _push(runner, repo, target, [(ref_name, wrapper)], prefix=config.ref_prefix)
     run_ref = RunRef(
         backend=config.backend,
         repository=config.repository,
         ref=ref_name,
         head_sha=wrapper,
-        commit=commit_sha,
-        tree=tree,
-        bead=bead,
+        commit=request.commit,
+        tree=request.tree,
+        bead=request.bead,
     )
     verify_wrapper(runner, repo, run_ref)
-    log.info("pushed %s for %s", ref_name, bead)
+    target = remote or remote_url(config.repository)
+    _push(runner, repo, target, [(ref_name, wrapper)], prefix=config.ref_prefix)
+    log.info("pushed %s for %s", ref_name, request.bead)
     return run_ref
+
+
+def delete_validate_ref(
+    config,
+    *,
+    repo: Path,
+    ref: str,
+    remote: str | None = None,
+    runner: GitRunner = run_git,
+) -> None:
+    """Delete the one validate ``ref`` from the remote (its results are in, or it is abandoned).
+
+    Like every push here it goes through :func:`_push`, so anything outside ``config.ref_prefix``
+    is refused before git runs; a failed push raises :class:`RemotePushError`, and so does a
+    disabled section (nothing touches the remote then)."""
+    if not config.enabled:
+        raise RemotePushError("work.validation_remote is disabled; nothing is deleted")
+    _usable(config)
+    target = remote or remote_url(config.repository)
+    _push(runner, repo, target, [(ref, None)], prefix=config.ref_prefix)
+    log.info("deleted %s", ref)
+
+
+def _usable(config) -> None:
+    problems = config.problems()
+    if problems:
+        raise RemotePushError("work.validation_remote is unusable: " + "; ".join(problems))
 
 
 # ---- prune -----------------------------------------------------------------------------------
@@ -337,9 +393,7 @@ def prune_validate_refs(
     validate namespace.  Disabled returns ``[]`` without touching git."""
     if not config.enabled:
         return []
-    problems = config.problems()
-    if problems:
-        raise RemotePushError("work.validation_remote is unusable: " + "; ".join(problems))
+    _usable(config)
     prefix = config.ref_prefix
     target = remote or remote_url(config.repository)
     listing = _git(runner, repo, ["ls-remote", "--refs", target, f"{prefix}*"])
