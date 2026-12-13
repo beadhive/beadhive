@@ -1179,6 +1179,11 @@ RECONCILE_FAILURES = [
         "the shards ran 12 tests but the key collected 11",
     ),
     (
+        "collect-vacuous",
+        _with_collect(collected={"selected": 0, "total": 3, "deselected": 3}),
+        "the key collected 0 tests (vacuous)",
+    ),
+    (
         "shard-without-counts",
         _replace_shard(3, _shard_verdict(4, counts=...)),
         "shard 4 has no JUnit counts",
@@ -1227,6 +1232,39 @@ def test_an_unreconciled_key_is_recorded_as_errors(repo, tmp_path):
         repo, downgraded.verdict, downgraded.junit_paths, now=lambda: FIXED_NOW
     )
     assert record["outcome"] == "error"
+
+
+def test_an_unreconciled_genuine_failure_keeps_its_fail(repo, tmp_path):
+    # bh-ggzzgt.3 r3 nit N1: a shard that failed stays "fail", it is not weakened to "error".
+    report = tmp_path / "pytest-1-x.xml"
+    report.write_text(
+        '<testsuites><testsuite name="pytest" tests="3">'
+        '<testcase classname="t" name="a"><failure message="x"/></testcase>'
+        '<testcase classname="t" name="b"/><testcase classname="t" name="c"/>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    failed = _shard_verdict(
+        2, outcome="fail", exit_code=1, counts={"passed": 2, "failed": 1, "skipped": 0, "errors": 0}
+    )
+    failed = remote_backend.RemoteVerdict(failed.shard, failed.verdict, (report,))
+    kept = remote_backend.unreconciled(failed, ["stateful (4 shards): planted"])
+    assert kept.problems == ("stateful (4 shards): planted",)
+    assert kept.verdict == failed.verdict
+    record = validation_records.ingest_advisory(
+        repo, kept.verdict, kept.junit_paths, now=lambda: FIXED_NOW
+    )
+    assert record["outcome"] == "fail"
+
+
+def test_a_vacuous_collect_is_a_problem_even_when_the_shards_agree():
+    # bh-ggzzgt.3 r3 nit N2: 0 selected and 0 run "reconcile" by counts, yet prove nothing.
+    collect, _ = _reconcile_inputs()
+    collect["collected"] = {"selected": 0, "total": 0, "deselected": 0}
+    empty = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
+    verdicts = [_shard_verdict(index, counts=empty) for index in range(1, 5)]
+    problems = remote_backend.reconcile_shards(RECONCILE_REF, STATEFUL, collect, verdicts)
+    assert problems == ("stateful (4 shards): the key collected 0 tests (vacuous)",)
 
 
 def test_a_fake_run_writes_collect_documents_and_reconciles(tmp_path):

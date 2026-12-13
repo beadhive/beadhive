@@ -24,8 +24,9 @@ somewhere else and brings its results back.  It has three operations and no othe
   Then, for EVERY key with more than one shard, ``fetch`` MUST call :func:`reconcile_shards`
   with that key's collect document (``None`` when its artifact is missing) and its remaining
   verdicts; on any problem it returns each of that key's verdicts as :func:`unreconciled`
-  (outcome ``error``, the problems attached), so ingesting them records an ``error`` advisory
-  record for every shard of the key -- a shard set that does not reconcile is never green.
+  (the problems attached; outcome ``error`` unless the shard genuinely failed), so ingesting
+  them records an ``error`` (or ``fail``) advisory record for every shard of the key -- a shard
+  set that does not reconcile is never green.
 
 **Run identity** (bh-dv4eo Recommendation item 6).  A run is ``(repository, run_id)``; its URL
 is ``remote_validation.run_url(repository, run_id)`` -- the one canonical form the runner writes
@@ -255,8 +256,9 @@ def reconcile_shards(
     ``ref``'s candidate and run (:func:`verdict_identity_problem`, applied to it unchanged),
     names another key or shard count, or reports ``error``; when the key's verdict shards are
     not exactly ``1..key.shards`` (a shard of another count, or an index fetched twice); when
-    a shard is missing; when a verdict does not parse or has no JUnit ``counts``; or when the
-    shards' JUnit test counts (passed + failed + skipped + errors each) do not sum to
+    a shard is missing; when a verdict does not parse or has no JUnit ``counts``; when the key
+    collected no test at all (``collected.selected`` 0: a vacuous key); or when the shards'
+    JUnit test counts (passed + failed + skipped + errors each) do not sum to
     ``collected.selected``.  The counts are the verdicts' own; ingest cross-checks them against
     the JUnit reports.  This reconciles COUNTS only: disjointness is the workflow's to prove.
     """
@@ -282,6 +284,8 @@ def reconcile_shards(
                 )
             if parsed["collected"] is None:
                 problems.append(f"{name}: the collect job reported error (nothing collected)")
+            elif parsed["collected"]["selected"] == 0:
+                problems.append(f"{name}: the key collected 0 tests (vacuous)")
             elif not problems:
                 selected = parsed["collected"]["selected"]
     seen: list[int] = []
@@ -322,11 +326,15 @@ def reconcile_shards(
 
 
 def unreconciled(verdict: RemoteVerdict, problems: Iterable[str]) -> RemoteVerdict:
-    """``verdict`` as ``fetch`` returns it for a key that did not reconcile.
+    """``verdict`` as ``fetch`` returns it for a key that did not reconcile; never green.
 
-    The verdict JSON keeps every field but its outcome, forced to ``error`` with ``exit_code``
-    null (so ``ingest_advisory`` records ``error``), and ``problems`` says why.
+    A genuine ``fail`` keeps its outcome and exit code: the shard failed whether or not the
+    key's shards reconcile, and that signal is not weakened to ``error``.  Any other outcome is
+    forced to ``error`` with ``exit_code`` null (so ``ingest_advisory`` records ``error``); the
+    verdict JSON keeps every other field.  ``problems`` says why either way.
     """
+    if verdict.verdict.get("outcome") == "fail":
+        return replace(verdict, problems=tuple(problems))
     body = {**verdict.verdict, "outcome": "error", "exit_code": None}
     return replace(verdict, verdict=body, problems=tuple(problems))
 
