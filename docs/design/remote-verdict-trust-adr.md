@@ -1,13 +1,20 @@
 # Remote verdict trust ADR — which backend types' verdicts count as attestations
 
-> **Status: proposed** (2026-12-13; bead `bh-buazy`, epic `bh-wjscr`). It awaits the operator's
-> confirmation, and nothing here is in force. Until it is accepted **and** DECISION `bh-9isos`
-> (the operator's GO/NO-GO on remote attest-key offload) goes GO **and** the implementation
-> lands, every remote verdict stays **advisory**: it never satisfies, carries or refuses a gate.
-> That is the fast path the operator chose on 2026-12-13 for the landed GitHub Actions lane
-> (`bh-ggzzgt`).
+> **Status: Accepted 2026-12-13** by the operator (GO via DECISION `bh-9isos`, stage 1 scope; bead `bh-buazy`,
+> epic `bh-wjscr`). The operator's decisions are recorded under "Operator decisions (decided
+> 2026-12-13)". Every
+> remote verdict stays **advisory** until the implementation lands (molecule `bh-6l46wa`); it
+> never satisfies,
+> carries or refuses a gate before then. That is the fast path the operator chose on 2026-12-13
+> for the landed
+> GitHub Actions lane (`bh-ggzzgt`).
 >
-> **Amends (proposed):** [Attested Green](attested-green-adr.md) Decision 6, through a dated
+> **Implementation molecule:** `bh-6l46wa`. **Out of scope of that molecule:** the `gitea-act`
+> backend (a later molecule), `accepts.host_brake`, stage 2 (stage 1 is `gh-actions` phase 2 at
+> `submit` and `merge`, shadow first), and the admission identity-lock follow-up, which must land
+> before any `accept`.
+>
+> **Amends:** [Attested Green](attested-green-adr.md) Decision 6, through a dated
 > addendum appended to that decision. The rest of that ADR stands as written.
 > **Sibling:** `bh-c93ba` (the routing ADR, `validation-routing-adr.md`) decides *where* a
 > validation job runs. This ADR decides *what the verdict that comes back counts for*. The two
@@ -839,10 +846,12 @@ trust it is **superseded** by the per-type roots of section 3.
   to today's behavior byte for byte. Attested records stay on disk, ignored.
 - **The advisory lane keeps working unchanged.** v1 verdicts still ingest as advisory records.
 
-## Operator decisions (open)
+## Operator decisions (decided 2026-12-13)
 
-This ADR presents these and does not pick. The routing ADR (`bh-c93ba`) lists the same two
-items, with the same meaning.
+Decided by the operator with DECISION `bh-9isos` (GO, stage 1): **1 = option A (inert only)**;
+**2 = all proposed departures accepted**, so the `dispatch` field stands and this ADR stands as
+written. The routing ADR (`bh-c93ba`) records the same two decisions. The option tables are kept
+for the record.
 
 **1. Condition 13 enforcement in a hive that lands by PR or runs `work.validation: loose`**
 (the routing ADR's OD1).
@@ -883,10 +892,9 @@ No other bead is edited by this ADR. If the operator accepts it, these follow:
   (section 8); and `counts` true for every `local` entry, with the trust config, the section 2
   table and condition 13 bounding remote types only (sections 2 and 6). Its OD1 and OD2 are
   this ADR's "Operator decisions" 1 and 2. What the routing ADR still needs, against its text at
-  `92ce38eea`, is a re-pin only: its header and its `bh-buazy` row cite this ADR at
-  `12c20f0fe` and list what that revision did not yet say ("State at `12c20f0fe`"), which can
-  become "adopted" at this revision; and its OD1 option A says this ADR "reads this way ('not a
-  load-time refusal')", which no longer holds, since this ADR now presents both options.
+  `92ce38eea`, was a re-pin only: its header and its `bh-buazy` row cite this ADR at its final
+  revision as "adopted", and its OD1 option A no longer claims this ADR reads "not a load-time
+  refusal". Applied on acceptance, 2026-12-13.
 - **Attested Green ADR**: the Decision 6 addendum that ships with this bead. A later edit,
   if the operator wants one, could reword the trust model's future-tense MAC as optional
   (section 10).

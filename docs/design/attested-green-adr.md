@@ -194,10 +194,11 @@ skip its own run — is **not** decided here and is filed separately as backlog.
 needs a real signing story rather than the local, host-scoped MAC this design uses. That is a
 deliberately separate decision, not an oversight.
 
-**Addendum, 2026-12-13 (bh-buazy; status: proposed, pending operator confirmation).** That
-separate decision is proposed in the
+**Addendum, 2026-12-13 (bh-buazy; status: accepted 2026-12-13 by the operator, GO via bh-9isos,
+stage 1 scope).** That
+separate decision is recorded in the
 [Remote verdict trust ADR](remote-verdict-trust-adr.md). The text above stays as written. Until
-the operator accepts that ADR, DECISION bh-9isos goes GO and the implementation lands, every
+the implementation lands (molecule bh-6l46wa), every
 remote verdict remains advisory. In short, it proposes:
 
 - **A trust root per backend type.** `gh-actions` verdicts are signed with Sigstore keyless
