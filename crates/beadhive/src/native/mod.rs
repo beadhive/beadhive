@@ -28,6 +28,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 pub(crate) mod argv;
+pub mod capture;
 pub mod config;
 mod env;
 mod ops;
