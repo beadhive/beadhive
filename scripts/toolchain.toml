@@ -177,4 +177,4 @@ sha256 = "457fdb04dc8728e007d4688695e6912e6f680727920f2a40bf11eacc17505357"
 # Not installable from a release asset; recorded so the manifest is the one place that says so.
 [notes.bubblewrap]
 apt = "bubblewrap"
-text = "The hermetic fence (scripts/hermetic.sh) needs bwrap. ubuntu-24.04 ships it in the bubblewrap apt package, but the runner image restricts unprivileged user namespaces (AppArmor), so the fence may need `sysctl kernel.apparmor_restrict_unprivileged_userns=0` or a bubblewrap AppArmor profile. Not downloaded or digest-pinned here (distro-signed apt package); see docs/spikes/bh-q442v-gh-runner-capability.md."
+text = "The isolation fence (scripts/isolate, bwrap adapter) needs bwrap. ubuntu-24.04 ships it in the bubblewrap apt package, but the runner image restricts unprivileged user namespaces (AppArmor), so the fence may need `sysctl kernel.apparmor_restrict_unprivileged_userns=0` or a bubblewrap AppArmor profile. Not downloaded or digest-pinned here (distro-signed apt package); see docs/spikes/bh-q442v-gh-runner-capability.md."

@@ -650,7 +650,7 @@ class AttestKeyConfig(_Section):
             "Opaque {backend: selector} map (e.g. a build-graph tag) read only by that impact "
             "backend. A key with no selector for the active backend is invalidated by any "
             "change — give none to a key that reads git metadata. A `pants` selector is "
-            "DEPRECATED (the Pants backend degrades to native-full)."
+            "ignored: the Pants backend was removed (bh-l9c12c)."
         ),
     )
 
@@ -704,7 +704,7 @@ class AttestImpactConfig(_Section):
             "Impact resolver backend. native-full (default) invalidates every key on every "
             "change — today's all-or-nothing gate, byte for byte. Any other name must be a "
             "backend bound on this host; an unavailable one degrades to native-full. "
-            "`pants` is DEPRECATED: it still degrades to native-full; use native-full."
+            "`pants` was REMOVED: it degrades to native-full with a notice; use native-full."
         ),
     )
     timeout_seconds: float = Field(
@@ -1109,7 +1109,7 @@ class ValidationBrokerRootConfig(_Section):
         ...,
         description=(
             "Absolute directory (~ expands) the local engine may place key runs on. Each run's "
-            "clean checkout and hermetic fence TMPDIR scratch both live under it."
+            "clean checkout and isolation fence TMPDIR scratch both live under it."
         ),
     )
     kind: Literal["disk", "tmpfs"] = Field(
@@ -1594,8 +1594,9 @@ class WorkConfig(_Section):
         "",
         description=(
             "OPTIONAL template for re-running only NAMED tests, with one required {tests} "
-            "placeholder — e.g. `./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}`. "
-            "Absent (the default) is fully supported: no converge loop, every phase runs whole. "
+            "placeholder — e.g. `./scripts/isolate --profile gate -- uv run pytest -n auto "
+            "--pyargs {tests}`. Absent (the default) is fully supported: no converge loop, every "
+            "phase runs whole. "
             "DEVELOPER-LOOP ONLY — never consulted on a run that writes an attestation, because "
             "re-running only the failures until they pass is how a flaky suite gets laundered "
             "into green (attested-green ADR, settled decision 1). See converge.py."
@@ -1607,10 +1608,10 @@ class WorkConfig(_Section):
             "OPTIONAL command run before any recorded validation verdict is honored — the small "
             "set a TREE hash cannot vouch for, because it reads git METADATA rather than file "
             "content (`git describe`, commit counts, tag-derived versions). E.g. "
-            "`./scripts/hermetic.sh uv run pytest -m always_run`. Spawned opaquely in the hive's "
-            "own clone; bh never learns what it selects. Absent (the default) is fully "
-            "supported: a hit is honored whole, exactly as before. A non-zero exit REFUSES the "
-            "hit and seals the ledger for the rest of the process, so that failure can never "
+            "`./scripts/isolate --profile gate -- uv run pytest -m always_run`. Spawned opaquely "
+            "in the hive's own clone; bh never learns what it selects. Absent (the default) is "
+            "fully supported: a hit is honored whole, exactly as before. A non-zero exit REFUSES "
+            "the hit and seals the ledger for the rest of the process, so that failure can never "
             "become an attestation (attested-green ADR, git-metadata asterisk; bh-ehmd8). It is "
             "paid on every HIT, so keep it seconds, not minutes."
         ),
@@ -4910,7 +4911,7 @@ class PluginsConfig(_QuietSection):
 #: Ids core owns: every built-in namespace above, plus the built-in manifest with none. A
 #: third-party plugin owns none of them, and no per-hive ``plugins`` block may name one.
 RESERVED_PLUGIN_IDS: frozenset[str] = frozenset(
-    {info.alias or name for name, info in PluginsConfig.model_fields.items()} | {"pants"}
+    {info.alias or name for name, info in PluginsConfig.model_fields.items()}
 )
 
 #: Value-free statement of the per-hive key rule, for diagnostics.

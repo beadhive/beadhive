@@ -42,8 +42,9 @@ def _bd(*args: str, cwd: Path) -> Any:
 
 def _reap(beads_dir: Path) -> None:
     """Signal the Dolt SQL server and the detached ``bd db-proxy-child`` an OWNED-mode scratch
-    store leaves behind. No wait: under ``scripts/hermetic.sh`` the run's PID namespace takes
-    them with it, and outside it the session sweep is the backstop."""
+    store leaves behind. No wait: under the bwrap fence the run's PID namespace takes them
+    with it (primary), and with no namespace the session sweep is the backstop (proven by
+    ``test_dolt_server_sweep``); this helper never relies on either alone."""
     for pid_file, is_json in (
         (beads_dir / "dolt-server.pid", False),
         (beads_dir / "dolt" / "proxy.pid", True),

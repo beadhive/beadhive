@@ -392,7 +392,7 @@ def test_real_repository_packages_classify_and_pass() -> None:
     # architecture-contracts key); this keeps only the classification assertions (bh-w2zi5).
     packages = {pkg.name: pkg for pkg in MODULE._discover_packages(MODULE.ROOT)}
 
-    assert packages["beadhive-pants"].is_plugin is True
+    assert "beadhive-pants" not in packages  # removed (bh-l9c12c)
     assert packages["beadhive-beads-client"].is_plugin is False
     assert packages["beadhive-core"].is_plugin is False
     assert packages["_template"].is_plugin is False

@@ -15,12 +15,11 @@ from pathlib import Path
 from typing import Any
 
 # Bare sibling import for `python scripts/capability_module_map.py` (scripts/ on sys.path,
-# not repo root); Pants can't infer it since the module lives under the `scripts.` namespace.
-# The real edge is declared explicitly in scripts/BUILD.
+# not repo root).
 from check_import_boundaries import (
-    ImportEdge,  # pants: no-infer-dep
-    _cyclic_edges,  # pants: no-infer-dep
-    collect_imports,  # pants: no-infer-dep
+    ImportEdge,
+    _cyclic_edges,
+    collect_imports,
 )
 
 ROOT = Path(__file__).resolve().parents[1]

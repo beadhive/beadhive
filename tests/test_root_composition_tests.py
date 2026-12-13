@@ -25,10 +25,7 @@ def test_each_package_selection_includes_contracts_and_its_registered_tests() ->
 def test_pinned_root_package_membership_sets_stay_registered() -> None:
     # Reads PACKAGE_TESTS only. The import scan (direct_package_tests) is covered by
     # `scripts/root_composition_tests.py --validate-only` in the stateful recipe.
-    assert {
-        "tests/test_selective_validation_impact_golden.py",
-        "tests/unit/modules/work/test_impact_plugin_backends.py",
-    } <= set(PACKAGE_TESTS["beadhive-pants"])
+    assert "beadhive-pants" not in PACKAGE_TESTS  # removed with the package (bh-l9c12c)
     assert {
         "tests/test_bd_cli.py",
         "tests/test_bd_cli_boundary.py",

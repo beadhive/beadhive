@@ -29,6 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from scripts import isolation
 
 from beadhive import (
     activity_publisher,
@@ -2329,7 +2330,7 @@ def test_the_tripwire_still_catches_a_real_escape(tmp_path, monkeypatch):
     # The escape: something inside the run writes outside its scratch root.
     (watched / "hq" / "hives" / "escaped.yaml").write_text("written by the demo\n")
 
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     with pytest.raises(SystemExit) as exc:
         wire.assert_untouched()
     message = str(exc.value)
@@ -2357,13 +2358,13 @@ def test_a_violation_names_the_cause_not_only_the_paths(tmp_path, monkeypatch):
     wire = demo.Tripwire("~/.beadhive", watched)
     (watched / "hq" / "hives" / "github" / "beadhive" / "beadhive.yaml").write_text("v62\n")
 
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     with pytest.raises(SystemExit) as fenced:
         wire.assert_untouched()
     assert "FENCED" in str(fenced.value)
     assert "THIS DEMO or a child of it" in str(fenced.value)
 
-    monkeypatch.delenv("BH_HERMETIC_FENCE", raising=False)
+    monkeypatch.delenv(isolation.FENCE_MARKER[0], raising=False)
     with pytest.raises(SystemExit) as unfenced:
         wire.assert_untouched()
     text = str(unfenced.value)
@@ -2399,7 +2400,7 @@ def test_a_mtime_only_rewrite_is_reported_as_one(tmp_path, monkeypatch):
     wire = demo.Tripwire("~/.beadhive", watched)
     os.utime(target, (0, 0))
 
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     with pytest.raises(SystemExit) as exc:
         wire.assert_untouched()
     assert "idempotent rewrite" in str(exc.value)
@@ -2446,7 +2447,7 @@ def test_a_fenced_run_proves_the_beads_write_barrier_instead_of_diffing_a_shared
     demo = _demo_module()
     repo = _fake_repo_with_beads(tmp_path)
     monkeypatch.setattr(demo, "REPO", repo)
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     root = _scratch_world(tmp_path, monkeypatch)
     (repo / ".beads").chmod(0o500)  # what `--ro-bind` gets you, without needing a mount
     try:
@@ -2467,7 +2468,7 @@ def test_an_unfenced_run_still_diffs_the_repo_beads(tmp_path, monkeypatch):
     demo = _demo_module()
     repo = _fake_repo_with_beads(tmp_path)
     monkeypatch.setattr(demo, "REPO", repo)
-    monkeypatch.delenv("BH_HERMETIC_FENCE", raising=False)
+    monkeypatch.delenv(isolation.FENCE_MARKER[0], raising=False)
     wires = {
         wire.label: wire for wire in demo.verify_isolation(_scratch_world(tmp_path, monkeypatch))
     }
@@ -2481,7 +2482,7 @@ def test_a_writable_beads_inside_the_fence_is_a_loud_failure(tmp_path, monkeypat
     """The barrier is only worth asserting if losing it fails: drop the `--ro-bind` and the demo
     can write the operator's bead store, which is the escape the whole guard is about."""
     demo = _demo_module()
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     beads = tmp_path / ".beads"
     beads.mkdir()
     with pytest.raises(SystemExit, match="is WRITABLE inside the fence"):

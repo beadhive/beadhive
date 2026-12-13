@@ -21,7 +21,7 @@ from beadhive.modules.work.domain.impact import AttestKey, ChangedPath
 def _repo(tmp_path: Path, *, root_depends_on_core: bool = True) -> Path:
     repo = tmp_path / "repo"
     core = repo / "packages/beadhive-core"
-    client = repo / "packages/beadhive-pants"
+    client = repo / "packages/beadhive-example"
     core.mkdir(parents=True)
     client.mkdir(parents=True)
     dependency = 'dependencies = ["beadhive-core"]\n' if root_depends_on_core else ""
@@ -31,7 +31,7 @@ def _repo(tmp_path: Path, *, root_depends_on_core: bool = True) -> Path:
         '[tool.uv.workspace]\nmembers = ["packages/*"]\n'
     )
     (core / "pyproject.toml").write_text('[project]\nname = "beadhive-core"\nversion = "1"\n')
-    (client / "pyproject.toml").write_text('[project]\nname = "beadhive-pants"\nversion = "1"\n')
+    (client / "pyproject.toml").write_text('[project]\nname = "beadhive-example"\nversion = "1"\n')
     return repo
 
 
@@ -198,7 +198,7 @@ def test_new_package_path_is_uncovered_until_cataloged(tmp_path: Path) -> None:
 
 
 class _Diff:
-    def __init__(self, path: str = "packages/beadhive-pants/plugin.py") -> None:
+    def __init__(self, path: str = "packages/beadhive-example/plugin.py") -> None:
         self.path = path
 
     def tree_of(self, _repo: str, rev: str) -> str:
@@ -301,6 +301,10 @@ def test_root_dependency_metadata_invalidates_bd_cli(path: str) -> None:
         "uv.lock",
         "justfile",
         "scripts/hermetic.sh",
+        # The isolation port the hermetic.sh shim runs (bh-q41n0z): the same fence, same keys.
+        "scripts/isolate",
+        "scripts/isolation.py",
+        "scripts/isolation-profiles.toml",
         "scripts/test-watchdog.py",
         "scripts/pytest_with_report.py",
         "scripts/native_package_tests.py",
@@ -389,7 +393,6 @@ def test_real_root_composition_maps_all_consumed_workspace_packages() -> None:
         "packages/beadhive-gascity/*",
         "packages/beadhive-hq-storage-dolt/*",
         "packages/beadhive-hq-storage/*",
-        "packages/beadhive-pants/*",
         "packages/beadhive-plugin-sdk/*",
         "packages/beadhive-plugins/*",
         "packages/beadhive-tracker-github/*",
@@ -689,3 +692,59 @@ def test_native_impact_map_reads_only_tracked_files_with_empty_home(tmp_path: Pa
     assert result.returncode == 0, result.stderr
     assert "native-impact-map: OK" in result.stdout
     assert not (home / ".beadhive").exists()
+
+
+def _snapshot_main(tmp_path: Path, mutate) -> subprocess.CompletedProcess[str]:
+    """Run the real script against a copy of the snapshot that ``mutate`` edited."""
+    import json
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    path = root / "docs/design/attest-catalog-snapshot-v1.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    mutate(document["attest"])
+    edited = tmp_path / "snapshot.json"
+    edited.write_text(json.dumps(document), encoding="utf-8")
+    code = (
+        "import sys, pathlib; sys.path.insert(0, 'scripts'); import check_native_impact_map as m; "
+        "from beadhive.modules.config.contracts import AttestConfig; "
+        "import json; "
+        f"m.load_snapshot = lambda: AttestConfig.model_validate("
+        f"json.loads(pathlib.Path({str(edited)!r}).read_text(encoding='utf-8'))['attest']); "
+        "raise SystemExit(m.main())"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", code], cwd=root, capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.reads_repo(paths=["**"])
+def test_snapshot_dropping_a_tracked_operation_fails_and_names_it(tmp_path: Path) -> None:
+    def drop(attest: dict) -> None:
+        attest["keys"] = [key for key in attest["keys"] if key["name"] != "hq-storage"]
+
+    result = _snapshot_main(tmp_path, drop)
+
+    assert result.returncode == 1
+    assert "snapshot is missing attest keys ['hq-storage']" in result.stderr
+
+
+@pytest.mark.reads_repo(paths=["**"])
+def test_snapshot_with_a_changed_command_fails_and_names_the_key(tmp_path: Path) -> None:
+    def change(attest: dict) -> None:
+        for key in attest["keys"]:
+            if key["name"] == "docs":
+                key["cmd"] = "just lint-md"
+
+    result = _snapshot_main(tmp_path, change)
+
+    assert result.returncode == 1
+    assert "key 'docs' cmd 'just lint-md' != 'just attest-docs'" in result.stderr
+
+
+@pytest.mark.reads_repo(paths=["**"])
+def test_empty_snapshot_key_list_fails_closed(tmp_path: Path) -> None:
+    result = _snapshot_main(tmp_path, lambda attest: attest.update(keys=[]))
+
+    assert result.returncode == 1
+    assert "carries no attest keys" in result.stderr

@@ -156,14 +156,45 @@ def test_resource_emits_ok_counter_and_latency_when_otel_on(monkeypatch):
     assert rec.args[0] >= 0.0
 
 
-def test_resource_invocation_is_noop_when_otel_off():
-    """When otel is off, reading a resource works fine but never touches the instrument cache."""
-    pytest.importorskip("fastmcp")
+def _assert_off_resource_read_caches_nothing(monkeypatch, *, polluted: bool) -> None:
+    """Read a resource with otel off against the test's OWN empty instrument cache.
+
+    ``polluted`` first seeds the module-global cache the way an earlier test on the same xdist
+    worker would (proxy instruments left behind); the test then swaps in its own empty cache, so
+    only instruments created by this read can make the final assertion fail.
+    """
+    if polluted:
+        monkeypatch.setattr(
+            otel_mod,
+            "_instruments",
+            {name: object() for name in ("bh.work.bead.transitions", "bh.worktree.events")},
+        )
     assert not otel_mod.is_active()  # off by default in tests
+    monkeypatch.setattr(otel_mod, "_instruments", {})
     server = mcp_mod.build_server()
     contents = asyncio.run(_read(server, "beadhive://probe/health"))
     assert contents  # content returned correctly
     assert otel_mod._instruments == {}  # zero overhead — nothing cached when off
+
+
+@pytest.mark.parametrize("polluted", [False, True], ids=["clean-cache", "polluted-cache"])
+def test_resource_invocation_is_noop_when_otel_off(monkeypatch, polluted):
+    """When otel is off, reading a resource works fine but never touches the instrument cache."""
+    pytest.importorskip("fastmcp")
+    _assert_off_resource_read_caches_nothing(monkeypatch, polluted=polluted)
+
+
+@pytest.mark.parametrize("polluted", [False, True], ids=["clean-cache", "polluted-cache"])
+def test_off_resource_assertion_catches_an_instrument_created_by_the_read(monkeypatch, polluted):
+    """Mutation guard: a read that DOES cache an instrument must fail the off-path check."""
+    pytest.importorskip("fastmcp")
+
+    def _leaky_record(*_a, **_k):
+        otel_mod._instruments["bh.mcp.resource.invocations"] = object()
+
+    monkeypatch.setattr(otel_mod, "record_mcp_resource_invocation", _leaky_record)
+    with pytest.raises(AssertionError, match="bh.mcp.resource.invocations"):
+        _assert_off_resource_read_caches_nothing(monkeypatch, polluted=polluted)
 
 
 def test_config_resource_emits_ok_counter_and_latency_when_otel_on(monkeypatch):

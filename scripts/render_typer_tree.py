@@ -13,7 +13,7 @@ metadata) and the transport-mechanic callbacks (``TRANSPORT_MECHANICS``, includi
 
 The tree is composed as on a host with no config (the plugin mounts read the host config while
 the tree is imported): ``main`` points ``HOME``, ``BH_HOME`` and ``BH_CONFIG`` at an empty scratch
-directory first, as ``scripts/hermetic.sh`` does for the test lanes, so the dump does not depend on
+directory first, as ``scripts/isolate`` does for the test lanes, so the dump does not depend on
 the machine that wrote it.
 
 ``--check`` fails when the checked-in dump is not the live tree, ignoring the optional plugin

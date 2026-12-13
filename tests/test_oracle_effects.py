@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from scripts import isolation
 
 from harness import beads
 from harness import oracle_cases as oc
@@ -27,7 +28,7 @@ from harness.oracle_errors import OracleError
 pytestmark = pytest.mark.reads_repo(paths=["docs/schemas/wire/**"])
 
 FENCED = pytest.mark.skipif(
-    os.environ.get("BH_HERMETIC_FENCE") != "1", reason="drives real bh/bd: fenced runs only"
+    not isolation.inside_fence(), reason="drives real bh/bd: fenced runs only"
 )
 
 

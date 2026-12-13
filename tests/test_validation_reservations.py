@@ -128,21 +128,26 @@ def test_an_inverted_override_is_rejected_by_the_contract() -> None:
         AttestKeyConfig(name="x", cmd="c", resources={"cpu_min": 4, "cpu_max": 2, "memory_mb": 1})
 
 
-def test_grant_environ_is_clean_and_allow_listed() -> None:
+def test_grant_environ_replaces_stale_grants_and_filters_nothing_else() -> None:
+    """Only the grant is this function's (bh-6lzzdj): the environment allow-list is the isolation
+    port's, applied at the fence on both engines. Planted dummies only."""
     base = {
         "PATH": "/bin",
         "HOME": "/h",
         "VIRTUAL_ENV": "/venv",
-        "GITHUB_TOKEN": "secret",
+        "ISOLATE_PLANTED_DUMMY_TOKEN": "dummy-not-a-secret",
         "UV_CACHE_DIR": "/c",
         "BH_GRANT_CPUS": "99",
+        "BH_GRANT_STALE_POOL": "99",
         "BH_VALIDATION_LEASE": "stale",
     }
 
     env = grant_environ(_grant(6), base)
 
     assert env["PATH"] == "/bin" and env["UV_CACHE_DIR"] == "/c"
-    assert "VIRTUAL_ENV" not in env and "GITHUB_TOKEN" not in env
+    assert env["VIRTUAL_ENV"] == "/venv"
+    assert env["ISOLATE_PLANTED_DUMMY_TOKEN"] == "dummy-not-a-secret"
+    assert "BH_GRANT_STALE_POOL" not in env, "a stale grant variable survived"
     assert env["BH_GRANT_CPUS"] == "6"
     assert env["BH_VALIDATION_LEASE"] == "lease-1"
     assert env["BH_GRANT_DOLT_SERVERS"] == "2"

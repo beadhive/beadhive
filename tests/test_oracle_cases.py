@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from scripts import isolation
 
 from harness import oracle_cases as oc
 from harness import oracle_kinds as ok
@@ -223,14 +224,12 @@ def test_extension_points_normalizer_and_effects_dumper(tmp_path):
 
 
 def test_real_subprocess_runner_refuses_outside_fence(monkeypatch):
-    monkeypatch.delenv("BH_HERMETIC_FENCE", raising=False)
+    monkeypatch.delenv(isolation.FENCE_MARKER[0], raising=False)
     with pytest.raises(oc.FenceError):
         oc.subprocess_runner([sys.executable, "-c", "pass"])([])
 
 
-@pytest.mark.skipif(
-    os.environ.get("BH_HERMETIC_FENCE") != "1", reason="records real bh: fenced runs only"
-)
+@pytest.mark.skipif(not isolation.inside_fence(), reason="records real bh: fenced runs only")
 def test_record_and_replay_real_bh_read_in_fence(tmp_path, world, monkeypatch):
     """A real ``bh config path`` over the World's isolated config, recorded then replayed."""
     monkeypatch.setenv("BH_SKIP_SETUP_CHECK", "1")
