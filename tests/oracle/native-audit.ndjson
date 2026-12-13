@@ -1,1 +1,5 @@
 {"operation":"config.get","direction":"to-rust","release":"0.48.0","bead":"bh-kuaoyd","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"work.brief","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"work.issue","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"work.list","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"work.ready","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
