@@ -582,10 +582,12 @@ the admission seam is its own bead, `bh-upbfl`, which blocks `bh-fmuqq.4`.
 
 ### `bh-6lzzdj` — the key environment on the local engine
 
-**Status: Proposed — awaiting operator acceptance.** No seat accepts or decides this entry. Until
-the operator does, the requirement under
+**Status: Rejected (operator, 2026-12-13).** The requirement under
 [Shared checkout and environment](#shared-checkout-and-environment) stands as written: "the key
-starts from a clean, allow-listed environment".
+starts from a clean, allow-listed environment". Restored by `bh-07a74z`: on the local engine
+`key_environ` applies the `gate` profile's allow-list, read from the same file, to every unfenced
+step, and the port keeps applying it to the fenced command. The rest of this entry records the
+proposal as it stood after `bh-6lzzdj`.
 
 `bh-6lzzdj` moved the environment allow-list out of the key runner (`grant_environ`,
 `key_environ`) and into the isolation port: the `gate` profile in
@@ -693,16 +695,21 @@ Running a gate side by side (`bh-qhrl6`), as built:
   fallback is the slots engine's port (concurrent waits on host slots). A key the local engine
   refuses, a lost lease, a failed setup or an engine error sends the keys not yet started to
   today's sequential path, loudly; started keys keep their grants.
-- **Key environment** (as built by `bh-6lzzdj`, pending its proposed amendment under
-  [Downstream amendments (proposed)](#downstream-amendments-proposed); the operator has not
-  accepted it). A key starts from the parent's environment, as a slots-path key does,
-  with the grant added by `grant_environ`: `BH_GRANT_*` and `BH_VALIDATION_LEASE` come only from
-  the grant, and `BH_VALIDATION_BROKER_ENGINE` never reaches a key. Since bh-6lzzdj the
-  environment allow-list is the isolation port's, not the key runner's: the `gate` profile in
-  `scripts/isolation-profiles.toml` (`BH_*`, `GIT_*`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, locale,
-  `UV_*`, `XDG_*`, `PYTEST_*` and a few named variables) is applied to every fenced command on
-  both engines, so a credential outside the allow-list, or named in its `unset_env`, no longer
-  reaches a fenced lane under the slots engine either.
+- **Key environment** (as built by `bh-07a74z`, after the operator rejected `bh-6lzzdj`'s
+  amendment on 2026-12-13). On the local engine every step of a key that runs outside the fence
+  (its recipe shell, `cargo`, `ruff`, the setup job's `uv sync`) gets `key_environ`: the parent's
+  environment filtered by the isolation port's `gate` profile (`pass_env` and
+  `pass_env_prefixes`, minus `unset_env`: `BH_*`, `GIT_*`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`,
+  locale, `UV_*`, `XDG_*`, `PYTEST_*` and a few named variables, without uv's publish credentials,
+  bh's own credentials or `BH_VALIDATION_FAIL_FAST`); then the grant, so `BH_GRANT_*` and
+  `BH_VALIDATION_LEASE` come only from the grant; `BH_VALIDATION_BROKER_ENGINE` never reaches a
+  key; then the run directory's `TMPDIR`, `OTEL_SDK_DISABLED=true` and `NO_COLOR=1`. The key
+  runner reads that profile from the checkout's own `scripts/isolation-profiles.toml`, the file
+  and profile the port reads, and keeps no list of its own. When the file is missing, unreadable
+  or lacks the profile, the shared checkout fails before the setup job and the gate's keys go to
+  the sequential slots path, loudly. The port applies the same allow-list to every fenced command
+  on both engines (`bh-6lzzdj`). A slots-path key's unfenced steps still inherit the parent's
+  whole environment.
 - **`check-all-native`.** When `BH_VALIDATION_BROKER_ENGINE` is set to anything but `slots`
   (a clean-checkout validation exports it when config selects `local`), the recipe hands its
   discovered `attest-*` recipes to `python -m beadhive.validation_recipes`, the same runner.
