@@ -1,0 +1,916 @@
+"""Isolation contract kit: one test per fence guarantee G1-G21 (bh-0c4pvq, epic bh-6wwwg3).
+
+The guarantees are the inventory of ``scripts/hermetic.sh`` (analyst inventory for bh-6wwwg3,
+2026-12-12). Every test is parametrized over the adapters in
+``harness.isolation_probe.ADAPTERS``. Today that is only ``hermetic.sh-bwrap``; the isolation
+runner port (bh-q41n0z) adds its ``bwrap`` and ``none`` adapters there. A test asks for its
+guarantee with ``require(adapter, "Gn")`` and skips by the guarantee's capability name when the
+adapter does not provide it. It never skips on a platform guess. ``hermetic.sh`` claims the
+fence capabilities exactly when ``bwrap`` is on its PATH, because that is the wrapper's own
+branch. So a factory with bwrap runs every test, and a broken bwrap fails the kit rather than
+skipping it.
+
+Fenced code runs ``harness/isolation_probe.py`` and the host reads its single ``PROBE {json}``
+line. The probe reports environment variable names only. No test sleeps: long-lived probes
+print a ``READY`` line that the host blocks on, and process death is observed through pidfds
+opened before the kill. The timeouts are hang guards.
+
+Guarantee map. ``KIT`` below names each guarantee's tests, and
+``test_every_guarantee_maps_to_a_named_kit_test`` checks it against this module. "New" means no
+test proved the guarantee before this kit; "re-asserted" means an earlier proof exists (mostly in
+``tests/test_hermetic_fence.py``) and the kit asserts it again through the probe.
+
+| G   | Guarantee                                                   | Proof            |
+|-----|-------------------------------------------------------------|------------------|
+| G1  | host ``/`` read-only                                        | re-asserted      |
+| G2  | checkout writable                                           | re-asserted      |
+| G3  | ``.git`` and ``.beads`` read-only                           | re-asserted      |
+| G4  | a linked worktree's git common dir bound read-only          | re-asserted      |
+| G5  | ``$HOME`` is a fresh tmpfs                                  | re-asserted      |
+| G6  | toolchain dirs re-bound read-only after the tmpfs HOME      | new (all seven)  |
+| G7  | uv cache bound writable                                     | new              |
+| G8  | private ``/tmp`` tmpfs                                      | new              |
+| G9  | scratch ``TMPDIR``; ``XDG_RUNTIME_DIR`` points into it      | XDG half new     |
+| G10 | report dir bound writable                                   | re-asserted      |
+| G11 | no egress, loopback up                                      | re-asserted      |
+| G12 | own PID namespace: a server started inside dies at exit     | new              |
+| G13 | SIGKILL of the wrapper takes every fenced descendant        | new              |
+| G14 | INT/TERM/HUP: group teardown, non-zero exit                 | re-asserted      |
+| G15 | scratch removed on every trappable exit                     | re-asserted      |
+| G16 | exit code passes through                                    | re-asserted      |
+| G17 | env: names pass, fail-fast dropped, fence vars set          | re-asserted      |
+| G18 | ``BH_HERMETIC=0``: unfenced, loud warning                   | re-asserted      |
+| G19 | no bwrap: unfenced, loud warning                            | new              |
+| G20 | checkout from the script location, not cwd                  | re-asserted      |
+| G21 | fresh ``/dev`` and ``/proc``; IPC, UTS, user, cgroup ns     | new              |
+
+No guarantee is dropped. Some halves are recorded rather than asserted:
+
+* G7: the cache-locality rebind applies only when the command names ``uv`` or ``pnpm``. It stays
+  proven by ``tests/test_hermetic_fence.py::test_selected_uv_cache_and_outer_interpreter_are_
+  available_inside_fence``, which runs a real ``uv run`` inside the fence. The Pants ``nce`` and
+  ``pants`` cache binds are not asserted because the inventory marks them to drop.
+* G15: SIGKILL leaking the scratch tree is a documented limit, not a guarantee. The leak sweep
+  is tested in ``tests/test_validation_run_root.py``. This kit does not pin the leak, so the port
+  is free to close it.
+
+``tests/test_hermetic_fence.py`` stays as it is until the port lands; the port bead folds it in.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import uuid
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from harness.isolation_probe import (
+    ADAPTERS,
+    CAPABILITIES,
+    HANG_GUARD_SECONDS,
+    HermeticShAdapter,
+    IsolationAdapter,
+    PidWatch,
+    UnknownGuarantee,
+    UnknownIsolationAdapter,
+    adapter_named,
+    descendants,
+    host_namespaces,
+    pids_with_argv,
+    read_ready,
+    require,
+    run_probe,
+    scratch_dirs,
+    spawn_probe,
+)
+
+pytestmark = [
+    pytest.mark.reads_repo(paths=["**"]),
+    pytest.mark.reads_host(kinds=["proc", "other"]),
+]
+
+KIT: dict[str, tuple[str, ...]] = {
+    "G1": ("test_g1_host_root_is_read_only",),
+    "G2": ("test_g2_checkout_is_writable",),
+    "G3": ("test_g3_checkout_git_and_beads_state_is_read_only",),
+    "G4": ("test_g4_linked_worktree_common_dir_is_bound_read_only",),
+    "G5": ("test_g5_home_is_a_fresh_tmpfs",),
+    "G6": ("test_g6_toolchain_is_rebound_read_only",),
+    "G7": ("test_g7_uv_cache_is_bound_writable",),
+    "G8": ("test_g8_tmp_is_a_private_tmpfs",),
+    "G9": (
+        "test_g9_tmpdir_is_private_scratch_under_the_callers_tmpdir",
+        "test_g9_xdg_runtime_dir_is_private_writable_scratch",
+    ),
+    "G10": ("test_g10_report_dir_is_bound_writable",),
+    "G11": ("test_g11_egress_is_blocked_and_loopback_works",),
+    "G12": ("test_g12_a_server_started_inside_dies_when_the_fence_exits",),
+    "G13": ("test_g13_sigkill_of_the_wrapper_takes_every_fenced_descendant",),
+    "G14": ("test_g14_cooperative_signal_tears_down_the_group_and_exits_nonzero",),
+    "G15": (
+        "test_g15_scratch_is_removed_on_every_trappable_exit",
+        "test_g14_cooperative_signal_tears_down_the_group_and_exits_nonzero",
+    ),
+    "G16": ("test_g16_exit_code_passes_through",),
+    "G17": ("test_g17_env_policy_passes_names_drops_fail_fast_and_sets_fence_vars",),
+    "G18": ("test_g18_opt_out_runs_unfenced_with_a_loud_warning",),
+    "G19": ("test_g19_missing_bwrap_runs_unfenced_with_a_loud_warning",),
+    "G20": ("test_g20_checkout_comes_from_the_script_location_not_cwd",),
+    "G21": ("test_g21_fresh_dev_proc_and_namespaces",),
+}
+
+# What a fresh bwrap /dev holds. A host device node (a disk, kmsg, mem) showing up is a leak.
+MINIMAL_DEV = frozenset(
+    {
+        "console",
+        "core",
+        "fd",
+        "full",
+        "mqueue",
+        "null",
+        "ptmx",
+        "pts",
+        "random",
+        "shm",
+        "stderr",
+        "stdin",
+        "stdout",
+        "tty",
+        "urandom",
+        "zero",
+    }
+)
+ISOLATED_NAMESPACES = ("cgroup", "ipc", "mnt", "net", "pid", "user", "uts")
+PLANTED_SECRET = "BH_ISOLATE_PLANTED_SECRET"
+
+
+@pytest.fixture(params=list(ADAPTERS.values()), ids=lambda adapter: adapter.name)
+def adapter(request) -> IsolationAdapter:
+    return request.param
+
+
+@pytest.fixture
+def tmpdir_root(tmp_path) -> Path:
+    """The caller's TMPDIR for one fenced run. The wrapper puts its scratch under it, so a leak
+    or a cleanup is observable here without racing sibling workers' fences."""
+    root = tmp_path / "tmpdir"
+    root.mkdir()
+    return root
+
+
+# Every variable that can point git at a repository other than the one a command names: the
+# repository-redirect names, plus every command-scope ``GIT_CONFIG_*`` transport (``-c`` payloads
+# and ``GIT_CONFIG_COUNT``/``KEY_n``/``VALUE_n``, which can inject ``core.bare``/``core.worktree``).
+# The isolated ``GIT_CONFIG_GLOBAL``/``GIT_CONFIG_SYSTEM`` files are kept. An unfenced outer run
+# started by git (a hook in a linked worktree exports an absolute ``GIT_DIR``) would otherwise
+# aim this kit's own git setup at the caller's repository: the bh-njdxk signature.
+#
+# Copied from ``tests/harness/world.py`` (``_GIT_REPOSITORY_ENV``, ``_is_git_repository_env``),
+# not imported: ``harness.world`` is the integration harness (``beadhive.host``,
+# ``beadhive.run``, the dolt root seeder), and this kit's import closure stays at
+# ``harness.isolation_probe``. Keep the two sets in step.
+_GIT_REPOSITORY_ENV = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_DIR",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_INTERNAL_SUPER_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_QUARANTINE_PATH",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_WORK_TREE",
+    }
+)
+
+
+def _is_git_repository_env(key: str) -> bool:
+    return key in _GIT_REPOSITORY_ENV or (
+        key.startswith("GIT_CONFIG_") and key not in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"}
+    )
+
+
+def _without_git_redirects(base: Mapping[str, str]) -> dict[str, str]:
+    return {key: value for key, value in base.items() if not _is_git_repository_env(key)}
+
+
+def _env(adapter: IsolationAdapter, tmpdir: Path, **extra: str) -> dict[str, str]:
+    env = adapter.fenced_env(_without_git_redirects(os.environ))
+    env.pop("BH_TEST_REPORT_DIR", None)
+    env["TMPDIR"] = str(tmpdir)
+    env.update(extra)
+    return env
+
+
+def _mount(facts: dict, target: Path | str) -> list[str] | None:
+    """The top mount at *target* as the probe saw it: [target, fstype, options]."""
+    found = [m for m in facts.get("mounts", []) if m[0] == str(target)]
+    return found[-1] if found else None
+
+
+def _checkout(tmp_path: Path, name: str = "checkout") -> Path:
+    checkout = tmp_path / name
+    checkout.mkdir()
+    (checkout / "seed.txt").write_text("seed\n")
+    return checkout
+
+
+def _git(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
+    """Host-side git for a fixture repository under ``tmp_path``. It runs in *cwd* with the
+    caller's repository redirects scrubbed, so it can only ever touch the repository at *cwd*."""
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=isolation-kit",
+            "-c",
+            "user.email=isolation-kit@test.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+            *argv,
+        ],
+        cwd=cwd,
+        env=_without_git_redirects(os.environ),
+        capture_output=True,
+        text=True,
+        timeout=HANG_GUARD_SECONDS,
+        check=True,
+    )
+
+
+def _g3_checkout(tmp_path: Path) -> Path:
+    """G3's fixture: a fresh repository with ``.beads`` state."""
+    checkout = _checkout(tmp_path)
+    _git(checkout, "init", "-q")
+    (checkout / ".beads").mkdir()
+    (checkout / ".beads" / "metadata.json").write_text("{}")
+    return checkout
+
+
+def _g4_linked_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """G4's fixture: a repository with one commit and a linked worktree of it."""
+    main = _checkout(tmp_path, "main")
+    _git(main, "init", "-q")
+    _git(main, "add", "seed.txt")
+    _git(main, "commit", "-qm", "chore: seed")
+    worktree = tmp_path / "linked"
+    _git(main, "worktree", "add", "-q", "--detach", str(worktree))
+    return main, worktree
+
+
+def _token(gid: str) -> str:
+    return f"bh-isokit-{gid}-{uuid.uuid4().hex}"
+
+
+# ---- the kit is complete ----------------------------------------------------------------------
+
+
+def test_every_guarantee_maps_to_a_named_kit_test():
+    """Acceptance row 1: each of G1-G21 maps to at least one named test in this module."""
+    assert set(KIT) == set(CAPABILITIES) == {f"G{n}" for n in range(1, 22)}
+    module = sys.modules[__name__]
+    for gid, names in KIT.items():
+        assert names, f"{gid} maps to no test"
+        for name in names:
+            assert callable(getattr(module, name, None)), f"{gid} names a missing test {name}"
+    kit_tests = {n for n in dir(module) if n.startswith("test_g") and n[6].isdigit()}
+    mapped = {name for names in KIT.values() for name in names}
+    assert kit_tests == mapped, f"guarantee tests not in KIT: {sorted(kit_tests - mapped)}"
+
+
+def test_capability_names_are_unique_and_adapters_advertise_only_registered_ones():
+    assert len(set(CAPABILITIES.values())) == len(CAPABILITIES)
+    registered = set(CAPABILITIES.values())
+    for adapter in ADAPTERS.values():
+        assert adapter.capabilities() <= registered, adapter.name
+
+
+def test_unknown_guarantee_and_adapter_fail_closed_with_named_errors():
+    with pytest.raises(UnknownGuarantee):
+        require(HermeticShAdapter(), "G99")
+    with pytest.raises(UnknownIsolationAdapter):
+        adapter_named("no-such-runtime")
+    with pytest.raises(ValueError):
+        HermeticShAdapter().degraded_env("no-such-mode", {}, Path("."))
+
+
+def test_hermetic_sh_claims_the_fence_exactly_when_bwrap_is_on_its_path(tmp_path):
+    adapter = HermeticShAdapter()
+    no_bwrap = adapter.degraded_env("missing-runtime", os.environ, tmp_path)
+    unfenced = adapter.capabilities(no_bwrap)
+
+    assert unfenced == {CAPABILITIES[g] for g in ("G16", "G18", "G19")}
+    assert "bwrap is not on PATH" in adapter.unavailable_reason(no_bwrap)
+    if shutil.which("bwrap") is not None:
+        assert adapter.capabilities() == set(CAPABILITIES.values())
+
+
+# ---- the kit's own host-side git never reaches the caller's repository --------------------------
+
+
+def _repo_state(repo: Path) -> dict[str, object]:
+    """Everything a stray ``init``/``add``/``commit``/``worktree add`` would change. Read with an
+    explicit ``--git-dir`` and a scrubbed environment, independent of ``_git``."""
+    git_dir = repo / ".git"
+    log = subprocess.run(
+        ["git", "--git-dir", str(git_dir), "log", "--all", "--format=%H %s"],
+        cwd=repo,
+        env=_without_git_redirects(os.environ),
+        capture_output=True,
+        text=True,
+        timeout=HANG_GUARD_SECONDS,
+        check=True,
+    )
+    worktrees = git_dir / "worktrees"
+    return {
+        "config": (git_dir / "config").read_bytes(),
+        "HEAD": (git_dir / "HEAD").read_bytes(),
+        "index": (git_dir / "index").read_bytes(),
+        "log": log.stdout,
+        "worktrees": sorted(p.name for p in worktrees.iterdir()) if worktrees.exists() else [],
+    }
+
+
+@pytest.mark.parametrize("caller", ["repository-redirect", "command-config"])
+def test_kit_git_setup_never_touches_the_callers_repository(tmp_path, monkeypatch, caller):
+    """r1 blocker of bh-0c4pvq. An unfenced outer run started by git (a hook in a linked
+    worktree) exports ``GIT_DIR`` and friends, or a ``-c`` payload. The G3/G4 fixture setup
+    must still build its own repositories under ``tmp_path`` and leave the caller's alone. The
+    victim here is a throwaway repository under ``tmp_path``, never a real one."""
+    victim = _checkout(tmp_path, "victim")
+    _git(victim, "init", "-q")
+    _git(victim, "add", "seed.txt")
+    _git(victim, "commit", "-qm", "chore: victim")
+    # A caller's checkout is rarely clean. A dirty file makes a stray add/commit visible.
+    (victim / "seed.txt").write_text("victim-dirty\n")
+    before = _repo_state(victim)
+    victim_git = victim / ".git"
+    if caller == "repository-redirect":
+        monkeypatch.setenv("GIT_DIR", str(victim_git))
+        monkeypatch.setenv("GIT_INDEX_FILE", str(victim_git / "index"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(victim))
+        monkeypatch.setenv("GIT_COMMON_DIR", str(victim_git))
+    else:
+        # Both command-scope transports, each with a key the setup would observably obey.
+        # (git 2.55 ignores a command-scope core.bare/core.worktree during repository setup.)
+        hooks = tmp_path / "caller-hooks"
+        hooks.mkdir()
+        hook = hooks / "post-commit"
+        hook.write_text(f"#!/bin/sh\necho ran >> '{tmp_path / 'caller-hook-ran'}'\n")
+        hook.chmod(0o755)
+        template = tmp_path / "caller-template"
+        template.mkdir()
+        (template / "caller-template-marker").write_text("caller\n")
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(hooks))
+        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'init.templateDir'='{template}'")
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+
+    setup_error = None
+    try:
+        checkout = _g3_checkout(fixtures)
+        main, worktree = _g4_linked_worktree(fixtures)
+    except subprocess.CalledProcessError as exc:
+        setup_error = exc
+
+    assert _repo_state(victim) == before, "the kit's git setup wrote to the caller's repository"
+    assert setup_error is None, f"the kit's git setup failed: {setup_error.stderr}"
+    assert not (tmp_path / "caller-hook-ran").exists(), "the caller's -c core.hooksPath ran"
+    for repo in (checkout, main):
+        config = (repo / ".git" / "config").read_text()
+        assert "bare = false" in config, f"{repo} was not initialised as its own work tree"
+        assert not (repo / ".git" / "caller-template-marker").exists(), "caller's template used"
+    assert (worktree / "seed.txt").read_text() == "seed\n"
+    assert _repo_state(main)["worktrees"] == [worktree.name]
+    assert "chore: seed" in str(_repo_state(main)["log"])
+
+
+def test_kit_env_drops_the_callers_git_redirects(tmp_path, monkeypatch):
+    """Fenced runs get the same scrub (r1 nit 1): the wrapper must bind the checkout's own
+    common dir, and G4's toplevel probe must see the linked worktree, not the caller."""
+    redirects = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]
+    command_config = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0"]
+    kept = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]
+    for name in redirects + command_config + kept:
+        monkeypatch.setenv(name, str(tmp_path / name))
+
+    env = _env(HermeticShAdapter(), tmp_path)
+
+    assert not set(redirects + command_config) & set(env)
+    assert set(kept) <= set(env)
+
+
+# ---- filesystem -------------------------------------------------------------------------------
+
+
+def test_g1_host_root_is_read_only(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G1")
+    outside = tmp_path / "outside-the-fence"
+    outside.mkdir()
+    marker = outside / "marker"
+
+    run = run_probe(adapter, "facts", "--write", str(marker), env=_env(adapter, tmpdir_root))
+
+    assert run.returncode == 0, run.stderr
+    root = _mount(run.facts, "/")
+    assert root is not None and root[2].split(",")[0] == "ro", f"/ is mounted {root}"
+    assert run.facts["writes"][str(marker)] != "ok", "a host path outside the fence took a write"
+    assert not marker.exists(), "a fenced write reached the host filesystem"
+
+
+def test_g2_checkout_is_writable(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G2")
+    checkout = _checkout(tmp_path)
+    target = checkout / "written-inside.txt"
+
+    run = run_probe(
+        adapter, "facts", "--write", str(target), env=_env(adapter, tmpdir_root), checkout=checkout
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert run.facts["writes"][str(target)] == "ok"
+    assert target.read_text() == "isolation-probe\n", "the checkout write did not reach the host"
+
+
+def test_g3_checkout_git_and_beads_state_is_read_only(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G3")
+    checkout = _g3_checkout(tmp_path)
+    protected = [
+        checkout / ".git" / "config",
+        checkout / ".git" / "HEAD",
+        checkout / ".git" / "hooks" / "pre-push",
+        checkout / ".beads" / "metadata.json",
+    ]
+    before = {path: path.read_bytes() for path in protected if path.exists()}
+
+    args = [arg for path in protected for arg in ("--write", str(path))]
+    run = run_probe(adapter, "facts", *args, env=_env(adapter, tmpdir_root), checkout=checkout)
+
+    assert run.returncode == 0, run.stderr
+    for path in protected:
+        assert run.facts["writes"][str(path)] == "EROFS", f"{path} was writable inside the fence"
+    assert {path: path.read_bytes() for path in protected if path.exists()} == before
+    assert not (checkout / ".git" / "hooks" / "pre-push").exists(), "a hook was planted"
+
+
+def test_g4_linked_worktree_common_dir_is_bound_read_only(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G4")
+    main, worktree = _g4_linked_worktree(tmp_path)
+    common_marker = main / ".git" / "isolation-probe"
+
+    run = run_probe(
+        adapter,
+        "facts",
+        "--git-toplevel",
+        str(worktree),
+        "--write",
+        str(common_marker),
+        env=_env(adapter, tmpdir_root),
+        checkout=worktree,
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert Path(run.facts["git_toplevel"]).resolve() == worktree.resolve(), (
+        f"git is broken in a linked worktree inside the fence: {run.facts['git_toplevel']}"
+    )
+    assert run.facts["writes"][str(common_marker)] == "EROFS"
+    assert not common_marker.exists()
+
+
+def test_g5_home_is_a_fresh_tmpfs(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G5")
+    home = tmp_path / "home"
+    (home / ".beads").mkdir(parents=True)
+    (home / ".gitconfig").write_text("[user]\n\tname = planted\n")
+    planted = [home / ".beads", home / ".gitconfig"]
+    written = home / "written-inside"
+
+    args = [arg for path in planted for arg in ("--exists", str(path))]
+    run = run_probe(
+        adapter,
+        "facts",
+        *args,
+        "--write",
+        str(written),
+        env=_env(adapter, tmpdir_root, HOME=str(home)),
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert run.facts["env"]["HOME"] == str(home)
+    mount = _mount(run.facts, home)
+    assert mount is not None and mount[1] == "tmpfs", f"HOME is mounted {mount}"
+    assert not any(run.facts["exists"].values()), f"host HOME state is visible: {run.facts}"
+    assert run.facts["writes"][str(written)] == "ok", "the fresh HOME is not writable"
+    assert not written.exists(), "a write to the fenced HOME reached the host HOME"
+
+
+def test_g6_toolchain_is_rebound_read_only(adapter, tmp_path, tmpdir_root):
+    """Each toolchain directory the wrapper re-binds is visible read-only after the tmpfs HOME
+    that hid it. ``~/.local/share/beadhive`` is not one of them and stays hidden."""
+    require(adapter, "G6")
+    home = tmp_path / "home"
+    toolchain = [
+        ".local/bin",
+        ".local/lib",
+        ".local/share/mise",
+        ".local/share/uv/python",
+        ".nix-profile",
+        ".rustup",
+        ".cargo/bin",
+    ]
+    for rel in toolchain:
+        (home / rel).mkdir(parents=True)
+        (home / rel / "marker").write_text("toolchain\n")
+    tool = home / ".local/bin/bh-isolate-tool"
+    tool.write_text("#!/bin/sh\necho toolchain-visible\n")
+    tool.chmod(0o755)
+    hidden = home / ".local/share/beadhive"
+    hidden.mkdir(parents=True)
+
+    args = []
+    for rel in toolchain:
+        args += ["--exists", str(home / rel / "marker"), "--write", str(home / rel / "probe")]
+    env = _env(adapter, tmpdir_root, HOME=str(home))
+    env.pop("RUSTUP_HOME", None)
+    env.pop("CARGO_HOME", None)
+    run = run_probe(adapter, "facts", *args, "--exists", str(hidden), "--run", str(tool), env=env)
+
+    assert run.returncode == 0, run.stderr
+    for rel in toolchain:
+        assert run.facts["exists"][str(home / rel / "marker")], f"~/{rel} is not re-bound"
+        assert run.facts["writes"][str(home / rel / "probe")] == "EROFS", f"~/{rel} is writable"
+    assert run.facts["run"][str(tool)] == {"returncode": 0, "stdout": "toolchain-visible"}
+    assert not run.facts["exists"][str(hidden)], "~/.local/share/beadhive leaked into the fence"
+
+
+def test_g7_uv_cache_is_bound_writable(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G7")
+    home = tmp_path / "home"
+    cache = home / ".cache" / "uv"
+    cache.mkdir(parents=True)
+    target = cache / "written-inside"
+
+    run = run_probe(
+        adapter, "facts", "--write", str(target), env=_env(adapter, tmpdir_root, HOME=str(home))
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert run.facts["writes"][str(target)] == "ok"
+    assert target.exists(), "the uv cache write did not reach the host cache"
+
+
+def test_g8_tmp_is_a_private_tmpfs(adapter, tmpdir_root):
+    require(adapter, "G8")
+    marker = Path("/tmp") / _token("G8")
+    try:
+        run = run_probe(
+            adapter,
+            "facts",
+            "--write",
+            str(marker),
+            "--stat",
+            "/tmp",
+            env=_env(adapter, tmpdir_root),
+        )
+
+        assert run.returncode == 0, run.stderr
+        mount = _mount(run.facts, "/tmp")
+        assert mount is not None and mount[1] == "tmpfs", f"/tmp is mounted {mount}"
+        assert mount[2].split(",")[0] == "rw", f"the private /tmp is not writable: {mount}"
+        assert run.facts["writes"][str(marker)] == "ok"
+        assert run.facts["stat_dev"]["/tmp"] != os.stat("/tmp").st_dev, "/tmp is the host's"
+        assert not marker.exists(), "a write to the fenced /tmp reached the host /tmp"
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def test_g9_tmpdir_is_private_scratch_under_the_callers_tmpdir(adapter, tmpdir_root):
+    require(adapter, "G9")
+
+    run = run_probe(adapter, "facts", "--write-in", "TMPDIR", env=_env(adapter, tmpdir_root))
+
+    assert run.returncode == 0, run.stderr
+    scratch = Path(run.facts["env"]["TMPDIR"])
+    assert scratch.parent == tmpdir_root and scratch.match(adapter.scratch_glob), scratch
+    assert run.facts["writes"]["$TMPDIR"] == "ok", "the scratch TMPDIR is not writable"
+    assert scratch_dirs(adapter, tmpdir_root) == [], "the scratch outlived the run"
+
+
+def test_g9_xdg_runtime_dir_is_private_writable_scratch(adapter, tmp_path, tmpdir_root):
+    """`just` prefers XDG_RUNTIME_DIR over TMPDIR for shebang recipes, and the host's
+    /run/user is read-only inside the fence, so it must point into the private scratch."""
+    require(adapter, "G9")
+    host_xdg = tmp_path / "host-xdg"
+    host_xdg.mkdir()
+    env = _env(adapter, tmpdir_root, XDG_RUNTIME_DIR=str(host_xdg))
+
+    run = run_probe(adapter, "facts", "--write-in", "XDG_RUNTIME_DIR", env=env)
+
+    assert run.returncode == 0, run.stderr
+    inner = Path(run.facts["env"]["XDG_RUNTIME_DIR"])
+    scratch = Path(run.facts["env"]["TMPDIR"])
+    assert inner != host_xdg, "the host XDG_RUNTIME_DIR leaked into the fence"
+    assert inner == scratch or scratch in inner.parents, f"{inner} is outside the scratch"
+    assert run.facts["writes"]["$XDG_RUNTIME_DIR"] == "ok", "XDG_RUNTIME_DIR is not writable"
+    assert list(host_xdg.iterdir()) == []
+    assert scratch_dirs(adapter, tmpdir_root) == []
+
+
+def test_g10_report_dir_is_bound_writable(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G10")
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    target = reports / "report.xml"
+
+    run = run_probe(
+        adapter,
+        "facts",
+        "--write",
+        str(target),
+        env=_env(adapter, tmpdir_root, BH_TEST_REPORT_DIR=str(reports)),
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert run.facts["writes"][str(target)] == "ok"
+    assert target.exists(), "the report write did not reach the host report dir"
+
+
+# ---- network ----------------------------------------------------------------------------------
+
+
+def test_g11_egress_is_blocked_and_loopback_works(adapter, tmpdir_root):
+    require(adapter, "G11")
+
+    run = run_probe(
+        adapter, "facts", "--egress", "1.1.1.1:443", "--loopback", env=_env(adapter, tmpdir_root)
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert run.facts["egress"] != "connected", "external egress is reachable inside the fence"
+    assert run.facts["loopback"] is True
+    assert run.facts["ns"]["net"] != host_namespaces()["net"]
+
+
+# ---- lifetime ---------------------------------------------------------------------------------
+
+
+def test_g12_a_server_started_inside_dies_when_the_fence_exits(adapter, tmpdir_root):
+    """bh-7wp2y's structural answer, proven rather than claimed. A loopback server starts inside
+    the fence in its own session and ignores INT/TERM/HUP, so only namespace teardown can end it.
+    The fenced command then exits 0 on its own. Once the wrapper has been reaped, the server must
+    already be gone. The check polls its pidfd with a zero timeout, so nothing waits for it to
+    die."""
+    require(adapter, "G12")
+    token = _token("G12")
+    proc = spawn_probe(adapter, "hold", token, env=_env(adapter, tmpdir_root))
+    watch = PidWatch(())
+    try:
+        read_ready(proc)
+        daemon = pids_with_argv(f"{token}-daemon")
+        assert len(daemon) == 1, f"the fenced server is not visible from the host: {daemon}"
+        watch = PidWatch(descendants(proc.pid))
+        assert daemon[0] in watch.fds
+        assert daemon[0] in watch.alive(), "the server died before the fence exited"
+
+        assert proc.stdin is not None
+        proc.stdin.close()
+        rc = proc.wait(timeout=HANG_GUARD_SECONDS)
+
+        assert rc == 0, "the fence did not exit normally"
+        assert watch.alive() == [], "a fenced process outlived the fence's normal exit"
+        assert pids_with_argv(f"{token}-daemon") == []
+    finally:
+        watch.kill_all()
+        watch.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=HANG_GUARD_SECONDS)
+
+
+def test_g13_sigkill_of_the_wrapper_takes_every_fenced_descendant(adapter, tmpdir_root):
+    """SIGKILL cannot be trapped, so the wrapper's own cleanup never runs. What remains is
+    ``bwrap --die-with-parent``: bwrap's parent is the wrapper shell, so its death sends SIGKILL to
+    bwrap, then to the fence's pid 1, and the PID namespace goes with it. The fenced command and
+    its detached server both ignore INT/TERM/HUP, and the host keeps their stdin open. Nothing
+    but the kill can end them. Death is observed through pidfds opened before the kill. The
+    signal is asynchronous, so the wait is bounded, but only as a hang guard."""
+    require(adapter, "G13")
+    token = _token("G13")
+    proc = spawn_probe(adapter, "hold", token, "--ignore-signals", env=_env(adapter, tmpdir_root))
+    watch = PidWatch(())
+    try:
+        read_ready(proc)
+        tree = descendants(proc.pid)
+        daemon = pids_with_argv(f"{token}-daemon")
+        assert len(daemon) == 1 and daemon[0] in tree, (daemon, tree)
+        watch = PidWatch(tree)
+        assert sorted(watch.alive()) == tree, "a fenced process died before the kill"
+
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=HANG_GUARD_SECONDS)
+
+        assert watch.alive(timeout=HANG_GUARD_SECONDS) == [], (
+            "fenced descendants survived SIGKILL of the wrapper"
+        )
+        assert pids_with_argv(f"{token}-daemon") == []
+    finally:
+        watch.kill_all()
+        watch.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=HANG_GUARD_SECONDS)
+
+
+@pytest.mark.parametrize("cancel", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP], ids=str)
+def test_g14_cooperative_signal_tears_down_the_group_and_exits_nonzero(
+    adapter, tmpdir_root, cancel
+):
+    """The fenced command and its detached server ignore the signal, so only the wrapper's group
+    teardown and its SIGKILL fallback can end them. The run must not report success, no
+    descendant may survive, and the scratch tree must be gone (G15's signal half)."""
+    require(adapter, "G14")
+    token = _token("G14")
+    proc = spawn_probe(adapter, "hold", token, "--ignore-signals", env=_env(adapter, tmpdir_root))
+    watch = PidWatch(())
+    try:
+        read_ready(proc)
+        watch = PidWatch(descendants(proc.pid))
+        assert pids_with_argv(f"{token}-daemon")[0] in watch.fds
+
+        proc.send_signal(cancel)
+        rc = proc.wait(timeout=HANG_GUARD_SECONDS)
+
+        assert rc != 0, f"a fenced run interrupted by {cancel.name} exited 0"
+        assert watch.alive(timeout=HANG_GUARD_SECONDS) == [], "a fenced descendant survived"
+        assert scratch_dirs(adapter, tmpdir_root) == [], "the signal path skipped cleanup"
+    finally:
+        watch.kill_all()
+        watch.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=HANG_GUARD_SECONDS)
+
+
+def test_g15_scratch_is_removed_on_every_trappable_exit(adapter, tmpdir_root):
+    require(adapter, "G15")
+    for code in (0, 3):
+        run = run_probe(adapter, "facts", "--exit", str(code), env=_env(adapter, tmpdir_root))
+        assert run.returncode == code, run.stderr
+        assert scratch_dirs(adapter, tmpdir_root) == [], f"scratch leaked after exit {code}"
+
+
+@pytest.mark.parametrize("code", [0, 1, 42])
+def test_g16_exit_code_passes_through(adapter, tmpdir_root, code):
+    require(adapter, "G16")
+
+    run = run_probe(adapter, "facts", "--exit", str(code), env=_env(adapter, tmpdir_root))
+
+    assert run.returncode == code, run.stderr
+    assert run.facts, "the command did not run"
+
+
+# ---- environment ------------------------------------------------------------------------------
+
+
+def test_g17_env_policy_passes_names_drops_fail_fast_and_sets_fence_vars(
+    adapter, tmp_path, tmpdir_root
+):
+    """Names only: the probe never prints a value outside its non-secret list, and this test
+    plants a dummy rather than relying on anything real in the environment."""
+    require(adapter, "G17")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _env(
+        adapter,
+        tmpdir_root,
+        HOME=str(home),
+        BH_VALIDATION_FAIL_FAST="1",
+        **{PLANTED_SECRET: "dummy-not-a-secret"},
+    )
+
+    run = run_probe(adapter, "facts", env=env)
+
+    assert run.returncode == 0, run.stderr
+    names = set(run.facts["env_names"])
+    assert PLANTED_SECRET in names, "a BH_* variable did not pass through"
+    assert "BH_VALIDATION_FAIL_FAST" not in names, "the caller's fail-fast opt-in leaked in"
+    marker, value = adapter.fence_marker
+    assert run.facts["env"].get(marker) == value
+    assert run.facts["env"]["HOME"] == str(home)
+    assert Path(run.facts["env"]["TMPDIR"]).parent == tmpdir_root
+    assert "XDG_RUNTIME_DIR" in run.facts["env"]
+    assert "dummy-not-a-secret" not in run.stdout + run.stderr
+
+
+def _assert_ran_unfenced(adapter: IsolationAdapter, run, marker: Path, code: int) -> None:
+    assert run.returncode == code, run.stderr
+    assert run.facts["writes"][str(marker)] == "ok" and marker.exists(), (
+        "the command did not run with the host filesystem writable"
+    )
+    assert adapter.fence_marker[0] not in run.facts["env_names"]
+    assert "BH_VALIDATION_FAIL_FAST" not in run.facts["env_names"]
+
+
+def test_g18_opt_out_runs_unfenced_with_a_loud_warning(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G18")
+    marker = tmp_path / "outside-the-fence"
+    env = adapter.degraded_env(
+        "opt-out", _env(adapter, tmpdir_root, BH_VALIDATION_FAIL_FAST="1"), tmp_path
+    )
+
+    run = run_probe(adapter, "facts", "--write", str(marker), "--exit", "7", env=env)
+
+    for needle in adapter.warnings["opt-out"]:
+        assert needle in run.stderr, f"no loud warning ({needle!r}) on the opt-out path"
+    _assert_ran_unfenced(adapter, run, marker, 7)
+
+
+def test_g19_missing_bwrap_runs_unfenced_with_a_loud_warning(adapter, tmp_path, tmpdir_root):
+    """macOS has no bubblewrap. Simulated here with a PATH that holds only ``bash`` and
+    ``dirname``, so the test runs on every host, the factory included."""
+    require(adapter, "G19")
+    marker = tmp_path / "outside-the-fence"
+    env = adapter.degraded_env(
+        "missing-runtime", _env(adapter, tmpdir_root, BH_VALIDATION_FAIL_FAST="1"), tmp_path
+    )
+
+    run = run_probe(adapter, "facts", "--write", str(marker), "--exit", "7", env=env)
+
+    for needle in adapter.warnings["missing-runtime"]:
+        assert needle in run.stderr, f"no loud warning ({needle!r}) without the runtime"
+    _assert_ran_unfenced(adapter, run, marker, 7)
+    assert scratch_dirs(adapter, tmpdir_root) == []
+
+
+def test_g20_checkout_comes_from_the_script_location_not_cwd(adapter, tmp_path, tmpdir_root):
+    require(adapter, "G20")
+    checkout = _checkout(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    run = run_probe(
+        adapter,
+        "facts",
+        env=_env(adapter, tmpdir_root),
+        checkout=checkout,
+        cwd=elsewhere,
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert Path(run.facts["cwd"]).resolve() == checkout.resolve()
+
+
+# ---- namespaces -------------------------------------------------------------------------------
+
+
+def test_g21_fresh_dev_proc_and_namespaces(adapter, tmpdir_root):
+    """A fresh /dev with only the minimal nodes. A fresh /proc whose pid 1 belongs to the fence
+    and in which a host process is invisible. Every namespace --unshare-all claims differs from
+    the host's."""
+    require(adapter, "G21")
+    token = _token("G21")
+    sentinel = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.buffer.read()", token],
+        stdin=subprocess.PIPE,
+    )
+    try:
+        assert pids_with_argv(token) == [sentinel.pid], "the host sentinel is not visible"
+        run = run_probe(
+            adapter, "facts", "--token", token, "--stat", "/dev", env=_env(adapter, tmpdir_root)
+        )
+    finally:
+        assert sentinel.stdin is not None
+        sentinel.stdin.close()
+        sentinel.wait(timeout=HANG_GUARD_SECONDS)
+
+    assert run.returncode == 0, run.stderr
+    facts = run.facts
+    dev = set(facts["dev"])
+    assert dev <= MINIMAL_DEV, f"host device nodes leaked into /dev: {sorted(dev - MINIMAL_DEV)}"
+    assert {"null", "zero", "urandom"} <= dev
+    assert facts["stat_dev"]["/dev"] != os.stat("/dev").st_dev, "/dev is the host's"
+
+    host = host_namespaces()
+    for name in ISOLATED_NAMESPACES:
+        assert facts["ns"][name] != host[name], f"the {name} namespace is shared with the host"
+    assert facts["proc1_ns"]["pid"] == facts["ns"]["pid"], "pid 1 is not the fence's own"
+    assert facts["token_pids"][token] == [], "a host process is visible in the fenced /proc"
