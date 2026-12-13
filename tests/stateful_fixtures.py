@@ -28,6 +28,7 @@ import pytest
 
 from harness import duration_order
 from harness.dolt_root import seed_dolt_root
+from harness.isolation_port import isolation
 
 if TYPE_CHECKING:
     from harness.world import World
@@ -58,7 +59,7 @@ def _operator_roots() -> tuple[Path, ...]:
     only the Beadhive homes beneath it are claimed there."""
     env = os.environ
     roots = [Path(os.path.expanduser("~/.beadhive")), Path(os.path.expanduser("~/.ws"))]
-    if env.get("BH_HERMETIC_FENCE") != "1" and env.get("HOME"):
+    if not isolation.inside_fence(env) and env.get("HOME"):
         roots.append(Path(env["HOME"]))
     for name in (
         "BH_HOME",
@@ -77,6 +78,20 @@ def _operator_roots() -> tuple[Path, ...]:
 
 
 _OPERATOR_ROOTS = _operator_roots()
+
+
+def _shared_uv_cache_dir(env: dict[str, str] | None = None) -> str:
+    """The uv cache this run resolved before any per-test HOME redirect.
+
+    ``UV_CACHE_DIR`` as the fence (or the caller) set it; otherwise uv's own default from the
+    environment as it stands now: ``$XDG_CACHE_HOME/uv``, else ``$HOME/.cache/uv``.
+    """
+    env = os.environ if env is None else env
+    if env.get("UV_CACHE_DIR"):
+        return env["UV_CACHE_DIR"]
+    xdg = env.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else Path(env.get("HOME") or os.path.expanduser("~")) / ".cache"
+    return str(base / "uv")
 
 
 class _RealHomeGuard:
@@ -419,11 +434,13 @@ def _sandbox_bh_home(tmp_path_factory, monkeypatch):
     # `bd` loads its own global config from HOME (and XDG_CONFIG_HOME), independently of
     # Beadhive's BH_HOME. Keep a developer's global Beads configuration from changing fixture
     # behavior, particularly embedded-vs-shared-server initialization.
-    # The outer bubblewrap fence already replaces HOME with its own tmpfs mount. Preserve that
-    # mount (and the UV cache it explicitly rebinds) when fenced; direct pytest runs need the
-    # per-test HOME because they have no process-level isolation.
-    if os.environ.get("BH_HERMETIC_FENCE") != "1":
-        monkeypatch.setenv("HOME", str(home))
+    # Always a per-test HOME, fenced or not (bh-1e1b9k). The fence's own HOME is ONE tmpfs shared
+    # by every xdist worker, so relying on it let workers race on one ~/.dolt (bh-m3bp1q). The
+    # fresh HOME would also hide uv's default cache (it lives under HOME), so pin UV_CACHE_DIR to
+    # whatever the run resolved BEFORE the redirect: the fence's rebound cache when it set one,
+    # otherwise the account's shared cache. uv then never re-downloads into an empty cache.
+    monkeypatch.setenv("UV_CACHE_DIR", _shared_uv_cache_dir())
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     # Same reasoning for the in-image component manifest: running the suite INSIDE a Beadhive
     # image must not change what `bh setup check` does under test. Point it at a path that does
