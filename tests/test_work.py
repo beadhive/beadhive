@@ -437,8 +437,8 @@ class _NoFindingsBuildVerifier:
 def fake_build_verifier(monkeypatch):
     """Inject a fake ``BuildVerifierProvider`` at the doctor's build-verify seam (bh-um0rg).
 
-    ``doctor._data_build_verify`` keys on ``Path.cwd()``: from the repository root it finds
-    ``pants.toml`` and runs the real Pants verifier (~13 s per ``doctor_payload``), which is
+    ``doctor._data_build_verify`` keys on ``Path.cwd()``; a real verifier (once ~13 s per
+    ``doctor_payload``) is
     incidental to every doctor test that is not about build verification. Plugin discovery stays
     real; only the provider the discovered owner resolves to is replaced, through the existing
     ``providers=`` parameter of ``collect_build_verify_diagnostics``.
@@ -447,7 +447,7 @@ def fake_build_verifier(monkeypatch):
     from beadhive.bootstrap import build_verify
 
     fake = build_verify.BuildVerifierProvider(
-        "pants", lambda _selectors: _NoFindingsBuildVerifier()
+        "turbo", lambda _selectors: _NoFindingsBuildVerifier()
     )
     real = doctor.collect_build_verify_diagnostics
 

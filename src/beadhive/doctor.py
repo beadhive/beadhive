@@ -58,8 +58,8 @@ from . import (
     worktree,
 )
 from . import fleet_roster as hosts
-from .bootstrap.build_verify import collect_build_verify_diagnostics
-from .bootstrap.pants_deprecation import build_verify_skip_reason, pants_deprecation_warnings
+from .bootstrap.build_verify import BUILD_VERIFY_NONE_BOUND, collect_build_verify_diagnostics
+from .bootstrap.removed_impact_backends import removed_backend_warnings
 from .config_work_settings import attest_config
 from .identity import workspace_mode, workspace_root
 from .kernel.plugins import DiagnosticSeverity
@@ -2977,16 +2977,15 @@ def _disabled_attest_key_warnings(cfg, hives) -> list[str]:
     return warnings
 
 
-def _pants_deprecation_doctor_warnings(cfg, hives) -> list[str]:
-    """Pants deprecation notices per hive (global policy when no hive), env named once."""
+def _removed_backend_doctor_warnings(cfg, hives) -> list[str]:
+    """Removed-backend notices per hive (global policy when no hive)."""
     targets = list(hives) or [None]
     warnings: list[str] = []
-    for index, entry in enumerate(targets):
+    for entry in targets:
         label = f"hive '{entry.get('prefix', '?')}'" if entry is not None else "global work policy"
-        env = os.environ if index == 0 else None  # the process env is hive-independent
         warnings += [
             f"{label}: {message}"
-            for message in pants_deprecation_warnings(config.attest_config(cfg, entry), cfg, env)
+            for message in removed_backend_warnings(config.attest_config(cfg, entry), cfg)
         ]
     return warnings
 
@@ -3018,7 +3017,7 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
         for v in config.literal_violations(cfg)
     ]
     warns += _disabled_attest_key_warnings(cfg, hives)
-    warns += _pants_deprecation_doctor_warnings(cfg, hives)
+    warns += _removed_backend_doctor_warnings(cfg, hives)
     # BH_HQ_AUTHORITY_ENFORCE=false: UNSUPPORTED dev-only per-host switch (bh-6pqul).
     from . import hq_authority_enforce
 
@@ -3956,14 +3955,16 @@ def _data_build_verify(cfg) -> list[dict]:
     root = Path.cwd()
     entry = registry.current_hive(cfg)
     attest = attest_config(cfg, entry)
-    reason = build_verify_skip_reason(root, attest)
-    if reason is not None:  # explicit, never a silent return (a deleted pants.toml stays visible)
+    diagnostics = collect_build_verify_diagnostics(
+        str(root), attest, plugin_kernel=cfg.get("plugin_kernel")
+    )
+    if not diagnostics:  # explicit, never a silent return
         return [
             {
                 "code": "skipped",
                 "severity": DiagnosticSeverity.INFO.value,
                 "plugin_id": "build-verify",
-                "detail": reason,
+                "detail": BUILD_VERIFY_NONE_BOUND,
             }
         ]
     return [
@@ -3973,9 +3974,7 @@ def _data_build_verify(cfg) -> list[dict]:
             "plugin_id": diagnostic.plugin_id,
             "detail": diagnostic.detail,
         }
-        for diagnostic in collect_build_verify_diagnostics(
-            str(root), attest, plugin_kernel=cfg.get("plugin_kernel")
-        )
+        for diagnostic in diagnostics
     ]
 
 

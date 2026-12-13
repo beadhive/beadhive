@@ -1,5 +1,11 @@
 # ADR: The external-intake module, its consumer port, the outbox and the report dimensions
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 - **Status:** Accepted (verdict **GO**), effective when `bh-sa91g` merges
 - **Date:** 2026-10-25
 - **Decision owner:** Beadhive maintainers

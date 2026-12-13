@@ -48,7 +48,7 @@ def test_pinned_wire_models_and_artifact() -> None:
 
 
 def test_package_imports_do_not_reach_root_or_legacy_implementations() -> None:
-    forbidden = {"beadhive", "beadhive_pants", "bd", "dolt", "tests"}
+    forbidden = {"beadhive", "bd", "dolt", "tests"}
     for file in (PACKAGE / "src").rglob("*.py"):
         tree = ast.parse(file.read_text())
         for node in ast.walk(tree):

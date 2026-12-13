@@ -3,9 +3,8 @@
 The authoritative native test commands continue to collect the complete checkout. They include
 `tests/stateful_fixtures.py`, so root `tests/conftest.py` registers the compatibility plugin at
 initial conftest import on the controller and every xdist worker. Selective runners may omit that
-module only for a qualified pure-unit sandbox. The import-time module probe is deliberately
-annotated `pants: no-infer-dep`: build inference must not turn the optional compatibility edge
-back into a dependency of every test.
+module only for a qualified pure-unit sandbox. The import-time module probe is a plain optional
+import, so the compatibility edge never becomes a hard dependency of every test.
 
 This split changes ownership, not native pytest behavior. Unknown consumers and ambiguous dynamic
 fixture use stay on the native validation route.
@@ -37,5 +36,6 @@ A pure-unit target may declare root conftest plus watchdog diagnostics and inten
 `stateful_fixtures.py`. Stateful, harness-dynamic, integration-shaped, and unknown targets include
 the compatibility plugin or use the native/full command. Build configuration, resolver/lock,
 plugin, generated-resource, installed-console-script, and fixture-infrastructure changes also use
-native/full validation. Pants activation and concrete BUILD target edges are owned by the next
-adoption stage; this change only establishes the semantics-preserving source boundary they use.
+native/full validation. Pants (retired, see the [Retire Pants ADR](design/retire-pants-adr.md))
+once consumed this
+boundary; it now only keeps the native and selective runners semantics-preserving.

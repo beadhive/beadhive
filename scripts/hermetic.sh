@@ -307,19 +307,6 @@ if { [ "${CACHE_APPLICATION}" = "uv" ] || [ -z "${CACHE_APPLICATION}" ]; } &&
     args+=(--bind "${HOME}/.cache/uv" "${HOME}/.cache/uv")
 fi
 
-# Same reasoning for Pants (bh-1j3ei.2): `~/.cache/nce` is scie-pants's own bootstrap cache
-# (its downloaded interpreter + the Pants engine venv). It is content-addressed, but NOT
-# read-only safe like the toolchain dirs above — every invocation has pants_loader chmod its
-# cached `sandboxer` binary executable again, so a ro-bind dies with "Read-only file system".
-# `~/.cache/beadhive/pants` is scripts/pants_cache.py's local store/worktree cache and, like
-# uv's, takes its own lock and gets written to on every run, so it needs to stay WRITABLE too.
-# Both are unbound (i.e. still hidden on the tmpfs) unless already populated on the host — a
-# first-ever Pants invocation still needs network to seed them, same as a first-ever `uv sync`
-# needing network to seed ~/.cache/uv.
-[ -e "${HOME}/.cache/nce" ] && args+=(--bind "${HOME}/.cache/nce" "${HOME}/.cache/nce")
-[ -e "${HOME}/.cache/beadhive/pants" ] &&
-    args+=(--bind "${HOME}/.cache/beadhive/pants" "${HOME}/.cache/beadhive/pants")
-
 # NOT `exec`: exec replaces this shell, so the EXIT trap never fires and $SCRATCH — which is
 # TMPDIR inside the fence, i.e. pytest's whole tmp tree of dolt stores and hive clones — is left
 # on the host. Measured before this was fixed: 60 directories, 2.2 GB, one per invocation. That

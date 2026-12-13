@@ -422,7 +422,7 @@ def _manifests() -> list[Path]:
 def test_existing_manifests_stay_valid_under_the_new_manifest_schema() -> None:
     validator = Draft202012Validator(_schema("plugin-manifest-v1.schema.json"))
     manifests = _manifests()
-    assert len(manifests) >= 8
+    assert len(manifests) >= 7  # pants removed (bh-l9c12c)
     for path in manifests:
         validator.validate(json.loads(path.read_text(encoding="utf-8")))
     old = json.loads((WIRE / "v2.38.0" / "conformance.json").read_text(encoding="utf-8"))

@@ -650,7 +650,7 @@ class AttestKeyConfig(_Section):
             "Opaque {backend: selector} map (e.g. a build-graph tag) read only by that impact "
             "backend. A key with no selector for the active backend is invalidated by any "
             "change — give none to a key that reads git metadata. A `pants` selector is "
-            "DEPRECATED (the Pants backend degrades to native-full)."
+            "ignored: the Pants backend was removed (bh-l9c12c)."
         ),
     )
 
@@ -704,7 +704,7 @@ class AttestImpactConfig(_Section):
             "Impact resolver backend. native-full (default) invalidates every key on every "
             "change — today's all-or-nothing gate, byte for byte. Any other name must be a "
             "backend bound on this host; an unavailable one degrades to native-full. "
-            "`pants` is DEPRECATED: it still degrades to native-full; use native-full."
+            "`pants` was REMOVED: it degrades to native-full with a notice; use native-full."
         ),
     )
     timeout_seconds: float = Field(
@@ -4910,7 +4910,7 @@ class PluginsConfig(_QuietSection):
 #: Ids core owns: every built-in namespace above, plus the built-in manifest with none. A
 #: third-party plugin owns none of them, and no per-hive ``plugins`` block may name one.
 RESERVED_PLUGIN_IDS: frozenset[str] = frozenset(
-    {info.alias or name for name, info in PluginsConfig.model_fields.items()} | {"pants"}
+    {info.alias or name for name, info in PluginsConfig.model_fields.items()}
 )
 
 #: Value-free statement of the per-hive key rule, for diagnostics.

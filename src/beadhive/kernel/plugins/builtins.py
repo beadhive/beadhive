@@ -14,7 +14,6 @@ BUILTIN_PLUGIN_IDS = (
     "hitch",
     "observaloop",
     "orca",
-    "pants",
     "repowise",
     "tracker-github",
 )
