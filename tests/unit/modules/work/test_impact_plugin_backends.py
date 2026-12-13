@@ -15,8 +15,13 @@ from beadhive.bootstrap.impact import (
     BUILD_IMPACT_PORT,
     BUILTIN_IMPACT_PROVIDERS,
     ImpactBackendProvider,
+    attest_keys,
     collect_impact_backends,
     impact_resolver,
+)
+from beadhive.bootstrap.removed_impact_backends import (
+    removed_backend_notice,
+    removed_backend_warnings,
 )
 from beadhive.kernel.plugins import (
     BUILD_IMPACT,
@@ -28,7 +33,6 @@ from beadhive.kernel.plugins import (
     ManifestDocument,
     ManifestProvenance,
     PluginDiagnostic,
-    builtin_manifest_documents,
     builtin_manifest_source,
     discover_plugins,
 )
@@ -40,9 +44,8 @@ from beadhive.modules.work.application.impact import (
 )
 from beadhive.modules.work.contracts.impact import ImpactBackend
 from beadhive.modules.work.domain.impact import AttestKey, BackendImpact, ChangedPath
-from beadhive_pants.impact import PantsImpactBackend
 
-KEYS = (AttestKey("unit", "just unit", selectors={"pants": "attest:unit"}),)
+KEYS = (AttestKey("unit", "just unit", selectors={"turbo": "attest:unit"}),)
 
 
 class Trees:
@@ -62,33 +65,36 @@ class FakeBackend:
         return BackendImpact(backend_version=self.version)
 
 
-def _pants_repo(tmp_path: Path) -> Path:
-    (tmp_path / "pants.toml").write_text('[GLOBAL]\npants_version = "2.32.1"\n')
-    return tmp_path
-
-
-def _second_impact_manifest(plugin_id: str = "turbo") -> ManifestDocument:
-    """A second plugin providing ``build.impact``, derived from the built-in Pants manifest."""
-    pants = next(
-        document
-        for document in builtin_manifest_documents()
-        if document.provenance.source_name == "pants.json"
-    )
-    raw = json.loads(pants.payload)
-    raw["plugin_id"] = plugin_id
-    raw["capabilities"]["provides"] = [{"api_version": 1, "id": "build.impact"}]
-    raw["configuration"]["namespace"] = f"plugins.{plugin_id}"
-    raw["security"]["executables"] = []
+def _impact_manifest(plugin_id: str) -> ManifestDocument:
+    """A plugin manifest that provides ``build.impact``; none ships built in."""
+    raw = {
+        "capabilities": {"provides": [{"api_version": 1, "id": "build.impact"}]},
+        "compatibility": {
+            "beadhive": {"maximum_exclusive": "1.0.0", "minimum_inclusive": "0.15.0"},
+            "plugin_kernel": {"maximum_exclusive": "2.0.0", "minimum_inclusive": "1.0.0"},
+        },
+        "configuration": {
+            "legacy_namespaces": [],
+            "namespace": f"plugins.{plugin_id}",
+            "schema_artifact": None,
+        },
+        "lifecycle": {"subscriptions": []},
+        "manifest_version": 1,
+        "plugin_id": plugin_id,
+        "plugin_version": "1.0.0",
+        "presentation": {"cli": []},
+        "security": {"credentials": [], "executables": [], "permissions": []},
+    }
     return ManifestDocument(
         ManifestProvenance("built-in", f"{plugin_id}.json"), json.dumps(raw).encode()
     )
 
 
-def _sources_with_second_provider():
-    return (builtin_manifest_source(), BuiltInManifestSource((_second_impact_manifest(),)))
+def _sources(*plugin_ids: str):
+    return (BuiltInManifestSource(tuple(_impact_manifest(pid) for pid in plugin_ids)),)
 
 
-def _providers(loaded: list[str]):
+def _providers(loaded: list[str], *plugin_ids: str):
     def load(plugin_id: str):
         def build(repo: str):
             loaded.append(plugin_id)
@@ -96,9 +102,8 @@ def _providers(loaded: list[str]):
 
         return build
 
-    return (
-        ImpactBackendProvider("pants", "pants", "", "", load("pants")),
-        ImpactBackendProvider("turbo", "turbo", "", "", load("turbo")),
+    return tuple(
+        ImpactBackendProvider(pid, pid, "", "", load(pid)) for pid in (plugin_ids or ("turbo",))
     )
 
 
@@ -116,7 +121,8 @@ def test_build_capabilities_are_versioned_kernel_declarations():
     assert not isinstance(object(), BuildVerifier)
 
 
-def test_pants_is_the_sole_builtin_build_impact_provider():
+def test_no_builtin_manifest_provides_build_impact_or_build_verify():
+    """The Pants provider was removed (bh-l9c12c): no built-in owns either build capability."""
     result = discover_plugins(
         [builtin_manifest_source()],
         config=None,
@@ -125,68 +131,76 @@ def test_pants_is_the_sole_builtin_build_impact_provider():
     )
 
     assert result.errors == ()
-    assert result.owner_of(BUILD_IMPACT) == "pants"
-    assert result.owner_of(BUILD_VERIFY) == "pants"
-    assert [provider.plugin_id for provider in BUILTIN_IMPACT_PROVIDERS] == ["pants"]
-    assert BUILTIN_IMPACT_PROVIDERS[0].module == "beadhive_pants.impact"
-    assert BUILTIN_IMPACT_PROVIDERS[0].object_name == "PantsImpactBackend"
+    assert result.owner_of(BUILD_IMPACT) is None
+    assert result.owner_of(BUILD_VERIFY) is None
+    assert BUILTIN_IMPACT_PROVIDERS == ()
+    assert collect_impact_backends("/r").backends == {}
 
 
-def test_bootstrap_collects_the_pants_backend_from_its_manifest(tmp_path):
-    collected = collect_impact_backends(str(_pants_repo(tmp_path)))
+def test_bootstrap_collects_the_selected_provider_backend(tmp_path):
+    loaded: list[str] = []
+    collected = collect_impact_backends(
+        str(tmp_path), sources=_sources("turbo"), providers=_providers(loaded)
+    )
 
-    assert list(collected.backends) == ["pants"]
-    assert isinstance(collected.backends["pants"], PantsImpactBackend)
-    assert collected.backends["pants"].version == "2.32.1"
+    assert list(collected.backends) == ["turbo"]
+    assert loaded == ["turbo"]
     assert collected.diagnostics == ()
 
 
 def test_backend_that_cannot_be_built_for_this_checkout_is_not_available(tmp_path):
-    collected = collect_impact_backends(str(tmp_path))  # no pants.toml
+    def unbuildable(repo: str):
+        raise OSError("no build config")
+
+    provider = ImpactBackendProvider("turbo", "turbo", "", "", unbuildable)
+    collected = collect_impact_backends(
+        str(tmp_path), sources=_sources("turbo"), providers=(provider,)
+    )
 
     assert dict(collected.backends) == {}
     reason = (
-        select_resolver("pants", tree_diff=Trees(), backends=collected.backends)
+        select_resolver("turbo", tree_diff=Trees(), backends=collected.backends)
         .resolve("/r", "b", "h", KEYS)
         .fallback_reason
     )
-    assert reason == "pants: backend not available"
+    assert reason == "turbo: backend not available"
 
 
-def test_absent_plugin_package_degrades_with_an_install_hint_not_a_crash(monkeypatch, tmp_path):
-    """``beadhive-pants`` is an optional extra (bh-mxjoy): a checkout that selects the ``pants``
-    manifest but never installed the package must degrade to no backend + an actionable
-    diagnostic, not raise ``ModuleNotFoundError`` out of ``collect_impact_backends``."""
+def test_absent_plugin_package_degrades_with_an_install_hint_not_a_crash(tmp_path):
+    """A provider package is an optional extra (bh-mxjoy): a checkout that selects its manifest
+    but never installed the package must degrade to no backend + an actionable diagnostic, not
+    raise ``ModuleNotFoundError`` out of ``collect_impact_backends``."""
 
-    def missing(name: str):
-        raise ModuleNotFoundError(f"No module named {name!r}", name="beadhive_pants")
+    def missing(repo: str):
+        raise ModuleNotFoundError("No module named 'beadhive_turbo'", name="beadhive_turbo")
 
-    monkeypatch.setattr(bootstrap_impact, "import_module", missing)
-
-    collected = collect_impact_backends(str(_pants_repo(tmp_path)))
+    provider = ImpactBackendProvider("turbo", "turbo", "", "", missing)
+    collected = collect_impact_backends(
+        str(tmp_path), sources=_sources("turbo"), providers=(provider,)
+    )
 
     assert dict(collected.backends) == {}
     (diagnostic,) = collected.diagnostics
     assert diagnostic.code is DiagnosticCode.BUILD_ATTEST_TAGS
     assert diagnostic.severity is DiagnosticSeverity.WARNING
-    assert diagnostic.plugin_id == "pants"
+    assert diagnostic.plugin_id == "turbo"
     assert diagnostic.capability == BUILD_IMPACT
     assert "not installed" in diagnostic.detail
-    assert "beadhive[pants]" in diagnostic.detail
+    assert "beadhive[turbo]" in diagnostic.detail
     reason = (
-        select_resolver("pants", tree_diff=Trees(), backends=collected.backends)
+        select_resolver("turbo", tree_diff=Trees(), backends=collected.backends)
         .resolve("/r", "b", "h", KEYS)
         .fallback_reason
     )
-    assert reason == "pants: backend not available"
+    assert reason == "turbo: backend not available"
 
 
 def test_two_build_impact_providers_without_owner_selection_fail_closed(tmp_path):
     loaded: list[str] = []
     collected = collect_impact_backends(
-        str(_pants_repo(tmp_path)),
-        sources=_sources_with_second_provider(),
-        providers=_providers(loaded),
+        str(tmp_path),
+        sources=_sources("pivot", "turbo"),
+        providers=_providers(loaded, "pivot", "turbo"),
     )
 
     (conflict,) = collected.diagnostics
@@ -195,24 +209,24 @@ def test_two_build_impact_providers_without_owner_selection_fail_closed(tmp_path
     assert conflict.capability == BUILD_IMPACT
     assert conflict.render() == (
         "plugin-kernel[duplicate-capability] severity=error plugin=? "
-        "capability=build.impact@1: multiple providers ['pants', 'turbo']; "
+        "capability=build.impact@1: multiple providers ['pivot', 'turbo']; "
         "configure plugin_kernel.capability_owners.build.impact@1"
     )
     assert dict(collected.backends) == {}
     assert loaded == []  # neither implementation is loaded when ownership is ambiguous
-    receipt = select_resolver("pants", tree_diff=Trees(), backends=collected.backends).resolve(
+    receipt = select_resolver("turbo", tree_diff=Trees(), backends=collected.backends).resolve(
         "/r", "b", "h", KEYS
     )
-    assert receipt.fallback_reason == "pants: backend not available"
+    assert receipt.fallback_reason == "turbo: backend not available"
 
 
 def test_capability_owner_selection_resolves_the_conflict(tmp_path):
     loaded: list[str] = []
     collected = collect_impact_backends(
-        str(_pants_repo(tmp_path)),
+        str(tmp_path),
         plugin_kernel={"capability_owners": {"build.impact@1": "turbo"}},
-        sources=_sources_with_second_provider(),
-        providers=_providers(loaded),
+        sources=_sources("pivot", "turbo"),
+        providers=_providers(loaded, "pivot", "turbo"),
     )
 
     assert collected.diagnostics == ()
@@ -223,8 +237,9 @@ def test_capability_owner_selection_resolves_the_conflict(tmp_path):
 def test_disabled_plugin_provides_no_backend(tmp_path):
     loaded: list[str] = []
     collected = collect_impact_backends(
-        str(_pants_repo(tmp_path)),
-        plugin_kernel={"enabled": {"pants": False}},
+        str(tmp_path),
+        plugin_kernel={"enabled": {"turbo": False}},
+        sources=_sources("turbo"),
         providers=_providers(loaded),
     )
 
@@ -233,18 +248,18 @@ def test_disabled_plugin_provides_no_backend(tmp_path):
 
 
 def test_selected_manifest_without_runtime_binding_provides_no_backend(tmp_path):
-    collected = collect_impact_backends(str(_pants_repo(tmp_path)), providers=())
+    collected = collect_impact_backends(str(tmp_path), sources=_sources("turbo"), providers=())
 
     assert dict(collected.backends) == {}
     assert collected.diagnostics == ()
 
 
-def test_impact_resolver_binds_the_collected_backend(tmp_path):
-    attest = AttestConfig.model_validate({"impact": {"backend": "pants", "timeout_seconds": 7}})
-    resolver = impact_resolver(attest, repo=str(_pants_repo(tmp_path)), tree_diff=Trees())
+def test_impact_resolver_binds_a_provided_backend():
+    attest = AttestConfig.model_validate({"impact": {"backend": "turbo", "timeout_seconds": 7}})
+    resolver = impact_resolver(attest, backends={"turbo": FakeBackend("turbo")}, tree_diff=Trees())
 
     assert isinstance(resolver, FailClosedResolver)
-    assert isinstance(resolver.backend, PantsImpactBackend)
+    assert resolver.backend.name == "turbo"
 
 
 def test_native_full_needs_no_discovery(monkeypatch, tmp_path):
@@ -258,14 +273,14 @@ def test_native_full_needs_no_discovery(monkeypatch, tmp_path):
     )
 
 
-@pytest.mark.parametrize("explicit", [{}, {"pants": FakeBackend("pants")}])
+@pytest.mark.parametrize("explicit", [{}, {"turbo": FakeBackend("turbo")}])
 def test_explicit_backends_are_used_as_given(monkeypatch, tmp_path, explicit):
     monkeypatch.setattr(
         bootstrap_impact,
         "collect_impact_backends",
         lambda *_a, **_k: pytest.fail("explicit backends must not be replaced"),
     )
-    attest = AttestConfig.model_validate({"impact": {"backend": "pants"}})
+    attest = AttestConfig.model_validate({"impact": {"backend": "turbo"}})
 
     resolver = impact_resolver(attest, backends=explicit, repo=str(tmp_path), tree_diff=Trees())
 
@@ -286,5 +301,51 @@ def test_selective_validation_neither_imports_nor_constructs_a_backend():
     names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
     attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
 
-    assert not any("impact_pants" in module for module in imported)
-    assert "PantsImpactBackend" not in names | attributes
+    assert not any(module.startswith("beadhive_") for module in imported)
+    assert not {"PantsImpactBackend", "TurboImpactBackend"} & (names | attributes)
+
+
+PLANTED_PANTS_CONFIG = {
+    "keys": [
+        {"name": "unit", "cmd": "just attest-unit", "selectors": {"pants": "attest:unit"}},
+    ],
+    "impact": {"backend": "pants"},
+}
+
+
+def test_config_still_selecting_pants_names_the_removal_and_falls_back_to_native_full(
+    tmp_path,
+):
+    """Planted dummy config (bh-l9c12c): never a silent drop of the removed backend."""
+    attest = AttestConfig.model_validate(PLANTED_PANTS_CONFIG)
+
+    resolver = impact_resolver(attest, repo=str(tmp_path), tree_diff=Trees())
+    receipt = resolver.resolve("/r", "b", "h", attest_keys(attest))
+
+    assert isinstance(resolver, NativeFullResolver)
+    assert receipt.backend == "native-full"
+    assert "Pants backend and its beadhive-pants plugin were removed" in receipt.fallback_reason
+    assert "falls back to native-full" in receipt.fallback_reason
+    assert receipt.invalidated_keys == ("unit",)  # every key runs: today's full gate
+
+
+def test_removed_backend_notices_cover_backend_selector_and_enabled_plugin():
+    attest = AttestConfig.model_validate(PLANTED_PANTS_CONFIG)
+    cfg = {"plugins": {"pants": {"enabled": True}}, "plugin_kernel": {"enabled": {"pants": True}}}
+
+    warnings = removed_backend_warnings(attest, cfg)
+
+    assert len(warnings) == 3
+    assert "work.attest.impact.backend = 'pants'" in warnings[0]
+    assert "selectors.pants is ignored" in warnings[1]
+    assert all("removed" in warning for warning in warnings)
+    assert removed_backend_warnings(AttestConfig(), {}) == []
+    assert removed_backend_notice("native-full") is None
+
+
+def test_a_bound_backend_named_like_a_removed_one_is_still_honoured():
+    attest = AttestConfig.model_validate({"impact": {"backend": "pants"}})
+
+    resolver = impact_resolver(attest, backends={"pants": FakeBackend("pants")}, tree_diff=Trees())
+
+    assert isinstance(resolver, FailClosedResolver)

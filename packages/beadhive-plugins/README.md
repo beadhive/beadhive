@@ -26,7 +26,7 @@ concrete providers to the contracts here, not part of the contracts themselves.
 
 Root keeps forwarding facades at the old `beadhive.kernel.plugins.contracts`,
 `beadhive.kernel.plugins.binding`, and `beadhive.kernel.lifecycle.contracts` import paths so
-existing plugins and consumers (including `beadhive-pants`) keep working unchanged — every name
+existing plugins and consumers (including `beadhive-gascity`) keep working unchanged — every name
 previously importable from those three modules still resolves to the identical object defined
 here (`docs/MODULES.md` principle 8: compatibility facades are deliberate migration tools).
 Migrating those 11 external consumers onto this package directly is a separate, later bead.

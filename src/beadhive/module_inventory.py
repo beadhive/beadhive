@@ -90,7 +90,6 @@ PACKAGE_IMPACT_KEYS: Mapping[str, str] = {
     "beadhive-bd-cli": "bd-cli",
     "beadhive-hq-storage": "hq-storage",
     "beadhive-hq-storage-dolt": "hq-storage",
-    "beadhive-pants": "root-composition",
     "beadhive-gascity": "root-composition",
     "beadhive-tracker-github": "root-composition",
     "beadhive-beadlog-xtdb": "root-composition",

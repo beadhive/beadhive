@@ -13,9 +13,7 @@ from scripts.check_attest_catalog import (
     native_gate_leaves,
 )
 
-pytestmark = pytest.mark.reads_repo(
-    paths=["justfile", "pyproject.toml", "tests/test_beadhive_pants_artifacts.py"]
-)
+pytestmark = pytest.mark.reads_repo(paths=["justfile", "pyproject.toml"])
 
 ROOT = Path(__file__).parents[1]
 
@@ -151,22 +149,24 @@ def test_every_profile_that_runs_stateful_also_runs_the_structural_gate() -> Non
     assert {"architecture-contracts", "stateful"} <= set(fast_keys(justfile))
 
 
-def test_recursive_pants_artifact_is_excluded_from_every_native_lane() -> None:
+def test_no_pants_recipe_or_package_survives_in_the_native_lanes() -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     native = "\n".join(_recipe_body(justfile, "stateful-native"))
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     assert "not integration and not pants_profile" in native
-    # Executable lines may name the beadhive-pants distribution (a workspace package) and the
-    # pants_profile marker deselection; any other "pants" mention is a surviving Pants recipe.
-    allowed = re.compile(r"beadhive-pants|pants_profile")
+    # Executable lines may name only the pants_profile marker deselection (the marker is kept
+    # registered so existing selection expressions stay valid); any other "pants" mention,
+    # including the removed beadhive-pants distribution, is a surviving Pants recipe.
+    allowed = re.compile(r"pants_profile")
     offenders = [
         line
         for line in justfile.splitlines()
         if not line.lstrip().startswith("#") and "pants" in allowed.sub("", line).lower()
     ]
     assert offenders == []
-    assert "pants_profile: executes the Pants engine" in pyproject
+    assert "pants_profile: retired Pants marker" in pyproject
+    assert "beadhive-pants" not in pyproject
 
 
 def test_structural_gate_is_one_concurrent_pool() -> None:

@@ -17,7 +17,6 @@ SOURCE = Path(__file__).resolve().parents[1] / "src" / "beadhive_worktrees"
 FORBIDDEN = {
     "beadhive",
     "beadhive_core",
-    "beadhive_pants",
     "beadhive_beads_client",
     "bd",
     "dolt",

@@ -41,7 +41,7 @@ from test_work import (  # noqa: F401 — fixtures resolved by name
     hive,
 )
 
-# The build verifier is incidental to these tests; keep the real Pants run out of doctor_payload.
+# The build verifier is incidental to these tests; keep the verifier out of doctor_payload.
 pytestmark = [
     pytest.mark.usefixtures("fake_build_verifier"),
     pytest.mark.reads_host(kinds=["proc", "git-global"]),
