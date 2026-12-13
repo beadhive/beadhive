@@ -52,8 +52,10 @@ from harness.oracle_errors import OracleError
 DEFAULT_SPAWN_SLOTS = 4
 ENV_VAR = "BH_ORACLE_SPAWN_SLOTS"
 SLOT_DIR_NAME = "bh-oracle-spawn-slots"
-#: How long a waiter may queue for a permit before it fails with a named error. Normal contention
-#: clears in seconds; this sits above several worst-case spawns yet below the 600 s pytest-timeout.
+#: How long a waiter may queue for a permit before it fails with a named error. The permit is held
+#: per spawn, not per test, and a spawn is bounded by its 180 s hang guard, so 300 s is one full
+#: hang-guard round plus 120 s margin (not two rounds); it stays below the 600 s pytest-timeout. The
+#: figures are bounds from those guards, not a measurement; raise it via the env var if needed.
 DEFAULT_WAIT_SECONDS = 300.0
 WAIT_ENV_VAR = "BH_ORACLE_SPAWN_WAIT_SECONDS"
 POLL_SECONDS = 0.05
@@ -184,6 +186,17 @@ def _take(
 
 
 def release(handle: IO[str]) -> None:
+    """Drop the permit; the holder note is cleared first (best effort) so it does not outlive it.
+
+    A waiter that reads the permit file between the unlock and its own take may still see the
+    previous holder; the note is only a diagnostic hint.
+    """
+    try:
+        handle.seek(0)
+        handle.truncate()
+        handle.flush()
+    except OSError:
+        pass
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     finally:
