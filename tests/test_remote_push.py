@@ -1,0 +1,360 @@
+"""bh-ggzzgt.4: push the validate ref, verify the wrapper, prune, push-target choke point."""
+
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from beadhive.modules.config.contracts import RemoteValidationConfig
+from beadhive.modules.work.application import remote_push as rp
+from beadhive.modules.work.contracts.remote_backend import RunRef
+from beadhive.modules.work.domain.remote_validation import REQUEST_PATH, parse_request
+
+TOKEN = "ghp_DUMMYTOKENDUMMYTOKEN0123456789"
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+ENV = {
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+
+
+def sh(repo: Path, *args: str, env: dict | None = None) -> str:
+    import os
+
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, **ENV, **(env or {})},
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    sh(work, "init", "-q", "-b", "main")
+    sh(work, "config", "commit.gpgsign", "false")
+    (work / "a.txt").write_text("a\n")
+    sh(work, "add", "a.txt")
+    sh(work, "commit", "-q", "-m", "feat: c")
+    return work
+
+
+@pytest.fixture
+def bare(tmp_path):
+    path = tmp_path / "remote.git"
+    sh(tmp_path, "init", "-q", "--bare", str(path))
+    return path
+
+
+def cfg(**kw) -> RemoteValidationConfig:
+    base = dict(enabled=True, repository="o/r", keys=["unit", "stateful"], shards={"stateful": 4})
+    return RemoteValidationConfig(**{**base, **kw})
+
+
+class Spy:
+    """A runner that records every git call and delegates to the real git (or refuses)."""
+
+    def __init__(self, real=True):
+        self.calls: list[list[str]] = []
+        self.real = real
+
+    def __call__(self, args, *, cwd, env=None, input=None):
+        self.calls.append(list(args))
+        if not self.real:
+            raise AssertionError(f"unexpected git call: {args}")
+        import os
+
+        done = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env={**os.environ, **ENV, **(env or {})},
+            input=input,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return rp.GitResult(done.returncode, done.stdout, done.stderr)
+
+
+def head(repo):
+    return sh(repo, "rev-parse", "HEAD")
+
+
+def push(repo, bare, **kw):
+    return rp.push_validate_ref(
+        kw.pop("config", cfg()),
+        repo=repo,
+        bead="bh-x1",
+        commit=head(repo),
+        requester="dev/t",
+        remote=str(bare),
+        runner=kw.pop("runner", Spy()),
+        clock=lambda: NOW,
+        **kw,
+    )
+
+
+def test_disabled_makes_no_git_call_and_no_network(repo, bare):
+    spy = Spy(real=False)
+    got = rp.push_validate_ref(
+        cfg(enabled=False),
+        repo=repo,
+        bead="bh-x1",
+        commit=head(repo),
+        requester="d",
+        remote=str(bare),
+        runner=spy,
+    )
+    assert got is None and spy.calls == []
+    assert (
+        rp.prune_validate_refs(cfg(enabled=False), repo=repo, runner=spy) == [] and spy.calls == []
+    )
+    assert sh(bare, "for-each-ref") == ""
+
+
+def test_enabled_pushes_exactly_one_wrapper_ref(repo, bare):
+    c = head(repo)
+    ref = push(repo, bare)
+    refs = sh(bare, "for-each-ref", "--format=%(refname) %(objectname)").splitlines()
+    assert refs == [f"refs/heads/validate/bh-x1-{c[:12]} {ref.head_sha}"]
+    assert ref.ref == f"refs/heads/validate/bh-x1-{c[:12]}"
+    w = ref.head_sha
+    assert sh(bare, "rev-list", "--parents", "-n1", w).split() == [w, c]
+    assert (ref.commit, ref.tree, ref.bead, ref.repository) == (
+        c,
+        sh(repo, "rev-parse", "HEAD^{tree}"),
+        "bh-x1",
+        "o/r",
+    )
+    # tree = C's tree + the request file, nothing else
+    assert sh(bare, "diff-tree", "-r", "--name-status", c, w) == f"A\t{REQUEST_PATH}"
+    req = parse_request(json.loads(sh(bare, "show", f"{w}:{REQUEST_PATH}")))
+    assert (req.commit, req.tree, req.bead) == (c, ref.tree, "bh-x1")
+    assert [(k.key, k.shards) for k in req.keys] == [("unit", 1), ("stateful", 4)]
+    # the local branch, index and working tree are untouched
+    assert sh(repo, "status", "--porcelain") == "" and sh(repo, "branch", "--list") == "* main"
+    rp.verify_wrapper(Spy(), repo, ref)
+
+
+def test_repush_reuses_the_same_ref(repo, bare):
+    first = push(repo, bare)
+    second = rp.push_validate_ref(
+        cfg(),
+        repo=repo,
+        bead="bh-x1",
+        commit=head(repo),
+        requester="d",
+        remote=str(bare),
+        runner=Spy(),
+        clock=lambda: NOW + timedelta(seconds=5),
+    )
+    assert first.ref == second.ref and first.head_sha != second.head_sha
+    assert len(sh(bare, "for-each-ref").splitlines()) == 1
+
+
+def test_an_enabled_but_unusable_section_is_refused(repo, bare):
+    spy = Spy(real=False)
+    with pytest.raises(rp.RemotePushError, match="unusable"):
+        push(repo, bare, config=cfg(repository=""), runner=spy)
+    assert spy.calls == []
+
+
+def test_parent_check_refuses_when_the_parent_is_not_c(repo, bare):
+    ref = push(repo, bare)
+    (repo / "b.txt").write_text("b\n")
+    sh(repo, "add", "b.txt")
+    sh(repo, "commit", "-q", "-m", "feat: other")
+    other = head(repo)
+    forged = RunRef(**{**ref.__dict__, "commit": other})
+    with pytest.raises(rp.WrapperMismatch, match="parents"):
+        rp.verify_wrapper(Spy(), repo, forged)
+
+
+def test_parent_check_refuses_two_parents(repo, bare):
+    ref = push(repo, bare)
+    other = sh(repo, "commit-tree", ref.tree, "-m", "x")
+    w2 = sh(
+        repo,
+        "commit-tree",
+        sh(repo, "rev-parse", f"{ref.head_sha}^{{tree}}"),
+        "-p",
+        ref.commit,
+        "-p",
+        other,
+        "-m",
+        "w",
+    )
+    with pytest.raises(rp.WrapperMismatch, match="parents"):
+        rp.verify_wrapper(Spy(), repo, RunRef(**{**ref.__dict__, "head_sha": w2}))
+
+
+def test_verify_refuses_a_wrapper_that_changes_more_than_the_request_file(repo, bare):
+    ref = push(repo, bare)
+    idx = {"GIT_INDEX_FILE": str(repo / ".git" / "evil-index")}
+    sh(repo, "read-tree", ref.head_sha, env=idx)
+    evil_blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+        input="evil\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    sh(repo, "update-index", "--add", "--cacheinfo", f"100644,{evil_blob},a.txt", env=idx)
+    tree = sh(repo, "write-tree", env=idx)
+    w = sh(repo, "commit-tree", tree, "-p", ref.commit, "-m", "w")
+    with pytest.raises(rp.WrapperMismatch, match="differs"):
+        rp.verify_wrapper(Spy(), repo, RunRef(**{**ref.__dict__, "head_sha": w}))
+
+
+def test_verify_refuses_a_request_naming_another_commit(repo, bare):
+    ref = push(repo, bare)
+    with pytest.raises(rp.WrapperMismatch):
+        rp.verify_wrapper(Spy(), repo, RunRef(**{**ref.__dict__, "bead": "bh-other"}))
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "refs/heads/main",
+        "refs/heads/validate",
+        "refs/tags/validate/bh-x1-0123456789ab",
+        "refs/heads/validate/../main",
+        "refs/heads/validate/not-a-ref",
+        "refs/dolt/data",
+        "refs/heads/wt/bead/issue/x",
+    ],
+)
+def test_a_push_target_outside_validate_is_refused_before_git_runs(repo, bare, target):
+    spy = Spy(real=False)
+    with pytest.raises(rp.RemotePushError, match="refusing to push"):
+        rp._push(spy, repo, str(bare), [(target, "a" * 40)], prefix="refs/heads/validate/")
+    with pytest.raises(rp.RemotePushError, match="refusing to push"):
+        rp._push(spy, repo, str(bare), [(target, None)], prefix="refs/heads/validate/")
+    assert spy.calls == []
+
+
+def test_one_bad_target_refuses_the_whole_push(repo, bare):
+    spy = Spy(real=False)
+    good = "refs/heads/validate/bh-x1-0123456789ab"
+    with pytest.raises(rp.RemotePushError):
+        rp._push(
+            spy,
+            repo,
+            str(bare),
+            [(good, "a" * 40), ("refs/heads/main", "a" * 40)],
+            prefix="refs/heads/validate/",
+        )
+    assert spy.calls == []
+
+
+def test_a_prefix_outside_validate_is_refused():
+    with pytest.raises(rp.RemotePushError):
+        rp.assert_validate_target("refs/heads/x/bh-x1-0123456789ab", prefix="refs/heads/x/")
+
+
+def test_every_push_the_module_makes_stays_in_the_validate_namespace(repo, bare):
+    spy = Spy()
+    push(repo, bare, runner=spy)
+    pushes = [c for c in spy.calls if c[0] == "push"]
+    assert len(pushes) == 1
+    assert all(spec.split(":", 1)[1].startswith("refs/heads/validate/") for spec in pushes[0][3:])
+    assert "--no-verify" not in sum(spy.calls, [])
+
+
+def _stale_ref(repo, bare, name, when):
+    env = {
+        "GIT_COMMITTER_DATE": f"{int(when.timestamp())} +0000",
+        "GIT_AUTHOR_DATE": f"{int(when.timestamp())} +0000",
+    }
+    tree = sh(repo, "rev-parse", "HEAD^{tree}")
+    sha = sh(repo, "commit-tree", tree, "-m", name, env=env)
+    sh(repo, "push", "-q", str(bare), f"{sha}:{name}")
+    return name
+
+
+def test_prune_deletes_only_old_validate_refs_with_an_injected_clock(repo, bare):
+    old = _stale_ref(repo, bare, "refs/heads/validate/bh-a-aaaaaaaaaaaa", NOW - timedelta(days=8))
+    edge = _stale_ref(
+        repo, bare, "refs/heads/validate/bh-b-bbbbbbbbbbbb", NOW - timedelta(days=6, hours=23)
+    )
+    new = _stale_ref(repo, bare, "refs/heads/validate/bh-c-cccccccccccc", NOW - timedelta(hours=1))
+    # outside the namespace, however old, is never touched
+    other = _stale_ref(repo, bare, "refs/heads/main", NOW - timedelta(days=400))
+    junk = _stale_ref(repo, bare, "refs/heads/validate/free-form", NOW - timedelta(days=400))
+    gone = rp.prune_validate_refs(
+        cfg(), repo=repo, remote=str(bare), runner=Spy(), clock=lambda: NOW
+    )
+    assert gone == [old]
+    left = sh(bare, "for-each-ref", "--format=%(refname)").splitlines()
+    assert sorted(left) == sorted([edge, new, other, junk])
+    assert sh(repo, "for-each-ref", "refs/bh-validate-prune/") == ""  # local scratch cleaned
+
+
+def test_prune_honours_a_shorter_window_and_an_empty_remote(repo, bare):
+    assert (
+        rp.prune_validate_refs(cfg(), repo=repo, remote=str(bare), runner=Spy(), clock=lambda: NOW)
+        == []
+    )
+    young = _stale_ref(repo, bare, "refs/heads/validate/bh-a-aaaaaaaaaaaa", NOW - timedelta(days=2))
+    gone = rp.prune_validate_refs(
+        cfg(prune_after_days=1), repo=repo, remote=str(bare), runner=Spy(), clock=lambda: NOW
+    )
+    assert gone == [young]
+
+
+# ---- tokens never surface --------------------------------------------------------------------
+
+
+def test_redact_strips_userinfo():
+    url = f"https://x-access-token:{TOKEN}@example.invalid/o/r.git"
+    assert TOKEN not in rp.redact(f"fatal: unable to access '{url}'") and "***@" in rp.redact(url)
+
+
+def test_a_planted_token_never_reaches_logs_errors_or_records(repo, tmp_path, caplog):
+    url = f"https://x-access-token:{TOKEN}@example.invalid/o/r.git"
+
+    def failing(args, *, cwd, env=None, input=None):
+        if args[0] == "push":
+            return rp.GitResult(128, "", f"fatal: unable to access '{url}': could not resolve host")
+        return Spy()(args, cwd=cwd, env=env, input=input)
+
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(rp.RemotePushError) as err:
+        rp.push_validate_ref(
+            cfg(),
+            repo=repo,
+            bead="bh-x1",
+            commit=head(repo),
+            requester="d",
+            remote=url,
+            runner=failing,
+            clock=lambda: NOW,
+        )
+    assert TOKEN not in str(err.value) and TOKEN not in repr(err.value)
+    assert TOKEN not in caplog.text and "***@" in caplog.text
+
+    bare = tmp_path / "ok.git"
+    sh(tmp_path, "init", "-q", "--bare", str(bare))
+    caplog.clear()
+    ref = rp.push_validate_ref(
+        cfg(),
+        repo=repo,
+        bead="bh-x1",
+        commit=head(repo),
+        requester="d",
+        remote=str(bare),
+        runner=Spy(),
+        clock=lambda: NOW,
+    )
+    assert TOKEN not in repr(ref) and TOKEN not in caplog.text
+    assert TOKEN not in sh(bare, "show", f"{ref.head_sha}:{REQUEST_PATH}")
