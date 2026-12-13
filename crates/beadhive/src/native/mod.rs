@@ -7,7 +7,9 @@
 //!
 //! 1. `BH_NATIVE`. Unset or empty: native ports may run. `0`: everything goes to Python.
 //!    Any other value is reserved (ADR Decision 4) and also goes to Python: the shim does
-//!    not guess what a reserved value means.
+//!    not guess what a reserved value means. `bh --version` / `-V` alone is answered here
+//!    from the embedded lockstep package version, with no payload ([`version`]); it has
+//!    no catalog operation.
 //! 2. The argv must be UTF-8 and recognised ([`argv::recognise`]): it walks the
 //!    compiled-in command tree to one operation that the ownership table lists, and
 //!    parses completely through the INTERIM overlay ([`overlay`]). Help, `--`,
@@ -74,6 +76,21 @@ fn native_enabled(env: &Env) -> bool {
     env.get(NATIVE_VAR).is_none_or(std::ffi::OsStr::is_empty)
 }
 
+/// `bh --version` / `bh -V` as the whole argv: the lockstep package version (ADR Decision
+/// 6), which is what the payload prints (`importlib.metadata.version`,
+/// `cli_entrypoint.py`). It has no catalog operation, so it is not in the ownership
+/// table. Anything else, a further argument included, is not recognised and goes to the
+/// payload.
+fn version(args: &[String]) -> Option<Finished> {
+    match args {
+        [flag] if flag == "--version" || flag == "-V" => Some(Finished {
+            stdout: format!("{}\n", crate::PACKAGE_VERSION).into_bytes(),
+            ..Finished::default()
+        }),
+        _ => None,
+    }
+}
+
 /// The decision for `args` (the argv after the program name) in `ctx`, without printing.
 pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
     if !native_enabled(&ctx.env) {
@@ -86,6 +103,9 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
     else {
         return Handled::Delegate("an argument that is not UTF-8");
     };
+    if let Some(answer) = version(&args) {
+        return Handled::Done(answer);
+    }
     let invocation = match argv::recognise(&args) {
         Ok(invocation) => invocation,
         Err(reason) => return Handled::Delegate(reason),
@@ -134,6 +154,34 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_bare_version_flags_answer_the_embedded_version() {
+        for flag in ["--version", "-V"] {
+            let Handled::Done(done) = decide(&args(&[flag]), &ctx(&[])) else {
+                panic!("{flag} was not answered");
+            };
+            assert_eq!(
+                done.stdout,
+                format!("{}\n", crate::PACKAGE_VERSION).into_bytes()
+            );
+            assert_eq!((done.stderr.is_empty(), done.code), (true, 0));
+        }
+        for argv in [
+            &["--version", "x"][..],
+            &["x", "--version"],
+            &["--hive", "h", "-V"],
+        ] {
+            assert!(
+                matches!(decide(&args(argv), &ctx(&[])), Handled::Delegate(_)),
+                "{argv:?}"
+            );
+        }
+        assert_eq!(
+            decide(&args(&["--version"]), &ctx(&[(NATIVE_VAR, "0")])),
+            Handled::Delegate("BH_NATIVE forces the Python payload")
+        );
     }
 
     #[test]

@@ -207,11 +207,12 @@ fn a_link_to_the_wheel_shim_on_path_is_still_the_wheel_channel() {
     fs::create_dir_all(&local_bin).unwrap();
     symlink(wh.bin().join("bh"), local_bin.join("bh")).unwrap();
     let mut cmd = wh.command(Path::new("bh"));
-    cmd.arg("--version")
+    // `--help`, not `--version`: the shim answers a bare `--version` itself (bh-ormz3p).
+    cmd.arg("--help")
         .env("PATH", format!("{}:/usr/bin:/bin", local_bin.display()));
     let out = run(&mut cmd);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(wh.log("python.log"), ["-P -m beadhive --version"]);
+    assert_eq!(wh.log("python.log"), ["-P -m beadhive --help"]);
     // The payload's argv[0] is where the shell found `bh`, as a console script's was.
     assert_eq!(
         wh.log("argv0.log"),
