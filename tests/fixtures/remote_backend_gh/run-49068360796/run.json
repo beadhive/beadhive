@@ -1,0 +1,185 @@
+{
+  "git": [
+    {
+      "args": [
+        "cat-file",
+        "-e",
+        "31221897a931189c34cde62c538dcb891382b37a^{commit}"
+      ],
+      "returncode": 0,
+      "stdout": ""
+    },
+    {
+      "args": [
+        "rev-list",
+        "--parents",
+        "-n",
+        "1",
+        "31221897a931189c34cde62c538dcb891382b37a"
+      ],
+      "returncode": 0,
+      "stdout": "31221897a931189c34cde62c538dcb891382b37a eef1ec55666f546549b1173bd982b3e336f91ab0\n"
+    },
+    {
+      "args": [
+        "rev-parse",
+        "--verify",
+        "eef1ec55666f546549b1173bd982b3e336f91ab0^{tree}"
+      ],
+      "returncode": 0,
+      "stdout": "37e148dc07c4dc4dd9cd8a8270ca7e4c5d99c8f8\n"
+    },
+    {
+      "args": [
+        "diff-tree",
+        "-r",
+        "--no-renames",
+        "--name-status",
+        "eef1ec55666f546549b1173bd982b3e336f91ab0",
+        "31221897a931189c34cde62c538dcb891382b37a"
+      ],
+      "returncode": 0,
+      "stdout": "A\t.beadhive/validate-request.json\n"
+    },
+    {
+      "args": [
+        "show",
+        "31221897a931189c34cde62c538dcb891382b37a:.beadhive/validate-request.json"
+      ],
+      "returncode": 0,
+      "stdout": "{\n  \"bead\": \"bh-d0q7vs\",\n  \"commit\": \"eef1ec55666f546549b1173bd982b3e336f91ab0\",\n  \"keys\": [\n    {\n      \"key\": \"docs\",\n      \"shards\": 1\n    },\n    {\n      \"key\": \"unit\",\n      \"shards\": 1\n    },\n    {\n      \"key\": \"stateful\",\n      \"shards\": 4\n    }\n  ],\n  \"max_parallel\": 17,\n  \"requester\": \"dev/gwflow\",\n  \"schema\": 1,\n  \"tree\": \"37e148dc07c4dc4dd9cd8a8270ca7e4c5d99c8f8\"\n}\n"
+    }
+  ],
+  "ref": {
+    "backend": "gh-actions",
+    "bead": "bh-d0q7vs",
+    "commit": "eef1ec55666f546549b1173bd982b3e336f91ab0",
+    "head_sha": "31221897a931189c34cde62c538dcb891382b37a",
+    "ref": "refs/heads/validate/bh-d0q7vs-eef1ec55666f",
+    "repository": "beadhive/beadhive",
+    "tree": "37e148dc07c4dc4dd9cd8a8270ca7e4c5d99c8f8"
+  },
+  "request": {
+    "bead": "bh-d0q7vs",
+    "commit": "eef1ec55666f546549b1173bd982b3e336f91ab0",
+    "keys": [
+      {
+        "key": "docs",
+        "shards": 1
+      },
+      {
+        "key": "unit",
+        "shards": 1
+      },
+      {
+        "key": "stateful",
+        "shards": 4
+      }
+    ],
+    "max_parallel": 17,
+    "requester": "dev/gwflow",
+    "schema": 1,
+    "tree": "37e148dc07c4dc4dd9cd8a8270ca7e4c5d99c8f8"
+  },
+  "source": "https://github.com/beadhive/beadhive/actions/runs/49068360796",
+  "steps": [
+    {
+      "list": [
+        {
+          "attempt": 1,
+          "conclusion": "failure",
+          "databaseId": 49068360796,
+          "event": "push",
+          "headBranch": "validate/bh-d0q7vs-eef1ec55666f",
+          "headSha": "31221897a931189c34cde62c538dcb891382b37a",
+          "status": "completed",
+          "workflowName": "validate"
+        }
+      ],
+      "view": {
+        "attempt": 1,
+        "conclusion": "failure",
+        "databaseId": 49068360796,
+        "event": "push",
+        "headBranch": "validate/bh-d0q7vs-eef1ec55666f",
+        "headSha": "31221897a931189c34cde62c538dcb891382b37a",
+        "jobs": [
+          {
+            "completedAt": "2026-12-13T04:47:43Z",
+            "conclusion": "success",
+            "databaseId": 150935899886,
+            "name": "plan",
+            "startedAt": "2026-12-13T04:47:29Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49068360796/job/150935899886"
+          },
+          {
+            "completedAt": "2026-12-13T04:49:38Z",
+            "conclusion": "success",
+            "databaseId": 150935970729,
+            "name": "unit-1-of-1",
+            "startedAt": "2026-12-13T04:47:45Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49068360796/job/150935970729"
+          },
+          {
+            "completedAt": "2026-12-13T04:53:28Z",
+            "conclusion": "failure",
+            "databaseId": 150935970741,
+            "name": "stateful-4-of-4",
+            "startedAt": "2026-12-13T04:47:46Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49068360796/job/150935970741"
+          },
+          {
+            "completedAt": "2026-12-13T04:49:33Z",
+            "conclusion": "success",
+            "databaseId": 150935970748,
+            "name": "docs-1-of-1",
+            "startedAt": "2026-12-13T04:47:45Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49068360796/job/150935970748"
+          },
+          {
+            "completedAt": "2026-12-13T04:55:37Z",
+            "conclusion": "failure",
+            "databaseId": 150935970753,
+            "name": "stateful-1-of-4",
+            "startedAt": "2026-12-13T04:47:45Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49068360796/job/150935970753"
+          },
+          {
+            "completedAt": "2026-12-13T04:52:31Z",
+            "conclusion": "failure",
+            "databaseId": 150935970766,
+            "name": "stateful-2-of-4",
+            "startedAt": "2026-12-13T04:47:45Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49068360796/job/150935970766"
+          },
+          {
+            "completedAt": "2026-12-13T04:53:52Z",
+            "conclusion": "failure",
+            "databaseId": 150935970774,
+            "name": "stateful-3-of-4",
+            "startedAt": "2026-12-13T04:47:46Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49068360796/job/150935970774"
+          },
+          {
+            "completedAt": "2026-12-13T04:58:26Z",
+            "conclusion": "success",
+            "databaseId": 150938042887,
+            "name": "collect stateful-of-4",
+            "startedAt": "2026-12-13T04:55:40Z",
+            "status": "completed",
+            "url": "https://github.com/beadhive/beadhive/actions/runs/49068360796/job/150938042887"
+          }
+        ],
+        "status": "completed",
+        "workflowName": "validate"
+      }
+    }
+  ]
+}
