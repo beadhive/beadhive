@@ -66,8 +66,35 @@ def test_prints_per_operation_counts_and_both_shares(tmp_path, capsys):
     assert "config.get" in out and "work.claim" in out and "unrecognised" in out
     row = next(x for x in out.splitlines() if x.startswith("config.get"))
     assert row.split()[1:3] == ["2", "1"]
-    assert "invocation fallback share: 50.0% (3 of 6 invocations delegated)" in out
+    assert "invocation fallback share: 50.0% (3 of 6 invocations delegated, " in out
     assert "static fallback share:     80.0% (8 of 10 operations not native-owned)" in out
+    # Catalog operations only: config.get 2/1, work.claim 0/1 -> 2 of 4 (the buckets drop out).
+    assert "catalog-operation share:   50.0% (2 of 4 catalog-operation invocations" in out
+    assert "span: 2023-11-14T22:13:20Z .. 2023-11-14T22:13:20Z" in out
+    assert "scope: counts only the `bh` entry through the Rust shim" in out
+    assert "other 4 entry names" in out
+
+
+def test_the_span_and_catalog_only_share_in_json(tmp_path, capsys):
+    _plant_log(
+        tmp_path / "h",
+        [
+            "1\t200\tnative\t--version\t-",
+            "1\t100\tdelegated\tunrecognised\tx",
+            "1\t300\tdelegated\twork.claim\tx",
+        ],
+    )
+    assert share.main(["--home", str(tmp_path / "h"), "--root", str(tmp_path), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert (data["first_at"], data["last_at"]) == (100, 300)
+    assert data["invocation_fallback_share"] == pytest.approx(2 / 3)
+    assert (data["catalog_invocations"], data["catalog_fallback_share"]) == (1, 1.0)
+
+
+def test_no_catalog_operation_gives_no_catalog_share(tmp_path, capsys):
+    _plant_log(tmp_path / "h", [_line("native", "--version")])
+    assert share.main(["--home", str(tmp_path / "h"), "--root", str(tmp_path)]) == 0
+    assert "catalog-operation share:   n/a" in capsys.readouterr().out
 
 
 def test_json_form_carries_the_same_numbers(tmp_path, capsys):
