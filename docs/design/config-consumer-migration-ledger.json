@@ -2092,7 +2092,7 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 375,
+        "line": 364,
         "path": "tests/test_plugins.py",
         "target": "beadhive.config.load"
       },
