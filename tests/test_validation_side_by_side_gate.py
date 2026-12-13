@@ -28,6 +28,7 @@ from beadhive.validation_broker_engine import ENGINE_ENV
 from beadhive.validation_key_runner import CheckoutKeyRunner
 from beadhive_validation_broker import Capacity, InMemoryBroker
 from beadhive_validation_broker.contract import ManualClock
+from harness.gate_profile import write_gate_profile
 
 GENEROUS = 10.0
 CATALOG = (
@@ -75,6 +76,7 @@ def gate(tmp_path, monkeypatch):
     def shared_verify(entry, branch, label):
         path = tmp_path / f"verify-{len(shared_dirs)}"
         path.mkdir()
+        write_gate_profile(path)  # the key environment's allow-list (bh-07a74z)
         shared_dirs.append(str(path))
         yield path
 
@@ -262,6 +264,7 @@ def test_a_red_side_by_side_key_rolls_the_land_back_with_the_existing_message(
     def shared_verify(entry, branch, label):
         yield tmp_path
 
+    write_gate_profile(tmp_path)
     monkeypatch.setattr(worktree_verify, "impl_shared_verify_checkout", shared_verify)
     monkeypatch.setenv(ENGINE_ENV, "local")
     monkeypatch.setattr(
