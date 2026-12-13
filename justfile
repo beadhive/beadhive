@@ -197,6 +197,7 @@ attest-docs:
 attest-unit:
     just lint
     just license-check
+    python3 scripts/check_toolchain_manifest.py
 
 attest-stateful:
     just stateful-native
