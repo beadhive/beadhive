@@ -338,11 +338,11 @@ work:
     merge-main: "just check-all" #   ad-hoc bead → main: the full gate (plain merge→mol stays fast)
   validate_subset: ""            # OPTIONAL, absent by default. Re-run only NAMED tests; one
                                  # required {tests} placeholder, e.g.
-                                 #   "./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}"
+                                 #   "./scripts/isolate --profile gate -- uv run pytest -n auto --pyargs {tests}"
                                  # DEVELOPER LOOP ONLY — see "Converging on failures" below.
   always_run: ""                 # OPTIONAL, absent by default. Runs before any recorded verdict
                                  # is honored — the small set a TREE hash cannot vouch for, e.g.
-                                 #   "./scripts/hermetic.sh uv run pytest -m always_run"
+                                 #   "./scripts/isolate --profile gate -- uv run pytest -m always_run"
                                  # See "The always-run set" below.
   review_gate: "human"           # gate at submit: human | timer | gh:run | gh:pr
   runtime: local                 # which scheduler wakes a role binary: claude | local | temporal
@@ -457,7 +457,7 @@ key run is placed on exactly one root, tried in the listed order; it is admitted
 expected disk footprint fits `min(max_bytes, measured free space)` less what that root has
 already granted, and on a `tmpfs` root the same bytes also count against memory. A gate's keys
 share the root of its first admitted key. The run's clean checkout (materialised there with
-`git worktree add` when the bead worktree lives elsewhere) and the hermetic fence's `TMPDIR`
+`git worktree add` when the bead worktree lives elsewhere) and the isolation fence's `TMPDIR`
 scratch both live in one `bh-run-*` directory under that root, removed when the run ends; a
 killed client's directory is reclaimed by the next run on that root. A missing root, or a `disk`
 root that is actually RAM-backed, makes the local engine fall back to slots with a warning.
@@ -547,7 +547,7 @@ reported (`BH_TEST_REPORT_DIR`, see [WORKTREES.md](WORKTREES.md)):
 
 ```yaml
 work:
-  validate_subset: "./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}"
+  validate_subset: "./scripts/isolate --profile gate -- uv run pytest -n auto --pyargs {tests}"
 ```
 
 - One required placeholder, `{tests}`. A value without it is refused by `bh config set`, and —
@@ -600,7 +600,7 @@ means identical bytes and a different commit graph, and no amount of provisionin
 
 ```yaml
 work:
-  always_run: "./scripts/hermetic.sh uv run pytest -m always_run"
+  always_run: "./scripts/isolate --profile gate -- uv run pytest -m always_run"
 ```
 
 - **A hit becomes "skip the expensive command", not "skip everything".** The declared set runs
