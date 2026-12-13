@@ -79,7 +79,25 @@ pass_env = [
     "USER",
 ]
 pass_env_prefixes = ["BH_", "GIT_", "LC_", "PYTEST_", "UV_", "XDG_"]
-unset_env = ["BH_VALIDATION_FAIL_FAST", "UV_PUBLISH_PASSWORD", "UV_PUBLISH_TOKEN"]
+# unset_env: the caller's fail-fast opt-in (bh-c23lc), uv's publish credentials, and bh's own
+# credentials (the BH_ prefix would pass them). No fenced lane needs one: a test that does sets a
+# planted dummy itself. Not listed, because they are not credentials: BH_OWNER_START_TOKEN (a pid
+# start time), BH_BD_PASS_ENABLED / BH_GIT_PASS_ENABLED (switches). Known gap: uv's per-index
+# credentials (UV_INDEX_<name>_USERNAME / _PASSWORD) cannot be listed by name, so they still pass
+# under UV_, which every local-engine key already inherited before bh-6lzzdj.
+unset_env = [
+    "BH_ACTIVITY_PUBLISH_BAML_TOKEN",
+    "BH_ACTIVITY_PUBLISH_BEADHIVE_TOKEN",
+    "BH_ACTIVITY_PUBLISH_HITCH_TOKEN",
+    "BH_FORWARD_NEW_PASSWORD",
+    "BH_FORWARD_PASSWORD",
+    "BH_HQ_OPERATOR_KEY",
+    "BH_STAGED_HQ_CLIENT_KEY",
+    "BH_STAGED_HQ_SIGNING_KEY",
+    "BH_VALIDATION_FAIL_FAST",
+    "UV_PUBLISH_PASSWORD",
+    "UV_PUBLISH_TOKEN",
+]
 readonly_checkout_state = [".git", ".beads"]
 toolchain_home_dirs = [
     ".local/bin",
