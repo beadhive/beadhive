@@ -1707,7 +1707,7 @@ to that count, every shard of the key is recorded as `error`.
 
 | Key | Default | Values | Effect |
 |---|---|---|---|
-| `work.validation_remote.enabled` | `false` | bool, per hive or global | Opt in. An enabled effective section without `repository` or `keys`, or with a `shards` entry for a key not in `keys`, is refused at submit rather than guessed. Rollback: `false`. |
+| `work.validation_remote.enabled` | `false` | bool, per hive or global | Opt in. An enabled effective section without `repository` or `keys`, or with a `shards` entry for a key not in `keys`, starts no run: submit prints one `⚠ advisory lane not started` warning naming the problem and still succeeds. Rollback: `false`. |
 | `work.validation_remote.backend` | `gh-actions` | `gh-actions` | The remote backend. |
 | `work.validation_remote.repository` | `""` | `owner/name` | Repository whose workflow runs the keys and receives the validate refs. |
 | `work.validation_remote.keys` | `[]` | list of attest key names, no repeats | Keys to run remotely, in order. |
@@ -1715,6 +1715,49 @@ to that count, every shard of the key is recorded as `error`.
 | `work.validation_remote.max_parallel` | `17` | `1`..`20` | Most remote jobs at once. GitHub Free allows 20 concurrent jobs for the whole account, shared with every other run; the default 17 is the full fan-out of spike `bh-dv4eo` Recommendation item 7 (15 key jobs plus the `collect` jobs of `stateful` and `integration`), leaving 3 slots free. A value above 20 is refused. |
 | `work.validation_remote.ref_prefix` | `refs/heads/validate/` | `refs/heads/validate/` or a sub-prefix ending in `/` | Where validate refs are pushed. A prefix outside `refs/heads/validate/` is refused. |
 | `work.validation_remote.prune_after_days` | `7` | int, `1` or more | Days a validate ref is kept before it is pruned. |
+
+Where the lane shows up (bh-8uqmq8; walkthrough in
+[VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions)):
+`bh work submit` starts the run after the local keys pass and the gate opens, without waiting,
+and records it in the hive's git-private `validation/advisory-runs/<bead>.json`; `bh work submit
+--group` starts one run for the shared batch commit (its validate ref is named for the first
+member) and records that run under every member; `bh work show`
+polls it once and lists every key with the run URL; `bh work finish` prints the state of each
+molecule bead and of the container tip and warns, naming the key and the run URL, on a red or
+missing result, then proceeds. A push, poll or network failure is a warning, never a refusal.
+With the section off, none of the three makes a remote call.
+
+**Push rule.** The lane pushes only refs under `refs/heads/validate/`:
+`refs/heads/validate/<bead>-<first 12 hex of the commit>`, force-updated on resubmit, never
+merged, never a pull request. A ref older than `prune_after_days` is due for deletion by
+`remote_push.prune_validate_refs` (submit, show and finish do not prune). Every push and delete
+goes through one choke point that refuses any other destination before git runs.
+
+**Enabling it for one hive.** Put the section in the hive's own `work` override, so other hives
+stay off. In `config.yaml` that is the hive's `managed_repos` entry (`ManagedRepoEntry.work`):
+
+```yaml
+managed_repos:
+  - {provider: github, org: beadhive, repo: beadhive, prefix: bh,
+     work: {validation_remote: {enabled: true, backend: gh-actions,
+                                repository: beadhive/beadhive,
+                                keys: [stateful, integration, root-composition, unit, docs, demos],
+                                shards: {stateful: 4, integration: 8}}}}
+```
+
+On a fleet, write the same fields to the hive's `fleet.yaml` override instead:
+
+```sh
+bh config set hives.bh.work.validation_remote.repository beadhive/beadhive
+bh config set hives.bh.work.validation_remote.keys '["unit", "stateful"]' --json
+bh config set hives.bh.work.validation_remote.enabled true
+bh config get work.validation_remote --hive bh      # the effective section
+```
+
+The hive's fields override the global `work.validation_remote` one by one, so a fleet default
+may carry `repository` and a hive only `enabled` and `keys`. The repository needs the `validate`
+workflow on its default branch and the operator's `git` and `gh` must be able to push and read
+runs there. To turn the lane off, set `enabled: false`.
 
 Guidance from spike `bh-dv4eo` (Recommendation item 7, measured on GitHub-hosted runners): shard
 `stateful` 4 and `integration` 8 (`stateful` 8 only when at least 4 more slots are free), and
