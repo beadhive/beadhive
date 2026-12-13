@@ -88,7 +88,9 @@ APIs (`pyo3`, `Py_Initialize`) fail, as does a spawning or embedding crate depen
 `PYTHONPATH`, plus `--generated $OUT_DIR` so the code `build.rs` generates for `include!` gets the
 spawn checks), so a `crates/`-only change, which selects only the rust key, meets the gate. In a
 repository checkout it fails closed (no gate script, no `uv`, a refusal, a vacuous verdict); it
-skips, with a `SKIPPED` line, only in a `cargo package` tarball, which has no corpus.
+skips, with a `SKIPPED` line, only in a `cargo package` tarball, which has no corpus. The release
+path runs it too: `just check-oracle-drift`, the first step of `just bump`, runs `check` right after
+the drift replay, so a failing anti-cheat gate refuses the bump before the release transaction.
 
 **Stated limits.** The spawn scan reads source text, not data flow: a pinned launcher site is
 pinned by its call text, not the value it receives; an argument vector or configuration key built

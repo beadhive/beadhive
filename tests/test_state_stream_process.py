@@ -20,6 +20,7 @@ from harness.readiness import ReadyFifo, wait_pid_gone
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="process groups use Linux /proc"),
     pytest.mark.reads_host(kinds=["proc"]),
+    pytest.mark.reads_repo(paths=["src/beadhive/**"]),
 ]
 
 

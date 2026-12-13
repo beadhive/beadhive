@@ -3,7 +3,10 @@
 `just bump` is the local, reversible half of a release (signed release commit, changelog, tag).
 It first runs the oracle drift gate (`just check-oracle-drift`): a native-owned operation whose
 Python no longer matches its recorded corpus refuses the bump and names the operation (ADR
-Decision 9 rule 6).
+Decision 9 rule 6). The same recipe then runs the oracle anti-cheat gate
+(`tests/harness/oracle_anticheat.py check`, bh-3gbjky), so a tree whose anti-cheat check fails (a
+dropped baseline case, an unpinned spawn, an unscanned source) also refuses the bump, naming the
+failure, before the release transaction runs.
 `just release` stays the one-way step. The version is chosen one of three mutually exclusive ways:
 
 | Form | Meaning |
