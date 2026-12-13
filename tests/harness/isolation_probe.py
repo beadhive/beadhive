@@ -4,17 +4,18 @@ Two halves in one file, because the probe has to run on both sides of the bounda
 
 * **Host side** (imported by ``tests/test_isolation_contract.py``): the guarantee registry
   (:data:`CAPABILITIES`, guarantee id -> capability name), the adapters the kit is parametrized
-  over (:data:`ADAPTERS`; today only ``hermetic.sh`` backed by bubblewrap), and process helpers
-  for the lifetime guarantees (readiness handshakes on a pipe, descendant trees, pidfd waits).
+  over (:data:`ADAPTERS`: the ``hermetic.sh`` shim, and the ``scripts/isolate`` front door with
+  ``BH_ISOLATION=bwrap`` and with ``BH_ISOLATION=none``), and process helpers for the lifetime
+  guarantees (readiness handshakes on a pipe, descendant trees, pidfd waits).
 * **Fence side** (``python tests/harness/isolation_probe.py <probe> ...``): a stdlib-only probe
   that reports what it can see from inside the fence as one ``PROBE {json}`` line. It reports
   environment variable NAMES only, plus values for the non-secret names in
   :data:`SAFE_ENV_VALUE_NAMES`; it never prints any other environment value.
 
 A test asks for a guarantee by id (:func:`require`); an adapter that does not provide the
-guarantee's capability skips it by capability name, never by a platform guess. The next bead
-(bh-q41n0z, the isolation-runner port) adds its ``bwrap`` and ``none`` adapters to
-:data:`ADAPTERS` and the kit runs unchanged against each.
+guarantee's capability skips it by capability name, never by a platform guess. An adapter's
+capabilities come from the isolation port itself (``scripts/isolation.py``, bh-q41n0z): the
+guarantee ids its runner declares, mapped to names here, so the kit checks what the port claims.
 
 No test in the kit sleeps. Readiness is a line on the probe's stdout that the host blocks on;
 process death is a pidfd becoming readable. Every timeout here is a hang guard, never the thing
@@ -41,6 +42,15 @@ from typing import Protocol
 PROBE = Path(__file__).resolve()
 REPO = PROBE.parents[2]
 HERMETIC_SH = REPO / "scripts" / "hermetic.sh"
+ISOLATE = REPO / "scripts" / "isolate"
+# Everything a checkout needs to fence itself (the shim, the front door, the port, the profiles).
+# The fence takes its checkout from its own location (G20), so a synthetic checkout gets a copy.
+FENCE_FILES = (
+    "scripts/hermetic.sh",
+    "scripts/isolate",
+    "scripts/isolation.py",
+    "scripts/isolation-profiles.toml",
+)
 
 # Hang guards only. A healthy fence spawns in tens of milliseconds; these bound a wedged run so it
 # fails by name instead of stalling the lane.
@@ -92,6 +102,54 @@ def capability(gid: str) -> str:
         raise UnknownGuarantee(f"no isolation guarantee {gid!r} in the registry") from None
 
 
+# ---- the caller's git redirects -----------------------------------------------------------------
+
+# Every variable that can point git at a repository other than the one a command names: the
+# repository-redirect names, plus every command-scope ``GIT_CONFIG_*`` transport (``-c`` payloads
+# and ``GIT_CONFIG_COUNT``/``KEY_n``/``VALUE_n``, which can inject ``core.bare``/``core.worktree``).
+# The isolated ``GIT_CONFIG_GLOBAL``/``GIT_CONFIG_SYSTEM`` files are kept. An unfenced outer run
+# started by git (a hook in a linked worktree exports an absolute ``GIT_DIR``) would otherwise
+# aim the kit's own git setup (and ``tests/test_hermetic_fence.py``'s) at the caller's repository:
+# the bh-njdxk signature.
+#
+# Copied from ``tests/harness/world.py`` (``_GIT_REPOSITORY_ENV``, ``_is_git_repository_env``),
+# not imported: ``harness.world`` is the integration harness (``beadhive.host``,
+# ``beadhive.run``, the dolt root seeder), and this kit's import closure stays at
+# ``harness.isolation_probe``. Keep the two sets in step.
+GIT_REPOSITORY_ENV = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_DIR",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_INTERNAL_SUPER_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_QUARANTINE_PATH",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_WORK_TREE",
+    }
+)
+
+
+def is_git_repository_env(key: str) -> bool:
+    return key in GIT_REPOSITORY_ENV or (
+        key.startswith("GIT_CONFIG_") and key not in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"}
+    )
+
+
+def without_git_redirects(base: Mapping[str, str]) -> dict[str, str]:
+    return {key: value for key, value in base.items() if not is_git_repository_env(key)}
+
+
 # ---- adapters ---------------------------------------------------------------------------------
 
 
@@ -117,9 +175,49 @@ class IsolationAdapter(Protocol):
     def degraded_env(self, mode: str, base: Mapping[str, str], scratch: Path) -> dict[str, str]: ...
 
 
-# Guarantees hermetic.sh keeps whether or not bwrap is on PATH: they hold on its unfenced paths
-# too (the exit code always passes through; the two degraded modes are what they test).
-_HERMETIC_SH_ALWAYS = frozenset(CAPABILITIES[g] for g in ("G16", "G18", "G19"))
+def install_fence(checkout: Path) -> None:
+    """Copy :data:`FENCE_FILES` into *checkout* (missing ones only), so the fence it runs is
+    this tree's fence with *checkout* as the checkout under test."""
+    for rel in FENCE_FILES:
+        target = Path(checkout) / rel
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / rel, target)
+
+
+def _port():
+    """The isolation port, imported lazily: the fence side of this file runs on a bare
+    interpreter inside synthetic checkouts and must stay stdlib-only."""
+    from scripts import isolation
+
+    return isolation
+
+
+def _names(ids: Iterable[str]) -> frozenset[str]:
+    return frozenset(capability(gid) for gid in ids)
+
+
+def _bwrap_on(env: Mapping[str, str] | None) -> bool:
+    path = (env if env is not None else os.environ).get("PATH", os.defpath)
+    return shutil.which("bwrap", path=path) is not None
+
+
+def _no_runtime_path(base: Mapping[str, str], scratch: Path, tools: Sequence[str]) -> str:
+    """A PATH holding only *tools* plus ``python3`` (the front door's interpreter), so ``bwrap``
+    is not resolvable however the host is set up."""
+    bindir = Path(scratch) / "no-bwrap-bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    found = {tool: shutil.which(tool, path=base.get("PATH", os.defpath)) for tool in tools}
+    found["python3"] = os.path.realpath(sys.executable)
+    for tool, where in found.items():
+        if where is None:
+            raise FileNotFoundError(f"{tool} is not on PATH; cannot build the no-bwrap PATH")
+        link = bindir / tool
+        if not link.exists():
+            link.symlink_to(where)
+    if shutil.which("bwrap", path=str(bindir)) is not None:
+        raise AssertionError(f"the simulated PATH {bindir} still resolves bwrap")
+    return str(bindir)
 
 
 @dataclass(frozen=True)
@@ -127,7 +225,7 @@ class HermeticShAdapter:
     """``scripts/hermetic.sh``: bubblewrap when ``bwrap`` is on PATH, loudly unfenced otherwise.
 
     The fence capabilities are claimed exactly when the wrapper will fence: ``bwrap`` resolves on
-    the PATH it runs with. That is the wrapper's own branch (``command -v bwrap``), so a host
+    the PATH it runs with. That is the front door's default selection, so a host
     where bwrap is present but broken FAILS the kit instead of skipping it.
     """
 
@@ -142,72 +240,148 @@ class HermeticShAdapter:
         }
     )
 
-    def _runtime(self, env: Mapping[str, str] | None) -> str | None:
-        path = (env if env is not None else os.environ).get("PATH", os.defpath)
-        return shutil.which("bwrap", path=path)
-
     def capabilities(self, env: Mapping[str, str] | None = None) -> frozenset[str]:
-        if self._runtime(env) is None:
-            return _HERMETIC_SH_ALWAYS
-        return frozenset(CAPABILITIES.values())
+        """The shim is the front door's default selection: the port's bwrap adapter when bwrap
+        is on PATH, its none adapter otherwise; the selection guarantees hold either way."""
+        port = _port()
+        runner = port.BWRAP_GUARANTEES if _bwrap_on(env) else port.NONE_GUARANTEES
+        return _names(runner | port.SELECTION_GUARANTEES)
 
     def unavailable_reason(self, env: Mapping[str, str] | None = None) -> str:
-        if self._runtime(env) is None:
+        if not _bwrap_on(env):
             return "bwrap is not on PATH, so scripts/hermetic.sh runs unfenced"
         return ""
 
     def argv(self, command: Sequence[str], *, checkout: Path | None = None) -> list[str]:
-        """The wrapper takes its checkout from its own location (G20), so a synthetic checkout
-        gets its own copy at ``<checkout>/scripts/hermetic.sh``."""
+        """The shim takes its checkout from its own location (G20), so a synthetic checkout gets
+        its own copy of the fence (:func:`install_fence`)."""
         wrapper = self.wrapper
         if checkout is not None:
+            install_fence(checkout)
             wrapper = Path(checkout) / "scripts" / self.wrapper.name
-            if not wrapper.exists():
-                wrapper.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(self.wrapper, wrapper)
         return [str(wrapper), *command]
 
     def fenced_env(self, base: Mapping[str, str]) -> dict[str, str]:
-        """*base* without the caller's own opt-out (so a fence test fences) and without the
-        marker an enclosing fence set (so a test sees only what this run sets)."""
+        """*base* without the caller's own opt-outs and adapter choice (so a fence test fences
+        through the default selection) and without the marker an enclosing fence set (so a test
+        sees only what this run sets)."""
         env = dict(base)
         env.pop("BH_HERMETIC", None)
+        env.pop("BH_ISOLATION", None)
         env.pop(self.fence_marker[0], None)
         return env
 
     def degraded_env(self, mode: str, base: Mapping[str, str], scratch: Path) -> dict[str, str]:
-        """The environment that drives the wrapper down an unfenced path.
+        """The environment that drives the shim down an unfenced path.
 
         ``opt-out`` is ``BH_HERMETIC=0``. ``missing-runtime`` simulates a host without bwrap:
-        PATH becomes a directory holding only what the wrapper itself needs before it decides
-        (``bash`` for its ``env bash`` shebang, ``dirname`` for its checkout), so ``bwrap`` is not
-        resolvable however the host is set up.
+        PATH becomes a directory holding only what the shim needs before the front door decides
+        (``bash`` for its ``env bash`` shebang, ``dirname`` for its checkout, ``python3`` for the
+        front door), so ``bwrap`` is not resolvable however the host is set up.
         """
         env = dict(base)
+        env.pop("BH_ISOLATION", None)
         if mode == "opt-out":
             env["BH_HERMETIC"] = "0"
             return env
         if mode == "missing-runtime":
             env.pop("BH_HERMETIC", None)
-            bindir = Path(scratch) / "no-bwrap-bin"
-            bindir.mkdir(parents=True, exist_ok=True)
-            for tool in ("bash", "dirname"):
-                found = shutil.which(tool, path=base.get("PATH", os.defpath))
-                if found is None:
-                    raise FileNotFoundError(
-                        f"{tool} is not on PATH; cannot build the no-bwrap PATH"
-                    )
-                link = bindir / tool
-                if not link.exists():
-                    link.symlink_to(found)
-            env["PATH"] = str(bindir)
-            if shutil.which("bwrap", path=env["PATH"]) is not None:
-                raise AssertionError(f"the simulated PATH {bindir} still resolves bwrap")
+            env["PATH"] = _no_runtime_path(base, scratch, ("bash", "dirname"))
             return env
         raise ValueError(f"unknown degraded mode {mode!r} for {self.name}")
 
 
-ADAPTERS: dict[str, IsolationAdapter] = {a.name: a for a in (HermeticShAdapter(),)}
+@dataclass(frozen=True)
+class IsolateAdapter:
+    """``scripts/isolate --profile gate -- cmd`` with ``BH_ISOLATION=<isolation>``.
+
+    ``bwrap`` claims the port's bwrap guarantees exactly when bwrap is on PATH (an explicit
+    ``BH_ISOLATION=bwrap`` without it fails closed, leaving only the selection guarantees), so a
+    present-but-broken bwrap fails the kit instead of skipping it. ``none`` claims what the
+    port's none adapter declares. Both get the selection guarantees (G18, G19), which their
+    degraded modes drive through the front door: ``opt-out`` is the adapter's own way to turn the
+    fence off (the ``BH_HERMETIC=0`` migration alias for ``bwrap``; ``BH_ISOLATION=none`` itself
+    for ``none``), and ``missing-runtime`` is the default selection on a host without bwrap.
+    """
+
+    name: str
+    isolation: str
+    profile: str = "gate"
+    wrapper: Path = ISOLATE
+    fence_marker: tuple[str, str] = ("BH_HERMETIC_FENCE", "1")
+    scratch_glob: str = "bh-hermetic-*"
+    warnings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def capabilities(self, env: Mapping[str, str] | None = None) -> frozenset[str]:
+        port = _port()
+        if self.isolation == "none":
+            return _names(port.NONE_GUARANTEES | port.SELECTION_GUARANTEES)
+        if self.isolation == "bwrap" and _bwrap_on(env):
+            return _names(port.BWRAP_GUARANTEES | port.SELECTION_GUARANTEES)
+        return _names(port.SELECTION_GUARANTEES)
+
+    def unavailable_reason(self, env: Mapping[str, str] | None = None) -> str:
+        if self.isolation == "none":
+            return "BH_ISOLATION=none runs the command in place, unfenced"
+        if not _bwrap_on(env):
+            return "bwrap is not on PATH, so BH_ISOLATION=bwrap fails closed"
+        return ""
+
+    def argv(self, command: Sequence[str], *, checkout: Path | None = None) -> list[str]:
+        wrapper = self.wrapper
+        if checkout is not None:
+            install_fence(checkout)
+            wrapper = Path(checkout) / "scripts" / self.wrapper.name
+        return [str(wrapper), "--profile", self.profile, "--", *command]
+
+    def fenced_env(self, base: Mapping[str, str]) -> dict[str, str]:
+        env = dict(base)
+        env.pop("BH_HERMETIC", None)
+        env.pop(self.fence_marker[0], None)
+        env["BH_ISOLATION"] = self.isolation
+        return env
+
+    def degraded_env(self, mode: str, base: Mapping[str, str], scratch: Path) -> dict[str, str]:
+        env = dict(base)
+        if mode == "opt-out":
+            if self.isolation == "none":
+                env["BH_ISOLATION"] = "none"
+            else:
+                env.pop("BH_ISOLATION", None)
+                env["BH_HERMETIC"] = "0"
+            return env
+        if mode == "missing-runtime":
+            env.pop("BH_ISOLATION", None)
+            env.pop("BH_HERMETIC", None)
+            env["PATH"] = _no_runtime_path(base, scratch, ())
+            return env
+        raise ValueError(f"unknown degraded mode {mode!r} for {self.name}")
+
+
+_MISSING_RUNTIME_WARNING = ("bubblewrap (bwrap) is not on PATH", "UNFENCED")
+
+ADAPTERS: dict[str, IsolationAdapter] = {
+    a.name: a
+    for a in (
+        HermeticShAdapter(),
+        IsolateAdapter(
+            name="isolate-bwrap",
+            isolation="bwrap",
+            warnings={
+                "opt-out": ("DISABLED", "BH_HERMETIC=0"),
+                "missing-runtime": _MISSING_RUNTIME_WARNING,
+            },
+        ),
+        IsolateAdapter(
+            name="isolate-none",
+            isolation="none",
+            warnings={
+                "opt-out": ("DISABLED", "BH_ISOLATION=none"),
+                "missing-runtime": _MISSING_RUNTIME_WARNING,
+            },
+        ),
+    )
+}
 
 
 def adapter_named(name: str) -> IsolationAdapter:
