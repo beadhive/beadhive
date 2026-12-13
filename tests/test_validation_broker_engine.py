@@ -15,6 +15,7 @@ from beadhive.validation_broker_engine import (
     broker_settings,
     configured_engine,
     execution_roots,
+    resolve_broker,
     select_engine,
 )
 from beadhive.validation_broker_slots import SlotsEngine
@@ -40,6 +41,19 @@ def _hermetic_env(monkeypatch):
     monkeypatch.delenv(ENGINE_ENV, raising=False)
     monkeypatch.delenv("BH_VALIDATION_SLOTS", raising=False)
     monkeypatch.setenv("BH_VALIDATION_MEMORY_FLOOR", "0")
+
+
+# The CPU count the host-ceiling assertions below are written against. A runner with 4 CPUs would
+# otherwise cap a hive's `budget.cpu = 12 / 16` and fail on a fact about the machine, not the code.
+HOST_CPUS = 16
+
+
+@pytest.fixture(autouse=True)
+def host_cpu_count(monkeypatch) -> int:
+    """Inject the host CPU count: ``resolve_broker`` binds ``os.cpu_count`` as a keyword default,
+    so patching ``os`` is not enough; replace the default the engine reads."""
+    monkeypatch.setitem(resolve_broker.__kwdefaults__, "cpu_count", lambda: HOST_CPUS)
+    return HOST_CPUS
 
 
 @pytest.fixture

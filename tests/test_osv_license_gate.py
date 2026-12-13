@@ -17,6 +17,7 @@ took every `just check` in this repo to exit 127.
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -212,9 +213,18 @@ def run_license_gate_without_scanner(tmp_path, mode="enforce", label="license ga
 
 
 def run_license_gate_without_jq(tmp_path, mode="enforce", label="license gate"):
-    """Invoke osv-license-gate.sh with a stub osv-scanner present but NO jq anywhere on PATH."""
+    """Invoke osv-license-gate.sh with a stub osv-scanner present but NO jq anywhere on PATH.
+
+    PATH is ONLY the minimal dir: the system dirs are not appended, because a host that ships
+    jq in /usr/bin (a GitHub runner) would otherwise defeat the test. The gate's preflight
+    needs nothing but bash (its `#!/usr/bin/env bash` shebang) and the shell builtin
+    `command -v`, so bash is the one tool linked in.
+    """
     minimal = tmp_path / "minimalbin"
     minimal.mkdir()
+    bash = shutil.which("bash")
+    assert bash, "the gate is a bash script; the host must have bash"
+    (minimal / "bash").symlink_to(bash)
     stub = minimal / "osv-scanner"
     stub.write_text(_stub_source(CLEAN_REPORT, 0))
     stub.chmod(0o755)
@@ -222,7 +232,7 @@ def run_license_gate_without_jq(tmp_path, mode="enforce", label="license gate"):
         [str(GATE), mode, label, "scan", "source"],
         capture_output=True,
         text=True,
-        env={"PATH": f"{minimal}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        env={"PATH": str(minimal), "HOME": str(tmp_path)},
     )
 
 

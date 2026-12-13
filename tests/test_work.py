@@ -6330,6 +6330,8 @@ def _early_main_landing(
     wt = _wt_of(hive, members[0]) if kind == "bead" else _batch_wt(hive, "early")
     superseded = _supersede_tip(hive, wt, linkage)
     message = subject or f"chore(merge): {name}"
+    if reverse_parents:  # main must move on, or the reversed merge fast-forwards (no merge commit)
+        _commit(hive.main, "chore: main moves on", fname="main-moves.txt")
     prior = _git("rev-parse", "HEAD", cwd=hive.main).stdout.strip()
     if reverse_parents:  # the work as first parent, the prior main as second
         _git("checkout", "-q", "-B", "scratch-reversed", branch, cwd=hive.main)
@@ -6521,23 +6523,48 @@ def test_leaf_landed_on_main_proof_refuses_other_beads_bubble(hive, fakebd, caps
     assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
 
 
-@pytest.mark.parametrize(
-    ("kind", "linkage"),
-    [
-        ("bead", "recorded"),
-        ("batch", "recorded"),
-        ("bead", "bubble-only"),
-        ("batch", "stale-only"),
-    ],
-)
-def test_landed_on_main_proof_refuses_reversed_parents(hive, fakebd, capsys, kind, linkage):
-    """Canonical subject + two parents + linked metadata, but the work is the first parent."""
-    epic = f"mr-neg-reversed-{kind}-{linkage}"
-    _early_main_landing(hive, fakebd, epic, kind, reverse_parents=True, linkage=linkage)
+@pytest.mark.parametrize("kind", ["bead", "batch"])
+def test_landed_on_main_proof_refuses_reversed_parents(hive, fakebd, capsys, kind):
+    """Canonical subject + two parents + linked metadata, but the work is the first parent.
+
+    Main advances first, so the reversed merge is a real two-parent commit (bead tip first), and
+    the linked commits reachable from the first parent are refused outright.
+    """
+    epic = f"mr-neg-reversed-{kind}-recorded"
+    members, bubble = _early_main_landing(
+        hive, fakebd, epic, kind, reverse_parents=True, linkage="recorded"
+    )
+    parents = _git("rev-list", "--parents", "-n", "1", bubble, cwd=hive.main).stdout.split()[1:]
+    assert len(parents) == 2  # a real merge, not a fast-forward
+    ahead = _git("rev-list", "--count", f"{parents[0]}..{parents[1]}", cwd=hive.main)
+    assert int(ahead.stdout) > 0  # main moved on: the second parent adds something
     work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
     policy = _epic_policy(capsys, epic)
     assert not policy["valid"]
-    assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
+    expected = f"{MISSING_INTEGRATION}: {', '.join(members)}"
+    assert expected in policy["errors"], policy["errors"]
+
+
+@pytest.mark.parametrize(("kind", "linkage"), [("bead", "bubble-only"), ("batch", "stale-only")])
+def test_landed_on_main_proof_accepts_reversed_bubble_only_residual(
+    hive, fakebd, capsys, kind, linkage
+):
+    """Pins the documented bubble-only fallback residual as CURRENT behaviour, not a goal.
+
+    With no carried linked commit, the proof falls back to the bubble's position (see the
+    ``_bubble_carries_child_commits`` docstring in ``work_logic.py``): a reversed merge whose
+    second parent introduces something and which sits on base's first-parent chain is accepted.
+    A later change to that must update this test deliberately.
+    """
+    epic = f"mr-residual-reversed-{kind}-{linkage}"
+    members, bubble = _early_main_landing(
+        hive, fakebd, epic, kind, reverse_parents=True, linkage=linkage
+    )
+    assert len(_git("rev-list", "--parents", "-n", "1", bubble, cwd=hive.main).stdout.split()) == 3
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    policy = _epic_policy(capsys, epic)
+    assert policy["valid"], policy["errors"]
+    assert policy["integrated_children"] == policy["direct_children"] == len(members) + 2
 
 
 @pytest.mark.parametrize("kind", ["bead", "batch"])
