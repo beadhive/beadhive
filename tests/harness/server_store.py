@@ -30,10 +30,10 @@ WHEN TEARDOWN NEVER RUNS (a hard-killed xdist worker: ``SIGKILL``, the OOM kille
 leaves up to three processes behind: its ``dolt sql-server``, its ``bd serve`` and the
 ``bd db-proxy-child`` that service fork+execs. What reaps them, and what does not:
 
-* inside ``scripts/hermetic.sh`` (the gate's path on Linux) the run has its own PID namespace
-  and ``--die-with-parent``: all three die when the fence exits, at the end of the run. Until
-  then they hold their ports and memory (a bounded leak of at most one worker's held stores);
-* without the fence (macOS, ``BH_HERMETIC=0``, a bare ``pytest``) the ``dolt sql-server`` is a
+* inside the bwrap fence (``scripts/isolate``, the gate's path on Linux) the run has its own PID
+  namespace and ``--die-with-parent``: all three die when the fence exits, at the end of the run.
+  Until then they hold their ports and memory (a bounded leak of at most one worker's held stores);
+* without the fence (macOS, ``BH_ISOLATION=none``, a bare ``pytest``) the ``dolt sql-server`` is a
   :func:`harness.world.sweep_orphaned_dolt_servers` candidate (its ``--config`` is the copy's
   ``.beads/dolt-server-config.yaml``, under the pytest tmp root), reaped by a LATER run once
   pytest's directory retention has removed the copy. ``bd serve`` and ``bd db-proxy-child`` are

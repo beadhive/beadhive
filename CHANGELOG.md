@@ -13,6 +13,39 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.48.0 (2026-12-13)
+
+### Feat
+
+- **validation**: add the gh-actions RemoteBackend over recorded API fixtures
+- **validation**: push an already-built request and delete one validate ref
+- **config**: warn that Pants is deprecated and stop gating build verify on pants.toml
+- **validation**: push the validate ref for a submitted commit, verify it, prune after 7 days
+- **validation**: define the advisory remote-validation contract
+- **validation**: advisory remote-run records that never satisfy a gate
+
+### Fix
+
+- **validation**: key runner applies the isolation port's gate allow-list to unfenced steps on the local engine
+- **validation**: keep bh's own credentials out of every fenced lane
+- **validation**: the isolation port owns the env allow-list and the scratch TMPDIR on every engine
+- **architecture**: make compare-live always informational and rc 0
+- **architecture**: fail the impact-map key when the snapshot disagrees with the tracked catalog
+- **test**: state the spawn wait limit's basis honestly and clear the holder note on release
+- **validation**: keep a genuine shard failure and refuse a vacuous collect in reconciliation
+- **validation**: repoint package justfiles to native pytest and tighten pants-removal guards
+- **toolchain**: resolve the Pants launcher lazily and ignore optional pants paths in the Typer tree check
+- **architecture**: read the attest catalog from a committed snapshot, not live bh config
+- **validation**: refuse undecodable JUnit encodings and retire stale advisory shard splits
+- **config**: derive the current config fan-in counts instead of committing them
+- **architecture**: record import-cycle edges per edge instead of a committed aggregate
+- **tests**: declare reads_repo for the HQ frame sandbox spawn and tighten the anchor allowlist loader
+
+### Refactor
+
+- **isolation**: ask the port whether this run is fenced or can nest a fence, not the marker variable
+- **validation**: the isolation-runner port, a stdlib front door, and bwrap and none adapters
+
 ## v0.47.0 (2026-12-11)
 
 ### Feat

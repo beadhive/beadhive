@@ -185,7 +185,14 @@ def test_the_cli_names_the_violation(
 @pytest.mark.reads_repo(
     paths=["tests/oracle/native-audit.ndjson", "tests/oracle/native-owned.json", "git:HEAD"]
 )
-def test_the_shipped_log_is_append_only_and_empty() -> None:
+def test_the_shipped_log_is_append_only_and_replays_to_the_table() -> None:
     assert audit.violations(ROOT) == []
-    assert (ROOT / audit.LOG).read_text() == ""
-    assert json.loads((ROOT / "tests/oracle/native-owned.json").read_text())["native"] == []
+    owned: set[str] = set()
+    for line in (ROOT / audit.LOG).read_text().splitlines():
+        entry = json.loads(line)
+        if entry["direction"] == "to-rust":
+            owned.add(entry["operation"])
+        else:
+            owned.discard(entry["operation"])
+    native = json.loads((ROOT / "tests/oracle/native-owned.json").read_text())["native"]
+    assert sorted(owned) == sorted(native)

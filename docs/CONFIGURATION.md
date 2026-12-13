@@ -16,6 +16,23 @@ Everything `bh` owns on a machine lives under **`~/.beadhive/`** (module: `confi
 | dolt env | `~/.beadhive/.env` | — | [DOLT](DOLT.md) server secrets |
 | dolt compose | `~/.beadhive/docker-compose.yml` | — | [DOLT](DOLT.md) |
 
+### Native fallback counter (opt-in)
+
+The Rust `bh` shim can append one line per invocation (`native` or `delegated`, plus the
+operation) to `<BH_HOME>/native/invocations.log`, the data behind the invocation fallback share
+(`scripts/native-fallback-share.py --home <BH_HOME>`). It is off by default.
+
+| Switch | Effect |
+|---|---|
+| `<BH_HOME>/native/counter.on` | Marker file (content ignored). Present = on for every process sharing that `BH_HOME`, whatever launched it. Absent = off. |
+| `BH_NATIVE_COUNTER` | Overrides the marker: `1`/`true`/`yes`/`on` forces on, `0`/`false`/`no`/`off` (or any other non-empty value) forces off, unset or empty defers to the marker. |
+
+While off the cost is one `stat` of the marker (no read, no YAML). The log is rotated once at
+4 MiB (`invocations.log.1`), without a lock, so heavy concurrency can lose a few lines. Only a
+missing path or a regular file is appended to; a symlink, FIFO or device at the log path is
+ignored. The counter never changes a command's output or exit status. It counts only the `bh`
+entry through the shim, not the launcher or the other entry names.
+
 ### bd passthrough timeouts for long store transfers
 
 `bh bd` runs ordinary bd commands under a 120s bound. Long store transfers (`dolt push`,

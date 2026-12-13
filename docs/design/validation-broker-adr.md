@@ -512,6 +512,8 @@ default knob; none is expected to reopen the native-versus-framework choice.
 
 Not applied. After the operator confirms the verdict, `/bh:replan` amends each molecule; the
 `blocks` edges from `bh-5mdar.6` are released by the lifecycle when this bead closes.
+An entry that carries its own **Status** line has been decided and is no longer a proposal
+(`bh-6lzzdj` below: rejected).
 
 ### `bh-fmuqq` — broker core (builds the native broker)
 
@@ -579,6 +581,45 @@ the admission seam is its own bead, `bh-upbfl`, which blocks `bh-fmuqq.4`.
 | `bh-o8769.1` cgroup v2 adapter | **Keep, amend** | `systemd-run --user --scope` under a validation slice with CPU/memory/IO weights and caps from the grant; `nice`/`ionice` fallback; reuse `bh-69j3d`'s config surface and emergency override; the scope is also the preferred `report(usage)` source. Sequence with `bh-alzfb.3`. |
 | `bh-o8769.2` doctor support matrix | **Keep, amend** | Report enforcement mechanism, signal availability and platform verification per host. |
 | `bh-alzfb.3` / `bh-69j3d` | **Keep as is** | Operator split of 2026-09-29 stands: `bh-69j3d` is the pre-broker stopgap, `bh-alzfb.3` the broker-scoped policy after `bh-fmuqq.2`. |
+
+### `bh-6lzzdj` — the key environment on the local engine
+
+**Status: Rejected (operator, 2026-12-13).** The requirement under
+[Shared checkout and environment](#shared-checkout-and-environment) stands as written: "the key
+starts from a clean, allow-listed environment". Restored by `bh-07a74z`: on the local engine
+`key_environ` applies the `gate` profile's allow-list, read from the same file, to every unfenced
+step of a key and to the setup job's `work.validation_broker.setup` commands, and the port keeps
+applying it to the fenced command. The verify init rules that open the setup job still run with
+the parent's whole environment. The rest of this entry records the proposal as it stood after
+`bh-6lzzdj`.
+
+`bh-6lzzdj` moved the environment allow-list out of the key runner (`grant_environ`,
+`key_environ`) and into the isolation port: the `gate` profile in
+`scripts/isolation-profiles.toml` (`pass_env` and `pass_env_prefixes`, minus `unset_env`) is
+applied to every fenced command, on the slots engine and the local engine alike. The proposed
+amendment narrows the requirement to: the key's **fenced command** starts from the isolation
+port's allow-listed environment.
+
+What the narrowing exposes. On the **local** engine, a key's unfenced steps (its recipe shell and
+every command the recipe runs outside `scripts/hermetic.sh`) now see the parent's environment plus
+the grant, as slots-path keys already did. A variable the parent holds outside the allow-list, a
+credential included, therefore reaches:
+
+- the `rust` key's `cargo` builds and tests (`rust-lint`, `rust-test`, `rust-deny`), including
+  every crate's `build.rs`;
+- `ruff` (`unit`, `packages`, `root-composition`);
+- the per-tree setup job (`work.validation_broker.setup`, by default
+  `uv sync --all-packages --inexact`);
+- `packages/beadhive-beads-client/regenerate.py`;
+- `scripts/root_composition_tests.py` (the `stateful` and `root-composition` argument builders);
+- `release-smoke-check`.
+
+The fenced command gets only the `gate` profile's allow-list on both engines; on the slots engine,
+where the fence used to receive the whole environment, that is a tightening.
+
+Alternative, if the operator rejects the narrowing: `key_environ` scrubs again for the unfenced
+steps (a key-runner allow-list no wider than the `gate` profile's, so the two cannot drift), and
+the port's allow-list keeps governing the fenced command.
 
 ## Watch upstream
 
@@ -658,12 +699,23 @@ Running a gate side by side (`bh-qhrl6`), as built:
   fallback is the slots engine's port (concurrent waits on host slots). A key the local engine
   refuses, a lost lease, a failed setup or an engine error sends the keys not yet started to
   today's sequential path, loudly; started keys keep their grants.
-- **Key environment.** A key starts from `grant_environ` (the clean allow-list plus the grant)
-  and, for parity with the slots path whose keys inherit the whole environment, also receives
-  the parent's `BH_*`, `GIT_*`, `SSH_AUTH_SOCK` and `SSH_AGENT_PID` (so `BH_DOLT_SLOTS`,
-  `BH_TEST_TIMEOUT_SECONDS`, `BH_HQ_*`, `GIT_WORKSPACE` and the agent reach it). `BH_GRANT_*`
-  and `BH_VALIDATION_LEASE` come only from the grant; every other variable stays behind the
-  allow-list.
+- **Key environment** (as built by `bh-07a74z`, after the operator rejected `bh-6lzzdj`'s
+  amendment on 2026-12-13). On the local engine every step of a key that runs outside the fence
+  (its recipe shell, `cargo`, `ruff`) and each `work.validation_broker.setup` command of the setup
+  job (by default `uv sync --all-packages --inexact`) gets `key_environ`: the parent's
+  environment filtered by the isolation port's `gate` profile (`pass_env` and
+  `pass_env_prefixes`, minus `unset_env`: `BH_*`, `GIT_*`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`,
+  locale, `UV_*`, `XDG_*`, `PYTEST_*` and a few named variables, without uv's publish credentials,
+  bh's own credentials or `BH_VALIDATION_FAIL_FAST`); then the grant, so `BH_GRANT_*` and
+  `BH_VALIDATION_LEASE` come only from the grant; `BH_VALIDATION_BROKER_ENGINE` never reaches a
+  key; then the run directory's `TMPDIR`, `OTEL_SDK_DISABLED=true` and `NO_COLOR=1`. The key
+  runner reads that profile from the checkout's own `scripts/isolation-profiles.toml`, the file
+  and profile the port reads, and keeps no list of its own. When the file is missing, unreadable
+  or lacks the profile, the shared checkout fails before the setup job starts, its verify init
+  rules included, and the gate's keys go to the sequential slots path, loudly. The verify init
+  rules that open the setup job do not get `key_environ`: they run with the parent's whole
+  environment. The port applies the same allow-list to every fenced command on both engines
+  (`bh-6lzzdj`). A slots-path key's unfenced steps still inherit the parent's whole environment.
 - **`check-all-native`.** When `BH_VALIDATION_BROKER_ENGINE` is set to anything but `slots`
   (a clean-checkout validation exports it when config selects `local`), the recipe hands its
   discovered `attest-*` recipes to `python -m beadhive.validation_recipes`, the same runner.

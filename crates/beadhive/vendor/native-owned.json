@@ -1,4 +1,4 @@
 {
-  "native": [],
+  "native": ["bd", "config.get", "config.set", "config.unset", "hive.context", "work.brief", "work.issue", "work.list", "work.ready", "worktree.path"],
   "python_audit": {}
 }

@@ -1,0 +1,10 @@
+{"operation":"config.get","direction":"to-rust","release":"0.48.0","bead":"bh-kuaoyd","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"work.brief","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"work.issue","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"work.list","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"work.ready","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"bd","direction":"to-rust","release":"0.48.0","bead":"bh-wr0cn5","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"config.set","direction":"to-rust","release":"0.48.0","bead":"bh-ijbztw","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"config.unset","direction":"to-rust","release":"0.48.0","bead":"bh-ijbztw","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"worktree.path","direction":"to-rust","release":"0.48.0","bead":"bh-3vq5l2","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"hive.context","direction":"to-rust","release":"0.48.0","bead":"bh-26q57x","corpus_verdict":"pass","approver":"disp/m3"}

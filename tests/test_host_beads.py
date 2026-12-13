@@ -13,11 +13,11 @@ import json
 import os
 import shutil
 import signal
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from scripts import isolation
 from typer.testing import CliRunner
 
 from beadhive import host_beads, registry
@@ -433,12 +433,11 @@ def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(
     tmp_path, stand_in_bd, monkeypatch
 ):
     """Model ProtectSystem=strict with only BH_HOME and the gate file writable."""
+    # A raw bwrap on purpose: it models systemd's ProtectSystem=strict, not a validation fence, so
+    # it is not run through the port's adapters; it skips by the port's capability check instead.
+    if not isolation.bwrap_usable():
+        pytest.skip("service write-boundary regression needs a usable bubblewrap here")
     bwrap = shutil.which("bwrap")
-    if sys.platform != "linux" or not bwrap:
-        pytest.skip("service write-boundary regression requires Linux and bubblewrap")
-    probe = subprocess.run([bwrap, "--ro-bind", "/", "/", "--", "true"], capture_output=True)
-    if probe.returncode:
-        pytest.skip("outer sandbox denies mount namespaces; hermetic gate supplies them")
     main = _hive(tmp_path)
     runtime = tmp_path / "bh-home"
     runtime.mkdir()

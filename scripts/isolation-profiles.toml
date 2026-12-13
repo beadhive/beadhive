@@ -1,0 +1,119 @@
+# Isolation profiles for `scripts/isolate --profile <name> -- cmd...` (bh-q41n0z, epic bh-6wwwg3).
+#
+# Read by scripts/isolation.py with stdlib tomllib. Strict: every field below is required, an
+# unknown field or an unsupported value fails the front door closed (exit 125) before the command
+# starts. The adapter is chosen by the environment, not here (BH_ISOLATION=bwrap|container|none;
+# BH_HERMETIC=0 is the `none` alias); a profile says what a lane needs, an adapter says how.
+#
+# Fields:
+#   description              what the lane is for.
+#   network                  "loopback": no egress, loopback up (the only supported value; the
+#                            integration tests run real dolt sql-servers on 127.0.0.1).
+#   pass_env                 variable names the command may inherit from the caller (the
+#                            environment allow-list, guarantee G17). Nothing else passes, on every
+#                            adapter, fenced or not (bh-6lzzdj). The `gate` profile's three env
+#                            fields are also read by beadhive.validation_key_runner (bh-07a74z).
+#   pass_env_prefixes        name prefixes the command may inherit, like pass_env. A prefix
+#                            passes a whole namespace, so a credential in it is removed by name in
+#                            unset_env (UV_PUBLISH_TOKEN). Never add a prefix whose credentials
+#                            cannot be listed by name (CARGO_REGISTRIES_<name>_TOKEN, the OTEL_
+#                            exporter headers): list that family's safe names in pass_env.
+#   unset_env                variable names removed even when the allow-list would pass them,
+#                            before every exit path, fenced or not.
+#   readonly_checkout_state  checkout-relative paths bound read-only inside the fence when they
+#                            exist (bh-njdxk: the suite may write in the checkout, never its
+#                            history, config, hooks or bead store). A linked worktree's git common
+#                            dir is always bound read-only as well.
+#   toolchain_home_dirs      $HOME-relative directories re-bound read-only after the tmpfs $HOME
+#                            hides them, when they exist. Never all of ~/.local: ~/.local/share/
+#                            beadhive holds real bh and bd state. rustup ($RUSTUP_HOME) and the
+#                            cargo proxies ($CARGO_HOME/bin) are always re-bound read-only too.
+#
+# Not configurable, because other code depends on them: the scratch prefix `bh-hermetic-`
+# (swept by beadhive.validation_run_root), the variables every adapter sets after the allow-list
+# (HOME, and TMPDIR and XDG_RUNTIME_DIR pointing at the private scratch root, which the port creates
+# under the caller's TMPDIR and checks writable before the command starts), the BH_HERMETIC_FENCE=1
+# marker a fencing adapter sets, and the writable report dir, cache-locality and uv-cache binds.
+
+schema = 1
+
+# Every gate, lane and demo that ran through scripts/hermetic.sh. Its binds are hermetic.sh's as of
+# 2026-12-12 minus the two Pants cache binds (~/.cache/nce, ~/.cache/beadhive/pants), which are
+# dropped with Pants (bh-7a0ig0). Its environment is the allow-list below (bh-6lzzdj).
+#
+# The allow-list below is also the ONLY one for a key's unfenced steps under the local validation
+# engine (its recipe shell, cargo, ruff) and for the setup job's work.validation_broker.setup
+# commands (by default `uv sync --all-packages --inexact`): beadhive.validation_key_runner reads
+# pass_env, pass_env_prefixes and unset_env from this file in the checkout under test and keeps no
+# list of its own (bh-07a74z). A name added here reaches those steps too; a step that needs a name
+# outside the list fails under the local engine until that ONE name is added here, with a comment
+# saying why. The verify init rules that open the setup job still run with the parent's whole
+# environment. The slots engine's unfenced steps still inherit the whole parent environment; only
+# its fenced commands get this list.
+#
+# The allow-list is a superset of what a key's environment held under the local validation engine
+# before bh-6lzzdj (beadhive.validation_reservations' allow-list plus validation_key_runner's
+# BH_*/GIT_*/ssh-agent passthrough, then NO_COLOR and OTEL_SDK_DISABLED), plus what the justfile
+# sets between that environment and the fence: PYTEST_XDIST_AUTO_NUM_WORKERS (an exported just
+# variable that `-n auto` reads) and PYTHONPATH (the oracle recipes), and the toolchain locations
+# the fence's own binds read (CARGO_HOME, RUSTUP_HOME). tests/test_validation_key_runner.py pins
+# that superset. The host's locale archive and CA bundle locations (LOCALE_ARCHIVE, SSL_CERT_*,
+# NIX_SSL_CERT_FILE) pass too: nix-built tools on PATH read them, and they are paths, never
+# credentials. PWD passes for the unfenced adapter, which keeps the caller's cwd (its logical,
+# symlink-preserving spelling is what scripts/isolate and the data-read guard read); bwrap sets
+# its own for --chdir.
+[profiles.gate]
+description = "validation gates, lanes and demos: the hermetic.sh fence"
+network = "loopback"
+pass_env = [
+    "CARGO_HOME",
+    "CI",
+    "HOME",
+    "LANG",
+    "LOCALE_ARCHIVE",
+    "LOGNAME",
+    "NIX_SSL_CERT_FILE",
+    "NO_COLOR",
+    "OTEL_SDK_DISABLED",
+    "PATH",
+    "PWD",
+    "PYTHONPATH",
+    "RUSTUP_HOME",
+    "SHELL",
+    "SSH_AGENT_PID",
+    "SSH_AUTH_SOCK",
+    "SSL_CERT_DIR",
+    "SSL_CERT_FILE",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    "USER",
+]
+pass_env_prefixes = ["BH_", "GIT_", "LC_", "PYTEST_", "UV_", "XDG_"]
+# unset_env: the caller's fail-fast opt-in (bh-c23lc), uv's publish credentials, and bh's own
+# credentials (the BH_ prefix would pass them). No fenced lane needs one: a test that does sets a
+# planted dummy itself. Not listed, because they are not credentials: BH_OWNER_START_TOKEN (a pid
+# start time), BH_BD_PASS_ENABLED / BH_GIT_PASS_ENABLED (switches). Known gap: uv's per-index
+# credentials (UV_INDEX_<name>_USERNAME / _PASSWORD) cannot be listed by name, so they still pass
+# under UV_, which every local-engine key already inherited before bh-6lzzdj.
+unset_env = [
+    "BH_ACTIVITY_PUBLISH_BAML_TOKEN",
+    "BH_ACTIVITY_PUBLISH_BEADHIVE_TOKEN",
+    "BH_ACTIVITY_PUBLISH_HITCH_TOKEN",
+    "BH_FORWARD_NEW_PASSWORD",
+    "BH_FORWARD_PASSWORD",
+    "BH_HQ_OPERATOR_KEY",
+    "BH_STAGED_HQ_CLIENT_KEY",
+    "BH_STAGED_HQ_SIGNING_KEY",
+    "BH_VALIDATION_FAIL_FAST",
+    "UV_PUBLISH_PASSWORD",
+    "UV_PUBLISH_TOKEN",
+]
+readonly_checkout_state = [".git", ".beads"]
+toolchain_home_dirs = [
+    ".local/bin",
+    ".local/lib",
+    ".local/share/mise",
+    ".local/share/uv/python",
+    ".nix-profile",
+]
