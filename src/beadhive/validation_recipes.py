@@ -10,12 +10,12 @@ this module.
 Here the recipes are the gate's keys, submitted as one gate group through the same runner as the
 evaluator's (:func:`beadhive.validation_side_by_side.run_group`): one shared checkout (the current
 one, which is the gate's clean checkout, or a run directory in the granted execution root), the
-same per-tree setup job (``work.validation_broker.setup``) under the first grant, the setup job
-and each recipe launched with :func:`~beadhive.validation_key_runner.key_environ` (the isolation
-port's ``gate`` allow-list from the checkout's own profile file, plus ``BH_GRANT_CPUS`` and
-friends), the same failure policy (the group finishes; ``BH_VALIDATION_FAIL_FAST`` stops further
-recipes starting) and the same per-key and group wall report. Each recipe's output lines are
-prefixed with ``[<key>]``.
+per-tree ``work.validation_broker.setup`` commands under the first grant (no verify init rules run
+here), those commands and each recipe launched with
+:func:`~beadhive.validation_key_runner.key_environ` (the isolation port's ``gate`` allow-list from
+the checkout's own profile file, plus ``BH_GRANT_CPUS`` and friends), the same failure policy (the
+group finishes; ``BH_VALIDATION_FAIL_FAST`` stops further recipes starting) and the same per-key
+and group wall report. Each recipe's output lines are prefixed with ``[<key>]``.
 
 If the local engine is not selected, is unavailable, or fails, the recipes it did not run go
 through ``just <recipe>`` one at a time in declaration order, stopping at the first failure, as

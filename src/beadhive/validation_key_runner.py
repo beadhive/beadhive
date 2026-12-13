@@ -23,13 +23,16 @@ same ledger verdict under the same ``cmd_hash``; its environment is :func:`key_e
 grant reaches the key only there, never its command).
 
 **The key environment (bh-07a74z).** Every step of a key that runs outside the isolation fence
-(its recipe shell, ``cargo``, ``ruff``, the setup job's ``uv sync``) gets the isolation port's
-``gate`` allow-list, read from the checkout's own ``scripts/isolation-profiles.toml``
+(its recipe shell, ``cargo``, ``ruff``) and each ``work.validation_broker.setup`` command of the
+setup job (by default ``uv sync --all-packages --inexact``) gets the isolation port's ``gate``
+allow-list, read from the checkout's own ``scripts/isolation-profiles.toml``
 (:func:`gate_allow_list`), the same file and profile ``scripts/isolate`` applies to the fenced
-command. There is no second list here. When that file is missing, unreadable or lacks the profile,
-:class:`KeyEnvironmentUnavailable` (a :class:`SetupFailed`) fails the shared checkout before the
-setup job starts: the local engine runs nothing with the parent's whole environment, and the
-gate's keys go to the sequential slots path, loudly, as for any failed setup.
+command. There is no second list here. The verify init rules that open the setup job are not
+filtered: :func:`worktree.run_init` runs them with the parent's whole environment. When that file
+is missing, unreadable or lacks the profile, :class:`KeyEnvironmentUnavailable` (a
+:class:`SetupFailed`) fails the shared checkout before the setup job starts, its verify init rules
+included: neither the setup job nor any key runs on the local engine, and the gate's keys go to
+the sequential slots path, loudly, as for any failed setup.
 """
 
 from __future__ import annotations
@@ -97,8 +100,9 @@ def run_setup(
 class KeyEnvironmentUnavailable(SetupFailed):
     """The checkout's ``gate`` profile cannot be read, so no key environment can be built.
 
-    Fail closed: no setup job and no key runs under the local engine with the parent's whole
-    environment. Like any :class:`SetupFailed`, it sends the gate's keys to the slots path."""
+    Fail closed: it is raised before the setup job starts, its verify init rules included, so
+    neither the setup job nor any key runs on the local engine. Like any :class:`SetupFailed`, it
+    sends the gate's keys to the slots path."""
 
 
 #: The isolation port's profile file, relative to the checkout under test, and the profile every
@@ -179,6 +183,9 @@ def key_environ(
     grant: Grant, allow_list: EnvAllowList, overlay: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     """A key's environment on the local engine, for every step outside the fence (bh-07a74z).
+
+    The setup job's ``work.validation_broker.setup`` commands get it too; its verify init rules
+    do not.
 
     The parent's environment filtered by *allow_list* (the isolation port's ``gate`` profile:
     ``pass_env`` and ``pass_env_prefixes``, minus ``unset_env``); then the grant

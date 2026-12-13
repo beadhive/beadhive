@@ -42,12 +42,14 @@ schema = 1
 # dropped with Pants (bh-7a0ig0). Its environment is the allow-list below (bh-6lzzdj).
 #
 # The allow-list below is also the ONLY one for a key's unfenced steps under the local validation
-# engine (its recipe shell, cargo, ruff, the setup job's `uv sync`): beadhive.validation_key_runner
-# reads pass_env, pass_env_prefixes and unset_env from this file in the checkout under test and
-# keeps no list of its own (bh-07a74z). A name added here reaches those steps too; a step that
-# needs a name outside the list fails under the local engine until that ONE name is added here,
-# with a comment saying why. The slots engine's unfenced steps still inherit the whole parent
-# environment; only its fenced commands get this list.
+# engine (its recipe shell, cargo, ruff) and for the setup job's work.validation_broker.setup
+# commands (by default `uv sync --all-packages --inexact`): beadhive.validation_key_runner reads
+# pass_env, pass_env_prefixes and unset_env from this file in the checkout under test and keeps no
+# list of its own (bh-07a74z). A name added here reaches those steps too; a step that needs a name
+# outside the list fails under the local engine until that ONE name is added here, with a comment
+# saying why. The verify init rules that open the setup job still run with the parent's whole
+# environment. The slots engine's unfenced steps still inherit the whole parent environment; only
+# its fenced commands get this list.
 #
 # The allow-list is a superset of what a key's environment held under the local validation engine
 # before bh-6lzzdj (beadhive.validation_reservations' allow-list plus validation_key_runner's

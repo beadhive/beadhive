@@ -432,13 +432,15 @@ filtered by the isolation port's `gate` allow-list (`pass_env` and `pass_env_pre
 plus its grant (`BH_GRANT_CPUS` and friends, never part of its command; never a stale `BH_GRANT_*`
 or `BH_VALIDATION_LEASE`, and never `BH_VALIDATION_BROKER_ENGINE`), and records its own run and
 ledger verdict under the same `cmd_hash` as a sequential run. That filtered environment covers
-every unfenced step of the key (its recipe shell, `cargo`, `ruff`) and the setup job; the isolation
-port applies the same allow-list to the fenced command, on both engines. A slots-path key's
-unfenced steps still inherit the whole parent environment. Without a readable `gate` profile (the
-file is missing, unreadable or lacks the profile) the shared checkout fails before the setup job
+every unfenced step of the key (its recipe shell, `cargo`, `ruff`) and the setup job's
+`work.validation_broker.setup` commands; the verify init rules that open the setup job still run
+with the parent's whole environment. The isolation port applies the same allow-list to the fenced
+command, on both engines. A slots-path key's unfenced steps still inherit the whole parent
+environment. Without a readable `gate` profile (the file is missing, unreadable or lacks the
+profile) the shared checkout fails before the setup job starts, its verify init rules included,
 and the gate's keys run on the sequential slots path, with a warning. The operator rejected the
-`bh-6lzzdj` amendment that would have let unfenced steps see the whole parent environment on the
-local engine (2026-12-13; `docs/design/validation-broker-adr.md`, Downstream amendments). The
+`bh-6lzzdj` amendment that would have let a key's unfenced steps see the whole parent environment
+on the local engine (2026-12-13; `docs/design/validation-broker-adr.md`, Downstream amendments). The
 **failure policy** is that the group finishes: a red key does not cancel its siblings, every key
 gets a verdict, and the gate's aggregate (and with it the boundary's rollback or bounce rule)
 applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or

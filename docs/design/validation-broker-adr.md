@@ -588,8 +588,10 @@ the admission seam is its own bead, `bh-upbfl`, which blocks `bh-fmuqq.4`.
 [Shared checkout and environment](#shared-checkout-and-environment) stands as written: "the key
 starts from a clean, allow-listed environment". Restored by `bh-07a74z`: on the local engine
 `key_environ` applies the `gate` profile's allow-list, read from the same file, to every unfenced
-step, and the port keeps applying it to the fenced command. The rest of this entry records the
-proposal as it stood after `bh-6lzzdj`.
+step of a key and to the setup job's `work.validation_broker.setup` commands, and the port keeps
+applying it to the fenced command. The verify init rules that open the setup job still run with
+the parent's whole environment. The rest of this entry records the proposal as it stood after
+`bh-6lzzdj`.
 
 `bh-6lzzdj` moved the environment allow-list out of the key runner (`grant_environ`,
 `key_environ`) and into the isolation port: the `gate` profile in
@@ -699,7 +701,8 @@ Running a gate side by side (`bh-qhrl6`), as built:
   today's sequential path, loudly; started keys keep their grants.
 - **Key environment** (as built by `bh-07a74z`, after the operator rejected `bh-6lzzdj`'s
   amendment on 2026-12-13). On the local engine every step of a key that runs outside the fence
-  (its recipe shell, `cargo`, `ruff`, the setup job's `uv sync`) gets `key_environ`: the parent's
+  (its recipe shell, `cargo`, `ruff`) and each `work.validation_broker.setup` command of the setup
+  job (by default `uv sync --all-packages --inexact`) gets `key_environ`: the parent's
   environment filtered by the isolation port's `gate` profile (`pass_env` and
   `pass_env_prefixes`, minus `unset_env`: `BH_*`, `GIT_*`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`,
   locale, `UV_*`, `XDG_*`, `PYTEST_*` and a few named variables, without uv's publish credentials,
@@ -708,10 +711,11 @@ Running a gate side by side (`bh-qhrl6`), as built:
   key; then the run directory's `TMPDIR`, `OTEL_SDK_DISABLED=true` and `NO_COLOR=1`. The key
   runner reads that profile from the checkout's own `scripts/isolation-profiles.toml`, the file
   and profile the port reads, and keeps no list of its own. When the file is missing, unreadable
-  or lacks the profile, the shared checkout fails before the setup job and the gate's keys go to
-  the sequential slots path, loudly. The port applies the same allow-list to every fenced command
-  on both engines (`bh-6lzzdj`). A slots-path key's unfenced steps still inherit the parent's
-  whole environment.
+  or lacks the profile, the shared checkout fails before the setup job starts, its verify init
+  rules included, and the gate's keys go to the sequential slots path, loudly. The verify init
+  rules that open the setup job do not get `key_environ`: they run with the parent's whole
+  environment. The port applies the same allow-list to every fenced command on both engines
+  (`bh-6lzzdj`). A slots-path key's unfenced steps still inherit the parent's whole environment.
 - **`check-all-native`.** When `BH_VALIDATION_BROKER_ENGINE` is set to anything but `slots`
   (a clean-checkout validation exports it when config selects `local`), the recipe hands its
   discovered `attest-*` recipes to `python -m beadhive.validation_recipes`, the same runner.
