@@ -32,6 +32,7 @@ from beadhive.hq_control_plane import (
     registration_ref,
 )
 from harness.shared_build import once_per_worker
+from harness.short_socket_dir import short_socket_dir
 
 # The stale-takeover HQ runs its operator plane on one timeline that lags the real clock by this
 # much, from provisioning onward. The pre-receive hook reads the real clock, so a receipt with a
@@ -174,8 +175,8 @@ class _PreparedHq:
                 for prefix in prefixes
             },
         )
-        broker_dir = tmp_path / "broker"
-        broker_dir.mkdir()
+        # AF_UNIX paths cap at 107 bytes; tmp_path can be far longer (bh-qdeecs).
+        broker_dir = short_socket_dir()
         broker_dir.chmod(0o755)
         endpoint = broker_dir / "git.sock"
         broker = self.start_broker(remote, endpoint, self.root / "build-broker.log")
@@ -342,6 +343,9 @@ def backend(_prepared_hqs, monkeypatch, request):
         if process.poll() is None:
             process.terminate()
         process.wait(timeout=5)
+        # Only this fixture's own terminated broker has its socket removed, so a leaked live broker
+        # still trips the product guard instead of being masked.
+        values["endpoint"].unlink(missing_ok=True)
 
     request.addfinalizer(cleanup)
     prepared.patch_host(monkeypatch, values)
@@ -2782,3 +2786,24 @@ print(plane.publish_hive_lease(sys.argv[3],lease,expected=sys.argv[4],operation=
         assert git(b["remote"], "rev-parse", f"refs/bh/lease/{prefix}") == result.stdout.strip()
         current = b["plane"].read_hive_lease(prefix, holder_identity="host-two")
         assert current.host_id == "host-two" and current.epoch == 2
+
+
+def test_broker_starts_when_the_base_tmp_dir_exceeds_the_unix_socket_limit(tmp_path):
+    """bh-qdeecs: a runner's long pytest base dir must not push the broker socket past 107 bytes."""
+    long_root = tmp_path.joinpath(*["long-base-directory-segment"] * 5, "prepared")
+    long_root.mkdir(parents=True)
+    assert len(bytes(long_root / "live" / "broker" / "git.sock")) > 110
+
+    prepared = _PreparedHq(long_root, ("bh",), stale=False)
+
+    endpoint = prepared.values["endpoint"]
+    assert len(bytes(endpoint)) < 108
+    assert not str(endpoint).startswith(str(long_root))
+    process = prepared.start_broker(
+        prepared.values["remote"], endpoint, prepared.root / "long-broker.log"
+    )
+    try:
+        assert endpoint.exists()
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
