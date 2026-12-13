@@ -5113,6 +5113,70 @@
       "title": "ReleaseConfig",
       "type": "object"
     },
+    "RemoteValidationConfig": {
+      "additionalProperties": false,
+      "description": "`work.validation_remote` — the opt-in ADVISORY remote validation lane (bh-ggzzgt).\n\nOff by default. When on, a submit also asks the remote backend to run ``keys`` on the\nsubmitted tree; the results are stored as advisory records only and never satisfy a gate.\nThe wire contract is ``beadhive.modules.work.domain.remote_validation`` (request, verdict,\nartifact names), the backend port ``beadhive.modules.work.contracts.remote_backend`` and the\nrunner CLI ``beadhive.bootstrap.remote_validation``. (``work.validation`` is the\nmerge-boundary mode string, so this section is its sibling, like ``validation_broker``.)",
+      "properties": {
+        "backend": {
+          "const": "gh-actions",
+          "default": "gh-actions",
+          "description": "The remote backend: gh-actions (GitHub-hosted runners).",
+          "title": "Backend",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Opt in to advisory remote validation. Off (the default) runs nothing remotely. Results are advisory: they never satisfy, carry or refuse a gate.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "keys": {
+          "description": "Attest keys to run remotely, in order. An enabled section without any is refused at submit.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "max_parallel": {
+          "default": 17,
+          "description": "Most remote jobs running at once (the workflow's strategy.max-parallel), 1 to 20 (GitHub Free's concurrent-job limit, shared by every run on the account). Default 17: the full fan-out of bh-dv4eo Recommendation item 7, leaving 3 slots free.",
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Max Parallel",
+          "type": "integer"
+        },
+        "prune_after_days": {
+          "default": 7,
+          "description": "Days a validate ref is kept before it is pruned.",
+          "minimum": 1,
+          "title": "Prune After Days",
+          "type": "integer"
+        },
+        "ref_prefix": {
+          "default": "refs/heads/validate/",
+          "description": "Ref prefix the validate refs are pushed under: refs/heads/validate/ or a sub-prefix of it ending in '/'. Anything outside refs/heads/validate/ is refused.",
+          "title": "Ref Prefix",
+          "type": "string"
+        },
+        "repository": {
+          "default": "",
+          "description": "owner/name of the repository whose workflow runs the keys and that receives the validate refs. An enabled section without it is refused at submit.",
+          "title": "Repository",
+          "type": "string"
+        },
+        "shards": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Shards per key, 1 to 32; a key not listed runs unsharded (1). An entry for a key not in the effective `keys` makes the section unusable (it is refused, not guessed).",
+          "title": "Shards",
+          "type": "object"
+        }
+      },
+      "title": "RemoteValidationConfig",
+      "type": "object"
+    },
     "RepowiseConfig": {
       "additionalProperties": false,
       "description": "repowise — optional local codebase index integration.",
@@ -6057,6 +6121,10 @@
           ],
           "title": "Validation Protocol",
           "type": "string"
+        },
+        "validation_remote": {
+          "$ref": "#/$defs/RemoteValidationConfig",
+          "description": "Opt-in ADVISORY remote validation (GitHub Actions): which keys run remotely on a submitted tree, and how. Off by default; results never satisfy a gate."
         },
         "validation_slots": {
           "default": 1,

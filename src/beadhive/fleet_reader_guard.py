@@ -64,6 +64,9 @@ KEY_MIN_READER: dict[str, str] = {
     # epic bh-vx6qni ships in 0.46.0). ``work.integration`` covers ``mode`` (bh-ktyvw6) and
     # ``max_retries`` (bh-4nozqp).
     "work.integration": "0.46.0",
+    # Keys of the 0.48.0 cycle (absent from the v0.47.0 config schema): the opt-in advisory
+    # remote-validation section (bh-ggzzgt.3).
+    "work.validation_remote": "0.48.0",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key
