@@ -7,3 +7,4 @@
 {"operation":"config.set","direction":"to-rust","release":"0.48.0","bead":"bh-ijbztw","corpus_verdict":"pass","approver":"disp/m3"}
 {"operation":"config.unset","direction":"to-rust","release":"0.48.0","bead":"bh-ijbztw","corpus_verdict":"pass","approver":"disp/m3"}
 {"operation":"worktree.path","direction":"to-rust","release":"0.48.0","bead":"bh-3vq5l2","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"hive.context","direction":"to-rust","release":"0.48.0","bead":"bh-26q57x","corpus_verdict":"pass","approver":"disp/m3"}
