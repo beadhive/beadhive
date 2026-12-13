@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
 
-from beadhive import config, config_work_settings, registry
 from beadhive.adapters.impact_paths import (
     PATHS_BACKEND,
     ROOT_COMPOSITION,
@@ -25,6 +25,10 @@ except ImportError:  # imported as scripts.check_native_impact_map
     from scripts.check_attest_catalog import catalog_key_errors
 
 ROOT = Path(__file__).resolve().parents[1]
+# The attest catalog is a committed snapshot, never live bh config or the fleet (bh-dyl0ba):
+# scripts/generate_attest_catalog_snapshot.py is the only reader of live config and
+# `just generated-evidence-check` fails when this file drifts from it.
+SNAPSHOT = Path("docs/design/attest-catalog-snapshot-v1.json")
 ROOT_CODE_KEYS = ("stateful", "integration", "demos")
 ROOT_COMPOSITION_KEY = "root-composition"
 # The stateful suite no longer re-runs the real-tree structural assertions (bh-w2zi5); the
@@ -132,13 +136,13 @@ def check(repo: Path, attest: AttestConfig, paths: tuple[str, ...] | None = None
     return errors
 
 
+def load_snapshot(repo: Path = ROOT) -> AttestConfig:
+    document = json.loads((repo / SNAPSHOT).read_text(encoding="utf-8"))
+    return AttestConfig.model_validate(document["attest"])
+
+
 def main() -> int:
-    cfg = config.load()
-    entry = registry.current_hive(cfg)
-    if not entry:
-        print("native-impact-map: no managed hive for cwd", file=sys.stderr)
-        return 1
-    attest = config_work_settings.attest_config(cfg, entry)
+    attest = load_snapshot()
     errors = check(ROOT, attest)
     # The live catalog must carry exactly the justfile attest-* keys (KEY_RECIPES); a key absent
     # here is never selected or recorded by selective validation (bh-x9hco).

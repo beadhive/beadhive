@@ -612,6 +612,15 @@ def test_factory_reads_hq_dependency_without_fetching_legacy_status(
     hq_dir = tmp_path / "hq"
     hq_dir.mkdir()
     monkeypatch.setattr(daemon_factory.config, "hq_dir", lambda: hq_dir)
+    # Freeze the probe clock (bh-rcg76): its deadline is never reached, so the answer comes from
+    # the real probe child's exit and a slow interpreter start on a loaded host cannot turn
+    # hq_not_initialized into hq_status_timeout.  The timeout path keeps its own test
+    # (test_factory_hq_probe_is_bounded_redacted_and_reaps_the_child).
+    monkeypatch.setattr(
+        daemon_factory,
+        "time",
+        SimpleNamespace(monotonic=lambda: 0.0, time_ns=time.time_ns),
+    )
     monkeypatch.setattr(
         hq,
         "status_payload",

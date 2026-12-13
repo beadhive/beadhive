@@ -31,6 +31,7 @@ from . import (
     validate_probe,
 )
 from .bootstrap.build_verify import collect_build_verify_diagnostics
+from .bootstrap.pants_deprecation import build_verify_skip_reason, pants_deprecation_warnings
 from .config_work_settings import attest_config
 from .hive import _is_plugin_installed  # shared with the installer (defined in hive.py)
 from .identity import workspace_identity
@@ -248,10 +249,12 @@ def _link_coverage_check(cfg, entry, root: Path | None = None) -> list[Check]:
 
 def _build_verify_checks(cfg, entry, root: Path) -> list[Check]:
     """Project plugin diagnostics; errors fail readiness because impact would be unsound."""
-    if not (root / "pants.toml").is_file():
-        return []
+    attest = attest_config(cfg, entry)
+    reason = build_verify_skip_reason(root, attest)
+    if reason is not None:  # explicit, never a silent return (a deleted pants.toml stays visible)
+        return [Check("build verify", False, "off", f"skipped: {reason}")]
     diagnostics = collect_build_verify_diagnostics(
-        str(root), attest_config(cfg, entry), plugin_kernel=cfg.get("plugin_kernel")
+        str(root), attest, plugin_kernel=cfg.get("plugin_kernel")
     )
     return [
         Check(
@@ -261,6 +264,14 @@ def _build_verify_checks(cfg, entry, root: Path) -> list[Check]:
             diagnostic.detail,
         )
         for diagnostic in diagnostics
+    ]
+
+
+def _pants_deprecation_checks(cfg, entry) -> list[Check]:
+    """One informational line per deprecated Pants setting; nothing for a default config."""
+    return [
+        Check("pants deprecated", False, "warn", message)
+        for message in pants_deprecation_warnings(attest_config(cfg, entry), cfg, os.environ)
     ]
 
 
@@ -705,6 +716,7 @@ def scan(cfg, ident, entry, root: Path) -> list[Check]:
     checks.extend(_tracker_adapter_checks(cfg, entry))
     checks.extend(_link_coverage_check(cfg, entry, root))
     checks.extend(_build_verify_checks(cfg, entry, root))
+    checks.extend(_pants_deprecation_checks(cfg, entry))
     checks.append(_grant_check(cfg, root, provider, org, repo))
     checks.append(_codex_sandbox_check(cfg, root, provider, org, repo))
     checks.append(_hint_check("AGENTS.md hint", root / "AGENTS.md"))

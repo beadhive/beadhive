@@ -1,5 +1,8 @@
 # Pants shadow qualification
 
+> **Deprecated.** Pants is being retired; see the
+> [Retire Pants ADR](design/retire-pants-adr.md). Kept as archive until removal.
+
 The initial resolution closure is eligible for activation planning, but remains additive and is
 not a production lifecycle gate. Nine reversible mutation classes were compared with a same-tree
 native oracle. The source and test cases passed under both runners; seven unsafe classes selected

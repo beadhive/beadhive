@@ -119,6 +119,7 @@ def test_every_shipped_check_names_a_generator_and_an_artifact() -> None:
         "config dependency ledger",
         "config module evidence",
         "config evidence assertions",
+        "attest catalog snapshot",
         "native impact map",
     } <= set(names)
     assert all(check.artifact and check.regenerate for check in MODULE.CHECKS)
