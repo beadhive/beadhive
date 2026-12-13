@@ -724,10 +724,11 @@ Running a gate side by side (`bh-qhrl6`), as built:
 526 s and integration at 447 s, run sequentially. The ADR's own 2026-09-30 measurements are not
 restated.
 
-## Addendum 2026-12-13 — CI runners as remote placement targets, and warm state (Proposed)
+## Addendum 2026-12-13 — CI runners as remote placement targets, and warm state (Accepted)
 
-**Status:** Proposed (bead `bh-c93ba`, epic `bh-wjscr`; acceptance is the operator's, with the
-decision bead `bh-9isos`). Appended, not edited in: no text, figure or decision above changes.
+**Status:** Accepted 2026-12-13 by the operator (bead `bh-c93ba`, epic `bh-wjscr`; GO via the
+decision bead `bh-9isos`, stage 1 scope). Appended, not edited in: no text, figure or decision above
+changes.
 Coordinated with `bh-5mdar.6`, which is still open. Detail is in
 [validation-routing-adr.md](validation-routing-adr.md).
 

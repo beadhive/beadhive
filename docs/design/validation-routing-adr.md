@@ -1,21 +1,27 @@
 # Validation routing ADR — priority-ordered placement of attest keys across named backends
 
-**Status:** Proposed (acceptance is the operator's) · **Date:** 2026-12-13 · **Bead:** `bh-c93ba`
+**Status:** Accepted 2026-12-13 by the operator (GO via `bh-9isos`, stage 1 scope; OD1 = A, OD2 =
+accept all) · **Date:** 2026-12-13 · **Bead:** `bh-c93ba`
 · **Epic:** `bh-wjscr` · **Decision bead:** `bh-9isos` (GO/NO-GO, the operator's) ·
 **Supersedes:** nothing · **Amends:** nothing yet; it proposes the amendments in
 [Beads to depend on or amend](#beads-to-depend-on-or-amend) and an addendum to
-[validation-broker-adr.md](validation-broker-adr.md#addendum-2026-12-13--ci-runners-as-remote-placement-targets-and-warm-state-proposed)
+[validation-broker-adr.md](validation-broker-adr.md#addendum-2026-12-13--ci-runners-as-remote-placement-targets-and-warm-state-accepted)
 
 **Read by:** `bh-9isos` (the decision), the `/bh:replan` that files the implementation molecule
 on GO, and `bh-buazy` (the cross-host trust ADR, `docs/design/remote-verdict-trust-adr.md`,
 written in parallel). This doc **consumes** two things that ADR owns: the landing-boundary
 column of an operation (its "Terms", keyed on the operation's **target**) and the trust seam
-(D10). It defines neither. It was aligned with that ADR as of `wt/bead/issue/bh-buazy` at
-`31c082765`, which adopts every amendment this ADR proposed to it, (a)–(e), and states the four
+(D10). It defines neither. It was aligned with that ADR at its final revision, `31c082765`, which
+adopts every amendment this ADR proposed to it, (a)–(e), and states the four
 points of the round-4 shared cross-ADR spec (`disp/gha`), whose definitions it owns; the
 `bh-buazy` row of [Beads to depend on or amend](#beads-to-depend-on-or-amend) lists them. Two
-questions stay open as [Operator decisions](#operator-decisions-left-open), with the same
-options in both ADRs.
+questions were decided 2026-12-13 as [Operator decisions](#operator-decisions-decided-2026-12-13),
+the same
+in both ADRs.
+**Implementation molecule:** `bh-6l46wa`. **Out of scope of that molecule:** the `gitea-act` backend
+(a later molecule), `accepts.host_brake`, stage 2 (stage 1 is `gh-actions` phase 2 at `submit` and
+`merge`, shadow first), and the admission identity-lock follow-up, which must land before any
+`accept`.
 **Builds on:** the advisory GitHub Actions lane `bh-ggzzgt` as landed on `main` (`b659508a2`)
 and four spikes: [`bh-q442v`](../spikes/bh-q442v-gh-runner-capability.md) (runner capability),
 [`bh-dv4eo`](../spikes/bh-dv4eo-gh-roundtrip-timing.md) (round trip and per-key walls),
@@ -192,7 +198,7 @@ landed rule and retries on the same entry (D7).
 
 ## Decision
 
-**GO on the proposal; status Proposed.** O1-A, O2-A, O3-B, O4-C, O5-B, detailed below.
+**GO on the proposal; status Accepted 2026-12-13.** O1-A, O2-A, O3-B, O4-C, O5-B, detailed below.
 
 ### D1. The key: flat `work.validation_routing`, off by default
 
@@ -419,7 +425,7 @@ that hive's effective routing and `work` settings):
   whose effective `work.validation` is `loose`, `trust.counts` answers false for every
   **remote** entry, key and column (D10), so no remote verdict counts there, and `bh doctor`
   notes each `accept`-mode entry that hive routes as inert. Whether that hive's routing is also
-  refused is left open: [Operator decision OD1](#operator-decisions-left-open).
+  refused was decided 2026-12-13 as option A, inert only and not refused: [Operator decision OD1](#operator-decisions-decided-2026-12-13).
 - The trust ADR's single-layer refusals, `local` as a `type` (so no trust entry can name a
   `local` routing entry) and `accept_at` outside `[submit, merge]`, read one layer's values
   only and stay its validators, applied to this section.
@@ -447,7 +453,8 @@ the key, or narrows the earlier entries' `accepts.keys`. Shadowing every `shadow
 not done in v1: it would multiply remote cost per key with no effect on any gate.
 
 **Deviations from the operator's draft: Operator decision**
-([OD2](#operator-decisions-left-open)). The schema above uses the "Proposed" column; each row is
+([OD2](#operator-decisions-decided-2026-12-13)). The schema above uses the "Proposed" column; each
+row is
 the operator's to accept or revert, and this ADR does not pick:
 
 | Draft | Proposed | Why | If the draft is kept |
@@ -905,11 +912,11 @@ class TrustPolicy(Protocol):          # built per hive, from that hive's effecti
   `verdicts/` or `carried/` record (the invariant of D4), so the attested store is the only
   place a counting remote result can persist.
 
-## Operator decisions (left open)
+## Operator decisions (decided 2026-12-13)
 
-This ADR presents these and does not pick. The trust ADR (`bh-buazy`, at `31c082765`) lists the
-same two items with the same meaning (its "Operator decisions" 1 and 2); whichever the operator
-picks, both ADRs adopt it as written.
+Decided by the operator with DECISION `bh-9isos` (GO, stage 1): **OD1 = option A (inert only)**;
+**OD2 = accept all proposed departures**. The trust ADR (`bh-buazy`, at `31c082765`) records the
+same two decisions (its "Operator decisions" 1 and 2). The option tables are kept for the record.
 
 **OD1. Condition 13 enforcement in a `pr` or `loose` hive.** Fixed either way: in a hive whose
 effective `work.landing` is `pr` or whose effective `work.validation` is `loose`, `counts` is
@@ -966,7 +973,7 @@ all, accept per row, or keep the draft per row; the implementation molecule foll
 | 30 | A Gitea mirror holding the repo's tags without `WORKFLOW_DIRS = .gitea/workflows` | adapter precondition (`bh-uf4cd` Rec. 5): doctor flags it; dispatch only to a repository the operator confirms | operator's |
 | 31 | A remote key that disagrees with the factory on host couplings (`bh-q442v` rows 6–12) | advisory noise today; the trust ADR keeps them out of `accept_keys` until fixed; `accepts.keys` can also exclude them | out of scope here |
 | 32 | A target outside the allow-list: phase `merge` onto a bead branch or any ref that is not a `wt/bead/epic/<id>` container, an unnormalisable ref (a tag, a sha, a remote-tracking ref), or `review` of an epic container | `landing_boundary` row 7 (row 1 for an unnormalisable ref): `finish`; no remote takes the key as a gate job. Tests owed for each, and for `main` versus `refs/heads/main` as target and as integration branch | closed |
-| 33 | A hive whose effective `work.landing` is `pr` or whose effective `work.validation` is `loose` (its own overlay may set it) routes an entry whose trust `mode` is `accept` | `trust.counts` answers false for every **remote** entry, key and column in that hive (D3, D10), so every gate key runs on a `local` entry, for which `counts` stays true; `bh doctor` notes the `accept`-mode entry as inert there. Whether that hive's routing is also refused by `problems()` is [Operator decision OD1](#operator-decisions-left-open) | closed (counts no remote); loud only in doctor unless OD1 picks the refusal |
+| 33 | A hive whose effective `work.landing` is `pr` or whose effective `work.validation` is `loose` (its own overlay may set it) routes an entry whose trust `mode` is `accept` | `trust.counts` answers false for every **remote** entry, key and column in that hive (D3, D10), so every gate key runs on a `local` entry, for which `counts` stays true; `bh doctor` notes the `accept`-mode entry as inert there. Whether that hive's routing is also refused by `problems()` is [Operator decision OD1](#operator-decisions-decided-2026-12-13) | closed (counts no remote); loud only in doctor unless OD1 picks the refusal |
 | 34 | A `work.validation_trust` entry whose name no routed entry of this hive carries | inert in this hive: never consulted; `bh doctor` notes it; nothing refused | closed (counts nothing) |
 
 ## Consequences
@@ -1034,7 +1041,7 @@ all, accept per row, or keep the draft per row; the implementation molecule foll
 | `bh-fmuqq.4` (route admission through the broker) | related | None: the router calls admission for local placements and nothing else. |
 | `bh-buazy` (trust ADR) | **owner of the boundary and the seam**; aligned with `wt/bead/issue/bh-buazy` at `31c082765` | Not edited here. Every amendment this ADR proposed to it is **adopted at `31c082765`**, which owns the four shared definitions of the round-4 shared cross-ADR spec (`disp/gha`) and states them with the meaning this ADR imports: **(a)** `landing_boundary(phase, target_ref, integration_branch) -> Column` as one shared pure function with the allow-list contract on normalised full refs and an explicit `target_ref`, never derived from `main_gate` (D4): adopted at `31c082765` (its "Terms" and section 6 code gap). **(b)** the two-call seam `counts(entry, key, boundary)` and `attest(entry, key, boundary, tree, cmd_hash, result)`, with `counts` true for every `local` entry at every column in every hive and false for every remote entry in a `pr` or `loose` hive (D10): adopted at `31c082765` (its sections 2 and 6, "The trust seam"). **(c)** the trust block at `work.validation_trust.<entry-name>`, global layer only, with unrouted trust names inert per hive and only a name match with a different `type` refused (D3): adopted at `31c082765` (its section 8); the condition-13 refusal is OD1 in both ADRs. **(d)** the `gitea-act` signing-service row requires `dispatch: main-with-input`: adopted at `31c082765` (its section 2). **(e)** `producer.backend` is the routing entry's name, cross-checked against the route ledger before verification (D8): adopted at `31c082765` (its sections 1 and 6). |
 | `bh-9isos` (DECISION) | gates the remote gate path | Not touched. On GO with advisory scope only, the implementation molecule ships D1–D9 with `AdvisoryOnly`. |
-| `bh-5mdar.6` (broker ADR decision) | coordination | The addendum to its ADR is Proposed; it changes no existing text or decision of that ADR. |
+| `bh-5mdar.6` (broker ADR decision) | coordination | The addendum to its ADR is Accepted 2026-12-13; it changes no existing text or decision of that ADR. |
 | `bh-0pjeb` (local sharding) | related | Local sharding stays inside the key; remote `shards` are per entry. Both keep `cmd_hash`. |
 | `bh-lzr6j6` (surface the advisory lane) | related | Its surface also shows `backend_name` and the shadow's would-have-routed entry. |
 
