@@ -25,9 +25,18 @@ from beadhive.validation_run_root import (
 )
 from beadhive_validation_broker import ROOT_POOL_PREFIX, Capacity, Grant, Owner
 from harness.data_read_guard import reads_repo_fixture
-from harness.isolation_probe import FENCE_FILES, install_fence
+from harness.isolation_probe import FENCE_FILES, install_fence, without_git_redirects
 
 DEAD = Owner(pid=999_999, start_token="dead")
+
+
+def _nested_bwrap_env(run_env: dict[str, str]) -> dict[str, str]:
+    """A nested fence's env: scrubbed of git redirects and of the outer run's adapter selection
+    (BH_HERMETIC / BH_ISOLATION), with the bwrap adapter pinned by name."""
+    env = without_git_redirects(os.environ)
+    for name in ("BH_HERMETIC", "BH_ISOLATION"):
+        env.pop(name, None)
+    return {**env, **run_env, "BH_ISOLATION": "bwrap"}
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -211,7 +220,7 @@ def test_the_fence_scratch_and_checkout_resolve_under_the_chosen_root(source, ro
             # This test is ABOUT the fence, so it asks the port for the bwrap adapter by name
             # (nested through the port) whatever adapter the outer run selected; with bwrap
             # unusable it skips above rather than degrading to an unfenced run.
-            env={**os.environ, **run.env(), "BH_ISOLATION": "bwrap"},
+            env=_nested_bwrap_env(run.env()),
             capture_output=True,
             text=True,
             timeout=120,

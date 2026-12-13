@@ -158,14 +158,19 @@ FENCE_MARKER = ("BH_HERMETIC_FENCE", "1")
 
 
 def inside_fence(env: Mapping[str, str] | None = None) -> bool:
-    """True iff ``env`` (default: this process) is inside a fence the port established.
+    """True iff ``env`` (default: this process) carries the fence marker the bwrap adapter sets.
 
-    The one capability check callers use instead of spelling the historical marker variable.
+    The one capability check callers use instead of spelling the historical marker variable. It
+    reads the marker ONLY: it cannot tell a real fence from a leaked ``BH_HERMETIC_FENCE=1``.
     Today only the bwrap adapter sets the marker; an adapter that is added later and provides a
     fresh HOME has to set it (or this helper has to learn its marker) so that callers keep working.
     """
     name, value = FENCE_MARKER
     return (os.environ if env is None else env).get(name) == value
+
+
+# A hang guard on the capability probe, not a tuning knob: a healthy probe returns at once.
+BWRAP_PROBE_TIMEOUT_SECONDS = 30
 
 
 def bwrap_usable(env: Mapping[str, str] | None = None) -> bool:
@@ -182,9 +187,10 @@ def bwrap_usable(env: Mapping[str, str] | None = None) -> bool:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            timeout=BWRAP_PROBE_TIMEOUT_SECONDS,
         )
-    except OSError:
-        return False
+    except (OSError, subprocess.TimeoutExpired):
+        return False  # fail closed: a hung probe means no usable fence, never a hang here
     return probe.returncode == 0
 
 

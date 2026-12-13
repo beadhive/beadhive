@@ -128,8 +128,8 @@ def dolt_server_slot(slots: int = MAX_CONCURRENT_DOLT_SERVER_TESTS, test_id: str
 
 #: The run's TMPDIR, read once at import (as ``oracle_spawn_slots`` does) so a test that repoints
 #: ``TMPDIR`` or ``tempfile.tempdir`` cannot move this worker's permits out of the run's set. Every
-#: adapter gives each run its own TMPDIR and every xdist worker of that run inherits it, so one
-#: run's workers still share these locks and two runs do not contend (bh-1e1b9k).
+#: adapter gives each run its own TMPDIR (bh-6lzzdj); every xdist worker of that run inherits it,
+#: so one run's workers share these locks and two runs do not contend (bh-1e1b9k).
 _RUN_TMP = Path(tempfile.gettempdir())
 
 

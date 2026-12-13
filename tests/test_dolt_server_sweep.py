@@ -207,8 +207,10 @@ def test_the_session_sweep_reaps_a_detached_orphan_without_any_pid_namespace(tmp
         assert pid in [reaped for reaped, _cfg in killed]
         assert wait_pid_gone(pid, timeout=60), "the sweep reported the kill but the server lives"
     finally:
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGKILL)
+        # Never signal a pid already confirmed dead: the number may have been reused.
+        if wait_pid_gone(pid, timeout=0) is False:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
         ready.close()
 
 
