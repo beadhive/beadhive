@@ -426,15 +426,21 @@ clean checkout: a `bh-run-*` directory in the granted execution root, or today's
 without roots. The checkout is set up once, under the first grant, by the gate's per-tree setup job:
 the verify init rules, then each `work.validation_broker.setup` command (by default `uv sync
 --all-packages --inexact`, so no key's own sync changes the shared `.venv` under another key). Each
-key then runs through the same clean-checkout boundary, starting from the parent's environment, as
-a slots-path key does, plus its grant (`BH_GRANT_CPUS` and friends, never part of its command; never
-a stale `BH_GRANT_*` or `BH_VALIDATION_LEASE`, and never `BH_VALIDATION_BROKER_ENGINE`), and
-records its own run and ledger verdict under the same `cmd_hash` as a sequential run. What reaches
-the fenced command is decided by the isolation port, on both engines: the `gate` profile's
-environment allow-list in `scripts/isolation-profiles.toml`. A key's unfenced recipe steps see the
-whole parent environment on the local engine too; that narrowing of the broker ADR's "clean,
-allow-listed environment" requirement is a proposed amendment awaiting operator acceptance
-(`docs/design/validation-broker-adr.md`, Downstream amendments (proposed), `bh-6lzzdj`). The
+key then runs through the same clean-checkout boundary, starting from the parent's environment
+filtered by the isolation port's `gate` allow-list (`pass_env` and `pass_env_prefixes`, minus
+`unset_env`, read from `scripts/isolation-profiles.toml` in the checkout under test; `bh-07a74z`),
+plus its grant (`BH_GRANT_CPUS` and friends, never part of its command; never a stale `BH_GRANT_*`
+or `BH_VALIDATION_LEASE`, and never `BH_VALIDATION_BROKER_ENGINE`), and records its own run and
+ledger verdict under the same `cmd_hash` as a sequential run. That filtered environment covers
+every unfenced step of the key (its recipe shell, `cargo`, `ruff`) and the setup job's
+`work.validation_broker.setup` commands; the verify init rules that open the setup job still run
+with the parent's whole environment. The isolation port applies the same allow-list to the fenced
+command, on both engines. A slots-path key's unfenced steps still inherit the whole parent
+environment. Without a readable `gate` profile (the file is missing, unreadable or lacks the
+profile) the shared checkout fails before the setup job starts, its verify init rules included,
+and the gate's keys run on the sequential slots path, with a warning. The operator rejected the
+`bh-6lzzdj` amendment that would have let a key's unfenced steps see the whole parent environment
+on the local engine (2026-12-13; `docs/design/validation-broker-adr.md`, Downstream amendments). The
 **failure policy** is that the group finishes: a red key does not cancel its siblings, every key
 gets a verdict, and the gate's aggregate (and with it the boundary's rollback or bounce rule)
 applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
