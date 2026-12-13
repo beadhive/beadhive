@@ -56,6 +56,8 @@ files(
 
 files(
     name="build-shell",
-    sources=["hermetic.sh"],
+    # The validation fence: the hermetic.sh shim, its front door and profiles (bh-q41n0z). The
+    # port itself, isolation.py, is a python source in :lib.
+    sources=["hermetic.sh", "isolate", "isolation-profiles.toml"],
     tags=["category:build-system", "attest:architecture-contracts"],
 )

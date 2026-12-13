@@ -24,9 +24,9 @@ from beadhive.validation_run_root import (
     sweep_run_directories,
 )
 from beadhive_validation_broker import ROOT_POOL_PREFIX, Capacity, Grant, Owner
+from harness.data_read_guard import reads_repo_fixture
+from harness.isolation_probe import FENCE_FILES, install_fence
 
-REPO = Path(__file__).resolve().parent.parent
-FENCE = REPO / "scripts" / "hermetic.sh"
 DEAD = Owner(pid=999_999, start_token="dead")
 
 
@@ -50,14 +50,14 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+@reads_repo_fixture(paths=list(FENCE_FILES))
 @pytest.fixture
 def source(tmp_path) -> Path:
     """A bead worktree outside every root, with two commits (the run validates the first)."""
     repo = tmp_path / "elsewhere" / "bead"
     repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
-    (repo / "scripts").mkdir()
-    shutil.copy2(FENCE, repo / "scripts" / "hermetic.sh")
+    install_fence(repo)  # the hermetic.sh shim and the isolation port it runs
     (repo / "file.txt").write_text("exact\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "first")

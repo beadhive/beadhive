@@ -12,6 +12,26 @@ Two halves, because they can fail independently:
 
 What the fence does NOT claim: the checkout under test is writable, because the suite legitimately
 writes there (.venv, .pytest_cache). The boundary is everything else.
+
+Since bh-q41n0z `scripts/hermetic.sh` is a shim over the isolation port (`scripts/isolation.py`,
+front door `scripts/isolate`), and `tests/test_isolation_contract.py` proves every fence guarantee
+against the shim and both port adapters. Tests that were straight duplicates of a kit test moved
+there:
+
+* `test_the_wrapper_degrades_loudly_rather_than_silently_when_disabled` -> G18
+  (`test_g18_opt_out_runs_unfenced_with_a_loud_warning[hermetic.sh-bwrap]`);
+* `test_the_wrapper_passes_the_command_through_and_preserves_its_exit_code` -> G16
+  (`test_g16_exit_code_passes_through`, codes 0, 1 and 42);
+* `test_the_wrapper_cleans_up_its_scratch_tree` -> G15 (`test_g15_scratch_is_removed_on_every_
+  trappable_exit`, private TMPDIR, zero and non-zero exits);
+* `test_the_boundary_properties_are_checked_by_an_ordinary_unfenced_run` -> G1, G5, G11 (root mount
+  `ro`, HOME a fresh tmpfs, egress refused; each from an ordinary unfenced run).
+
+Kept here because the kit does not assert the same thing: the in-fence checks of the CURRENT run,
+the real `uv run` and report-wrapper runs, the fail-fast pass-through on BOTH paths (the kit does
+not check that other variables survive the opt-out), the prompt-teardown bound of the interrupted
+run, the live-clone incident (git commands and refs, not only file writes), and the justfile
+wiring. The two former text pins on hermetic.sh's bwrap flags now assert the bwrap adapter's argv.
 """
 
 from __future__ import annotations
@@ -25,14 +45,17 @@ import time
 from pathlib import Path
 
 import pytest
+from scripts import isolation
 from scripts.check_attest_catalog import native_gate_leaves
 
 from beadhive import test_report
+from harness.isolation_probe import install_fence, without_git_redirects
 
 pytestmark = [pytest.mark.reads_repo(paths=["**"]), pytest.mark.reads_host(kinds=["proc", "other"])]
 
 REPO = Path(__file__).resolve().parent.parent
 WRAPPER = REPO / "scripts" / "hermetic.sh"
+FRONT_DOOR = REPO / "scripts" / "isolate"
 
 inside_fence = pytest.mark.skipif(
     os.environ.get("BH_HERMETIC_FENCE") != "1",
@@ -40,19 +63,68 @@ inside_fence = pytest.mark.skipif(
 )
 
 
-def test_selected_tmpfs_cache_is_bound_after_private_tmp_with_destination_parent():
-    wrapper = WRAPPER.read_text()
-    private_tmp = wrapper.index("--tmpfs /tmp")
-    destination = wrapper.index('args+=(--dir "${CACHE_DEST}")')
-    writable_bind = wrapper.index('--bind "${CACHE_PATH}" "${CACHE_PATH}"')
+class _Host(isolation.LiveBwrapHost):
+    """A host where only *present* paths exist and cache locality selects *cache*."""
 
-    assert private_tmp < destination < writable_bind
-    assert 'CACHE_COMPONENTS <<< "${CACHE_PATH#/}"' in wrapper
-    assert 'for CACHE_COMPONENT in "${CACHE_COMPONENTS[@]}"' in wrapper
-    assert '--setenv UV_CACHE_DIR "${CACHE_PATH}"' in wrapper
-    assert '--setenv PNPM_CONFIG_STORE_DIR "${CACHE_PATH}"' in wrapper
-    assert '--setenv PNPM_CONFIG_PACKAGE_IMPORT_METHOD "${CACHE_LINK_MODE}"' in wrapper
-    assert '--setenv npm_config_store_dir "${CACHE_PATH}"' in wrapper
+    def __init__(self, present: set[str], cache_lines: list[str]) -> None:
+        self.present, self.cache_lines = present, cache_lines
+
+    def exists(self, path: str) -> bool:
+        return path in self.present
+
+    def isdir(self, path: str) -> bool:
+        return path in self.present
+
+    def isfile(self, path: str) -> bool:
+        return False
+
+    def executable(self, path: str) -> bool:
+        return True
+
+    def realpath(self, path: str) -> str:
+        return path
+
+    def cache_locality(self, python, application, checkout, target, env) -> list[str]:
+        return self.cache_lines
+
+
+def _gate_plan(command: list[str], present: set[str], cache_lines: list[str]) -> list[str]:
+    gate = isolation.load_profiles(REPO / isolation.PROFILES_FILE)["gate"]
+    spec = isolation.IsolationSpec(tuple(command), "/repo", gate, {"HOME": "/home/u"})
+    runner = isolation.BwrapRunner("/usr/bin/bwrap", host=_Host(present, cache_lines))
+    return list(runner.plan(spec, "/tmp/scratch/bh-hermetic-x").args)
+
+
+def _pairs(args: list[str], flag: str) -> list[str]:
+    return [args[i + 1] for i, arg in enumerate(args) if arg == flag]
+
+
+@pytest.mark.parametrize("application", ["uv", "pnpm"])
+def test_selected_tmpfs_cache_is_bound_after_private_tmp_with_destination_parent(application):
+    """A host tmpfs cache selected by cache locality must be rebound AFTER the private /tmp
+    overlay, with every destination component recreated first, or the framework sees an empty
+    /tmp inside the fence. Asserted on the bwrap adapter's argv (it was a text pin on
+    hermetic.sh's flags)."""
+    cache = "/tmp/bh-cache/u/store"
+    args = _gate_plan([application, "install"], {cache}, [cache, "hardlink", "native"])
+
+    private_tmp = args.index("/tmp", args.index("--tmpfs"))
+    destinations = [i for i, arg in enumerate(args) if arg == "--dir"]
+    assert _pairs(args, "--dir") == ["/tmp", "/tmp/bh-cache", "/tmp/bh-cache/u", cache]
+    writable_bind = next(
+        i for i, arg in enumerate(args) if arg == "--bind" and args[i + 1] == cache
+    )
+    assert private_tmp < destinations[0] and destinations[-1] < writable_bind
+    assert args[writable_bind + 2] == cache
+    setenvs = {args[i + 1]: args[i + 2] for i, arg in enumerate(args) if arg == "--setenv"}
+    if application == "uv":
+        assert setenvs["UV_CACHE_DIR"] == cache and setenvs["UV_LINK_MODE"] == "hardlink"
+        assert "/home/u/.cache/uv" not in _pairs(args, "--bind"), "uv cache bound twice"
+    else:
+        assert setenvs["PNPM_CONFIG_STORE_DIR"] == cache
+        assert setenvs["PNPM_CONFIG_PACKAGE_IMPORT_METHOD"] == "hardlink"
+        assert setenvs["npm_config_store_dir"] == cache
+        assert setenvs["npm_config_package_import_method"] == "hardlink"
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
@@ -193,7 +265,7 @@ def test_the_checkout_is_still_a_usable_git_repository():
 
     assert res.returncode == 0, (
         f"git is broken inside the fence: {(res.stderr or '').strip()} — a linked worktree's "
-        "gitdir has to be bound read-only too, see scripts/hermetic.sh"
+        "gitdir has to be bound read-only too, see BwrapRunner.plan in scripts/isolation.py"
     )
     assert Path((res.stdout or "").strip()).resolve() == REPO
 
@@ -202,27 +274,19 @@ def test_the_checkout_is_still_a_usable_git_repository():
 
 
 def test_the_wrapper_exists_and_is_executable():
-    assert WRAPPER.is_file(), f"{WRAPPER} is missing — the gate's fence has no implementation"
-    assert os.access(WRAPPER, os.X_OK), f"{WRAPPER} is not executable"
+    for script in (WRAPPER, FRONT_DOOR):
+        assert script.is_file(), f"{script} is missing — the gate's fence has no implementation"
+        assert os.access(script, os.X_OK), f"{script} is not executable"
 
 
 def test_uv_managed_interpreter_is_visible_inside_fence():
-    assert ".local/share/uv/python" in WRAPPER.read_text()
+    """An outer `uv sync` may select a uv-managed interpreter for .venv; its directory must be
+    re-bound read-only after the tmpfs HOME so the .venv symlink still resolves inside."""
+    managed = "/home/u/.local/share/uv/python"
+    args = _gate_plan(["true"], {managed}, [])
 
-
-def test_the_wrapper_degrades_loudly_rather_than_silently_when_disabled():
-    """BH_HERMETIC=0 is a real escape hatch, but it must announce itself: a fence that is quietly
-    absent is worse than no fence, because the gate still reports green."""
-    result = subprocess.run(
-        [str(WRAPPER), "true"],
-        env={**os.environ, "BH_HERMETIC": "0"},
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-
-    assert result.returncode == 0
-    assert "DISABLED" in result.stderr and "BH_HERMETIC=0" in result.stderr
+    assert managed in _pairs(args, "--ro-bind")
+    assert args.index(managed) > args.index("/home/u"), "re-bound before the tmpfs HOME hid it"
 
 
 @pytest.mark.parametrize("fence", ["0", "1"])
@@ -246,16 +310,6 @@ def test_the_wrapper_never_passes_the_callers_fail_fast_opt_in_to_a_run(fence):
     names = {line.partition("=")[0] for line in result.stdout.splitlines()}
     assert "BH_TEST_SENTINEL" in names
     assert "BH_VALIDATION_FAIL_FAST" not in names
-
-
-def test_the_wrapper_passes_the_command_through_and_preserves_its_exit_code():
-    """Whatever else it does, it must be transparent: the gate reads pytest's exit code through
-    it, so a swallowed failure would make the gate green on a red suite."""
-    ok = subprocess.run([str(WRAPPER), "true"], capture_output=True, timeout=120)
-    bad = subprocess.run([str(WRAPPER), "false"], capture_output=True, timeout=120)
-
-    assert ok.returncode == 0
-    assert bad.returncode != 0
 
 
 def _recipe(name: str) -> str:
@@ -334,14 +388,23 @@ def test_the_fence_blocks_the_bh_njdxk_incident_in_a_live_clone(tmp_path):
     unchanged. It runs unfenced, spawning its own fence, so it is exercised on every ordinary
     `just test` rather than only when someone remembers to run the suite fenced."""
     clone = tmp_path / "liveclone"
-    (clone / "scripts").mkdir(parents=True)
-    shutil.copy2(WRAPPER, clone / "scripts" / WRAPPER.name)
+    clone.mkdir()
+    install_fence(clone)
     (clone / ".beads").mkdir()
     (clone / ".beads" / "metadata.json").write_text("{}")
     (clone / "seed.txt").write_text("hi\n")
 
+    # The caller's git redirects (a hook's GIT_DIR) and opt-outs never reach this test: its git
+    # and the fenced incident both run in the clone under tmp_path, so even a fence that silently
+    # degraded could only mutate that clone, never the repository pytest runs in.
+    env = without_git_redirects(os.environ)
+    for name in ("BH_HERMETIC", "BH_ISOLATION"):
+        env.pop(name, None)
+
     def git(*argv, cwd=clone):
-        return subprocess.run(["git", *argv], cwd=cwd, capture_output=True, text=True, timeout=60)
+        return subprocess.run(
+            ["git", *argv], cwd=cwd, env=env, capture_output=True, text=True, timeout=60
+        )
 
     git("init", "-q", ".")
     git("config", "user.email", "fence@test.invalid")
@@ -369,6 +432,8 @@ def test_the_fence_blocks_the_bh_njdxk_incident_in_a_live_clone(tmp_path):
     )
     result = subprocess.run(
         [str(clone / "scripts" / WRAPPER.name), "bash", "-c", incident],
+        cwd=clone,
+        env=env,
         capture_output=True,
         text=True,
         timeout=180,
@@ -399,31 +464,6 @@ def test_the_fence_blocks_the_bh_njdxk_incident_in_a_live_clone(tmp_path):
     assert git("config", "--get", "core.bare").stdout.strip() == "false"
     assert git("remote", "get-url", "origin").stdout.strip().endswith("beadhive/beadhive.git")
     assert (clone / ".beads" / "metadata.json").read_text() == "{}"
-
-
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
-def test_the_wrapper_cleans_up_its_scratch_tree(tmp_path):
-    """`exec bwrap` replaced the shell, so the EXIT trap never fired and $SCRATCH — which is
-    TMPDIR inside the fence, i.e. pytest's whole tree of dolt stores and hive clones — was left
-    on the host: 60 directories and 2.2 GB, one per invocation, measured. That is bh-njdxk's
-    factor 3 (leaked state accumulating across runs) re-created by the script claiming to remove
-    it, so the cleanup is pinned rather than trusted.
-
-    Runs the probes under a PRIVATE TMPDIR. Globbing the shared one made this flaky under xdist
-    (2 failures in ~11 runs at -n 4): a sibling worker's IN-FLIGHT fence is a `bh-hermetic-*`
-    directory too, and it read as a leak. A flaky gate teaches `--no-verify`, which is bh-njdxk's
-    own stated failure mode — so a test guarding that gate must not be the thing that fires
-    spuriously."""
-    private_tmp = tmp_path / "scratch-probe"
-    private_tmp.mkdir()
-    env = {**os.environ, "TMPDIR": str(private_tmp)}
-
-    for argv, expected in ((["true"], 0), (["false"], 1), (["sh", "-c", "exit 42"], 42)):
-        result = subprocess.run([str(WRAPPER), *argv], capture_output=True, timeout=120, env=env)
-        assert result.returncode == expected
-
-    leaked = sorted(private_tmp.glob("bh-hermetic-*"))
-    assert not leaked, f"the wrapper leaked scratch directories onto the host: {leaked}"
 
 
 def _sentinel_processes(token: str) -> list[int]:
@@ -488,47 +528,3 @@ def test_an_interrupted_run_never_exits_zero(tmp_path, cancel_signal):
     assert elapsed < 8, f"signal {cancel_signal.name} took {elapsed:.2f}s to terminate the fence"
     assert sorted(private_tmp.glob("bh-hermetic-*")) == [], "the signal path skipped cleanup"
     assert _sentinel_processes(token) == [], "a fenced child or descendant survived cancellation"
-
-
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
-def test_the_boundary_properties_are_checked_by_an_ordinary_unfenced_run(tmp_path):
-    """The boundary half (@inside_fence) is executed by NO gate: this file carries no `integration`
-    marker, so the only fenced invocation in the repo — `just test-integration-land`, which selects
-    `-m integration` — never collects it, and `just check`'s unfenced run skips it. A review found
-    that the HOME and network assertions are real, correct, and never run.
-
-    So spawn the fence here and assert the two properties from inside it, the same way the incident
-    test does. Now an ordinary `just test` catches a fence that stopped isolating HOME or stopped
-    blocking egress, instead of only catching it when a human remembers to run the suite fenced.
-
-    Asserts the ROOT MOUNT is `ro` too, which closes the one mutation the in-fence tests still
-    missed: swapping `--ro-bind / /` for `--bind / /` left /home/linuxbrew (owned by this uid,
-    outside $HOME, so not covered by the tmpfs) writable, and every existing assertion passed."""
-    probe = (
-        "import socket, sys\n"
-        "from pathlib import Path\n"
-        "home = Path.home()\n"
-        "mounts = Path('/proc/mounts').read_text().splitlines()\n"
-        "fields = [m.split() for m in mounts if len(m.split()) > 3]\n"
-        "home_fs = [f[2] for f in fields if f[1] == str(home)]\n"
-        "root_opts = [f[3] for f in fields if f[1] == '/']\n"
-        "assert home_fs and home_fs[-1] == 'tmpfs', f'HOME is {home_fs}, not a tmpfs'\n"
-        "assert root_opts and root_opts[-1].split(',')[0] == 'ro', f'/ is {root_opts}, not ro'\n"
-        "s = socket.socket(); s.settimeout(5)\n"
-        "try:\n"
-        "    s.connect(('1.1.1.1', 443)); sys.exit('egress reachable inside the fence')\n"
-        "except OSError:\n"
-        "    pass\n"
-        "print('BOUNDARY-OK')\n"
-    )
-    result = subprocess.run(
-        [str(WRAPPER), "python3", "-c", probe],
-        capture_output=True,
-        text=True,
-        timeout=180,
-        env={**os.environ, "TMPDIR": str(tmp_path)},
-    )
-
-    assert "BOUNDARY-OK" in result.stdout, (
-        f"the fence's boundary properties do not hold:\n{result.stdout}\n{result.stderr}"
-    )

@@ -1,0 +1,44 @@
+# Isolation profiles for `scripts/isolate --profile <name> -- cmd...` (bh-q41n0z, epic bh-6wwwg3).
+#
+# Read by scripts/isolation.py with stdlib tomllib. Strict: every field below is required, an
+# unknown field or an unsupported value fails the front door closed (exit 125) before the command
+# starts. The adapter is chosen by the environment, not here (BH_ISOLATION=bwrap|container|none;
+# BH_HERMETIC=0 is the `none` alias); a profile says what a lane needs, an adapter says how.
+#
+# Fields:
+#   description              what the lane is for.
+#   network                  "loopback": no egress, loopback up (the only supported value; the
+#                            integration tests run real dolt sql-servers on 127.0.0.1).
+#   unset_env                variable names removed from the environment before every exit path,
+#                            fenced or not. Everything else passes through (guarantee G17); the
+#                            allow-list moves into the port in bead bh-6lzzdj.
+#   readonly_checkout_state  checkout-relative paths bound read-only inside the fence when they
+#                            exist (bh-njdxk: the suite may write in the checkout, never its
+#                            history, config, hooks or bead store). A linked worktree's git common
+#                            dir is always bound read-only as well.
+#   toolchain_home_dirs      $HOME-relative directories re-bound read-only after the tmpfs $HOME
+#                            hides them, when they exist. Never all of ~/.local: ~/.local/share/
+#                            beadhive holds real bh and bd state. rustup ($RUSTUP_HOME) and the
+#                            cargo proxies ($CARGO_HOME/bin) are always re-bound read-only too.
+#
+# Not configurable, because other code depends on them: the scratch prefix `bh-hermetic-`
+# (swept by beadhive.validation_run_root), the BH_HERMETIC_FENCE=1 marker, and the writable
+# report dir, cache-locality and uv-cache binds.
+
+schema = 1
+
+# Every gate, lane and demo that ran through scripts/hermetic.sh. Identical to hermetic.sh as of
+# 2026-12-12 minus its two Pants cache binds (~/.cache/nce, ~/.cache/beadhive/pants), which are
+# dropped with Pants (bh-7a0ig0).
+[profiles.gate]
+description = "validation gates, lanes and demos: the hermetic.sh fence"
+network = "loopback"
+unset_env = ["BH_VALIDATION_FAIL_FAST"]
+readonly_checkout_state = [".git", ".beads"]
+toolchain_home_dirs = [
+    ".local/bin",
+    ".local/lib",
+    ".local/share/mise",
+    ".local/share/uv/python",
+    ".nix-profile",
+]

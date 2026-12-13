@@ -301,6 +301,10 @@ def test_root_dependency_metadata_invalidates_bd_cli(path: str) -> None:
         "uv.lock",
         "justfile",
         "scripts/hermetic.sh",
+        # The isolation port the hermetic.sh shim runs (bh-q41n0z): the same fence, same keys.
+        "scripts/isolate",
+        "scripts/isolation.py",
+        "scripts/isolation-profiles.toml",
         "scripts/test-watchdog.py",
         "scripts/pytest_with_report.py",
         "scripts/native_package_tests.py",
