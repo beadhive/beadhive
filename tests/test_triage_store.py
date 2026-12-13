@@ -38,7 +38,10 @@ import beadhive
 from beadhive import host, test_report, triage_store, validation_ledger, worktree
 from harness.validation_state import runs as validation_runs
 
-pytestmark = pytest.mark.reads_host(kinds=["proc", "sys", "git-global"])
+pytestmark = [
+    pytest.mark.reads_host(kinds=["proc", "sys", "git-global"]),
+    pytest.mark.reads_repo(paths=["src/beadhive/**"]),
+]
 
 #: The child's pause between its two lines in the streaming test. Long enough that a
 #: flush-at-exit regression collapses the gap to ~0 and fails, short enough to stay cheap.

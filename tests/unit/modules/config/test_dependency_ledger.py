@@ -55,14 +55,12 @@ def test_dependency_ledger_records_honest_compatibility_and_no_ci_graduation(bui
     _module, ledger = built
 
     assert ledger["baseline"]["historical_test_blast_radius"] == 129
-    assert ledger["current"]["production_config_importer_count"] < 95
+    assert len(ledger["current"]["production_config_importers"]) < 95
     assert ledger["current"]["config_patch_points"]
-    assert ledger["current"]["config_patch_point_count"] == len(
-        ledger["current"]["config_patch_points"]
-    )
-    assert (
-        len(ledger["current"]["remaining_broad_dependencies"])
-        == ledger["current"]["production_config_importer_count"]
+    # bh-q1xyzo: a count is len() of its list, never a committed shared number.
+    assert not any(key.endswith("_count") for key in ledger["current"])
+    assert [item["path"] for item in ledger["current"]["remaining_broad_dependencies"]] == (
+        ledger["current"]["production_config_importers"]
     )
     assert all(
         item["owner"] and item["rationale"]
@@ -79,11 +77,11 @@ def test_dependency_ledger_records_indirect_adapter_patch_points_exactly(built):
     _module, ledger = built
     points = ledger["current"]["config_patch_points"]
 
-    assert ledger["schema_version"] == 2
+    assert ledger["schema_version"] == 3
     # + 18 from the trust-profiles container's tests (bh-sfp9o, merged with main in bh-sfp9o.6),
     # + 17 from the host runtime B container's tests (bh-7r6859, merged with main in bh-7r6859.6).
     # + 3 from the runtime-alerts tests (bh-7r6859.4).
-    assert ledger["current"]["config_patch_point_count"] == 392
+    assert len(points) == 392
     provisioning_patches = {
         (point["line"], point["target"], point["facade_target"], point["kind"])
         for point in points

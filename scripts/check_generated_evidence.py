@@ -113,31 +113,34 @@ def _evidence_tests(root: Path) -> Outcome:
     return Outcome(result.returncode == 0, pytest_failure_detail(result.stdout + result.stderr))
 
 
+#: The current config fan-in counts, keyed by where the evidence document once committed them.
+#: Each is ``len()`` of a dependency-ledger list, derived by its reader and never committed: a
+#: committed copy is one shared line that every importer-removing change rewrites, so two
+#: sibling changes conflicted textually, or merged into a stale number (bh-q1xyzo).
+DERIVED_COUNTS = (
+    (("fan_in", "production_config_importers_after"), "production_config_importers"),
+    (("fan_in", "production_config_schema_importers_after"), "production_config_schema_importers"),
+    (("static_test_blast_radius", "exact_ast_files_after"), "test_config_importers"),
+)
+
+
 def module_evidence_errors(evidence: dict, ledger: dict, metrics: dict) -> list[str]:
-    """The checked-in count invariants ``test_config_module_evidence_matches_checked_ledgers``
-    asserts, phrased as the exact field edit that restores them."""
+    """The invariants ``test_config_module_evidence_matches_checked_ledgers`` asserts, phrased
+    as the exact edit that restores them.
+
+    The evidence document commits no current count: each one is derived from the checked
+    dependency ledger's list, so a stale or hand-merged number cannot exist.
+    """
     current = ledger.get("current") or {}
-    pairs = (
-        (
-            ("fan_in", "production_config_importers_after"),
-            current.get("production_config_importer_count"),
-        ),
-        (
-            ("fan_in", "production_config_schema_importers_after"),
-            current.get("production_config_schema_importer_count"),
-        ),
-        (
-            ("static_test_blast_radius", "exact_ast_files_after"),
-            current.get("test_config_importer_count"),
-        ),
-    )
     errors = []
-    for (section, field), expected in pairs:
-        actual = (evidence.get(section) or {}).get(field)
-        if actual != expected:
+    for (section, field), source in DERIVED_COUNTS:
+        if field in (evidence.get(section) or {}):
             errors.append(
-                f"{EVIDENCE}: {section}.{field} is {actual!r}; the checked ledger says {expected!r}"
+                f"{EVIDENCE}: delete {section}.{field}; the current count is "
+                f"len(current.{source}) in {LEDGER}, derived at check time"
             )
+        if not isinstance(current.get(source), list):
+            errors.append(f"{LEDGER}: current.{source} must be a list")
     baseline = evidence.get("baseline_revision")
     if (metrics.get("before") or {}).get("revision") != baseline:
         errors.append(f"{METRICS}: before.revision must equal {EVIDENCE} baseline_revision")
@@ -172,7 +175,7 @@ CHECKS: tuple[Check, ...] = (
     Check(
         "config module evidence",
         str(EVIDENCE),
-        f"regenerate {LEDGER} first, then copy its current counts into {EVIDENCE} by hand",
+        f"regenerate {LEDGER}; {EVIDENCE} commits no current count (derived from its lists)",
         _module_evidence,
     ),
     Check(
