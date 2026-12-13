@@ -32,6 +32,7 @@ from beadhive.modules.work.domain.impact import AttestKey
 RUN_URL = "https://github.com/example/example/actions/runs/1"
 JOB_URL = "https://github.com/example/example/actions/runs/1/job/2"
 TREE = "a" * 40
+COMMIT = "b" * 40  # a planted dummy commit id
 GATE_CMD = "just check-all"
 FIXED_NOW = "2026-12-13T00:00:00+00:00"
 
@@ -86,6 +87,7 @@ def _verdict(**changes) -> dict:
     value = {
         "schema": 1,
         "tree": TREE,
+        "sha": COMMIT,
         "key": "stateful",
         "shard": {"index": 1, "count": 1},
         "backend": "gh-actions",
