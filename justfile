@@ -72,9 +72,9 @@ check-native:
 # Compare the checked-in SDK and exercise the package without the root app.
 beads-client-check:
     uv run --locked --offline python packages/beadhive-beads-client/regenerate.py
-    ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups --package beadhive-beads-client
-    ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py packages/beadhive-beads-client/tests -m 'not real_service'
-    ./scripts/hermetic.sh uv build --package beadhive-beads-client --no-build-isolation
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups --package beadhive-beads-client
+    ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py packages/beadhive-beads-client/tests -m 'not real_service'
+    ./scripts/isolate --profile gate -- uv build --package beadhive-beads-client --no-build-isolation
 
 # Every checked transport declaration: catalog, projection inventory, OpenAPI, gateway and roots.
 transport-artifact-check:
@@ -147,11 +147,11 @@ gateway-contract-check:
 # (`_AMBIENT_WRITERS`), where an UNFENCED violation now names it instead of blaming the demo.
 #
 # THE FIX IS NOT A SCOPED TRIPWIRE, IT IS A PRIVATE HOME. Every phase below now runs through
-# scripts/hermetic.sh, and inside that fence `$HOME` is a fresh tmpfs — so the watched path is
-# private to the run and no ambient process can reach it. bh-ik08j's four filed directions all
-# WEAKENED the assertion (scope it, allowlist it, diff its content, name the process); this
-# removes the shared object instead, which keeps the tripwire's real value: catching an escape
-# route the fence does not model, such as an absolute path baked into code.
+# the fence (`scripts/isolate --profile gate`), and inside it `$HOME` is a fresh tmpfs — so the
+# watched path is private to the run and no ambient process can reach it. bh-ik08j's four filed
+# directions all WEAKENED the assertion (scope it, allowlist it, diff its content, name the
+# process); this removes the shared object instead, which keeps the tripwire's real value:
+# catching an escape route the fence does not model, such as an absolute path baked into code.
 #
 # ALL THREE PHASES ARE FENCED NOW, not one of three. `test FAST` and `demo-local-loop` route
 # through the same wrapper `test-integration-land` already used. Cost: three bwrap spawns, ~54ms
@@ -190,6 +190,7 @@ attest-docs:
 attest-unit:
     just lint
     just license-check
+    python3 scripts/check_toolchain_manifest.py
 
 attest-stateful:
     just stateful-native
@@ -197,7 +198,7 @@ attest-stateful:
 # Root tests that compose public workspace-package surfaces plus every compatibility contract.
 # The registry is independent of the retired Pants proven-tests manifest.
 attest-root-composition:
-    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, pants, bd-cli,
+    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, bd-cli,
     # hq-storage, hq-storage-dolt) do not select architecture-contracts or packages;
     # keep the generated module inventory honest here too (pure local check).
     uv run python scripts/render_module_inventory.py --check
@@ -849,7 +850,7 @@ test_dist := env_var_or_default("BH_TEST_DIST", "worksteal")
 # run the suite for a marker selection — fenced and parallel (default: the fast unit-only set)
 test set=FAST:
     uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n auto tests {{ if set == "" { "" } else { "-m " + quote(set) } }}
+        ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n auto tests {{ if set == "" { "" } else { "-m " + quote(set) } }}
 
 # Stateful tests include short-deadline process and local-Dolt fixtures. This host currently
 # uses half of its 32 cores for the fixed native fan-out.
@@ -868,7 +869,7 @@ root-composition-validate:
 # it on; the other lanes keep the default (off).
 stateful-native: root-composition-validate
     BH_DATA_READ_GUARD=${BH_DATA_READ_GUARD:-enforce} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{stateful_workers}}} tests --dist {{test_dist}} \
+        ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{stateful_workers}}} tests --dist {{test_dist}} \
         -m "not integration and not pants_profile" \
         $(uv run python scripts/root_composition_tests.py --ignore-args)
 
@@ -883,14 +884,10 @@ stateful-native: root-composition-validate
 # packages/beadhive-hq-storage*/ so a package-only change still selects them.
 root-composition-native: root-composition-validate
     BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{stateful_workers}}} \
+        ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{stateful_workers}}} \
         --dist {{test_dist}} \
         -m "not integration" \
         $(uv run python scripts/root_composition_tests.py)
-
-# Advisory only: emit a machine-readable impacted-test plan; never runs tests or changes policy.
-test-impact-plan base head="HEAD":
-    uv run python scripts/test_impact_selector.py --base {{quote(base)}} --head {{quote(head)}}
 
 # --- in-repo packages (packages/*, bh-3fcl0.1) ------------------------------------------------
 # Glob-shaped once so adding a package edits no recipe here: `pkg` delegates by directory name
@@ -906,28 +903,28 @@ pkg name *args:
 # changes far more often than the rest of packages/*, so it gets its own `bd-cli` key/leaf
 # (`bd-cli-check` below) instead of invalidating every other distribution's proof on every
 # touch. Sync, tests, and builds below name only the distributions this key owns. Beads client
-# keeps its existing dedicated leaf in the same key; Pants/root artifacts belong to
+# keeps its existing dedicated leaf in the same key; root artifacts belong to
 # root-composition, and bd-cli remains fully isolated in its own leaf.
 packages-check:
-    uv run ruff check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
-    uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
-    ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
+    uv run ruff check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
+    uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups \
         --package beadhive-package-template --package beadhive-core \
         --package beadhive-plugins --package beadhive-plugin-sdk --package beadhive-worktrees \
         --package beadhive-validation-broker --package beadlog \
         --package beadlog-sources --package beadhive-backfill --package beadlog-xtdb
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} $(uv run --no-sync python scripts/native_package_tests.py --relative)
-    ./scripts/hermetic.sh uv build --package beadhive-package-template --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-core --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-plugins --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-plugin-sdk --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-worktrees --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-validation-broker --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadlog --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadlog-sources --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-backfill --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadlog-xtdb --no-build-isolation
+        ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} $(uv run --no-sync python scripts/native_package_tests.py --relative)
+    ./scripts/isolate --profile gate -- uv build --package beadhive-package-template --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-core --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-plugins --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-plugin-sdk --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-worktrees --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-validation-broker --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadlog --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadlog-sources --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-backfill --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadlog-xtdb --no-build-isolation
 
 # lint + sandboxed tests for ONLY packages/beadhive-bd-cli (the `bd-cli` attest key, bh-vq34o).
 # Mirrors packages-check's structure, scoped to this one distribution: beadhive-bd-cli
@@ -936,48 +933,47 @@ packages-check:
 bd-cli-check:
     uv run ruff check packages/beadhive-bd-cli
     uv run ruff format --check packages/beadhive-bd-cli
-    ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups --package beadhive-bd-cli
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups --package beadhive-bd-cli
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} packages/beadhive-bd-cli/tests
-    ./scripts/hermetic.sh uv build --package beadhive-bd-cli --no-build-isolation
+        ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} packages/beadhive-bd-cli/tests
+    ./scripts/isolate --profile gate -- uv build --package beadhive-bd-cli --no-build-isolation
 
 # lint + sandboxed tests for ONLY the two HQ storage packages (the `hq-storage` attest key,
 # bh-wnhkn). Excluded from packages-check like bd-cli, so port churn never invalidates the others.
 hq-storage-check:
     uv run ruff check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt
     uv run ruff format --check packages/beadhive-hq-storage packages/beadhive-hq-storage-dolt
-    ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups \
         --package beadhive-hq-storage --package beadhive-hq-storage-dolt
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} \
+        ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} \
         packages/beadhive-hq-storage/tests packages/beadhive-hq-storage-dolt/tests \
         -m "not dolt_machine_full"
-    ./scripts/hermetic.sh uv build --package beadhive-hq-storage --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-hq-storage-dolt --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-hq-storage --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-hq-storage-dolt --no-build-isolation
 
-# Root/package seam ownership. Pants imports the root distribution, and the root wheel vendors
+# Root/package seam ownership. The root wheel vendors
 # five library packages including bd-cli. Keeping those artifact operations on root-composition
 # makes the package and bd-cli keys independent while preserving one full-gate owner.
 root-workspace-check: root-composition-validate
-    uv run ruff check packages/beadhive-pants packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
-    uv run ruff format --check packages/beadhive-pants packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
-    ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
-        --package beadhive-pants --package beadhive-tracker-github --package beadhive-beadlog-xtdb \
+    uv run ruff check packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
+    uv run ruff format --check packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
+    ./scripts/isolate --profile gate -- uv sync --locked --offline --inexact --no-default-groups \
+        --package beadhive-tracker-github --package beadhive-beadlog-xtdb \
         --package beadhive-gascity
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} \
-        -m "not pants_profile" packages/beadhive-pants/tests packages/beadhive-tracker-github/tests \
+        ./scripts/isolate --profile gate -- uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} \
+        packages/beadhive-tracker-github/tests \
         packages/beadhive-beadlog-xtdb/tests packages/beadhive-gascity/tests
-    ./scripts/hermetic.sh uv build --package beadhive-pants --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-tracker-github --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-beadlog-xtdb --no-build-isolation
-    ./scripts/hermetic.sh uv build --package beadhive-gascity --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-tracker-github --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-beadlog-xtdb --no-build-isolation
+    ./scripts/isolate --profile gate -- uv build --package beadhive-gascity --no-build-isolation
     just release-smoke-check
 
 # Reproduces .github/workflows/release.yml's build + smoke test (bh-mxjoy). A plain `uv build`
 # here builds the ROOT distribution ONLY — no `--all-packages`, so uv resolves
 # `[project].dependencies` with no workspace member in scope, exactly like the release job. Not
-# run through scripts/hermetic.sh: `--isolated --no-project --with` installs into a throwaway
+# run through scripts/isolate: `--isolated --no-project --with` installs into a throwaway
 # env and needs the network the same way the release job does; the fence would just make it
 # fail differently.
 #
@@ -994,10 +990,14 @@ release-smoke-check:
     uv run --isolated --no-project --with dist/release-smoke/*.whl python -c "import beadhive"
     uv run --isolated --no-project --with dist/release-smoke/*.whl bh --version
 
-# FENCED (bh-pxoby). Runs through `scripts/hermetic.sh`, which puts the suite in a bubblewrap
-# sandbox: host read-only, tmpfs HOME (so ~/.beads and ~/.gitconfig leave bd's resolution walk),
-# loopback up but no egress. 41ms per spawn — cheap enough to be the default rather than an
-# opt-in. Off Linux the wrapper says so on stderr and runs unfenced; BH_HERMETIC=0 forces that.
+# FENCED (bh-pxoby). Every fenced recipe runs through the isolation front door,
+# `scripts/isolate --profile gate --` (epic bh-6wwwg3; the profile is in
+# scripts/isolation-profiles.toml, and scripts/hermetic.sh is a thin shim over the same call). On
+# Linux it puts the suite in a bubblewrap sandbox: host read-only, tmpfs HOME (so ~/.beads and
+# ~/.gitconfig leave bd's resolution walk), loopback up but no egress, and only the profile's
+# environment allow-list. 41ms per spawn — cheap enough to be the default rather than an opt-in.
+# Without bwrap (macOS) the front door says so on stderr and runs unfenced; BH_ISOLATION=none
+# (or BH_HERMETIC=0) forces that. Watchdogs wrap the front door from OUTSIDE the fence.
 # WORKSTEAL PACKING (bh-xqtp8). BH_TEST_WORKSTEAL_PACK=1 lays the selection out as worksteal's
 # initial per-worker chunks, each a balanced longest-first bin, Dolt-slot aware against
 # BH_DOLT_SLOTS (tests/harness/duration_order.py). Measured on this lane: wall 580/548 s -> 504 s,
@@ -1016,7 +1016,7 @@ test_prefilter := env_var_or_default("BH_TEST_PREFILTER", "1")
 # the modules they import, or many test files; a stale index only costs collection time, never a test.
 # rewrite the collection pre-filter's marker index (bh-l1jje)
 collection-index-refresh:
-    BH_TEST_PREFILTER_RECORD=tests/harness/collection_index.json ./scripts/hermetic.sh \
+    BH_TEST_PREFILTER_RECORD=tests/harness/collection_index.json ./scripts/isolate --profile gate -- \
         uv run python -m pytest --collect-only -q -p no:xdist -p no:cacheprovider tests
 
 # Rewrite tests/harness/test_durations.json (bh-0br25) from the newest full-lane validation reports
@@ -1035,7 +1035,7 @@ refresh-test-durations reports=".bh/validation/runs/*/reports/*.xml":
 # complete integration collection, fixed worker bound, fence, and watchdog limit.
 test-integration-land:
     env ${BH_GRANT_DOLT_SERVERS:+BH_DOLT_SLOTS=$BH_GRANT_DOLT_SERVERS} BH_TEST_WORKSTEAL_PACK={{worksteal_pack}} BH_TEST_PREFILTER={{test_prefilter}} uv run python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
-        ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{integration_workers}}} tests --dist {{test_dist}} -m "integration"
+        ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-{{integration_workers}}} tests --dist {{test_dist}} -m "integration"
 
 # ADR condition 9 (bh-p07dv): re-run the Dolt/bd trigger-semantics canary. REQUIRED on every Dolt
 # or bd pin bump in flake.nix that leaves the configured range (BH_FENCE_CANARY_DOLT_RANGE /
@@ -1044,14 +1044,14 @@ test-integration-land:
 # The same tests also run on every land, inside `test-integration-land`.
 # run the Dolt/bd trigger-semantics canary (required on every Dolt or bd pin bump)
 fence-canary:
-    ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n auto tests \
+    ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n auto tests \
         packages/beadhive-hq-storage-dolt/tests -m "fence_canary"
 
 # NIGHTLY/CANARY: the full fake-against-Dolt hypothesis budget the gate skips (hq-storage-check runs
 # fake-vs-fake plus a 5-example Dolt smoke). Default profile `gate` = 25 x 20, derandomized, no
 # shrinking; pass profile=nightly for the shrinking run capped at 100 examples (bh-xxkf7.3).
 hq-storage-dolt-machine profile="gate":
-    BH_HYPOTHESIS_PROFILE={{quote(profile)}} ./scripts/hermetic.sh uv run python scripts/pytest_with_report.py -n 0 \
+    BH_HYPOTHESIS_PROFILE={{quote(profile)}} ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n 0 \
         packages/beadhive-hq-storage-dolt/tests -m "dolt_machine_full"
 
 # PERIODIC ONLY: compare explicit xdist worker counts for both pytest land partitions. This does
@@ -1065,7 +1065,7 @@ benchmark-xdist workers="6,12,18,24" repetitions="3" output="xdist-benchmark.jso
 # ^ the FENCE's own quarantine (test_storage_migrate_int's furnished-hive test) is GONE, not
 # forgotten (bh-gsg8x). It was never a fence incompatibility: in a linked worktree the tmpfs HOME
 # hid the `.git` FILE's gitdir target, so git was broken inside the fence and that one test
-# noticed. `scripts/hermetic.sh` now binds the git common dir read-only, the test passes fenced,
+# noticed. The fence now binds the git common dir read-only, the test passes fenced,
 # and `tests/test_hermetic_fence.py::test_the_checkout_is_still_a_usable_git_repository` keeps it
 # that way.
 
@@ -1103,11 +1103,11 @@ demo:
 # private HOME does.
 # drive the `local` work-runtime tier's operator demo end to end against a scratch hive (~115s)
 demo-local-loop:
-    ./scripts/hermetic.sh uv run scripts/demo_local_loop.py
+    ./scripts/isolate --profile gate -- uv run scripts/demo_local_loop.py
 
 # deterministic qualified Claude/Codex × work-loop/direct-role ingress proof + exact-HEAD install
 demo-live-ingress:
-    ./scripts/hermetic.sh uv run scripts/demo_live_ingress_matrix.py
+    ./scripts/isolate --profile gate -- uv run scripts/demo_live_ingress_matrix.py
 
 # ---- the release commands, in order of COMMITMENT (bh-0jndj) -------------------------------
 #
@@ -1186,8 +1186,8 @@ bump-preview *cz_flags:
 # here; cargo test covers that.
 # refuse a release when a native op's Python drifted from its corpus or the anti-cheat gate fails
 check-oracle-drift *flags:
-    PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_runner.py drift --corpus tests/oracle/corpus --owners tests/oracle/native-owned.json --templates tests/oracle/templates {{ flags }}
-    PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_anticheat.py check
+    PYTHONPATH=tests ./scripts/isolate --profile gate -- uv run python tests/harness/oracle_runner.py drift --corpus tests/oracle/corpus --owners tests/oracle/native-owned.json --templates tests/oracle/templates {{ flags }}
+    PYTHONPATH=tests ./scripts/isolate --profile gate -- uv run python tests/harness/oracle_anticheat.py check
 
 # (re)record the M3 oracle corpus from THIS tree's Python (bh-m53a0u): the one command that writes
 # tests/oracle/corpus. Each case runs twice in a fresh fixture built from its tests/oracle/templates
@@ -1195,7 +1195,7 @@ check-oracle-drift *flags:
 # intend (a port that must follow it) or a changed template; `--only <operation>` limits the run.
 # Fenced; `uv run` is the pinned Python minor the recordings require.
 oracle-record *flags:
-    PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_corpus.py record {{ flags }}
+    PYTHONPATH=tests ./scripts/isolate --profile gate -- uv run python tests/harness/oracle_corpus.py record {{ flags }}
 
 # bump version (pyproject.toml) + uv.lock + CHANGELOG.md, tag, and commit as one unit
 # (--changelog keeps them atomic — never a version bump without its changelog entry or vice

@@ -21,7 +21,7 @@ from beadhive.modules.work.domain.impact import AttestKey, ChangedPath
 def _repo(tmp_path: Path, *, root_depends_on_core: bool = True) -> Path:
     repo = tmp_path / "repo"
     core = repo / "packages/beadhive-core"
-    client = repo / "packages/beadhive-pants"
+    client = repo / "packages/beadhive-example"
     core.mkdir(parents=True)
     client.mkdir(parents=True)
     dependency = 'dependencies = ["beadhive-core"]\n' if root_depends_on_core else ""
@@ -31,7 +31,7 @@ def _repo(tmp_path: Path, *, root_depends_on_core: bool = True) -> Path:
         '[tool.uv.workspace]\nmembers = ["packages/*"]\n'
     )
     (core / "pyproject.toml").write_text('[project]\nname = "beadhive-core"\nversion = "1"\n')
-    (client / "pyproject.toml").write_text('[project]\nname = "beadhive-pants"\nversion = "1"\n')
+    (client / "pyproject.toml").write_text('[project]\nname = "beadhive-example"\nversion = "1"\n')
     return repo
 
 
@@ -198,7 +198,7 @@ def test_new_package_path_is_uncovered_until_cataloged(tmp_path: Path) -> None:
 
 
 class _Diff:
-    def __init__(self, path: str = "packages/beadhive-pants/plugin.py") -> None:
+    def __init__(self, path: str = "packages/beadhive-example/plugin.py") -> None:
         self.path = path
 
     def tree_of(self, _repo: str, rev: str) -> str:
@@ -393,7 +393,6 @@ def test_real_root_composition_maps_all_consumed_workspace_packages() -> None:
         "packages/beadhive-gascity/*",
         "packages/beadhive-hq-storage-dolt/*",
         "packages/beadhive-hq-storage/*",
-        "packages/beadhive-pants/*",
         "packages/beadhive-plugin-sdk/*",
         "packages/beadhive-plugins/*",
         "packages/beadhive-tracker-github/*",

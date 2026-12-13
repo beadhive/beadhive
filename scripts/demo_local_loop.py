@@ -419,7 +419,7 @@ class WriteBarrier:
             "\n".join(
                 [
                     f"ISOLATION FAILURE: {self.label} ({self.path}) is WRITABLE inside the fence.",
-                    "  The fence is supposed to --ro-bind it (scripts/hermetic.sh), so this demo "
+                    "  The fence is supposed to --ro-bind it (scripts/isolate), so this demo "
                     "— and every",
                     "  `bd` it spawns — physically cannot write the operator's bead store. That "
                     "barrier is gone,",

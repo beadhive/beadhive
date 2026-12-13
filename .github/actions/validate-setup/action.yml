@@ -1,0 +1,76 @@
+# Toolchain, venv and fence for one validate job (bh-d0q7vs). Used by the shard and collect jobs
+# of .github/workflows/validate.yml, after they check out the candidate C. Cold on purpose (phase
+# 1): there is no cache step in here, restore or save.
+name: validate-setup
+description: Install the pinned toolchain, sync the venv and enable the bubblewrap fence.
+inputs:
+  key:
+    description: the attest key the job runs (the rust key also needs cargo-deny and rustup)
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: "22" # markdownlint-cli2 (the docs key) needs Node >= 22
+
+    - name: pinned toolchain root (outside $HOME, visible read-only inside the fence)
+      shell: bash
+      run: |
+        # The installer does use sudo when its prefix is not writable, but on the runner
+        # /usr/local/bin is writable yet not owned by the runner user, so `install -d` fails to
+        # chmod it; a prefix the runner user owns avoids that.  Outside $HOME because
+        # the fence (scripts/isolate) replaces $HOME inside it.
+        sudo mkdir -p /opt/bh-validate
+        sudo chown "$(id -u):$(id -g)" /opt/bh-validate
+        mkdir -p /opt/bh-validate/bin
+        echo /opt/bh-validate/bin >>"$GITHUB_PATH"
+
+    - name: install the pinned toolchain (scripts/toolchain.toml)
+      shell: bash
+      env:
+        ATTEST_KEY: ${{ inputs.key }}
+      run: |
+        export PATH="/opt/bh-validate/bin:$PATH"
+        # Default tools: uv, just, bd, dolt, osv-scanner, jq, markdownlint-cli2.
+        python3 scripts/install_toolchain.py --prefix /opt/bh-validate/bin
+        # git 2.55.0 from source always (oracle-corpus parity); cargo-deny for the rust key only.
+        extra=(--tool git)
+        if [ "$ATTEST_KEY" = rust ]; then extra+=(--tool cargo-deny); fi
+        python3 scripts/install_toolchain.py --prefix /opt/bh-validate/bin "${extra[@]}"
+
+    - name: rust toolchains (the rust key only)
+      if: ${{ inputs.key == 'rust' }}
+      shell: bash
+      run: |
+        date="$(sed -n 's/^date *= *"\(.*\)"/\1/p' rustfmt-nightly.toml)"
+        rustup toolchain install "nightly-$date" --profile minimal --component rustfmt
+        rustup toolchain install || rustup show
+
+    - name: uv sync (venv, and an offline cache for the --offline package legs)
+      shell: bash
+      run: |
+        # ONE uv cache for the job (bh-q442v E5b): the fence would otherwise pick the empty
+        # managed cache on the same device as .venv, and the fenced --offline syncs would miss.
+        export UV_CACHE_DIR="$HOME/.cache/uv"
+        echo "UV_CACHE_DIR=$UV_CACHE_DIR" >>"$GITHUB_ENV"
+        uv sync --locked
+        export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warm-venv"
+        uv sync --locked --all-packages --all-groups -q
+        uv sync --locked --inexact --no-default-groups --package beadhive-package-template -q
+        unset UV_PROJECT_ENVIRONMENT
+
+    - name: enable the fence (bubblewrap + the AppArmor userns sysctl, bh-q442v)
+      shell: bash
+      run: |
+        if ! command -v bwrap >/dev/null 2>&1; then
+          sudo apt-get update -qq >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >/dev/null
+        fi
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        if bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent true; then
+          echo "FENCE_STATE=fenced"
+        else
+          echo "FENCE_STATE=unfenced (the key will run without the bubblewrap fence)"
+        fi
+        echo "BH_GRANT_CPUS=$(nproc)" >>"$GITHUB_ENV"

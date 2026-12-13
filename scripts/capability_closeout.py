@@ -16,14 +16,13 @@ from pathlib import Path
 from typing import Any
 
 # Bare sibling import for `python scripts/capability_closeout.py` (scripts/ on sys.path, not
-# repo root); Pants can't infer it since the module lives under the `scripts.` namespace.
-# The real edge is declared explicitly in scripts/BUILD.
+# repo root).
 from check_import_boundaries import (
-    _cycle_digest,  # pants: no-infer-dep
-    _cyclic_edges,  # pants: no-infer-dep
-    check,  # pants: no-infer-dep
-    collect_imports,  # pants: no-infer-dep
-    render_cycle_snapshot,  # pants: no-infer-dep
+    _cycle_digest,
+    _cyclic_edges,
+    check,
+    collect_imports,
+    render_cycle_snapshot,
 )
 
 ROOT = Path(__file__).resolve().parents[1]

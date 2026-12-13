@@ -1,5 +1,11 @@
 # Validation broker ADR — a bh-native broker by default; pueue and HyperQueue as optional adapters
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 **Status:** accepted as the initial direction (operator, 2026-10-13; decision bead `bh-5mdar.6`)
 · **Date:** 2026-09-30 · **Decision bead:** `bh-5mdar.6` · **Supersedes:** nothing ·
 **Amends:** nothing
@@ -695,8 +701,8 @@ Running a gate side by side (`bh-qhrl6`), as built:
   environment allow-list is the isolation port's, not the key runner's: the `gate` profile in
   `scripts/isolation-profiles.toml` (`BH_*`, `GIT_*`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, locale,
   `UV_*`, `XDG_*`, `PYTEST_*` and a few named variables) is applied to every fenced command on
-  both engines, so a credential in the parent's environment no longer reaches a fenced lane
-  under the slots engine either.
+  both engines, so a credential outside the allow-list, or named in its `unset_env`, no longer
+  reaches a fenced lane under the slots engine either.
 - **`check-all-native`.** When `BH_VALIDATION_BROKER_ENGINE` is set to anything but `slots`
   (a clean-checkout validation exports it when config selects `local`), the recipe hands its
   discovered `attest-*` recipes to `python -m beadhive.validation_recipes`, the same runner.

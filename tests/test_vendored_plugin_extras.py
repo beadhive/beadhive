@@ -57,8 +57,6 @@ def test_no_extra_names_an_unpublished_workspace_member() -> None:
             private.add(project["name"])
     assert "beadhive-tracker-github" in private  # the guard is meaningful
     for extra, deps in CONFIG["project"]["optional-dependencies"].items():
-        if extra == "pants":  # still awaiting its own publication (bh-9mfg8)
-            continue
         for dep in deps:
             name = re.split(r"[\[<>=!~ ;]", dep, maxsplit=1)[0]
             assert name not in private, f"beadhive[{extra}] requires unpublished {name}"

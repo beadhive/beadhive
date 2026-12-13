@@ -338,9 +338,26 @@ def _recipe(name: str) -> str:
     return target[1].split("\n\n", 1)[0]
 
 
+# The isolation front door every fenced recipe line calls (bh-auo4z1). The hermetic.sh shim runs
+# the same call; recipes name the port directly so the profile they run under is visible here.
+FENCE_CALL = "./scripts/isolate --profile gate -- "
+
+
 @pytest.mark.parametrize(
     "recipe",
-    ["test set=FAST", "test-integration-land", "demo-local-loop", "demo-live-ingress"],
+    [
+        "test set=FAST",
+        "stateful-native",
+        "root-composition-native",
+        "root-workspace-check",
+        "test-integration-land",
+        "packages-check",
+        "beads-client-check",
+        "bd-cli-check",
+        "hq-storage-check",
+        "demo-local-loop",
+        "demo-live-ingress",
+    ],
 )
 def test_every_gate_phase_runs_through_the_fence(recipe):
     """EVERY phase, asserted against the justfile rather than trusted (bh-yndxi).
@@ -354,10 +371,28 @@ def test_every_gate_phase_runs_through_the_fence(recipe):
 
     Parametrized so a NEW phase added to `check-all` unfenced fails here by name rather than
     silently inheriting the old single-recipe assertion. bh-njdxk's whole lesson is that an
-    isolation property nothing enforces decays without anyone noticing."""
-    assert "hermetic.sh" in _recipe(recipe), (
-        f"`{recipe}` no longer runs through scripts/hermetic.sh — that phase is unfenced again "
-        f"(bh-njdxk, bh-yndxi)"
+    isolation property nothing enforces decays without anyone noticing.
+
+    Since bh-auo4z1 every line of the phase that runs tests, a demo, or a package sync or build
+    must go through the isolation front door itself, not only the recipe somewhere: a recipe with
+    one fenced line and one unfenced pytest line was the same hole, one level down."""
+    body = _recipe(recipe)
+    phase_lines = [
+        line.strip()
+        for line in body.splitlines()
+        if any(
+            work in line
+            for work in ("pytest_with_report.py", "scripts/demo_", "uv sync --locked", "uv build ")
+        )
+    ]
+    assert phase_lines, f"`{recipe}` runs no tests, demo or package step any more — re-wire it"
+    unfenced = [line for line in phase_lines if FENCE_CALL not in line]
+    assert not unfenced, (
+        f"`{recipe}` runs these lines outside `scripts/isolate --profile gate` — that phase is "
+        f"unfenced again (bh-njdxk, bh-yndxi): {unfenced}"
+    )
+    assert "scripts/hermetic.sh" not in body, (
+        f"`{recipe}` calls the hermetic.sh shim; recipes call the front door directly (bh-auo4z1)"
     )
 
 

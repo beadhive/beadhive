@@ -167,13 +167,6 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_source_compiles_clean.py",
         "tests/test_writer_adopt_int.py",
     ),
-    "beadhive-pants": (
-        "tests/test_check_declared_dependencies.py",
-        "tests/test_selective_validation_impact_golden.py",
-        "tests/test_source_compiles_clean.py",
-        "tests/unit/modules/work/test_impact_pants.py",
-        "tests/unit/modules/work/test_impact_plugin_backends.py",
-    ),
     # The stdlib-only plugin SDK (bh-yogyfo): the wire codec the product host shares, the port
     # description and the plugin server, held to the recorded fixtures through the real host.
     "beadhive-plugin-sdk": (

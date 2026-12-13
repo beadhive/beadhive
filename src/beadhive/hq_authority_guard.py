@@ -850,7 +850,7 @@ def enforce_hive_lease(old, new, reference, state, policy, head):
 
 def enforce_runtime(updates, policy):
     # Resolved from the separately copied bh-guard-libs directory in the server hook.
-    from manifest_guard import parse_manifest, validate  # pants: no-infer-dep
+    from manifest_guard import parse_manifest, validate
 
     sha = git("rev-parse", HEAD)
     state = read_state(sha)
@@ -981,7 +981,7 @@ def _beadyard_parser():
     if __package__:
         from .beadyard_identity import parse_document
     else:
-        from beadyard_identity import parse_document  # pants: no-infer-dep
+        from beadyard_identity import parse_document
 
     return parse_document
 
@@ -990,7 +990,7 @@ def _beadyard_parser_id():
     if __package__:
         from .beadyard_identity import parse_id
     else:
-        from beadyard_identity import parse_id  # pants: no-infer-dep
+        from beadyard_identity import parse_id
 
     return parse_id
 

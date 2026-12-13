@@ -167,24 +167,14 @@ def test_compatibility_facade_projects_cli_and_typed_lifecycle(monkeypatch):
     assert report.deliveries[0].status is DeliveryStatus.SUCCEEDED
 
 
-def test_package_cli_projection_is_absent_when_optional_package_is_not_installed(
-    monkeypatch,
-) -> None:
-    original_import = plugins.import_module
-
-    def without_pants(name: str):
-        if name == "beadhive_pants.cli":
-            raise ModuleNotFoundError("No module named 'beadhive_pants'", name="beadhive_pants")
-        return original_import(name)
-
-    monkeypatch.setattr(plugins, "import_module", without_pants)
-
-    # Both root-owned projections (tracker-github, beadlog-xtdb) remain; pants never appears.
+def test_package_cli_projection_is_only_the_root_owned_package_plugins() -> None:
+    # Both root-owned projections (tracker-github, beadlog-xtdb) remain; the removed pants
+    # plugin (bh-l9c12c) never appears, and no optional package import is attempted for it.
     assert [m.plugin_id for m in plugins.projected_cli_mounts()] == [
         "tracker-github",
         "beadlog-xtdb",
     ]
-    assert len(plugins.projected_cli_commands()) == 4  # their status and doctor, never pants
+    assert len(plugins.projected_cli_commands()) == 4  # their status and doctor
 
 
 def test_plugin_lifecycle_delivery_uses_semantic_port_with_bounded_attribution(
@@ -271,9 +261,9 @@ def test_compatibility_facade_delegates_builtin_metadata_and_enablement(monkeypa
         host_executables={name: "1.0.0" for name in names},
     )
 
-    # `pants` (build.impact), `tracker-github` (tracker.adapter) and `beadlog-xtdb`
-    # (beadlog.store) are built-in manifests with no legacy registry declaration.
-    builtins = sorted((*names, "beadlog-xtdb", "pants", "tracker-github"))
+    # `tracker-github` (tracker.adapter) and `beadlog-xtdb` (beadlog.store) are built-in
+    # manifests with no legacy registry declaration.
+    builtins = sorted((*names, "beadlog-xtdb", "tracker-github"))
     assert [plugin.manifest.plugin_id for plugin in result.plugins] == builtins
     assert {selection.plugin_id for selection in result.capabilities} == set(builtins)
     assert result.errors == ()
@@ -306,7 +296,6 @@ def test_kernel_disablement_overrides_legacy_enablement_and_never_runs_callback(
                     "hitch",
                     "observaloop",
                     "orca",
-                    "pants",
                     "repowise",
                     "tracker-github",
                 )
