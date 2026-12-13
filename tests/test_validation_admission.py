@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from beadhive import config_schema, validation_admission, work_submission, worktree_verify
-from harness.processes import process_context
+from harness.processes import process_context, wait_for_signal
 
 pytestmark = pytest.mark.reads_host(kinds=["proc"])
 
@@ -370,22 +371,35 @@ print(json.dumps({
 
 
 def _hold(root, entered, release):
+    """Hold a host permit until the parent releases it; both arguments are pipe ends.
+
+    ``entered`` is a write end this child signals on.  ``release`` is a read end whose only write
+    end the parent holds: closing it delivers EOF to every holder at once.  The wait is unbounded
+    on purpose, so the permit is held for exactly as long as the parent says and never until a
+    wall-clock timeout lets it go early (bh-rcg76).  A pipe, unlike a multiprocessing Event, is
+    not corrupted when a waiter is SIGKILLed inside it.
+    """
     with validation_admission.host_slot({}, root=root):
-        entered.set()
-        release.wait(5)
+        entered.send(True)
+        release.poll(None)
 
 
 def _hold_announcing_queue(root, queued, entered, release):
-    """Like ``_hold``, but ``queued`` is set when this process finds the slot busy and polls.
+    """Like ``_hold``, but signals ``queued`` once when this process finds the slot busy and polls.
 
     The poll sleep is the only wait inside ``host_slot`` after a failed non-blocking flock, so
     this is an exact "the contender is blocked" handshake (no guessed settle delay).
     """
     import time as real_time
 
+    announced = False
+
     class _QueuedTime:
         def sleep(self, seconds):
-            queued.set()
+            nonlocal announced
+            if not announced:
+                announced = True
+                queued.send(True)
             real_time.sleep(seconds)
 
         def __getattr__(self, name):
@@ -462,7 +476,7 @@ def _exact_caller_worker(
             with arrivals.get_lock():
                 arrivals.value += 1
                 if arrivals.value == 5:
-                    cohort_ready.set()
+                    cohort_ready.send(True)
         return value
 
     def reuse(*_args, **_kwargs):
@@ -475,8 +489,8 @@ def _exact_caller_worker(
         with starts.get_lock():
             starts.value += 1
         write_state({"run_id": "leader", "lifecycle": "running"})
-        running.set()
-        release.wait(5)
+        running.send(True)
+        release.poll(None)  # unbounded: the parent closes the write end (bh-rcg76)
         write_state(
             {
                 "run_id": "leader",
@@ -559,36 +573,64 @@ def _abandoned_caller_worker(state_path, hive_root, starts):
     )
 
 
+def _reap(release, processes):
+    """Release and reap every child, killing any still alive after a failed assertion."""
+    release.close()
+    for process in processes:
+        if process.is_alive():
+            process.kill()
+        process.join()
+
+
 def test_host_slot_contends_across_processes_and_releases(tmp_path, monkeypatch):
     monkeypatch.setenv("BH_VALIDATION_SLOTS", "1")
     ctx = process_context()
-    entered, release = ctx.Event(), ctx.Event()
-    child = ctx.Process(target=_hold, args=(tmp_path, entered, release))
-    child.start()
-    assert entered.wait(3)
-    second, queued = ctx.Event(), ctx.Event()
-    waiter = ctx.Process(target=_hold_announcing_queue, args=(tmp_path, queued, second, release))
-    waiter.start()
-    assert queued.wait(3)
-    assert not second.is_set()
-    release.set()
-    assert second.wait(3)
-    child.join(3)
-    waiter.join(3)
-    assert child.exitcode == waiter.exitcode == 0
+    held, release = ctx.Pipe(duplex=False)
+    entered, entered_signal = ctx.Pipe(duplex=False)
+    queued, queued_signal = ctx.Pipe(duplex=False)
+    second, second_signal = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_hold, args=(tmp_path, entered_signal, held))
+    waiter = ctx.Process(
+        target=_hold_announcing_queue, args=(tmp_path, queued_signal, second_signal, held)
+    )
+    started = []
+    try:
+        child.start()
+        started.append(child)
+        assert wait_for_signal(entered, child), "the holder exited before taking the slot"
+        waiter.start()
+        started.append(waiter)
+        assert wait_for_signal(queued, waiter, child), "the contender never queued"
+        # The holder cannot leave the slot until release is closed, so the contender is still out.
+        assert not second.poll()
+        release.close()
+        assert wait_for_signal(second, waiter), "the contender exited without taking the slot"
+        child.join()
+        waiter.join()
+        assert child.exitcode == waiter.exitcode == 0
+    finally:
+        _reap(release, started)
 
 
 def test_slot_owner_death_releases_kernel_permit(tmp_path, monkeypatch):
     monkeypatch.setenv("BH_VALIDATION_SLOTS", "1")
     ctx = process_context()
-    entered, release = ctx.Event(), ctx.Event()
-    child = ctx.Process(target=_hold, args=(tmp_path, entered, release))
-    child.start()
-    assert entered.wait(3)
-    child.kill()
-    child.join(3)
-    with validation_admission.host_slot({}, root=tmp_path) as permit:
-        assert permit.slot == 0
+    held, release = ctx.Pipe(duplex=False)
+    entered, entered_signal = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_hold, args=(tmp_path, entered_signal, held))
+    started = []
+    try:
+        child.start()
+        started.append(child)
+        assert wait_for_signal(entered, child), "the holder exited before taking the slot"
+        # release stays open, so the holder is inside the slot until it is killed.
+        child.kill()
+        child.join()
+        assert child.exitcode == -signal.SIGKILL
+        with validation_admission.host_slot({}, root=tmp_path) as permit:
+            assert permit.slot == 0
+    finally:
+        _reap(release, started)
 
 
 @pytest.mark.parametrize("value", ["-1", "wat"])
@@ -755,11 +797,11 @@ def test_exact_callers_start_one_child_and_share_terminal_result(
     ctx = process_context()
     state = tmp_path / "run.json"
     arrivals = ctx.Value("i", 0)
-    cohort_ready = ctx.Event()
+    cohort_ready, cohort_signal = ctx.Pipe(duplex=False)
     starts = ctx.Value("i", 0)
     uses = ctx.Value("i", 0)
-    running = ctx.Event()
-    release = ctx.Event()
+    running, running_signal = ctx.Pipe(duplex=False)
+    held, release = ctx.Pipe(duplex=False)
     results = ctx.Queue()
     monkeypatch.setenv("BH_VALIDATION_SLOT_ROOT", str(tmp_path / "locks"))
     monkeypatch.setenv("BH_VALIDATION_SLOTS", "2")
@@ -767,28 +809,36 @@ def test_exact_callers_start_one_child_and_share_terminal_result(
         state,
         tmp_path,
         arrivals,
-        cohort_ready,
+        cohort_signal,
         starts,
         uses,
-        running,
-        release,
+        running_signal,
+        held,
         results,
         verdict,
         exit_code,
     )
     callers = [ctx.Process(target=_exact_caller_worker, args=worker_args) for _ in range(5)]
-    with validation_admission.identity_lock(tmp_path, "tree", "command"):
-        for caller in callers:
-            caller.start()
-        assert cohort_ready.wait(5)
-        assert arrivals.value == 5
-    assert running.wait(3)
-    release.set()
-    for process in callers:
-        process.join(5)
-        assert process.exitcode == 0
+    started = []
+    try:
+        with validation_admission.identity_lock(tmp_path, "tree", "command"):
+            for caller in callers:
+                caller.start()
+                started.append(caller)
+            assert wait_for_signal(cohort_ready, *callers), "a caller exited before arriving"
+            assert arrivals.value == 5
+        assert wait_for_signal(running, *callers), "no caller started the leader execution"
+        release.close()
+        for process in callers:
+            process.join()
+            assert process.exitcode == 0
+        # A clean exit flushed each caller's one small result into the queue's pipe, so these
+        # reads are released by data already written, never by a timeout.
+        outcomes = sorted(results.get() for _ in range(5))
+    finally:
+        _reap(release, started)
     assert starts.value == 1
-    assert sorted(results.get(timeout=1) for _ in range(5)) == [expected] * 5
+    assert outcomes == [expected] * 5
     if verdict != "green":
         assert uses.value == 4
 
