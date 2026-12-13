@@ -45,8 +45,37 @@ default                   ``bwrap`` when it is on ``PATH``; otherwise ``none`` w
                           spike bh-5okai.
 ========================  =================================================================
 
-Every front-door error (usage, profile, selection) exits :data:`FRONT_DOOR_EXIT` (125) before
-the command starts, printing ``isolate: <ErrorName>: <reason>``.
+Every front-door error (usage, profile, selection, scratch) exits :data:`FRONT_DOOR_EXIT` (125)
+before the command starts, printing ``isolate: <ErrorName>: <reason>``.
+
+**The environment and the scratch root belong to the port (decision, bh-6lzzdj).** Every adapter
+runs the command in the same environment, built here and nowhere else:
+
+1. *The allow-list* (:func:`apply_env_policy`). Only the names in the profile's ``pass_env`` and
+   the names under its ``pass_env_prefixes`` reach the command, minus its ``unset_env``. The
+   policy lives in the profile file, which this stdlib module reads; ``src/beadhive`` no longer
+   filters a key's environment at all (``validation_key_runner.key_environ`` only adds the
+   grant), so there is one copy of the policy and nothing to drift. Before this, the allow-list
+   lived in the caller and applied under the local validation engine only: the slots engine
+   handed the whole host environment to the fence, credentials included.
+   ``tests/test_validation_key_runner.py`` pins the ``gate`` allow-list as a superset of what a
+   local-engine key used to receive, and proves a planted dummy credential invisible inside the
+   fence on both engines.
+2. *The front door's own marker.* ``scripts/isolate`` removes ``BH_ISOLATE_TRIED_PYTHONS`` (its
+   interpreter re-exec record) before this module runs, so the command never sees it.
+3. *The scratch root* (:func:`create_scratch`). One private ``bh-hermetic-*`` directory under the
+   caller's ``TMPDIR`` (``/tmp`` when unset), created and write-checked before the command starts.
+   When that fails (a CI runner's read-only ``/var/tmp``, a ``TMPDIR`` that does not exist) the
+   run fails closed with :class:`IsolationScratchUnwritable` naming the path. It is removed once,
+   on every trappable exit.
+4. *The fence variables* (:func:`fence_variables`): ``HOME`` (the caller's), and ``TMPDIR`` and
+   ``XDG_RUNTIME_DIR`` pointing at the scratch root. The ``bwrap`` adapter also sets the fence
+   marker ``BH_HERMETIC_FENCE=1`` and the cache-locality variables.
+
+The ``none`` adapter applies all four. It used to ``exec`` the command, which left nothing to
+remove a scratch root, so it now supervises the command the way ``bwrap`` is supervised (its own
+process group, INT/TERM/HUP tear the group down, the exit status passes through) and declares
+G9 and G15 as well. It still sets no fence marker: the command is not fenced.
 
 **Guarantees.** Adapters declare the guarantee ids (``G1``..``G21``) they provide. The capability
 names, the wording and the one test per guarantee are the contract kit's
@@ -58,15 +87,12 @@ selection, so the front door provides them whichever adapter is asked for
 **Deliberately not ported.** hermetic.sh bound ``~/.cache/nce`` and ``~/.cache/beadhive/pants``
 writable for Pants (bh-1j3ei.2). Pants is being retired (bh-7a0ig0), so those two binds are
 dropped here; a fenced Pants invocation now starts without its host bootstrap cache.
-The environment allow-list and scratch ``TMPDIR`` ownership stay where they are (bead
-bh-6lzzdj): G17 is still "everything passes except the profile's ``unset_env``".
 
 **Known behaviour delta: PEP 538 locale coercion.** The fenced environment starts from the front
 door's own ``os.environ``. When the caller's locale is ``C`` or unset, the Python interpreter
 running the front door coerces it at start-up and adds ``LC_CTYPE`` (``C.UTF-8`` or similar) to
 its environment, so the fenced command can see an ``LC_CTYPE`` that hermetic.sh (bash) never set.
-It is left as is here: the shape of the fenced environment is the env allow-list bead's
-(bh-6lzzdj).
+It is kept: ``LC_*`` is on the allow-list, and a UTF-8 ``LC_CTYPE`` is what the coercion is for.
 """
 
 from __future__ import annotations
@@ -101,6 +127,7 @@ __all__ = [
     "IsolationProfile",
     "IsolationProfileError",
     "IsolationRunner",
+    "IsolationScratchUnwritable",
     "IsolationSpec",
     "IsolationUnavailable",
     "IsolationUsageError",
@@ -109,6 +136,8 @@ __all__ = [
     "UnknownIsolationAdapter",
     "UnknownIsolationProfile",
     "apply_env_policy",
+    "create_scratch",
+    "fence_variables",
     "load_profiles",
     "main",
     "opt_out_warning",
@@ -136,10 +165,12 @@ GUARANTEE_IDS = tuple(f"G{n}" for n in range(1, 22))
 SELECTION_GUARANTEES = frozenset({"G18", "G19"})
 # The bwrap adapter: every fence guarantee hermetic.sh provided.
 BWRAP_GUARANTEES = frozenset(GUARANTEE_IDS) - SELECTION_GUARANTEES
-# The none adapter runs the command in place: only the exit status passes through. It also
-# drops the profile's ``unset_env`` names, but it sets none of the fence variables G17 requires,
-# and it keeps the caller's working directory (no G20), exactly like hermetic.sh's unfenced paths.
-NONE_GUARANTEES = frozenset({"G16"})
+# The none adapter runs the command unfenced, in the caller's working directory (no G20), under
+# the port's environment (G17) with a private scratch TMPDIR (G9) that it removes on every
+# trappable exit (G15); the exit status passes through (G16). Its process group is torn down on
+# INT/TERM/HUP, but a descendant that starts its own session escapes that without a PID namespace,
+# so it does not claim G14.
+NONE_GUARANTEES = frozenset({"G9", "G15", "G16", "G17"})
 
 MISSING_BWRAP_WARNING = (
     "⚠ hermetic: bubblewrap (bwrap) is not on PATH — running UNFENCED.\n"
@@ -192,6 +223,10 @@ class IsolationConflict(IsolationError):
     """``BH_HERMETIC=0`` together with a fencing ``BH_ISOLATION``."""
 
 
+class IsolationScratchUnwritable(IsolationError):
+    """The private scratch root could not be created, or written, under the caller's TMPDIR."""
+
+
 # ---- profiles ---------------------------------------------------------------------------------
 
 _PROFILE_SCHEMA = 1
@@ -205,6 +240,8 @@ class IsolationProfile:
     name: str
     description: str
     network: str
+    pass_env: tuple[str, ...]
+    pass_env_prefixes: tuple[str, ...]
     unset_env: tuple[str, ...]
     readonly_checkout_state: tuple[str, ...]
     toolchain_home_dirs: tuple[str, ...]
@@ -213,6 +250,8 @@ class IsolationProfile:
 _PROFILE_FIELDS = {
     "description": str,
     "network": str,
+    "pass_env": list,
+    "pass_env_prefixes": list,
     "unset_env": list,
     "readonly_checkout_state": list,
     "toolchain_home_dirs": list,
@@ -248,14 +287,17 @@ def _profile(name: str, table: object) -> IsolationProfile:
         raise IsolationProfileError(
             f"{where}.network: {table['network']!r} is not supported (supported: {_NETWORKS})"
         )
-    unset_env = table["unset_env"]
-    if not all(isinstance(n, str) and n.isidentifier() for n in unset_env):
-        raise IsolationProfileError(f"{where}.unset_env: every entry must be a variable name")
+    for key in ("pass_env", "pass_env_prefixes", "unset_env"):
+        # A prefix is checked like a name, so "" (which would pass everything) is refused too.
+        if not all(isinstance(n, str) and n.isidentifier() for n in table[key]):
+            raise IsolationProfileError(f"{where}.{key}: every entry must be a variable name")
     return IsolationProfile(
         name=name,
         description=table["description"],
         network=table["network"],
-        unset_env=tuple(unset_env),
+        pass_env=tuple(table["pass_env"]),
+        pass_env_prefixes=tuple(table["pass_env_prefixes"]),
+        unset_env=tuple(table["unset_env"]),
         readonly_checkout_state=_relative_paths(
             where, "readonly_checkout_state", table["readonly_checkout_state"]
         ),
@@ -297,9 +339,55 @@ def profile_named(path: str | os.PathLike[str], name: str) -> IsolationProfile:
 
 
 def apply_env_policy(profile: IsolationProfile, env: Mapping[str, str]) -> dict[str, str]:
-    """*env* minus the profile's ``unset_env``. Applied before every exit path, fenced or not
-    (bh-c23lc: the caller's validation policy is not part of the tree under test)."""
-    return {name: value for name, value in env.items() if name not in profile.unset_env}
+    """The part of *env* the profile's allow-list passes: names in ``pass_env`` or under one of
+    ``pass_env_prefixes``, never one in ``unset_env`` (bh-c23lc: the caller's validation policy is
+    not part of the tree under test). Applied before every exit path, fenced or not (bh-6lzzdj)."""
+    prefixes = profile.pass_env_prefixes
+    return {
+        name: value
+        for name, value in env.items()
+        if (name in profile.pass_env or name.startswith(prefixes)) and name not in profile.unset_env
+    }
+
+
+# ---- the scratch root and the fence variables ------------------------------------------------
+
+_WRITE_CHECK = ".isolate-write-check"
+
+
+def create_scratch(tmpdir: str) -> str:
+    """A fresh private ``bh-hermetic-*`` directory under *tmpdir*, the caller's ``TMPDIR``
+    (``/tmp`` when empty), proven writable, or :class:`IsolationScratchUnwritable` naming the path.
+    The caller removes it. It lives outside any tmpfs ``$HOME``: pytest's tmp tree is far too big
+    for RAM."""
+    root = tmpdir or "/tmp"
+    try:
+        scratch = tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=root)
+    except OSError as exc:
+        raise IsolationScratchUnwritable(
+            f"cannot create the scratch root under TMPDIR={root}: {exc.strerror or exc}"
+        ) from None
+    probe = os.path.join(scratch, _WRITE_CHECK)
+    try:
+        with open(probe, "w") as handle:
+            handle.write("isolate\n")
+        os.unlink(probe)
+    except OSError as exc:
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise IsolationScratchUnwritable(
+            f"the scratch root {scratch} is not writable: {exc.strerror or exc}"
+        ) from None
+    return scratch
+
+
+def fence_variables(env: Mapping[str, str], scratch: str) -> dict[str, str]:
+    """What every adapter sets after the allow-list: the caller's ``HOME``, and ``TMPDIR`` and
+    ``XDG_RUNTIME_DIR`` on the scratch root. ``just`` chooses ``XDG_RUNTIME_DIR`` ahead of
+    ``TMPDIR`` for shebang recipe scripts, and the host's ``/run/user`` is read-only in a fence."""
+    variables = {"TMPDIR": scratch, "XDG_RUNTIME_DIR": scratch}
+    if env.get("HOME"):
+        variables["HOME"] = env["HOME"]
+    return variables
 
 
 # ---- the port ---------------------------------------------------------------------------------
@@ -311,13 +399,17 @@ class IsolationSpec:
 
     ``checkout`` is the checkout under test as the caller named it (a logical path, symlinks
     kept, like hermetic.sh's ``pwd``). ``env`` is the caller's environment after the profile's
-    env policy. The adapter derives every bind (reports, caches, toolchain) from these three.
+    allow-list (:func:`apply_env_policy`). The adapter derives every bind (reports, caches,
+    toolchain) from these three, creates the scratch root (:func:`create_scratch`) under
+    ``tmpdir``, the caller's ``TMPDIR`` taken before the allow-list (empty means ``/tmp``), and
+    sets the fence variables (:func:`fence_variables`) before the command starts.
     """
 
     command: tuple[str, ...]
     checkout: str
     profile: IsolationProfile
     env: Mapping[str, str]
+    tmpdir: str = ""
 
 
 class IsolationRunner(Protocol):
@@ -343,10 +435,13 @@ def opt_out_warning(source: str, checkout: str) -> str:
 
 @dataclass(frozen=True)
 class NoneRunner:
-    """No isolation: warn loudly, then exec the command in the caller's cwd and environment.
+    """No isolation: warn loudly, then run the command unfenced in the caller's cwd.
 
-    Exactly hermetic.sh's two unfenced paths (``exec "$@"``): no chdir, no scratch, no fence
-    variables. The warning names why there is no fence.
+    hermetic.sh's two unfenced paths ran ``exec "$@"``. This adapter keeps their cwd and their
+    loud warning, but applies the port's environment (the allow-list and the fence variables, no
+    fence marker) and a private scratch ``TMPDIR`` (bh-6lzzdj), so it supervises the command to
+    remove that scratch root afterwards: its own process group, INT/TERM/HUP teardown, the exit
+    status passed through (``128 + n`` for a signal). 127/126 when the command cannot start.
     """
 
     warning: str
@@ -356,17 +451,24 @@ class NoneRunner:
         return NONE_GUARANTEES
 
     def run(self, spec: IsolationSpec) -> int:
-        print(self.warning, file=sys.stderr, flush=True)
-        # Python ignores SIGPIPE and SIGXFSZ; bash's exec handed the command the defaults.
-        for name in ("SIGPIPE", "SIGXFSZ"):
-            if hasattr(signal, name):
-                signal.signal(getattr(signal, name), signal.SIG_DFL)
+        scratch = create_scratch(spec.tmpdir)
+        fence = _FenceLifecycle(scratch)
+        fence.install()
         try:
-            os.execvpe(spec.command[0], list(spec.command), dict(spec.env))
-        except OSError as exc:
-            print(f"isolate: {spec.command[0]}: {exc.strerror or exc}", file=sys.stderr)
-            return 127 if isinstance(exc, FileNotFoundError) else 126
-        return 0  # pragma: no cover - execvpe does not return
+            print(self.warning, file=sys.stderr, flush=True)
+            env = {**spec.env, **fence_variables(spec.env, scratch)}
+            program = spec.command[0]
+            path = program if "/" in program else shutil.which(program, path=env.get("PATH"))
+            if path is None:
+                print(f"isolate: {program}: No such file or directory", file=sys.stderr)
+                return 127
+            try:
+                return fence.spawn_and_wait(path, list(spec.command), env)
+            except OSError as exc:
+                print(f"isolate: {program}: {exc.strerror or exc}", file=sys.stderr)
+                return 127 if isinstance(exc, FileNotFoundError) else 126
+        finally:
+            fence.close()
 
 
 # ---- the bwrap adapter ------------------------------------------------------------------------
@@ -506,6 +608,7 @@ class BwrapRunner:
         home = env.get("HOME")
         if not home:
             raise IsolationUnavailable("HOME is not set; the bwrap fence overlays it with a tmpfs")
+        fenced = fence_variables(env, scratch)
         warnings: list[str] = []
         # fmt: off
         args = [
@@ -518,11 +621,11 @@ class BwrapRunner:
             "--bind", repo, repo,
             "--unshare-all",  # network = "loopback": every namespace, loopback up, no egress
             "--die-with-parent",
-            "--setenv", "HOME", home,
-            "--setenv", "TMPDIR", scratch,
-            # `just` chooses XDG_RUNTIME_DIR ahead of TMPDIR for shebang recipe scripts, and the
-            # host's /run/user is read-only here, so point it at the writable private scratch.
-            "--setenv", "XDG_RUNTIME_DIR", scratch,
+            # The fence variables (fence_variables): HOME, then TMPDIR and XDG_RUNTIME_DIR on the
+            # writable private scratch.
+            "--setenv", "HOME", fenced["HOME"],
+            "--setenv", "TMPDIR", fenced["TMPDIR"],
+            "--setenv", "XDG_RUNTIME_DIR", fenced["XDG_RUNTIME_DIR"],
             "--setenv", *FENCE_MARKER,
             "--chdir", repo,
         ]
@@ -610,12 +713,7 @@ class BwrapRunner:
         return BwrapPlan(tuple(args), tuple(warnings))
 
     def run(self, spec: IsolationSpec) -> int:
-        try:
-            # Outside the tmpfs $HOME: pytest's tmp tree is far too big for RAM.
-            scratch = tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=spec.env.get("TMPDIR") or "/tmp")
-        except OSError as exc:
-            print(f"isolate: cannot create the fence scratch dir: {exc}", file=sys.stderr)
-            return 1
+        scratch = create_scratch(spec.tmpdir)
         fence = _FenceLifecycle(scratch)
         fence.install()
         try:
@@ -811,9 +909,10 @@ def main(argv: Iterable[str], *, checkout: str, env: Mapping[str, str] | None = 
     try:
         profile_name, command = parse_args(argv)
         profile = profile_named(os.path.join(checkout, PROFILES_FILE), profile_name)
+        tmpdir = env.get("TMPDIR", "")
         env = apply_env_policy(profile, env)
         runner = select_runner(env, checkout)
-        spec = IsolationSpec(command, checkout, profile, env)
+        spec = IsolationSpec(command, checkout, profile, env, tmpdir)
         return runner.run(spec)
     except IsolationError as exc:
         print(f"isolate: {type(exc).__name__}: {exc}", file=sys.stderr)

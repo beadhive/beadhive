@@ -422,8 +422,8 @@ From `key-profiles.measured.json` (artifact on branch `wt/bead/issue/bh-5mdar.2`
 - **`architecture-contracts` needs a managed-hive checkout.** A shared scratch view must resolve
   through `registry.current_hive`, inside `$GIT_WORKSPACE` or the bh shadow root.
 - **Grants through the lease, never through a runner's environment.** The native broker hands
-  the grant to the client through its lease; the key starts from a clean, allow-listed
-  environment. For adapters: pueue snapshots the caller's
+  the grant to the client through its lease; the key's fenced command starts from the isolation
+  port's allow-listed environment (bh-6lzzdj). For adapters: pueue snapshots the caller's
   whole environment into every task and persists it in `state.json` (an agent's API tokens landed
   there in a probe), and freezes it at `add`. Call pueue with a minimal allow-listed env (`PATH`,
   `HOME`, `PUEUE_CONFIG_PATH`) and deliver the grant through a per-lease env file written just
@@ -652,12 +652,14 @@ Running a gate side by side (`bh-qhrl6`), as built:
   fallback is the slots engine's port (concurrent waits on host slots). A key the local engine
   refuses, a lost lease, a failed setup or an engine error sends the keys not yet started to
   today's sequential path, loudly; started keys keep their grants.
-- **Key environment.** A key starts from `grant_environ` (the clean allow-list plus the grant)
-  and, for parity with the slots path whose keys inherit the whole environment, also receives
-  the parent's `BH_*`, `GIT_*`, `SSH_AUTH_SOCK` and `SSH_AGENT_PID` (so `BH_DOLT_SLOTS`,
-  `BH_TEST_TIMEOUT_SECONDS`, `BH_HQ_*`, `GIT_WORKSPACE` and the agent reach it). `BH_GRANT_*`
-  and `BH_VALIDATION_LEASE` come only from the grant; every other variable stays behind the
-  allow-list.
+- **Key environment.** A key starts from the parent's environment, as a slots-path key does,
+  with the grant added by `grant_environ`: `BH_GRANT_*` and `BH_VALIDATION_LEASE` come only from
+  the grant, and `BH_VALIDATION_BROKER_ENGINE` never reaches a key. Since bh-6lzzdj the
+  environment allow-list is the isolation port's, not the key runner's: the `gate` profile in
+  `scripts/isolation-profiles.toml` (`BH_*`, `GIT_*`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, locale,
+  `UV_*`, `XDG_*`, `PYTEST_*` and a few named variables) is applied to every fenced command on
+  both engines, so a credential in the parent's environment no longer reaches a fenced lane
+  under the slots engine either.
 - **`check-all-native`.** When `BH_VALIDATION_BROKER_ENGINE` is set to anything but `slots`
   (a clean-checkout validation exports it when config selects `local`), the recipe hands its
   discovered `attest-*` recipes to `python -m beadhive.validation_recipes`, the same runner.
