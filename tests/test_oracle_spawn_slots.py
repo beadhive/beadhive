@@ -10,6 +10,7 @@ oracle family classified, so a new real-``bh`` spawn cannot bypass the cap unnot
 from __future__ import annotations
 
 import ast
+import os
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,89 @@ def test_a_waiter_takes_the_permit_once_the_holder_releases(tmp_path):
         thread.join()  # a lost wake-up hangs here, and the pytest-timeout backstop names it
     assert done.is_set()
     assert events == ["holder acquired", "holder releasing", "waiter acquired"]
+
+
+class _FakeClock:
+    """A clock whose only advance is the sleep it is handed: no real waiting anywhere."""
+
+    def __init__(self, step: float = 1.0) -> None:
+        self.now, self.step, self.sleeps = 0.0, step, 0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps += 1
+        self.now += self.step
+
+
+def test_a_waiter_whose_permits_are_all_held_past_the_limit_names_them(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/test_x.py::test_holder (call)")
+    held = [slots.try_take(tmp_path, 2), slots.try_take(tmp_path, 2)]
+    assert all(h is not None for h in held)
+    clock = _FakeClock()
+    with pytest.raises(slots.SpawnPermitWaitError) as caught:
+        slots._take(tmp_path, 2, wait=30.0, clock=clock, sleep=clock.sleep)
+    message = str(caught.value)
+    assert isinstance(caught.value, slots.SpawnSlotError)
+    assert "slot-0" in message and "slot-1" in message
+    assert f"pid={os.getpid()}" in message and "test_holder" in message
+    assert slots.WAIT_ENV_VAR in message and "limit 30s" in message
+    assert clock.now == 30.0  # gave up at the limit, not before, not after
+    for _, handle in held:  # type: ignore[misc]
+        slots.release(handle)
+
+
+def test_an_unreadable_holder_is_reported_as_such(tmp_path):
+    held = slots.try_take(tmp_path, 1)
+    assert held is not None
+    (tmp_path / "slot-0").write_text("")
+    clock = _FakeClock()
+    with pytest.raises(slots.SpawnPermitWaitError, match="holder unreadable"):
+        slots._take(tmp_path, 1, wait=2.0, clock=clock, sleep=clock.sleep)
+    slots.release(held[1])
+
+
+def test_a_waiter_takes_a_permit_freed_before_the_limit(tmp_path):
+    held = slots.try_take(tmp_path, 1)
+    assert held is not None
+    clock = _FakeClock()
+
+    def sleep_then_release(seconds: float) -> None:
+        clock.sleep(seconds)
+        if clock.sleeps == 3:
+            slots.release(held[1])
+
+    taken = slots._take(tmp_path, 1, wait=30.0, clock=clock, sleep=sleep_then_release)
+    assert taken[0] == 0 and clock.sleeps == 3
+    slots.release(taken[1])
+
+
+def test_a_clock_that_runs_backwards_still_hits_the_limit(tmp_path):
+    held = slots.try_take(tmp_path, 1)
+    assert held is not None
+    clock = _FakeClock(step=-1.0)  # time moves backwards; the summed sleeps still bound the wait
+    with pytest.raises(slots.SpawnPermitWaitError):
+        slots._take(tmp_path, 1, wait=1.0, clock=clock, sleep=clock.sleep)
+    assert clock.sleeps < 100
+    slots.release(held[1])
+
+
+def test_the_wait_limit_comes_from_the_environment_and_is_below_the_backstop():
+    assert slots.configured_wait({}) == slots.DEFAULT_WAIT_SECONDS
+    assert slots.configured_wait({slots.WAIT_ENV_VAR: " 12.5 "}) == 12.5
+    assert slots.DEFAULT_WAIT_SECONDS < 600  # pyproject's pytest-timeout backstop
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "nan", "inf", "soon"])
+def test_a_bad_wait_limit_refuses_rather_than_failing_open(raw):
+    with pytest.raises(slots.SpawnSlotError, match=slots.WAIT_ENV_VAR):
+        slots.configured_wait({slots.WAIT_ENV_VAR: raw})
+
+
+def test_an_explicit_nonpositive_wait_refuses(tmp_path):
+    with pytest.raises(slots.SpawnSlotError, match="positive"):
+        slots._take(tmp_path, 1, wait=0.0)
 
 
 def test_a_nested_permit_in_one_thread_does_not_deadlock_on_a_single_slot(tmp_path):
