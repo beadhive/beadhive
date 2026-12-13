@@ -1,5 +1,11 @@
 # Attested Green ADR — key the validation verdict on tree, not commit
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 > Status: **decided** (operator, 2026-08-15; epic bh-ku9n9). Re-keys the validation ledger
 > bh-dfx0 shipped from `(commit sha, validate-cmd hash)` to `(tree hash, validate-cmd hash)`,
 > and widens who may read it to include landing boundaries **on exact tree match only**. This

@@ -563,7 +563,7 @@ other hive gets `{city_path: /srv/city, limits: {sessions: 4}}`.
   and scalars replace. **The per-hive value wins**, also over a value the host set itself. A hive
   cannot remove an inherited key (`null` replaces the value with null).
 - **Ids.** A plugin id is lowercase letters, digits and `-`. A per-hive `plugins` block refuses
-  the ids of built-in plugins (`herdr`, `hitch`, `observaloop`, `orca`, `repowise`, `pants`,
+  the ids of built-in plugins (`herdr`, `hitch`, `observaloop`, `orca`, `repowise`,
   `tracker-github`, `beadlog-xtdb`). Their existing keys are unchanged, and a fleet push still
   cannot switch one on. Each per-hive block must be a mapping. The published config schema states
   the same id rule.
@@ -1602,24 +1602,25 @@ routing rule bh uses instead is in
 Worked example (the operator-approved bh profiles) and the per-field rollback table:
 [ATTEST-KEYS.md](ATTEST-KEYS.md#gate-settings-reference).
 
-## Pants deprecation (phase A)
+## Pants removal
 
-The Pants impact backend is **deprecated**. It keeps degrading to `native-full` (every key
-invalidated on every change); nothing is removed in this phase, and the reserved `pants` plugin
-namespace and its schema entry stay. A hive that still selects Pants gets one warning per setting,
-naming the setting and the replacement, in `bh doctor` (warnings) and `bh hive ready`:
+The Pants impact backend and the `beadhive-pants` plugin were **removed** (bh-l9c12c, epic
+bh-58c0wv; see the [Retire Pants ADR](design/retire-pants-adr.md)). A hive config that still
+selects `work.attest.impact.backend: pants` is not rejected: the resolver warns and falls back to
+`native-full` (every key invalidated on every change), carrying the notice as the receipt's
+fallback reason. The notices come from `src/beadhive/bootstrap/removed_impact_backends.py`; there
+is one warning per setting, naming the setting and the replacement, in `bh doctor` (warnings) and
+`bh hive ready`:
 
 | Setting | Replacement |
 |---|---|
 | `work.attest.impact.backend: pants` | `native-full` (the default) |
-| `plugins.pants.enabled: true` (or `plugin_kernel.enabled.pants: true`) | disable it; use the native lanes |
-| `work.attest.keys[].selectors.pants` | remove the entry |
-| env `BH_PANTS_SANDBOX_ROOT` | unset it |
+| `plugins.pants.enabled: true` (or `plugin_kernel.enabled.pants: true`) | remove it; it has no effect |
+| `work.attest.keys[].selectors.pants` | remove the entry; it is ignored |
 
-A default config produces no warning. `bh doctor` and `bh hive ready` no longer skip build
-verification just because `pants.toml` is absent: it runs when `pants.toml` exists or the hive
-selects Pants (so a deleted `pants.toml` stays a loud failure), and otherwise reports
-`skipped: no pants.toml and the hive does not select Pants`.
+A default config produces no warning. The `pants` plugin id is no longer a built-in id, so it is
+no longer reserved: a `plugins.pants` block is kept as opaque, inactive data like any unknown
+plugin id.
 
 ## `work.attest.version_bump` — carry the parent's verdicts through a version-only bump
 

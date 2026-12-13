@@ -1,7 +1,8 @@
 # Pants activation report
 
-> **Deprecated.** Pants is being retired; see the
-> [Retire Pants ADR](design/retire-pants-adr.md). Kept as archive until removal.
+> **Retired, historical.** Pants was removed from Beadhive; this file is archived for history
+> only. See the [Retire Pants ADR](../design/retire-pants-adr.md). Native validation is the only
+> supported path.
 
 The Pants-first decision is activated for one qualified resolution closure. Bazel remains deferred
 in the backlog. Baseline native validation ran the complete fast suite for every edit. Shadow mode
@@ -12,7 +13,7 @@ documentation/test observations, and routes every unqualified boundary to native
 
 Rollback is `BH_PANTS_ROUTING=0`; native `just test`, `just check`, and `just check-all` remain
 unchanged. Cache status, capacity, isolated mutable reset, inactive cleanup, and exact-entry
-recovery are documented in `docs/PANTS.md`. Remote reads and writes remain off. Pants or uv/lock
+recovery are documented in `docs/archive/PANTS.md`. Remote reads and writes remain off. Pants or uv/lock
 upgrades invalidate the digest-bound shadow evidence and therefore fail closed before activation.
 
 Exact-tree release attestation now included `just pants-attest` (since removed, bh-4aol6w): pinned version/config/lock/shadow

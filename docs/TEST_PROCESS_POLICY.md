@@ -1,5 +1,9 @@
 # Test process and hang policy
 
+> **Pants retired.** Measurements below that deselect `not pants_profile` were taken when Pants
+> existed; the marker is retired (see the [Retire Pants ADR](design/retire-pants-adr.md)), no test
+> carries it, and the native lanes still pass the deselection harmlessly.
+
 The test harness uses `spawn` for ordinary multiprocessing on macOS and Linux. Python 3.13
 warns when a multithreaded process calls `fork`, and pytest-xdist workers contain threads; a fork
 from one can inherit locks whose owning threads no longer exist and deadlock nondeterministically.
@@ -875,8 +879,8 @@ on this branch. The four sets are byte-identical before and after.
   (HQ catalog publish) so an hq-storage-only change still selects them. They are:
   `test_fence_composed_int` (7), `test_fence_data_int` (12), `test_fence_orphan_int` (11),
   `test_writer_adopt_int` (3) and one `tests/contracts/test_hq_storage_composition.py` test.
-- The union of the three lanes is the whole tree except the one `pants_profile` test, which
-  needs the Pants engine and is deselected (the `pants-artifact-check` recipe was removed, bh-4aol6w).
+- The union of the three lanes is the whole tree. The Pants-engine test that once sat outside it
+  is gone with Pants (bh-4aol6w, bh-58c0wv).
 - `check-native` (`just check`) runs `root-composition-native` but not the integration lane, so
   since bh-s6yhj it no longer runs these 34 Dolt integration tests; `check-all-native` does.
 

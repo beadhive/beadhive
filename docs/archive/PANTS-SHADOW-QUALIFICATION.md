@@ -1,7 +1,8 @@
 # Pants shadow qualification
 
-> **Deprecated.** Pants is being retired; see the
-> [Retire Pants ADR](design/retire-pants-adr.md). Kept as archive until removal.
+> **Retired, historical.** Pants was removed from Beadhive; this file is archived for history
+> only. See the [Retire Pants ADR](../design/retire-pants-adr.md). Native validation is the only
+> supported path.
 
 The initial resolution closure is eligible for activation planning, but remains additive and is
 not a production lifecycle gate. Nine reversible mutation classes were compared with a same-tree

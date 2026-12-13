@@ -1,5 +1,11 @@
 # Validation broker — proposal and backend bake-off
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 **Status:** proposal, 2026-09-26. Not an ADR. The bake-off decision is recorded in
 [validation-broker-adr.md](validation-broker-adr.md) (accepted 2026-10-13).
 **Seat:** planning (groom → plan), with the operator.
