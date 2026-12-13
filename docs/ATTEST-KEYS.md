@@ -11,11 +11,10 @@ an opt-in optimization, and uncertainty always costs more validation rather than
 ## This repository's key catalog
 
 The key catalog is configured under `work.attest` in the fleet configuration. The keys partition
-`just check-all-native`, the push gate, and run only the native framework; Pants steps live only
-in the optional `just check-all-pants` profile (whether Pants stays is bh-ahm6x).
-`just check-attest-catalog` checks that partition and both explicit native and Pants recipe
-graphs. The live native profile uses the path backend and keeps the catalog active; uncertainty
-falls back to the complete key set.
+`just check-all-native`, the push gate, and run only the native framework; the Pants recipes were
+removed (bh-4aol6w). `just check-attest-catalog` checks that partition and the explicit native
+recipe graph, and fails on any recipe whose name contains `pants`. The live native profile uses
+the path backend and keeps the catalog active; uncertainty falls back to the complete key set.
 
 `just check-all-native` is generated from the keys: it discovers every `attest-*` recipe with
 `just --summary --unsorted` and runs `just attest-<key>` for each in declaration order, so it has
@@ -243,9 +242,9 @@ template in `packages/_template` gives each package recursive source, resource, 
 targets tagged `attest:packages`; `just pkg <name> check` validates one package during
 development, while `just packages-check` is the whole-tree recipe called by
 `just attest-packages`. Copying the template to a new package and running `uv lock` includes it
-in the workspace and Pants graph. The native catalog lists current package directories
+in the workspace. The native catalog lists current package directories
 explicitly so a new package remains uncovered until its validation ownership is reviewed. Every
-package test runs in its own Pants sandbox. A package
+package test runs under native pytest (`just pkg <name> test`). A package
 backend is selected through plugin manifest discovery and a lazy bootstrap binding; the attest
 key itself does not import or register backend implementations.
 
@@ -284,10 +283,10 @@ partitions, so this optimization removes work only from selective package gates.
 change selects both partitions and the other root keys. An unknown path or an impact backend
 error still falls back to every key.
 
-`root-composition` also owns `root-workspace-check`: the Pants package tests/build and the root
-release smoke artifact. Pants directly imports the root distribution, while the root wheel vendors
+`root-composition` also owns `root-workspace-check`: the package tests/build and the root
+release smoke artifact. The build directly imports the root distribution, while the root wheel vendors
 five workspace libraries including bd-cli, so those operations cannot belong to either isolated
-package key. The full native and Pants gates list this leaf exactly once. Its native selector
+package key. The full native gate lists this leaf exactly once. Its native selector
 includes `src/*`, `README.md`, `scripts/*`, root metadata, every derived consumed package, and
 `docs/design/*.md`; the last pattern covers the compatibility ledger read by a contract test.
 
@@ -312,10 +311,10 @@ corresponding five after keys total 1,080.350 seconds, 140.819 seconds (14.99%) 
 package-only `packages` plus `root-composition` sample remains 73.750 seconds, a 91.6% reduction
 from its 881.544-second pre-split selection.
 
-The Pants proven-tests manifest remains an optional Pants-profile concern. Native architecture
+The Pants proven-tests manifest is a retired Pants-profile concern. Native architecture
 and lifecycle gates do not require an edit to that manifest when a new package test is added.
 `scripts/native_package_tests.py` discovers native package test roots directly from the workspace;
-its behavioral contract executes a newly created package test while both Pants manifests remain
+its behavioral contract executes a newly created package test while the Pants manifests remain
 byte-identical. Because the recipe passes its output through shell command substitution, discovery
 rejects path names containing shell metacharacters or whitespace before emitting the raw argv.
 The root-composition renderer applies the same validation to registered root tests and discovered
@@ -355,16 +354,12 @@ vacuously when `bd` is absent. The demos perform their own executable preflight 
 than skip. Their application and fixture inputs are declared in `scripts/BUILD`; code and config
 owners select `attest:demos`, and the demos run hermetically.
 
-The stateful command is itself a checked partition. Tests carrying `pants:proven` run as
-individual sandboxed Pants processes and are omitted from the native pytest collection; every
-other test defaults to native. `scripts/pants_ci.py verify` proves the sets are disjoint and
-exhaustive, rejects a missing source or BUILD override, and is part of both architecture gates.
-Developer checks query changed targets and transitive dependents from the integration merge
-base. A proven-only impact runs only those Pants tests; affected unproven tests run the native
-residual, while global inputs and uncertain or unowned executable changes fail closed to both
-complete partitions. Submit/merge attestation always runs the complete proven closure plus the
-native residual from a clean checkout. `just pants-ci-benchmark-check PATH` verifies an explicitly
-supplied runtime benchmark report. Benchmark samples remain local validation artifacts.
+The stateful command collects every non-integration test natively, including every test tagged
+`pants:proven` (the tag is inert metadata; the native lanes never omit those tests). The
+`pants_ci.py verify` partition proof, the Pants ownership check and the Pants-routed developer
+recipes were removed from `architecture-check` and the justfile (bh-4aol6w); the modules remain
+importable. Tests marked `pants_profile` execute the Pants engine and are deselected by every
+native lane.
 
 ## Receipt and backend contract
 

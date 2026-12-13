@@ -1849,6 +1849,7 @@ def test_spawn_watch_and_reap_success_emit_json_dispositions(tmp_path, monkeypat
     worktree_path = tmp_path / "bh-7"
     worktree_path.mkdir()
     (worktree_path / ".git").write_text("gitdir: /tmp/example\n")
+    monkeypatch.setattr(herdr_plugin.shutil, "which", lambda _name: "/usr/bin/herdr")
     monkeypatch.setattr(herdr_plugin, "server_up", lambda: True)
     monkeypatch.setattr(herdr_plugin.config, "load", lambda: {})
     monkeypatch.setattr(herdr_plugin, "_managed_worktree", lambda *_args: ({}, worktree_path))
@@ -3690,6 +3691,7 @@ def test_collapsed_batch_spawn_ps_dispatch_and_cleanup_keep_child_identity_and_s
     assert not dedicated.exists()
     assert workspaces == [(canonical_hive, batch)]
 
+    monkeypatch.setattr(herdr_plugin.shutil, "which", lambda _name: "/usr/bin/herdr")
     monkeypatch.setattr(herdr_plugin, "server_up", lambda: True)
     listed = runner.invoke(app, ["plugin", "herdr", "ps", "--session", "batch-session", "--json"])
     assert listed.exit_code == 0, listed.output

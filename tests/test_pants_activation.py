@@ -73,8 +73,8 @@ def test_launcher_missing_is_actionable_for_both_supported_remedies() -> None:
 
 
 @pytest.mark.reads_repo(paths=[".mise.toml"])
-def test_mise_pins_official_scie_pants_launcher() -> None:
-    assert 'scie-pants = "0.13.2"' in (ROOT / ".mise.toml").read_text(encoding="utf-8")
+def test_mise_does_not_pin_scie_pants_launcher() -> None:
+    assert "scie-pants" not in (ROOT / ".mise.toml").read_text(encoding="utf-8")
 
 
 @pytest.mark.reads_repo(paths=["3rdparty/python/beadhive.lock.metadata", "pants.toml"])
@@ -114,11 +114,10 @@ def test_disable_switch_invokes_native_and_preserves_failure(monkeypatch) -> Non
 
 
 @pytest.mark.reads_repo(paths=["justfile"])
-def test_check_all_requires_pants_attest_and_native_phases() -> None:
+def test_check_all_is_native_only_and_carries_no_pants_recipe() -> None:
     just = (ROOT / "justfile").read_text(encoding="utf-8")
-    declaration = next(line for line in just.splitlines() if line.startswith("check-all-pants:"))
-    assert "pants-attest" in declaration
-    assert "pants-artifact-check" in declaration
-    assert "test-integration-land" in declaration
-    assert "demo-local-loop" in declaration
+    assert "check-all: check-all-native" in just
+    assert not any(
+        line.startswith(("check-all-pants:", "pants-attest:")) for line in just.splitlines()
+    )
     assert os.environ.get("BH_PANTS_ROUTING", "1") == "1"

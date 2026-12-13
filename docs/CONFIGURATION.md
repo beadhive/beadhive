@@ -1602,6 +1602,25 @@ routing rule bh uses instead is in
 Worked example (the operator-approved bh profiles) and the per-field rollback table:
 [ATTEST-KEYS.md](ATTEST-KEYS.md#gate-settings-reference).
 
+## Pants deprecation (phase A)
+
+The Pants impact backend is **deprecated**. It keeps degrading to `native-full` (every key
+invalidated on every change); nothing is removed in this phase, and the reserved `pants` plugin
+namespace and its schema entry stay. A hive that still selects Pants gets one warning per setting,
+naming the setting and the replacement, in `bh doctor` (warnings) and `bh hive ready`:
+
+| Setting | Replacement |
+|---|---|
+| `work.attest.impact.backend: pants` | `native-full` (the default) |
+| `plugins.pants.enabled: true` (or `plugin_kernel.enabled.pants: true`) | disable it; use the native lanes |
+| `work.attest.keys[].selectors.pants` | remove the entry |
+| env `BH_PANTS_SANDBOX_ROOT` | unset it |
+
+A default config produces no warning. `bh doctor` and `bh hive ready` no longer skip build
+verification just because `pants.toml` is absent: it runs when `pants.toml` exists or the hive
+selects Pants (so a deleted `pants.toml` stays a loud failure), and otherwise reports
+`skipped: no pants.toml and the hive does not select Pants`.
+
 ## `work.attest.version_bump` — carry the parent's verdicts through a version-only bump
 
 A release bump commit changes only the changelog plus the bh version value in `pyproject.toml`,

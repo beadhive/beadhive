@@ -649,7 +649,8 @@ class AttestKeyConfig(_Section):
         description=(
             "Opaque {backend: selector} map (e.g. a build-graph tag) read only by that impact "
             "backend. A key with no selector for the active backend is invalidated by any "
-            "change — give none to a key that reads git metadata."
+            "change — give none to a key that reads git metadata. A `pants` selector is "
+            "DEPRECATED (the Pants backend degrades to native-full)."
         ),
     )
 
@@ -702,7 +703,8 @@ class AttestImpactConfig(_Section):
         description=(
             "Impact resolver backend. native-full (default) invalidates every key on every "
             "change — today's all-or-nothing gate, byte for byte. Any other name must be a "
-            "backend bound on this host; an unavailable one degrades to native-full."
+            "backend bound on this host; an unavailable one degrades to native-full. "
+            "`pants` is DEPRECATED: it still degrades to native-full; use native-full."
         ),
     )
     timeout_seconds: float = Field(
