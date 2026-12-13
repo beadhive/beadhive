@@ -495,6 +495,32 @@ def test_a_push_that_touches_no_integration_ref_never_consults_bh(tmp_path):
 
 
 @pytest.mark.reads_repo(paths=["**"])
+def test_a_validate_ref_push_passes_without_the_gate_or_a_lookup(tmp_path):
+    """bh-ggzzgt.4: the advisory remote lane pushes refs/heads/validate/*; the main gate must not
+    run for it, and must not even consult bh."""
+    ref = "refs/heads/validate/bh-x1-0123456789ab"
+    res = _run_hook(
+        tmp_path, bh="exit 1", refs=f"{'a' * 40} {'a' * 40} {ref} {ZERO}\n", just_exit=9
+    )
+
+    assert res.returncode == 0
+    assert "BH-RAN" not in res.stderr and "JUST-RAN" not in res.stdout
+
+
+@pytest.mark.reads_repo(paths=["**"])
+def test_main_still_runs_the_gate_when_pushed_alongside_a_validate_ref(tmp_path):
+    ref = "refs/heads/validate/bh-x1-0123456789ab"
+    res = _run_hook(
+        tmp_path,
+        bh="exit 1",
+        refs=f"x abc {ref} {ZERO}\nrefs/heads/main def refs/heads/main {ZERO}\n",
+    )
+
+    assert res.returncode == 0
+    assert "JUST-RAN check-all-native" in res.stdout and "push-main def" in res.stderr
+
+
+@pytest.mark.reads_repo(paths=["**"])
 def test_a_branch_deletion_never_consults_bh(tmp_path):
     """`git push origin :main` pushes no tree, so there is nothing to attest OR to gate."""
     res = _run_hook(tmp_path, bh="exit 0", refs=f"(delete) {ZERO} refs/heads/main abc\n")
