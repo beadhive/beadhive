@@ -2477,14 +2477,14 @@
       {
         "facade_target": "beadhive.config.validation_mode",
         "kind": "direct-facade",
-        "line": 6883,
+        "line": 6910,
         "path": "tests/test_work.py",
         "target": "beadhive.config.validation_mode"
       },
       {
         "facade_target": "beadhive.config.max_commits",
         "kind": "direct-facade",
-        "line": 8432,
+        "line": 8459,
         "path": "tests/test_work.py",
         "target": "beadhive.config.max_commits"
       },
