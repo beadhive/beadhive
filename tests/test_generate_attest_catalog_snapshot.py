@@ -37,11 +37,41 @@ def test_check_is_hermetic_and_reads_only_tracked_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.reads_repo(paths=["**"])
-def test_compare_live_states_it_does_not_gate(tmp_path: Path) -> None:
+def test_compare_live_unreadable_config_still_informational_rc0(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
 
     result = _run(home, "--compare-live")
 
-    # No live config here, so the report cannot read it; the flag is still on-request only.
-    assert "does not gate" in result.stdout or "cannot read the live catalog" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert "does not gate" in result.stdout
+
+
+def _compare_live_main(monkeypatch: pytest.MonkeyPatch, stub, *argv: str) -> tuple[int, str]:
+    import contextlib
+    import io
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import generate_attest_catalog_snapshot as gen
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
+    monkeypatch.setattr(gen, "live_attest", stub)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = gen.main(list(argv))
+    return rc, out.getvalue()
+
+
+@pytest.mark.reads_repo(paths=["**"])
+def test_compare_live_reports_stale_snapshot_without_gating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from beadhive.modules.config.contracts import AttestConfig
+
+    stale = AttestConfig.model_validate({"drift_check": "x", "keys": []})
+    rc, out = _compare_live_main(monkeypatch, lambda: stale, "--compare-live")
+
+    assert rc == 0
+    assert "does not gate" in out
+    assert "differs from the live catalog" in out

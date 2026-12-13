@@ -704,8 +704,10 @@ def _snapshot_main(tmp_path: Path, mutate) -> subprocess.CompletedProcess[str]:
     edited.write_text(json.dumps(document), encoding="utf-8")
     code = (
         "import sys, pathlib; sys.path.insert(0, 'scripts'); import check_native_impact_map as m; "
-        f"m.SNAPSHOT = pathlib.Path({str(edited)!r}); "
-        "m.ROOT = pathlib.Path('.').resolve(); "
+        "from beadhive.modules.config.contracts import AttestConfig; "
+        "import json; "
+        f"m.load_snapshot = lambda: AttestConfig.model_validate("
+        f"json.loads(pathlib.Path({str(edited)!r}).read_text(encoding='utf-8'))['attest']); "
         "raise SystemExit(m.main())"
     )
     return subprocess.run(
