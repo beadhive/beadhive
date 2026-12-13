@@ -1,15 +1,24 @@
-//! `config.unset`: `bh config unset`. NOT PORTED YET: bh-ijbztw ports it by replacing
-//! this file's body.
+//! `config.unset`: `bh config unset <key> [--scope fleet|host]` (bh-ijbztw).
 //!
-//! Until then the handler delegates every invocation. It is unreachable while
-//! `config.unset` is not in the native-ownership table
-//! (`tests/oracle/native-owned.json`), because the argv is not recognised before the
-//! table lists the operation.
+//! The host document is edited natively when that is provable; the fleet scope, a
+//! fleet-owned `hives.<id>` key and every shape the editor does not write exactly as
+//! Python does delegate before anything is printed or written. The rules and the proof
+//! are in [`super::config_write`].
 
+use super::config_write::{self, Request};
 use crate::native::argv::Invocation;
 use crate::native::{Context, Handled};
 
-/// Delegates: `config.unset` has no native port yet (bh-ijbztw).
-pub(crate) fn handle(_invocation: &Invocation, _ctx: &Context) -> Handled {
-    Handled::Delegate("not ported yet (bh-ijbztw)")
+/// Answers `bh config unset`, or delegates.
+pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
+    let Some(key) = invocation.text("key") else {
+        return Handled::Delegate("a missing key");
+    };
+    config_write::run(
+        &Request::Unset {
+            key,
+            scope: invocation.text("scope").unwrap_or_default(),
+        },
+        ctx,
+    )
 }

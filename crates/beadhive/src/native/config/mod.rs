@@ -44,6 +44,7 @@ use serde_json::Value;
 
 use super::Env;
 
+pub mod edit;
 pub mod subset;
 mod yaml;
 
@@ -189,6 +190,13 @@ pub(crate) fn load(env: &Env) -> Result<HostConfig, Refusal> {
 
 /// The host document at `path`, parsed, or a refusal.
 fn read_host(path: &Path, env: &Env) -> Result<Value, Refusal> {
+    parse_text(&read_text(path, env)?)
+}
+
+/// The text of the host document at `path`, or a refusal: a file the loader reads, as
+/// UTF-8 without a byte-order mark or control characters. The editing ports (`config
+/// set`, `unset`) read the text itself, under their lock, and edit it.
+pub(crate) fn read_text(path: &Path, env: &Env) -> Result<String, Refusal> {
     if !path.is_file() {
         return Err("no host config file");
     }
@@ -204,7 +212,13 @@ fn read_host(path: &Path, env: &Env) -> Result<Value, Refusal> {
     {
         return Err("a byte-order mark, a tab, a carriage return or a control character");
     }
-    yaml::read(&text)
+    Ok(text)
+}
+
+/// `text` read as the loader reads a host document: the audited YAML subset, or a
+/// refusal.
+pub(crate) fn parse_text(text: &str) -> Result<Value, Refusal> {
+    yaml::read(text)
 }
 
 /// The registry entry `hive_id` names (`registry.resolve_hive`, `hive_match: flexible`:
