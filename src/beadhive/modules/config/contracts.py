@@ -1206,6 +1206,158 @@ class ValidationBrokerConfig(_Section):
         return self
 
 
+#: The remote-validation wire bounds, restated here because config contracts import nothing
+#: outside the config module; ``tests/test_validation_remote_contract.py`` pins them equal to
+#: ``beadhive.modules.work.domain.remote_validation`` (REF_PREFIX, MAX_PARALLEL,
+#: DEFAULT_MAX_PARALLEL, MAX_SHARDS).
+REMOTE_VALIDATION_REF_PREFIX = "refs/heads/validate/"
+REMOTE_VALIDATION_MAX_PARALLEL = 20
+#: bh-dv4eo Recommendation item 7: a full fan-out is 17 jobs, leaving 3 of the account-shared 20.
+REMOTE_VALIDATION_DEFAULT_MAX_PARALLEL = 17
+REMOTE_VALIDATION_MAX_SHARDS = 32
+_REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_REMOTE_REF_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+class RemoteValidationConfig(_Section):
+    """`work.validation_remote` — the opt-in ADVISORY remote validation lane (bh-ggzzgt).
+
+    Off by default. When on, a submit also asks the remote backend to run ``keys`` on the
+    submitted tree; the results are stored as advisory records only and never satisfy a gate.
+    The wire contract is ``beadhive.modules.work.domain.remote_validation`` (request, verdict,
+    artifact names), the backend port ``beadhive.modules.work.contracts.remote_backend`` and the
+    runner CLI ``beadhive.bootstrap.remote_validation``. (``work.validation`` is the
+    merge-boundary mode string, so this section is its sibling, like ``validation_broker``.)
+    """
+
+    enabled: bool = Field(
+        False,
+        description=(
+            "Opt in to advisory remote validation. Off (the default) runs nothing remotely. "
+            "Results are advisory: they never satisfy, carry or refuse a gate."
+        ),
+    )
+    backend: Literal["gh-actions"] = Field(
+        "gh-actions", description="The remote backend: gh-actions (GitHub-hosted runners)."
+    )
+    repository: str = Field(
+        "",
+        description=(
+            "owner/name of the repository whose workflow runs the keys and that receives the "
+            "validate refs. An enabled section without it is refused at submit."
+        ),
+    )
+    keys: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Attest keys to run remotely, in order. An enabled section without any is refused "
+            "at submit."
+        ),
+    )
+    shards: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Shards per key, 1 to 32; a key not listed runs unsharded (1). An entry for a key "
+            "not in the effective `keys` makes the section unusable (it is refused, not guessed)."
+        ),
+    )
+    max_parallel: int = Field(
+        REMOTE_VALIDATION_DEFAULT_MAX_PARALLEL,
+        ge=1,
+        le=REMOTE_VALIDATION_MAX_PARALLEL,
+        description=(
+            "Most remote jobs running at once (the workflow's strategy.max-parallel), 1 to 20 "
+            "(GitHub Free's concurrent-job limit, shared by every run on the account). Default "
+            "17: the full fan-out of bh-dv4eo Recommendation item 7, leaving 3 slots free."
+        ),
+    )
+    ref_prefix: str = Field(
+        REMOTE_VALIDATION_REF_PREFIX,
+        description=(
+            "Ref prefix the validate refs are pushed under: refs/heads/validate/ or a "
+            "sub-prefix of it ending in '/'. Anything outside refs/heads/validate/ is refused."
+        ),
+    )
+    prune_after_days: int = Field(
+        7,
+        ge=1,
+        description="Days a validate ref is kept before it is pruned.",
+    )
+
+    @field_validator("repository")
+    @classmethod
+    def _owner_name(cls, v: str) -> str:
+        parts = v.split("/")
+        if v and (len(parts) != 2 or not all(_REMOTE_NAME.fullmatch(p) for p in parts)):
+            raise ValueError(f"work.validation_remote.repository must be owner/name: {v!r}")
+        return v
+
+    @field_validator("keys")
+    @classmethod
+    def _key_names(cls, v: list[str]) -> list[str]:
+        bad = [key for key in v if not _REMOTE_NAME.fullmatch(key)]
+        if bad:
+            raise ValueError(f"work.validation_remote.keys has invalid key name(s): {bad}")
+        if len(set(v)) != len(v):
+            raise ValueError("work.validation_remote.keys must not repeat a key")
+        return v
+
+    @field_validator("shards")
+    @classmethod
+    def _shard_counts(cls, v: dict[str, int]) -> dict[str, int]:
+        bad = {
+            key: count
+            for key, count in v.items()
+            if isinstance(count, bool) or not 1 <= count <= REMOTE_VALIDATION_MAX_SHARDS
+        }
+        if bad:
+            raise ValueError(
+                f"work.validation_remote.shards must be 1..{REMOTE_VALIDATION_MAX_SHARDS}: {bad}"
+            )
+        return v
+
+    @field_validator("ref_prefix")
+    @classmethod
+    def _under_validate(cls, v: str) -> str:
+        tail = v[len(REMOTE_VALIDATION_REF_PREFIX) :]
+        if (
+            not v.startswith(REMOTE_VALIDATION_REF_PREFIX)
+            or not v.endswith("/")
+            or any(not _REMOTE_REF_PART.fullmatch(part) for part in tail.split("/")[:-1])
+            or ".." in v
+            or ".lock/" in v
+        ):
+            raise ValueError(
+                "work.validation_remote.ref_prefix must be "
+                f"{REMOTE_VALIDATION_REF_PREFIX} or a sub-prefix ending in '/': {v!r}"
+            )
+        return v
+
+    def problems(self) -> list[str]:
+        """Why this EFFECTIVE section cannot drive a remote run (empty when it can, or is off).
+
+        Not a validator: a layer may legitimately carry only part of the section (a fleet
+        default with ``repository``, a hive overlay with ``enabled`` and ``keys``), so the
+        consumer checks the resolved section before submitting, and refuses (never guesses)
+        when this is non-empty.
+        """
+        if not self.enabled:
+            return []
+        found = []
+        if not self.repository:
+            found.append("work.validation_remote.repository is not set")
+        if not self.keys:
+            found.append("work.validation_remote.keys is empty")
+        unknown = sorted(set(self.shards) - set(self.keys))
+        if unknown:
+            found.append(f"work.validation_remote.shards names key(s) not in keys: {unknown}")
+        return found
+
+    def shard_count(self, key: str) -> int:
+        """Shards for ``key``: its ``shards`` entry, else 1 (unsharded)."""
+        return self.shards.get(key, 1)
+
+
 class GatePushConfig(_Section):
     """`work.gate.push` — the pre-push hook's opt-in per-key acceptance (attest-keys ADR 3.8)."""
 
@@ -1415,6 +1567,13 @@ class WorkConfig(_Section):
         description=(
             "Validation broker engine selection and the local engine's budget, floor and packer "
             "(validation-broker ADR). Opt-in: the default slots engine is today's admission."
+        ),
+    )
+    validation_remote: RemoteValidationConfig = Field(
+        default_factory=RemoteValidationConfig,
+        description=(
+            "Opt-in ADVISORY remote validation (GitHub Actions): which keys run remotely on a "
+            "submitted tree, and how. Off by default; results never satisfy a gate."
         ),
     )
     validation_protocol: Literal["none", "beadhive-validation-result/v1"] = Field(
@@ -5876,6 +6035,7 @@ __all__ = (
     "PluginKernelSection",
     "PluginsConfig",
     "ReleaseConfig",
+    "RemoteValidationConfig",
     "RepowiseConfig",
     "RoutingConfig",
     "RoutingTierConfig",

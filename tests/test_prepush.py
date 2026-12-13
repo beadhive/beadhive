@@ -356,3 +356,24 @@ def test_cli_command_is_hidden():
 
     cmd = next(c for c in hive_app.registered_commands if c.name == "check-push-fence")
     assert cmd.hidden is True
+
+
+def test_the_fence_verb_lets_a_validate_ref_through_without_consulting_the_lease(monkeypatch):
+    """bh-ggzzgt.4: only refs/dolt/data is fenced; a refs/heads/validate/* push never reaches
+    check_fence (so it cannot be refused by a not-primary host)."""
+
+    def boom(*_a, **_k):
+        raise AssertionError("check_fence must not run for a validate ref")
+
+    monkeypatch.setattr(prepush, "check_fence", boom)
+    line = f"{'a' * 40} {'a' * 40} refs/heads/validate/bh-x1-0123456789ab {'0' * 40}\n"
+    result = runner.invoke(app, ["hive", "hook", "pre-push", "somehive"], input=line)
+    assert result.exit_code == 0
+
+
+def test_the_fence_verb_still_checks_a_dolt_data_push(monkeypatch):
+    monkeypatch.setattr(prepush, "check_fence", lambda _d, **_k: (False, "refused"))
+    monkeypatch.setattr("beadhive.registry.hive_dir_for", lambda _c, _h: Path("/nonexistent"))
+    line = f"refs/dolt/data {'a' * 40} refs/dolt/data {'0' * 40}\n"
+    result = runner.invoke(app, ["hive", "hook", "pre-push", "somehive"], input=line)
+    assert result.exit_code == 1

@@ -1,0 +1,420 @@
+"""The validate workflow's runner helper, shard plugin and workflow shape (bh-d0q7vs).
+
+No network and no GitHub: the workflow file is checked as data, the runner's pure functions are
+exercised directly, and the shard plugin runs under a real pytest subprocess on a tiny tmp suite.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+from scripts import validate_runner as runner
+from scripts import validate_shard_plugin as plugin
+
+from harness import duration_order
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "validate.yml"
+ACTION = ROOT / ".github" / "actions" / "validate-setup" / "action.yml"
+
+reads_workflow = pytest.mark.reads_repo(
+    paths=[".github/workflows/validate.yml", ".github/actions/validate-setup/action.yml"]
+)
+
+
+def _workflow() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+# ---- the workflow's shape ---------------------------------------------------------------------
+
+
+@reads_workflow
+def test_workflow_triggers_on_validate_ref_pushes_only() -> None:
+    triggers = _workflow()[True]  # YAML 1.1 reads the key `on` as True
+    assert triggers == {"push": {"branches": ["validate/**"]}}
+
+
+@reads_workflow
+def test_workflow_is_read_only_secretless_and_hosted_only() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8") + ACTION.read_text(encoding="utf-8")
+    document = _workflow()
+    assert document["permissions"] == {"contents": "read"}
+    assert not re.search(r"\$\{\{\s*secrets\b", text)
+    assert "GITHUB_TOKEN" not in text
+    assert "self-hosted" not in text
+    for job in document["jobs"].values():
+        assert job["runs-on"] == "ubuntu-24.04"
+        assert "permissions" not in job  # nothing widens the workflow's read-only token
+    assert document["concurrency"] == {
+        "group": "bh-validate-${{ github.ref }}",
+        "cancel-in-progress": True,
+    }
+
+
+@reads_workflow
+def test_workflow_has_no_cache_step_and_never_persists_credentials() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8") + ACTION.read_text(encoding="utf-8")
+    assert "actions/cache" not in text  # phase 1 is cold: no restore, no save
+    checkouts = [
+        step
+        for job in _workflow()["jobs"].values()
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert checkouts
+    assert all(step["with"]["persist-credentials"] is False for step in checkouts)
+    assert all(re.search(r"@[0-9a-f]{40} #", f"{s['uses']} #") for s in checkouts)
+
+
+@reads_workflow
+def test_run_blocks_never_interpolate_contexts() -> None:
+    """A `${{ }}` in a run script is script injection: values reach scripts through env."""
+    blocks = [
+        step["run"]
+        for job in _workflow()["jobs"].values()
+        for step in job["steps"]
+        if "run" in step
+    ]
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    blocks += [step["run"] for step in action["runs"]["steps"] if "run" in step]
+    assert blocks
+    assert not [block for block in blocks if "${{" in block]
+
+
+@reads_workflow
+def test_key_jobs_use_the_contract_matrix_and_plan_outputs() -> None:
+    jobs = _workflow()["jobs"]
+    shard = jobs["shard"]
+    assert shard["strategy"]["fail-fast"] is False
+    assert shard["strategy"]["max-parallel"] == "${{ fromJSON(needs.plan.outputs.max_parallel) }}"
+    assert shard["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.shard_matrix) }}"
+    assert jobs["collect"]["needs"] == ["plan", "shard"]
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for name in ("verdict_artifact", "junit_artifact", "collect_artifact", "verdict_file"):
+        assert f"matrix.{name}" in text  # artifact names come from the contract's plan, verbatim
+    assert text.count("beadhive.bootstrap.remote_validation") >= 3  # plan, verdict, collect
+
+
+# ---- recipe expansion and the shard line ------------------------------------------------------
+
+
+def test_expand_recurses_into_bare_just_calls_and_skips_comments() -> None:
+    recipes = {
+        "attest-x": (
+            "just prep\n# a comment\nuv run python scripts/pytest_with_report.py -q tests\n"
+        ),
+        "prep": "echo prep\njust deeper\n",
+        "deeper": "echo deeper\n",
+    }
+    lines = runner.expand("attest-x", lambda name: recipes[name])
+    assert lines == [
+        "echo prep",
+        "echo deeper",
+        "uv run python scripts/pytest_with_report.py -q tests",
+    ]
+
+
+def test_shard_arguments_append_to_exactly_one_pytest_line() -> None:
+    lines = ["echo a", "./hermetic.sh uv run python scripts/pytest_with_report.py -n 4 tests"]
+    extra = runner.shard_arguments(4, 2, Path("/opt/d.json"))
+    out = runner.command_lines(lines, extra, key="k")
+    assert out[0] == "echo a"
+    assert out[1].endswith(
+        " -p validate_shard_plugin --bh-shard-count 4 --bh-shard-index 2"
+        " --bh-shard-durations /opt/d.json"
+    )
+    assert lines[1] in out[1]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [[], ["echo a"], ["x scripts/pytest_with_report.py", "y scripts/pytest_with_report.py"]],
+)
+def test_shard_selection_fails_closed_without_exactly_one_pytest_line(lines: list[str]) -> None:
+    with pytest.raises(runner.RunnerError, match="exactly one"):
+        runner.command_lines(lines, "--x", key="k")
+
+
+def test_key_environment_is_the_local_one() -> None:
+    env = runner.key_environment({"CI": "true", "GITHUB_ACTIONS": "true", "PATH": "/bin"}, "/tmp/t")
+    assert "CI" not in env and "GITHUB_ACTIONS" not in env
+    assert env["NO_COLOR"] == "1"
+    assert env["OTEL_SDK_DISABLED"] == "true"
+    assert env["TMPDIR"] == "/tmp/t"
+    assert env["PATH"] == "/bin"
+
+
+# ---- collection counts and ids ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("19996/20503 tests collected (507 deselected) in 52.1s", (19996, 507)),
+        ("651 tests collected in 3.2s", (651, 0)),
+        ("1 test collected in 0.1s", (1, 0)),
+        ("no summary here", None),
+    ],
+)
+def test_parse_collected(text: str, expected: tuple[int, int] | None) -> None:
+    assert runner.parse_collected(text) == expected
+
+
+def test_collected_ids_keep_node_ids_only() -> None:
+    output = "\n".join(
+        [
+            "tests/a.py::test_one",
+            "tests/b.py::TestC::test_two[x y]",
+            "",
+            "warnings summary",
+            "3/4 tests collected",
+        ]
+    )
+    assert runner.collected_ids(output) == [
+        "tests/a.py::test_one",
+        "tests/b.py::TestC::test_two[x y]",
+    ]
+
+
+@pytest.mark.parametrize(
+    "nodeid",
+    [
+        "tests/test_a.py::test_one",
+        "tests/sub/test_b.py::TestC::test_two",
+        "tests/test_c.py::test_p[[::1]:80]",
+        "tests/test_d.py::TestE::TestF::test_g[a-b]",
+    ],
+)
+def test_junit_key_matches_the_test_harness_mapping(nodeid: str) -> None:
+    assert runner.junit_key(nodeid) == duration_order.junit_key(nodeid)
+
+
+def test_duration_keys_invert_to_node_ids_and_drop_missing_modules() -> None:
+    exists = lambda path: str(path) == "tests/test_a.py"  # noqa: E731
+    assert (
+        runner.nodeid_of_duration_key("tests.test_a.TestB::test_c", exists)
+        == "tests/test_a.py::TestB::test_c"
+    )
+    assert runner.nodeid_of_duration_key("tests.test_gone::test_c", exists) is None
+    assert runner.nodeid_of_duration_key("no-separator", exists) is None
+
+
+# ---- the disjointness proof -------------------------------------------------------------------
+
+
+def test_disjointness_accepts_an_exact_partition() -> None:
+    full = ["a::1", "a::2", "b::3", "b::3"]  # a repeated id is legitimate when selected twice
+    shards = {1: ["a::1", "b::3"], 2: ["a::2", "b::3"]}
+    result = runner.disjointness(full, shards, count=2)
+    assert result["ok"] is True and result["problems"] == []
+
+
+def test_disjointness_reports_overlap_loss_and_missing_shards() -> None:
+    full = ["a::1", "a::2", "a::3"]
+    overlap = runner.disjointness(full, {1: ["a::1", "a::2"], 2: ["a::2", "a::3"]}, count=2)
+    assert overlap["ok"] is False
+    assert overlap["overlap_examples"] == ["a::2"]
+    lost = runner.disjointness(full, {1: ["a::1"], 2: ["a::3"]}, count=2)
+    assert lost["ok"] is False and lost["lost_examples"] == ["a::2"]
+    missing = runner.disjointness(full, {1: full, 2: None}, count=2)
+    assert missing["ok"] is False and "missing" in missing["problems"][0]
+    extra = runner.disjointness(full, {1: full, 2: [], 3: ["a::1"]}, count=2)
+    assert extra["ok"] is False and "unexpected" in extra["problems"][0]
+
+
+def test_cmd_disjoint_reads_the_shard_directories(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ids = tmp_path / "ids.txt.gz"
+    runner.write_lines_gz(ids, ["m::1", "m::2", "m::3"])
+    for index, keys in {1: ["m::1", "m::3"], 2: ["m::2"]}.items():
+        directory = tmp_path / "shards" / f"junit-k-{index}-of-2"
+        directory.mkdir(parents=True)
+        runner.write_lines_gz(directory / runner.JUNIT_KEYS_FILE, keys)
+    out = tmp_path / "gh-output"
+    argv = [
+        "disjoint",
+        "--key",
+        "k",
+        "--count",
+        "2",
+        "--shards-dir",
+        str(tmp_path / "shards"),
+        "--ids",
+        str(ids),
+        "--github-output",
+        str(out),
+    ]
+    assert runner.main(argv) == 0
+    assert out.read_text(encoding="utf-8") == "disjoint=true\n"
+    assert json.loads(capsys.readouterr().out.split("disjoint=")[0])["ok"] is True
+    (tmp_path / "shards" / "junit-k-2-of-2" / runner.JUNIT_KEYS_FILE).unlink()
+    assert runner.main(argv) == 0
+    assert out.read_text(encoding="utf-8").endswith("disjoint=false\n")
+
+
+def test_junit_case_keys_read_every_report(tmp_path: Path) -> None:
+    for number, cases in enumerate(
+        [[("tests.test_a", "t1"), ("tests.test_a.TestB", "t2")], [("tests.test_c", "t3")]]
+    ):
+        body = "".join(f'<testcase classname="{c}" name="{n}"/>' for c, n in cases)
+        (tmp_path / f"pytest-{number}.xml").write_text(
+            f"<testsuites><testsuite>{body}</testsuite></testsuites>", encoding="utf-8"
+        )
+    keys = runner.junit_case_keys(sorted(tmp_path.glob("pytest-*.xml")))
+    assert keys == ["tests.test_a::t1", "tests.test_a.TestB::t2", "tests.test_c::t3"]
+
+
+# ---- the shard plugin -------------------------------------------------------------------------
+
+
+def test_assign_is_a_deterministic_balanced_partition() -> None:
+    ids = [f"t/{n:03d}.py::test" for n in range(40)]
+    durations = {nodeid: float(40 - n) for n, nodeid in enumerate(ids)}
+    first = plugin.assign(ids, durations, 4)
+    assert first == plugin.assign(list(reversed(ids)), durations, 4)
+    loads = [sum(durations[i] for i in ids if first[i] == shard) for shard in range(1, 5)]
+    assert set(first.values()) == {1, 2, 3, 4}
+    assert max(loads) - min(loads) <= max(durations.values())
+    assert sorted(first) == sorted(ids)
+
+
+def test_unknown_durations_cost_the_mean_and_still_partition() -> None:
+    ids = [f"t/{n}.py::test" for n in range(7)]
+    owner = plugin.assign(ids, {ids[0]: 10.0}, 3)
+    assert sorted(owner) == sorted(ids)
+    assert {owner[i] for i in ids} == {1, 2, 3}
+
+
+def _suite(tmp_path: Path) -> Path:
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    for module in range(3):
+        body = "".join(f"def test_{n}():\n    pass\n\n" for n in range(5))
+        (suite / f"test_m{module}.py").write_text(body, encoding="utf-8")
+    return suite
+
+
+def _collect_ids(suite: Path, extra: list[str], env_dir: Path) -> list[str]:
+    env = {**os.environ, "PYTHONPATH": str(env_dir)}
+    env.pop("PYTEST_ADDOPTS", None)
+    done = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            *extra,
+            str(suite),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=suite,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return runner.collected_ids(done.stdout)
+
+
+@pytest.mark.reads_repo(paths=["scripts/validate_shard_plugin.py"])
+def test_shards_selected_by_the_plugin_partition_a_real_collection(tmp_path: Path) -> None:
+    suite = _suite(tmp_path)
+    shard_dir = tmp_path / "pyextra"
+    shard_dir.mkdir()
+    (shard_dir / "validate_shard_plugin.py").write_text(
+        (ROOT / "scripts" / "validate_shard_plugin.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    full = _collect_ids(suite, [], shard_dir)
+    assert len(full) == 15
+    shards = [
+        _collect_ids(
+            suite,
+            ["-p", "validate_shard_plugin", "--bh-shard-count", "4", "--bh-shard-index", str(i)],
+            shard_dir,
+        )
+        for i in range(1, 5)
+    ]
+    assert sorted(sum(shards, [])) == sorted(full)  # nothing lost, nothing doubled
+    assert all(shards)
+
+
+# ---- run through a fake `just` ----------------------------------------------------------------
+
+
+def test_run_writes_the_log_test_list_and_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "just"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--dry-run" ]; then\n'
+        '  echo "uv run python scripts/pytest_with_report.py -q" >&2; exit 0\n'
+        "fi\n"
+        "printf '<testsuites><testsuite>"
+        '<testcase classname="tests.test_x" name="t1"/></testsuite></testsuites>'
+        "' "
+        '>"$BH_TEST_REPORT_DIR/pytest-1.xml"\n'
+        'echo "ran $1 ci=${CI:-unset} gha=${GITHUB_ACTIONS:-unset} nc=$NO_COLOR"\n'
+        "exit 3\n",
+        encoding="utf-8",
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    reports = tmp_path / "reports"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("BH_TEST_REPORT_DIR", str(reports))
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    out, github_output = tmp_path / "out", tmp_path / "gh-output"
+    monkeypatch.chdir(tmp_path)  # the fake `just` runs with cwd here, not the checkout
+    argv = [
+        "run",
+        "--key",
+        "demo",
+        "--index",
+        "1",
+        "--count",
+        "1",
+        "--out",
+        str(out),
+        "--github-output",
+        str(github_output),
+        "--tmpdir",
+        str(tmp_path / "tmp"),
+    ]
+    assert runner.main(argv) == 0  # a failing key is a verdict, not a runner error
+    outputs = dict(
+        line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines()
+    )
+    assert outputs["rc"] == "3"
+    assert outputs["junit_expected"] == "true"
+    assert float(outputs["wall_seconds"]) >= 0
+    assert "ran attest-demo ci=unset gha=unset nc=1" in (out / "key.log").read_text(
+        encoding="utf-8"
+    )
+    with gzip.open(out / runner.JUNIT_KEYS_FILE, "rt", encoding="utf-8") as handle:
+        assert handle.read().split() == ["tests.test_x::t1"]
+
+
+def test_usage_errors_exit_two(capsys: pytest.CaptureFixture[str]) -> None:
+    assert (
+        runner.main(["run", "--key", "k", "--index", "5", "--count", "2", "--out", "/tmp/x"]) == 2
+    )
+    assert runner.main(["collect", "--key", "k", "--count", "0", "--out", "/tmp/x"]) == 2
+    assert "validate_runner" in capsys.readouterr().err
