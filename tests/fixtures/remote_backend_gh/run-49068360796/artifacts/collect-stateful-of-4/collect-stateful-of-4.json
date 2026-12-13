@@ -1,0 +1,18 @@
+{
+  "backend": "gh-actions",
+  "bead": "bh-d0q7vs",
+  "collected": {
+    "deselected": 507,
+    "selected": 20408,
+    "total": 20915
+  },
+  "job_url": null,
+  "key": "stateful",
+  "outcome": "collected",
+  "run_attempt": 1,
+  "run_url": "https://github.com/beadhive/beadhive/actions/runs/49068360796",
+  "schema": 1,
+  "sha": "eef1ec55666f546549b1173bd982b3e336f91ab0",
+  "shards": 4,
+  "tree": "37e148dc07c4dc4dd9cd8a8270ca7e4c5d99c8f8"
+}
