@@ -2,13 +2,16 @@
 
 The guarantees are the inventory of ``scripts/hermetic.sh`` (analyst inventory for bh-6wwwg3,
 2026-12-12). Every test is parametrized over the adapters in
-``harness.isolation_probe.ADAPTERS``. Today that is only ``hermetic.sh-bwrap``; the isolation
-runner port (bh-q41n0z) adds its ``bwrap`` and ``none`` adapters there. A test asks for its
-guarantee with ``require(adapter, "Gn")`` and skips by the guarantee's capability name when the
-adapter does not provide it. It never skips on a platform guess. ``hermetic.sh`` claims the
-fence capabilities exactly when ``bwrap`` is on its PATH, because that is the wrapper's own
-branch. So a factory with bwrap runs every test, and a broken bwrap fails the kit rather than
-skipping it.
+``harness.isolation_probe.ADAPTERS``: ``hermetic.sh-bwrap`` (the shim), ``isolate-bwrap``
+(``scripts/isolate`` with ``BH_ISOLATION=bwrap``) and ``isolate-none`` (with
+``BH_ISOLATION=none``), all from the isolation port (``scripts/isolation.py``, bh-q41n0z). A test
+asks for its guarantee with ``require(adapter, "Gn")`` and skips by the guarantee's capability
+name when the adapter does not provide it. It never skips on a platform guess. An adapter's
+capabilities are the guarantee ids the port declares for it: the bwrap fence claims every
+guarantee exactly when ``bwrap`` is on its PATH, so a factory with bwrap runs every test, and a
+broken bwrap fails the kit rather than skipping it. ``none`` declares G16 (the exit status
+passes through) plus the selection guarantees G18 and G19; every other test skips for it by
+capability name.
 
 Fenced code runs ``harness/isolation_probe.py`` and the host reads its single ``PROBE {json}``
 line. The probe reports environment variable names only. No test sleeps: long-lived probes
@@ -54,7 +57,14 @@ No guarantee is dropped. Some halves are recorded rather than asserted:
   is tested in ``tests/test_validation_run_root.py``. This kit does not pin the leak, so the port
   is free to close it.
 
-``tests/test_hermetic_fence.py`` stays as it is until the port lands; the port bead folds it in.
+The port bead (bh-q41n0z) folded the straight duplicates out of ``tests/test_hermetic_fence.py``
+(its module docstring lists which kit test now carries each one) and kept the tests whose
+assertions the kit does not make.
+
+The front door's own failure modes (unknown adapter, unknown or malformed profile, the
+unimplemented ``container`` adapter, a conflicting opt-out, an explicit ``bwrap`` without bwrap,
+a malformed command line) are asserted below the guarantee tests: each exits 125 by name before
+the command starts.
 """
 
 from __future__ import annotations
@@ -65,16 +75,18 @@ import signal
 import subprocess
 import sys
 import uuid
-from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from scripts import isolation as port
 
 from harness.isolation_probe import (
     ADAPTERS,
     CAPABILITIES,
     HANG_GUARD_SECONDS,
+    ISOLATE,
     HermeticShAdapter,
+    IsolateAdapter,
     IsolationAdapter,
     PidWatch,
     UnknownGuarantee,
@@ -82,12 +94,15 @@ from harness.isolation_probe import (
     adapter_named,
     descendants,
     host_namespaces,
+    install_fence,
+    is_git_repository_env,
     pids_with_argv,
     read_ready,
     require,
     run_probe,
     scratch_dirs,
     spawn_probe,
+    without_git_redirects,
 )
 
 pytestmark = [
@@ -164,53 +179,8 @@ def tmpdir_root(tmp_path) -> Path:
     return root
 
 
-# Every variable that can point git at a repository other than the one a command names: the
-# repository-redirect names, plus every command-scope ``GIT_CONFIG_*`` transport (``-c`` payloads
-# and ``GIT_CONFIG_COUNT``/``KEY_n``/``VALUE_n``, which can inject ``core.bare``/``core.worktree``).
-# The isolated ``GIT_CONFIG_GLOBAL``/``GIT_CONFIG_SYSTEM`` files are kept. An unfenced outer run
-# started by git (a hook in a linked worktree exports an absolute ``GIT_DIR``) would otherwise
-# aim this kit's own git setup at the caller's repository: the bh-njdxk signature.
-#
-# Copied from ``tests/harness/world.py`` (``_GIT_REPOSITORY_ENV``, ``_is_git_repository_env``),
-# not imported: ``harness.world`` is the integration harness (``beadhive.host``,
-# ``beadhive.run``, the dolt root seeder), and this kit's import closure stays at
-# ``harness.isolation_probe``. Keep the two sets in step.
-_GIT_REPOSITORY_ENV = frozenset(
-    {
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_CONFIG",
-        "GIT_DIR",
-        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-        "GIT_GRAFT_FILE",
-        "GIT_IMPLICIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_INTERNAL_SUPER_PREFIX",
-        "GIT_NAMESPACE",
-        "GIT_NO_REPLACE_OBJECTS",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_PREFIX",
-        "GIT_QUARANTINE_PATH",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_SHALLOW_FILE",
-        "GIT_WORK_TREE",
-    }
-)
-
-
-def _is_git_repository_env(key: str) -> bool:
-    return key in _GIT_REPOSITORY_ENV or (
-        key.startswith("GIT_CONFIG_") and key not in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"}
-    )
-
-
-def _without_git_redirects(base: Mapping[str, str]) -> dict[str, str]:
-    return {key: value for key, value in base.items() if not _is_git_repository_env(key)}
-
-
 def _env(adapter: IsolationAdapter, tmpdir: Path, **extra: str) -> dict[str, str]:
-    env = adapter.fenced_env(_without_git_redirects(os.environ))
+    env = adapter.fenced_env(without_git_redirects(os.environ))
     env.pop("BH_TEST_REPORT_DIR", None)
     env["TMPDIR"] = str(tmpdir)
     env.update(extra)
@@ -247,7 +217,7 @@ def _git(cwd: Path, *argv: str) -> subprocess.CompletedProcess:
             *argv,
         ],
         cwd=cwd,
-        env=_without_git_redirects(os.environ),
+        env=without_git_redirects(os.environ),
         capture_output=True,
         text=True,
         timeout=HANG_GUARD_SECONDS,
@@ -322,6 +292,49 @@ def test_hermetic_sh_claims_the_fence_exactly_when_bwrap_is_on_its_path(tmp_path
         assert adapter.capabilities() == set(CAPABILITIES.values())
 
 
+def test_the_port_declares_registered_guarantee_ids_and_bwrap_covers_all_of_them():
+    """The kit maps the port's guarantee ids to capability names: an id the registry does not
+    know would raise, and the bwrap fence plus the selection must still cover G1-G21."""
+    declared = (port.BWRAP_GUARANTEES, port.NONE_GUARANTEES, port.SELECTION_GUARANTEES)
+    for ids in declared:
+        assert ids <= set(CAPABILITIES), sorted(ids - set(CAPABILITIES))
+    assert port.BWRAP_GUARANTEES | port.SELECTION_GUARANTEES == set(CAPABILITIES)
+    assert port.NONE_GUARANTEES == {"G16"}, "none must declare only what it guarantees"
+    assert set(port.GUARANTEE_IDS) == set(CAPABILITIES)
+
+
+def test_isolate_bwrap_claims_the_fence_exactly_when_bwrap_is_on_its_path(tmp_path):
+    adapter = ADAPTERS["isolate-bwrap"]
+    assert isinstance(adapter, IsolateAdapter)
+    no_bwrap = HermeticShAdapter().degraded_env("missing-runtime", os.environ, tmp_path)
+
+    assert adapter.capabilities(no_bwrap) == {CAPABILITIES[g] for g in ("G18", "G19")}
+    assert "fails closed" in adapter.unavailable_reason(no_bwrap)
+    assert ADAPTERS["isolate-none"].capabilities() == {
+        CAPABILITIES[g] for g in ("G16", "G18", "G19")
+    }
+    if shutil.which("bwrap") is not None:
+        assert adapter.capabilities() == set(CAPABILITIES.values())
+
+
+def test_the_checked_in_gate_profile_matches_what_hermetic_sh_bound():
+    """The shim names ``gate``; its fields are the hermetic.sh lists, Pants binds dropped."""
+    profiles = port.load_profiles(ISOLATE.parent / "isolation-profiles.toml")
+    gate = profiles["gate"]
+
+    assert gate.network == "loopback"
+    assert gate.unset_env == ("BH_VALIDATION_FAIL_FAST",)
+    assert gate.readonly_checkout_state == (".git", ".beads")
+    assert gate.toolchain_home_dirs == (
+        ".local/bin",
+        ".local/lib",
+        ".local/share/mise",
+        ".local/share/uv/python",
+        ".nix-profile",
+    )
+    assert "--profile gate --" in (ISOLATE.parent / "hermetic.sh").read_text()
+
+
 # ---- the kit's own host-side git never reaches the caller's repository --------------------------
 
 
@@ -332,7 +345,7 @@ def _repo_state(repo: Path) -> dict[str, object]:
     log = subprocess.run(
         ["git", "--git-dir", str(git_dir), "log", "--all", "--format=%H %s"],
         cwd=repo,
-        env=_without_git_redirects(os.environ),
+        env=without_git_redirects(os.environ),
         capture_output=True,
         text=True,
         timeout=HANG_GUARD_SECONDS,
@@ -402,6 +415,26 @@ def test_kit_git_setup_never_touches_the_callers_repository(tmp_path, monkeypatc
     assert (worktree / "seed.txt").read_text() == "seed\n"
     assert _repo_state(main)["worktrees"] == [worktree.name]
     assert "chore: seed" in str(_repo_state(main)["log"])
+
+
+def test_every_git_reported_repository_local_variable_is_scrubbed_by_the_kit(tmp_path):
+    """Git owns the list of repository-local variables (``git rev-parse --local-env-vars``); a
+    new release adding a redirect must fail here rather than slip past :func:`_env` and
+    :func:`_git`. Mirrors ``tests/test_suite_hermeticity.py``'s check for the harness scrub. It
+    runs in ``tmp_path`` with the scrubbed environment, so it reads no caller repository."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"],
+        cwd=tmp_path,
+        env=without_git_redirects(os.environ),
+        capture_output=True,
+        text=True,
+        timeout=HANG_GUARD_SECONDS,
+        check=True,
+    )
+    local_vars = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+    assert local_vars, "installed git reported no repository-local environment variables"
+    assert {key for key in local_vars if not is_git_repository_env(key)} == set()
 
 
 def test_kit_env_drops_the_callers_git_redirects(tmp_path, monkeypatch):
@@ -708,8 +741,9 @@ def test_g12_a_server_started_inside_dies_when_the_fence_exits(adapter, tmpdir_r
 
 def test_g13_sigkill_of_the_wrapper_takes_every_fenced_descendant(adapter, tmpdir_root):
     """SIGKILL cannot be trapped, so the wrapper's own cleanup never runs. What remains is
-    ``bwrap --die-with-parent``: bwrap's parent is the wrapper shell, so its death sends SIGKILL to
-    bwrap, then to the fence's pid 1, and the PID namespace goes with it. The fenced command and
+    ``bwrap --die-with-parent``: bwrap's parent is the wrapper, the front-door python (the shim
+    and any interpreter re-exec keep its pid), so its death sends SIGKILL to bwrap, then to the
+    fence's pid 1, and the PID namespace goes with it. The fenced command and
     its detached server both ignore INT/TERM/HUP, and the host keeps their stdin open. Nothing
     but the kill can end them. Death is observed through pidfds opened before the kill. The
     signal is asynchronous, so the wait is bounded, but only as a hang guard."""
@@ -845,8 +879,9 @@ def test_g18_opt_out_runs_unfenced_with_a_loud_warning(adapter, tmp_path, tmpdir
 
 
 def test_g19_missing_bwrap_runs_unfenced_with_a_loud_warning(adapter, tmp_path, tmpdir_root):
-    """macOS has no bubblewrap. Simulated here with a PATH that holds only ``bash`` and
-    ``dirname``, so the test runs on every host, the factory included."""
+    """macOS has no bubblewrap. Simulated here with a PATH that holds only ``bash``,
+    ``dirname`` and ``python3`` (the front door's interpreter), so the test runs on every host,
+    the factory included."""
     require(adapter, "G19")
     marker = tmp_path / "outside-the-fence"
     env = adapter.degraded_env(
@@ -914,3 +949,75 @@ def test_g21_fresh_dev_proc_and_namespaces(adapter, tmpdir_root):
         assert facts["ns"][name] != host[name], f"the {name} namespace is shared with the host"
     assert facts["proc1_ns"]["pid"] == facts["ns"]["pid"], "pid 1 is not the fence's own"
     assert facts["token_pids"][token] == [], "a host process is visible in the fenced /proc"
+
+
+# ---- the front door fails closed, by name, before the command starts --------------------------
+
+
+def _front_door_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    env = without_git_redirects(os.environ)
+    for name in ("BH_HERMETIC", "BH_ISOLATION", "BH_HERMETIC_FENCE", "BH_TEST_REPORT_DIR"):
+        env.pop(name, None)
+    env["TMPDIR"] = str(tmp_path)
+    env.update(extra)
+    return env
+
+
+def _front_door(argv: list[str], env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        argv, env=env, cwd=cwd, capture_output=True, text=True, timeout=HANG_GUARD_SECONDS
+    )
+
+
+def _marker_command(marker: Path) -> list[str]:
+    """A command whose only effect is a file under ``tmp_path``: proof it ran, harmless if so."""
+    return [sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("unknown-adapter", "UnknownIsolationAdapter"),
+        ("unknown-profile", "UnknownIsolationProfile"),
+        ("container", "IsolationUnavailable"),
+        ("opt-out-conflict", "IsolationConflict"),
+        ("explicit-bwrap-missing", "IsolationUnavailable"),
+        ("no-separator", "IsolationUsageError"),
+        ("no-command", "IsolationUsageError"),
+        ("malformed-profile", "IsolationProfileError"),
+    ],
+)
+def test_the_front_door_fails_closed_by_name(tmp_path, case, error):
+    """Never a silent fallback: an unknown or unavailable choice exits 125 naming the error, and
+    the command (which would only create a marker under ``tmp_path``) never runs."""
+    checkout = _checkout(tmp_path)
+    install_fence(checkout)
+    front_door = str(checkout / "scripts" / "isolate")
+    marker = tmp_path / "ran"
+    command = _marker_command(marker)
+    argv = [front_door, "--profile", "gate", "--", *command]
+    env = _front_door_env(tmp_path)
+    if case == "unknown-adapter":
+        env["BH_ISOLATION"] = "chroot"
+    elif case == "unknown-profile":
+        argv = [front_door, "--profile", "no-such-lane", "--", *command]
+    elif case == "container":
+        env["BH_ISOLATION"] = "container"
+    elif case == "opt-out-conflict":
+        env.update(BH_HERMETIC="0", BH_ISOLATION="bwrap")
+    elif case == "explicit-bwrap-missing":
+        env = HermeticShAdapter().degraded_env("missing-runtime", env, tmp_path)
+        env["BH_ISOLATION"] = "bwrap"
+    elif case == "no-separator":
+        argv = [front_door, "--profile", "gate", *command]
+    elif case == "no-command":
+        argv = [front_door, "--profile", "gate", "--"]
+    elif case == "malformed-profile":
+        profiles = checkout / "scripts" / "isolation-profiles.toml"
+        profiles.write_text(profiles.read_text() + 'unexpected_field = "x"\n')
+
+    result = _front_door(argv, env, tmp_path)
+
+    assert result.returncode == port.FRONT_DOOR_EXIT, result.stderr
+    assert f"isolate: {error}:" in result.stderr
+    assert not marker.exists(), "the command ran although the front door failed"

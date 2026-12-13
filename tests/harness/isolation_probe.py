@@ -42,6 +42,7 @@ from typing import Protocol
 PROBE = Path(__file__).resolve()
 REPO = PROBE.parents[2]
 HERMETIC_SH = REPO / "scripts" / "hermetic.sh"
+ISOLATE = REPO / "scripts" / "isolate"
 # Everything a checkout needs to fence itself (the shim, the front door, the port, the profiles).
 # The fence takes its checkout from its own location (G20), so a synthetic checkout gets a copy.
 FENCE_FILES = (
@@ -290,7 +291,97 @@ class HermeticShAdapter:
         raise ValueError(f"unknown degraded mode {mode!r} for {self.name}")
 
 
-ADAPTERS: dict[str, IsolationAdapter] = {a.name: a for a in (HermeticShAdapter(),)}
+@dataclass(frozen=True)
+class IsolateAdapter:
+    """``scripts/isolate --profile gate -- cmd`` with ``BH_ISOLATION=<isolation>``.
+
+    ``bwrap`` claims the port's bwrap guarantees exactly when bwrap is on PATH (an explicit
+    ``BH_ISOLATION=bwrap`` without it fails closed, leaving only the selection guarantees), so a
+    present-but-broken bwrap fails the kit instead of skipping it. ``none`` claims what the
+    port's none adapter declares. Both get the selection guarantees (G18, G19), which their
+    degraded modes drive through the front door: ``opt-out`` is the adapter's own way to turn the
+    fence off (the ``BH_HERMETIC=0`` migration alias for ``bwrap``; ``BH_ISOLATION=none`` itself
+    for ``none``), and ``missing-runtime`` is the default selection on a host without bwrap.
+    """
+
+    name: str
+    isolation: str
+    profile: str = "gate"
+    wrapper: Path = ISOLATE
+    fence_marker: tuple[str, str] = ("BH_HERMETIC_FENCE", "1")
+    scratch_glob: str = "bh-hermetic-*"
+    warnings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def capabilities(self, env: Mapping[str, str] | None = None) -> frozenset[str]:
+        port = _port()
+        if self.isolation == "none":
+            return _names(port.NONE_GUARANTEES | port.SELECTION_GUARANTEES)
+        if self.isolation == "bwrap" and _bwrap_on(env):
+            return _names(port.BWRAP_GUARANTEES | port.SELECTION_GUARANTEES)
+        return _names(port.SELECTION_GUARANTEES)
+
+    def unavailable_reason(self, env: Mapping[str, str] | None = None) -> str:
+        if self.isolation == "none":
+            return "BH_ISOLATION=none runs the command in place, unfenced"
+        if not _bwrap_on(env):
+            return "bwrap is not on PATH, so BH_ISOLATION=bwrap fails closed"
+        return ""
+
+    def argv(self, command: Sequence[str], *, checkout: Path | None = None) -> list[str]:
+        wrapper = self.wrapper
+        if checkout is not None:
+            install_fence(checkout)
+            wrapper = Path(checkout) / "scripts" / self.wrapper.name
+        return [str(wrapper), "--profile", self.profile, "--", *command]
+
+    def fenced_env(self, base: Mapping[str, str]) -> dict[str, str]:
+        env = dict(base)
+        env.pop("BH_HERMETIC", None)
+        env.pop(self.fence_marker[0], None)
+        env["BH_ISOLATION"] = self.isolation
+        return env
+
+    def degraded_env(self, mode: str, base: Mapping[str, str], scratch: Path) -> dict[str, str]:
+        env = dict(base)
+        if mode == "opt-out":
+            if self.isolation == "none":
+                env["BH_ISOLATION"] = "none"
+            else:
+                env.pop("BH_ISOLATION", None)
+                env["BH_HERMETIC"] = "0"
+            return env
+        if mode == "missing-runtime":
+            env.pop("BH_ISOLATION", None)
+            env.pop("BH_HERMETIC", None)
+            env["PATH"] = _no_runtime_path(base, scratch, ())
+            return env
+        raise ValueError(f"unknown degraded mode {mode!r} for {self.name}")
+
+
+_MISSING_RUNTIME_WARNING = ("bubblewrap (bwrap) is not on PATH", "UNFENCED")
+
+ADAPTERS: dict[str, IsolationAdapter] = {
+    a.name: a
+    for a in (
+        HermeticShAdapter(),
+        IsolateAdapter(
+            name="isolate-bwrap",
+            isolation="bwrap",
+            warnings={
+                "opt-out": ("DISABLED", "BH_HERMETIC=0"),
+                "missing-runtime": _MISSING_RUNTIME_WARNING,
+            },
+        ),
+        IsolateAdapter(
+            name="isolate-none",
+            isolation="none",
+            warnings={
+                "opt-out": ("DISABLED", "BH_ISOLATION=none"),
+                "missing-runtime": _MISSING_RUNTIME_WARNING,
+            },
+        ),
+    )
+}
 
 
 def adapter_named(name: str) -> IsolationAdapter:
