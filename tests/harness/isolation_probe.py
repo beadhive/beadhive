@@ -60,8 +60,10 @@ HANG_GUARD_SECONDS = 120.0
 SAFE_ENV_VALUE_NAMES = ("HOME", "TMPDIR", "XDG_RUNTIME_DIR", "BH_HERMETIC_FENCE")
 
 # Guarantee id -> capability name. The ids and wording follow the analyst inventory for epic
-# bh-6wwwg3 (scripts/hermetic.sh as of 2026-12-12). An adapter advertises the capability names it
-# provides; the kit skips the rest by name.
+# bh-6wwwg3 (scripts/hermetic.sh as of 2026-12-12), except G17: it was "every name passes except
+# BH_VALIDATION_FAIL_FAST" and is now "only the profile's allow-list passes, the fence variables
+# are set" (bh-6lzzdj), hence its name. An adapter advertises the capability names it provides;
+# the kit skips the rest by name.
 CAPABILITIES: dict[str, str] = {
     "G1": "fs.host-root-readonly",
     "G2": "fs.checkout-writable",
@@ -79,7 +81,7 @@ CAPABILITIES: dict[str, str] = {
     "G14": "signals.group-teardown",
     "G15": "scratch.removed-on-trappable-exit",
     "G16": "exit.passthrough",
-    "G17": "env.policy",
+    "G17": "env.allow-list",
     "G18": "unfenced.opt-out-warns",
     "G19": "unfenced.missing-runtime-warns",
     "G20": "checkout.from-script-location",
@@ -322,7 +324,7 @@ class IsolateAdapter:
 
     def unavailable_reason(self, env: Mapping[str, str] | None = None) -> str:
         if self.isolation == "none":
-            return "BH_ISOLATION=none runs the command in place, unfenced"
+            return "BH_ISOLATION=none supervises the command in the caller's cwd, unfenced"
         if not _bwrap_on(env):
             return "bwrap is not on PATH, so BH_ISOLATION=bwrap fails closed"
         return ""

@@ -1,7 +1,8 @@
-"""The isolation port's pure parts: arguments, profiles, adapter selection, the bwrap argv
-(bh-q41n0z, epic bh-6wwwg3).
+"""The isolation port's pure parts: arguments, profiles, the environment allow-list, the scratch
+root, adapter selection, the bwrap argv (bh-q41n0z, bh-6lzzdj, epic bh-6wwwg3).
 
-No process is started here. The live behaviour of every adapter, through the front door and the
+No process is started here (the scratch tests make directories under ``tmp_path`` only). The live
+behaviour of every adapter, through the front door and the
 hermetic.sh shim, is the contract kit's (``tests/test_isolation_contract.py``); this module pins
 the decisions the kit cannot reach cheaply: every fail-closed branch of the selection and the
 profile schema, and the bwrap argv hermetic.sh used to build, flag for flag and in order, against
@@ -25,6 +26,7 @@ from scripts.isolation import (
     IsolationConflict,
     IsolationProfile,
     IsolationProfileError,
+    IsolationScratchUnwritable,
     IsolationSpec,
     IsolationUnavailable,
     IsolationUsageError,
@@ -47,6 +49,8 @@ schema = 1
 [profiles.gate]
 description = "test gate"
 network = "loopback"
+pass_env = ["PATH", "HOME"]
+pass_env_prefixes = ["BH_", "GIT_"]
 unset_env = ["BH_VALIDATION_FAIL_FAST"]
 readonly_checkout_state = [".git", ".beads"]
 toolchain_home_dirs = [".local/bin", ".local/share/uv/python"]
@@ -56,6 +60,8 @@ GATE = IsolationProfile(
     name="gate",
     description="test gate",
     network="loopback",
+    pass_env=("PATH", "HOME"),
+    pass_env_prefixes=("BH_", "GIT_"),
     unset_env=("BH_VALIDATION_FAIL_FAST",),
     readonly_checkout_state=(".git", ".beads"),
     toolchain_home_dirs=(".local/bin", ".local/share/uv/python"),
@@ -120,6 +126,10 @@ def test_a_valid_profile_file_loads(tmp_path):
         (lambda t: t.replace('[".git", ".beads"]', '["../x"]'), "plain relative path"),
         (lambda t: t.replace('".local/bin"', '".local//bin"'), "plain relative path"),
         (lambda t: t.replace('"BH_VALIDATION_FAIL_FAST"', '"NOT A NAME"'), "variable name"),
+        (lambda t: t.replace('["PATH", "HOME"]', '["PATH", 1]'), "pass_env: every entry"),
+        (lambda t: t.replace('["BH_", "GIT_"]', '["BH_", ""]'), "pass_env_prefixes: every"),
+        (lambda t: t.replace('pass_env = ["PATH", "HOME"]\n', ""), "missing fields ['pass_env']"),
+        (lambda t: t.replace('["BH_", "GIT_"]', '"BH_"'), "pass_env_prefixes must be a list"),
         (lambda t: t.replace("[profiles.gate]", "[nothing]"), "unknown top-level keys"),
         (lambda t: "schema = 1\n", "no [profiles.<name>] tables"),
         (lambda t: t + "[[", "is not valid TOML"),
@@ -137,11 +147,65 @@ def test_a_missing_profile_file_or_profile_fails_closed_by_name(tmp_path):
         isolation.profile_named(_write(tmp_path, GATE_TOML), "lane-nobody-defined")
 
 
-def test_the_env_policy_drops_only_the_profiles_names():
-    env = {"BH_VALIDATION_FAIL_FAST": "1", "BH_ISOLATE_PLANTED_SECRET": "dummy-not-a-secret"}
-    assert isolation.apply_env_policy(GATE, env) == {
-        "BH_ISOLATE_PLANTED_SECRET": "dummy-not-a-secret"
+def test_the_env_policy_passes_only_the_allow_list_minus_unset_env():
+    """Planted dummies only. A listed name and a name under a listed prefix pass; an unset name
+    under a passed prefix, an unlisted name, and a name that merely starts like a prefix do not."""
+    env = {
+        "PATH": "/bin",
+        "BH_ISOLATE_PLANTED_ALLOWED": "dummy-not-a-secret",
+        "GIT_AUTHOR_NAME": "dummy",
+        "BH_VALIDATION_FAIL_FAST": "1",
+        "ISOLATE_PLANTED_DUMMY_TOKEN": "dummy-not-a-secret",
+        "AWS_SECRET_ACCESS_KEY": "dummy-not-a-secret",
+        "BH": "no-underscore",
+        "GITHUB_TOKEN": "dummy-not-a-secret",
     }
+
+    assert sorted(isolation.apply_env_policy(GATE, env)) == [
+        "BH_ISOLATE_PLANTED_ALLOWED",
+        "GIT_AUTHOR_NAME",
+        "PATH",
+    ]
+
+
+# ---- the scratch root and the fence variables -------------------------------------------------
+
+
+def test_the_scratch_root_is_a_fresh_writable_dir_under_the_callers_tmpdir(tmp_path):
+    scratch = Path(isolation.create_scratch(str(tmp_path)))
+
+    assert scratch.parent == tmp_path and scratch.name.startswith(isolation.SCRATCH_PREFIX)
+    assert scratch.is_dir() and list(scratch.iterdir()) == [], "the write check was left behind"
+    assert isolation.create_scratch(str(tmp_path)) != str(scratch)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through a 0o500 directory")
+def test_an_unwritable_tmpdir_fails_closed_by_name_naming_the_path(tmp_path):
+    """The CI runner's read-only ``/var/tmp``, simulated with a 0o500 directory."""
+    readonly = tmp_path / "readonly-tmp"
+    readonly.mkdir()
+    readonly.chmod(0o500)
+    try:
+        with pytest.raises(IsolationScratchUnwritable, match=f"TMPDIR={readonly}"):
+            isolation.create_scratch(str(readonly))
+        assert list(readonly.iterdir()) == []
+    finally:
+        readonly.chmod(0o700)
+
+
+def test_a_missing_tmpdir_fails_closed_by_name(tmp_path):
+    with pytest.raises(IsolationScratchUnwritable, match=f"TMPDIR={tmp_path / 'absent'}"):
+        isolation.create_scratch(str(tmp_path / "absent"))
+
+
+def test_the_fence_variables_are_home_and_the_scratch_for_tmpdir_and_xdg_runtime_dir():
+    scratch = "/tmp/bh-hermetic-x"
+    assert isolation.fence_variables({"HOME": "/home/u", "TMPDIR": "/host"}, scratch) == {
+        "HOME": "/home/u",
+        "TMPDIR": scratch,
+        "XDG_RUNTIME_DIR": scratch,
+    }
+    assert "HOME" not in isolation.fence_variables({}, scratch)
 
 
 # ---- selection --------------------------------------------------------------------------------
@@ -208,7 +272,7 @@ def test_the_g19_warning_text_is_hermetic_sh_verbatim():
 
 def test_capabilities_are_the_declared_guarantee_ids():
     assert BwrapRunner("/usr/bin/bwrap").capabilities() == isolation.BWRAP_GUARANTEES
-    assert NoneRunner("w").capabilities() == {"G16"}
+    assert NoneRunner("w").capabilities() == {"G9", "G15", "G16", "G17"}
     assert isolation.BWRAP_GUARANTEES | isolation.SELECTION_GUARANTEES == set(
         isolation.GUARANTEE_IDS
     )
@@ -224,6 +288,31 @@ def test_main_reports_front_door_errors_by_name_and_exits_125(tmp_path, capsys):
     assert code == isolation.FRONT_DOOR_EXIT == 125
     assert "isolate: IsolationUnavailable: BH_ISOLATION=container" in capsys.readouterr().err
     assert isolation.main(["--help"], checkout=str(tmp_path), env={}) == 0
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through a 0o500 directory")
+def test_main_fails_an_unwritable_scratch_root_by_name_before_the_command_starts(tmp_path, capsys):
+    """In process, with the none adapter: the command would create *marker*; the scratch check
+    fails first, so no process is ever spawned (the live check, every adapter, is the kit's).
+    The test profile does not pass TMPDIR: the scratch root follows the caller's TMPDIR anyway."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / isolation.PROFILES_FILE).write_text(GATE_TOML)
+    readonly = tmp_path / "readonly-tmp"
+    readonly.mkdir()
+    readonly.chmod(0o500)
+    marker = tmp_path / "ran"
+    env = {"BH_ISOLATION": "none", "TMPDIR": str(readonly), "PATH": os.defpath}
+    try:
+        argv = ["--profile", "gate", "--", "touch", str(marker)]
+        code = isolation.main(argv, checkout=str(tmp_path), env=env)
+    finally:
+        readonly.chmod(0o700)
+
+    assert code == isolation.FRONT_DOOR_EXIT
+    err = capsys.readouterr().err
+    assert "isolate: IsolationScratchUnwritable: cannot create the scratch root" in err
+    assert f"TMPDIR={readonly}" in err
+    assert not marker.exists()
 
 
 # ---- the bwrap argv ---------------------------------------------------------------------------
@@ -644,7 +733,8 @@ def test_a_failed_reexec_fails_closed_by_name(tmp_path, capsys):
 @pytest.mark.reads_repo(paths=["scripts/isolate"])
 def test_the_front_door_parses_on_python_3_9():
     """The version check is the first thing the front door runs, so the whole file has to parse
-    (and its top level run) on the old interpreters it re-executes away from."""
+    on the old interpreters it re-executes away from. This pins the parse (3.9 grammar) and the
+    ``__future__`` import its annotations need; it does not run the file under 3.9."""
     source = FRONT_DOOR_PATH.read_text()
     tree = ast.parse(source, feature_version=(3, 9))
     future = [n for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "__future__"]

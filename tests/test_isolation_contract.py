@@ -9,9 +9,10 @@ asks for its guarantee with ``require(adapter, "Gn")`` and skips by the guarante
 name when the adapter does not provide it. It never skips on a platform guess. An adapter's
 capabilities are the guarantee ids the port declares for it: the bwrap fence claims every
 guarantee exactly when ``bwrap`` is on its PATH, so a factory with bwrap runs every test, and a
-broken bwrap fails the kit rather than skipping it. ``none`` declares G16 (the exit status
-passes through) plus the selection guarantees G18 and G19; every other test skips for it by
-capability name.
+broken bwrap fails the kit rather than skipping it. ``none`` declares what holds without a fence
+(bh-6lzzdj): the private scratch ``TMPDIR`` (G9), its removal (G15), the exit status (G16) and the
+environment allow-list (G17), plus the selection guarantees G18 and G19; every other test skips for
+it by capability name.
 
 Fenced code runs ``harness/isolation_probe.py`` and the host reads its single ``PROBE {json}``
 line. The probe reports environment variable names only. No test sleeps: long-lived probes
@@ -41,7 +42,7 @@ test proved the guarantee before this kit; "re-asserted" means an earlier proof 
 | G14 | INT/TERM/HUP: group teardown, non-zero exit                 | re-asserted      |
 | G15 | scratch removed on every trappable exit                     | re-asserted      |
 | G16 | exit code passes through                                    | re-asserted      |
-| G17 | env: names pass, fail-fast dropped, fence vars set          | re-asserted      |
+| G17 | env: only the allow-list passes; fence vars set             | redefined        |
 | G18 | ``BH_HERMETIC=0``: unfenced, loud warning                   | re-asserted      |
 | G19 | no bwrap: unfenced, loud warning                            | new              |
 | G20 | checkout from the script location, not cwd                  | re-asserted      |
@@ -61,10 +62,15 @@ The port bead (bh-q41n0z) folded the straight duplicates out of ``tests/test_her
 (its module docstring lists which kit test now carries each one) and kept the tests whose
 assertions the kit does not make.
 
+G17 used to read "everything passes through except ``BH_VALIDATION_FAIL_FAST``". Since bh-6lzzdj
+only the profile's allow-list passes (``pass_env``, ``pass_env_prefixes``, minus ``unset_env``), on
+every adapter; the test plants dummy credentials outside the allow-list and checks every name the
+command sees against it.
+
 The front door's own failure modes (unknown adapter, unknown or malformed profile, the
 unimplemented ``container`` adapter, a conflicting opt-out, an explicit ``bwrap`` without bwrap,
-a malformed command line) are asserted below the guarantee tests: each exits 125 by name before
-the command starts.
+a malformed command line, an unwritable scratch root) are asserted below the guarantee tests: each
+exits 125 by name before the command starts.
 """
 
 from __future__ import annotations
@@ -133,7 +139,7 @@ KIT: dict[str, tuple[str, ...]] = {
         "test_g14_cooperative_signal_tears_down_the_group_and_exits_nonzero",
     ),
     "G16": ("test_g16_exit_code_passes_through",),
-    "G17": ("test_g17_env_policy_passes_names_drops_fail_fast_and_sets_fence_vars",),
+    "G17": ("test_g17_only_the_allow_list_passes_and_the_fence_vars_are_set",),
     "G18": ("test_g18_opt_out_runs_unfenced_with_a_loud_warning",),
     "G19": ("test_g19_missing_bwrap_runs_unfenced_with_a_loud_warning",),
     "G20": ("test_g20_checkout_comes_from_the_script_location_not_cwd",),
@@ -162,7 +168,12 @@ MINIMAL_DEV = frozenset(
     }
 )
 ISOLATED_NAMESPACES = ("cgroup", "ipc", "mnt", "net", "pid", "user", "uts")
-PLANTED_SECRET = "BH_ISOLATE_PLANTED_SECRET"
+# Planted dummies (never a real credential): two names outside the allow-list, one of them shaped
+# like a cloud credential, and one allow-listed BH_* name that must still pass.
+PLANTED_DUMMY = "ISOLATE_PLANTED_DUMMY_TOKEN"
+PLANTED_CREDENTIAL_SHAPED = "AWS_SECRET_ACCESS_KEY"
+PLANTED_ALLOWED = "BH_ISOLATE_PLANTED_SECRET"
+DUMMY_VALUE = "dummy-not-a-secret"
 
 
 @pytest.fixture(params=list(ADAPTERS.values()), ids=lambda adapter: adapter.name)
@@ -286,7 +297,7 @@ def test_hermetic_sh_claims_the_fence_exactly_when_bwrap_is_on_its_path(tmp_path
     no_bwrap = adapter.degraded_env("missing-runtime", os.environ, tmp_path)
     unfenced = adapter.capabilities(no_bwrap)
 
-    assert unfenced == {CAPABILITIES[g] for g in ("G16", "G18", "G19")}
+    assert unfenced == {CAPABILITIES[g] for g in ("G9", "G15", "G16", "G17", "G18", "G19")}
     assert "bwrap is not on PATH" in adapter.unavailable_reason(no_bwrap)
     if shutil.which("bwrap") is not None:
         assert adapter.capabilities() == set(CAPABILITIES.values())
@@ -299,7 +310,9 @@ def test_the_port_declares_registered_guarantee_ids_and_bwrap_covers_all_of_them
     for ids in declared:
         assert ids <= set(CAPABILITIES), sorted(ids - set(CAPABILITIES))
     assert port.BWRAP_GUARANTEES | port.SELECTION_GUARANTEES == set(CAPABILITIES)
-    assert port.NONE_GUARANTEES == {"G16"}, "none must declare only what it guarantees"
+    assert port.NONE_GUARANTEES == {"G9", "G15", "G16", "G17"}, (
+        "none must declare only what it guarantees"
+    )
     assert set(port.GUARANTEE_IDS) == set(CAPABILITIES)
 
 
@@ -311,7 +324,7 @@ def test_isolate_bwrap_claims_the_fence_exactly_when_bwrap_is_on_its_path(tmp_pa
     assert adapter.capabilities(no_bwrap) == {CAPABILITIES[g] for g in ("G18", "G19")}
     assert "fails closed" in adapter.unavailable_reason(no_bwrap)
     assert ADAPTERS["isolate-none"].capabilities() == {
-        CAPABILITIES[g] for g in ("G16", "G18", "G19")
+        CAPABILITIES[g] for g in ("G9", "G15", "G16", "G17", "G18", "G19")
     }
     if shutil.which("bwrap") is not None:
         assert adapter.capabilities() == set(CAPABILITIES.values())
@@ -323,7 +336,10 @@ def test_the_checked_in_gate_profile_matches_what_hermetic_sh_bound():
     gate = profiles["gate"]
 
     assert gate.network == "loopback"
-    assert gate.unset_env == ("BH_VALIDATION_FAIL_FAST",)
+    assert {"BH_VALIDATION_FAIL_FAST", "UV_PUBLISH_PASSWORD", "UV_PUBLISH_TOKEN"} <= set(
+        gate.unset_env
+    )
+    assert PLANTED_DUMMY not in port.apply_env_policy(gate, {PLANTED_DUMMY: DUMMY_VALUE})
     assert gate.readonly_checkout_state == (".git", ".beads")
     assert gate.toolchain_home_dirs == (
         ".local/bin",
@@ -825,34 +841,56 @@ def test_g16_exit_code_passes_through(adapter, tmpdir_root, code):
 # ---- environment ------------------------------------------------------------------------------
 
 
-def test_g17_env_policy_passes_names_drops_fail_fast_and_sets_fence_vars(
-    adapter, tmp_path, tmpdir_root
-):
+def _fences(adapter: IsolationAdapter) -> bool:
+    """Whether *adapter* runs a real fence (and so sets its fence marker)."""
+    return CAPABILITIES["G1"] in adapter.capabilities()
+
+
+def test_g17_only_the_allow_list_passes_and_the_fence_vars_are_set(adapter, tmp_path, tmpdir_root):
     """Names only: the probe never prints a value outside its non-secret list, and this test
-    plants a dummy rather than relying on anything real in the environment."""
+    plants dummies rather than relying on anything real in the environment. Every name the
+    command sees is either on the gate profile's allow-list or a variable the adapter sets."""
     require(adapter, "G17")
+    gate = port.load_profiles(ISOLATE.parent / "isolation-profiles.toml")["gate"]
     home = tmp_path / "home"
     home.mkdir()
-    env = _env(
-        adapter,
-        tmpdir_root,
-        HOME=str(home),
-        BH_VALIDATION_FAIL_FAST="1",
-        **{PLANTED_SECRET: "dummy-not-a-secret"},
-    )
+    allowed = {
+        PLANTED_ALLOWED: DUMMY_VALUE,
+        "GIT_AUTHOR_NAME": "isolation-kit",
+        "SSH_AUTH_SOCK": str(tmp_path / "no-agent.sock"),
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
+    }
+    dropped = {
+        PLANTED_DUMMY: DUMMY_VALUE,
+        PLANTED_CREDENTIAL_SHAPED: DUMMY_VALUE,
+        "VIRTUAL_ENV": str(tmp_path / "leaked-venv"),
+        "BH_VALIDATION_FAIL_FAST": "1",
+        # The front door's own re-exec record: removed before the port runs.
+        "BH_ISOLATE_TRIED_PYTHONS": str(tmp_path / "python3.9"),
+    }
+    env = _env(adapter, tmpdir_root, HOME=str(home), **allowed, **dropped)
 
     run = run_probe(adapter, "facts", env=env)
 
     assert run.returncode == 0, run.stderr
     names = set(run.facts["env_names"])
-    assert PLANTED_SECRET in names, "a BH_* variable did not pass through"
-    assert "BH_VALIDATION_FAIL_FAST" not in names, "the caller's fail-fast opt-in leaked in"
+    assert set(allowed) <= names, f"allow-listed names did not pass: {set(allowed) - names}"
+    assert not set(dropped) & names, (
+        f"names outside the allow-list leaked in: {set(dropped) & names}"
+    )
+    fence_set = {"HOME", "TMPDIR", "XDG_RUNTIME_DIR", adapter.fence_marker[0]}
+    unexpected = sorted(n for n in names - fence_set if not port.apply_env_policy(gate, {n: ""}))
+    assert unexpected == [], f"names outside the allow-list reached the command: {unexpected}"
     marker, value = adapter.fence_marker
-    assert run.facts["env"].get(marker) == value
+    if _fences(adapter):
+        assert run.facts["env"].get(marker) == value
+    else:
+        assert marker not in names, "an unfenced run claims the fence marker"
     assert run.facts["env"]["HOME"] == str(home)
-    assert Path(run.facts["env"]["TMPDIR"]).parent == tmpdir_root
-    assert "XDG_RUNTIME_DIR" in run.facts["env"]
-    assert "dummy-not-a-secret" not in run.stdout + run.stderr
+    scratch = Path(run.facts["env"]["TMPDIR"])
+    assert scratch.parent == tmpdir_root
+    assert run.facts["env"]["XDG_RUNTIME_DIR"] == str(scratch)
+    assert DUMMY_VALUE not in run.stdout + run.stderr
 
 
 def _assert_ran_unfenced(adapter: IsolationAdapter, run, marker: Path, code: int) -> None:
@@ -952,6 +990,29 @@ def test_g21_fresh_dev_proc_and_namespaces(adapter, tmpdir_root):
 
 
 # ---- the front door fails closed, by name, before the command starts --------------------------
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through a 0o500 directory")
+def test_an_unwritable_scratch_root_fails_closed_by_name_before_the_command_starts(
+    adapter, tmp_path
+):
+    """The CI runner's read-only ``/var/tmp``, simulated by a 0o500 caller ``TMPDIR``. Every
+    adapter, fenced or not, refuses before the command starts (no ``PROBE`` line) and names the
+    path; nothing is left behind in it. Not capability-gated: the front door owns the scratch."""
+    readonly = tmp_path / "readonly-tmp"
+    readonly.mkdir()
+    readonly.chmod(0o500)
+    try:
+        run = run_probe(adapter, "facts", env=_env(adapter, readonly))
+        leftovers = list(readonly.iterdir())
+    finally:
+        readonly.chmod(0o700)
+
+    assert run.returncode == port.FRONT_DOOR_EXIT, run.stderr
+    assert "isolate: IsolationScratchUnwritable:" in run.stderr
+    assert f"TMPDIR={readonly}" in run.stderr
+    assert run.facts == {}, "the command ran although the scratch root could not be created"
+    assert leftovers == []
 
 
 def _front_door_env(tmp_path: Path, **extra: str) -> dict[str, str]:

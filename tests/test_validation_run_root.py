@@ -222,8 +222,8 @@ def test_the_fence_scratch_and_checkout_resolve_under_the_chosen_root(source, ro
 
 
 def test_a_rooted_grants_environ_keeps_the_root_and_the_run_overlay(source, root):
-    """The key environment (bh-9oc32's allow-list) carries the root grant through, and the run
-    directory's TMPDIR / report zone overlay survives the same allow-list."""
+    """The key environment (bh-9oc32's grant environment) carries the root grant through, replaces
+    a stale one, and keeps the run directory's TMPDIR / report zone overlay."""
     grant = Grant(
         "lease-1",
         "k",
