@@ -20,12 +20,11 @@ from pathlib import Path
 from typing import Any
 
 # Bare sibling import for `python scripts/render_transport_composition_evidence.py`
-# (scripts/ on sys.path, not repo root); Pants can't infer it since the module lives under
-# the `scripts.` namespace. The real edge is declared explicitly in scripts/BUILD.
+# (scripts/ on sys.path, not repo root).
 from check_import_boundaries import (
-    _cyclic_edges,  # pants: no-infer-dep
-    _strong_components,  # pants: no-infer-dep
-    collect_imports,  # pants: no-infer-dep
+    _cyclic_edges,
+    _strong_components,
+    collect_imports,
 )
 
 from beadhive.plugins import projected_cli_commands

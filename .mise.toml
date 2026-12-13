@@ -2,7 +2,7 @@
 # (colima, dolt, beads come from the Brewfile — see README for why.)
 [tools]
 python = "3.12"
-uv = "latest"
+uv = "0.12.1"
 just = "1.54.0"
 gh = "2.95.0"
 docker-cli = "29.6.1"

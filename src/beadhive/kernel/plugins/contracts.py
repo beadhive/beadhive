@@ -3,7 +3,7 @@
 The plugin manifest schema, capability-slot identity, and discovery-diagnostic contracts now
 live in :mod:`beadhive_plugins.contracts`, a stdlib-only package with no dependency on
 ``beadhive``. This module re-exports the identical objects at the old import path so existing
-consumers (including ``beadhive-pants`` and the other external plugin packages) keep working
+consumers (including ``beadhive-gascity`` and the other external plugin packages) keep working
 unchanged; migrating them onto the new package directly is not required by this move.
 """
 

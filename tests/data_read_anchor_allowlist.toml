@@ -52,7 +52,6 @@ modules = [
     "tests/test_intake_outbox_pacing_github.py",
     "tests/test_integration_template_churn.py",
     "tests/test_modularization_closeout.py",
-    "tests/test_pants_ci.py",
     "tests/test_platform_wheel.py",
     "tests/test_plugin_conformance.py",
     "tests/test_plugin_process_host.py",

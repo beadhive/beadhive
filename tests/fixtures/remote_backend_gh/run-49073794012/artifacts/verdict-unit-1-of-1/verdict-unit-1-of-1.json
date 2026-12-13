@@ -1,0 +1,19 @@
+{
+  "backend": "gh-actions",
+  "bead": "bh-ggzzgt.5",
+  "exit_code": 0,
+  "job_url": null,
+  "junit_expected": false,
+  "key": "unit",
+  "outcome": "pass",
+  "run_attempt": 1,
+  "run_url": "https://github.com/beadhive/beadhive/actions/runs/49073794012",
+  "schema": 1,
+  "sha": "882c18bd41747e82cbe64f7419bf2a13215f5656",
+  "shard": {
+    "count": 1,
+    "index": 1
+  },
+  "tree": "76870cab31a32ac2e7d3aa54de29d7c5ef03eede",
+  "wall_seconds": 9.469
+}

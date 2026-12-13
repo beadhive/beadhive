@@ -1,5 +1,11 @@
 # Repository organization design and implementation-plan review
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 Review date: 2026-09-23 UTC. Repository and live-bead evidence read during this review,
 ending approximately 03:00 UTC. This is advisory review feedback, not a lifecycle approval.
 

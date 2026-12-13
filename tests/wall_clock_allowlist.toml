@@ -632,12 +632,6 @@ kind = "elapsed-assert"
 reason = "generous hang ceiling (a bound far above the expected time, there to name a hang rather than measure speed); not a latency budget"
 
 [[allow]]
-path = "tests/test_pants_cache.py"
-anchor = "test_active_process_blocks_cleanup_and_exact_recovery"
-kind = "sleep"
-reason = "real-time window against a real process, server or Dolt server clock where neither FakeClock nor time-machine reaches; the window is a race-forcing hold, not a sync"
-
-[[allow]]
 path = "tests/test_placement_authority_int.py"
 anchor = "HqServer.start"
 kind = "sleep"

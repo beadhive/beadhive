@@ -166,15 +166,6 @@ def test_architecture_key_owns_the_bootstrap_safe_gate_recipe() -> None:
     assert "architecture-check" not in MODULE.KEY_RECIPES["architecture-contracts"][1]
 
 
-def test_catalog_names_match_pants_tag_slugs() -> None:
-    build_text = "\n".join(path.read_text() for path in ROOT.rglob("BUILD"))
-    # `rust` is native-only: Pants has no Rust support and owns crates/ only as an inert files
-    # target (no attest tag; rust-front-end-python-payload-adr A4), so it has no Pants slug.
-    native_only = {"rust"}
-    for key in MODULE.KEY_RECIPES.keys() - native_only:
-        assert f"attest:{key}" in build_text
-
-
 def test_no_selectorless_key_and_bd_probe_is_scoped_to_integration() -> None:
     justfile = (ROOT / "justfile").read_text()
     assert "always-run" not in MODULE.KEY_RECIPES
@@ -188,19 +179,6 @@ def test_no_selectorless_key_and_bd_probe_is_scoped_to_integration() -> None:
         for key, (_, leaves) in MODULE.KEY_RECIPES.items()
         if key != "integration"
     )
-
-
-def test_root_prose_and_exact_doc_reader_input_have_narrow_owners() -> None:
-    root_build = (ROOT / "BUILD").read_text()
-    tests_build = (ROOT / "tests" / "BUILD").read_text()
-
-    assert 'name="root-build-system"' in root_build
-    assert 'name="root-config"' in root_build
-    assert 'name="root-prose"' in root_build
-    assert 'name="root-guide-doc"' in root_build
-    assert 'tags=["category:docs", "attest:docs"]' in root_build
-    assert '"dependencies": ["//docs:docs-root", "//:root-guide-doc"]' in tests_build
-    assert "//:root-config" not in tests_build
 
 
 def test_justfile_recipes_and_docs_table_must_match_key_recipes() -> None:

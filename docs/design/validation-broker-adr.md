@@ -1,5 +1,11 @@
 # Validation broker ADR — a bh-native broker by default; pueue and HyperQueue as optional adapters
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 **Status:** accepted as the initial direction (operator, 2026-10-13; decision bead `bh-5mdar.6`)
 · **Date:** 2026-09-30 · **Decision bead:** `bh-5mdar.6` · **Supersedes:** nothing ·
 **Amends:** nothing

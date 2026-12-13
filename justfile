@@ -190,6 +190,7 @@ attest-docs:
 attest-unit:
     just lint
     just license-check
+    python3 scripts/check_toolchain_manifest.py
 
 attest-stateful:
     just stateful-native
@@ -197,7 +198,7 @@ attest-stateful:
 # Root tests that compose public workspace-package surfaces plus every compatibility contract.
 # The registry is independent of the retired Pants proven-tests manifest.
 attest-root-composition:
-    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, pants, bd-cli,
+    # Packages selected only by this key (gascity, tracker-github, plugin-sdk, bd-cli,
     # hq-storage, hq-storage-dolt) do not select architecture-contracts or packages;
     # keep the generated module inventory honest here too (pure local check).
     uv run python scripts/render_module_inventory.py --check
@@ -888,10 +889,6 @@ root-composition-native: root-composition-validate
         -m "not integration" \
         $(uv run python scripts/root_composition_tests.py)
 
-# Advisory only: emit a machine-readable impacted-test plan; never runs tests or changes policy.
-test-impact-plan base head="HEAD":
-    uv run python scripts/test_impact_selector.py --base {{quote(base)}} --head {{quote(head)}}
-
 # --- in-repo packages (packages/*, bh-3fcl0.1) ------------------------------------------------
 # Glob-shaped once so adding a package edits no recipe here: `pkg` delegates by directory name
 # and `packages-check` addresses the whole tree.
@@ -906,11 +903,11 @@ pkg name *args:
 # changes far more often than the rest of packages/*, so it gets its own `bd-cli` key/leaf
 # (`bd-cli-check` below) instead of invalidating every other distribution's proof on every
 # touch. Sync, tests, and builds below name only the distributions this key owns. Beads client
-# keeps its existing dedicated leaf in the same key; Pants/root artifacts belong to
+# keeps its existing dedicated leaf in the same key; root artifacts belong to
 # root-composition, and bd-cli remains fully isolated in its own leaf.
 packages-check:
-    uv run ruff check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
-    uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-pants --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
+    uv run ruff check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
+    uv run ruff format --check packages --exclude packages/beadhive-bd-cli --exclude packages/beadhive-hq-storage --exclude packages/beadhive-hq-storage-dolt --exclude packages/beadhive-tracker-github --exclude packages/beadhive-beadlog-xtdb --exclude packages/beadhive-gascity
     ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
         --package beadhive-package-template --package beadhive-core \
         --package beadhive-plugins --package beadhive-plugin-sdk --package beadhive-worktrees \
@@ -955,20 +952,19 @@ hq-storage-check:
     ./scripts/hermetic.sh uv build --package beadhive-hq-storage --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-hq-storage-dolt --no-build-isolation
 
-# Root/package seam ownership. Pants imports the root distribution, and the root wheel vendors
+# Root/package seam ownership. The root wheel vendors
 # five library packages including bd-cli. Keeping those artifact operations on root-composition
 # makes the package and bd-cli keys independent while preserving one full-gate owner.
 root-workspace-check: root-composition-validate
-    uv run ruff check packages/beadhive-pants packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
-    uv run ruff format --check packages/beadhive-pants packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
+    uv run ruff check packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
+    uv run ruff format --check packages/beadhive-tracker-github packages/beadhive-beadlog-xtdb packages/beadhive-gascity
     ./scripts/hermetic.sh uv sync --locked --offline --inexact --no-default-groups \
-        --package beadhive-pants --package beadhive-tracker-github --package beadhive-beadlog-xtdb \
+        --package beadhive-tracker-github --package beadhive-beadlog-xtdb \
         --package beadhive-gascity
     uv run --no-sync python scripts/test-watchdog.py --timeout {{test_timeout_seconds}} -- \
         ./scripts/hermetic.sh uv run --no-sync python scripts/pytest_with_report.py -n ${BH_GRANT_CPUS:-auto} \
-        -m "not pants_profile" packages/beadhive-pants/tests packages/beadhive-tracker-github/tests \
+        packages/beadhive-tracker-github/tests \
         packages/beadhive-beadlog-xtdb/tests packages/beadhive-gascity/tests
-    ./scripts/hermetic.sh uv build --package beadhive-pants --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-tracker-github --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-beadlog-xtdb --no-build-isolation
     ./scripts/hermetic.sh uv build --package beadhive-gascity --no-build-isolation
