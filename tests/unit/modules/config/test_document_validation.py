@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import os
 import subprocess
+import warnings
 
 import pytest
 
@@ -404,11 +406,93 @@ def test_a_failed_empty_settings_validation_is_not_remembered(monkeypatch):
     assert hq_document_validation._EMPTY_VALID == set()
 
 
-@pytest.mark.usefixtures("runtime_test_scope")
-def test_signer_parser_covers_installed_openssh_key_algorithms():
+# Fixed fixture: the algorithms the signer parser is specified to accept. Independent of the
+# host's OpenSSH build, so the parser test cannot drift with the runner image.
+_SPECIFIED_KEY_ALGORITHMS = frozenset(
+    {
+        "ssh-ed25519",
+        "ssh-rsa",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "ssh-ed25519-cert-v01@openssh.com",
+        "ssh-rsa-cert-v01@openssh.com",
+        "sk-ssh-ed25519-cert-v01@openssh.com",
+        "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+        "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+    }
+)
+
+
+def _ssh_string(data: bytes) -> bytes:
+    return len(data).to_bytes(4, "big") + data
+
+
+def _dsa_style_blob() -> str:
+    """A structurally well-formed ssh-dss public key: type, then the p, q, g, y integers."""
+    fields = [b"ssh-dss", b"\x00\x81", b"\x00\x82", b"\x02", b"\x03"]
+    return base64.b64encode(b"".join(_ssh_string(field) for field in fields)).decode("ascii")
+
+
+def test_signer_parser_accepts_the_specified_key_algorithms():
+    # Product decision (bh-sesnwe): the parser is a fail-closed allow-list, so algorithms it
+    # cannot structurally validate (e.g. legacy ssh-dss) stay rejected rather than handled
+    # generically. The test pins the allow-list to a fixed fixture, not to the host's ssh.
+    assert _SPECIFIED_KEY_ALGORITHMS == _KEY_TYPES
+    blob = _dsa_style_blob()
+    # With a leading option the key-type position is evaluated, so the rejection reason is the
+    # allow-list itself. If ssh-dss were admitted the reason would change (or the line pass).
+    with pytest.raises(SignerPolicyError) as excinfo:
+        validate_allowed_signers(f"a cert-authority ssh-dss {blob}\n")
+    assert excinfo.value.code == "invalid_key_type"
+    with pytest.raises(SignerPolicyError) as bare:
+        validate_allowed_signers(f"a ssh-dss {blob}\n")
+    assert bare.value.code == "invalid_options"
+
+
+def _openssh_uncovered_algorithms() -> set[str]:
     result = subprocess.run(
         ["ssh", "-Q", "key"], check=True, capture_output=True, text=True, timeout=10
     )
     supported = set(result.stdout.splitlines())
     assert supported
-    assert supported <= _KEY_TYPES
+    return supported - _KEY_TYPES
+
+
+def _report_uncovered_algorithms(record_property) -> list[str]:
+    """Report-only: surface extras in lane output (property, stdout, warning); never fail."""
+    extras = sorted(_openssh_uncovered_algorithms())
+    if extras:
+        record_property("openssh_key_algorithms_outside_parser", ",".join(extras))
+        message = "installed OpenSSH lists key algorithms outside the signer parser: " + ", ".join(
+            extras
+        )
+        print(f"toolchain-conformance report-only: {message}")
+        warnings.warn(message, UserWarning, stacklevel=2)
+    return extras
+
+
+@pytest.mark.usefixtures("runtime_test_scope")
+def test_toolchain_conformance_installed_openssh_key_algorithms_are_reported(record_property):
+    """Toolchain conformance, report-only: surfaces `ssh -Q key` algorithms the parser rejects."""
+    _report_uncovered_algorithms(record_property)
+
+
+@pytest.mark.usefixtures("runtime_test_scope")
+def test_toolchain_conformance_reports_extras_from_a_stubbed_ssh(tmp_path, monkeypatch):
+    stub = tmp_path / "bin" / "ssh"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\nprintf '%s\\n' ssh-ed25519 ssh-dss ssh-dss-cert-v01@openssh.com\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+    recorded: dict[str, str] = {}
+
+    with pytest.warns(UserWarning, match="ssh-dss"):
+        extras = _report_uncovered_algorithms(lambda key, value: recorded.update({key: value}))
+
+    assert extras == ["ssh-dss", "ssh-dss-cert-v01@openssh.com"]
+    assert recorded == {"openssh_key_algorithms_outside_parser": ",".join(extras)}
