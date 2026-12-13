@@ -9616,3 +9616,63 @@ def test_keys_model_merge_main_profile_wins_onto_main(hive, fakebd, tmp_path, ca
     out = capsys.readouterr().out
     assert "alpha: not required by merge" in out
     assert "beta: " in out and "beta: not required" not in out
+
+
+# ---- advisory remote-run records (bh-euyxw3) ------------------------------------------------
+
+_ADVISORY_RUN_URL = "https://github.com/example/example/actions/runs/1"
+
+
+def _red_advisory(hive, rev, key="stateful"):
+    """Store a RED advisory remote-run record (bh-euyxw3) for ``rev``'s tree."""
+    tree = _git("rev-parse", f"{rev}^{{tree}}", cwd=hive.main).stdout.strip()
+    report = hive.root / f"advisory-{key}.xml"
+    report.write_text(
+        '<testsuite><testcase name="a"><failure message="boom"/></testcase></testsuite>'
+    )
+    verdict = {
+        "schema": 1,
+        "tree": tree,
+        "key": key,
+        "backend": "gh-actions",
+        "run_url": _ADVISORY_RUN_URL,
+        "wall_seconds": 1.0,
+        "outcome": "fail",
+        "exit_code": 1,
+    }
+    validation_records.ingest_advisory(hive.main, verdict, [report])
+
+
+def test_show_warns_about_a_red_advisory_record_and_still_exits_zero(hive, fakebd, capsys):
+    """bh-euyxw3: a red remote run is one warning line naming the key and run URL, no refusal."""
+    fakebd.seed("mr-1", title="t")
+    work.claim(bead="mr-1", as_="", hive="myrepo")
+    _commit(_wt_of(hive, "mr-1"), "feat: the change")
+    _red_advisory(hive, "wt/bead/issue/mr-1")
+    capsys.readouterr()
+
+    work.show(bead="mr-1", view=["log"], json_out=False, hive="myrepo")
+
+    out = capsys.readouterr().out
+    [line] = [row for row in out.splitlines() if "advisory" in row]
+    assert line.startswith("⚠ advisory stateful: FAIL")
+    assert _ADVISORY_RUN_URL in line
+
+
+def test_finish_preflight_warns_about_a_red_advisory_record_and_still_lands(hive, fakebd, capsys):
+    """bh-euyxw3: advisory remote runs are a preflight warning line, never a finish refusal."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.beads["mr-1"]["issue_type"] = "epic"
+    _red_advisory(hive, "wt/bead/epic/mr-1", key="unit")
+    capsys.readouterr()
+
+    work.finish(epic="mr-1", hive="myrepo")
+
+    err = capsys.readouterr().err
+    [line] = [row for row in err.splitlines() if "advisory" in row]
+    assert line.startswith("⚠ advisory unit: FAIL") and _ADVISORY_RUN_URL in line
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+    assert (
+        _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip()
+        == "chore(merge): molecule mr-1"
+    )
