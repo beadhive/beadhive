@@ -29,6 +29,7 @@ from harness import remote_backend_conformance as kit
 pytestmark = pytest.mark.reads_repo(
     paths=[
         "docs/schemas/remote-validation-request-v1.schema.json",
+        "docs/schemas/remote-validation-collect-v1.schema.json",
         "docs/schemas/advisory-verdict-v1.schema.json",
         "src/beadhive/modules/work/**",
         "src/beadhive/schemas/contracts/v*/artifacts/config-v1.schema.json",
