@@ -3,6 +3,11 @@
 Real git and the real validation records for the shared-checkout run (the verdict a key records
 must be exactly the one a sequential run records); the broker is the package's in-memory fake
 and every setup command goes through a fake :data:`SetupRunner`, so nothing here runs ``uv``.
+
+The key environment (bh-6lzzdj): the key runner adds only the grant, and the isolation port's
+allow-list decides what crosses the fence. The last section proves that on both engines with
+planted dummy credentials, through the real front door, and pins the ``gate`` allow-list as a
+superset of what a local-engine key received before the allow-list moved.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from scripts import isolation
 
 from beadhive import host, validation_admission, validation_ledger, worktree, worktree_verify
 from beadhive.validation_broker_engine import ENGINE_ENV
@@ -23,6 +29,13 @@ from beadhive.validation_key_runner import CheckoutKeyRunner, key_environ
 from beadhive.validation_side_by_side import GroupKey
 from beadhive_validation_broker import Capacity, Grant, InMemoryBroker, Reservation
 from beadhive_validation_broker.contract import ManualClock
+from harness.isolation_probe import (
+    ADAPTERS,
+    ISOLATE,
+    require,
+    run_probe,
+    without_git_redirects,
+)
 
 GENEROUS = 10.0
 _CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -119,7 +132,8 @@ def test_a_shared_checkout_key_records_exactly_the_verdict_a_sequential_run_does
     assert not list(parent.glob(f"{worktree.VERIFY_LEAF_PREFIX}*"))
 
 
-def _spawned_env(hive, monkeypatch, cfg) -> dict:
+def _spawned_env(hive, monkeypatch, cfg, **kwargs) -> dict:
+    """The environment ``clean_checkout`` hands the validation command (its ``run`` is faked)."""
     seen = []
 
     class _Done:
@@ -130,7 +144,8 @@ def _spawned_env(hive, monkeypatch, cfg) -> dict:
         return _Done()
 
     monkeypatch.setattr(worktree, "run", fake_run)
-    assert worktree.clean_checkout(hive.entry, "main", "just check-all-native", cfg=cfg) == 0
+    cmd = "just check-all-native"
+    assert worktree.clean_checkout(hive.entry, "main", cmd, cfg=cfg, **kwargs) == 0
     (validation,) = [kw for cmd, kw in seen if cmd[:1] != ["git"]]
     return validation["env"]
 
@@ -272,7 +287,8 @@ def test_keys_share_one_checkout_in_the_granted_root_after_one_setup_job(
         assert env["BH_GRANT_CPUS"] == "2" and env["BH_GRANT_ROOT"] == str(root)
         assert Path(env["TMPDIR"]).resolve().is_relative_to(root.resolve())
         assert env["NO_COLOR"] == "1" and env["OTEL_SDK_DISABLED"] == "true"
-        assert "VIRTUAL_ENV" not in env
+        # The key runner no longer filters (bh-6lzzdj): the fence's allow-list drops it.
+        assert env["VIRTUAL_ENV"] == str(tmp_path / "leaked-venv")
     assert not checkout.exists()  # removed when the group finished
     assert warnings == []
 
@@ -336,9 +352,57 @@ def test_configured_setup_commands_replace_the_default(hive, tmp_path, monkeypat
     assert ran == ["mise trust", "uv sync"]
 
 
-def test_a_key_sees_the_parents_bh_git_and_ssh_settings_but_only_its_own_grant(
+# ---- the fence is the env boundary on both engines (bh-6lzzdj) -------------------------------
+
+# Planted dummies only, never a real credential. Two names outside the allow-list (one shaped like
+# a cloud credential) and allow-listed names that must still cross the fence.
+PLANTED_DUMMY = "ISOLATE_PLANTED_DUMMY_TOKEN"
+PLANTED_CREDENTIAL_SHAPED = "AWS_SECRET_ACCESS_KEY"
+DUMMY_VALUE = "dummy-not-a-secret"
+PLANTED_ALLOWED = {
+    "BH_ISOLATE_PLANTED_ALLOWED": DUMMY_VALUE,
+    "BH_DOLT_SLOTS": "12",
+    "GIT_AUTHOR_NAME": "isolation-test",
+    "GIT_AUTHOR_EMAIL": "isolation-test@test.invalid",
+    "SSH_AUTH_SOCK": "/nonexistent/agent.sock",
+}
+
+# What a key's environment could hold under the local engine before bh-6lzzdj: the old
+# validation_reservations allow-list (ENV_ALLOW_NAMES / ENV_ALLOW_PREFIXES), the old key_environ
+# passthrough (BH_*, GIT_*, ssh-agent) and its NO_COLOR / OTEL_SDK_DISABLED, and what the justfile
+# sets between that environment and the fence (an exported PYTEST_XDIST_AUTO_NUM_WORKERS, the
+# oracle recipes' PYTHONPATH). Frozen here on purpose: the gate profile may grow, never shrink
+# below this without a decision recorded in its unset_env.
+LOCAL_ENGINE_NAMES_BEFORE = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "TERM",
+    "TZ",
+    "TMPDIR",
+    "CI",
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "NO_COLOR",
+    "OTEL_SDK_DISABLED",
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "PYTHONPATH",
+)
+LOCAL_ENGINE_PREFIXES_BEFORE = ("LC_", "UV_", "XDG_", "BH_TEST_", "BH_HERMETIC", "BH_", "GIT_")
+# Deliberately removed although the old policy passed them: the caller's fail-fast opt-in
+# (bh-c23lc) and uv's publish credentials (no fenced lane publishes).
+DELIBERATELY_UNSET = {"BH_VALIDATION_FAIL_FAST", "UV_PUBLISH_PASSWORD", "UV_PUBLISH_TOKEN"}
+
+
+def test_a_key_gets_the_parents_environment_with_only_its_own_grant(
     monkeypatch,
 ) -> None:
+    """``key_environ`` adds the grant and nothing else filters here: a planted dummy outside the
+    fence's allow-list still reaches the key's (unfenced) recipe shell, exactly as on the slots
+    path, and the fence drops it (the tests below). A second allow-list here would drift."""
     monkeypatch.setenv("BH_DOLT_SLOTS", "12")
     monkeypatch.setenv("BH_TEST_TIMEOUT_SECONDS", "2400")
     monkeypatch.setenv("GIT_WORKSPACE", "/srv/ws")
@@ -348,7 +412,7 @@ def test_a_key_sees_the_parents_bh_git_and_ssh_settings_but_only_its_own_grant(
     monkeypatch.setenv("BH_VALIDATION_LEASE", "stale-lease")
     monkeypatch.setenv(ENGINE_ENV, "local")
     monkeypatch.setenv("VIRTUAL_ENV", "/leaked/venv")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "nope")
+    monkeypatch.setenv(PLANTED_DUMMY, DUMMY_VALUE)
 
     env = key_environ(_grant(cpus=3))
 
@@ -357,4 +421,80 @@ def test_a_key_sees_the_parents_bh_git_and_ssh_settings_but_only_its_own_grant(
     assert env["BH_GRANT_CPUS"] == "3" and env["BH_GRANT_DOLT_SERVERS"] == "2"
     assert env["BH_VALIDATION_LEASE"] == "lease-1"
     assert ENGINE_ENV not in env  # keys never choose an engine
-    assert "VIRTUAL_ENV" not in env and "AWS_SECRET_ACCESS_KEY" not in env
+    assert env["VIRTUAL_ENV"] == "/leaked/venv" and env[PLANTED_DUMMY] == DUMMY_VALUE
+
+
+def _gate_profile() -> isolation.IsolationProfile:
+    return isolation.load_profiles(ISOLATE.parent / "isolation-profiles.toml")["gate"]
+
+
+@pytest.mark.reads_repo(paths=["scripts/isolation-profiles.toml"])
+def test_the_fence_allow_list_covers_what_a_local_engine_key_used_to_get() -> None:
+    """The drift guard. The allow-list has one home, the gate profile; no lane may lose a variable
+    it received before the allow-list moved there (a dropped one would only fail at molecule
+    finish, where the stateful and demo lanes run)."""
+    gate = _gate_profile()
+    sample = {name: "x" for name in LOCAL_ENGINE_NAMES_BEFORE}
+    sample.update({f"{prefix}SAMPLE": "x" for prefix in LOCAL_ENGINE_PREFIXES_BEFORE})
+
+    passed = isolation.apply_env_policy(gate, sample)
+
+    assert sorted(set(sample) - set(passed)) == []
+    assert set(gate.unset_env) == DELIBERATELY_UNSET
+
+
+def _local_engine_key_env(hive, tmp_path, monkeypatch) -> dict:
+    """The environment the local engine hands one key: ``run_group`` builds it (on a rooted grant,
+    with the run directory's overlay) and ``clean_checkout(shared=...)`` launches the command."""
+    root = tmp_path / "root"
+    root.mkdir()
+    fake = _RecordingWorktree()
+    runner = CheckoutKeyRunner(fake, hive.entry, "main", setup_runner=lambda *_a: 0, cfg=hive.cfg)
+    _run_group(runner, _keys("a"), _RootedBroker(str(root)))
+    ((_entry, _ref, _cmd, kwargs),) = fake.calls
+    shared_dir = tmp_path / "shared"
+    _git("worktree", "add", "--detach", str(shared_dir), "main", cwd=hive.repo)
+    shared = worktree_verify.SharedCheckout(shared_dir, kwargs["shared"].env)
+    return _spawned_env(hive, monkeypatch, hive.cfg, shared=shared)
+
+
+@pytest.mark.reads_repo(paths=["**"])
+@pytest.mark.reads_host(kinds=["proc", "other"])
+@pytest.mark.parametrize("adapter_name", ["hermetic.sh-bwrap", "isolate-none"])
+@pytest.mark.parametrize("engine", ["slots", "local"])
+def test_a_planted_dummy_credential_never_crosses_the_fence_on_either_engine(
+    hive, tmp_path, monkeypatch, engine, adapter_name
+) -> None:
+    """Acceptance rows 1 and 2. The planted names reach the key's recipe shell on both engines
+    (so the plant is real) and none of them reaches the command the fence runs; the allow-listed
+    bh, git identity and ssh-agent names do. The fenced command is the kit's probe, which reports
+    variable NAMES only; it writes nothing. ``hermetic.sh`` is what the lane recipes call (the
+    default selection: bwrap here), ``isolate-none`` is the unfenced adapter."""
+    adapter = ADAPTERS[adapter_name]
+    require(adapter, "G17")
+    monkeypatch.setenv(PLANTED_DUMMY, DUMMY_VALUE)
+    monkeypatch.setenv(PLANTED_CREDENTIAL_SHAPED, DUMMY_VALUE)
+    for name, value in PLANTED_ALLOWED.items():
+        monkeypatch.setenv(name, value)
+    if engine == "slots":
+        key_env = _spawned_env(hive, monkeypatch, hive.cfg)
+    else:
+        key_env = _local_engine_key_env(hive, tmp_path, monkeypatch)
+    assert key_env[PLANTED_DUMMY] == DUMMY_VALUE, "the plant did not reach the key"
+    assert key_env[PLANTED_CREDENTIAL_SHAPED] == DUMMY_VALUE
+    tmpdir = tmp_path / "caller-tmp"
+    tmpdir.mkdir()
+    env = adapter.fenced_env(without_git_redirects({**key_env, "TMPDIR": str(tmpdir)}))
+
+    run = run_probe(adapter, "facts", env=env, cwd=tmp_path)
+
+    assert run.returncode == 0, run.stderr
+    names = set(run.facts["env_names"])
+    assert PLANTED_DUMMY not in names and PLANTED_CREDENTIAL_SHAPED not in names
+    assert set(PLANTED_ALLOWED) <= names, (
+        f"allow-listed names were dropped: {set(PLANTED_ALLOWED) - names}"
+    )
+    assert {"NO_COLOR", "OTEL_SDK_DISABLED"} <= names
+    if engine == "local":
+        assert {"BH_GRANT_CPUS", "BH_VALIDATION_LEASE"} <= names, "the grant must reach the lane"
+    assert DUMMY_VALUE not in run.stdout + run.stderr
