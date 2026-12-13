@@ -3,10 +3,10 @@
 > **Deprecated.** Pants is being retired; see the
 > [Retire Pants ADR](design/retire-pants-adr.md). Native validation is the supported path.
 
-Pants remains an explicit, supported build graph profile. The canonical `uv.lock` and
-`just check-pants` / `just check-all-pants` commands remain available when the hive's primary
-profile is native. Qualified selective routes are described below; uncertain changes fall back
-to the full gate. See [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md) for switching and recovery.
+Pants modules remain importable, but the justfile Pants recipes (`check-pants`, `check-all-pants`,
+`pants-*`, `_pants`) were removed (bh-4aol6w); validation is native only. The sections below
+describe the retained impact backend and historical routes; uncertain changes fall back to the
+full gate. See [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md) for switching and recovery.
 
 ## Plugin commands and compatibility shims
 
@@ -156,9 +156,9 @@ capacity policy, and cross-worktree cache reuse are kept outside BUILD ownership
 ## Selective routes
 
 The first production-qualified closure is deliberately narrow:
-`tests/unit/modules/config/test_resolution.py` and its matching resolution implementation. Use
-`just pants-test-leaf <path>`, `just pants-test-changed <git-base>`, or
-`just pants-test-dependents <source-path>`. Each emits a JSON receipt with the selector reason,
+`tests/unit/modules/config/test_resolution.py` and its matching resolution implementation. The
+former `just pants-test-leaf`, `pants-test-changed` and `pants-test-dependents` recipes were
+removed (bh-4aol6w); the route launcher still emits a JSON receipt with the selector reason,
 targets and transitive dependents, invalidation cause, execution/avoidance/cache counts, fallback
 reason, and edit-to-result latency.
 
@@ -171,8 +171,9 @@ The release `just attest` gate remains native until the later activation beads c
 required Pants build and test evidence without weakening the authoritative full gate.
 
 Shadow/oracle qualification and current route/fallback volume are recorded in
-`docs/PANTS-SHADOW-QUALIFICATION.md`; `just pants-shadow-check` fails closed when its inputs or
-same-tree oracle evidence are stale, incomplete, incompatible, or contain a correctness escape.
+`docs/PANTS-SHADOW-QUALIFICATION.md`; the former `just pants-shadow-check` recipe (removed,
+bh-4aol6w) failed closed when its inputs or same-tree oracle evidence were stale, incomplete,
+incompatible, or contained a correctness escape.
 
 The qualified routes are active by default. Set `BH_PANTS_ROUTING=0` to send even the qualified
 resolution route through native/full validation; no uv, pytest, or native Just repair is needed.
@@ -184,8 +185,7 @@ with `mise install scie-pants`, the official launcher, or the `PANTS_BIN` remedy
 integration remain deferred: this development pin does not modify `flake.nix` or deployment
 manifests.
 
-`just pants-attest` verifies the 2.32.1 pin, experimental uv whole-lock resolve, coherent pytest
-resolve, disabled remote cache, lock metadata, current shadow evidence, the `bh` PEX package, and
-the qualified 58-test Pants closure. `just check-all` depends on that evidence and then retains all
-native phases. Consequently `just attest` cannot stamp an exact tree green without both Pants
-build correctness and the authoritative native suite.
+The removed `just pants-attest` recipe verified the 2.32.1 pin, experimental uv whole-lock
+resolve, coherent pytest resolve, disabled remote cache, lock metadata, current shadow evidence,
+the `bh` PEX package, and the qualified 58-test Pants closure. It is no longer part of
+`just check-all` or `just attest`; the native suite is the sole authority.
