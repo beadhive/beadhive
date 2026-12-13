@@ -1,0 +1,112 @@
+# THROWAWAY spike workflow (bh-q442v). It lives here, under docs/spikes/artifacts/, and is copied
+# to .github/workflows/ ONLY on the scratch branch spike/gha-probe. It must never land on main.
+#
+# Question: can a free GitHub-hosted runner run every attest key (the partition of
+# `just check-all-native`) with local coverage, inside scripts/hermetic.sh's bwrap fence?
+# Results are ADVISORY. No repo secrets; the default token is read-only and is not persisted
+# into the checkout.
+name: gha-probe (bh-q442v spike, throwaway)
+
+on:
+  push:
+    branches: [spike/gha-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  fence:
+    # Which mechanism, if any, lets bwrap create the user namespace hermetic.sh needs.
+    name: fence ${{ matrix.os }} ${{ matrix.mechanism }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        mechanism: [none, sysctl, apparmor]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: probe the fence
+        run: docs/spikes/artifacts/bh-q442v/fence.py ${{ matrix.mechanism }}
+
+  key:
+    name: attest-${{ matrix.key }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        key:
+          - docs
+          - unit
+          - stateful
+          - root-composition
+          - integration
+          - architecture-contracts
+          - architecture-contracts-residual
+          - packages
+          - bd-cli
+          - hq-storage
+          - rust
+          - demos
+        include:
+          - {os: ubuntu-24.04-arm, key: unit}
+          - {os: ubuntu-24.04-arm, key: integration}
+    env:
+      # The watchdog limit only; the job's own limit is timeout-minutes above.
+      BH_TEST_TIMEOUT_SECONDS: "10800"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: host facts
+        run: |
+          echo "nproc=$(nproc)"
+          grep -m1 'model name' /proc/cpuinfo || lscpu | grep -m1 'Model name' || true
+          free -m
+          df -h / "$RUNNER_TEMP"
+          findmnt -no FSTYPE,SIZE /tmp || true
+      - name: install pinned toolchain
+        run: docs/spikes/artifacts/bh-q442v/install_toolchain.py ${{ matrix.key == 'rust' && '--rust' || '' }}
+      - name: pin git to the factory's version (oracle corpus parity)
+        run: docs/spikes/artifacts/bh-q442v/pin_git.py
+      - name: uv sync (venv + offline cache for the --offline package legs)
+        run: |
+          # Pin ONE uv cache for the job. Without it, scripts/hermetic.sh's cache-locality step
+          # picks the managed durable cache (~/.cache/beadhive/frameworks/uv: same device as .venv
+          # on a runner), which is empty on a fresh host, so the fenced `--offline` syncs miss.
+          export UV_CACHE_DIR="$HOME/.cache/uv"
+          echo "UV_CACHE_DIR=$UV_CACHE_DIR" >>"$GITHUB_ENV"
+          uv sync --locked
+          # The package legs sync with --offline, so the cache must already hold every wheel AND
+          # every build requirement they resolve. packages/_template is outside --all-packages,
+          # and building it resolves hatchling from the index, so warm it explicitly.
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warm-venv"
+          uv sync --locked --all-packages --all-groups -q
+          uv sync --locked --inexact --no-default-groups --package beadhive-package-template -q
+          unset UV_PROJECT_ENVIRONMENT
+          uv run python --version
+          du -sh "$(uv cache dir)" .venv
+      - name: enable the fence
+        run: |
+          docs/spikes/artifacts/bh-q442v/fence.py sysctl
+          echo "BH_GRANT_CPUS=$(nproc)" >>"$GITHUB_ENV"
+      - name: run attest-${{ matrix.key }}
+        run: docs/spikes/artifacts/bh-q442v/run_key.py ${{ matrix.key }}
+      - name: disk and memory after
+        if: always()
+        run: |
+          free -m
+          df -h / "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: probe-${{ matrix.key }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/bh-q442v/
+          if-no-files-found: warn
+          retention-days: 14
