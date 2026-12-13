@@ -16,6 +16,7 @@ mod bd;
 mod config_get;
 mod config_set;
 mod config_unset;
+mod config_write;
 mod hive_context;
 mod work_brief;
 mod work_issue;

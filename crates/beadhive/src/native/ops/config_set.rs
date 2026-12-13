@@ -1,14 +1,26 @@
-//! `config.set`: `bh config set`. NOT PORTED YET: bh-ijbztw ports it by replacing this
-//! file's body.
+//! `config.set`: `bh config set <key> <value> [--json] [--scope fleet|host]` (bh-ijbztw).
 //!
-//! Until then the handler delegates every invocation. It is unreachable while
-//! `config.set` is not in the native-ownership table (`tests/oracle/native-owned.json`),
-//! because the argv is not recognised before the table lists the operation.
+//! The host document is edited natively when that is provable; everything else (the fleet
+//! scope, a fleet-owned `hives.<id>` key, a value or a document shape the editor does not
+//! write exactly as Python does) delegates before anything is printed or written. The
+//! rules and the proof are in [`super::config_write`].
 
+use super::config_write::{self, Request};
 use crate::native::argv::Invocation;
 use crate::native::{Context, Handled};
 
-/// Delegates: `config.set` has no native port yet (bh-ijbztw).
-pub(crate) fn handle(_invocation: &Invocation, _ctx: &Context) -> Handled {
-    Handled::Delegate("not ported yet (bh-ijbztw)")
+/// Answers `bh config set`, or delegates.
+pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
+    let (Some(key), Some(raw)) = (invocation.text("key"), invocation.text("value")) else {
+        return Handled::Delegate("a missing key or value");
+    };
+    config_write::run(
+        &Request::Set {
+            key,
+            raw,
+            as_json: invocation.flag("as_json"),
+            scope: invocation.text("scope").unwrap_or_default(),
+        },
+        ctx,
+    )
 }
