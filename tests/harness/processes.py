@@ -5,15 +5,22 @@ multithreaded worker and forces process tests to use importable top-level target
 serializable inputs.  A test that truly needs POSIX fork semantics must call
 ``isolated_fork_context`` and run outside xdist; the normal gate has a separate serial phase for
 that reviewed marker.
+
+``wait_for_signal`` is the parent side of a cross-process handshake: it returns when a child
+signals on a pipe or when a watched child exits first, so the outcome is decided by the child and
+never by a wall-clock deadline racing a slow spawn on a loaded host.
 """
 
 from __future__ import annotations
 
 import multiprocessing
+import multiprocessing.connection
 import os
 import sys
 import threading
+from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
+from multiprocessing.process import BaseProcess
 
 
 class UnsafeProcessStart(RuntimeError):
@@ -34,3 +41,22 @@ def isolated_fork_context() -> BaseContext:
     if sys.platform not in {"darwin", "linux"}:
         raise UnsafeProcessStart(f"fork-isolated tests are unsupported on {sys.platform}")
     return multiprocessing.get_context("fork")
+
+
+def wait_for_signal(signal: Connection, *processes: BaseProcess) -> bool:
+    """Block until a message arrives on *signal* or one of *processes* exits; True iff signalled.
+
+    Both releases are definite events, so there is no deadline to race: a child that is slow to
+    start is simply waited for, and a child that dies before signalling makes this return False
+    at once (fail closed).  A message that arrived before its sender exited still counts.  A
+    child that neither signals nor exits is a real hang, left to the suite's pytest-timeout
+    backstop and the gate watchdog.  The message is consumed so the pipe can be reused.
+    """
+    ready = multiprocessing.connection.wait([signal, *(p.sentinel for p in processes)])
+    if signal not in ready and not signal.poll():
+        return False
+    try:
+        signal.recv()
+    except EOFError:
+        return False
+    return True
