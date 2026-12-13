@@ -67,7 +67,6 @@ pub(crate) struct Finished {
 #[derive(Debug)]
 pub(crate) struct Context {
     pub(crate) env: Env,
-    #[allow(dead_code)] // the first reader is a sibling port (hive.context, worktree.path)
     pub(crate) cwd: PathBuf,
 }
 
