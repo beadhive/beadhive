@@ -32,6 +32,7 @@ use std::process::ExitCode;
 pub(crate) mod argv;
 pub mod capture;
 pub mod config;
+pub mod counter;
 mod env;
 mod ops;
 pub mod overlay;
@@ -120,9 +121,20 @@ pub(crate) fn decide(args: &[OsString], ctx: &Context) -> Handled {
 pub(crate) fn run(args: &[OsString]) -> Option<ExitCode> {
     let env = Env::capture();
     // A working directory that cannot be read is something only Python should report.
-    let cwd = std::env::current_dir().ok()?;
+    let Ok(cwd) = std::env::current_dir() else {
+        counter::record(
+            &env,
+            args,
+            &Handled::Delegate("an unreadable working directory"),
+        );
+        return None;
+    };
     let ctx = Context { env, cwd };
-    match decide(args, &ctx) {
+    let decided = decide(args, &ctx);
+    // The fallback counter (opt-in; a lookup in `ctx.env` while off). It records before
+    // anything is printed and can never change what is.
+    counter::record(&ctx.env, args, &decided);
+    match decided {
         Handled::Delegate(_) => None,
         Handled::Done(finished) => {
             // Python writes as it goes and ignores nothing it is told to print; a stream
