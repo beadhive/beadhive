@@ -22,9 +22,11 @@ pub(crate) struct Env {
 /// them, or consumes them at startup), the path overrides the native config loader
 /// implements itself, and variables shown not to change the output or the effects of a
 /// read-only command. Anything else named `BH_*` delegates.
-const ALLOWED_BH_VARS: [&str; 14] = [
+const ALLOWED_BH_VARS: [&str; 15] = [
     // The shim's own (src/lib.rs, src/guard.rs, src/process.rs, src/uv.rs).
     "BH_NATIVE",
+    // The fallback counter's opt-in (src/native/counter.rs): read by the shim only.
+    "BH_NATIVE_COUNTER",
     "BH_SHIM_ARGV0",
     "BH_SHIM_EXEC_PID",
     "BH_SHIM_SPAWN",
