@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -1217,7 +1218,9 @@ def _refuse_junit_doctype(data: bytes, name: str) -> None:
     parser.ExternalEntityRefHandler = refuse
     try:
         parser.Parse(data, True)
-    except expat.ExpatError as exc:
+    except (expat.ExpatError, ValueError, LookupError) as exc:
+        # ValueError: a multi-byte declared encoding expat cannot decode (UTF-7);
+        # LookupError: an encoding name Python does not know.
         raise AdvisoryInputError(f"JUnit report {name} is not XML: {exc}") from None
 
 
@@ -1277,8 +1280,10 @@ def ingest_advisory(
 
     ``verdict`` is the parsed verdict JSON object, or a path to the JSON file.  The record is
     written to ``validation/advisory/<tree>/<key>.shard-<i>-of-<n>.json``; a re-ingest of the
-    same tree/key/shard replaces it.  Raises :class:`AdvisoryInputError` on malformed input and
-    ``OSError`` when the hive has no git-private root -- in neither case is anything written.
+    same tree/key/shard replaces it, and the records of the same tree and key under a different
+    shard count (an earlier run split differently) are removed, so they stop warning.  Raises
+    :class:`AdvisoryInputError` on malformed input and ``OSError`` when the hive has no
+    git-private root -- in neither case is anything written.
     """
     if isinstance(verdict, str | Path):
         try:
@@ -1289,8 +1294,33 @@ def ingest_advisory(
     directory = _advisory_dir(hive, create=True)
     if directory is None:
         raise OSError(f"no git-private root for {hive}; advisory record not stored")
-    _atomic_json(directory / record["tree"] / _advisory_file(record), record)
+    folder = directory / record["tree"]
+    _atomic_json(folder / _advisory_file(record), record)
+    _drop_other_shard_counts(folder, record["key"], record["shard"]["count"])
     return record
+
+
+def _drop_other_shard_counts(folder: Path, key: str, count: int) -> None:
+    """Remove ``key``'s records in ``folder`` split into other than ``count`` shards.
+
+    The newest split wins as soon as its FIRST shard is ingested: a partial newer split (some
+    shards not ingested yet, or never uploaded) therefore hides an older split's red shard for
+    this tree and key.  That is by design -- the older split is stale -- but it means the stored
+    records alone never prove a key green: the caller must apply the request's
+    ``remote_backend.missing_shards`` and treat any missing shard as not validated.
+    """
+    for path in folder.glob("*.json"):
+        match = _ADVISORY_FILE.fullmatch(path.name)
+        if match is None or match["key"] != key or int(match["count"]) == count:
+            continue
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+
+
+#: ``<key>.shard-<i>-of-<n>.json``; the key is everything before the LAST ``.shard-``.
+_ADVISORY_FILE = re.compile(r"(?P<key>.+)\.shard-(?P<index>[0-9]+)-of-(?P<count>[0-9]+)\.json")
 
 
 def is_advisory_record(value: object) -> bool:

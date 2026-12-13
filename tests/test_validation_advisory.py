@@ -314,12 +314,53 @@ def test_malformed_verdicts_are_rejected_and_nothing_is_recorded(repo, tmp_path,
         UTF16_ENTITY,
         UTF16_EXTERNAL_ENTITY,
         '<testsuite><testcase name="a"/>'.encode("utf-16"),
+        # expat cannot decode a multi-byte declared encoding (ValueError) and Python does not
+        # know an invented one (LookupError): both must be refusals, not crashes.
+        '<?xml version="1.0" encoding="UTF-7"?><testsuite><testcase name="a"/></testsuite>'.encode(
+            "utf-7"
+        ),
+        b'<?xml version="1.0" encoding="x-planted-unknown"?><testsuite/>',
     ],
 )
 def test_malformed_junit_is_rejected_and_nothing_is_recorded(repo, tmp_path, text):
     with pytest.raises(validation_records.AdvisoryInputError):
         validation_records.ingest_advisory(repo, _verdict(), [_junit(tmp_path, "r.xml", text)])
     assert validation_records.advisory_records(repo) == []
+
+
+def test_a_new_shard_count_retires_the_old_split_of_the_same_tree_and_key(repo, tmp_path):
+    passing = _junit(tmp_path, "p.xml", PASSING)
+    failing = _junit(tmp_path, "f.xml", FAILING)
+    for index in (1, 2):  # an earlier run split stateful in two; shard 2 failed
+        validation_records.ingest_advisory(
+            repo,
+            _verdict(
+                shard={"index": index, "count": 2},
+                outcome="pass" if index == 1 else "fail",
+                exit_code=0 if index == 1 else 1,
+            ),
+            [passing if index == 1 else failing],
+        )
+    validation_records.ingest_advisory(repo, _verdict(key="docs", junit_expected=False), [])
+    validation_records.ingest_advisory(
+        repo, _verdict(tree="b" * 40, shard={"index": 1, "count": 2}), [passing]
+    )
+    assert validation_records.advisory_warning_lines(
+        validation_records.advisory_records(repo, tree=TREE)
+    )
+
+    for index in (1, 2, 3, 4):  # re-run with four shards, all green
+        validation_records.ingest_advisory(
+            repo, _verdict(shard={"index": index, "count": 4}), [passing]
+        )
+
+    stored = validation_records.advisory_records(repo, tree=TREE)
+    assert [(r["key"], r["shard"]["count"]) for r in stored] == [("docs", 1)] + [
+        ("stateful", 4)
+    ] * 4
+    assert validation_records.advisory_warning_lines(stored) == []
+    # Another tree, and another key of this tree, keep their records.
+    assert len(validation_records.advisory_records(repo, tree="b" * 40)) == 1
 
 
 def test_missing_report_and_unreadable_verdict_file_are_rejected(repo, tmp_path):
