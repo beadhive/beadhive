@@ -1,5 +1,11 @@
 # ADR: The bead tracker adapter port and the GitHub adapter transport
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 - **Status:** Accepted (verdict **GO**), effective when `bh-x6f9l` merges
 - **Date:** 2026-10-24
 - **Decision owner:** Beadhive maintainers
