@@ -14,7 +14,16 @@ import json
 
 import typer
 
-from . import bd, selective_validation, work_group, work_logic, worktree
+from . import (
+    bd,
+    registry,
+    selective_validation,
+    validation_ledger,
+    validation_records,
+    work_group,
+    work_logic,
+    worktree,
+)
 from .config_consumer_ports import work_settings as config
 from .work_logic import flag_rows
 
@@ -120,6 +129,24 @@ def _render_gates(bead, main):
         typer.echo(f"  {glyph} {r['kind']} gate {r['id']}: {r['reason']}")
 
 
+def advisory_warnings(entry, rev: str) -> list[str]:
+    """Warning lines for non-green advisory remote runs of ``rev``'s exact tree.
+
+    Advisory records never satisfy or refuse a gate (bh-euyxw3), so this only ever informs: any
+    failure to read them is an empty list, never an error.  Only the exact tree counts, so a red
+    run of an earlier revision never warns about the current one.  ``bh work show`` and finish's
+    preflight print these lines; bh-798z69 extends the surface with per-key listings.
+    """
+    try:
+        tree = validation_ledger.tree_of(entry, rev) if rev else ""
+        if not tree:
+            return []
+        records = validation_records.advisory_records(registry.hive_dir(entry), tree=tree)
+        return validation_records.advisory_warning_lines(records)
+    except Exception:  # noqa: BLE001 — advisory evidence is informational, never a failure
+        return []
+
+
 def _render_history_policy(policy: dict | None) -> None:
     if not policy:
         return
@@ -221,6 +248,8 @@ def show(
             )
             _render_view(v, rows, base, limit, entry, branch)
     _render_gates(bead, main)  # gates exist independent of local history — render either way
+    for line in advisory_warnings(entry, branch):
+        typer.echo(line)
 
 
 def _legacy_review(

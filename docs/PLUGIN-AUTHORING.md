@@ -55,7 +55,7 @@ bindings block only the composition that requires that capability.
 An in-repo build plugin is its own distribution under `packages/<distribution>/`; its Python
 package lives in `src/<import_name>/`, with tests in `tests/`. Start from
 [`packages/_template`](../packages/_template). The root uv workspace includes `packages/*`,
-Pants discovers the package source and test roots, and the root Just recipes address all
+and the root Just recipes address all
 packages without adding a per-package recipe. For a package named `beadhive-example-build`:
 
 ```sh
@@ -64,7 +64,6 @@ mv packages/beadhive-example-build/src/beadhive_package_template \
   packages/beadhive-example-build/src/beadhive_example_build
 # Edit the copied pyproject.toml: set name, description, and wheel packages to the new names.
 # Replace the template import and distribution names in the copied Python files and tests.
-# Add "**/plugin.json" to src/BUILD's resources sources when adding the manifest below.
 uv lock
 just pkg beadhive-example-build check
 just packages-check
@@ -78,12 +77,9 @@ the built-in catalog (`BUILTIN_PLUGIN_IDS` in `kernel/plugins/builtins.py`), and
 to the copied `pyproject.toml`'s `dependencies`. Nothing about the template implies either
 class ahead of that step.
 
-Keep the three copied BUILD files at the package root, `src/`, and `tests/`. Their recursive
-globs cover new Python modules, tests, and declared package data without a BUILD edit. Add any
-new resource suffix to `src/BUILD`'s `resources` glob, since `python_sources` depends on that
-target for `importlib.resources` reads. The package-local `justfile` delegates to the root:
+The package-local `justfile` delegates to the root:
 `just pkg <name> lint`, `test`, or `check` runs one package; `just packages-check` runs all of
-them. Package tests run in Pants sandboxes without the root stateful fixture plugin.
+them. Package tests run without the root stateful fixture plugin.
 
 The static import rule is enforced by `scripts/check_package_imports.py` and `just
 architecture-structural-check`. Package code may import `beadhive.testing` and public
@@ -132,8 +128,8 @@ For a `build.impact` provider, implement `ImpactBackend` from
 dependents, and key selection; core's `FailClosedResolver` creates the receipt and enforces
 fallback. Run every `IMPACT_CASES` case from `beadhive.testing.impact` with a fresh
 `ImpactHarness` backend per scenario. See
-[`test_impact_conformance.py`](../packages/beadhive-pants/tests/test_impact_conformance.py)
-for the Pants query adapter and injected fault examples.
+[`test_impact_conformance_kit.py`](../tests/unit/testing/test_impact_conformance_kit.py)
+for the kit applied to a reference backend and injected fault examples.
 
 Runtime discovery and packaging are separate steps. Add a checked manifest resource at
 `packages/<distribution>/src/<import_name>/plugin.json`, then copy the same JSON into
@@ -142,8 +138,8 @@ Runtime discovery and packaging are separate steps. Add a checked manifest resou
 configuration, lifecycle, presentation, and security fields. Set
 `configuration.namespace` to `plugins.<plugin_id>`; copied names such as `plugins.pants`
 are rejected by discovery. Use
-[`beadhive-pants/plugin.json`](../packages/beadhive-pants/src/beadhive_pants/plugin.json)
-as a complete example. First exercise the manifest in a root-level contract test using
+[`beadhive-tracker-github/plugin.json`](../packages/beadhive-tracker-github/src/beadhive_tracker_github/plugin.json)
+as a complete manifest example. First exercise the manifest in a root-level contract test using
 `BuiltInManifestSource((ManifestDocument(ManifestProvenance("built-in",
 "example-build.json"), manifest_bytes),))` and `discover_plugins`; assert that
 `owner_of(BUILD_VERIFY)` is your plugin ID and that discovery has no errors. Keep this
@@ -156,7 +152,8 @@ active, add its lazy import loader to `BUILTIN_IMPACT_PROVIDERS` in `bootstrap/i
 or `BUILTIN_BUILD_VERIFIER_PROVIDERS` in `bootstrap/build_verify.py`. The loader must import
 the package only after manifest discovery selects it. A CLI surface is optional; if added,
 declare each command in `presentation.cli` and mount the package's Typer app at the transport
-boundary, as `beadhive_pants.cli` does. Never introduce a static core-to-package import.
+boundary, as `beadhive_tracker_github` does for its commands. Never introduce a static
+core-to-package import.
 
 Finish with the parser, boundary, and package gates:
 
@@ -170,8 +167,8 @@ just check
 
 The package's checked manifest and runtime binding must agree: discovery selects at most one
 enabled owner per capability. A second enabled provider requires explicit
-`plugin_kernel.capability_owners` policy; Pants already provides both build capabilities,
-so adding another enabled provider without owner selection intentionally fails closed.
+`plugin_kernel.capability_owners` policy; adding a second enabled provider without owner
+selection intentionally fails closed.
 A missing binding or failed provider load is a
 diagnostic or conservative fallback, never a silent registry lookup.
 

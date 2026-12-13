@@ -437,8 +437,8 @@ class _NoFindingsBuildVerifier:
 def fake_build_verifier(monkeypatch):
     """Inject a fake ``BuildVerifierProvider`` at the doctor's build-verify seam (bh-um0rg).
 
-    ``doctor._data_build_verify`` keys on ``Path.cwd()``: from the repository root it finds
-    ``pants.toml`` and runs the real Pants verifier (~13 s per ``doctor_payload``), which is
+    ``doctor._data_build_verify`` keys on ``Path.cwd()``; a real verifier (once ~13 s per
+    ``doctor_payload``) is
     incidental to every doctor test that is not about build verification. Plugin discovery stays
     real; only the provider the discovered owner resolves to is replaced, through the existing
     ``providers=`` parameter of ``collect_build_verify_diagnostics``.
@@ -447,7 +447,7 @@ def fake_build_verifier(monkeypatch):
     from beadhive.bootstrap import build_verify
 
     fake = build_verify.BuildVerifierProvider(
-        "pants", lambda _selectors: _NoFindingsBuildVerifier()
+        "turbo", lambda _selectors: _NoFindingsBuildVerifier()
     )
     real = doctor.collect_build_verify_diagnostics
 
@@ -6330,6 +6330,8 @@ def _early_main_landing(
     wt = _wt_of(hive, members[0]) if kind == "bead" else _batch_wt(hive, "early")
     superseded = _supersede_tip(hive, wt, linkage)
     message = subject or f"chore(merge): {name}"
+    if reverse_parents:  # main must move on, or the reversed merge fast-forwards (no merge commit)
+        _commit(hive.main, "chore: main moves on", fname="main-moves.txt")
     prior = _git("rev-parse", "HEAD", cwd=hive.main).stdout.strip()
     if reverse_parents:  # the work as first parent, the prior main as second
         _git("checkout", "-q", "-B", "scratch-reversed", branch, cwd=hive.main)
@@ -6521,23 +6523,48 @@ def test_leaf_landed_on_main_proof_refuses_other_beads_bubble(hive, fakebd, caps
     assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
 
 
-@pytest.mark.parametrize(
-    ("kind", "linkage"),
-    [
-        ("bead", "recorded"),
-        ("batch", "recorded"),
-        ("bead", "bubble-only"),
-        ("batch", "stale-only"),
-    ],
-)
-def test_landed_on_main_proof_refuses_reversed_parents(hive, fakebd, capsys, kind, linkage):
-    """Canonical subject + two parents + linked metadata, but the work is the first parent."""
-    epic = f"mr-neg-reversed-{kind}-{linkage}"
-    _early_main_landing(hive, fakebd, epic, kind, reverse_parents=True, linkage=linkage)
+@pytest.mark.parametrize("kind", ["bead", "batch"])
+def test_landed_on_main_proof_refuses_reversed_parents(hive, fakebd, capsys, kind):
+    """Canonical subject + two parents + linked metadata, but the work is the first parent.
+
+    Main advances first, so the reversed merge is a real two-parent commit (bead tip first), and
+    the linked commits reachable from the first parent are refused outright.
+    """
+    epic = f"mr-neg-reversed-{kind}-recorded"
+    members, bubble = _early_main_landing(
+        hive, fakebd, epic, kind, reverse_parents=True, linkage="recorded"
+    )
+    parents = _git("rev-list", "--parents", "-n", "1", bubble, cwd=hive.main).stdout.split()[1:]
+    assert len(parents) == 2  # a real merge, not a fast-forward
+    ahead = _git("rev-list", "--count", f"{parents[0]}..{parents[1]}", cwd=hive.main)
+    assert int(ahead.stdout) > 0  # main moved on: the second parent adds something
     work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
     policy = _epic_policy(capsys, epic)
     assert not policy["valid"]
-    assert any(MISSING_INTEGRATION in error for error in policy["errors"]), policy["errors"]
+    expected = f"{MISSING_INTEGRATION}: {', '.join(members)}"
+    assert expected in policy["errors"], policy["errors"]
+
+
+@pytest.mark.parametrize(("kind", "linkage"), [("bead", "bubble-only"), ("batch", "stale-only")])
+def test_landed_on_main_proof_accepts_reversed_bubble_only_residual(
+    hive, fakebd, capsys, kind, linkage
+):
+    """Pins the documented bubble-only fallback residual as CURRENT behaviour, not a goal.
+
+    With no carried linked commit, the proof falls back to the bubble's position (see the
+    ``_bubble_carries_child_commits`` docstring in ``work_logic.py``): a reversed merge whose
+    second parent introduces something and which sits on base's first-parent chain is accepted.
+    A later change to that must update this test deliberately.
+    """
+    epic = f"mr-residual-reversed-{kind}-{linkage}"
+    members, bubble = _early_main_landing(
+        hive, fakebd, epic, kind, reverse_parents=True, linkage=linkage
+    )
+    assert len(_git("rev-list", "--parents", "-n", "1", bubble, cwd=hive.main).stdout.split()) == 3
+    work.merge(bead=f"{epic}.10", hive="myrepo", rm=False, molecule=False)
+    policy = _epic_policy(capsys, epic)
+    assert policy["valid"], policy["errors"]
+    assert policy["integrated_children"] == policy["direct_children"] == len(members) + 2
 
 
 @pytest.mark.parametrize("kind", ["bead", "batch"])
@@ -9616,3 +9643,64 @@ def test_keys_model_merge_main_profile_wins_onto_main(hive, fakebd, tmp_path, ca
     out = capsys.readouterr().out
     assert "alpha: not required by merge" in out
     assert "beta: " in out and "beta: not required" not in out
+
+
+# ---- advisory remote-run records (bh-euyxw3) ------------------------------------------------
+
+_ADVISORY_RUN_URL = "https://github.com/example/example/actions/runs/1"
+
+
+def _red_advisory(hive, rev, key="stateful"):
+    """Store a RED advisory remote-run record (bh-euyxw3) for ``rev``'s tree."""
+    tree = _git("rev-parse", f"{rev}^{{tree}}", cwd=hive.main).stdout.strip()
+    report = hive.root / f"advisory-{key}.xml"
+    report.write_text(
+        '<testsuite><testcase name="a"><failure message="boom"/></testcase></testsuite>'
+    )
+    verdict = {
+        "schema": 1,
+        "tree": tree,
+        "sha": _git("rev-parse", rev, cwd=hive.main).stdout.strip(),
+        "key": key,
+        "backend": "gh-actions",
+        "run_url": _ADVISORY_RUN_URL,
+        "wall_seconds": 1.0,
+        "outcome": "fail",
+        "exit_code": 1,
+    }
+    validation_records.ingest_advisory(hive.main, verdict, [report])
+
+
+def test_show_warns_about_a_red_advisory_record_and_still_exits_zero(hive, fakebd, capsys):
+    """bh-euyxw3: a red remote run is one warning line naming the key and run URL, no refusal."""
+    fakebd.seed("mr-1", title="t")
+    work.claim(bead="mr-1", as_="", hive="myrepo")
+    _commit(_wt_of(hive, "mr-1"), "feat: the change")
+    _red_advisory(hive, "wt/bead/issue/mr-1")
+    capsys.readouterr()
+
+    work.show(bead="mr-1", view=["log"], json_out=False, hive="myrepo")
+
+    out = capsys.readouterr().out
+    [line] = [row for row in out.splitlines() if "advisory" in row]
+    assert line.startswith("⚠ advisory stateful: FAIL")
+    assert _ADVISORY_RUN_URL in line
+
+
+def test_finish_preflight_warns_about_a_red_advisory_record_and_still_lands(hive, fakebd, capsys):
+    """bh-euyxw3: advisory remote runs are a preflight warning line, never a finish refusal."""
+    _restored_two_bead_molecule(hive, fakebd, "mr-1")
+    fakebd.beads["mr-1"]["issue_type"] = "epic"
+    _red_advisory(hive, "wt/bead/epic/mr-1", key="unit")
+    capsys.readouterr()
+
+    work.finish(epic="mr-1", hive="myrepo")
+
+    err = capsys.readouterr().err
+    [line] = [row for row in err.splitlines() if "advisory" in row]
+    assert line.startswith("⚠ advisory unit: FAIL") and _ADVISORY_RUN_URL in line
+    assert fakebd.beads["mr-1"]["status"] == "closed"
+    assert (
+        _git("log", "-1", "--format=%s", cwd=hive.main).stdout.strip()
+        == "chore(merge): molecule mr-1"
+    )

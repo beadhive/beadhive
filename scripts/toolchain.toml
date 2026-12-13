@@ -1,0 +1,180 @@
+# The one pinned, checksummed toolchain manifest (bh-pyti0i). Read by scripts/install_toolchain.py,
+# which CI (the GitHub-hosted lane), future container images and a fresh Linux host install from.
+# scripts/check_toolchain_manifest.py keeps it consistent with .mise.toml and flake.nix.
+#
+# Every installable artifact carries a sha256 (or, for npm, the registry's sha512 SRI integrity)
+# taken from a SOURCE the entry names: flake.nix where it declares the pin (SRI decoded to hex),
+# otherwise the upstream checksum file whose URL is recorded in `source`. A digest is never
+# invented; to bump a tool, change version + url + digest together and re-run the drift check.
+#
+# Pin ownership: bd and dolt are declared in flake.nix (`beadsReleaseAssets`, `doltReleaseAssets`)
+# and the drift check decodes those hashes; uv, just, jq, cargo-deny and markdownlint-cli2 are
+# declared in .mise.toml; osv-scanner and git are declared only here. There is NO Pants entry on
+# purpose: Pants is being removed from this repo and the hosted lane must not install a launcher.
+#
+# Platforms are `linux-x86_64` and `linux-aarch64` (what ubuntu-24.04 runners are). `default = true`
+# tools are installed when `--tool` is not given; the rest are opt-in (cargo-deny is the rust key
+# only, git is a from-source build).
+schema = 1
+
+[tools.uv]
+version = "0.12.1"
+kind = "archive"
+default = true
+mise = "uv"
+version_cmd = ["uv", "--version"]
+source = "upstream <asset>.sha256 files under https://github.com/astral-sh/uv/releases/tag/0.12.1; replaces .mise.toml 'latest' (the factory runs 0.12.1)"
+
+[tools.uv.platforms.linux-x86_64]
+url = "https://github.com/astral-sh/uv/releases/download/0.12.1/uv-x86_64-unknown-linux-gnu.tar.gz"
+sha256 = "90b2f223fb69d19db49e117da601f64978593417988530aa733d456141b4bcbb"
+extract = ["uv-x86_64-unknown-linux-gnu/uv", "uv-x86_64-unknown-linux-gnu/uvx"]
+
+[tools.uv.platforms.linux-aarch64]
+url = "https://github.com/astral-sh/uv/releases/download/0.12.1/uv-aarch64-unknown-linux-gnu.tar.gz"
+sha256 = "769d373e146692c639b5fbaae33b331c297a32e03d30448772051902df52bbf4"
+extract = ["uv-aarch64-unknown-linux-gnu/uv", "uv-aarch64-unknown-linux-gnu/uvx"]
+
+[tools.just]
+version = "1.54.0"
+kind = "archive"
+default = true
+mise = "just"
+version_cmd = ["just", "--version"]
+source = "https://github.com/casey/just/releases/download/1.54.0/SHA256SUMS; .mise.toml pin"
+
+[tools.just.platforms.linux-x86_64]
+url = "https://github.com/casey/just/releases/download/1.54.0/just-1.54.0-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "193e2b04bac8ff3568ff81cf62f8c9db08f8083e16665e28d400dd35bac47ffd"
+extract = ["just"]
+
+[tools.just.platforms.linux-aarch64]
+url = "https://github.com/casey/just/releases/download/1.54.0/just-1.54.0-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "2162accb54d087c6fbd165c1baedccb0f93b4953af7f00309b8f928016c49cae"
+extract = ["just"]
+
+[tools.bd]
+version = "1.3.4"
+kind = "archive"
+default = true
+flake = "beads"
+version_cmd = ["bd", "version"]
+source = "flake.nix beadsReleaseAssets (SRI decoded to hex); equals https://github.com/gastownhall/beads/releases/download/v1.3.4/checksums.txt"
+
+[tools.bd.platforms.linux-x86_64]
+url = "https://github.com/gastownhall/beads/releases/download/v1.3.4/beads_1.3.4_linux_amd64.tar.gz"
+sha256 = "175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a"
+extract = ["bd"]
+
+[tools.bd.platforms.linux-aarch64]
+url = "https://github.com/gastownhall/beads/releases/download/v1.3.4/beads_1.3.4_linux_arm64.tar.gz"
+sha256 = "f4ee6eb3ec79bb2d7eb9d717c73efbcb6fa763cc70f726b4d055b72afdd68ad5"
+extract = ["bd"]
+
+[tools.dolt]
+version = "2.7.7"
+kind = "archive"
+default = true
+flake = "dolt"
+version_cmd = ["dolt", "version"]
+source = "flake.nix doltReleaseAssets (SRI decoded to hex); the GitHub-published asset digests"
+
+[tools.dolt.platforms.linux-x86_64]
+url = "https://github.com/dolthub/dolt/releases/download/v2.7.7/dolt-linux-amd64.tar.gz"
+sha256 = "087d3bca4f8cde61281bee451f6018bf52f567454f578a149339ef91f466bd92"
+extract = ["dolt-linux-amd64/bin/dolt"]
+
+[tools.dolt.platforms.linux-aarch64]
+url = "https://github.com/dolthub/dolt/releases/download/v2.7.7/dolt-linux-arm64.tar.gz"
+sha256 = "15fb45826f3edf64aad062789e051f5769f8a04ac24a9536f4d69cd6665b19d2"
+extract = ["dolt-linux-arm64/bin/dolt"]
+
+[tools.osv-scanner]
+version = "2.3.3"
+kind = "binary"
+default = true
+version_cmd = ["osv-scanner", "--version"]
+source = "https://github.com/google/osv-scanner/releases/download/v2.3.3/osv-scanner_SHA256SUMS; the factory's version (license-check)"
+
+[tools.osv-scanner.platforms.linux-x86_64]
+url = "https://github.com/google/osv-scanner/releases/download/v2.3.3/osv-scanner_linux_amd64"
+sha256 = "777b4bb7ddd10bdcc8a1aa398d37d05e91e866e7586f9cff3fca2f72b8153033"
+install_as = "osv-scanner"
+
+[tools.osv-scanner.platforms.linux-aarch64]
+url = "https://github.com/google/osv-scanner/releases/download/v2.3.3/osv-scanner_linux_arm64"
+sha256 = "0a503893df39863edc65edef01fd6d82b45c6e47fa9132538593d5a2d33f2616"
+install_as = "osv-scanner"
+
+[tools.jq]
+version = "1.8.2"
+kind = "binary"
+default = true
+mise = "jq"
+version_cmd = ["jq", "--version"]
+source = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/sha256sum.txt; .mise.toml pin"
+
+[tools.jq.platforms.linux-x86_64]
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64"
+sha256 = "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f"
+install_as = "jq"
+
+[tools.jq.platforms.linux-aarch64]
+url = "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64"
+sha256 = "8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309"
+install_as = "jq"
+
+[tools.cargo-deny]
+version = "0.22.2"
+kind = "archive"
+default = false   # the rust key only; pass --tool cargo-deny
+mise = "aqua:EmbarkStudios/cargo-deny"
+version_cmd = ["cargo-deny", "--version"]
+source = "upstream <asset>.sha256 files under https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.22.2; .mise.toml pin"
+
+[tools.cargo-deny.platforms.linux-x86_64]
+url = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/cargo-deny-0.22.2-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
+extract = ["cargo-deny-0.22.2-x86_64-unknown-linux-musl/cargo-deny"]
+
+[tools.cargo-deny.platforms.linux-aarch64]
+url = "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/cargo-deny-0.22.2-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd"
+extract = ["cargo-deny-0.22.2-aarch64-unknown-linux-musl/cargo-deny"]
+
+# npm package: the installer verifies the registry tarball against the sha512 SRI integrity below,
+# then `npm install -g` that verified file. The package's own dependencies are resolved by npm from
+# the registry (npm checks their integrity; they are not pinned here). .mise.toml says "latest"
+# for this one; `mise_floating` lets the drift check accept that while the manifest holds the pin.
+[tools.markdownlint-cli2]
+version = "0.23.2"
+kind = "npm"
+default = true
+mise = "npm:markdownlint-cli2"
+mise_floating = true
+version_cmd = ["markdownlint-cli2", "--help"]
+source = "npm registry dist.integrity for markdownlint-cli2@0.23.2 (the factory's version, docs key)"
+
+[tools.markdownlint-cli2.platforms.any]
+url = "https://registry.npmjs.org/markdownlint-cli2/-/markdownlint-cli2-0.23.2.tgz"
+integrity = "sha512-eUhcnkSpzURo/o4htSqc7LPDszgOOTknhU4eY/sPHvMCLxnTCYscv1gw1/js/idmaZPisv9ECVEIORcllqjTUw=="
+
+# git is built from source: the oracle corpus (tests/test_oracle_corpus.py) refuses to replay under
+# a git other than the one it was recorded with, and ubuntu-24.04 ships a newer one. Needs the
+# apt build dependencies listed in `apt_build_deps` (installed with apt-get when run as/with sudo).
+[tools.git]
+version = "2.55.0"
+kind = "git-source"
+default = false   # a minutes-long build; pass --tool git
+version_cmd = ["git", "--version"]
+apt_build_deps = ["libcurl4-openssl-dev", "libexpat1-dev", "libssl-dev", "zlib1g-dev", "gettext", "make", "gcc"]
+source = "https://www.kernel.org/pub/software/scm/git/sha256sums.asc (git-2.55.0.tar.xz); the factory's version"
+
+[tools.git.platforms.any]
+url = "https://www.kernel.org/pub/software/scm/git/git-2.55.0.tar.xz"
+sha256 = "457fdb04dc8728e007d4688695e6912e6f680727920f2a40bf11eacc17505357"
+
+# Not installable from a release asset; recorded so the manifest is the one place that says so.
+[notes.bubblewrap]
+apt = "bubblewrap"
+text = "The hermetic fence (scripts/hermetic.sh) needs bwrap. ubuntu-24.04 ships it in the bubblewrap apt package, but the runner image restricts unprivileged user namespaces (AppArmor), so the fence may need `sysctl kernel.apparmor_restrict_unprivileged_userns=0` or a bubblewrap AppArmor profile. Not downloaded or digest-pinned here (distro-signed apt package); see docs/spikes/bh-q442v-gh-runner-capability.md."

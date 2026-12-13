@@ -1,0 +1,26 @@
+# Recorded GitHub Actions runs for the gh-actions RemoteBackend (bh-ggzzgt.5)
+
+`tests/harness/remote_backend_gh_replay.py` replays these so `tests/test_remote_backend_gh.py`
+runs the backend, and the RemoteBackend conformance kit, with no network and no real git.
+
+| Fixture | Run | What it holds |
+|---|---|---|
+| `run-49073794012` | https://github.com/beadhive/beadhive/actions/runs/49073794012 | bh-ggzzgt.5's real end-to-end run: keys `docs` + `unit` on candidate `882c18bd4174`, pushed through `GhActionsBackend.submit` to `refs/heads/validate/bh-ggzzgt.5-882c18bd4174` (deleted afterwards). Every distinct moment from "no run visible yet" to completed, and every git call the backend made, including the push. |
+| `run-49068360796` | https://github.com/beadhive/beadhive/actions/runs/49068360796 | bh-d0q7vs's reference run: `docs`, `unit`, `stateful` x 4 plus its collect job; the stateful shards genuinely fail. Completed when recorded; the push was bh-d0q7vs's, so tests stand in a recorded pusher for it. |
+
+## Layout
+
+- `run.json`: `source` (the run), `ref` (the RunRef before the run is found), `request` (the
+  request file W carries), `steps` and `git`.
+  - `steps`: oldest first, the JSON body `gh run list --branch --commit --event push --json ...`
+    printed and the one `gh run view <id> --json ...,jobs` printed (`null` before the run existed)
+    each time either changed. Job `steps` are trimmed; nothing else is.
+  - `git`: every git call the backend made (arguments, stdin when given, return code, stdout).
+- `artifacts/<artifact>/`: the files `gh run download` wrote, unchanged, except in
+  `run-49068360796`'s `junit-stateful-*`: each `pytest-*.xml` is stored as `pytest-*.xml.gz`
+  reduced to its bare `<testcase>` elements and their outcome child (`failure` / `error` /
+  `skipped`) -- names, times and output dropped, counts unchanged -- and `key.log` and
+  `junit-keys.txt.gz` are cut to their first three lines. The replay serves `*.xml.gz` as `*.xml`.
+
+Only the JSON bodies gh printed are kept: no tokens, no HTTP headers. Re-record by driving a run
+with `RecordingGh` / `RecordingGit` from the replay module and the backend's real runners.

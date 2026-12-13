@@ -21,7 +21,7 @@ from beadhive.modules.work.domain.impact import AttestKey, ChangedPath
 def _repo(tmp_path: Path, *, root_depends_on_core: bool = True) -> Path:
     repo = tmp_path / "repo"
     core = repo / "packages/beadhive-core"
-    client = repo / "packages/beadhive-pants"
+    client = repo / "packages/beadhive-example"
     core.mkdir(parents=True)
     client.mkdir(parents=True)
     dependency = 'dependencies = ["beadhive-core"]\n' if root_depends_on_core else ""
@@ -31,7 +31,7 @@ def _repo(tmp_path: Path, *, root_depends_on_core: bool = True) -> Path:
         '[tool.uv.workspace]\nmembers = ["packages/*"]\n'
     )
     (core / "pyproject.toml").write_text('[project]\nname = "beadhive-core"\nversion = "1"\n')
-    (client / "pyproject.toml").write_text('[project]\nname = "beadhive-pants"\nversion = "1"\n')
+    (client / "pyproject.toml").write_text('[project]\nname = "beadhive-example"\nversion = "1"\n')
     return repo
 
 
@@ -198,7 +198,7 @@ def test_new_package_path_is_uncovered_until_cataloged(tmp_path: Path) -> None:
 
 
 class _Diff:
-    def __init__(self, path: str = "packages/beadhive-pants/plugin.py") -> None:
+    def __init__(self, path: str = "packages/beadhive-example/plugin.py") -> None:
         self.path = path
 
     def tree_of(self, _repo: str, rev: str) -> str:
@@ -389,7 +389,6 @@ def test_real_root_composition_maps_all_consumed_workspace_packages() -> None:
         "packages/beadhive-gascity/*",
         "packages/beadhive-hq-storage-dolt/*",
         "packages/beadhive-hq-storage/*",
-        "packages/beadhive-pants/*",
         "packages/beadhive-plugin-sdk/*",
         "packages/beadhive-plugins/*",
         "packages/beadhive-tracker-github/*",
@@ -659,3 +658,33 @@ def test_catalog_check_rejects_root_module_that_selects_no_root_pytest_key(tmp_p
     assert not any(
         error.startswith("root-composition: these root source modules") for error in errors
     )
+
+
+@pytest.mark.reads_repo(paths=["**"])
+def test_native_impact_map_reads_only_tracked_files_with_empty_home(tmp_path: Path) -> None:
+    """The gate runs on a runner with no bh config or fleet (bh-dyl0ba): an empty HOME passes."""
+    import os
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key in ("PATH", "LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV")
+    }
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
+
+    result = subprocess.run(
+        [sys.executable, "scripts/check_native_impact_map.py"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "native-impact-map: OK" in result.stdout
+    assert not (home / ".beadhive").exists()

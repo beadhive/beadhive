@@ -282,6 +282,8 @@ worktrees:
 #                                  # get wrong: it is paid on EVERY hit, so keep it to seconds — see
 #                                  # docs/WORK.md "The always-run set" for the measured cost.
 #   attest:
+#     impact:
+#       backend: native-full       # default. `pants` was REMOVED (degrades to native-full with a notice)
 #     keys:
 #       - name: stateful
 #         cmd: just attest-stateful
@@ -289,7 +291,7 @@ worktrees:
 #         enabled: false            # disabled lanes do not run, block, satisfy, or carry proof
 #         disabled_reason: "temporary capacity incident bh-example"  # required when disabled
 #         disabled_until: "2026-09-22T00:00:00Z"  # optional; expiry re-enables fail-closed
-#         selectors: {pants: "attest:stateful"}
+#         selectors: {turbo: "attest:stateful"}  # a `pants` selector is ignored (removed); omit it
 #   gate:
 #     carry:                       # high-water carry discovery (attest-keys ADR, section 3.5)
 #       high_water: true           # unset follows work.gate.model (on only under `keys`);

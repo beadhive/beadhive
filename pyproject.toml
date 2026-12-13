@@ -108,15 +108,6 @@ otel = [
 # that ingests the signed release catalog needs it; frames never verify a bundle and gain no
 # dependency. Core imports without it: the verbs lazy-import and print an install hint.
 release-verify = ["sigstore>=4,<5"]
-# `beadhive[pants]` — the Pants build-impact/verify backend plugin (bh-3fcl0.2). Split out of
-# [project].dependencies (was a hard `uv workspace` dependency never published to PyPI — the
-# v0.18.0 release smoke test failed resolving it: bh-mxjoy) so the root wheel installs
-# standalone. Still a workspace member (`[tool.uv.sources]` below) so `uv sync`/dev/CI keep
-# getting it via the `pants` dependency group (see `[dependency-groups]`); this extra is the
-# public, PyPI-resolvable name for it once `beadhive-pants` itself is published (bh-9mfg8).
-# Core code (bootstrap/impact.py, bootstrap/build_verify.py, plugins.py) tolerates its absence:
-# no import crash, an actionable "install beadhive[pants]" hint, degrade to native-full.
-pants = ["beadhive-pants"]
 # `beadhive[github]` — the GitHub tracker adapter plugin (bh-h8kab, tracker-adapter-plugin-adr.md
 # section 1). The plugin's import package (`beadhive_tracker_github`, with its plugin.json) is
 # VENDORED in the root wheel (see the wheel packages below), so this extra carries only the
@@ -223,7 +214,6 @@ packages = [
 members = ["packages/*"]
 
 [tool.uv.sources]
-beadhive-pants = { workspace = true }
 beadhive-tracker-github = { workspace = true }
 beadhive-core = { workspace = true }
 beadhive-bd-cli = { workspace = true }
@@ -241,18 +231,10 @@ beadlog-xtdb = { workspace = true }
 beadhive-beadlog-xtdb = { workspace = true }
 beadhive-gascity = { workspace = true }
 
-# Both groups are installed by plain `uv sync` (see `[tool.uv] default-groups` below), so dev
-# and CI checkouts keep resolving `beadhive-pants` from the workspace exactly as before this
-# bead — only the PUBLISHED wheel's hard-dependency graph changed.
 [tool.uv]
-default-groups = ["dev", "pants", "github", "core", "plugins", "worktrees", "hq-storage", "validation-broker", "backfill"]
+default-groups = ["dev", "github", "core", "plugins", "worktrees", "hq-storage", "validation-broker", "backfill"]
 
 [dependency-groups]
-# The workspace member, for dev/CI only (bh-mxjoy): kept OUT of [project.optional-dependencies]'s
-# install graph implications by being a group, not a base dependency, so the published wheel
-# never hard-requires an unpublished package. `beadhive[pants]` (the extra, above) is the
-# separate public spelling for once `beadhive-pants` ships to PyPI (bh-9mfg8).
-pants = ["beadhive-pants"]
 # The GitHub tracker adapter plugin, editable from the workspace for dev/CI (bh-h8kab). The
 # published wheel vendors its import package instead (see the wheel packages) and
 # `beadhive[github]` carries only its third-party dependency (githubkit), so nothing published
@@ -371,7 +353,7 @@ addopts = "--durations=25 --durations-min=1.0"
 timeout = 600
 timeout_method = "thread"
 # Core pytest collection is rooted at tests/. Workspace distributions under packages/* use
-# their own source roots and are run by the packages-check native/Pants build validation path.
+# their own source roots and are run by the packages-check native build validation path.
 testpaths = ["tests"]
 pythonpath = [".", "src"]
 markers = [
@@ -382,7 +364,7 @@ markers = [
     # in-process fake in every lane (the unmarked parametrization).
     "staged_hq_service: needs a STAGED hq-service (operator step); opt in with BH_STAGED_HQ_SERVICE=1 (bh-zephr)",
     "integration: real process boundaries: bd AGF topology, signed-HQ backend, live daemons and CLI subprocesses (slower)",
-    "pants_profile: executes the Pants engine; required by the Pants full gate only",
+    "pants_profile: retired Pants marker; nothing carries it, but selection expressions still deselect it (bh-l9c12c)",
     # Not documentation: conftest's `_bound_concurrent_dolt_servers` makes a marked test hold one
     # of `harness.world.MAX_CONCURRENT_DOLT_SERVER_TESTS` run-wide slots. That is the ONLY thing
     # bounding how many real servers `-n auto` (24 workers for 54 integration tests on the box

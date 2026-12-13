@@ -13,9 +13,7 @@ from scripts.check_attest_catalog import (
     native_gate_leaves,
 )
 
-pytestmark = pytest.mark.reads_repo(
-    paths=["justfile", "pyproject.toml", "tests/test_beadhive_pants_artifacts.py"]
-)
+pytestmark = pytest.mark.reads_repo(paths=["justfile", "pyproject.toml"])
 
 ROOT = Path(__file__).parents[1]
 
@@ -119,16 +117,8 @@ def test_backend_neutral_structural_gate_owns_shared_contract_checks() -> None:
         for command in _recipe_body(justfile, sub_recipe):
             assert f'"{command}"' in neutral, f"{sub_recipe}: {command} missing from the pool"
 
-    pants = "\n".join(_recipe_body(justfile, "architecture-pants-check"))
-    for required in (
-        "check_pants_ownership.py",
-        "check_pants_proven.py",
-        "pants_ci.py verify",
-    ):
-        assert required in pants
-
     native_audit = "\n".join(_recipe_body(justfile, "architecture-check"))
-    assert "check_pants_proven.py" not in native_audit
+    assert "pants" not in native_audit.lower()
 
 
 def test_stateful_attestation_does_not_rerun_the_structural_check() -> None:
@@ -152,28 +142,31 @@ def test_every_profile_that_runs_stateful_also_runs_the_structural_gate() -> Non
     profiles = {
         "check-native": set(fast_gate_leaves(justfile)),
         "check-all-native": set(native_gate_leaves(justfile)),
-        "check-all-pants": _dependencies(justfile, "check-all-pants"),
     }
     for name, leaves in profiles.items():
         assert "stateful-native" in leaves, name
         assert "architecture-structural-check" in leaves, name
-    assert "architecture-structural-check" in _dependencies(justfile, "check-pants")
     assert {"architecture-contracts", "stateful"} <= set(fast_keys(justfile))
 
 
-def test_recursive_pants_artifact_is_excluded_only_from_native_profile() -> None:
+def test_no_pants_recipe_or_package_survives_in_the_native_lanes() -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     native = "\n".join(_recipe_body(justfile, "stateful-native"))
-    artifact = "\n".join(_recipe_body(justfile, "pants-artifact-check"))
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    test_source = (ROOT / "tests" / "test_beadhive_pants_artifacts.py").read_text()
 
     assert "not integration and not pants_profile" in native
-    assert "pants-artifact-check" in _dependencies(justfile, "check-all-pants")
-    assert "pants-artifact-check" not in native_gate_leaves(justfile)
-    assert "@pytest.mark.pants_profile\n@pytest.mark.skipif(" in test_source
-    assert "pants_profile: executes the Pants engine" in pyproject
-    assert "test_bh_pex_contains_and_resolves_the_backend" in artifact
+    # Executable lines may name only the pants_profile marker deselection (the marker is kept
+    # registered so existing selection expressions stay valid); any other "pants" mention,
+    # including the removed beadhive-pants distribution, is a surviving Pants recipe.
+    allowed = re.compile(r"pants_profile")
+    offenders = [
+        line
+        for line in justfile.splitlines()
+        if not line.lstrip().startswith("#") and "pants" in allowed.sub("", line).lower()
+    ]
+    assert offenders == []
+    assert "pants_profile: retired Pants marker" in pyproject
+    assert "beadhive-pants" not in pyproject
 
 
 def test_structural_gate_is_one_concurrent_pool() -> None:

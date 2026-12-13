@@ -16,7 +16,6 @@ EXCLUDED_PACKAGES = frozenset(
         "beadhive-gascity",
         "beadhive-hq-storage",
         "beadhive-hq-storage-dolt",
-        "beadhive-pants",
         "beadhive-tracker-github",
     }
 )

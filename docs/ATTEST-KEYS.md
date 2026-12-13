@@ -11,11 +11,10 @@ an opt-in optimization, and uncertainty always costs more validation rather than
 ## This repository's key catalog
 
 The key catalog is configured under `work.attest` in the fleet configuration. The keys partition
-`just check-all-native`, the push gate, and run only the native framework; Pants steps live only
-in the optional `just check-all-pants` profile (whether Pants stays is bh-ahm6x).
-`just check-attest-catalog` checks that partition and both explicit native and Pants recipe
-graphs. The live native profile uses the path backend and keeps the catalog active; uncertainty
-falls back to the complete key set.
+`just check-all-native`, the push gate, and run only the native framework; Pants was
+removed (bh-4aol6w, bh-58c0wv). `just check-attest-catalog` checks that partition and the explicit
+native recipe graph, and fails on any recipe whose name contains `pants`. The live native profile uses
+the path backend and keeps the catalog active; uncertainty falls back to the complete key set.
 
 `just check-all-native` is generated from the keys: it discovers every `attest-*` recipe with
 `just --summary --unsorted` and runs `just attest-<key>` for each in declaration order, so it has
@@ -200,7 +199,7 @@ Under `legacy`, `release attest --if-needed` uses the full gate's exact-tree agg
 through `clean_checkout(reuse=True)`. Rolling back the model therefore preserves release
 attestation without interpreting key evidence as aggregate proof.
 
-| Key | Opaque command | Pants selector | Covers |
+| Key | Opaque command | Selector | Covers |
 |---|---|---|---|
 | `docs` | `just attest-docs` | `attest:docs` | Markdown lint |
 | `unit` | `just attest-unit` | `attest:unit` | Ruff and licence policy |
@@ -208,9 +207,9 @@ attestation without interpreting key evidence as aggregate proof.
 | `root-composition` | `just attest-root-composition` | native paths | Root tests that compose workspace package APIs, plus `tests/contracts`; also runs the module-inventory drift check |
 | `integration` | `just attest-integration` | `attest:integration` | Landing integration tests |
 | `architecture-contracts` | `just attest-architecture-contracts` | `attest:architecture-contracts` | Architecture, transport, wire, and proof contracts |
-| `packages` | `just attest-packages` | `attest:packages` | Ruff and sandboxed tests for every other `packages/*` distribution; also runs the module-inventory drift check |
-| `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and sandboxed tests for `packages/beadhive-bd-cli` only |
-| `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and sandboxed tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
+| `packages` | `just attest-packages` | `attest:packages` | Ruff and tests for every other `packages/*` distribution; also runs the module-inventory drift check |
+| `bd-cli` | `just attest-bd-cli` | `attest:bd-cli` | Ruff and tests for `packages/beadhive-bd-cli` only |
+| `hq-storage` | `just attest-hq-storage` | `attest:hq-storage` | Ruff and tests for `packages/beadhive-hq-storage` and `packages/beadhive-hq-storage-dolt` only |
 | `rust` | `just attest-rust` | native paths | Cargo workspace (`crates/`): nightly rustfmt check, clippy, tests, cargo-deny; also runs the module-inventory drift check |
 | `demos` | `just attest-demos` | `attest:demos` | Local-loop and live-ingress operator demos |
 
@@ -243,9 +242,9 @@ template in `packages/_template` gives each package recursive source, resource, 
 targets tagged `attest:packages`; `just pkg <name> check` validates one package during
 development, while `just packages-check` is the whole-tree recipe called by
 `just attest-packages`. Copying the template to a new package and running `uv lock` includes it
-in the workspace and Pants graph. The native catalog lists current package directories
+in the workspace. The native catalog lists current package directories
 explicitly so a new package remains uncovered until its validation ownership is reviewed. Every
-package test runs in its own Pants sandbox. A package
+package test runs under native pytest (`just pkg <name> test`). A package
 backend is selected through plugin manifest discovery and a lazy bootstrap binding; the attest
 key itself does not import or register backend implementations.
 
@@ -284,10 +283,10 @@ partitions, so this optimization removes work only from selective package gates.
 change selects both partitions and the other root keys. An unknown path or an impact backend
 error still falls back to every key.
 
-`root-composition` also owns `root-workspace-check`: the Pants package tests/build and the root
-release smoke artifact. Pants directly imports the root distribution, while the root wheel vendors
+`root-composition` also owns `root-workspace-check`: the package tests/build and the root
+release smoke artifact. The build directly imports the root distribution, while the root wheel vendors
 five workspace libraries including bd-cli, so those operations cannot belong to either isolated
-package key. The full native and Pants gates list this leaf exactly once. Its native selector
+package key. The full native gate lists this leaf exactly once. Its native selector
 includes `src/*`, `README.md`, `scripts/*`, root metadata, every derived consumed package, and
 `docs/design/*.md`; the last pattern covers the compatibility ledger read by a contract test.
 
@@ -295,7 +294,7 @@ The key command receives no changed-path or package argument. It therefore runs 
 union of every registered package's root tests, rather than claiming per-package command
 narrowing. On the measured bh-3quwp command implementation, that conservative union is 27 files
 and 700 items: the root pytest leaf took 34.740 seconds, while the complete key took 49.530 seconds
-for 734 items after its 34-test Pants/root-artifact leaf. The impact backend requires every derived
+for 734 items after its 34-test root-artifact leaf. The impact backend requires every derived
 root workspace dependency to have a `PACKAGE_TESTS` entry; a missing entry makes resolution fail
 closed to all keys instead of silently omitting an unknown root test closure. It also scans direct
 imports in root tests and requires each package consumer to appear in that mapping or the
@@ -306,17 +305,16 @@ path with its required cross-blocker fixes. Its six selected keys passed in 1,13
 `unit` 1.690, `stateful` 461.010, `root-composition` 51.370, `integration` 375.750,
 `architecture-contracts` 83.490, and `demos` 158.410 seconds. The stateful partition collected
 8,857 items and passed 8,846 with 11 skipped; root composition passed 699 of 700 root items with
-one skipped, 34 Pants tests, and the release smoke. Against the 939.531-second five-key pre-split
+one skipped, 34 root-artifact tests, and the release smoke. Against the 939.531-second five-key pre-split
 sample, adding root composition makes the new six-key total 192.189 seconds (20.46%) higher. The
 corresponding five after keys total 1,080.350 seconds, 140.819 seconds (14.99%) higher. The
 package-only `packages` plus `root-composition` sample remains 73.750 seconds, a 91.6% reduction
 from its 881.544-second pre-split selection.
 
-The Pants proven-tests manifest remains an optional Pants-profile concern. Native architecture
-and lifecycle gates do not require an edit to that manifest when a new package test is added.
-`scripts/native_package_tests.py` discovers native package test roots directly from the workspace;
-its behavioral contract executes a newly created package test while both Pants manifests remain
-byte-identical. Because the recipe passes its output through shell command substitution, discovery
+Native architecture and lifecycle gates need no proven-tests manifest when a new package test is
+added. `scripts/native_package_tests.py` discovers native package test roots directly from the
+workspace; its behavioral contract executes a newly created package test. Because the recipe passes
+its output through shell command substitution, discovery
 rejects path names containing shell metacharacters or whitespace before emitting the raw argv.
 The root-composition renderer applies the same validation to registered root tests and discovered
 contract tests before emitting raw paths or `--ignore` arguments. Its standalone validation
@@ -342,7 +340,7 @@ again even if `enabled` was not restored. For example:
   enabled: false
   disabled_reason: "temporary capacity incident bh-example"
   disabled_until: "2026-09-22T00:00:00Z"
-  selectors: {pants: "attest:stateful"}
+  selectors: {<backend>: "attest:stateful"}
 ```
 
 Re-enable by setting `enabled: true`; retained reason/expiry metadata is inert, so toggling the
@@ -352,19 +350,14 @@ or selectors.
 There is no selectorless attest key. `require-bd` observes host `PATH`, but that does not make it
 globally relevant: it guards `attest-integration`, whose pytest selection can otherwise skip
 vacuously when `bd` is absent. The demos perform their own executable preflight and fail rather
-than skip. Their application and fixture inputs are declared in `scripts/BUILD`; code and config
-owners select `attest:demos`, and the demos run hermetically.
+than skip. Code and config
+changes select `attest:demos`, and the demos run hermetically.
 
-The stateful command is itself a checked partition. Tests carrying `pants:proven` run as
-individual sandboxed Pants processes and are omitted from the native pytest collection; every
-other test defaults to native. `scripts/pants_ci.py verify` proves the sets are disjoint and
-exhaustive, rejects a missing source or BUILD override, and is part of both architecture gates.
-Developer checks query changed targets and transitive dependents from the integration merge
-base. A proven-only impact runs only those Pants tests; affected unproven tests run the native
-residual, while global inputs and uncertain or unowned executable changes fail closed to both
-complete partitions. Submit/merge attestation always runs the complete proven closure plus the
-native residual from a clean checkout. `just pants-ci-benchmark-check PATH` verifies an explicitly
-supplied runtime benchmark report. Benchmark samples remain local validation artifacts.
+The stateful command collects every non-integration test natively, including every test tagged
+`pants:proven` (the tag is inert metadata left from the retired Pants profile; the native lanes
+never omit those tests). The Pants partition proof, ownership check and developer recipes are gone
+(bh-4aol6w, bh-58c0wv). The `pants_profile` marker survives only as a retired deselection no test
+carries.
 
 ## Receipt and backend contract
 
@@ -385,28 +378,18 @@ A backend must determine:
 2. the transitive dependents of those owners; and
 3. which keys select those affected units.
 
-Pants is the implemented backend, supplied by the `beadhive-pants` plugin's `build.impact`
-capability. Its separate `build.verify` capability supplies build graph health diagnostics.
-Core imports their public contracts and selects their runtime bindings at bootstrap; it has no
-static dependency on the package implementation. The impact backend obtains affected targets with
-`pants --changed-since=<base> --changed-dependents=transitive peek`, maps target tags named
-`attest:<key>` to keys, and trusts test targets only after they have passed in the Pants sandbox
-with declared inputs. The sandbox-proof manifest is `scripts/pants_proven_tests.json`.
+The default backend is `native-full`, which invalidates every key on every change. Other backends
+are plugin-supplied through the `build.impact` capability; core imports the public contracts and
+selects runtime bindings at bootstrap, with no static dependency on any backend implementation.
+Pants was an implemented backend and was removed (bh-l9c12c): a config that still selects
+`work.attest.impact.backend: pants` warns and falls back to `native-full` (see
+`src/beadhive/bootstrap/removed_impact_backends.py` and
+[Configuration](CONFIGURATION.md#pants-removal)).
 
-The same targets also carry exactly one change-category dimension:
-
-- `category:code` for application and executable support code;
-- `category:test-only` for tests and fixtures;
-- `category:build-system` for BUILD files, locks, Pants/toolchain configuration, and build tools;
-- `category:docs` for documentation, including Markdown at the repository root; and
-- `category:config` for hive, automation, deployment, and tool configuration.
-
-These are graph tags, not path rules in Beadhive. The backend reads them from the same `peek`
-rows used for ownership and `attest:*` selection. A changed owner without exactly one known
-category makes the resolver fail closed to the full key set. A build-system owner also forces the
-full set because it changes the graph oracle itself. For a changeset spanning categories, Pants'
-affected units naturally select the union of their keys. In particular, config selects `demos`,
-while docs-only selects `docs`; no category intersection or conflict rule exists.
+A backend may also tag owners with exactly one change category (`code`, `test-only`,
+`build-system`, `docs`, `config`). A changed owner without exactly one known category makes the
+resolver fail closed to the full key set, and a build-system owner forces the full set because it
+changes the graph oracle itself.
 
 The same port admits other build graphs without changing gate consumers:
 
@@ -424,16 +407,15 @@ These are mapping sketches, not claims that Turborepo or Bazel adapters are impl
 Every backend follows the same rules:
 
 1. An unowned changed path invalidates every key. A missing owner never means safe.
-2. A changed global build input invalidates every key. Pants global inputs include
-   `pants.toml`, every `BUILD` and lock file, `pyproject.toml`, `uv.lock`, `justfile`,
-   `.mise.toml`, and `scripts/hermetic.sh`.
+2. A changed global build input invalidates every key. Global inputs include `pyproject.toml`,
+   `uv.lock`, `justfile`, `.mise.toml`, and `scripts/hermetic.sh`.
 3. A resolver error, timeout, unavailable backend, or backend-version mismatch falls back to
    `native-full` and records the reason. This `on_unresolved: fallback` policy is the normative
    production mode. Developers diagnosing selection may opt one hive into `strict`, which exits
    76 with the reason before any key runs instead of paying for the conservative all-key run.
 4. An owner with no category tag, an unknown category, or more than one category fails closed to
    every key.
-5. A selected unit that has not been sandbox-proven makes its key depend on every change. A key
+5. A selected unit that the backend has not proven makes its key depend on every change. A key
    without a selector does too.
 6. A command that reads Git metadata or other state outside the graph never carries.
 
@@ -466,21 +448,22 @@ single-hop sourcing.
 
 ## Operation and rollback
 
-Enable Pants impact resolution for one hive:
+Enable a plugin-supplied impact backend for one hive (`<backend>` is the name a bound plugin
+registers; Pants is no longer one):
 
 ```yaml
 work:
   attest:
     impact:
-      backend: pants
+      backend: <backend>
       on_unresolved: fallback  # production default; use strict only to diagnose selection
     keys:
       - name: docs
         cmd: just attest-docs
-        selectors: {pants: "attest:docs"}
+        selectors: {<backend>: "attest:docs"}
       - name: demos
         cmd: just attest-demos
-        selectors: {pants: "attest:demos"}
+        selectors: {<backend>: "attest:demos"}
 ```
 
 Normal `bh work check`, `submit`, `review --run`, `merge`, `finish`, and
@@ -641,7 +624,8 @@ equivalent commands used at the release and molecule boundaries were:
 ```
 
 That historical before result is preserved as a lower bound because the original run recorded
-“8+ minutes”, not sub-second precision. For a docs-only selective run, Pants resolves the owned
+“8+ minutes”, not sub-second precision. For a docs-only selective run, a selective backend resolves
+the owned
 doc and its proven dependents, runs only `docs`, and carries `demos` and every other eligible
 unaffected key. The bh-1j3ei rollout records the directly observed after timings at
 the two real boundaries rather than extrapolating them: the `.10` submit output is the docs-only
