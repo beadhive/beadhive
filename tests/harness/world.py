@@ -126,6 +126,17 @@ def dolt_server_slot(slots: int = MAX_CONCURRENT_DOLT_SERVER_TESTS, test_id: str
             _held.depth = 0
 
 
+#: The run's TMPDIR, read once at import (as ``oracle_spawn_slots`` does) so a test that repoints
+#: ``TMPDIR`` or ``tempfile.tempdir`` cannot move this worker's permits out of the run's set. Every
+#: adapter gives each run its own TMPDIR and every xdist worker of that run inherits it, so one
+#: run's workers still share these locks and two runs do not contend (bh-1e1b9k).
+_RUN_TMP = Path(tempfile.gettempdir())
+
+
+def _slot_dir() -> Path:
+    return _RUN_TMP / "bh-dolt-server-slots"
+
+
 @contextlib.contextmanager
 def _acquire_slot(slots: int, test_id: str):
     """Hold one of *slots* run-wide permits to start a real dolt sql-server.
@@ -137,9 +148,9 @@ def _acquire_slot(slots: int, test_id: str):
     holder dies, so a crashed or SIGKILLed worker cannot wedge a slot (the failure mode a
     hand-rolled pidfile semaphore would have).
 
-    The lock files live under TMPDIR, which every xdist worker in one run shares — and which
-    inside the bubblewrap fence is the run's own scratch bind, so a fenced run cannot contend with
-    an unfenced one or with the operator's other work.
+    The lock files live under the run's TMPDIR (captured at import), which every xdist worker in
+    one run shares and which each adapter makes the run's own, so one run cannot contend with
+    another or with the operator's other work.
 
     ``slots <= 0`` is the unbounded arm of the measurement (``BH_DOLT_SLOTS=0``) — no lock at all.
     """
@@ -151,7 +162,7 @@ def _acquire_slot(slots: int, test_id: str):
         finally:
             _slot_event("released", test_id, slot=-1, hold_seconds=time.monotonic() - started)
         return
-    slot_dir = Path(tempfile.gettempdir()) / "bh-dolt-server-slots"
+    slot_dir = _slot_dir()
     slot_dir.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + _SLOT_WAIT_TIMEOUT
     queued = time.monotonic()
@@ -303,7 +314,10 @@ def sweep_orphaned_dolt_servers(tmp_root: Path | str) -> list[tuple[int, str]]:
     * It CANNOT catch a run currently in flight — deliberately. A live parallel session's config
       still exists on disk, which is precisely what keeps this sweep from killing it.
     * It cannot see a server started outside *tmp_root*, and must not: that is the operator's.
-    * It is not the structural answer. Inside the bubblewrap fence (``scripts/hermetic.sh``)
+    * It is not the primary mechanism under the bwrap fence: the PID namespace is, and this sweep
+      is the backstop that works with no namespace at all (proven by
+      ``test_the_session_sweep_reaps_a_detached_orphan_without_any_pid_namespace``).
+      Inside the bubblewrap fence (``scripts/isolate``)
       ``--unshare-all`` gives the run its own PID NAMESPACE and ``--die-with-parent`` ties bwrap
       and every descendant to the wrapper, so a leak is impossible rather than cleaned up after —
       verified directly: a process backgrounded inside the fence is gone once the fence exits.
