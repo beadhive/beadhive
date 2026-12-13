@@ -366,6 +366,20 @@ PLANTED_ALLOWED = {
     "GIT_AUTHOR_EMAIL": "isolation-test@test.invalid",
     "SSH_AUTH_SOCK": "/nonexistent/agent.sock",
 }
+# bh's own fixed credential names: inside the BH_ prefix the allow-list passes, so the gate profile
+# removes each by name (unset_env). Planted with the dummy value below, never a real one.
+BH_CREDENTIAL_NAMES = frozenset(
+    {
+        "BH_ACTIVITY_PUBLISH_BAML_TOKEN",
+        "BH_ACTIVITY_PUBLISH_BEADHIVE_TOKEN",
+        "BH_ACTIVITY_PUBLISH_HITCH_TOKEN",
+        "BH_FORWARD_NEW_PASSWORD",
+        "BH_FORWARD_PASSWORD",
+        "BH_HQ_OPERATOR_KEY",
+        "BH_STAGED_HQ_CLIENT_KEY",
+        "BH_STAGED_HQ_SIGNING_KEY",
+    }
+)
 
 # What a key's environment could hold under the local engine before bh-6lzzdj: the old
 # validation_reservations allow-list (ENV_ALLOW_NAMES / ENV_ALLOW_PREFIXES), the old key_environ
@@ -393,8 +407,13 @@ LOCAL_ENGINE_NAMES_BEFORE = (
 )
 LOCAL_ENGINE_PREFIXES_BEFORE = ("LC_", "UV_", "XDG_", "BH_TEST_", "BH_HERMETIC", "BH_", "GIT_")
 # Deliberately removed although the old policy passed them: the caller's fail-fast opt-in
-# (bh-c23lc) and uv's publish credentials (no fenced lane publishes).
-DELIBERATELY_UNSET = {"BH_VALIDATION_FAIL_FAST", "UV_PUBLISH_PASSWORD", "UV_PUBLISH_TOKEN"}
+# (bh-c23lc), uv's publish credentials (no fenced lane publishes) and bh's own credentials (no
+# fenced lane reads one; a test that needs one plants a dummy itself).
+DELIBERATELY_UNSET = {
+    "BH_VALIDATION_FAIL_FAST",
+    "UV_PUBLISH_PASSWORD",
+    "UV_PUBLISH_TOKEN",
+} | BH_CREDENTIAL_NAMES
 
 
 def test_a_key_gets_the_parents_environment_with_only_its_own_grant(
@@ -474,6 +493,8 @@ def test_a_planted_dummy_credential_never_crosses_the_fence_on_either_engine(
     require(adapter, "G17")
     monkeypatch.setenv(PLANTED_DUMMY, DUMMY_VALUE)
     monkeypatch.setenv(PLANTED_CREDENTIAL_SHAPED, DUMMY_VALUE)
+    for name in BH_CREDENTIAL_NAMES:
+        monkeypatch.setenv(name, DUMMY_VALUE)
     for name, value in PLANTED_ALLOWED.items():
         monkeypatch.setenv(name, value)
     if engine == "slots":
@@ -482,6 +503,9 @@ def test_a_planted_dummy_credential_never_crosses_the_fence_on_either_engine(
         key_env = _local_engine_key_env(hive, tmp_path, monkeypatch)
     assert key_env[PLANTED_DUMMY] == DUMMY_VALUE, "the plant did not reach the key"
     assert key_env[PLANTED_CREDENTIAL_SHAPED] == DUMMY_VALUE
+    assert {name for name in BH_CREDENTIAL_NAMES if key_env.get(name) == DUMMY_VALUE} == (
+        BH_CREDENTIAL_NAMES
+    ), "the bh credential plants did not reach the key"
     tmpdir = tmp_path / "caller-tmp"
     tmpdir.mkdir()
     env = adapter.fenced_env(without_git_redirects({**key_env, "TMPDIR": str(tmpdir)}))
@@ -491,6 +515,7 @@ def test_a_planted_dummy_credential_never_crosses_the_fence_on_either_engine(
     assert run.returncode == 0, run.stderr
     names = set(run.facts["env_names"])
     assert PLANTED_DUMMY not in names and PLANTED_CREDENTIAL_SHAPED not in names
+    assert sorted(BH_CREDENTIAL_NAMES & names) == [], "a bh credential crossed the fence"
     assert set(PLANTED_ALLOWED) <= names, (
         f"allow-listed names were dropped: {set(PLANTED_ALLOWED) - names}"
     )

@@ -324,7 +324,7 @@ class IsolateAdapter:
 
     def unavailable_reason(self, env: Mapping[str, str] | None = None) -> str:
         if self.isolation == "none":
-            return "BH_ISOLATION=none runs the command in place, unfenced"
+            return "BH_ISOLATION=none supervises the command in the caller's cwd, unfenced"
         if not _bwrap_on(env):
             return "bwrap is not on PATH, so BH_ISOLATION=bwrap fails closed"
         return ""

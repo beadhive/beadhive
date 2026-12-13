@@ -336,7 +336,9 @@ def test_the_checked_in_gate_profile_matches_what_hermetic_sh_bound():
     gate = profiles["gate"]
 
     assert gate.network == "loopback"
-    assert gate.unset_env == ("BH_VALIDATION_FAIL_FAST", "UV_PUBLISH_PASSWORD", "UV_PUBLISH_TOKEN")
+    assert {"BH_VALIDATION_FAIL_FAST", "UV_PUBLISH_PASSWORD", "UV_PUBLISH_TOKEN"} <= set(
+        gate.unset_env
+    )
     assert PLANTED_DUMMY not in port.apply_env_policy(gate, {PLANTED_DUMMY: DUMMY_VALUE})
     assert gate.readonly_checkout_state == (".git", ".beads")
     assert gate.toolchain_home_dirs == (
