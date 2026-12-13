@@ -10,6 +10,10 @@ name: gha-probe (bh-q442v spike, throwaway)
 on:
   push:
     branches: [spike/gha-probe]
+    # bh-dv4eo: only a change to this probe's own artifacts re-runs its 20-job matrix, so pushes
+    # for the other spikes sharing spike/gha-probe do not spend the shared job budget on it.
+    paths:
+      - docs/spikes/artifacts/bh-q442v/**
 
 permissions:
   contents: read
