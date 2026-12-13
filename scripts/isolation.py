@@ -53,11 +53,11 @@ runs the command in the same environment, built here and nowhere else:
 
 1. *The allow-list* (:func:`apply_env_policy`). Only the names in the profile's ``pass_env`` and
    the names under its ``pass_env_prefixes`` reach the command, minus its ``unset_env``. The
-   policy lives in the profile file, which this stdlib module reads; ``src/beadhive`` no longer
-   filters a key's environment at all (``validation_key_runner.key_environ`` only adds the
-   grant), so there is one copy of the policy and nothing to drift. Before this, the allow-list
-   lived in the caller and applied under the local validation engine only: the slots engine
-   handed the whole host environment to the fence, credentials included.
+   policy lives in the profile file, which this stdlib module reads. It is the only copy: under
+   the local validation engine, ``beadhive.validation_key_runner.key_environ`` applies the same
+   profile, read from the same file of the checkout, to a key's unfenced steps (bh-07a74z), and
+   keeps no list of its own. Before bh-6lzzdj the fence applied no allow-list, so the slots
+   engine handed the whole host environment to the fence, credentials included.
    ``tests/test_validation_key_runner.py`` pins the ``gate`` allow-list as a superset of what a
    local-engine key used to receive, and proves a planted dummy credential invisible inside the
    fence on both engines.
