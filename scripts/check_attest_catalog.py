@@ -98,7 +98,9 @@ def docs_keys(docs: str) -> list[str]:
     return re.findall(r"(?m)^\| `([-\w]+)` \| `just attest-", docs)
 
 
-def live_catalog_errors(live: object, justfile: str, docs: str | None = None) -> list[str]:
+def live_catalog_errors(
+    live: object, justfile: str, docs: str | None = None, source: str = "live HQ catalog"
+) -> list[str]:
     """Compare the live HQ catalog (JSON ``[{name, cmd, enabled}]``) with this tree.
 
     The key set must equal the justfile ``attest-*`` recipes, ``KEY_RECIPES`` and the docs
@@ -108,33 +110,45 @@ def live_catalog_errors(live: object, justfile: str, docs: str | None = None) ->
     if not isinstance(live, list) or not all(
         isinstance(item, dict) and isinstance(item.get("name"), str) for item in live
     ):
-        return ["live catalog must be a JSON list of {name, cmd, enabled} objects"]
+        return [f"{source} must be a JSON list of {{name, cmd, enabled}} objects"]
     names = [item["name"] for item in live]
     errors: list[str] = []
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
-        errors.append(f"live HQ catalog has duplicate keys {duplicates!r}")
-    errors += catalog_key_errors(names, "live HQ catalog")
+        errors.append(f"{source} has duplicate keys {duplicates!r}")
+    errors += catalog_key_errors(names, source)
     recipes = set(re.findall(r"(?m)^@?(attest-[-\w]+):", justfile))
     recipe_keys = {recipe.removeprefix("attest-") for recipe in recipes}
     only_live = sorted(set(names) - recipe_keys)
     only_recipes = sorted(recipe_keys - set(names))
     if only_live:
-        errors.append(f"live HQ catalog has keys with no justfile recipe {only_live!r}")
+        errors.append(f"{source} has keys with no justfile recipe {only_live!r}")
     if only_recipes:
-        errors.append(
-            f"justfile has attest recipes absent from the live HQ catalog {only_recipes!r}"
-        )
+        errors.append(f"justfile has attest recipes absent from the {source} {only_recipes!r}")
     errors += catalog_key_errors(recipe_keys, "justfile attest-* recipes")
     if docs is not None:
         errors += catalog_key_errors(docs_keys(docs), "docs/ATTEST-KEYS.md table")
     for item in live:
         expected = f"just attest-{item['name']}"
         if item["name"] in KEY_RECIPES and item.get("cmd") != expected:
-            errors.append(
-                f"live HQ catalog key {item['name']!r} cmd {item.get('cmd')!r} != {expected!r}"
-            )
+            errors.append(f"{source} key {item['name']!r} cmd {item.get('cmd')!r} != {expected!r}")
     return errors
+
+
+def snapshot_catalog_errors(
+    attest: object, justfile: str, docs: str, source: str = "attest catalog snapshot"
+) -> list[str]:
+    """Hermetic: the committed snapshot must equal the tracked catalog.
+
+    The tracked catalog is the justfile attest-* recipes, the docs table and KEY_RECIPES.
+
+    Reads no live bh config; an empty or missing key list fails (every KEY_RECIPES key is missing).
+    """
+    keys = getattr(attest, "keys", None)
+    if not keys:
+        return [f"{source} carries no attest keys; regenerate it"]
+    items = [{"name": key.name, "cmd": key.cmd, "enabled": key.enabled} for key in keys]
+    return live_catalog_errors(items, justfile, docs, source)
 
 
 def fast_gate_leaves(justfile: str) -> list[str]:

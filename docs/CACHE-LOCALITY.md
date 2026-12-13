@@ -42,8 +42,8 @@ Worktree creation and verify-checkout init pass the selected environment to `uv 
 rules. `scripts/hermetic.sh` resolves the host path before its private `/tmp` mount, then binds
 that exact cache writable after the mount and exports uv's controls inside the fence. The fence
 also binds uv's managed Python toolchain read only so the environment created before entry keeps
-its selected interpreter. Pants cache propagation is not part of this native landing: the
-package-owned Pants implementation remains unchanged, and Pants comparison is deferred.
+its selected interpreter. Pants was retired (see the
+[Retire Pants ADR](design/retire-pants-adr.md)), so there is no Pants cache to propagate.
 
 ## Trust and lifecycle
 

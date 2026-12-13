@@ -20,9 +20,9 @@ from beadhive.bootstrap.impact import attest_keys
 from beadhive.modules.config.contracts import AttestConfig
 
 try:
-    from check_attest_catalog import catalog_key_errors
+    from check_attest_catalog import snapshot_catalog_errors
 except ImportError:  # imported as scripts.check_native_impact_map
-    from scripts.check_attest_catalog import catalog_key_errors
+    from scripts.check_attest_catalog import snapshot_catalog_errors
 
 ROOT = Path(__file__).resolve().parents[1]
 # The attest catalog is a committed snapshot, never live bh config or the fleet (bh-dyl0ba):
@@ -142,11 +142,20 @@ def load_snapshot(repo: Path = ROOT) -> AttestConfig:
 
 
 def main() -> int:
-    attest = load_snapshot()
+    try:
+        attest = load_snapshot()
+    except (OSError, ValueError, KeyError) as exc:  # a missing or unreadable snapshot fails closed
+        print(f"native-impact-map: cannot read {SNAPSHOT}: {exc}", file=sys.stderr)
+        return 1
     errors = check(ROOT, attest)
-    # The live catalog must carry exactly the justfile attest-* keys (KEY_RECIPES); a key absent
-    # here is never selected or recorded by selective validation (bh-x9hco).
-    errors += catalog_key_errors(key.name for key in attest_keys(attest))
+    # The snapshot must agree with the TRACKED catalog (justfile attest-* recipes, docs table,
+    # KEY_RECIPES); dropping or altering an operation fails here and names it (bh-phbv8n).
+    errors += snapshot_catalog_errors(
+        attest,
+        (ROOT / "justfile").read_text(encoding="utf-8"),
+        (ROOT / "docs" / "ATTEST-KEYS.md").read_text(encoding="utf-8"),
+        f"{SNAPSHOT} snapshot",
+    )
     if errors:
         print("native-impact-map: invalid", file=sys.stderr)
         for error in errors:

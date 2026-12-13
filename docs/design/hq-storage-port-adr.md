@@ -1,5 +1,11 @@
 # ADR: HQ storage port, unknown-outcome contract, Dolt-only capabilities and test strategy
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 - **Status:** Accepted (operator sign-off on the hypothesis licence, 2026-10-11)
 - **Date:** 2026-10-11
 - **Decision bead:** `bh-rlphq`. **Epic:** `bh-xxkf7` (HQ storage port with a

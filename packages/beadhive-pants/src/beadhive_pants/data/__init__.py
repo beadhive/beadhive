@@ -1,1 +1,0 @@
-"""Packaged Pants proof data."""

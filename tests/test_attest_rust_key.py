@@ -240,12 +240,6 @@ def test_rust_reservation_matches_the_key_spec() -> None:
     assert DEFAULT_EXPECTED_SECONDS["rust"] == 20.0
 
 
-@pytest.mark.reads_repo(paths=["**"])
-def test_pants_build_files_carry_no_rust_attest_tag() -> None:
-    build_text = "\n".join(path.read_text() for path in ROOT.rglob("BUILD"))
-    assert "attest:rust" not in build_text
-
-
 @needs_bash
 def test_rust_env_unsets_inherited_empty_variables(tmp_path: Path) -> None:
     empty = tmp_path / "empty"

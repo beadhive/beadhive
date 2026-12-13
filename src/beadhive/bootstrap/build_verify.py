@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from importlib import import_module
 
 from beadhive_plugins.contracts import (
     BUILD_VERIFY,
@@ -35,12 +34,11 @@ class BuildVerifierProvider:
     loader: Callable[[Mapping[str, str]], BuildVerifier] = field(repr=False, compare=False)
 
 
-def _pants_verifier(selectors: Mapping[str, str]) -> BuildVerifier:
-    verifier_type = import_module("beadhive_pants.verify").PantsBuildVerifier
-    return verifier_type(selectors)
+#: The explicit "nothing to verify" line doctor / hive-ready render when no verifier is bound.
+BUILD_VERIFY_NONE_BOUND = "no build verifier is bound (none ships built in): nothing to verify"
 
-
-BUILTIN_BUILD_VERIFIER_PROVIDERS = (BuildVerifierProvider("pants", _pants_verifier),)
+#: No built-in build verifier ships today (the Pants verifier was removed, bh-l9c12c).
+BUILTIN_BUILD_VERIFIER_PROVIDERS: tuple[BuildVerifierProvider, ...] = ()
 
 
 def collect_build_verify_diagnostics(
@@ -106,6 +104,7 @@ def collect_build_verify_diagnostics(
 
 
 __all__ = [
+    "BUILD_VERIFY_NONE_BOUND",
     "BUILTIN_BUILD_VERIFIER_PROVIDERS",
     "BuildVerifierProvider",
     "collect_build_verify_diagnostics",

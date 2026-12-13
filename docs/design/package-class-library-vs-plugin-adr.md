@@ -1,5 +1,11 @@
 # ADR: Package classes — library vs. plugin — and the beadhive-plugins/beadhive-worktrees split
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 - **Status:** Accepted
 - **Date:** 2026-09-27
 - **Decision owner:** Beadhive maintainers

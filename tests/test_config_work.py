@@ -287,7 +287,7 @@ def test_attest_on_unresolved_defaults_to_fallback_and_layers_per_hive():
         "work": {
             "attest": {
                 "impact": {
-                    "backend": "pants",
+                    "backend": "turbo",
                     "timeout_seconds": 12,
                     "on_unresolved": "strict",
                 }
@@ -296,7 +296,7 @@ def test_attest_on_unresolved_defaults_to_fallback_and_layers_per_hive():
     }
     global_impact = config.attest_config(glob, {}).impact
     assert (global_impact.backend, global_impact.timeout_seconds, global_impact.on_unresolved) == (
-        "pants",
+        "turbo",
         12,
         "strict",
     )
@@ -305,7 +305,7 @@ def test_attest_on_unresolved_defaults_to_fallback_and_layers_per_hive():
         glob, {"work": {"attest": {"impact": {"on_unresolved": "fallback"}}}}
     ).impact
     assert (hive_impact.backend, hive_impact.timeout_seconds, hive_impact.on_unresolved) == (
-        "pants",
+        "turbo",
         12,
         "fallback",
     )
