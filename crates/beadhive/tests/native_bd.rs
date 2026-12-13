@@ -1,0 +1,318 @@
+//! `bh bd <read verb>` through the built shim: the process edges of the native
+//! passthrough (bh-wr0cn5), which the recorded corpus cannot show.
+//!
+//! Each case runs the real binary in a scratch world with NO payload (`PATH` holds no
+//! `uv`), so a delegation shows as the shim's "cannot install the Python payload" refusal
+//! and nothing else, and a FAKE `bd` (a `sh` script first on `PATH`) that reports what it
+//! sees. The fake tells the test it is running by writing its pid to stdout and then
+//! blocks reading stdin, which the test never writes: every step waits on a pipe, never
+//! on a clock.
+//!
+//! - Inherited descriptors: the payload starts bd with `close_fds=True`. A descriptor the
+//!   shim inherits without close-on-exec makes it delegate, so bd never starts with it;
+//!   and without one, the native bd sees no such descriptor.
+//! - Interrupts: a SIGTERM or SIGINT aimed at the shim alone never leaves bd running.
+//!
+//! Before `bd` is native-owned (its ownership commit) every case must delegate.
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use beadhive::EXIT_PAYLOAD_UNAVAILABLE;
+use rustix::process::{kill_process, test_kill_process, Pid, Signal};
+
+/// The fake bd. `show <fd>` says whether descriptor `<fd>` is open in bd; `list` prints
+/// bd's pid, waits for stdin to end and exits 0.
+const FAKE_BD: &str = r#"#!/bin/sh
+case "$1" in
+show) if [ -e "/proc/$$/fd/$2" ]; then echo "fd $2 open"; else echo "fd $2 closed"; fi ;;
+list) echo "$$"; read -r line; exit 0 ;;
+*) exit 64 ;;
+esac
+"#;
+
+const HOST: &str = "schema_version: 1\npassthrough:\n  bd_enabled: true\n";
+
+struct World {
+    root: PathBuf,
+}
+
+impl World {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("bh-native-bd-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["bh", "home", "bin", "cwd"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        support::writing(|| fs::write(root.join("bh/config.yaml"), HOST)).unwrap();
+        support::write_script(&root.join("bin/bd"), FAKE_BD);
+        // The forward-marker probe runs git; nothing else on PATH (so no uv, no payload).
+        let git = which("git");
+        std::os::unix::fs::symlink(git, root.join("bin/git")).unwrap();
+        Self { root }
+    }
+
+    /// `program <args>` in this world: a cleared environment that lets the native
+    /// passthrough run, stdin a pipe the test holds, stdout and stderr captured.
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env_clear()
+            .env("PATH", self.root.join("bin"))
+            .env("HOME", self.root.join("home"))
+            .env("BH_HOME", self.root.join("bh"))
+            .env("BH_SKIP_SETUP_CHECK", "1")
+            .env("GIT_WORKSPACE", self.root.join("cwd"))
+            .env("LANG", "C.UTF-8")
+            .current_dir(self.root.join("cwd"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .args(args);
+        cmd
+    }
+
+    fn spawn(&self, program: &Path, args: &[&str]) -> Child {
+        support::spawning(|| self.command(program, args).spawn()).unwrap()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn which(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("no {name} on PATH"))
+}
+
+fn bh() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_bh"))
+}
+
+fn owned() -> bool {
+    beadhive::catalog::is_native_owned("bd")
+}
+
+struct Finished {
+    stdout: String,
+    stderr: String,
+    status: std::process::ExitStatus,
+}
+
+impl Finished {
+    fn delegated(&self) -> bool {
+        self.status.code() == Some(i32::from(EXIT_PAYLOAD_UNAVAILABLE))
+            && self.stdout.is_empty()
+            && self
+                .stderr
+                .starts_with("bh: cannot install the Python payload")
+    }
+}
+
+/// Closes the child's stdin, reads both streams to the end and reaps it.
+fn finish(mut child: Child, already: String) -> Finished {
+    drop(child.stdin.take());
+    let mut stdout = already;
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    let status = child.wait().unwrap();
+    Finished {
+        stdout,
+        stderr,
+        status,
+    }
+}
+
+/// Runs `bh bd show <fd>` with `fd` opened by `sh` WITHOUT close-on-exec (`exec N<`), or
+/// not opened at all, then `exec`s the shim, so only the shim inherits it.
+fn show_with_descriptor(world: &World, fd: u32, open_it: bool) -> Finished {
+    let script = if open_it {
+        format!("exec {fd}<\"$0\"; exec \"$1\" bd show {fd}")
+    } else {
+        format!("exec \"$1\" bd show {fd}")
+    };
+    let bh = bh().to_str().unwrap();
+    let child = world.spawn(Path::new("/bin/sh"), &["-c", &script, "/dev/null", bh]);
+    finish(child, String::new())
+}
+
+#[test]
+fn a_descriptor_the_shim_would_pass_on_delegates_so_bd_never_inherits_it() {
+    let world = World::new("fds");
+    let leaked = show_with_descriptor(&world, 9, true);
+    assert!(
+        leaked.delegated(),
+        "an inheritable fd 9, yet: {:?}",
+        leaked.stdout
+    );
+    let clean = show_with_descriptor(&world, 9, false);
+    if owned() {
+        assert_eq!(
+            (
+                clean.stdout.as_str(),
+                clean.stderr.as_str(),
+                clean.status.code()
+            ),
+            ("fd 9 closed\n", "", Some(0))
+        );
+    } else {
+        assert!(
+            clean.delegated(),
+            "not native-owned, yet: {:?}",
+            clean.stdout
+        );
+    }
+}
+
+/// Starts `bh bd list` (a fake bd that blocks), through `sh` first when `prelude` is
+/// given, and returns the shim with bd's pid, read from bd's first line; `None` when the
+/// shim delegated instead.
+fn blocked_bd(world: &World, prelude: Option<&str>) -> (Child, Option<Pid>, String) {
+    let mut shim = match prelude {
+        None => world.spawn(bh(), &["bd", "list"]),
+        Some(prelude) => {
+            let script = format!("{prelude}; exec \"$0\" bd list");
+            world.spawn(
+                Path::new("/bin/sh"),
+                &["-c", &script, bh().to_str().unwrap()],
+            )
+        }
+    };
+    let mut first = String::new();
+    BufReader::new(shim.stdout.as_mut().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    let bd = first.trim().parse().ok().and_then(Pid::from_raw);
+    (shim, bd, first)
+}
+
+fn shim_pid(shim: &Child) -> Pid {
+    Pid::from_raw(i32::try_from(shim.id()).unwrap()).unwrap()
+}
+
+/// Whether this test process ignores `signal` (and so the shim inherits the ignore).
+fn ignored_here(signal: Signal) -> bool {
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let hex = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .unwrap()
+        .trim();
+    let mask = u64::from_str_radix(hex, 16).unwrap();
+    let bit = u32::try_from(signal.as_raw() - 1).unwrap();
+    (mask >> bit) & 1 == 1
+}
+
+/// Asserts bd is gone (reaped by the shim), killing it first if it was left running.
+fn assert_gone(bd: Pid) {
+    let alive = test_kill_process(bd).is_ok();
+    if alive {
+        let _ = kill_process(bd, Signal::KILL);
+    }
+    assert!(!alive, "bd (pid {bd:?}) outlived the shim");
+}
+
+/// Sends `signal` to the shim alone and waits for it. bd's stdin stays open throughout,
+/// so bd cannot end by itself, unless the shim ignores `signal`: then it is closed after
+/// the signal is sent (the kernel drops an ignored signal as it is sent), bd ends, and
+/// the shim exits as bd did. Then checks bd is gone and collects the rest.
+fn interrupt(mut shim: Child, bd: Pid, signal: Signal, ignored: bool) -> Finished {
+    let stdin = shim.stdin.take();
+    kill_process(shim_pid(&shim), signal).unwrap();
+    if ignored {
+        drop(stdin);
+        let status = shim.wait().unwrap();
+        assert_gone(bd);
+        return Finished {
+            status,
+            ..finish(shim, String::new())
+        };
+    }
+    let status = shim.wait().unwrap();
+    assert_gone(bd);
+    drop(stdin);
+    Finished {
+        status,
+        ..finish(shim, String::new())
+    }
+}
+
+/// Runs `test` on a shim whose fake bd is running, or checks the shim delegated.
+fn with_blocked_bd(name: &str, prelude: Option<&str>, test: impl FnOnce(Child, Pid)) {
+    let world = World::new(name);
+    let (shim, bd, first) = blocked_bd(&world, prelude);
+    if let Some(bd) = bd {
+        test(shim, bd);
+    } else {
+        assert!(!owned(), "native-owned, yet bd did not start: {first:?}");
+        assert!(finish(shim, first).delegated());
+    }
+}
+
+/// bd's own exit, which the shim passes on, when the shim ignores the signal.
+fn ended_by_itself(done: &Finished) {
+    assert_eq!(
+        (
+            done.status.code(),
+            done.stdout.as_str(),
+            done.stderr.as_str()
+        ),
+        (Some(0), "", "")
+    );
+}
+
+#[test]
+fn a_sigterm_to_the_shim_kills_and_reaps_bd_then_the_shim_dies_of_it() {
+    let ignored = ignored_here(Signal::TERM);
+    with_blocked_bd("sigterm", None, |shim, bd| {
+        let done = interrupt(shim, bd, Signal::TERM, ignored);
+        if ignored {
+            return ended_by_itself(&done);
+        }
+        assert_eq!(done.status.signal(), Some(15), "{:?}", done.status);
+        assert_eq!((done.stdout.as_str(), done.stderr.as_str()), ("", ""));
+    });
+}
+
+#[test]
+fn a_sigint_to_the_shim_kills_and_reaps_bd_and_exits_1() {
+    let ignored = ignored_here(Signal::INT);
+    with_blocked_bd("sigint", None, |shim, bd| {
+        let done = interrupt(shim, bd, Signal::INT, ignored);
+        if ignored {
+            return ended_by_itself(&done);
+        }
+        assert_eq!(done.status.code(), Some(1), "{:?}", done.status);
+        assert_eq!((done.stdout.as_str(), done.stderr.as_str()), ("", ""));
+    });
+}
+
+#[test]
+fn a_signal_ignored_on_entry_stays_ignored() {
+    with_blocked_bd("ignored", Some("trap '' INT"), |shim, bd| {
+        ended_by_itself(&interrupt(shim, bd, Signal::INT, true));
+    });
+}
