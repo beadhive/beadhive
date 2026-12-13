@@ -31,6 +31,8 @@ from beadhive import dispatch_hive_run as dhr
 from beadhive.modules.config.domain.ports import FleetConfigDocument
 from harness.readiness import ReadyFifo
 
+pytestmark = pytest.mark.reads_repo(paths=["src/beadhive/**"])  # children import src
+
 
 @pytest.fixture
 def sql_config(monkeypatch, tmp_path):

@@ -1226,17 +1226,26 @@ bump-preview *cz_flags:
     ./scripts/next-version.sh {{ cz_flags }}
     uv run cz changelog --incremental --dry-run
 
-# THE DRIFT GATE (ADR rust-front-end-python-payload-adr.md Decision 9 rule 6, bh-0clmey). Every
-# release, patch releases included, replays the recorded corpus of each NATIVE-OWNED operation
-# against THIS tree's Python. A recording that no longer matches means Python changed and the port
-# has not followed: the bump REFUSES, naming the operation, until the port follows or the operation
-# is switched back to Python with an audit entry in tests/oracle/native-owned.json (named on the
-# verdict's first line). Run first in `just bump`, while a refusal is still free. An empty
-# `native` list (nothing is native yet) has nothing to replay and passes; a missing ownership
-# file or a native operation with no recordings FAILS. Fenced; modest parallelism by default.
-# refuse a release when a native-owned operation's Python no longer matches its recorded corpus
+# THE DRIFT GATE (ADR rust-front-end-python-payload-adr.md Decision 9 rule 6, bh-0clmey) plus the
+# oracle ANTI-CHEAT gate (bh-3gbjky). Both run first in `just bump`, while a refusal is still free.
+#
+# Drift: every release, patch releases included, replays the recorded corpus of each NATIVE-OWNED
+# operation against THIS tree's Python. A recording that no longer matches means Python changed
+# and the port has not followed: the bump REFUSES, naming the operation, until the port follows or
+# the operation is switched back to Python with an audit entry in tests/oracle/native-owned.json
+# (named on the verdict's first line). An empty `native` list (nothing is native yet) has nothing
+# to replay and passes; a missing ownership file or a native operation with no recordings FAILS.
+#
+# Anti-cheat: then tests/harness/oracle_anticheat.py check runs over the real tree. A dropped
+# baseline case, an unpinned spawn, an unscanned source or a vacuous scan refuses the bump too,
+# naming the failure. Drift runs first; either failing stops the recipe, so `just bump` never
+# reaches the release transaction. Both are fenced, with the same `uv run` Python. This release
+# path omits the --generated OUT_DIR that cargo test passes, so generated code is not scanned
+# here; cargo test covers that.
+# refuse a release when a native op's Python drifted from its corpus or the anti-cheat gate fails
 check-oracle-drift *flags:
     PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_runner.py drift --corpus tests/oracle/corpus --owners tests/oracle/native-owned.json --templates tests/oracle/templates {{ flags }}
+    PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_anticheat.py check
 
 # (re)record the M3 oracle corpus from THIS tree's Python (bh-m53a0u): the one command that writes
 # tests/oracle/corpus. Each case runs twice in a fresh fixture built from its tests/oracle/templates

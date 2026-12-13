@@ -198,7 +198,9 @@ def build_ledger() -> dict[str, Any]:
     test_schema = _importers(ROOT / "tests", "config_schema")
     patch_points = _patch_points()
     return {
-        "schema_version": 2,
+        # Schema 3 (bh-q1xyzo) commits the lists only: a count is ``len()`` of its list, derived
+        # by each reader, so two changes that each drop a different importer merge cleanly.
+        "schema_version": 3,
         "baseline": {
             "revision": "5e47c61107a67a26676fc5890a89f0fd0b715c78",
             "production_config_importers": 95,
@@ -208,15 +210,10 @@ def build_ledger() -> dict[str, Any]:
         },
         "current": {
             "production_config_importers": production_config,
-            "production_config_importer_count": len(production_config),
             "production_config_schema_importers": production_schema,
-            "production_config_schema_importer_count": len(production_schema),
             "test_config_importers": test_config,
-            "test_config_importer_count": len(test_config),
             "test_config_schema_importers": test_schema,
-            "test_config_schema_importer_count": len(test_schema),
             "config_patch_points": patch_points,
-            "config_patch_point_count": len(patch_points),
             "remaining_broad_dependencies": [
                 {
                     "path": path,
@@ -242,8 +239,8 @@ def build_ledger() -> dict[str, Any]:
             "production_config_importers contains only the approved outward legacy adapter",
             "production_config_schema_importers is empty",
             (
-                "config_patch_point_count equals the generated config_patch_points length, and "
-                "the list is empty or every remaining point has an approved replacement contract"
+                "config_patch_points is empty or every remaining point has an approved "
+                "replacement contract"
             ),
             (
                 "CLI, MCP, YAML, environment, schema, facade, and integration compatibility "
