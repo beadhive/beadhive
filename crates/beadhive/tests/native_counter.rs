@@ -161,3 +161,71 @@ fn a_full_log_rotates_instead_of_growing_or_failing() {
     assert_eq!(log(&root).len(), 1);
     let _ = fs::remove_dir_all(root);
 }
+
+fn marker(root: &Path) {
+    fs::create_dir_all(root.join("home/native")).unwrap();
+    fs::write(root.join("home/native/counter.on"), b"").unwrap();
+}
+
+#[test]
+fn the_marker_counts_every_process_sharing_the_home_without_the_variable() {
+    let root = scratch("marker");
+    bh(&root, &["--version"], &[]);
+    assert!(log(&root).is_empty(), "no marker, no variable: off");
+    marker(&root);
+    bh(&root, &["--version"], &[]);
+    bh(
+        &root,
+        &["work", "claim", "b-1"],
+        &[("BH_NATIVE_COUNTER", "")],
+    );
+    let rows = log(&root);
+    assert_eq!(
+        rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
+        ["--version", "work.claim"]
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_variable_overrides_the_marker_both_ways() {
+    let root = scratch("override");
+    marker(&root);
+    for off in ["0", "false", "no", "off"] {
+        bh(&root, &["--version"], &[("BH_NATIVE_COUNTER", off)]);
+    }
+    assert!(
+        log(&root).is_empty(),
+        "a forced-off variable beats the marker"
+    );
+    let bare = scratch("override-on");
+    for on in ["1", "true", "yes", "on"] {
+        bh(&bare, &["--version"], &[("BH_NATIVE_COUNTER", on)]);
+    }
+    assert_eq!(log(&bare).len(), 4, "a forced-on variable needs no marker");
+    let _ = fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(bare);
+}
+
+#[test]
+fn a_fifo_at_the_log_path_is_never_opened() {
+    let root = scratch("fifo");
+    fs::create_dir_all(root.join("home/native")).unwrap();
+    let fifo = root.join("home/native/invocations.log");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let plain = scratch("fifo-plain");
+    let (a, b) = (
+        bh(&plain, &["--version"], &[]),
+        bh(&root, &["--version"], &[ON]),
+    );
+    // Reaching here at all means the open did not block; the output is unchanged.
+    assert_eq!(
+        (a.status.code(), a.stdout, a.stderr),
+        (b.status.code(), b.stdout, b.stderr)
+    );
+    let kind = fs::symlink_metadata(&fifo).unwrap().file_type();
+    assert!(!kind.is_file(), "still a FIFO");
+    let _ = fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(plain);
+}

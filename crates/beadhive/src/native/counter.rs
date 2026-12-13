@@ -3,12 +3,19 @@
 //! delegated it to the Python payload. The invocation share is read from this log by
 //! `scripts/native-fallback-share.py`, next to the static share.
 //!
-//! **Opt-in, off by default, and free while off.** The switch is the environment variable
-//! [`COUNTER_VAR`]: reading it is a lookup in the environment this invocation already
-//! captured, so a counter that is off adds no file read, no YAML parse and no syscall to
-//! the forward path. (A config key would cost a parse of the host document on every
-//! invocation, including the ones that delegate; a marker file would cost a `stat`.) The
-//! factory sets the variable in its host environment; nothing else does.
+//! **Opt-in, off by default, and nearly free while off.** Two switches, so the factory
+//! can turn it on for every process that shares a `BH_HOME` whatever launched them
+//! (login shell, herdr, a system unit):
+//!
+//! 1. the environment variable [`COUNTER_VAR`] overrides: `1`, `true`, `yes` or `on` (any
+//!    case) forces the counter on; `0`, `false`, `no`, `off` (or any other non-empty
+//!    value) forces it off;
+//! 2. unset or empty, the marker file `<home>/native/counter.on` decides: present = on,
+//!    absent = off. Its content is ignored.
+//!
+//! Cost while off: the environment lookup (already captured), the home resolution (more
+//! environment lookups, plus `$HOME` when `BH_HOME` is unset) and exactly one `stat` of
+//! the marker. No file is opened or read, no YAML is parsed, nothing is created.
 //!
 //! **Where.** `<home>/native/invocations.log`, `<home>` being `$BH_HOME` through the same
 //! platform-directories layer as everything else ([`crate::home`]). Nothing is
@@ -23,7 +30,13 @@
 //! **Safe by construction.** Each line is one `write` on an `O_APPEND` handle, so
 //! simultaneous invocations never interleave. The log is capped: at [`MAX_LOG_BYTES`] it
 //! is renamed to `invocations.log.1` (replacing the previous one) and a new log starts,
-//! so disk use is bounded by twice the cap. Every failure is swallowed: the counter never
+//! so disk use is bounded by twice the cap. Rotation takes no lock, so under heavy
+//! concurrency a rotating pair of invocations can lose a few lines (a 40-way probe kept
+//! 36 of 40); that is acceptable for a KPI and is the price of never blocking a command.
+//! The log is only ever opened when the path is missing or a regular file: a FIFO,
+//! device or symlink there is refused silently (opening a FIFO with no reader would
+//! hang every invocation), and the open is `O_NONBLOCK` on unix as a second guard.
+//! Every failure is swallowed: the counter never
 //! changes the command's output or exit status, and nothing here prints.
 
 use std::ffi::OsString;
@@ -34,18 +47,36 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{Env, Handled};
 
-/// The variable that opts the counter in: `1`, `true`, `yes` or `on` (any case).
-/// Unset, empty or anything else leaves it off.
+/// The variable that overrides the marker: `1`, `true`, `yes` or `on` (any case) forces
+/// the counter on, any other non-empty value forces it off, unset or empty defers to the
+/// marker.
 pub const COUNTER_VAR: &str = "BH_NATIVE_COUNTER";
 
 /// A log at this size is rotated to `invocations.log.1`.
 pub const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Whether the counter is switched on in `env`.
-pub(crate) fn enabled(env: &Env) -> bool {
-    env.get(COUNTER_VAR)
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+/// The marker, under `home`, that switches the counter on for every process sharing it.
+pub(crate) fn marker_path(home: &Path) -> PathBuf {
+    home.join("native").join("counter.on")
+}
+
+/// What the environment variable says: `Some(on)` when it forces a state, `None` when it
+/// is unset or empty and the marker decides.
+fn forced(env: &Env) -> Option<bool> {
+    let value = env.get(COUNTER_VAR).and_then(std::ffi::OsStr::to_str)?;
+    if value.is_empty() {
+        return None;
+    }
+    Some(matches!(
+        value.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    ))
+}
+
+/// Whether the counter is switched on for `home` in `env`: the variable if it forces a
+/// state, else the presence of the marker (one `stat`).
+pub(crate) fn enabled(env: &Env, home: &Path) -> bool {
+    forced(env).unwrap_or_else(|| std::fs::metadata(marker_path(home)).is_ok())
 }
 
 /// The log under `home`.
@@ -96,31 +127,59 @@ pub(crate) fn format_line(now: u64, handled: &Handled, operation: &str) -> Strin
     format!("1\t{now}\t{kind}\t{operation}\t{reason}")
 }
 
-/// Appends `line` and a newline to `path`, rotating a log that has reached `cap`.
+/// Appends `line` and a newline to `path`, rotating a log that has reached `cap`. Does
+/// nothing (and succeeds) when `path` exists and is not a regular file.
 pub(crate) fn append(path: &Path, line: &str, cap: u64) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let open = || OpenOptions::new().append(true).create(true).open(path);
-    let mut file = open()?;
+    if !appendable(path)? {
+        return Ok(());
+    }
+    let mut file = open_append(path)?;
     if file.metadata()?.len() >= cap {
         let mut rotated = path.as_os_str().to_owned();
         rotated.push(".1");
         std::fs::rename(path, rotated)?;
-        file = open()?;
+        if !appendable(path)? {
+            return Ok(());
+        }
+        file = open_append(path)?;
     }
     // One write call: with O_APPEND the kernel places it atomically at the end.
     file.write_all(format!("{line}\n").as_bytes())
 }
 
+/// True when `path` is missing or a regular file (not a symlink, FIFO, device or
+/// directory).
+fn appendable(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.file_type().is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+fn open_append(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Never block on a path that turned into a FIFO between the check and the open.
+        options.custom_flags(i32::try_from(rustix::fs::OFlags::NONBLOCK.bits()).unwrap_or(0));
+    }
+    options.open(path)
+}
+
 /// Records one invocation when the counter is on. Never fails, never prints.
 pub(crate) fn record(env: &Env, args: &[OsString], handled: &Handled) {
-    if !enabled(env) {
-        return;
-    }
     let Some(home) = crate::home::bh_home(&|name| env.get(name).map(OsString::from)) else {
         return;
     };
+    if !enabled(env, &home) {
+        return;
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -140,21 +199,62 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("bh-counter-{name}-{}", std::process::id()));
+        // Under the target directory (the test binary lives in `target/<profile>/deps`),
+        // not `std::env::temp_dir()`, which is RAM on the factory.
+        let exe = std::env::current_exe().unwrap();
+        let base = exe
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("counter-scratch");
+        let dir = base.join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     #[test]
-    fn only_an_explicit_opt_in_enables_the_counter() {
-        assert!(!enabled(&Env::of(&[])));
-        for off in ["", "0", "false", "no", "off", "2", "enabled"] {
-            assert!(!enabled(&Env::of(&[(COUNTER_VAR, off)])), "{off:?}");
-        }
+    fn the_variable_overrides_and_the_marker_decides_when_it_is_unset() {
+        let home = scratch("switch");
+        let unset = Env::of(&[]);
+        assert!(!enabled(&unset, &home), "no marker is off");
+        std::fs::create_dir_all(home.join("native")).unwrap();
+        std::fs::write(marker_path(&home), b"").unwrap();
+        assert!(enabled(&unset, &home), "a marker is on");
+        assert!(
+            enabled(&Env::of(&[(COUNTER_VAR, "")]), &home),
+            "empty defers"
+        );
         for on in ["1", "true", "TRUE", "Yes", "on"] {
-            assert!(enabled(&Env::of(&[(COUNTER_VAR, on)])), "{on:?}");
+            assert!(enabled(&Env::of(&[(COUNTER_VAR, on)]), &home), "{on:?}");
         }
+        for off in ["0", "false", "no", "OFF", "2", "enabled"] {
+            assert!(!enabled(&Env::of(&[(COUNTER_VAR, off)]), &home), "{off:?}");
+        }
+        std::fs::remove_file(marker_path(&home)).unwrap();
+        for on in ["1", "true", "yes", "on"] {
+            assert!(enabled(&Env::of(&[(COUNTER_VAR, on)]), &home), "{on:?}");
+        }
+        assert!(!enabled(&Env::of(&[(COUNTER_VAR, "0")]), &home));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn only_a_missing_path_or_a_regular_file_is_appendable() {
+        let dir = scratch("kinds");
+        assert!(appendable(&dir.join("missing")).unwrap());
+        std::fs::write(dir.join("file"), b"x").unwrap();
+        assert!(appendable(&dir.join("file")).unwrap());
+        assert!(!appendable(&dir).unwrap(), "a directory");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("file"), dir.join("link")).unwrap();
+            assert!(!appendable(&dir.join("link")).unwrap(), "a symlink");
+            // The log is left untouched when the path is not appendable.
+            append(&dir.join("link"), "line", 1 << 20).unwrap();
+            assert_eq!(std::fs::read(dir.join("file")).unwrap(), b"x");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -212,6 +312,10 @@ mod tests {
         assert!(!dir.join("native").exists(), "off must not create anything");
         let on = Env::of(&[("BH_HOME", home), (COUNTER_VAR, "1")]);
         record(&on, &args(&["--version"]), &done);
+        std::fs::remove_file(log_path(&dir)).unwrap();
+        // The marker alone switches it on for this home.
+        std::fs::write(marker_path(&dir), b"").unwrap();
+        record(&Env::of(&[("BH_HOME", home)]), &args(&["--version"]), &done);
         let text = std::fs::read_to_string(log_path(&dir)).unwrap();
         assert!(text.ends_with("\tnative\t--version\t-\n"), "{text}");
         let _ = std::fs::remove_dir_all(dir);

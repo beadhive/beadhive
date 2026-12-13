@@ -234,8 +234,9 @@ fn main() -> Res<()> {
     let fallback = total
         .checked_sub(owned)
         .ok_or("more native-owned operations than the catalog has")?;
-    // Integer arithmetic: tenths of a percent, rounded down, with no float casts.
-    let tenths = fallback * 1000 / total;
+    // Integer arithmetic: tenths of a percent, rounded half up (as the reader's `.1%`
+    // does), with no float casts.
+    let tenths = (fallback * 1000 + total / 2) / total;
     println!(
         "cargo:warning=static fallback share (wire {latest}): {fallback}/{total} operations fall back to Python ({}.{}%), {owned} native-owned",
         tenths / 10,
