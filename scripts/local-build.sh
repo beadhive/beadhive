@@ -194,7 +194,8 @@ cleanup() {
   fi
 }
 # EXIT alone is not enough: bash runs the EXIT trap on an UNTRAPPED fatal signal only if the
-# signal is also trapped. Same set scripts/hermetic.sh traps, for the same reason.
+# signal is also trapped. Same set the isolation fence traps (scripts/isolation.py), for the same
+# reason.
 trap cleanup EXIT INT TERM HUP
 
 sweep "$canonical_scratch"

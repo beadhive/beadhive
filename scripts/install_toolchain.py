@@ -14,7 +14,7 @@ Usage:
     --prefix DIR        directory the binaries are installed into (default /usr/local/bin). It is
                         created if missing; when it is not writable and the caller is not root,
                         files are placed with `sudo install`. Keep it OUTSIDE $HOME if a
-                        later step runs under scripts/hermetic.sh (it replaces $HOME).
+                        later step runs under scripts/isolate (it replaces $HOME).
     --tool NAME         install only NAME (repeatable). Default: every manifest tool marked
                         `default = true` (all but cargo-deny and the from-source git).
     --all               install every tool, including the non-default ones.
