@@ -1,0 +1,151 @@
+{
+ "window": [
+  "2026-11-29T13:06:13.437878+00:00",
+  "2026-12-13T13:06:13.437878+00:00"
+ ],
+ "bh_invocations": 5819,
+ "total_wall_s": 69918.93607291476,
+ "hqless": {
+  "native_calls": 2325,
+  "share": 0.399553187832961,
+  "saving_s": 5988.1145151546225,
+  "saving_share_of_wall": 0.08564367325197761,
+  "by_key": {
+   "bh work issue": 1239,
+   "bh work brief": 255,
+   "bh bd show": 252,
+   "bh --version": 129,
+   "bh bd comments": 125,
+   "bh config get": 121,
+   "bh work list": 58,
+   "bh work ready": 58,
+   "bh worktree path": 40,
+   "bh bd search": 31,
+   "bh bd list": 13,
+   "bh hive context": 4
+  },
+  "owned_but_delegated": 833
+ },
+ "factory": {
+  "native_calls": 129,
+  "share": 0.022168757518473966,
+  "saving_s": 30.374308657832444,
+  "saving_share_of_wall": 0.00043442177990461246,
+  "by_key": {
+   "bh --version": 129
+  },
+  "owned_but_delegated": 3029
+ },
+ "uncertain_calls": {
+  "hqless": 120,
+  "factory": 0
+ },
+ "owned_family_calls": 3158,
+ "top_costs": [
+  [
+   "bh work claim",
+   286,
+   34.74,
+   "T",
+   165.6
+  ],
+  [
+   "bh work approve",
+   225,
+   40.18,
+   "T",
+   150.7
+  ],
+  [
+   "bh work resume",
+   255,
+   26.64,
+   "T",
+   113.2
+  ],
+  [
+   "bh work refine",
+   412,
+   15.83,
+   "T",
+   108.7
+  ],
+  [
+   "bh work assign",
+   216,
+   24.43,
+   "T",
+   88.0
+  ],
+  [
+   "bh work issue",
+   1273,
+   3.45,
+   "M",
+   73.1
+  ],
+  [
+   "bh plan verify",
+   106,
+   37.39,
+   "T",
+   66.1
+  ],
+  [
+   "bh bd update",
+   237,
+   11.81,
+   "T",
+   46.7
+  ],
+  [
+   "bh work bounce",
+   152,
+   15.56,
+   "T",
+   39.4
+  ],
+  [
+   "bh plan file",
+   65,
+   30.2,
+   "T",
+   32.7
+  ],
+  [
+   "bh bd dep",
+   76,
+   24.68,
+   "T",
+   31.3
+  ],
+  [
+   "bh plan approve",
+   56,
+   30.54,
+   "T",
+   28.5
+  ],
+  [
+   "bh work start",
+   59,
+   21.4,
+   "T",
+   21.0
+  ],
+  [
+   "bh work submit",
+   23,
+   48.66,
+   "T",
+   18.7
+  ],
+  [
+   "bh work brief",
+   255,
+   3.47,
+   "M",
+   14.7
+  ]
+ ]
+}

@@ -14,6 +14,9 @@ mod audit;
 #[path = "../buildscript/codegen.rs"]
 #[allow(dead_code, unreachable_pub)]
 mod codegen;
+#[path = "../buildscript/hint.rs"]
+#[allow(dead_code, unreachable_pub)]
+mod hint;
 #[path = "../buildscript/schema.rs"]
 #[allow(dead_code, unreachable_pub)]
 mod schema;
@@ -332,16 +335,20 @@ fn eligible(catalog: &Value) -> String {
 }
 
 #[test]
-fn the_shipped_table_and_log_are_empty_and_agree() {
+fn the_shipped_table_and_log_agree() {
     let table = vendored("native-owned.json");
-    assert!(array(&table, "/native").is_empty());
+    let native: Vec<String> = array(&table, "/native")
+        .iter()
+        .map(|op| op.as_str().unwrap().to_string())
+        .collect();
     let log = fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/native-audit.ndjson"),
     )
     .unwrap();
-    assert_eq!(log, "");
-    audit::check(&log, &[]).unwrap();
-    assert!(catalog::native_owned().is_empty());
+    audit::check(&log, &native).unwrap();
+    assert_eq!(catalog::native_owned(), native);
+    // Every entry is a whole line (the log is append-only NDJSON).
+    assert!(log.is_empty() || log.ends_with('\n'));
 }
 
 #[test]
@@ -814,4 +821,45 @@ fn the_vendored_ownership_inputs_match_their_oracle_sources() {
         compared += 1;
     }
     assert!(compared == 0 || compared == 2, "partial oracle checkout");
+}
+
+// --- the AGF hint asset (bh-26q57x) ----------------------------------------------------
+
+#[test]
+fn the_shipped_hint_asset_builds_and_matches_the_vendored_text() {
+    let asset = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/assets/AGF-hint.md"),
+    )
+    .unwrap();
+    let body = hint::body(&asset).unwrap();
+    assert!(body.starts_with("## AGF"), "{body}");
+}
+
+#[test]
+fn the_hint_helper_strips_markers_and_accepts_crlf() {
+    assert_eq!(
+        hint::body("<!-- marker -->\r\nline one\r\n\nline two\r\n<!-- end -->\n  \n").unwrap(),
+        "line one\n\nline two"
+    );
+    assert!(hint::body("<!-- only -->\n \n")
+        .unwrap_err()
+        .contains("no hint text"));
+}
+
+#[test]
+fn a_hint_asset_where_python_and_rust_split_differently_fails_the_build() {
+    for bad in [
+        "a\rb",
+        "a\r",
+        "a\x0bb",
+        "a\x0cb",
+        "a\x1cb",
+        "a\x1fb",
+        "a\u{85}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+    ] {
+        let err = hint::body(bad).unwrap_err();
+        assert!(err.contains("read differently"), "{bad:?}: {err}");
+    }
 }

@@ -63,7 +63,8 @@ fn a_warm_run_starts_no_python() {
     fx.run("bh", &[], &[], "");
     assert_eq!(fx.python_starts().len(), 1);
     for name in ["bh", "bh-mcp", "beadlog"] {
-        let out = fx.run(name, &["--version"], &[], "");
+        // `BH_NATIVE=0`: the shim answers a bare `bh --version` itself otherwise (bh-ormz3p).
+        let out = fx.run(name, &["--version"], &[("BH_NATIVE", "0")], "");
         assert_eq!(out.status.code(), Some(0));
         assert!(stdout(&out).starts_with(&format!("payload {name} 1\n")));
     }

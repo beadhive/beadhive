@@ -459,9 +459,9 @@ fn always_delegate(op: &Value) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// Renders the native-ownership table (Rust ADR Decisions 4, 5 and 9 rule 8). Empty until
-/// a port lands. Refuses an operation the release does not define, a duplicate, an
-/// always-delegate operation, and a table the audit log does not replay to.
+/// Renders the native-ownership table (Rust ADR Decisions 4, 5 and 9 rule 8): the
+/// operations whose port is done. Refuses an operation the release does not define, a
+/// duplicate, an always-delegate operation, and a table the audit log does not replay to.
 fn ownership(
     out: &mut String,
     operations: &[&Value],

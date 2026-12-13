@@ -45,6 +45,16 @@ an empty ``native`` list passes with the first-line flag ``drift:no-native-opera
 ``python3 tests/harness/oracle_runner.py drift --corpus DIR --owners FILE [-j N]
 [--templates DIR]`` is the gate ``just check-oracle-drift`` runs before ``just bump``. The fixture
 of each case is the one its entry records (``oracle_corpus.corpus_fixture_factory``).
+
+NATIVE REPLAY (rules 1 and 4, bh-kuaoyd). ``replay --bh PATH [--bh-env NAME=VALUE]...
+[--only OP]...`` replays the recorded cases against another ``bh`` than this environment's console
+script: the built native shim. Each case still runs in the world its entry records, with the
+environment built from scratch; ``--bh-env`` adds a variable to it (a debug shim needs
+``BH_SHIM_DEV_CHECKOUT`` to find the payload it delegates to), set through ``env(1)`` in front of
+the shim. ``--only`` limits the run to the named operations; an operation with no recordings, a
+``--bh`` that is not an executable file and a malformed ``--bh-env`` fail.
+``crates/beadhive/tests/native_replay.rs`` runs it, fenced, for every native-owned operation from
+``cargo test``.
 """
 
 from __future__ import annotations
@@ -398,6 +408,30 @@ def _default_argv0() -> list[str]:
     return [str(Path(sys.executable).parent / "bh")]
 
 
+def _replay_argv0(bh: Path | None, bh_env: Sequence[str]) -> list[str] | None:
+    """The argv prefix of ``replay --bh``: ``[env, NAME=VALUE..., bh]`` (``None`` without
+    ``--bh``). Anything that would make the replay run something else fails (rule 4)."""
+    if bh is None:
+        if bh_env:
+            raise OracleError("--bh-env needs --bh")
+        return None
+    path = bh.resolve()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise OracleError(f"--bh {bh} is not an executable file")
+    pairs = []
+    for pair in bh_env:
+        name, sep, _value = pair.partition("=")
+        if not sep or not name or not name.replace("_", "").isalnum():
+            raise OracleError(f"--bh-env {pair!r} is not NAME=VALUE")
+        pairs.append(pair)
+    if not pairs:
+        return [str(path)]
+    env = shutil.which("env")
+    if env is None:
+        raise OracleError("--bh-env needs env(1) on PATH")
+    return [env, *pairs, str(path)]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -409,8 +443,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("-j", "--jobs", type=int, default=None)
         if name == "drift":
             p.add_argument("--owners", type=Path, required=True)
+        else:
+            p.add_argument("--bh", type=Path, default=None, help="replay against this bh")
+            p.add_argument("--bh-env", action="append", default=[], metavar="NAME=VALUE")
+            p.add_argument("--only", action="append", default=None, metavar="OPERATION")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
+        argv0 = _default_argv0()
+        if args.command == "replay":
+            argv0 = _replay_argv0(args.bh, args.bh_env) or argv0
         # Each case is built in the fixture ITS ENTRY names (bh-m53a0u): the template is part of the
         # corpus, so an unplanted case cannot read as drift. ``--template`` is only the fallback
         # for a case that records no fixture.
@@ -419,13 +460,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         factory = oracle_corpus.corpus_fixture_factory(
             args.corpus,
             args.templates or oracle_corpus.TEMPLATES_ROOT,
-            _default_argv0(),
+            argv0,
             fallback_template=args.template,
         )
         if args.command == "drift":
             report = drift_check(args.corpus, load_ownership(args.owners), factory, jobs=args.jobs)
         else:
-            report = replay_parallel(args.corpus, factory, jobs=args.jobs).report
+            report = replay_parallel(
+                args.corpus, factory, jobs=args.jobs, operations=args.only
+            ).report
     except OracleError as exc:
         print(f"FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

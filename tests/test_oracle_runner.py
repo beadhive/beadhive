@@ -521,4 +521,4 @@ def test_a_missing_ownership_file_fails(tmp_path):
 
 def test_the_checked_in_ownership_file_loads():
     path = Path(__file__).resolve().parent / "oracle" / "native-owned.json"
-    assert rn.load_ownership(path).native == ()
+    assert rn.load_ownership(path).native == tuple(sorted(json.loads(path.read_text())["native"]))

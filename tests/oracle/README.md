@@ -44,6 +44,23 @@ A non-zero exit needs a declared error kind (`oracle_kinds`); the recorder picks
 Nothing with a catalog operation. `bh --version` has no catalog operation (the catalog excludes
 the root callback), so it is not in the corpus: `bh-ormz3p` checks it directly.
 
+## Native replay
+
+A port is done when its operation's cases replay at 100% against the built shim (ADR Decision 9
+rule 1). `crates/beadhive/tests/native_replay.rs` runs, from `cargo test` (the rust key), for each
+operation in `native-owned.json`:
+
+```sh
+PYTHONPATH=tests ./scripts/hermetic.sh uv run python tests/harness/oracle_runner.py replay \
+  --corpus tests/oracle/corpus --templates tests/oracle/templates \
+  --bh target/debug/bh --bh-env BH_SHIM_DEV_CHECKOUT=$PWD --only <operation>
+```
+
+`--bh` replaces this environment's console script with the shim; `--bh-env` adds a variable to
+each case's from-scratch environment (a debug shim delegates to the checkout named by
+`BH_SHIM_DEV_CHECKOUT`, so delegated cases replay too). It fails closed: a missing operation, an
+unexecutable `--bh`, a verdict short of the recorded case count.
+
 ## The anti-cheat gate
 
 `tests/harness/oracle_anticheat.py` (run by `tests/test_oracle_anticheat.py` in the unit lane, and
@@ -97,7 +114,10 @@ pinned by its call text, not the value it receives; an argument vector or config
 at run time (`format!` pieces, `concat!` fragments, values read from files) is not interpreted;
 what `bd` and `git` do with their own configuration files and hooks is not seen; generated code is
 checked only from `cargo test` (the Python lane has no build), and its literal content is not
-judged (it is the catalog's help text); a spawning
+judged (it is the catalog's help text); the AGF hint (`$OUT_DIR/agf_hint.txt`, compiled in by
+`build.rs`) is generated content too and is not scanned at all (`load_generated` reads only
+`*.rs`): its integrity rests on `scripts/sync-crate-vendor.py --check` (the vendored copy equals
+`src/beadhive/assets/AGF-hint.md`) plus the replay, per the operator's 2026-12-13 decision; a spawning
 dependency not on the deny-list is not seen. The baseline history check trusts the history it is
 given: a rewritten history (a force-push) is outside it, and is what `--no-ff` landings and
 review are for.
