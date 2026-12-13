@@ -6454,15 +6454,33 @@ def _break_leaf_proof(hive, fakebd, members, bubble, mutation):
         fakebd.beads[member].update(status="in_progress", close_reason="")
     elif mutation == "nonancestor":
         _git("checkout", "-q", "-b", "scratch-nonancestor", f"{bubble}^", cwd=hive.main)
-        _git(
-            "merge",
-            "--no-ff",
-            f"{bubble}^2",
-            "-m",
-            f"chore(merge): bead {members[0]}",
-            cwd=hive.main,
+        # Same parents, tree and subject as the bubble: only a pinned, different date keeps the
+        # SHA from colliding with the bubble when both land in the same wall-clock second.
+        when = "2001-02-03T04:05:06+0000"
+        real_run(
+            [
+                "git",
+                "merge",
+                "--no-ff",
+                f"{bubble}^2",
+                "-m",
+                f"chore(merge): bead {members[0]}",
+            ],
+            cwd=str(hive.main),
+            check=True,
+            capture=True,
+            env={**_CLEAN_ENV, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
         )
         orphan = _git("rev-parse", "HEAD", cwd=hive.main).stdout.strip()
+        assert orphan != bubble
+        ancestry = real_run(
+            ["git", "merge-base", "--is-ancestor", orphan, "main"],
+            cwd=str(hive.main),
+            check=False,
+            capture=True,
+            env=_CLEAN_ENV,
+        )
+        assert ancestry.returncode == 1, "orphan must not be an ancestor of main"
         _git("checkout", "-q", "main", cwd=hive.main)
         fakebd.beads[member]["metadata"] = {"git.commits": json.dumps([orphan])}
 
