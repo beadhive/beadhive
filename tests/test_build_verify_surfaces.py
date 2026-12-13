@@ -81,3 +81,28 @@ def test_doctor_lists_named_build_verify_results(tmp_path, monkeypatch, capsys) 
     output = capsys.readouterr().out
     assert "pants build-ownership: FAILED: unowned.py" in output
     assert "pants build-proven-manifest: OK: manifest current" in output
+
+
+def test_no_pants_toml_and_no_selection_skips_explicitly_not_silently(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(doctor.registry, "current_hive", lambda _cfg: None)
+
+    checks = hive_ready._build_verify_checks({}, None, tmp_path)
+    data = doctor._data_build_verify({})
+
+    assert [(c.label, c.required, c.state) for c in checks] == [("build verify", False, "off")]
+    assert "skipped: no pants.toml" in checks[0].detail
+    assert data[0]["code"] == "skipped"
+
+
+def test_a_selecting_hive_without_pants_toml_still_runs_the_verifier(tmp_path, monkeypatch) -> None:
+    cfg = {"work": {"attest": {"impact": {"backend": "pants"}}}}
+    monkeypatch.setattr(
+        hive_ready, "collect_build_verify_diagnostics", lambda *_a, **_k: _diagnostics()
+    )
+
+    checks = hive_ready._build_verify_checks(cfg, None, tmp_path)
+
+    assert [c.label for c in checks] == ["pants build-ownership", "pants build-proven-manifest"]

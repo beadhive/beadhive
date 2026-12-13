@@ -59,6 +59,7 @@ from . import (
 )
 from . import fleet_roster as hosts
 from .bootstrap.build_verify import collect_build_verify_diagnostics
+from .bootstrap.pants_deprecation import build_verify_skip_reason, pants_deprecation_warnings
 from .config_work_settings import attest_config
 from .identity import workspace_mode, workspace_root
 from .kernel.plugins import DiagnosticSeverity
@@ -2976,6 +2977,20 @@ def _disabled_attest_key_warnings(cfg, hives) -> list[str]:
     return warnings
 
 
+def _pants_deprecation_doctor_warnings(cfg, hives) -> list[str]:
+    """Pants deprecation notices per hive (global policy when no hive), env named once."""
+    targets = list(hives) or [None]
+    warnings: list[str] = []
+    for index, entry in enumerate(targets):
+        label = f"hive '{entry.get('prefix', '?')}'" if entry is not None else "global work policy"
+        env = os.environ if index == 0 else None  # the process env is hive-independent
+        warnings += [
+            f"{label}: {message}"
+            for message in pants_deprecation_warnings(config.attest_config(cfg, entry), cfg, env)
+        ]
+    return warnings
+
+
 @_fleet_safe
 def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untracked):
     """Warnings section: config drift, prefix collisions, untracked/unrecognized folders,
@@ -3003,6 +3018,7 @@ def _data_warnings(cfg, root: Path, hives, git_repos, nonrepo, unknown_top, untr
         for v in config.literal_violations(cfg)
     ]
     warns += _disabled_attest_key_warnings(cfg, hives)
+    warns += _pants_deprecation_doctor_warnings(cfg, hives)
     # BH_HQ_AUTHORITY_ENFORCE=false: UNSUPPORTED dev-only per-host switch (bh-6pqul).
     from . import hq_authority_enforce
 
@@ -3938,9 +3954,18 @@ def _render_link_coverage(rows: list[dict]) -> None:
 
 def _data_build_verify(cfg) -> list[dict]:
     root = Path.cwd()
-    if not (root / "pants.toml").is_file():
-        return []
     entry = registry.current_hive(cfg)
+    attest = attest_config(cfg, entry)
+    reason = build_verify_skip_reason(root, attest)
+    if reason is not None:  # explicit, never a silent return (a deleted pants.toml stays visible)
+        return [
+            {
+                "code": "skipped",
+                "severity": DiagnosticSeverity.INFO.value,
+                "plugin_id": "build-verify",
+                "detail": reason,
+            }
+        ]
     return [
         {
             "code": diagnostic.code.value,
@@ -3949,7 +3974,7 @@ def _data_build_verify(cfg) -> list[dict]:
             "detail": diagnostic.detail,
         }
         for diagnostic in collect_build_verify_diagnostics(
-            str(root), attest_config(cfg, entry), plugin_kernel=cfg.get("plugin_kernel")
+            str(root), attest, plugin_kernel=cfg.get("plugin_kernel")
         )
     ]
 

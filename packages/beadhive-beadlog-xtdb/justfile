@@ -5,7 +5,7 @@ default:
     @just --justfile {{ quote(justfile()) }} --list
 
 test:
-    just --justfile {{ quote(root / "justfile") }} _pants test {{ quote("packages/" + name + "::") }}
+    cd {{ quote(root) }} && uv run pytest {{ quote("packages/" + name + "/tests") }}
 
 lint:
     cd {{ quote(root) }} && uv run ruff check {{ quote("packages/" + name) }}
