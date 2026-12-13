@@ -681,6 +681,7 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
         f"{policy['configured_max_commits']})"
     )
     api._guard_signed_history(entry, mol_branch, base, cfg)
+    _warn_advisory(api, entry, mol_branch)
     mode = api.config.validation_mode(cfg, entry)
     override = None
     if override_reason:
@@ -787,6 +788,12 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
     _post_merge_backfill(api, cfg, entry, main, base, integration, [epic], pre)
     api.typer.echo(f"✓ landed molecule {epic} ({mol_branch} --no-ff → {base}); closed {epic}")
     _durable_push(api, cfg, main, f"finish {epic}")
+
+
+def _warn_advisory(api, entry, branch):
+    """Finish preflight: warn about non-green advisory remote runs; never refuse (bh-euyxw3)."""
+    for line in api.work_show.advisory_warnings(entry, branch):
+        api.typer.echo(line, err=True)
 
 
 def impl_finish(api, epic, hive, override_validation="", override_actor=""):

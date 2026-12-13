@@ -1671,6 +1671,41 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
+
+Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run
+the listed attest keys on the submitted tree. Results are **advisory**: they are stored as
+advisory records and shown as warnings, and never satisfy, carry or refuse a gate. The section
+sits beside `work.validation_broker` because `work.validation` is the merge-boundary mode
+string. The wire contract (request file, artifact names, verdict JSON, collect document, job
+plan) is `beadhive.modules.work.domain.remote_validation`, the backend port is
+`beadhive.modules.work.contracts.remote_backend`, and the workflow's runner CLI is
+`python -m beadhive.bootstrap.remote_validation`; the request, verdict and collect JSON Schemas
+are [`docs/schemas/remote-validation-request-v1.schema.json`](schemas/remote-validation-request-v1.schema.json),
+[`docs/schemas/advisory-verdict-v1.schema.json`](schemas/advisory-verdict-v1.schema.json) and
+[`docs/schemas/remote-validation-collect-v1.schema.json`](schemas/remote-validation-collect-v1.schema.json).
+A key split into more than one shard also runs one `collect` job, which counts the key's tests
+once; unless the shards are exactly `1..N`, none is missing and their JUnit test counts add up
+to that count, every shard of the key is recorded as `error`.
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `work.validation_remote.enabled` | `false` | bool, per hive or global | Opt in. An enabled effective section without `repository` or `keys`, or with a `shards` entry for a key not in `keys`, is refused at submit rather than guessed. Rollback: `false`. |
+| `work.validation_remote.backend` | `gh-actions` | `gh-actions` | The remote backend. |
+| `work.validation_remote.repository` | `""` | `owner/name` | Repository whose workflow runs the keys and receives the validate refs. |
+| `work.validation_remote.keys` | `[]` | list of attest key names, no repeats | Keys to run remotely, in order. |
+| `work.validation_remote.shards` | `{}` | map of key to `1`..`32` | Shards per key; an unlisted key runs unsharded (`1`). |
+| `work.validation_remote.max_parallel` | `17` | `1`..`20` | Most remote jobs at once. GitHub Free allows 20 concurrent jobs for the whole account, shared with every other run; the default 17 is the full fan-out of spike `bh-dv4eo` Recommendation item 7 (15 key jobs plus the `collect` jobs of `stateful` and `integration`), leaving 3 slots free. A value above 20 is refused. |
+| `work.validation_remote.ref_prefix` | `refs/heads/validate/` | `refs/heads/validate/` or a sub-prefix ending in `/` | Where validate refs are pushed. A prefix outside `refs/heads/validate/` is refused. |
+| `work.validation_remote.prune_after_days` | `7` | int, `1` or more | Days a validate ref is kept before it is pruned. |
+
+Guidance from spike `bh-dv4eo` (Recommendation item 7, measured on GitHub-hosted runners): shard
+`stateful` 4 and `integration` 8 (`stateful` 8 only when at least 4 more slots are free), and
+list the remaining keys longest-first (`root-composition`, the small keys, `demos`). The job
+matrix runs longest-first: keys with the most shards go first, then the rest in `keys` order,
+then the `collect` jobs, so a `max_parallel` below the job count holds back the short jobs, not
+the critical path.
+
 ## `work.state_push` — where assign and submit push bead state {#work-state-push}
 
 | Key | Default | Values | Effect |
