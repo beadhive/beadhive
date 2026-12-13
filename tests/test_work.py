@@ -9633,6 +9633,7 @@ def _red_advisory(hive, rev, key="stateful"):
     verdict = {
         "schema": 1,
         "tree": tree,
+        "sha": _git("rev-parse", rev, cwd=hive.main).stdout.strip(),
         "key": key,
         "backend": "gh-actions",
         "run_url": _ADVISORY_RUN_URL,

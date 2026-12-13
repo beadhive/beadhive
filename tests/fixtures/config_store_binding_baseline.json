@@ -1559,6 +1559,16 @@
               "nice": 10
             },
             "validation_protocol": "none",
+            "validation_remote": {
+              "backend": "gh-actions",
+              "enabled": false,
+              "keys": [],
+              "max_parallel": 17,
+              "prune_after_days": 7,
+              "ref_prefix": "refs/heads/validate/",
+              "repository": "",
+              "shards": {}
+            },
             "validation_slots": 1
           },
           "worktree_init": []
