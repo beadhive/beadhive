@@ -71,6 +71,17 @@ def classify(name: str) -> str:
     return "other"
 
 
+def slug(job_name: str) -> str:
+    """The matrix slug (the verdict's label) for a job name: plan.py's label -> slug rule."""
+    key, _, rest = job_name.partition(" ")
+    if rest == "collect":
+        return f"{key}-collect"
+    if "/" in rest:
+        group, _, shards = rest.partition("/")
+        return f"{key}-s{group}of{shards}"
+    return key
+
+
 def gh_jobs(run_id: str) -> list[dict]:
     out = subprocess.run(
         [
@@ -112,7 +123,7 @@ def remote(out: Path, pairs: list[str]) -> None:
             phases = collections.Counter()
             for step in job.get("steps", []):
                 phases[classify(step["name"])] += span(step)
-            v = verdicts.get(job["name"].split(" (")[0])
+            v = verdicts.get(slug(job["name"]))
             jobs.append(
                 {
                     "name": job["name"],

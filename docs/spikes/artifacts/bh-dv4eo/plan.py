@@ -41,7 +41,10 @@ def entry(key: str, shards: int = 1, group: int = 1, mode: str = "run") -> dict[
 
 def plan(keys: str, shards: str) -> list[dict[str, object]]:
     include = []
-    for key in keys.split():
+    # "none" runs no unsharded key. An empty input cannot say that: the workflow's
+    # `inputs.keys || '<all keys>'` falls back on '' and GitHub trims a whitespace-only input to ''
+    # (both seen on the shard dispatches, runs 49052487525 and 49052565926, cancelled).
+    for key in [] if keys.strip() == "none" else keys.split():
         if key not in KEYS:
             raise SystemExit(f"plan: unknown key {key!r}")
         include.append(entry(key))
