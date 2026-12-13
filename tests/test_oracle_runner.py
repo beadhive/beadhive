@@ -8,11 +8,11 @@ lives in the fixture's own ``bh_home``. One real-``bh`` case runs only in the he
 from __future__ import annotations
 
 import json
-import os
 import threading
 from pathlib import Path
 
 import pytest
+from scripts import isolation
 
 from harness import oracle_cases as oc
 from harness import oracle_effects as fx
@@ -21,9 +21,7 @@ from harness.oracle_errors import OracleError
 
 pytestmark = pytest.mark.reads_repo(paths=["docs/schemas/wire/**", "tests/oracle/**"])
 
-FENCED = pytest.mark.skipif(
-    os.environ.get("BH_HERMETIC_FENCE") != "1", reason="drives real bh: fenced runs only"
-)
+FENCED = pytest.mark.skipif(not isolation.inside_fence(), reason="drives real bh: fenced runs only")
 
 KEYS = ("alpha", "beta", "gamma", "delta")
 
@@ -388,7 +386,7 @@ def test_a_real_difference_next_to_an_unrun_case_is_still_drift(corpus, tmp_path
 
 
 def test_main_with_nothing_native_passes_unfenced(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("BH_HERMETIC_FENCE", raising=False)
+    monkeypatch.delenv(isolation.FENCE_MARKER[0], raising=False)
     path = owners(tmp_path, [])
     code = rn.main(["drift", "--corpus", str(tmp_path / "c"), "--owners", str(path)])
     assert code == 0
@@ -398,7 +396,7 @@ def test_main_with_nothing_native_passes_unfenced(tmp_path, monkeypatch, capsys)
 def test_unfenced_with_a_native_operation_fails_as_could_not_run(
     corpus, tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.delenv("BH_HERMETIC_FENCE", raising=False)
+    monkeypatch.delenv(isolation.FENCE_MARKER[0], raising=False)
     path = owners(tmp_path, ["config.path"])
     code = rn.main(["drift", "--corpus", str(corpus), "--owners", str(path)])
     out = capsys.readouterr().out
@@ -409,7 +407,7 @@ def test_unfenced_with_a_native_operation_fails_as_could_not_run(
 
 
 def test_cli_fixture_has_its_own_tmpdir_claimed_as_a_root(tmp_path, monkeypatch):
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")  # lets the spawn guard pass outside the fence
+    monkeypatch.setenv(*isolation.FENCE_MARKER)  # lets the spawn guard pass outside the fence
     fixture = rn.config_fixture_factory(["/usr/bin/env"])(tmp_path / "c", "config.get", "x")
     rn.check_isolation(tmp_path / "c", fixture.roots)
     tmp = fixture.roots["tmp"]
@@ -418,7 +416,7 @@ def test_cli_fixture_has_its_own_tmpdir_claimed_as_a_root(tmp_path, monkeypatch)
 
 
 def test_a_spawned_command_gets_no_stdin(monkeypatch):
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     result = oc.subprocess_runner(["/usr/bin/cat"], timeout=20)([])
     assert result == oc.CommandResult(0, "", "")
 

@@ -8,11 +8,11 @@ reports the owner dead, never by timing.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from scripts import isolation
 
 from beadhive.validation_reservations import grant_environ
 from beadhive.validation_run_root import (
@@ -193,7 +193,9 @@ def test_a_checkout_that_is_not_the_exact_tree_is_refused_and_cleaned(source, ro
     assert _worktrees(source).count("worktree ") == 1, "only the source itself is registered"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@pytest.mark.skipif(
+    not isolation.bwrap_usable(), reason="no usable bubblewrap here (absent or namespaces denied)"
+)
 def test_the_fence_scratch_and_checkout_resolve_under_the_chosen_root(source, root):
     """The real fence, run from a materialised checkout with the run's env: its TMPDIR scratch
     and working directory are both inside the chosen root, and both are gone afterwards."""

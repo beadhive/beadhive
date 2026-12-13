@@ -136,8 +136,10 @@ __all__ = [
     "UnknownIsolationAdapter",
     "UnknownIsolationProfile",
     "apply_env_policy",
+    "bwrap_usable",
     "create_scratch",
     "fence_variables",
+    "inside_fence",
     "load_profiles",
     "main",
     "opt_out_warning",
@@ -153,6 +155,39 @@ PROFILES_FILE = "scripts/isolation-profiles.toml"
 SCRATCH_PREFIX = "bh-hermetic-"
 # Set inside the bwrap fence. The historical name is kept as the alias every caller reads today.
 FENCE_MARKER = ("BH_HERMETIC_FENCE", "1")
+
+
+def inside_fence(env: Mapping[str, str] | None = None) -> bool:
+    """True iff ``env`` (default: this process) is inside a fence the port established.
+
+    The one capability check callers use instead of spelling the historical marker variable.
+    Today only the bwrap adapter sets the marker; an adapter that is added later and provides a
+    fresh HOME has to set it (or this helper has to learn its marker) so that callers keep working.
+    """
+    name, value = FENCE_MARKER
+    return (os.environ if env is None else env).get(name) == value
+
+
+def bwrap_usable(env: Mapping[str, str] | None = None) -> bool:
+    """True iff a bwrap fence can be created from here: bwrap is on PATH and a mount-namespace probe
+    succeeds. False when it is absent (macOS) or an outer sandbox denies the namespaces, which is
+    how a test that nests a fence (inside a fence, or under another sandbox) skips by capability.
+    """
+    bwrap = shutil.which("bwrap", path=(os.environ if env is None else env).get("PATH", os.defpath))
+    if sys.platform != "linux" or not bwrap:
+        return False
+    try:
+        probe = subprocess.run(
+            [bwrap, "--ro-bind", "/", "/", "--", "true"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError:
+        return False
+    return probe.returncode == 0
+
+
 # Exit status of every front-door failure (usage, profile, selection): the command never ran.
 FRONT_DOOR_EXIT = 125
 ADAPTER_NAMES = ("bwrap", "container", "none")

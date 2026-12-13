@@ -2,7 +2,8 @@
 
 Two halves, because they can fail independently:
 
-* Tests that run ONLY INSIDE the fence (`BH_HERMETIC_FENCE=1`, set by `scripts/hermetic.sh`) and
+* Tests that run ONLY INSIDE the fence (`isolation.inside_fence()`, set by the port's bwrap
+  adapter) and
   assert the boundary actually holds — the host is read-only, the operator's HOME state is gone,
   external network is unreachable. These skip outside the fence rather than pretending to pass,
   so a fenced run proves the fence and an unfenced run says so.
@@ -37,7 +38,6 @@ wiring. The two former text pins on hermetic.sh's bwrap flags now assert the bwr
 from __future__ import annotations
 
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -57,8 +57,11 @@ REPO = Path(__file__).resolve().parent.parent
 WRAPPER = REPO / "scripts" / "hermetic.sh"
 FRONT_DOOR = REPO / "scripts" / "isolate"
 
+needs_bwrap = pytest.mark.skipif(
+    not isolation.bwrap_usable(), reason="no usable bubblewrap here (absent or namespaces denied)"
+)
 inside_fence = pytest.mark.skipif(
-    os.environ.get("BH_HERMETIC_FENCE") != "1",
+    not isolation.inside_fence(),
     reason="only meaningful inside the bwrap fence — run via scripts/hermetic.sh",
 )
 
@@ -127,7 +130,7 @@ def test_selected_tmpfs_cache_is_bound_after_private_tmp_with_destination_parent
         assert setenvs["npm_config_package_import_method"] == "hardlink"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@needs_bwrap
 def test_selected_uv_cache_and_outer_interpreter_are_available_inside_fence():
     expected = subprocess.run(
         [str(REPO / ".venv/bin/python"), "-c", "import sys; print(sys.version_info[:2])"],
@@ -152,7 +155,7 @@ def test_selected_uv_cache_and_outer_interpreter_are_available_inside_fence():
     assert result.stdout == expected
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@needs_bwrap
 def test_report_drop_zone_outside_checkout_is_writable_inside_fence(tmp_path):
     reports = tmp_path / "reports"
     reports.mkdir()
@@ -367,7 +370,7 @@ def test_the_demo_is_back_on_the_check_all_line():
 # ---- THE incident, reproduced end to end against a live-clone-shaped checkout -----------------
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@needs_bwrap
 def test_the_fence_blocks_the_bh_njdxk_incident_in_a_live_clone(tmp_path):
     """The single most important test here, and the one whose absence let a broken fence ship.
 
@@ -481,7 +484,7 @@ def _sentinel_processes(token: str) -> list[int]:
     return found
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@needs_bwrap
 @pytest.mark.parametrize("cancel_signal", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_an_interrupted_run_never_exits_zero(tmp_path, cancel_signal):
     """A fenced gate killed part-way must not report success. With only an EXIT trap, bash

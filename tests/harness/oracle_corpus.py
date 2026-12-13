@@ -56,6 +56,7 @@ from typing import Any
 from harness import oracle_cases as oc
 from harness import oracle_effects as fx
 from harness import oracle_runner as rn
+from harness.isolation_port import isolation
 from harness.oracle_errors import OracleError
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -170,7 +171,7 @@ def world_env(world: Path) -> dict[str, str]:
         "BH_SKIP_SETUP_CHECK": "1",
         "TZ": "UTC",
         "LANG": "C.UTF-8",
-        "BH_HERMETIC_FENCE": os.environ.get("BH_HERMETIC_FENCE", ""),
+        isolation.FENCE_MARKER[0]: os.environ.get(isolation.FENCE_MARKER[0], ""),
     }
 
 

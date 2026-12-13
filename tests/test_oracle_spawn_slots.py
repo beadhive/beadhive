@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from scripts import isolation
 
 from harness import oracle_cases as oc
 from harness import oracle_spawn_slots as slots
@@ -123,7 +124,7 @@ def test_the_permit_directory_stays_in_the_runs_tmpdir_when_a_test_repoints_it(
 
 
 def test_the_runner_spawns_only_while_it_holds_a_permit(tmp_path, monkeypatch):
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     monkeypatch.setenv(slots.ENV_VAR, "1")
     monkeypatch.setattr(slots, "slot_dir", lambda: tmp_path)
     seen: list[object] = []
@@ -143,7 +144,7 @@ def test_the_runner_spawns_only_while_it_holds_a_permit(tmp_path, monkeypatch):
 
 
 def test_the_runner_refuses_to_spawn_when_its_permit_cannot_be_taken(tmp_path, monkeypatch):
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     monkeypatch.setenv(slots.ENV_VAR, "bogus")
     spawned: list[object] = []
     monkeypatch.setattr(oc.subprocess, "run", lambda *a, **k: spawned.append(a))
@@ -154,7 +155,7 @@ def test_the_runner_refuses_to_spawn_when_its_permit_cannot_be_taken(tmp_path, m
 
 def test_a_child_that_never_exits_still_fails_at_the_hang_guard(tmp_path, monkeypatch):
     """The planted hang: a permit is no timeout, retry or rerun, so the guard still fires."""
-    monkeypatch.setenv("BH_HERMETIC_FENCE", "1")
+    monkeypatch.setenv(*isolation.FENCE_MARKER)
     monkeypatch.setenv(slots.ENV_VAR, "1")
     monkeypatch.setattr(slots, "slot_dir", lambda: tmp_path)
     never_exits = [sys.executable, "-c", "import signal; signal.pause()"]
