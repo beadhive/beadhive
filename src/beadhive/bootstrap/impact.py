@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from importlib import import_module
 from types import MappingProxyType
 from typing import cast
 
@@ -39,18 +38,19 @@ from ..kernel.plugins import (
     discover_plugins,
 )
 from ..modules.config.contracts import AttestConfig
-from ..modules.work.application.impact import select_resolver
+from ..modules.work.application.impact import NativeFullResolver, select_resolver
 from ..modules.work.contracts.impact import ImpactBackend, ImpactResolver, TreeDiffPort
 from ..modules.work.domain.impact import NATIVE_FULL, AttestKey
+from .removed_impact_backends import removed_backend_notice
 
 #: The typed request bootstrap makes for ``build.impact``: the capability plus its port.
 BUILD_IMPACT_PORT = CapabilityKey(BUILD_IMPACT, ImpactBackend)
 
-# Constructing a backend reads its build configuration (e.g. ``pants.toml``). These failures
+# Constructing a backend reads its build configuration (e.g. a build-tool manifest). These failures
 # mean "not available on this checkout" and degrade to ``native-full`` with a fallback reason.
 _UNAVAILABLE = (OSError, KeyError, ValueError)
 
-# ``beadhive-pants`` (and any future ``build.impact`` provider package) is an optional extra
+# A ``build.impact`` provider package (e.g. a future Turborepo backend) is an optional extra
 # (bh-mxjoy) — a selected manifest can outlive the package it names when the extra was never
 # installed. Caught separately from ``_UNAVAILABLE`` so the diagnostic can name the fix.
 _MISSING_PACKAGE = (ModuleNotFoundError,)
@@ -80,17 +80,9 @@ class ImpactBackendProvider:
         return self.loader(repo)
 
 
-def _pants_backend(repo: str) -> object:
-    backend_type = import_module("beadhive_pants.impact").PantsImpactBackend
-    return backend_type(repo)
-
-
-#: Built-in runtime bindings for manifests that provide ``build.impact``.
-BUILTIN_IMPACT_PROVIDERS: tuple[ImpactBackendProvider, ...] = (
-    ImpactBackendProvider(
-        "pants", "pants", "beadhive_pants.impact", "PantsImpactBackend", _pants_backend
-    ),
-)
+#: Built-in runtime bindings for manifests that provide ``build.impact``. None ships today
+#: (the Pants provider was removed, bh-l9c12c); a future backend adds its binding here.
+BUILTIN_IMPACT_PROVIDERS: tuple[ImpactBackendProvider, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -197,6 +189,12 @@ def impact_resolver(
         if repo is not None and attest.impact.backend not in {NATIVE_FULL, PATHS_BACKEND}:
             available.update(collect_impact_backends(repo, plugin_kernel=plugin_kernel).backends)
         backends = available
+    removed = removed_backend_notice(attest.impact.backend)
+    if removed is not None and attest.impact.backend not in backends:
+        # Never a silent drop: native-full receipts carry the removal notice as fallback reason.
+        return NativeFullResolver(
+            tree_diff if tree_diff is not None else GitTreeDiff(), fallback_reason=removed
+        )
     return select_resolver(
         attest.impact.backend,
         tree_diff=tree_diff if tree_diff is not None else GitTreeDiff(),

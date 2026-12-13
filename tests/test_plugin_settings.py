@@ -192,7 +192,7 @@ def test_the_call_returns_a_copy_and_empty_when_absent() -> None:
         assert runtime.plugin_settings(empty, None, "toycity") == {}
 
 
-@pytest.mark.parametrize("plugin_id", ["herdr", "tracker-github", "pants", "Gas_City", ""])
+@pytest.mark.parametrize("plugin_id", ["herdr", "tracker-github", "Gas_City", ""])
 def test_the_call_refuses_an_id_a_third_party_cannot_own(plugin_id) -> None:
     with pytest.raises(ValueError, match="third-party plugin id"):
         runtime.plugin_settings({}, None, plugin_id)

@@ -29,7 +29,6 @@ PLUGIN_MODULES = (
     "beadhive.tracker_github_plugin",
     "beadhive.beadlog_xtdb_plugin",
     "beadhive.gitworkspace_plugin",
-    "beadhive_pants",
 )
 
 _RUN = """

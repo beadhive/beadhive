@@ -93,7 +93,6 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
     ):
         assert f"uv build --package {package}" in package_gate
     assert "uv build --package beadhive-bd-cli" not in package_gate
-    assert "uv build --package beadhive-pants" not in package_gate
     assert "uv build --package beadhive-tracker-github" not in package_gate
     assert "uv build --package beadhive-beadlog-xtdb" not in package_gate
 
@@ -122,8 +121,7 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
 
     root_workspace_gate = "\n".join(_recipe_body(justfile, "root-workspace-check"))
     assert "--all-packages" not in root_workspace_gate
-    assert "packages/beadhive-pants/tests" in root_workspace_gate
-    assert "uv build --package beadhive-pants" in root_workspace_gate
+    assert "beadhive-pants" not in root_workspace_gate  # removed with the package (bh-l9c12c)
     assert "packages/beadhive-tracker-github/tests" in root_workspace_gate
     assert "uv build --package beadhive-tracker-github" in root_workspace_gate
     # The XTDB store plugin imports root, so it rides the root-workspace leaf too (bh-qjrj9).
@@ -157,7 +155,6 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
         "beadhive-core",
         "beadhive-hq-storage",
         "beadhive-hq-storage-dolt",
-        "beadhive-pants",
         "beadhive-plugin-sdk",
         "beadhive-plugins",
         "beadhive-tracker-github",
@@ -215,19 +212,15 @@ def test_native_test_recipes_collect_all_core_tests_without_pants_filtering() ->
     assert '-m "integration"' in integration
 
 
-def test_proven_manifest_enforcement_is_skipped_by_the_native_lanes() -> None:
+def test_no_native_lane_names_the_removed_pants_package_or_manifest() -> None:
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     native_workspace = "\n".join(_recipe_body(justfile, "root-workspace-check"))
-    package_tests = (ROOT / "packages" / "beadhive-pants" / "tests" / "test_package.py").read_text(
-        encoding="utf-8"
-    )
+    packages_gate = "\n".join(_recipe_body(justfile, "packages-check"))
 
-    assert '-m "not pants_profile" packages/beadhive-pants/tests' in native_workspace
+    assert "beadhive-pants" not in native_workspace
+    assert "beadhive-pants" not in packages_gate
     assert "pants_ci" not in justfile
-    assert (
-        "@pytest.mark.pants_profile\n"
-        "def test_proven_manifest_explicitly_declares_every_package_test()" in package_tests
-    )
+    assert not (ROOT / "packages" / "beadhive-pants").exists()
 
 
 @pytest.mark.parametrize("recipe", ("root-composition-native", "root-workspace-check"))
@@ -259,7 +252,7 @@ def test_root_composition_render_failure_stops_recipe_before_pytest(
     assert "pytest" not in log.read_text()
 
 
-def test_new_package_test_runs_without_pants_manifest_registration(tmp_path: Path) -> None:
+def test_new_package_test_runs_without_a_proven_manifest_registration(tmp_path: Path) -> None:
     package = tmp_path / "packages" / "example"
     tests = package / "tests"
     tests.mkdir(parents=True)
@@ -274,16 +267,7 @@ def test_new_package_test_runs_without_pants_manifest_registration(tmp_path: Pat
         "    assert 'name = \"example\"' in manifest.read_text()\n",
         encoding="utf-8",
     )
-    manifests = (
-        tmp_path / "scripts" / "pants_proven_tests.json",
-        tmp_path
-        / "packages"
-        / "beadhive-pants"
-        / "src"
-        / "beadhive_pants"
-        / "data"
-        / "proven_tests.json",
-    )
+    manifests = (tmp_path / "scripts" / "proven_tests.json",)
     for manifest in manifests:
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text('{"tests": {}}\n', encoding="utf-8")

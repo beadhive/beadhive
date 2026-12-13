@@ -1079,36 +1079,6 @@
       ]
     },
     {
-      "allowed_dependencies": [
-        "kernel/daemon",
-        "kernel/lifecycle",
-        "kernel/operations",
-        "kernel/plugins",
-        "kernel/telemetry",
-        "modules/agents",
-        "modules/beadlog_store",
-        "modules/config",
-        "modules/hives",
-        "modules/intake",
-        "modules/state",
-        "modules/tracker",
-        "modules/work",
-        "modules/worktrees",
-        "root-flat"
-      ],
-      "id": "packages/beadhive-pants",
-      "impact_key": "root-composition",
-      "kind": "package-plugin",
-      "ledger_entries": [],
-      "owned_paths": [
-        "packages/beadhive-pants/**"
-      ],
-      "port_status": "python",
-      "public_interface": [
-        "beadhive_pants"
-      ]
-    },
-    {
       "allowed_dependencies": [],
       "id": "packages/beadhive-plugin-sdk",
       "impact_key": "packages",
