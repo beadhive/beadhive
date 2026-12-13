@@ -1,0 +1,126 @@
+{
+ "load_before": [
+  9.0703125,
+  9.8876953125,
+  10.75830078125
+ ],
+ "native": "1",
+ "env_names": [
+  "BH_DEBUG"
+ ],
+ "world": "plain",
+ "reps": 11,
+ "fd7_open": false,
+ "results": {
+  "bh --version": {
+   "rc_ref": 0,
+   "rc_probe": 0,
+   "native_answered": true
+  },
+  "bh config get": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh hive context --hook-json": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh hive context (text)": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh worktree path": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh bd show": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh bd show --json": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh bd comments": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh bd comments --json": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh bd list --limit 5": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh bd list --json": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh bd search": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh bd search --json": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh work issue": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh work issue --json": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh work brief": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh work ready": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh work ready --json": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh work list --status open": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh work list --json": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  },
+  "bh work show (stays Python)": {
+   "rc_ref": 0,
+   "rc_probe": 73,
+   "native_answered": false
+  }
+ },
+ "load_after": [
+  6.7490234375,
+  9.05908203125,
+  10.416015625
+ ]
+}

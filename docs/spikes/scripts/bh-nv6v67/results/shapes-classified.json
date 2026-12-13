@@ -1,0 +1,2842 @@
+[
+ {
+  "key": "bh work issue",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 675,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work issue",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 563,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work brief",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 255,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 151,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh --version",
+  "shape": [
+   "--version"
+  ],
+  "n": 129,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "native",
+  "factory_rc": 0
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--append-notes",
+   "P"
+  ],
+  "n": 129,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 119,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config get",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 112,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 101,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "--file",
+   "P"
+  ],
+  "n": 85,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dep",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 59,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd note",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--file",
+   "P"
+  ],
+  "n": 53,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "-f",
+   "P"
+  ],
+  "n": 49,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 41,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh worktree path",
+  "shape": [
+   "P",
+   "P",
+   "--bead",
+   "P"
+  ],
+  "n": 40,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 28,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work issue",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json",
+   "P"
+  ],
+  "n": 27,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work ready",
+  "shape": [
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 23,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config get",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--scope",
+   "P"
+  ],
+  "n": 21,
+  "hqless": "uncertain",
+  "hqless_rc": 1,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd search",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 18,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 15,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd close",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--reason",
+   "P"
+  ],
+  "n": 15,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--add-label",
+   "P"
+  ],
+  "n": 14,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work ready",
+  "shape": [
+   "P",
+   "P"
+  ],
+  "n": 14,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work ready",
+  "shape": [
+   "P",
+   "P",
+   "--gated"
+  ],
+  "n": 13,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd note",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 13,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 12,
+  "hqless": "uncertain",
+  "hqless_rc": 1,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--status",
+   "P",
+   "--json"
+  ],
+  "n": 11,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--notes",
+   "P"
+  ],
+  "n": 11,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 10,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd ",
+  "shape": [
+   "P",
+   "--help"
+  ],
+  "n": 10,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--json"
+  ],
+  "n": 9,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config get",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--hive",
+   "P"
+  ],
+  "n": 9,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--status",
+   "P"
+  ],
+  "n": 8,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--all",
+   "--json"
+  ],
+  "n": 8,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--labels",
+   "P",
+   "--body-file",
+   "P",
+   "--acceptance",
+   "P"
+  ],
+  "n": 8,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config set",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 8,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--title",
+   "P",
+   "--body-file",
+   "P",
+   "--acceptance",
+   "P",
+   "-l",
+   "P"
+  ],
+  "n": 8,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd search",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--status",
+   "P"
+  ],
+  "n": 7,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--remove-label",
+   "P",
+   "--remove-label",
+   "P"
+  ],
+  "n": 7,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--all"
+  ],
+  "n": 7,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--json"
+  ],
+  "n": 7,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd gate",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 6,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--parent",
+   "P"
+  ],
+  "n": 6,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P"
+  ],
+  "n": 6,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd children",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 6,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config get",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 6,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 6,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd note",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 6,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dep",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 5,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dep",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "P",
+   "-t",
+   "P"
+  ],
+  "n": 5,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work ready",
+  "shape": [
+   "P",
+   "P",
+   "--gated",
+   "--json"
+  ],
+  "n": 5,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--all",
+   "--json",
+   "-n",
+   "P"
+  ],
+  "n": 4,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd defer",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 4,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--silent",
+   "P"
+  ],
+  "n": 4,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comment",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 4,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work issue",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 4,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comment",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 4,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comment",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--file",
+   "P"
+  ],
+  "n": 4,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd search",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 3,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--body-file",
+   "P"
+  ],
+  "n": 3,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--remove-label",
+   "P"
+  ],
+  "n": 3,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work ready",
+  "shape": [
+   "P",
+   "P",
+   "-n",
+   "P"
+  ],
+  "n": 3,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 3,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config get",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 3,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--status",
+   "P",
+   "--json",
+   "--limit",
+   "P"
+  ],
+  "n": 3,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh hive context",
+  "shape": [
+   "P",
+   "P",
+   "--hook-json"
+  ],
+  "n": 3,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--all"
+  ],
+  "n": 3,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd search",
+  "shape": [
+   "--all",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 3,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--body-file",
+   "P",
+   "--acceptance",
+   "P",
+   "-l",
+   "P",
+   "--deps",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--label",
+   "P",
+   "--json"
+  ],
+  "n": 2,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--description",
+   "P",
+   "--deps",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--add-label",
+   "P",
+   "--add-label",
+   "P",
+   "--add-label",
+   "P",
+   "--add-label",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--labels",
+   "P",
+   "--description",
+   "P",
+   "--deps",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dep",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "P",
+   "--type",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "-r",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--body-file",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--body-file",
+   "P",
+   "--design",
+   "P",
+   "-l",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--label-pattern",
+   "P",
+   "--limit",
+   "P",
+   "--json"
+  ],
+  "n": 2,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--priority",
+   "P",
+   "--append-notes",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--body-file",
+   "P",
+   "--acceptance",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd ready",
+  "shape": [
+   "P",
+   "P",
+   "--json",
+   "-n",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config set",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "--scope",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dep",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--blocks",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--json",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "uncertain",
+  "hqless_rc": 1,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--remove-label",
+   "P",
+   "--remove-label",
+   "P",
+   "--remove-label",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--title",
+   "P",
+   "--body-file",
+   "P",
+   "--acceptance",
+   "P",
+   "--labels",
+   "P",
+   "--silent"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--title",
+   "P",
+   "--body-file",
+   "P",
+   "--design-file",
+   "P",
+   "--acceptance",
+   "P",
+   "--labels",
+   "P",
+   "--silent"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd sql",
+  "shape": [
+   "P",
+   "P",
+   "--json",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd gate",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config get",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--scope",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work issue",
+  "shape": [
+   "-r",
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd children",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config get",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dolt",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "--all",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dolt",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd sync",
+  "shape": [
+   "--all",
+   "P",
+   "P"
+  ],
+  "n": 2,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work issue",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--hive",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--body-file",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--assignee"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 1,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd search",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--status",
+   "P",
+   "--limit",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--body-file",
+   "P",
+   "--acceptance",
+   "P",
+   "-l",
+   "P",
+   "--deps",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--status",
+   "P",
+   "--sort",
+   "P",
+   "--reverse",
+   "--limit",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--priority",
+   "P",
+   "--add-label",
+   "P",
+   "--add-label",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dep",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--description",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--label",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--remove-label",
+   "P",
+   "--remove-label",
+   "P",
+   "--add-label",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--remove-label",
+   "P",
+   "--add-label",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--description",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--labels",
+   "P",
+   "--description",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--add-label",
+   "P",
+   "--add-label",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--status",
+   "P",
+   "--json",
+   "--brief"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--status",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dep",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--add-label",
+   "P",
+   "--append-notes",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--remove-label",
+   "P",
+   "--add-label",
+   "P",
+   "--append-notes",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--body-file",
+   "P",
+   "-l",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--title",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--body-file",
+   "P",
+   "--design",
+   "P",
+   "-l",
+   "P",
+   "--silent"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--type",
+   "P",
+   "--label",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--all",
+   "--label-pattern",
+   "P",
+   "--limit",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--all",
+   "--json",
+   "--limit",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--acceptance",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "-r",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--body-file",
+   "P",
+   "--design-file",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "-r",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--json",
+   "-n",
+   "P",
+   "--sort",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--body-file",
+   "P",
+   "--acceptance",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work issue",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--all",
+   "--json",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 1,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--title",
+   "P",
+   "--body-file",
+   "P",
+   "--design-file",
+   "P",
+   "--acceptance",
+   "P",
+   "-l",
+   "P",
+   "--silent"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd label",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--dry-run",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd set-state",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--no-inherit-labels",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "--title",
+   "P",
+   "--body-file",
+   "P",
+   "--design-file",
+   "P",
+   "--acceptance",
+   "P",
+   "-l",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd label",
+  "shape": [
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd search",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--limit",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--title",
+   "P",
+   "--body-file",
+   "P",
+   "--acceptance",
+   "P",
+   "-l",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd close",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--priority",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--title",
+   "P",
+   "--append-notes",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--external-ref",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh hive context",
+  "shape": [
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--json",
+   "--all"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--status",
+   "P",
+   "--json",
+   "--limit",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 1,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd note",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--json",
+   "--limit",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--all",
+   "--json",
+   "--limit",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd search",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json",
+   "--status",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh config get",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--scope",
+   "P",
+   "P",
+   "P",
+   "-e",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd close",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--reason",
+   "P",
+   "--as",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--status",
+   "P",
+   "--label",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd gate",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--notes-file",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comment",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "-F",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--notes"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd children",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 1,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P",
+   "--actor",
+   "P",
+   "-f",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd dep",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--parent",
+   "P",
+   "--all",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh work list",
+  "shape": [
+   "P",
+   "P",
+   "--all",
+   "--parent",
+   "P",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd comments",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--json",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "uncertain",
+  "hqless_rc": 1,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh --version",
+  "shape": [
+   "--version",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd update",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "--title",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd config",
+  "shape": [
+   "P",
+   "P",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "-t",
+   "P",
+   "-p",
+   "P",
+   "P",
+   "-d",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd show",
+  "shape": [
+   "P",
+   "--all",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd search",
+  "shape": [
+   "P",
+   "--all",
+   "P",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd list",
+  "shape": [
+   "P",
+   "P",
+   "--all",
+   "--json"
+  ],
+  "n": 1,
+  "hqless": "native",
+  "hqless_rc": 0,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd create",
+  "shape": [
+   "P",
+   "P",
+   "--type",
+   "P",
+   "--priority",
+   "P",
+   "--title",
+   "P",
+   "--description",
+   "P"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ },
+ {
+  "key": "bh bd sync",
+  "shape": [
+   "P",
+   "P",
+   "--help"
+  ],
+  "n": 1,
+  "hqless": "delegate",
+  "hqless_rc": 73,
+  "factory": "delegate",
+  "factory_rc": 73
+ }
+]
