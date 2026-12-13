@@ -208,7 +208,10 @@ def test_the_fence_scratch_and_checkout_resolve_under_the_chosen_root(source, ro
                 "-c",
                 'touch "$TMPDIR/probe" && printf "%s\\n%s\\n" "$TMPDIR" "$(pwd -P)"',
             ],
-            env={**os.environ, **run.env()},
+            # This test is ABOUT the fence, so it asks the port for the bwrap adapter by name
+            # (nested through the port) whatever adapter the outer run selected; with bwrap
+            # unusable it skips above rather than degrading to an unfenced run.
+            env={**os.environ, **run.env(), "BH_ISOLATION": "bwrap"},
             capture_output=True,
             text=True,
             timeout=120,

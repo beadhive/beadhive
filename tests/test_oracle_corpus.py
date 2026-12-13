@@ -13,12 +13,12 @@ import shutil
 from pathlib import Path
 
 import pytest
-from scripts import isolation
 
 from harness import oracle_cases as oc
 from harness import oracle_corpus as oco
 from harness import oracle_kinds as kinds
 from harness import oracle_runner as rn
+from harness.isolation_port import isolation
 from harness.oracle_errors import OracleError
 
 pytestmark = pytest.mark.reads_repo(paths=["tests/oracle/**", "docs/schemas/wire/**", "git:*"])
