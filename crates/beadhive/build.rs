@@ -35,6 +35,14 @@
 //! `scripts/sync-crate-vendor.py --check` (in the gate) proves the vendored copies equal
 //! the repo sources; `--sync` refreshes them.
 //!
+//! The AGF steering text `hive.context` prints (`src/beadhive/assets/AGF-hint.md`,
+//! bh-26q57x) is compiled in the same way: read from `vendor/assets/AGF-hint.md` (repo
+//! fallback), stripped of its `<!--` marker lines and surrounding white space as
+//! `hive.agf_context` does, and written to `$OUT_DIR/agf_hint.txt` for the crate to
+//! `include_str!`. A missing or empty asset fails the build, as does one with a character
+//! Python's `splitlines()`/`strip()` and Rust's `lines()`/`trim()` read differently
+//! (`buildscript/hint.rs`).
+//!
 //! And the uv pin (`uv-pin.json`, bh-7yc7wi): the uv version and, per target, the archive
 //! name and sha256 the shim downloads on first run. A malformed pin fails the build, as
 //! does a sha256 that is not 64 lower-case hex digits.
@@ -50,6 +58,8 @@ use serde_json::Value;
 mod audit;
 #[path = "buildscript/codegen.rs"]
 mod codegen;
+#[path = "buildscript/hint.rs"]
+mod hint;
 #[path = "buildscript/schema.rs"]
 mod schema;
 #[path = "buildscript/wire.rs"]
@@ -127,6 +137,21 @@ fn uv_pin(path: &PathBuf) -> Res<String> {
     ))
 }
 
+/// The AGF hint text `hive.context` prints: the asset without its `<!--` marker lines,
+/// stripped (`hive.agf_context`). An unreadable or empty asset fails the build.
+fn agf_hint(manifest: &Path, root: &Path) -> Res<String> {
+    let path = input(
+        manifest,
+        root,
+        "assets/AGF-hint.md",
+        "src/beadhive/assets/AGF-hint.md",
+    );
+    println!("cargo:rerun-if-changed={}", path.display());
+    let asset =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(hint::body(&asset).map_err(|e| format!("{}: {e}", path.display()))?)
+}
+
 fn main() -> Res<()> {
     println!("cargo:rerun-if-changed=build.rs");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
@@ -197,9 +222,12 @@ fn main() -> Res<()> {
     let audit = fs::read_to_string(&audit_path)
         .map_err(|e| format!("cannot read {}: {e}", audit_path.display()))?;
 
+    let hint_body = agf_hint(&manifest, &root)?;
+
     let generated = codegen::generate(&catalog, &native, &audit)?;
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     fs::write(out_dir.join("catalog.rs"), &generated.source)?;
+    fs::write(out_dir.join("agf_hint.txt"), hint_body)?;
 
     let total = generated.operations;
     let owned = native.len();
