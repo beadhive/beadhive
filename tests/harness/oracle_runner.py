@@ -61,6 +61,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from harness import oracle_cases as oc
+from harness.isolation_port import isolation
 from harness.oracle_errors import OracleError
 
 #: Modest on purpose: every case already spawns real processes.
@@ -385,7 +386,7 @@ def config_fixture_factory(argv0: Sequence[str], template: Path | None = None) -
             "BH_CONFIG": str(cfg),
             "BH_WORKTREES": str(wts),
             "BH_SKIP_SETUP_CHECK": "1",
-            "BH_HERMETIC_FENCE": os.environ.get("BH_HERMETIC_FENCE", ""),
+            isolation.FENCE_MARKER[0]: os.environ.get(isolation.FENCE_MARKER[0], ""),
         }
         runner = oc.subprocess_runner(list(argv0), env=env, cwd=case_dir)
         return CaseFixture(runner, {REQUIRED_ROOT: home, "home": dirs, "config": cfg, "tmp": tmp})

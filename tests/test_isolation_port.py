@@ -741,3 +741,19 @@ def test_the_front_door_parses_on_python_3_9():
     assert any(alias.name == "annotations" for n in future for alias in n.names), (
         "`X | None` annotations need `from __future__ import annotations` on 3.9"
     )
+
+
+def test_a_hung_bwrap_probe_is_not_usable(monkeypatch):
+    """The capability probe fails closed: a probe that times out means no usable fence."""
+    monkeypatch.setattr(isolation.sys, "platform", "linux")
+    monkeypatch.setattr(isolation.shutil, "which", lambda *_a, **_k: "/fake/bwrap")
+    seen = {}
+
+    def hang(argv, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(isolation.subprocess, "run", hang)
+
+    assert isolation.bwrap_usable({"PATH": "/fake"}) is False
+    assert seen["timeout"] == isolation.BWRAP_PROBE_TIMEOUT_SECONDS

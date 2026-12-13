@@ -126,12 +126,26 @@ BD_INIT_MAX_ATTEMPTS = 2
 def _fenced() -> bool:
     """True iff this run is inside `scripts/hermetic.sh`'s bubblewrap fence.
 
-    The fence exports `BH_HERMETIC_FENCE=1` (scripts/hermetic.sh) and, critically for the
+    The isolation port (scripts/isolation.py `inside_fence`) says so, and, critically for the
     tripwires below, gives the run a **fresh tmpfs `$HOME`** — so `Path.home()/".beadhive"` is a
     directory private to this process tree rather than the operator's real hive root. That one
     bit changes what a tripwire violation MEANS, which is why it is read rather than assumed.
     """
-    return os.environ.get("BH_HERMETIC_FENCE") == "1"
+    return _port().inside_fence()
+
+
+def _port():
+    """The isolation port, loaded by file path from this checkout (stdlib only)."""
+    import importlib.util
+
+    path = Path(__file__).resolve().with_name("isolation.py")
+    spec = importlib.util.spec_from_file_location("isolation", path)
+    assert spec is not None and spec.loader is not None, path
+    module = sys.modules.get(spec.name) or importlib.util.module_from_spec(spec)
+    if spec.name not in sys.modules:
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    return module
 
 
 #: Ambient writers already MEASURED rewriting paths under a real `~/.beadhive` while this demo
@@ -302,8 +316,8 @@ class Tripwire:
         """
         if _fenced():
             return [
-                "  CAUSE: this run is FENCED (BH_HERMETIC_FENCE=1), so that path is a tmpfs "
-                "PRIVATE to",
+                "  CAUSE: this run is FENCED (the isolation port reports a fence), so that path is "
+                "a tmpfs PRIVATE to",
                 "  this process tree — no other process on this box can reach it. The writer is "
                 "therefore",
                 "  THIS DEMO or a child of it. That is a REAL ESCAPE (an absolute path baked "
@@ -314,8 +328,8 @@ class Tripwire:
             ]
 
         out = [
-            "  CAUSE: this run is UNFENCED (BH_HERMETIC_FENCE is unset — BH_HERMETIC=0, a bare "
-            "`uv run`,",
+            "  CAUSE: this run is UNFENCED (the isolation port reports no fence — "
+            "BH_HERMETIC=0, a bare `uv run`,",
             "  or no `bwrap` on this platform), so the watched path is the OPERATOR'S REAL hive "
             "root,",
             "  shared by every bh process on this box. The writer may have nothing to do with "

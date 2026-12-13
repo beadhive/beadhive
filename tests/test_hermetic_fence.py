@@ -2,7 +2,8 @@
 
 Two halves, because they can fail independently:
 
-* Tests that run ONLY INSIDE the fence (`BH_HERMETIC_FENCE=1`, set by `scripts/hermetic.sh`) and
+* Tests that run ONLY INSIDE the fence (`isolation.inside_fence()`, set by the port's bwrap
+  adapter) and
   assert the boundary actually holds — the host is read-only, the operator's HOME state is gone,
   external network is unreachable. These skip outside the fence rather than pretending to pass,
   so a fenced run proves the fence and an unfenced run says so.
@@ -36,8 +37,8 @@ wiring. The two former text pins on hermetic.sh's bwrap flags now assert the bwr
 
 from __future__ import annotations
 
+import ast
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -48,6 +49,7 @@ import pytest
 from scripts import isolation
 from scripts.check_attest_catalog import native_gate_leaves
 
+import stateful_fixtures
 from beadhive import test_report
 from harness.isolation_probe import install_fence, without_git_redirects
 
@@ -57,10 +59,26 @@ REPO = Path(__file__).resolve().parent.parent
 WRAPPER = REPO / "scripts" / "hermetic.sh"
 FRONT_DOOR = REPO / "scripts" / "isolate"
 
+needs_bwrap = pytest.mark.skipif(
+    not isolation.bwrap_usable(), reason="no usable bubblewrap here (absent or namespaces denied)"
+)
 inside_fence = pytest.mark.skipif(
-    os.environ.get("BH_HERMETIC_FENCE") != "1",
+    not isolation.inside_fence(),
     reason="only meaningful inside the bwrap fence — run via scripts/hermetic.sh",
 )
+
+
+def _bwrap_env(adapter: str = "bwrap", **extra: str) -> dict[str, str]:
+    """The environment for a NESTED run of the wrapper: the scrubbed git env of the kit, with the
+    outer run's BH_HERMETIC / BH_ISOLATION removed so a nested fence never follows the outer
+    adapter (a none-adapter outer run would otherwise make these fence tests pass vacuously or
+    fail), and the adapter pinned by name. Tests that need a real fence skip on bwrap_usable()."""
+    env = without_git_redirects(os.environ)
+    for name in ("BH_HERMETIC", "BH_ISOLATION"):
+        env.pop(name, None)
+    env["BH_ISOLATION"] = adapter
+    env.update(extra)
+    return env
 
 
 class _Host(isolation.LiveBwrapHost):
@@ -127,7 +145,7 @@ def test_selected_tmpfs_cache_is_bound_after_private_tmp_with_destination_parent
         assert setenvs["npm_config_package_import_method"] == "hardlink"
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@needs_bwrap
 def test_selected_uv_cache_and_outer_interpreter_are_available_inside_fence():
     expected = subprocess.run(
         [str(REPO / ".venv/bin/python"), "-c", "import sys; print(sys.version_info[:2])"],
@@ -143,6 +161,7 @@ def test_selected_uv_cache_and_outer_interpreter_are_available_inside_fence():
             'test -d "$UV_CACHE_DIR" && test -w "$UV_CACHE_DIR" && '
             "uv run python -c 'import sys; print(sys.version_info[:2])'",
         ],
+        env=_bwrap_env(),
         capture_output=True,
         text=True,
         timeout=120,
@@ -152,7 +171,7 @@ def test_selected_uv_cache_and_outer_interpreter_are_available_inside_fence():
     assert result.stdout == expected
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@needs_bwrap
 def test_report_drop_zone_outside_checkout_is_writable_inside_fence(tmp_path):
     reports = tmp_path / "reports"
     reports.mkdir()
@@ -164,7 +183,7 @@ def test_report_drop_zone_outside_checkout_is_writable_inside_fence(tmp_path):
             "-q",
             "tests/test_pytest_with_report.py::test_unset_environment_preserves_pytest_arguments_byte_for_byte",
         ],
-        env={**os.environ, "BH_TEST_REPORT_DIR": str(reports)},
+        env=_bwrap_env(BH_TEST_REPORT_DIR=str(reports)),
         capture_output=True,
         text=True,
         timeout=120,
@@ -205,7 +224,7 @@ def test_the_operators_home_state_is_not_resolvable():
     exactly that. A bind from the host necessarily lands on a DIFFERENT device than the tmpfs, so
     "every path bd's walk consults is on HOME's own device" catches the re-bind and does not care
     what the run created."""
-    home = Path.home()
+    home = Path(stateful_fixtures.AMBIENT_HOME)  # the fence's HOME, not the per-test redirect
     mounts = Path("/proc/mounts").read_text().splitlines()
     home_mount = [m.split() for m in mounts if len(m.split()) > 2 and m.split()[1] == str(home)]
 
@@ -289,18 +308,17 @@ def test_uv_managed_interpreter_is_visible_inside_fence():
     assert args.index(managed) > args.index("/home/u"), "re-bound before the tmpfs HOME hid it"
 
 
-@pytest.mark.parametrize("fence", ["0", "1"])
+@pytest.mark.parametrize("fence", ["0", pytest.param("1", marks=needs_bwrap)])
 def test_the_wrapper_never_passes_the_callers_fail_fast_opt_in_to_a_run(fence):
     """A seat that opts its own gate into fail-fast (bh-c23lc) must not change how selective
     runs started inside the suite behave, fenced or not; other variables still pass through."""
     result = subprocess.run(
         [str(WRAPPER), "env"],
-        env={
-            **os.environ,
-            "BH_HERMETIC": fence,
-            "BH_VALIDATION_FAIL_FAST": "1",
-            "BH_TEST_SENTINEL": "kept",
-        },
+        env=_bwrap_env(
+            "none" if fence == "0" else "bwrap",
+            BH_VALIDATION_FAIL_FAST="1",
+            BH_TEST_SENTINEL="kept",
+        ),
         capture_output=True,
         text=True,
         timeout=120,
@@ -367,7 +385,7 @@ def test_the_demo_is_back_on_the_check_all_line():
 # ---- THE incident, reproduced end to end against a live-clone-shaped checkout -----------------
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+@needs_bwrap
 def test_the_fence_blocks_the_bh_njdxk_incident_in_a_live_clone(tmp_path):
     """The single most important test here, and the one whose absence let a broken fence ship.
 
@@ -397,9 +415,7 @@ def test_the_fence_blocks_the_bh_njdxk_incident_in_a_live_clone(tmp_path):
     # The caller's git redirects (a hook's GIT_DIR) and opt-outs never reach this test: its git
     # and the fenced incident both run in the clone under tmp_path, so even a fence that silently
     # degraded could only mutate that clone, never the repository pytest runs in.
-    env = without_git_redirects(os.environ)
-    for name in ("BH_HERMETIC", "BH_ISOLATION"):
-        env.pop(name, None)
+    env = _bwrap_env()
 
     def git(*argv, cwd=clone):
         return subprocess.run(
@@ -481,7 +497,19 @@ def _sentinel_processes(token: str) -> list[int]:
     return found
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is Linux-only")
+def _kill_fenced_run(proc: subprocess.Popen, token: str) -> None:
+    """Failure-path cleanup: SIGKILL the wrapper and every descendant carrying *token* by pid,
+    so a run that never became ready cannot leak its `sleep 300` child."""
+    for pid in _sentinel_processes(token):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.kill()
+    proc.wait(timeout=5)
+
+
+@needs_bwrap
 @pytest.mark.parametrize("cancel_signal", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_an_interrupted_run_never_exits_zero(tmp_path, cancel_signal):
     """A fenced gate killed part-way must not report success. With only an EXIT trap, bash
@@ -505,7 +533,7 @@ def test_an_interrupted_run_never_exits_zero(tmp_path, cancel_signal):
     )
     proc = subprocess.Popen(
         [str(WRAPPER), "python3", "-c", sentinel, token],
-        env={**os.environ, "TMPDIR": str(private_tmp)},
+        env=_bwrap_env(TMPDIR=str(private_tmp)),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -515,8 +543,7 @@ def test_an_interrupted_run_never_exits_zero(tmp_path, cancel_signal):
             break
         time.sleep(0.05)
     else:
-        proc.kill()
-        proc.wait(timeout=5)
+        _kill_fenced_run(proc, token)
         pytest.fail("the long-running fenced sentinel did not become ready")
 
     started = time.monotonic()
@@ -528,3 +555,158 @@ def test_an_interrupted_run_never_exits_zero(tmp_path, cancel_signal):
     assert elapsed < 8, f"signal {cancel_signal.name} took {elapsed:.2f}s to terminate the fence"
     assert sorted(private_tmp.glob("bh-hermetic-*")) == [], "the signal path skipped cleanup"
     assert _sentinel_processes(token) == [], "a fenced child or descendant survived cancellation"
+
+
+def test_the_nested_fence_env_never_follows_the_outer_adapter(monkeypatch):
+    """B1: a nested wrapper run pins the adapter by name, whatever the outer run selected, and
+    every WRAPPER invocation in this module takes its env from the helper."""
+    monkeypatch.setenv("BH_ISOLATION", "none")
+    monkeypatch.setenv("BH_HERMETIC", "0")
+    env = _bwrap_env()
+    assert env["BH_ISOLATION"] == "bwrap" and "BH_HERMETIC" not in env
+    pinned = _bwrap_env("none", BH_TEST_SENTINEL="x")
+    assert pinned["BH_ISOLATION"] == "none" and "BH_HERMETIC" not in pinned
+    assert pinned["BH_TEST_SENTINEL"] == "x"
+
+    violations = _unfenced_wrapper_runs(Path(__file__).read_text())
+    assert violations == [], f"wrapper runs not built from _bwrap_env(): {violations}"
+    assert _wrapper_run_count(Path(__file__).read_text()) >= 5, (
+        "the nested wrapper call sites moved; re-point this check"
+    )
+
+
+def _scopes(tree: ast.AST):
+    """Yield (scope, calls-in-scope): each function body, and the module's own statements."""
+    functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+    for scope in [tree, *functions]:
+        calls, stack = [], list(ast.iter_child_nodes(scope))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            if isinstance(node, ast.Call):
+                calls.append(node)
+            stack.extend(ast.iter_child_nodes(node))
+        yield scope, calls
+
+
+def _assigned(scope: ast.AST, name: str) -> list[ast.expr]:
+    """Every value bound to ``name`` in this scope (its own statements, not nested functions)."""
+    values, stack = [], list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            values.append(node.value)
+        elif isinstance(node, ast.AnnAssign | ast.AugAssign) and (
+            isinstance(node.target, ast.Name) and node.target.id == name and node.value
+        ):
+            values.append(node.value)
+        stack.extend(ast.iter_child_nodes(node))
+    return values
+
+
+def _is_helper_call(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_bwrap_env"
+    )
+
+
+def _wrapper_runs(source: str):
+    """Yield (call, scope) for every ``subprocess.*`` call that runs the WRAPPER: it names it
+    directly, or its first argument is a local bound to an expression that does."""
+    for scope, calls in _scopes(ast.parse(source)):
+        for call in calls:
+            if not (
+                isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == "subprocess"
+            ):
+                continue
+            first = call.args[0] if call.args else None
+            names_it = "WRAPPER" in ast.unparse(call) or (
+                isinstance(first, ast.Name)
+                and any("WRAPPER" in ast.unparse(v) for v in _assigned(scope, first.id))
+            )
+            if names_it:
+                yield call, scope
+
+
+def _wrapper_run_count(source: str) -> int:
+    return sum(1 for _ in _wrapper_runs(source))
+
+
+def _unfenced_wrapper_runs(source: str) -> list[int]:
+    """Lines of wrapper runs whose env is not built by ``_bwrap_env``: no env=, an env that is
+    not the helper call, or a Name whose every assignment in the scope is not the helper."""
+    bad = []
+    for call, scope in _wrapper_runs(source):
+        env_kw = next((k for k in call.keywords if k.arg == "env"), None)
+        if env_kw is None:
+            bad.append(call.lineno)
+        elif isinstance(env_kw.value, ast.Name):
+            values = _assigned(scope, env_kw.value.id)
+            if not values or not all(_is_helper_call(v) for v in values):
+                bad.append(call.lineno)
+        elif not _is_helper_call(env_kw.value):
+            bad.append(call.lineno)
+    return bad
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def t():\n    env = dict(os.environ)\n    subprocess.run([str(WRAPPER), 'x'], env=env)\n",
+        "def t():\n    subprocess.check_output([str(WRAPPER), 'x'], env=os.environ.copy())\n",
+        "def t():\n    subprocess.check_call([str(WRAPPER), 'x'])\n",
+        "def t():\n    cmd = [str(WRAPPER), 'x']\n    subprocess.call(cmd, env=dict(os.environ))\n",
+        "def t():\n    cmd = [str(WRAPPER), 'x']\n    subprocess.run(cmd)\n",
+        "def t():\n    env = _bwrap_env()\n    env = dict(os.environ)\n"
+        "    subprocess.Popen([str(WRAPPER)], env=env)\n",
+        "def t():\n    subprocess.run([str(WRAPPER)], env={**_bwrap_env()})\n",
+    ],
+    ids=[
+        "env-from-dict",
+        "check_output",
+        "check_call-no-env",
+        "var-argv",
+        "var-argv-no-env",
+        "reassigned-env",
+        "wrapped-helper",
+    ],
+)
+def test_the_fence_env_guard_catches_each_bypass_shape(source):
+    assert _unfenced_wrapper_runs(source), f"the guard let this through:\n{source}"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def t():\n    subprocess.run([str(WRAPPER)], env=_bwrap_env(A='1'))\n",
+        "def t():\n    env = _bwrap_env()\n    subprocess.Popen([str(WRAPPER)], env=env)\n",
+        "def t():\n    cmd = [str(WRAPPER)]\n    subprocess.check_output(cmd, env=_bwrap_env())\n",
+        "def t():\n    subprocess.run(['git', 'init'], env=dict(os.environ))\n",
+    ],
+    ids=["inline-helper", "helper-name", "var-argv-helper", "not-the-wrapper"],
+)
+def test_the_fence_env_guard_passes_the_helper_form(source):
+    assert _unfenced_wrapper_runs(source) == []
+
+
+def test_the_nested_wrapper_fence_arm_is_skipped_without_bwrap():
+    """SF: the fence='1' arm pins BH_ISOLATION=bwrap, so it carries the bwrap skip mark; the '0'
+    arm (pinned to none) runs everywhere."""
+    marks = {
+        param.values: [m.name for m in param.marks]
+        for m in test_the_wrapper_never_passes_the_callers_fail_fast_opt_in_to_a_run.pytestmark
+        if m.name == "parametrize"
+        for param in m.args[1]
+        if hasattr(param, "marks")
+    }
+    assert marks == {("1",): ["skipif"]}
+    assert needs_bwrap.name == "skipif"
