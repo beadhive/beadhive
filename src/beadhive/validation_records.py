@@ -999,3 +999,384 @@ def migrate_legacy_active(hive: str | Path) -> int:
             continue
         migrated += 1
     return migrated
+
+
+# ---- advisory remote-run records (bh-euyxw3) -------------------------------------------------
+#
+# A remote backend (bh-on1qt7: GitHub Actions) runs attest keys on a pushed tree and returns, per
+# key and shard, a JUnit report plus a small verdict JSON.  Those results are ADVISORY: they are
+# stored under ``<git-private>/validation/advisory/<tree>/`` and nowhere else, carry
+# ``kind: advisory``, and have no ``run_id`` / ``lifecycle`` / ``verdict`` fields, so every gate
+# reader -- the ``runs/`` manifests, the ``verdicts/`` and ``carried/`` pointers that
+# ``validation_ledger.key_verdict`` and ``green_verdict`` read, and ``is_qualifying_green`` --
+# can neither find nor accept one.  Only :func:`advisory_records` reads them, for warning lines.
+#
+# Verdict JSON, schema 1 (unknown fields are rejected; the schema number is bumped on change):
+#
+#   {
+#     "schema": 1,                          required, exactly the integer 1
+#     "tree": "<40 or 64 hex>",             required, the exact git tree the run validated
+#     "key": "stateful",                    required, attest key name ([A-Za-z0-9][A-Za-z0-9._-]*)
+#     "shard": {"index": 1, "count": 4},    optional, 1-based; default {"index": 1, "count": 1}
+#     "backend": "gh-actions",              required, the remote backend name
+#     "run_url": "https://...",             required, https URL of the remote run
+#     "job_url": "https://..." | null,      optional, https URL of the job
+#     "wall_seconds": 812.4,                required, number >= 0, measured by the runner
+#     "outcome": "pass" | "fail" | "error", required, the runner's view; "error" = infrastructure
+#     "exit_code": 0 | null,                required, the key command's exit code (null: "error")
+#     "junit_expected": true,               optional, default true; false for keys with no pytest
+#     "bead": "bh-xxxx",                    optional, the bead whose submit pushed the tree
+#     "sha": "<40 or 64 hex>"               optional, the commit the backend checked out
+#   }
+#
+# The recorded ``outcome`` folds the JUnit report(s) in and fails closed: "error" when the runner
+# says so; "fail" on a "fail" outcome, a nonzero exit code, or any failed/errored case; "vacuous"
+# when JUnit was expected but no case ran or every case skipped; "pass" only otherwise.  Malformed
+# input raises :class:`AdvisoryInputError` and records nothing.
+
+ADVISORY_KIND = "advisory"
+ADVISORY_SCHEMA_VERSION = 1
+ADVISORY_DIR = "advisory"
+ADVISORY_OUTCOMES = ("pass", "fail", "error", "vacuous")
+_ADVISORY_REPORTED = frozenset({"pass", "fail", "error"})
+_ADVISORY_REQUIRED = frozenset(
+    {"schema", "tree", "key", "backend", "run_url", "wall_seconds", "outcome", "exit_code"}
+)
+_ADVISORY_OPTIONAL = frozenset({"shard", "job_url", "junit_expected", "bead", "sha"})
+_ADVISORY_HEX = frozenset("0123456789abcdef")
+_ADVISORY_NAME_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+)
+#: A JUnit report larger than this is refused rather than parsed.
+ADVISORY_MAX_JUNIT_BYTES = 64 * 1024 * 1024
+_JUNIT_ROOTS = frozenset({"testsuites", "testsuite"})
+
+
+class AdvisoryInputError(ValueError):
+    """A verdict JSON or JUnit report that cannot become an advisory record."""
+
+
+def _advisory_object_id(value: object) -> bool:
+    return isinstance(value, str) and len(value) in {40, 64} and set(value) <= _ADVISORY_HEX
+
+
+def _advisory_name(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= 128
+        and value[0] not in "._-"
+        and set(value) <= _ADVISORY_NAME_CHARS
+    )
+
+
+def _advisory_url(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith("https://")
+        and len(value) > len("https://")
+        and len(value) <= 2048
+        and not any(ch.isspace() or ord(ch) < 32 for ch in value)
+    )
+
+
+def parse_advisory_verdict(value: object) -> dict:
+    """Validate one schema-1 verdict JSON object; return its normalized fields.
+
+    Raises :class:`AdvisoryInputError` naming the first problem.  A ``pass`` outcome with a
+    nonzero or missing exit code is contradictory and refused, as is a missing exit code on
+    anything but ``error``.
+    """
+    if not isinstance(value, dict):
+        raise AdvisoryInputError("advisory verdict must be a JSON object")
+    unknown = sorted(set(value) - _ADVISORY_REQUIRED - _ADVISORY_OPTIONAL)
+    if unknown:
+        raise AdvisoryInputError(f"advisory verdict has unknown field(s): {', '.join(unknown)}")
+    missing = sorted(_ADVISORY_REQUIRED - set(value))
+    if missing:
+        raise AdvisoryInputError(f"advisory verdict is missing field(s): {', '.join(missing)}")
+    schema = value["schema"]
+    if type(schema) is not int or schema != ADVISORY_SCHEMA_VERSION:
+        raise AdvisoryInputError(
+            f"advisory verdict schema must be {ADVISORY_SCHEMA_VERSION}, got {schema!r}"
+        )
+    if not _advisory_object_id(value["tree"]):
+        raise AdvisoryInputError("advisory verdict tree must be a 40/64-hex git object id")
+    if not _advisory_name(value["key"]):
+        raise AdvisoryInputError(f"advisory verdict key is not a valid key name: {value['key']!r}")
+    if not _advisory_name(value["backend"]):
+        raise AdvisoryInputError("advisory verdict backend must be a non-empty name")
+    if not _advisory_url(value["run_url"]):
+        raise AdvisoryInputError("advisory verdict run_url must be an https URL")
+    job_url = value.get("job_url")
+    if job_url is not None and not _advisory_url(job_url):
+        raise AdvisoryInputError("advisory verdict job_url must be an https URL or null")
+    wall = value["wall_seconds"]
+    if isinstance(wall, bool) or not isinstance(wall, int | float) or not 0 <= wall < float("inf"):
+        raise AdvisoryInputError("advisory verdict wall_seconds must be a number >= 0")
+    outcome = value["outcome"]
+    if outcome not in _ADVISORY_REPORTED:
+        raise AdvisoryInputError(f"advisory verdict outcome must be pass|fail|error: {outcome!r}")
+    exit_code = value["exit_code"]
+    if exit_code is not None and type(exit_code) is not int:
+        raise AdvisoryInputError("advisory verdict exit_code must be an integer or null")
+    if exit_code is None and outcome != "error":
+        raise AdvisoryInputError("advisory verdict exit_code may be null only for outcome error")
+    if outcome == "pass" and exit_code != 0:
+        raise AdvisoryInputError("advisory verdict outcome pass contradicts a nonzero exit_code")
+    shard = value.get("shard", {"index": 1, "count": 1})
+    if (
+        not isinstance(shard, dict)
+        or set(shard) != {"index", "count"}
+        or type(shard["index"]) is not int
+        or type(shard["count"]) is not int
+        or not 1 <= shard["index"] <= shard["count"]
+    ):
+        raise AdvisoryInputError(
+            "advisory verdict shard must be {index, count}, 1 <= index <= count"
+        )
+    junit_expected = value.get("junit_expected", True)
+    if type(junit_expected) is not bool:
+        raise AdvisoryInputError("advisory verdict junit_expected must be a boolean")
+    bead = value.get("bead")
+    if bead is not None and not _advisory_name(bead):
+        raise AdvisoryInputError("advisory verdict bead must be a bead id or null")
+    sha = value.get("sha")
+    if sha is not None and not _advisory_object_id(sha):
+        raise AdvisoryInputError("advisory verdict sha must be a 40/64-hex commit id or null")
+    return {
+        "tree": value["tree"],
+        "key": value["key"],
+        "shard": {"index": shard["index"], "count": shard["count"]},
+        "backend": value["backend"],
+        "run_url": value["run_url"],
+        "job_url": job_url,
+        "wall_seconds": float(wall),
+        "reported_outcome": outcome,
+        "exit_code": exit_code,
+        "junit_expected": junit_expected,
+        "bead": bead,
+        "sha": sha,
+    }
+
+
+def summarize_junit(paths: Iterable[str | Path]) -> dict:
+    """Fold JUnit XML reports into ``{reports, tests, passed, failed, errors, skipped}``.
+
+    Each ``<testcase>`` counts once, by its most severe child: ``error`` > ``failure`` >
+    ``skipped`` > none (passed) -- pytest writes ``<skipped>`` then ``<error>`` when a skipped
+    test's teardown fails, so child order must not decide.  A missing, oversized, unparsable,
+    or non-JUnit report, or one declaring a DOCTYPE/entity in any encoding, raises
+    :class:`AdvisoryInputError` -- never a partial count.
+    """
+    import xml.etree.ElementTree as ET
+
+    counts = {"reports": 0, "tests": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0}
+    severity = ("errors", "failed", "skipped")  # most severe first
+    outcome_field = {"error": "errors", "failure": "failed", "skipped": "skipped"}
+    for raw in paths:
+        path = Path(raw)
+        try:
+            if path.stat().st_size > ADVISORY_MAX_JUNIT_BYTES:
+                raise AdvisoryInputError(f"JUnit report {path.name} exceeds the size limit")
+            data = path.read_bytes()
+        except OSError as exc:
+            raise AdvisoryInputError(f"cannot read JUnit report {path.name}: {exc}") from None
+        _refuse_junit_doctype(data, path.name)
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError as exc:
+            raise AdvisoryInputError(f"JUnit report {path.name} is not XML: {exc}") from None
+        if root.tag not in _JUNIT_ROOTS:
+            raise AdvisoryInputError(
+                f"JUnit report {path.name} root is <{root.tag}>, not <testsuites>/<testsuite>"
+            )
+        counts["reports"] += 1
+        for case in root.iter("testcase"):
+            counts["tests"] += 1
+            seen = {outcome_field[child.tag] for child in case if child.tag in outcome_field}
+            counts[next((field for field in severity if field in seen), "passed")] += 1
+    return counts
+
+
+def _refuse_junit_doctype(data: bytes, name: str) -> None:
+    """Refuse a report declaring a DOCTYPE or entity, decided by expat itself.
+
+    A raw byte search misses a UTF-16 (or otherwise re-encoded) declaration, so the check runs
+    the same expat parser ``ElementTree`` uses, with its encoding detection, and aborts at the
+    declaration -- before any entity is defined or expanded (defusedxml-style).
+    """
+    from xml.parsers import expat
+
+    def refuse(*_args: object) -> None:
+        raise AdvisoryInputError(f"JUnit report {name} declares a DOCTYPE or entity")
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    parser.UnparsedEntityDeclHandler = refuse
+    parser.ExternalEntityRefHandler = refuse
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError as exc:
+        raise AdvisoryInputError(f"JUnit report {name} is not XML: {exc}") from None
+
+
+def advisory_outcome(verdict: dict, junit: dict) -> str:
+    """The fail-closed recorded outcome of one parsed verdict plus its JUnit summary."""
+    if verdict["reported_outcome"] == "error":
+        return "error"
+    if (
+        verdict["reported_outcome"] == "fail"
+        or verdict["exit_code"] != 0
+        or junit["failed"]
+        or junit["errors"]
+    ):
+        return "fail"
+    if verdict["junit_expected"] and (junit["tests"] == 0 or junit["skipped"] == junit["tests"]):
+        return "vacuous"
+    return "pass"
+
+
+def build_advisory_record(
+    verdict: object,
+    junit_paths: Iterable[str | Path],
+    *,
+    now: Callable[[], str] | None = None,
+) -> dict:
+    """One advisory record from a verdict JSON object and that key/shard's JUnit report(s)."""
+    parsed = parse_advisory_verdict(verdict)
+    junit = summarize_junit(junit_paths)
+    return {
+        "kind": ADVISORY_KIND,
+        "schema": ADVISORY_SCHEMA_VERSION,
+        **parsed,
+        "junit": junit,
+        "outcome": advisory_outcome(parsed, junit),
+        "recorded_at": (now or _now)(),
+    }
+
+
+def _advisory_dir(hive: str | Path, *, create: bool = False) -> Path | None:
+    root = _validation_root(hive, create=create)
+    return root / ADVISORY_DIR if root is not None else None
+
+
+def _advisory_file(record: dict) -> str:
+    shard = record["shard"]
+    return f"{record['key']}.shard-{shard['index']}-of-{shard['count']}.json"
+
+
+def ingest_advisory(
+    hive: str | Path,
+    verdict: object,
+    junit_paths: Iterable[str | Path],
+    *,
+    now: Callable[[], str] | None = None,
+) -> dict:
+    """Validate, fold, and store one advisory record; return it.
+
+    ``verdict`` is the parsed verdict JSON object, or a path to the JSON file.  The record is
+    written to ``validation/advisory/<tree>/<key>.shard-<i>-of-<n>.json``; a re-ingest of the
+    same tree/key/shard replaces it.  Raises :class:`AdvisoryInputError` on malformed input and
+    ``OSError`` when the hive has no git-private root -- in neither case is anything written.
+    """
+    if isinstance(verdict, str | Path):
+        try:
+            verdict = json.loads(Path(verdict).read_text())
+        except (OSError, ValueError) as exc:
+            raise AdvisoryInputError(f"cannot read advisory verdict JSON: {exc}") from None
+    record = build_advisory_record(verdict, junit_paths, now=now)
+    directory = _advisory_dir(hive, create=True)
+    if directory is None:
+        raise OSError(f"no git-private root for {hive}; advisory record not stored")
+    _atomic_json(directory / record["tree"] / _advisory_file(record), record)
+    return record
+
+
+def is_advisory_record(value: object) -> bool:
+    """Whether ``value`` is a structurally valid stored advisory record."""
+    if not isinstance(value, dict) or value.get("kind") != ADVISORY_KIND:
+        return False
+    if type(value.get("schema")) is not int or value.get("schema") != ADVISORY_SCHEMA_VERSION:
+        return False
+    shard = value.get("shard")
+    return (
+        _advisory_object_id(value.get("tree"))
+        and _advisory_name(value.get("key"))
+        and isinstance(shard, dict)
+        and type(shard.get("index")) is int
+        and type(shard.get("count")) is int
+        and isinstance(value.get("run_url"), str)
+        and isinstance(value.get("junit"), dict)
+        and value.get("outcome") in ADVISORY_OUTCOMES
+    )
+
+
+def advisory_records(
+    hive: str | Path, *, tree: str | None = None, bead: str | None = None
+) -> list[dict]:
+    """Stored advisory records for ``tree``, for ``bead``, or (both given) for either.
+
+    With neither given, every stored record.  Unreadable or malformed files are skipped: these
+    records only ever feed warning lines.  Sorted by key, shard, then tree.
+    """
+    directory = _advisory_dir(hive)
+    if directory is None or not directory.is_dir():
+        return []
+    if tree is not None and bead is None:
+        if not _advisory_object_id(tree):
+            return []
+        trees = [directory / tree]
+    else:
+        trees = sorted(path for path in directory.iterdir() if path.is_dir())
+    found = []
+    for folder in trees:
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.json")):
+            try:
+                value = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not is_advisory_record(value) or value["tree"] != folder.name:
+                continue
+            if (
+                (tree is None and bead is None)
+                or value["tree"] == tree
+                or (bead is not None and value.get("bead") == bead)
+            ):
+                found.append(value)
+    return sorted(
+        found,
+        key=lambda item: (
+            item["key"],
+            item["shard"]["index"],
+            item["shard"]["count"],
+            item["tree"],
+        ),
+    )
+
+
+def advisory_line(record: dict) -> str:
+    """One human line for one advisory record: key, shard, outcome, JUnit counts, run URL."""
+    shard = record["shard"]
+    where = f" shard {shard['index']}/{shard['count']}" if shard["count"] > 1 else ""
+    junit = record["junit"]
+    counts = (
+        f"{junit.get('failed', 0)} failed, {junit.get('errors', 0)} errors, "
+        f"{junit.get('skipped', 0)} skipped of {junit.get('tests', 0)}"
+    )
+    outcome = str(record["outcome"]).upper()
+    return f"advisory {record['key']}{where}: {outcome} ({counts}) — {record['run_url']}"
+
+
+def advisory_warning_lines(records: Iterable[dict]) -> list[str]:
+    """Warning lines for every advisory record that is not a pass; empty when all passed.
+
+    Advisory runs never satisfy or refuse a gate, so callers print these and carry on.
+    """
+    return [
+        f"⚠ {advisory_line(record)} (advisory only; gates ignore remote runs)"
+        for record in records
+        if record.get("outcome") != "pass"
+    ]
