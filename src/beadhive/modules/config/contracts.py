@@ -1244,21 +1244,21 @@ class RemoteValidationConfig(_Section):
         "",
         description=(
             "owner/name of the repository whose workflow runs the keys and that receives the "
-            "validate refs. An enabled section without it is refused at submit."
+            "validate refs. An enabled section without it starts no run (submit warns)."
         ),
     )
     keys: list[str] = Field(
         default_factory=list,
         description=(
-            "Attest keys to run remotely, in order. An enabled section without any is refused "
-            "at submit."
+            "Attest keys to run remotely, in order. An enabled section without any starts no run "
+            "(submit warns)."
         ),
     )
     shards: dict[str, int] = Field(
         default_factory=dict,
         description=(
             "Shards per key, 1 to 32; a key not listed runs unsharded (1). An entry for a key "
-            "not in the effective `keys` makes the section unusable (it is refused, not guessed)."
+            "not in the effective `keys` makes the section unusable (no run starts; submit warns)."
         ),
     )
     max_parallel: int = Field(
