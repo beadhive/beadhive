@@ -484,6 +484,31 @@ def test_the_command_passes_the_schedule_inputs_through(tmp_path):
     assert "--publish" not in flags  # the bead sink is the default
 
 
+def test_the_command_hive_dir_survives_the_managers_own_parser(tmp_path):
+    """command() and the manager's parser must agree on every flag spelling (spike bh-7uaoi F4).
+
+    Parses the emitted argv back through the manager's own parser, with no store and no process:
+    a flag the parser renamed or dropped makes argparse exit, and one it ignored loses the dir.
+    """
+    hive = tmp_path / "hive"
+    argv = public.command(
+        BEAD,
+        "developer",
+        workspace=tmp_path,
+        instructions=tmp_path / "i.md",
+        session_id="provider-1",
+        hive_dir=hive,
+        python="/py",
+    )
+    assert "--hive-dir" in argv
+    # allow_abbrev lets a longer renamed flag (--hive-directory) still accept --hive-dir, so
+    # also pin the exact spelling the parser registers.
+    assert "--hive-dir" in {o for a in public._parser()._actions for o in a.option_strings}
+    args = public._parser().parse_args(argv[3:])
+    assert args.hive_dir == str(hive)
+    assert args.bead == BEAD and args.workspace == str(tmp_path)
+
+
 def test_a_blocked_decision_survives_the_process_boundary():
     from beadhive.complexity import ComplexityTier
     from beadhive.model_routing import ModelBlockedVerdict

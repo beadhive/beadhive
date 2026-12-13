@@ -188,9 +188,16 @@ CHECKS: tuple[Check, ...] = (
         _evidence_tests,
     ),
     Check(
+        "attest catalog snapshot",
+        "docs/design/attest-catalog-snapshot-v1.json",
+        "uv run python scripts/generate_attest_catalog_snapshot.py --write",
+        _command("scripts/generate_attest_catalog_snapshot.py", "--check"),
+    ),
+    Check(
         "native impact map",
-        "work.attest.keys selectors (fleet config)",
-        "add an owning paths selector for every listed path (bh config, scope fleet), then "
+        "work.attest.keys selectors (committed attest catalog snapshot)",
+        "add an owning paths selector for every listed path (bh config, scope fleet), regenerate "
+        "the snapshot with scripts/generate_attest_catalog_snapshot.py --write, then "
         "uv run python scripts/check_native_impact_map.py",
         _command("scripts/check_native_impact_map.py"),
     ),

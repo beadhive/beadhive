@@ -32,9 +32,7 @@ Native mode needs none.
 
 ```sh
 just check-native      # fast native gate: lint, contracts, every non-integration core test
-just check-pants       # fast Pants impact-selected gate
 just check-all-native  # full native gate: core, integration, packages, builds, demos
-just check-all-pants   # full Pants gate: proven partition, packages, integration, demos
 just check            # alias for the currently selected fast profile
 just check-all        # alias for the currently selected full profile
 just test       # unit tests only

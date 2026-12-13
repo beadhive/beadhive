@@ -22,7 +22,8 @@ Scenarios never sleep and never read a clock: progress is driven by ``advance`` 
 which :func:`run_scenario` turns into a pytest skip rather than a vacuous pass.  Fetched
 verdicts are checked with bh-euyxw3's own ``validation_records.build_advisory_record``.  Shard
 reconciliation is checked through what ``fetch`` returns: a successful run's sharded keys
-reconcile (no verdict carries ``problems``), and any verdict that does is recorded ``error``.
+reconcile (no verdict carries ``problems``), and any verdict that does is never green: it is
+recorded ``error``, or ``fail`` when the shard genuinely failed.
 """
 
 from __future__ import annotations
@@ -222,9 +223,13 @@ def sharded_keys_reconcile_or_record_errors(harness: BackendHarness) -> None:
     _ref, final, verdicts = _completed(harness)
     for verdict in verdicts:
         if verdict.problems:
-            # fetch's duty (remote_backend.reconcile_shards): an unreconciled key is never green.
+            # fetch's duty (remote_backend.reconcile_shards): an unreconciled key is never green
+            # (remote_backend.unreconciled: error, or a genuine fail kept).
             assert verdict.shard.key in sharded, f"an unsharded key was reconciled: {verdict}"
-            assert record_of(verdict)["outcome"] == "error", verdict.problems
+            outcome = record_of(verdict)["outcome"]
+            assert outcome == "error" or (
+                outcome == "fail" and verdict.verdict["outcome"] == "fail"
+            ), verdict.problems
     if final.conclusion == "success":
         problems = [problem for verdict in verdicts for problem in verdict.problems]
         assert not problems, f"a successful run's sharded keys do not reconcile: {problems}"

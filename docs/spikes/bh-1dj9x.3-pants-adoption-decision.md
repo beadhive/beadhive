@@ -1,5 +1,7 @@
 # bh-1dj9x.3: Pants adoption decision
 
+> **Superseded** by the [Retire Pants ADR](../design/retire-pants-adr.md) (Proposed). Kept as archive.
+
 ## Decision
 
 **GO-Pants.** Re-enter planning for a reviewed Pants adoption molecule. This decision selects
