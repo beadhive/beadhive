@@ -512,6 +512,8 @@ default knob; none is expected to reopen the native-versus-framework choice.
 
 Not applied. After the operator confirms the verdict, `/bh:replan` amends each molecule; the
 `blocks` edges from `bh-5mdar.6` are released by the lifecycle when this bead closes.
+An entry that carries its own **Status** line has been decided and is no longer a proposal
+(`bh-6lzzdj` below: rejected).
 
 ### `bh-fmuqq` — broker core (builds the native broker)
 
