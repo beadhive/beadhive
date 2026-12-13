@@ -241,11 +241,10 @@ beadlog-xtdb = { workspace = true }
 beadhive-beadlog-xtdb = { workspace = true }
 beadhive-gascity = { workspace = true }
 
-# Both groups are installed by plain `uv sync` (see `[tool.uv] default-groups` below), so dev
-# and CI checkouts keep resolving `beadhive-pants` from the workspace exactly as before this
-# bead — only the PUBLISHED wheel's hard-dependency graph changed.
+# The `pants` group is deliberately NOT in `default-groups` (bh-e3z4fs): a plain `uv sync` never
+# installs `beadhive-pants`; opt in with `uv sync --group pants`.
 [tool.uv]
-default-groups = ["dev", "pants", "github", "core", "plugins", "worktrees", "hq-storage", "validation-broker", "backfill"]
+default-groups = ["dev", "github", "core", "plugins", "worktrees", "hq-storage", "validation-broker", "backfill"]
 
 [dependency-groups]
 # The workspace member, for dev/CI only (bh-mxjoy): kept OUT of [project.optional-dependencies]'s

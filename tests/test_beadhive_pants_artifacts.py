@@ -13,7 +13,6 @@ import pytest
 from scripts.pants_launcher import launcher
 
 ROOT = Path(__file__).parents[1]
-PANTS = launcher()
 RESOLVE = (
     "from beadhive.bootstrap.impact import collect_impact_backends; "
     "backend = collect_impact_backends('.').backends['pants']; "
@@ -75,6 +74,7 @@ def test_bh_pex_declares_the_plugin_in_its_build_closure() -> None:
 def test_bh_pex_contains_and_resolves_the_backend(tmp_path: Path) -> None:
     python_311 = shutil.which("python3.11")
     assert python_311 is not None
+    pants = launcher()  # resolved here, not at import: the launcher is no longer provisioned
     pants_env = {
         **os.environ,
         # The shared Pants cache carries the repository's pinned 3.11 artifact closure. Keep
@@ -89,7 +89,7 @@ def test_bh_pex_contains_and_resolves_the_backend(tmp_path: Path) -> None:
             "scripts/pants_cache.py",
             "run",
             "--",
-            PANTS,
+            pants,
             "--no-pantsd",
             "package",
             "src/beadhive:bh",

@@ -73,8 +73,8 @@ def test_launcher_missing_is_actionable_for_both_supported_remedies() -> None:
 
 
 @pytest.mark.reads_repo(paths=[".mise.toml"])
-def test_mise_pins_official_scie_pants_launcher() -> None:
-    assert 'scie-pants = "0.13.2"' in (ROOT / ".mise.toml").read_text(encoding="utf-8")
+def test_mise_does_not_pin_scie_pants_launcher() -> None:
+    assert "scie-pants" not in (ROOT / ".mise.toml").read_text(encoding="utf-8")
 
 
 @pytest.mark.reads_repo(paths=["3rdparty/python/beadhive.lock.metadata", "pants.toml"])

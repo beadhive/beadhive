@@ -16,7 +16,8 @@ the tree is imported): ``main`` points ``HOME``, ``BH_HOME`` and ``BH_CONFIG`` a
 directory first, as ``scripts/hermetic.sh`` does for the test lanes, so the dump does not depend on
 the machine that wrote it.
 
-``--check`` fails when the checked-in dump is not the live tree; without it the dump is rewritten.
+``--check`` fails when the checked-in dump is not the live tree, ignoring the optional plugin
+paths on both sides; without it the dump is rewritten.
 The dump is a test input, never read by ``bh`` at runtime.
 """
 
@@ -33,6 +34,28 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 DUMP = Path("crates/beadhive/tests/fixtures/typer-tree.json")
 FORMAT = 1
+# The Pants backend plugin is optional and no longer in the default dependency groups (bh-e3z4fs),
+# so whether its commands mount depends on the environment (`uv sync --all-packages` installs it,
+# a plain `uv sync` does not). The committed dump keeps whatever rows it has; `--check` drops these
+# paths from both the dump and the live tree before comparing, so it passes with or without them.
+OPTIONAL_PLUGIN_PREFIXES = ("plugin pants",)
+
+
+def _optional(path: str) -> bool:
+    return any(path == p or path.startswith(p + " ") for p in OPTIONAL_PLUGIN_PREFIXES)
+
+
+def without_optional(value: dict[str, Any]) -> dict[str, Any]:
+    """``value`` with the optional plugins' rows removed, for comparing across environments."""
+
+    out = dict(value)
+    for key in ("groups", "commands"):
+        out[key] = [r for r in value[key] if not _optional(r["path"])]
+    out["plugin_manifest"] = {
+        key: [p for p in paths if not _optional(p)]
+        for key, paths in value["plugin_manifest"].items()
+    }
+    return out
 
 
 def _parameter(param: Any) -> dict[str, Any]:
@@ -127,9 +150,14 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["HOME"] = scratch
         os.environ["BH_HOME"] = str(Path(scratch) / "home")
         os.environ["BH_CONFIG"] = str(Path(scratch) / "home" / "config.yaml")
-        text = render()
+        live = tree()
     if args.check:
-        if not target.is_file() or target.read_text(encoding="utf-8") != text:
+        try:
+            committed = json.loads(target.read_text(encoding="utf-8"))
+            current = without_optional(committed) == without_optional(live)
+        except (OSError, ValueError, KeyError, TypeError):
+            current = False
+        if not current:
             print(
                 f"{DUMP} is not the live Typer tree; regenerate it with "
                 "`uv run python scripts/render_typer_tree.py`",
@@ -137,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         return 0
-    target.write_text(text, encoding="utf-8")
+    target.write_text(render(live), encoding="utf-8")
     return 0
 
 
