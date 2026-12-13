@@ -426,13 +426,18 @@ clean checkout: a `bh-run-*` directory in the granted execution root, or today's
 without roots. The checkout is set up once, under the first grant, by the gate's per-tree setup job:
 the verify init rules, then each `work.validation_broker.setup` command (by default `uv sync
 --all-packages --inexact`, so no key's own sync changes the shared `.venv` under another key). Each
-key then runs through the same clean-checkout boundary, starting from the clean grant environment
-(`BH_GRANT_CPUS` and friends, never part of its command) plus, for parity with the slots path, the
-parent's `BH_*`, `GIT_*` and ssh-agent variables (never a stale `BH_GRANT_*` or
-`BH_VALIDATION_LEASE`), and records its own run and ledger verdict under the same `cmd_hash` as a
-sequential run. The **failure policy** is that the group finishes: a red key does not cancel its
-siblings, every key gets a verdict, and the gate's aggregate (and with it the boundary's rollback or
-bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
+key then runs through the same clean-checkout boundary, starting from the parent's environment, as
+a slots-path key does, plus its grant (`BH_GRANT_CPUS` and friends, never part of its command; never
+a stale `BH_GRANT_*` or `BH_VALIDATION_LEASE`, and never `BH_VALIDATION_BROKER_ENGINE`), and
+records its own run and ledger verdict under the same `cmd_hash` as a sequential run. What reaches
+the fenced command is decided by the isolation port, on both engines: the `gate` profile's
+environment allow-list in `scripts/isolation-profiles.toml`. A key's unfenced recipe steps see the
+whole parent environment on the local engine too; that narrowing of the broker ADR's "clean,
+allow-listed environment" requirement is a proposed amendment awaiting operator acceptance
+(`docs/design/validation-broker-adr.md`, Downstream amendments (proposed), `bh-6lzzdj`). The
+**failure policy** is that the group finishes: a red key does not cancel its siblings, every key
+gets a verdict, and the gate's aggregate (and with it the boundary's rollback or bounce rule)
+applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
 `work.validate.fail_fast: "on"`, a quoted string like `precheck`; see `docs/ATTEST-KEYS.md`,
 full-gate phases `molecule`, `merge-main`, `push-main` and `postland` included) still stops
 further keys from starting (running keys finish). A key the engine cannot run (it can never fit

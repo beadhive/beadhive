@@ -22,7 +22,11 @@
 #
 # ESCAPE HATCHES, both loud: BH_HERMETIC=0 (or BH_ISOLATION=none) runs unfenced, and without
 # bwrap on PATH (macOS) the run is unfenced with a warning. BH_ISOLATION=bwrap|container|none
-# picks an adapter explicitly and fails closed when it cannot run.
+# picks an adapter explicitly and fails closed when it cannot run. Both unfenced paths are the
+# `none` adapter, which no longer `exec`s the command: it supervises it in the caller's cwd, in
+# its own process group, to remove the private scratch TMPDIR afterwards. That group is not the
+# terminal's foreground group, so there is no terminal job control and an interactive
+# debugger (pdb, `pytest --pdb`) that reads the terminal is stopped; run those without the wrapper.
 #
 # The front door needs Python >= 3.11 (stdlib tomllib). The checkout's own .venv interpreter is
 # preferred because `uv sync` guarantees its version; a fresh clone falls back to python3. When
