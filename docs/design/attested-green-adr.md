@@ -194,6 +194,27 @@ skip its own run — is **not** decided here and is filed separately as backlog.
 needs a real signing story rather than the local, host-scoped MAC this design uses. That is a
 deliberately separate decision, not an oversight.
 
+**Addendum, 2026-12-13 (bh-buazy; status: proposed, pending operator confirmation).** That
+separate decision is proposed in the
+[Remote verdict trust ADR](remote-verdict-trust-adr.md). The text above stays as written. Until
+the operator accepts that ADR, DECISION bh-9isos goes GO and the implementation lands, every
+remote verdict remains advisory. In short, it proposes:
+
+- **A trust root per backend type.** `gh-actions` verdicts are signed with Sigstore keyless
+  signing and verified offline with exact pins (spike bh-qpxui). `gitea-act` verdicts go through
+  an operator signing service. Cross-host `hyperqueue` and `k8s-kueue` workers have no trust
+  root yet, and `local` keeps same-host trust.
+- **Opt-in acceptance at `submit`, and at `merge` into an epic container, only.** The boundary
+  is set by the operation's target, not its phase string: every validation whose tree is on, or
+  lands on, the integration branch (a bead's or a batch's merge onto `main`, a top-level
+  `bh work finish`, `push-main`, `release`) runs locally, and so do union and `postland`. The
+  one exception is the audited validation bypass, which lands on a recorded human decision and
+  consults no verdict. In a hive that lands by PR or runs `work.validation: loose`, no remote
+  verdict counts; whether such a hive's config is also refused is an open operator decision.
+- **Unfenced remote runs are always advisory.**
+- **The host-scoped MAC described here and in the trust model is not a prerequisite.** It was
+  never implemented, and for anything cross-host the per-type signatures supersede it.
+
 ## Trust model — stated plainly
 
 **This is a cache with correct invalidation. It is not an authorization boundary.**
