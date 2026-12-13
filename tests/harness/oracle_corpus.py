@@ -56,7 +56,6 @@ from typing import Any
 from harness import oracle_cases as oc
 from harness import oracle_effects as fx
 from harness import oracle_runner as rn
-from harness.isolation_port import isolation
 from harness.oracle_errors import OracleError
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -147,6 +146,9 @@ def load_spec(templates_root: Path, name: str) -> dict[str, Any]:
     return spec
 
 
+# NOTE (bh-1e1b9k): ``world_env`` still spells the fence marker's name literally, on purpose. Its
+# source is part of ``builder_digest`` below, so any edit to it changes every template digest and
+# forces a full corpus re-record. The name is the port's alias (scripts/isolation.py FENCE_MARKER).
 def world_env(world: Path) -> dict[str, str]:
     """The WHOLE environment of every command run in a case world: built from scratch, so nothing
     of the host (no token, no ``BEADS_*``, no real config path) can reach a recording. ``PATH`` is
@@ -171,7 +173,7 @@ def world_env(world: Path) -> dict[str, str]:
         "BH_SKIP_SETUP_CHECK": "1",
         "TZ": "UTC",
         "LANG": "C.UTF-8",
-        isolation.FENCE_MARKER[0]: os.environ.get(isolation.FENCE_MARKER[0], ""),
+        "BH_HERMETIC_FENCE": os.environ.get("BH_HERMETIC_FENCE", ""),
     }
 
 

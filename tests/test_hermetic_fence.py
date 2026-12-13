@@ -48,6 +48,7 @@ import pytest
 from scripts import isolation
 from scripts.check_attest_catalog import native_gate_leaves
 
+import stateful_fixtures
 from beadhive import test_report
 from harness.isolation_probe import install_fence, without_git_redirects
 
@@ -208,7 +209,7 @@ def test_the_operators_home_state_is_not_resolvable():
     exactly that. A bind from the host necessarily lands on a DIFFERENT device than the tmpfs, so
     "every path bd's walk consults is on HOME's own device" catches the re-bind and does not care
     what the run created."""
-    home = Path.home()
+    home = Path(stateful_fixtures.AMBIENT_HOME)  # the fence's HOME, not the per-test redirect
     mounts = Path("/proc/mounts").read_text().splitlines()
     home_mount = [m.split() for m in mounts if len(m.split()) > 2 and m.split()[1] == str(home)]
 

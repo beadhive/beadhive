@@ -78,6 +78,9 @@ def _operator_roots() -> tuple[Path, ...]:
 
 
 _OPERATOR_ROOTS = _operator_roots()
+# HOME exactly as the run was started with it (the fence's tmpfs under bwrap), captured before any
+# per-test redirect. Tests of the fence itself assert on this, not on the per-test HOME.
+AMBIENT_HOME = os.environ.get("HOME", "")
 
 
 def _shared_uv_cache_dir(env: dict[str, str] | None = None) -> str:
