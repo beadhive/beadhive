@@ -1,5 +1,11 @@
 # bh-3quwp package gate measurements
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](../design/retire-pants-adr.md)); native validation is
+the only supported path. The
+text is otherwise unchanged.
+
 Measured on 2026-09-28 UTC on the exact command implementation at
 `f79080157a536f6220c555bfde9f00be6067b66c`, with the uncommitted catalog-parser dependency fix and
 its regression applied. The later `ec76900b` commit only applied canonical Ruff formatting and did

@@ -23,7 +23,7 @@ _plugins = [
     # bh-063kta: inert unless BH_DATA_READ_GUARD=report|enforce (no audit hook when off).
     "harness.data_read_guard",
 ]
-if find_spec("stateful_fixtures") is not None:  # pants: no-infer-dep
+if find_spec("stateful_fixtures") is not None:
     _plugins.append("stateful_fixtures")
 pytest_plugins = tuple(_plugins)
 

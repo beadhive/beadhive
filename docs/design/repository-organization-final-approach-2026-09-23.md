@@ -1,5 +1,11 @@
 # Repository organization: final approach and plan-update instructions
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 > **Partially superseded 2026-09-25.** The work/planning physical-migration sequence is replaced
 > by the greenfield API-first packages and top-level cutover in
 > [the API-first parallel-replacement ADR](beads-api-first-parallel-replacement-adr.md). Worktree

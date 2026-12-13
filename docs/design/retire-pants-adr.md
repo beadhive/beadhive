@@ -69,5 +69,6 @@ same contract. Only the Pants-specific backend goes.
 ## Documents affected
 
 The adoption spike gains a "superseded by" note and is kept as archive. `docs/PANTS.md`,
-`docs/PANTS-ACTIVATION-REPORT.md` and `docs/PANTS-SHADOW-QUALIFICATION.md` gain a deprecated
-banner linking here and are removed in phase B. No other ADR is rewritten.
+`docs/PANTS-ACTIVATION-REPORT.md` and `docs/PANTS-SHADOW-QUALIFICATION.md` gained a deprecated
+banner linking here; in phase B (bh-h292er) they moved to `docs/archive/` with a retired banner,
+and `docs/design/pants-script-shim-ledger.md` was deleted (every shim it tracked is gone).

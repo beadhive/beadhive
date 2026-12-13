@@ -1,5 +1,11 @@
 # Fleet eligibility native validation scheduling
 
+**Pants retired.** References below to Pants, `beadhive-pants` or the Pants profile describe
+the state when this was written. Pants was removed (see the
+[Retire Pants ADR](retire-pants-adr.md)); native validation is the only
+supported path. The
+text is otherwise unchanged.
+
 The `bh-38h7p` final native partition retains the complete native collection,
 sixteen workers, the 900-second watchdog, all test assertions, and the existing
 integration/Pants and root-composition partition boundaries. Only distribution

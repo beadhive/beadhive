@@ -1,12 +1,13 @@
 # Pants developer foundation
 
-> **Deprecated.** Pants is being retired; see the
-> [Retire Pants ADR](design/retire-pants-adr.md). Native validation is the supported path.
+> **Retired, historical.** Pants was removed from Beadhive; this file is archived for history
+> only. See the [Retire Pants ADR](../design/retire-pants-adr.md). Native validation is the only
+> supported path.
 
 Pants modules remain importable, but the justfile Pants recipes (`check-pants`, `check-all-pants`,
 `pants-*`, `_pants`) were removed (bh-4aol6w); validation is native only. The sections below
 describe the retained impact backend and historical routes; uncertain changes fall back to the
-full gate. See [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md) for switching and recovery.
+full gate. See [VALIDATION-PROFILES.md](../VALIDATION-PROFILES.md) for switching and recovery.
 
 ## Plugin commands and compatibility shims
 
@@ -78,7 +79,7 @@ pants --filter-tag-regex='^owner:modules/config$' list ::
 
 ## Host-wide cache topology
 
-The native framework-cache resolver documented in [Framework cache locality](CACHE-LOCALITY.md)
+The native framework-cache resolver documented in [Framework cache locality](../CACHE-LOCALITY.md)
 is not wired into this package-owned Pants path yet. Pants cache propagation and comparative
 validation are deferred; the coordinator below retains its existing behavior.
 
@@ -171,7 +172,7 @@ The release `just attest` gate remains native until the later activation beads c
 required Pants build and test evidence without weakening the authoritative full gate.
 
 Shadow/oracle qualification and current route/fallback volume are recorded in
-`docs/PANTS-SHADOW-QUALIFICATION.md`; the former `just pants-shadow-check` recipe (removed,
+`docs/archive/PANTS-SHADOW-QUALIFICATION.md`; the former `just pants-shadow-check` recipe (removed,
 bh-4aol6w) failed closed when its inputs or same-tree oracle evidence were stale, incomplete,
 incompatible, or contained a correctness escape.
 
