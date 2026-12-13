@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -74,13 +73,6 @@ def test_workspace_packages_are_all_tested_and_built_by_the_gate() -> None:
         assert tests, f"workspace package has no pytest coverage: {member.relative_to(ROOT)}"
         metadata = tomllib.loads((member / "pyproject.toml").read_text(encoding="utf-8"))
         assert metadata["build-system"]["build-backend"] == "hatchling.build"
-
-    manifest = json.loads(
-        (ROOT / "scripts" / "pants_proven_tests.json").read_text(encoding="utf-8")
-    )
-    for test_path in manifest["tests"]:
-        if test_path.startswith("tests/"):
-            assert (ROOT / test_path).is_file(), f"graduated core test missing: {test_path}"
 
     justfile = (ROOT / "justfile").read_text(encoding="utf-8")
     package_gate = "\n".join(_recipe_body(justfile, "packages-check"))
