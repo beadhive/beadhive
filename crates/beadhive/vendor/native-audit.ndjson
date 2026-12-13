@@ -3,3 +3,4 @@
 {"operation":"work.issue","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
 {"operation":"work.list","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
 {"operation":"work.ready","direction":"to-rust","release":"0.48.0","bead":"bh-2e0pft","corpus_verdict":"pass","approver":"disp/m3"}
+{"operation":"bd","direction":"to-rust","release":"0.48.0","bead":"bh-wr0cn5","corpus_verdict":"pass","approver":"disp/m3"}
