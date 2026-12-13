@@ -1,4 +1,4 @@
 {
-  "native": ["bd", "config.get", "config.set", "config.unset", "work.brief", "work.issue", "work.list", "work.ready"],
+  "native": ["bd", "config.get", "config.set", "config.unset", "work.brief", "work.issue", "work.list", "work.ready", "worktree.path"],
   "python_audit": {}
 }

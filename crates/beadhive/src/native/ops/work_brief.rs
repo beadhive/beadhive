@@ -99,7 +99,7 @@ fn bead_object(answer: Option<Value>) -> Option<Value> {
 
 /// A bead id this port handles: ASCII letters, digits, `-`, `.` and `_`, starting with a
 /// letter or digit.
-fn plain_id(bead: &str) -> bool {
+pub(super) fn plain_id(bead: &str) -> bool {
     bead.starts_with(|c: char| c.is_ascii_alphanumeric())
         && bead
             .chars()
@@ -159,7 +159,7 @@ fn validate_cmd<'a>(host: &'a HostConfig, entry: &'a Value) -> Result<&'a str, &
 
 /// `sanitize_leaf` of the bead branch's last segment: lower case, runs of anything but
 /// `[a-z0-9-]` as one `-`, no `-` at either end.
-fn leaf(bead: &str) -> String {
+pub(super) fn leaf(bead: &str) -> String {
     let mut leaf = String::new();
     for c in bead.to_ascii_lowercase().chars() {
         let c = if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' {
