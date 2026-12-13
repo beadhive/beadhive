@@ -125,7 +125,11 @@ def test_expand_recurses_into_bare_just_calls_and_skips_comments() -> None:
 
 
 def test_shard_arguments_append_to_exactly_one_pytest_line() -> None:
-    lines = ["echo a", "./hermetic.sh uv run python scripts/pytest_with_report.py -n 4 tests"]
+    lines = [
+        "echo a",
+        "./scripts/isolate --profile gate -- "
+        "uv run python scripts/pytest_with_report.py -n 4 tests",
+    ]
     extra = runner.shard_arguments(4, 2, Path("/opt/d.json"))
     out = runner.command_lines(lines, extra, key="k")
     assert out[0] == "echo a"

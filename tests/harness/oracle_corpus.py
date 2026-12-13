@@ -146,6 +146,9 @@ def load_spec(templates_root: Path, name: str) -> dict[str, Any]:
     return spec
 
 
+# NOTE (bh-1e1b9k): ``world_env`` still spells the fence marker's name literally, on purpose. Its
+# source is part of ``builder_digest`` below, so any edit to it changes every template digest and
+# forces a full corpus re-record. The name is the port's alias (scripts/isolation.py FENCE_MARKER).
 def world_env(world: Path) -> dict[str, str]:
     """The WHOLE environment of every command run in a case world: built from scratch, so nothing
     of the host (no token, no ``BEADS_*``, no real config path) can reach a recording. ``PATH`` is

@@ -10,6 +10,7 @@ path including an exception, and that the documented `BH_DOLT_SLOTS=0` arm reall
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 import time
 
@@ -143,3 +144,16 @@ def test_nested_acquisition_in_one_thread_does_not_take_a_second_slot():
     # fully released: a different thread can now take the only slot immediately
     with dolt_server_slot(1, "after") as again:
         assert again == 0
+
+
+def test_the_slot_directory_is_rooted_at_the_runs_tmpdir_not_a_later_repoint(tmp_path, monkeypatch):
+    """bh-1e1b9k: a test that repoints ``tempfile.tempdir`` for its own children must not move
+    this worker's permits to a directory no other worker of the run can see (that would silently
+    unbound the cap)."""
+    from harness import world
+
+    before = world._slot_dir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    with dolt_server_slot(1):
+        assert world._slot_dir() == before
+        assert before.is_dir() and not (tmp_path / before.name).exists()

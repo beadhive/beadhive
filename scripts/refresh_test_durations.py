@@ -192,7 +192,10 @@ def collect_with_pytest(lane: Lane) -> set[str]:
     # Stateful collects the whole tests/ tree minus the root-composition files.
     targets = ["tests"] if lane.name != "root-composition" else []
     command = [
-        "./scripts/hermetic.sh",
+        "./scripts/isolate",
+        "--profile",
+        "gate",
+        "--",
         sys.executable,
         "-m",
         "pytest",

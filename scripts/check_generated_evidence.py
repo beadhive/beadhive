@@ -89,11 +89,17 @@ def pytest_failure_detail(output: str) -> str:
 
 
 def _evidence_tests(root: Path) -> Outcome:
-    """Run :data:`EVIDENCE_TESTS` in the hermetic fence, like every other test run here."""
+    """Run :data:`EVIDENCE_TESTS` in the fence (``scripts/isolate --profile gate``), like every
+    other test run here."""
     result = subprocess.run(
         [
-            "bash",
-            "scripts/hermetic.sh",
+            sys.executable,
+            "-I",
+            "-S",
+            "scripts/isolate",
+            "--profile",
+            "gate",
+            "--",
             sys.executable,
             "-m",
             "pytest",

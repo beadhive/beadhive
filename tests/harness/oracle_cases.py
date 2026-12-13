@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import platform
 import subprocess
 import sys
@@ -56,6 +55,7 @@ from typing import Any
 from harness import oracle_kinds as kinds
 from harness import oracle_normalizers as norms
 from harness import oracle_spawn_slots as spawn_slots
+from harness.isolation_port import isolation
 from harness.oracle_errors import OracleError, UnknownNormalizer
 from harness.oracle_normalizers import Normalizer
 
@@ -223,10 +223,11 @@ def latest_wire_release(wire_root: Path = WIRE_ROOT) -> str:
 
 def require_fence() -> None:
     """Refuse to spawn a real command outside ``scripts/hermetic.sh``."""
-    if os.environ.get("BH_HERMETIC_FENCE") != "1":
+    if not isolation.inside_fence():
         raise FenceError(
-            "refusing to run a recorded command outside the hermetic fence "
-            "(BH_HERMETIC_FENCE is not 1); run through scripts/hermetic.sh"
+            "refusing to run a recorded command outside an isolation fence "
+            f"({isolation.FENCE_MARKER[0]} is not {isolation.FENCE_MARKER[1]}); "
+            "run through scripts/isolate"
         )
 
 

@@ -338,11 +338,11 @@ work:
     merge-main: "just check-all" #   ad-hoc bead → main: the full gate (plain merge→mol stays fast)
   validate_subset: ""            # OPTIONAL, absent by default. Re-run only NAMED tests; one
                                  # required {tests} placeholder, e.g.
-                                 #   "./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}"
+                                 #   "./scripts/isolate --profile gate -- uv run pytest -n auto --pyargs {tests}"
                                  # DEVELOPER LOOP ONLY — see "Converging on failures" below.
   always_run: ""                 # OPTIONAL, absent by default. Runs before any recorded verdict
                                  # is honored — the small set a TREE hash cannot vouch for, e.g.
-                                 #   "./scripts/hermetic.sh uv run pytest -m always_run"
+                                 #   "./scripts/isolate --profile gate -- uv run pytest -m always_run"
                                  # See "The always-run set" below.
   review_gate: "human"           # gate at submit: human | timer | gh:run | gh:pr
   runtime: local                 # which scheduler wakes a role binary: claude | local | temporal
@@ -426,13 +426,18 @@ clean checkout: a `bh-run-*` directory in the granted execution root, or today's
 without roots. The checkout is set up once, under the first grant, by the gate's per-tree setup job:
 the verify init rules, then each `work.validation_broker.setup` command (by default `uv sync
 --all-packages --inexact`, so no key's own sync changes the shared `.venv` under another key). Each
-key then runs through the same clean-checkout boundary, starting from the clean grant environment
-(`BH_GRANT_CPUS` and friends, never part of its command) plus, for parity with the slots path, the
-parent's `BH_*`, `GIT_*` and ssh-agent variables (never a stale `BH_GRANT_*` or
-`BH_VALIDATION_LEASE`), and records its own run and ledger verdict under the same `cmd_hash` as a
-sequential run. The **failure policy** is that the group finishes: a red key does not cancel its
-siblings, every key gets a verdict, and the gate's aggregate (and with it the boundary's rollback or
-bounce rule) applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
+key then runs through the same clean-checkout boundary, starting from the parent's environment, as
+a slots-path key does, plus its grant (`BH_GRANT_CPUS` and friends, never part of its command; never
+a stale `BH_GRANT_*` or `BH_VALIDATION_LEASE`, and never `BH_VALIDATION_BROKER_ENGINE`), and
+records its own run and ledger verdict under the same `cmd_hash` as a sequential run. What reaches
+the fenced command is decided by the isolation port, on both engines: the `gate` profile's
+environment allow-list in `scripts/isolation-profiles.toml`. A key's unfenced recipe steps see the
+whole parent environment on the local engine too; that narrowing of the broker ADR's "clean,
+allow-listed environment" requirement is a proposed amendment awaiting operator acceptance
+(`docs/design/validation-broker-adr.md`, Downstream amendments (proposed), `bh-6lzzdj`). The
+**failure policy** is that the group finishes: a red key does not cancel its siblings, every key
+gets a verdict, and the gate's aggregate (and with it the boundary's rollback or bounce rule)
+applies once, after the group; `BH_VALIDATION_FAIL_FAST=1` (or
 `work.validate.fail_fast: "on"`, a quoted string like `precheck`; see `docs/ATTEST-KEYS.md`,
 full-gate phases `molecule`, `merge-main`, `push-main` and `postland` included) still stops
 further keys from starting (running keys finish). A key the engine cannot run (it can never fit
@@ -452,7 +457,7 @@ key run is placed on exactly one root, tried in the listed order; it is admitted
 expected disk footprint fits `min(max_bytes, measured free space)` less what that root has
 already granted, and on a `tmpfs` root the same bytes also count against memory. A gate's keys
 share the root of its first admitted key. The run's clean checkout (materialised there with
-`git worktree add` when the bead worktree lives elsewhere) and the hermetic fence's `TMPDIR`
+`git worktree add` when the bead worktree lives elsewhere) and the isolation fence's `TMPDIR`
 scratch both live in one `bh-run-*` directory under that root, removed when the run ends; a
 killed client's directory is reclaimed by the next run on that root. A missing root, or a `disk`
 root that is actually RAM-backed, makes the local engine fall back to slots with a warning.
@@ -542,7 +547,7 @@ reported (`BH_TEST_REPORT_DIR`, see [WORKTREES.md](WORKTREES.md)):
 
 ```yaml
 work:
-  validate_subset: "./scripts/hermetic.sh uv run pytest -n auto --pyargs {tests}"
+  validate_subset: "./scripts/isolate --profile gate -- uv run pytest -n auto --pyargs {tests}"
 ```
 
 - One required placeholder, `{tests}`. A value without it is refused by `bh config set`, and —
@@ -595,7 +600,7 @@ means identical bytes and a different commit graph, and no amount of provisionin
 
 ```yaml
 work:
-  always_run: "./scripts/hermetic.sh uv run pytest -m always_run"
+  always_run: "./scripts/isolate --profile gate -- uv run pytest -m always_run"
 ```
 
 - **A hit becomes "skip the expensive command", not "skip everything".** The declared set runs
