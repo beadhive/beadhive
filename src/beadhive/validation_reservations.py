@@ -38,10 +38,12 @@ reservations, so the pool alone never serialises one gate; memory admission boun
 ``stateful`` keeps ``cpu_min`` 8 (the ADR's floor option) rather than scaling
 ``BH_TEST_TIMEOUT_SECONDS``: at 4 workers it took 1,042 s, past the 900 s watchdog.
 
-The grant reaches a key only through :func:`grant_environ`: the caller's environment without any
-stale grant, plus this grant's variables. It is never part of a key's command, so it can never
-enter ``cmd_hash``. The environment allow-list is not applied here: it belongs to the isolation
-port (``scripts/isolation.py``, profile ``gate`` in ``scripts/isolation-profiles.toml``), which
+The grant reaches a key only through :func:`grant_environ`: the environment it is given without
+any stale grant, plus this grant's variables. It is never part of a key's command, so it can never
+enter ``cmd_hash``. The environment allow-list is not applied here. It has one home, profile
+``gate`` in ``scripts/isolation-profiles.toml``: on the local engine
+:func:`beadhive.validation_key_runner.key_environ` applies it to a key's unfenced steps before
+calling :func:`grant_environ` (bh-07a74z), and the isolation port (``scripts/isolation.py``)
 applies it to every fenced command on the slots and local engines alike (bh-6lzzdj).
 """
 
@@ -148,9 +150,9 @@ GRANT_ONLY_NAMES = frozenset({LEASE_ENV})
 
 
 def grant_environ(grant: Grant, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """A key's environment: *base* without any stale ``BH_GRANT_*`` / ``BH_VALIDATION_LEASE``,
-    plus this grant's variables. Nothing else is filtered here: what a fenced command may see is
-    the isolation port's allow-list (module docstring)."""
+    """*base* without any stale ``BH_GRANT_*`` / ``BH_VALIDATION_LEASE``, plus this grant's
+    variables. Nothing else is filtered here: the caller passes an already allow-listed *base*
+    (module docstring)."""
     source = os.environ if base is None else base
     env = {
         name: value

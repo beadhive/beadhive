@@ -21,6 +21,15 @@ slots path. Each key then runs through the same :func:`worktree.clean_checkout`,
 ``shared=`` naming the checkout and its environment, so it records the same run record and the
 same ledger verdict under the same ``cmd_hash``; its environment is :func:`key_environ` (the
 grant reaches the key only there, never its command).
+
+**The key environment (bh-07a74z).** Every step of a key that runs outside the isolation fence
+(its recipe shell, ``cargo``, ``ruff``, the setup job's ``uv sync``) gets the isolation port's
+``gate`` allow-list, read from the checkout's own ``scripts/isolation-profiles.toml``
+(:func:`gate_allow_list`), the same file and profile ``scripts/isolate`` applies to the fenced
+command. There is no second list here. When that file is missing, unreadable or lacks the profile,
+:class:`KeyEnvironmentUnavailable` (a :class:`SetupFailed`) fails the shared checkout before the
+setup job starts: the local engine runs nothing with the parent's whole environment, and the
+gate's keys go to the sequential slots path, loudly, as for any failed setup.
 """
 
 from __future__ import annotations
@@ -29,6 +38,7 @@ import os
 import secrets
 import shlex
 import subprocess
+import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -43,9 +53,14 @@ from .validation_reservations import grant_environ
 from .validation_side_by_side import GroupKey, GroupResult, KeyOutcome
 
 __all__ = [
+    "GATE_PROFILE",
+    "PROFILES_FILE",
     "CheckoutKeyRunner",
+    "EnvAllowList",
+    "KeyEnvironmentUnavailable",
     "SetupFailed",
     "SetupRunner",
+    "gate_allow_list",
     "key_environ",
     "run_setup",
     "subprocess_setup",
@@ -79,25 +94,105 @@ def run_setup(
             raise SetupFailed(f"setup `{command}` exited {rc}")
 
 
+class KeyEnvironmentUnavailable(SetupFailed):
+    """The checkout's ``gate`` profile cannot be read, so no key environment can be built.
+
+    Fail closed: no setup job and no key runs under the local engine with the parent's whole
+    environment. Like any :class:`SetupFailed`, it sends the gate's keys to the slots path."""
+
+
+#: The isolation port's profile file, relative to the checkout under test, and the profile every
+#: validation lane runs under. ``scripts/isolation.py`` reads the same file and profile.
+PROFILES_FILE = "scripts/isolation-profiles.toml"
+GATE_PROFILE = "gate"
+_PROFILE_SCHEMA = 1
+_ALLOW_LIST_FIELDS = ("pass_env", "pass_env_prefixes", "unset_env")
+
+
+@dataclass(frozen=True)
+class EnvAllowList:
+    """The ``gate`` profile's environment allow-list, as read from one checkout's profile file."""
+
+    pass_env: frozenset[str]
+    pass_env_prefixes: tuple[str, ...]
+    unset_env: frozenset[str]
+    source: Path
+
+    def apply(self, env: Mapping[str, str]) -> dict[str, str]:
+        """The part of *env* the allow-list passes: a name in ``pass_env`` or under one of
+        ``pass_env_prefixes``, never one in ``unset_env``. The same rule as the port's
+        ``apply_env_policy``."""
+        return {
+            name: value
+            for name, value in env.items()
+            if (name in self.pass_env or name.startswith(self.pass_env_prefixes))
+            and name not in self.unset_env
+        }
+
+
+def gate_allow_list(checkout: Path) -> EnvAllowList:
+    """The ``gate`` profile's allow-list from *checkout*'s ``scripts/isolation-profiles.toml``.
+
+    Reads only the three environment fields and checks them as strictly as the port does (every
+    entry a variable name, so an empty prefix, which would pass everything, is refused); the
+    port checks the rest of the profile at its own front door. Any failure raises
+    :class:`KeyEnvironmentUnavailable` naming the file: never a fallback to the parent's whole
+    environment."""
+    path = Path(checkout) / PROFILES_FILE
+    try:
+        with path.open("rb") as handle:
+            document = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise KeyEnvironmentUnavailable(
+            f"cannot read the isolation profiles {path}: {exc}"
+        ) from None
+    if document.get("schema") != _PROFILE_SCHEMA:
+        raise KeyEnvironmentUnavailable(f"{path}: schema must be {_PROFILE_SCHEMA}")
+    profiles = document.get("profiles")
+    table = profiles.get(GATE_PROFILE) if isinstance(profiles, dict) else None
+    if not isinstance(table, dict):
+        raise KeyEnvironmentUnavailable(f"{path}: no [profiles.{GATE_PROFILE}] table")
+    fields: dict[str, list[str]] = {}
+    for name in _ALLOW_LIST_FIELDS:
+        value = table.get(name)
+        if not isinstance(value, list) or not all(
+            isinstance(entry, str) and entry.isidentifier() for entry in value
+        ):
+            raise KeyEnvironmentUnavailable(
+                f"{path}: profiles.{GATE_PROFILE}.{name} must be a list of variable names"
+            )
+        fields[name] = value
+    return EnvAllowList(
+        pass_env=frozenset(fields["pass_env"]),
+        pass_env_prefixes=tuple(fields["pass_env_prefixes"]),
+        unset_env=frozenset(fields["unset_env"]),
+        source=path,
+    )
+
+
 #: Never reach a key: keys do not choose an engine, and a nested ``check-all-native`` must not
 #: recurse into the local runner.
 _KEY_DROPPED_NAMES = frozenset({validation_broker_engine.ENGINE_ENV})
 
 
-def key_environ(grant: Grant, overlay: Mapping[str, str] | None = None) -> dict[str, str]:
-    """A key's environment: the parent's, as the slots path hands it to a key, with only the grant
-    added (:func:`grant_environ`: never an inherited ``BH_GRANT_*`` or ``BH_VALIDATION_LEASE``),
-    without ``BH_VALIDATION_BROKER_ENGINE`` (no key chooses an engine), then the run directory's
-    overlay (``TMPDIR``), with the telemetry and colour neutrality every validation child gets
-    (``OTEL_SDK_DISABLED=true``, ``NO_COLOR=1``).
+def key_environ(
+    grant: Grant, allow_list: EnvAllowList, overlay: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """A key's environment on the local engine, for every step outside the fence (bh-07a74z).
 
-    No allow-list is applied here (bh-6lzzdj): the isolation port applies one to every fenced
-    command, on this engine and on the slots path alike, so the two engines hand a key the same
-    environment and the fence decides what crosses it."""
+    The parent's environment filtered by *allow_list* (the isolation port's ``gate`` profile:
+    ``pass_env`` and ``pass_env_prefixes``, minus ``unset_env``); then the grant
+    (:func:`grant_environ`: ``BH_GRANT_*`` and ``BH_VALIDATION_LEASE`` come only from the grant,
+    never the parent); without ``BH_VALIDATION_BROKER_ENGINE`` (no key chooses an engine); then
+    the run directory's overlay (``TMPDIR``), with the telemetry and colour neutrality every
+    validation child gets (``OTEL_SDK_DISABLED=true``, ``NO_COLOR=1``).
+
+    *allow_list* is required: there is no unfiltered key environment. The fenced command is
+    filtered again by the port, from the same file."""
     from . import worktree_verify
 
     parent = otel.telemetry_neutral_env()
-    env = grant_environ(grant, base=parent)
+    env = grant_environ(grant, base=allow_list.apply(parent))
     for name in _KEY_DROPPED_NAMES:
         env.pop(name, None)
     env.update(overlay or {})
@@ -110,6 +205,7 @@ class _GateWorkspace:
     runner: CheckoutKeyRunner
     root: str | None
     checkout: Path
+    allow_list: EnvAllowList
     overlay: Mapping[str, str] = field(default_factory=dict)
 
     def execute(
@@ -118,7 +214,7 @@ class _GateWorkspace:
         from . import worktree_verify
 
         shared = worktree_verify.SharedCheckout(
-            self.checkout, key_environ(grant, self.overlay), admission
+            self.checkout, key_environ(grant, self.allow_list, self.overlay), admission
         )
         return self.runner.run_key(key.command, shared)
 
@@ -194,9 +290,11 @@ class CheckoutKeyRunner:
         @contextmanager
         def workspace(grant: Grant) -> Iterator[_GateWorkspace]:
             with self._checkout(grant, main=main, sha=sha, group=group) as (checkout, overlay):
+                allow_list = gate_allow_list(checkout)  # fails closed before anything runs
                 worktree.run_init(cfg, self.entry, checkout, verify_only=True)
-                run_setup(setup, checkout, key_environ(grant, overlay), self.setup_runner)
-                yield _GateWorkspace(self, grant.root, checkout, overlay)
+                env = key_environ(grant, allow_list, overlay)
+                run_setup(setup, checkout, env, self.setup_runner)
+                yield _GateWorkspace(self, grant.root, checkout, allow_list, overlay)
 
         return validation_side_by_side.run_group(
             engine,

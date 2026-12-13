@@ -11,7 +11,8 @@
 #                            integration tests run real dolt sql-servers on 127.0.0.1).
 #   pass_env                 variable names the command may inherit from the caller (the
 #                            environment allow-list, guarantee G17). Nothing else passes, on every
-#                            adapter, fenced or not (bh-6lzzdj).
+#                            adapter, fenced or not (bh-6lzzdj). The `gate` profile's three env
+#                            fields are also read by beadhive.validation_key_runner (bh-07a74z).
 #   pass_env_prefixes        name prefixes the command may inherit, like pass_env. A prefix
 #                            passes a whole namespace, so a credential in it is removed by name in
 #                            unset_env (UV_PUBLISH_TOKEN). Never add a prefix whose credentials
@@ -39,6 +40,14 @@ schema = 1
 # Every gate, lane and demo that ran through scripts/hermetic.sh. Its binds are hermetic.sh's as of
 # 2026-12-12 minus the two Pants cache binds (~/.cache/nce, ~/.cache/beadhive/pants), which are
 # dropped with Pants (bh-7a0ig0). Its environment is the allow-list below (bh-6lzzdj).
+#
+# The allow-list below is also the ONLY one for a key's unfenced steps under the local validation
+# engine (its recipe shell, cargo, ruff, the setup job's `uv sync`): beadhive.validation_key_runner
+# reads pass_env, pass_env_prefixes and unset_env from this file in the checkout under test and
+# keeps no list of its own (bh-07a74z). A name added here reaches those steps too; a step that
+# needs a name outside the list fails under the local engine until that ONE name is added here,
+# with a comment saying why. The slots engine's unfenced steps still inherit the whole parent
+# environment; only its fenced commands get this list.
 #
 # The allow-list is a superset of what a key's environment held under the local validation engine
 # before bh-6lzzdj (beadhive.validation_reservations' allow-list plus validation_key_runner's

@@ -29,6 +29,7 @@ from beadhive.validation_broker_engine import ENGINE_ENV
 from beadhive.validation_key_runner import CheckoutKeyRunner
 from beadhive_validation_broker import Capacity, GrantTimeout, InMemoryBroker
 from beadhive_validation_broker.contract import ManualClock
+from harness.gate_profile import write_gate_profile
 
 GENEROUS = 10.0
 #: Planted fake keys: names outside the reservation table, so each reserves the fallback shape
@@ -128,6 +129,7 @@ def submit(tmp_path, monkeypatch):
     def shared_verify(entry, branch, label):
         path = tmp_path / f"verify-{len(shared_dirs)}"
         path.mkdir()
+        write_gate_profile(path)  # the key environment's allow-list (bh-07a74z)
         shared_dirs.append(str(path))
         yield path
 
