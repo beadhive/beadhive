@@ -255,6 +255,13 @@ def lease_heartbeat(main: Path, entry: Any, bead: str, *, actor: str = "") -> An
     return outcome if outcome is not None else coordination.heartbeat(main, bead, actor=actor)
 
 
+# `bd reclaim --older-than` defaults to 10m (verified from `bd reclaim --help`: "default 10m0s");
+# the API spec's absent `older_than_seconds` means 0, so the API path sends this explicitly to keep
+# the CLI's grace. `any_replica` is equivalent on both paths: absent/false keeps the
+# granting-replica guard, true disarms it.
+RECLAIM_DEFAULT_GRACE_SECONDS = 600.0
+
+
 def lease_reclaim(
     main: Path,
     entry: Any,
@@ -288,7 +295,6 @@ def lease_reclaim(
 
     if older_than is not None:
         return cli()
-    results = coordination
 
     def call(session: Any) -> Any:
         fields: dict[str, Any] = {}
@@ -303,19 +309,21 @@ def lease_reclaim(
                 fields[member] = list(value)
         if any_replica:
             fields["any_replica"] = True
-        body = _lease_models().ReclaimIssuesRequest(actor=actor, **fields)
+        body = _lease_models().ReclaimIssuesRequest(
+            actor=actor, older_than_seconds=RECLAIM_DEFAULT_GRACE_SECONDS, **fields
+        )
         answer = _core().default_table().call_api(session, "work.lease.reclaim", body)
         reclaimed = tuple(
-            results.ReclaimedIssue(id=str(r.id), previous_owner=str(r.previous_owner or ""))
+            coordination.ReclaimedIssue(id=str(r.id), previous_owner=str(r.previous_owner or ""))
             for r in answer.reclaimed
         )
-        return results.ReclaimResult(ok=True, count=len(reclaimed), reclaimed=reclaimed)
+        return coordination.ReclaimResult(ok=True, count=len(reclaimed), reclaimed=reclaimed)
 
     outcome = _lease_attempt(
         main,
         entry,
         "work.lease.reclaim",
         call,
-        lambda error: results.ReclaimResult(ok=False, error=error),
+        lambda error: coordination.ReclaimResult(ok=False, error=error),
     )
     return outcome if outcome is not None else cli()

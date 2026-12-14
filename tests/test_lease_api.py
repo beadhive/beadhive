@@ -1,5 +1,6 @@
-"""`beadhive.lease_api` (bh-ey29oo): lease heartbeat / reclaim over the Beads API when the server
-advertises the capability, the existing `bd` path otherwise — selected before anything is sent.
+"""`beadhive.dispatch_state` (bh-ey29oo): lease heartbeat / reclaim over the Beads API when the
+server advertises the capability, the existing `bd` path otherwise — selected before anything is
+sent.
 """
 
 from __future__ import annotations
@@ -135,10 +136,23 @@ def test_reclaim_goes_over_http_on_a_1_4_server(monkeypatch, bd_calls):
         (
             "POST",
             "/v0/beads/issues:reclaim",
-            {"actor": "loop", "exclude_labels": ["dispatch-owner:gc"]},
+            {
+                "actor": "loop",
+                "older_than_seconds": dispatch_state.RECLAIM_DEFAULT_GRACE_SECONDS,
+                "exclude_labels": ["dispatch-owner:gc"],
+            },
         )
     ]
     assert bd_calls == []
+
+
+def test_reclaim_api_request_carries_the_cli_default_grace(monkeypatch, bd_calls):
+    fixture = FakeService(v14=True)
+    _serve(monkeypatch, fixture)
+    dispatch_state.lease_reclaim(MAIN, ENTRY, actor="loop", any_replica=True)
+    body = fixture.requests[0][2]
+    assert body["older_than_seconds"] == 600.0
+    assert body["any_replica"] is True
 
 
 def test_a_1_3_server_takes_the_cli_path_and_sends_nothing(monkeypatch, bd_calls):
