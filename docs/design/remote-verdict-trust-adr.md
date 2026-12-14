@@ -1041,21 +1041,21 @@ No other bead is edited by this ADR. If the operator accepts it, these follow:
 - The exact validator path list and the file names of the new schemas, which belong to the
   implementation beads, within the rules of sections 4 and 6.
 
-## Amendment S1B (proposed 2026-12-14) — stage 1b: an exact-tree `finish` onto `main`
+## Amendment S1B (accepted 2026-12-14) — stage 1b: an exact-tree `finish` onto `main`
 
-**Date:** 2026-12-14 · **Status: Proposed.** Acceptance is the operator's. Nothing in this
-amendment applies until the operator accepts it, and until then the Accepted text above governs
-unchanged. · **Bead:** `bh-6l46wa.3` · **Molecule:** `bh-6l46wa` · **Would amend, if
-accepted:** "Terms" (one new column and two new `landing_boundary` rows), section 2 (one new
-column in the acceptance table, and the "`finish` is never remote" bullet narrowed to the
-`finish` column), section 6 ("Storage and reads", "The trust seam", and section 6b's
-`request.bead` row, which becomes part of the match at `finish-exact`), section 8 (the
-`accept_at` refusal list, a `shadow_at` field and the staging list), section 11 (new edges),
-and the "What this ADR does not decide" item "Opening `finish`". Every other rule of this ADR,
-and every section 1 condition, stands as written and applies to the new column too.
+**Date:** 2026-12-14 · **Status: Accepted 2026-12-14 by the operator (bead `bh-6l46wa.3`).**
+Acceptance is the operator's, and the operator accepted it. This records the acceptance only; it
+does not implement stage 1b, which is a separate molecule. · **Bead:** `bh-6l46wa.3` ·
+**Molecule:** `bh-6l46wa` · **Amends:** "Terms" (one new column and two new `landing_boundary`
+rows), section 2 (one new column in the acceptance table, and the "`finish` is never remote" bullet
+narrowed to the `finish` column), section 6 ("Storage and reads", "The trust seam", and section
+6b's `request.bead` row, which becomes part of the match at `finish-exact`), section 8 (the
+`accept_at` refusal list, a `shadow_at` field and the staging list), section 11 (new edges), and
+the "What this ADR does not decide" item "Opening `finish`". Every other rule of this ADR, and
+every section 1 condition, stands as written and applies to the new column too.
 
-This amendment is additive. It edits no text above; where it and the text above differ, the
-text above governs until the operator accepts this amendment.
+This amendment is additive. It edits no text above; where it and the text above differ, this
+amendment governs for stage 1b.
 
 ### Why
 
@@ -1132,7 +1132,7 @@ Within D, **where the round trip sits** is a sub-option:
   still P, the re-verification at use and the fast-forward. The cost is that `main` can move
   during the remote wait, which makes the candidate stale (the fallback below).
 
-### Decision (proposed)
+### Decision (accepted)
 
 #### 1b.1 The column and the boundary function
 
