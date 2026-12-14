@@ -57,7 +57,6 @@ from ..contracts.remote_backend import (
     Conclusion,
     RemoteBackend,
     RemoteBackendError,
-    RemoteCancelUnsupported,
     RemoteRunNotComplete,
     RemoteVerdict,
     RunRef,
@@ -249,9 +248,31 @@ class GhActionsBackend:
         return self._fetch(ref).verdicts
 
     def cancel(self, ref: RunRef) -> None:
-        """Not supported yet (``gh run cancel`` is bh-fax3mh's): the caller abandons the run."""
+        """Ask GitHub to stop the run (``gh run cancel``); idempotent, asynchronous.
+
+        A run already ``completed`` (finished, or already cancelled) is left alone and no cancel
+        is sent.  A cancel GitHub refuses is re-read: when the run completed meanwhile that is
+        the idempotent outcome, otherwise the refusal is a :class:`RemoteBackendError` (redacted).
+        The run reaches ``completed`` / ``cancelled`` on a later :meth:`poll`.  A run not visible
+        yet (no run id found) cannot be cancelled and raises :class:`RemoteBackendError`: the
+        caller deletes the validate ref or polls again.
+        """
         self._check(ref)
-        raise RemoteCancelUnsupported(f"{self.name} cannot cancel a run yet; abandon it instead")
+        status = self.poll(ref)
+        if status.run.run_id is None:
+            raise RemoteBackendError(f"no run of {ref.ref} is visible yet to cancel")
+        if status.completed:
+            return
+        run = status.run
+        result = self.gh(["run", "cancel", str(run.run_id), "-R", run.repository])
+        if result.returncode == 0:
+            return
+        if self._status(run, self._view(run, jobs=False)).completed:
+            return  # finished (or cancelled) while the request was in flight
+        raise RemoteBackendError(
+            f"gh run cancel failed ({result.returncode}): "
+            f"{redact((result.stderr or result.stdout).strip())[:500]}"
+        )
 
     # -- beyond the port --------------------------------------------------------------------
 

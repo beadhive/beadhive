@@ -23,6 +23,7 @@ from beadhive.modules.config import contracts as config_contracts
 from beadhive.modules.config.contracts import RemoteValidationConfig, WorkConfig
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
 from beadhive.modules.work.contracts import remote_backend
+from beadhive.modules.work.domain import remote_attestation as signed
 from beadhive.modules.work.domain import remote_validation as contract
 from harness import remote_backend_conformance as kit
 
@@ -566,6 +567,133 @@ def test_verdict_cli_writes_a_verdict_that_ingests(repo, tmp_path, capsys):
     assert _schema(contract.VERDICT_SCHEMA_FILE).is_valid(verdict)
     record = validation_records.ingest_advisory(repo, written, [reports / "pytest-1-x.xml"])
     assert record["outcome"] == "pass" and record["shard"] == {"index": 2, "count": 4}
+
+
+_FULL_PROOF = {
+    "state": "fenced",
+    "mechanism": "sysctl",
+    "checks": {
+        "flag": True,
+        "home_hidden": True,
+        "git_readonly": True,
+        "network_closed": True,
+    },
+}
+
+
+def _v2_run(tmp_path: Path, capsys, monkeypatch, *extra: str, proof=None, log=None) -> tuple:
+    for name, value in {
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_OS": "Linux",
+        "RUNNER_ARCH": "X64",
+        "ImageOS": "ubuntu24",
+        "ImageVersion": "20261201.1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "pytest-1-x.xml").write_text(PASSING)
+    flags = ["--v2", "--producer-backend", "gh-fast"]
+    if proof is not None:
+        (tmp_path / "proof.json").write_text(json.dumps(proof))
+        flags += ["--fence-proof", str(tmp_path / "proof.json")]
+    if log is not None:
+        (tmp_path / "key.log").write_text(log)
+        flags += ["--key-log", str(tmp_path / "key.log")]
+    argv = _verdict_cli(tmp_path, "--exit-code", "0", "--junit-dir", str(reports), *flags, *extra)
+    assert cli.main(argv) == 0
+    v1 = Path(capsys.readouterr().out.strip())
+    return v1, v1.with_name("verdict-v2-stateful-2-of-4.json"), reports
+
+
+def test_verdict_cli_v2_writes_a_remote_verdict_v2_beside_an_unchanged_v1(
+    repo, tmp_path, capsys, monkeypatch
+):
+    v1, v2, reports = _v2_run(tmp_path, capsys, monkeypatch, proof=_FULL_PROOF)
+    document = json.loads(v2.read_text())
+    assert _schema(signed.VERDICT_V2_SCHEMA_FILE).is_valid(document)
+    signed.parse_remote_verdict_v2(document)
+    assert document["producer"] == {"backend": "gh-fast", "type": "gh-actions"}
+    assert document["cmd"] == "just attest-stateful"
+    assert document["fence"]["state"] == "fenced" and document["fence"]["mechanism"] == "sysctl"
+    assert document["runner"]["image"] == {
+        "name": "ubuntu24",
+        "version": "20261201.1",
+        "digest": None,
+    }
+    assert document["cache"] == {"mode": "none", "entries": []}
+    assert list(document["junit_sha256"]) == ["pytest-1-x.xml"]
+    # The v1 reader keeps working: the v1 file is the one --v2 never wrote.
+    assert json.loads(v1.read_text())["schema"] == 1
+    record = validation_records.ingest_advisory(repo, v1, [reports / "pytest-1-x.xml"])
+    assert record["outcome"] == "pass"
+    assert {k: v for k, v in document.items() if k not in signed_only} == {
+        k: v for k, v in json.loads(v1.read_text()).items() if k not in ("schema", "backend")
+    }
+
+
+signed_only = {
+    "schema",
+    "producer",
+    "cmd",
+    "cmd_hash",
+    "fence",
+    "runner",
+    "cache",
+    "junit_sha256",
+    "result_protocol",
+}
+
+
+@pytest.mark.parametrize(
+    ("proof", "log", "state"),
+    [
+        (None, None, "unfenced"),
+        (_FULL_PROOF, None, "fenced"),
+        (_FULL_PROOF, "hermetic: DISABLED\n", "unfenced"),
+        (_FULL_PROOF, "x running UNFENCED y\n", "unfenced"),
+        (
+            {**_FULL_PROOF, "checks": {**_FULL_PROOF["checks"], "network_closed": False}},
+            None,
+            "unfenced",
+        ),
+        ({**_FULL_PROOF, "mechanism": None}, None, "unfenced"),
+        ({"state": "not-applicable", "mechanism": None, "checks": {}}, None, "not-applicable"),
+        ("garbage", None, "unfenced"),
+    ],
+    ids=[
+        "no-proof",
+        "proven",
+        "log-disabled",
+        "log-unfenced",
+        "one-check-false",
+        "no-mechanism",
+        "not-applicable",
+        "malformed",
+    ],
+)
+def test_the_v2_fence_is_asserted_from_the_checks_and_fails_closed(
+    tmp_path, capsys, monkeypatch, proof, log, state
+):
+    _, v2, _ = _v2_run(tmp_path, capsys, monkeypatch, proof=proof, log=log)
+    assert json.loads(v2.read_text())["fence"]["state"] == state
+
+
+def test_v2_is_not_written_without_the_flag_and_an_error_shard_still_parses(
+    tmp_path, capsys, monkeypatch
+):
+    assert cli.main(_verdict_cli(tmp_path, "--error")) == 0
+    out = Path(capsys.readouterr().out.strip()).parent
+    assert not list(out.glob("verdict-v2-*"))
+    assert cli.main(_verdict_cli(tmp_path, "--error", "--v2")) == 0
+    document = json.loads((out / "verdict-v2-stateful-2-of-4.json").read_text())
+    assert (document["outcome"], document["junit_sha256"]) == ("error", {})
+
+
+def test_the_runner_object_reads_only_its_named_variables_and_fails_to_unknown():
+    runner = cli.runner_from_env({"RUNNER_OS": "Linux", "SECRET_TOKEN": "dummy-planted"})
+    assert runner["os"] == "Linux" and runner["arch"] == "unknown"
+    assert "dummy-planted" not in json.dumps(runner)
 
 
 def test_verdict_cli_reports_an_infrastructure_error_and_refuses_unrequested_shards(

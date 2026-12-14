@@ -220,7 +220,9 @@ def _refreshed_run(lane, entry, main, bead: str):
         return advisory_lane.refresh(
             run,
             backend=_lane_backend(lane, main, Path(scratch)),
-            store=functools.partial(validation_records.ingest_advisory, hive),
+            store=functools.partial(
+                validation_records.ingest_advisory, hive, backend_name=run.ref.backend
+            ),
             runs_dir=runs_dir,
             name=bead,
         )

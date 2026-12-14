@@ -14,6 +14,7 @@ import gzip
 import json
 import shutil
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,7 +27,6 @@ from beadhive.modules.work.application import remote_push
 from beadhive.modules.work.contracts.remote_backend import (
     RemoteBackend,
     RemoteBackendError,
-    RemoteCancelUnsupported,
     RemoteRunNotComplete,
     RunRef,
     RunStatus,
@@ -152,11 +152,65 @@ def test_the_backend_is_the_port(tmp_path):
     assert harness.backend.name == ghb.BACKEND == "gh-actions"
 
 
-def test_cancel_is_not_supported_yet_so_the_run_is_abandoned(tmp_path):
-    # bh-fax3mh implements gh run cancel; until then the kit's cancel scenarios skip.
+def _cancels(harness) -> list[list[str]]:
+    return [call for call in harness.gh.calls if call[:2] == ["run", "cancel"]]
+
+
+def test_cancel_stops_an_open_run_and_it_completes_cancelled(tmp_path):
     harness = _Harness(E2E_RUN, tmp_path)
-    with pytest.raises(RemoteCancelUnsupported):
+    harness.advance(_ref(harness.fixture))  # the run exists and is running
+    status = harness.backend.poll(_ref(harness.fixture))
+    assert not status.completed
+    harness.backend.cancel(status.run)
+    assert _cancels(harness) == [
+        ["run", "cancel", str(status.run.run_id), "-R", "beadhive/beadhive"]
+    ]
+    final = harness.backend.poll(status.run)
+    assert (final.state, final.conclusion) == ("completed", "cancelled")
+
+
+def test_cancel_is_idempotent_and_a_finished_run_is_not_asked_again(tmp_path):
+    harness = _Harness(E2E_RUN, tmp_path)
+    harness.advance(_ref(harness.fixture))
+    run = harness.backend.poll(_ref(harness.fixture)).run
+    harness.backend.cancel(run)
+    harness.backend.cancel(run)  # already cancelled: nothing more is sent
+    assert len(_cancels(harness)) == 1
+    finished = _Harness(E2E_RUN, tmp_path / "finished")
+    done = finished.complete()
+    finished.backend.cancel(done.run)  # completed success: untouched
+    assert _cancels(finished) == []
+    assert finished.backend.poll(done.run) == done
+
+
+def test_cancel_before_the_run_is_visible_is_a_backend_error(tmp_path):
+    harness = _Harness(E2E_RUN, tmp_path)
+    with pytest.raises(RemoteBackendError, match="no run of .* is visible"):
         harness.backend.cancel(_ref(harness.fixture))
+    assert _cancels(harness) == []
+
+
+def test_a_refused_cancel_surfaces_redacted_unless_the_run_completed_meanwhile(tmp_path):
+    harness = _Harness(E2E_RUN, tmp_path)
+    harness.advance(_ref(harness.fixture))
+    run = harness.backend.poll(_ref(harness.fixture)).run
+    harness.gh.cancel_refusal = "HTTP 403 for https://user:dummysecret@github.com/x"
+    with pytest.raises(RemoteBackendError, match="gh run cancel failed") as raised:
+        harness.backend.cancel(run)
+    assert "dummysecret" not in str(raised.value)
+    # the run finished while the request was in flight: refused, but nothing is left to cancel
+    racing = _Harness(E2E_RUN, tmp_path / "race")
+    racing.advance(_ref(racing.fixture))
+    pinned = racing.backend.poll(_ref(racing.fixture)).run
+    real = racing.gh
+
+    def finish_then_refuse(args):
+        if list(args[:2]) == ["run", "cancel"]:
+            real.step = len(real.fixture.steps) - 1
+            return ghb.GhResult(1, "", "Cannot cancel a workflow run that is completed")
+        return real(args)
+
+    replace(racing.backend, gh=finish_then_refuse).cancel(pinned)
 
 
 @pytest.mark.reads_repo(paths=[".github/workflows/validate.yml"])
