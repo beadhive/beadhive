@@ -315,6 +315,11 @@ work:
     floor: "10G"                  # free space required on worktree root, uv cache, BH_HOME, TMPDIR
     floors: {}                    # per-target override: worktree|uv_cache|bh_home|tmpdir
     paths: {}                     # per-target path to measure instead of the default
+  validation_uv_reclaim:          # reclaim uv-cache workspace builds when its disk runs low
+    enabled: true
+    trigger_free: "30G"           # run at admission below this free space on the uv cache disk
+    timeout_seconds: 600          # uv cache lock wait
+    extra_packages: []
   validation_broker:              # opt-in validation broker engine (bh-qrixp); slots = today
     engine: slots                 # slots | local; BH_VALIDATION_BROKER_ENGINE overrides it
     budget:                       # local only: the most it grants at once
@@ -420,6 +425,16 @@ floor the run is refused before it starts or queues, exit 2, naming the target, 
 space and pointing at the uv workspace builds as the usual reclaimable item; nothing is deleted.
 `BH_VALIDATION_DISK_FLOOR` overrides the floor for one invocation (`0` skips the check), and
 `enabled: false` turns it off. The record is on the permit as `disk`.
+
+`work.validation_uv_reclaim` is host-owned (bh-kybeap). Every worktree builds its own
+workspace-package wheels into the uv cache, and `uv cache prune` misses them. Before the disk
+floor is applied, admission checks the uv cache filesystem; below `trigger_free` (default `30G`)
+it runs `uv cache clean <names>` for the workspace packages only (names derived from the
+`[tool.uv.workspace]` members and the root project, never a list), keeping third-party wheels and
+build backends; live `.venv` directories keep their hard-linked copies. uv's own cache lock is
+awaited up to `timeout_seconds`, never `--force`. The outcome is on the permit's `disk` record as
+`uv_reclaim`. `BH_VALIDATION_UV_RECLAIM=0` skips it. Chosen over building with caching disabled,
+which would also refetch every third-party wheel.
 
 `work.validation_broker` is opt-in (bh-qrixp, the [validation broker
 ADR](design/validation-broker-adr.md)). The default `engine: slots` is today's host admission above,

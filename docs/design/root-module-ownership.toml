@@ -436,6 +436,7 @@ paths = [
   "src/beadhive/validation_reservations.py",
   "src/beadhive/validation_run_root.py",
   "src/beadhive/validation_side_by_side.py",
+  "src/beadhive/validation_uv_reclaim.py",
   "src/beadhive/version_bump_judge.py",
   "src/beadhive/wire_release.py",
   "src/beadhive/work_assignment.py",

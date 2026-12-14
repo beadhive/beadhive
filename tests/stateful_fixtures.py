@@ -605,6 +605,8 @@ def _sandbox_validation_host(tmp_path_factory, monkeypatch):
     monkeypatch.delenv("BH_VALIDATION_MEMORY", raising=False)
     # Likewise the free-disk floor (bh-0mif2a): never read the real disks; floor tests inject one.
     monkeypatch.setenv("BH_VALIDATION_DISK_FLOOR", "0")
+    # And never run `uv cache clean` against the real cache (bh-kybeap).
+    monkeypatch.setenv("BH_VALIDATION_UV_RECLAIM", "0")
 
 
 @pytest.fixture
