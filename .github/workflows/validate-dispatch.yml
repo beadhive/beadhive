@@ -1,0 +1,422 @@
+# The phase-2 validation workflow (bh-rvl3a7, epic bh-6l46wa): dispatched on the default branch
+# with the candidate as an input (routing entry `dispatch: main-with-input`), two checkouts, and
+# isolated keyless signing.  Trust ADR (docs/design/remote-verdict-trust-adr.md) sections 2, 4 and 8;
+# bh-dv4eo Recommendation 4.
+#
+# The client pushes the wrapper commit W (the candidate C plus .beadhive/validate-request.json) to
+# refs/heads/validate/<bead>-<short-sha>, so W and C are fetchable by sha, then dispatches this
+# workflow ON THE DEFAULT BRANCH with `sha` = C, `wrapper` = W, `bead`, `corr`, `backend` (the
+# routing entry's NAME) and `sign` (default false).  The validator is therefore the default
+# branch's copy, never the candidate's:
+#
+# - every job checks out the tooling at github.workflow_sha into tooling/ and runs every script
+#   (the plan check, the setup action, the runner, the verdict and attestation writers) from
+#   there; the candidate is checked out by sha into candidate/ and only tested (its `just
+#   attest-<key>` runs there);
+# - the plan job never checks out W or C: it fetches them as objects, and the plan check refuses
+#   inputs that disagree with W's request file;
+# - the attest job never runs candidate code and restores no cache.  It writes one
+#   remote-attestation-v1 per key with the validator digest and, ONLY when `sign` is true, signs
+#   them all as the subjects of one GitHub artifact attestation (Sigstore keyless).  It is the
+#   only job with `id-token: write` and `attestations: write`; every other job is read-only.
+#
+# Dispatch inputs reach scripts through env:, never through ${{ }} inside run:.  Every action is
+# pinned by commit sha.  No cache step of any kind.  Nothing writes a fence proof yet, so every
+# shard verdict says `unfenced` (trust ADR section 7: advisory).  A shard job runs candidate code
+# with the job's runtime token (bh-qpxui E10 row 2): it can forge its own verdict, which is why
+# the attest job re-derives the candidate, the command, the JUnit digest, the workflow identity
+# and the validator itself.  This workflow cannot run for real until it is on the default branch
+# (bh-dv4eo E7); GH1 (docs/runbooks/gh1-validate-dispatch.md) is its entry criterion.
+name: validate-dispatch
+run-name: bh-validate ${{ inputs.corr }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: the candidate commit C (40 hex); must be fetchable (pushed under validate/)
+        required: true
+        type: string
+      wrapper:
+        description: the wrapper commit W (40 hex), C plus .beadhive/validate-request.json
+        required: true
+        type: string
+      bead:
+        description: the bead id; must equal the request file's
+        required: true
+        type: string
+      corr:
+        description: the client's correlation id (a lowercase UUID); the run is named after it
+        required: true
+        type: string
+      backend:
+        description: the routing entry's name, echoed as producer.backend
+        required: false
+        default: gh-actions
+        type: string
+      sign:
+        description: sign the key attestations (only when the trust entry is shadow or accept)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer dispatch for the same bead supersedes the older run (bh-dv4eo Recommendation 2).
+  group: bh-validate-dispatch-${{ inputs.bead }}
+  cancel-in-progress: true
+
+env:
+  # The watchdog limit only; each job's own limit is timeout-minutes.
+  BH_TEST_TIMEOUT_SECONDS: "10800"
+  NO_COLOR: "1"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      collect_matrix: ${{ steps.plan.outputs.collect_matrix }}
+      has_collect: ${{ steps.plan.outputs.has_collect }}
+      max_parallel: ${{ steps.plan.outputs.max_parallel }}
+      tree: ${{ steps.plan.outputs.tree }}
+      commit: ${{ steps.plan.outputs.commit }}
+      request: ${{ steps.plan.outputs.request }}
+      wrapper: ${{ steps.plan.outputs.wrapper }}
+      corr: ${{ steps.plan.outputs.corr }}
+      backend: ${{ steps.plan.outputs.backend }}
+    steps:
+      - name: check out the validator (this workflow's own commit), never the candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - id: plan
+        name: fetch W and C as objects only, then check the inputs against W's request file
+        env:
+          WRAPPER: ${{ inputs.wrapper }}
+          SHA: ${{ inputs.sha }}
+          BEAD: ${{ inputs.bead }}
+          CORR: ${{ inputs.corr }}
+          BACKEND: ${{ inputs.backend }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$WRAPPER" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=bad input::wrapper is not a 40-hex commit"
+            exit 1
+          fi
+          # Objects only: nothing of W or C is checked out or executed in this job.
+          git -C tooling fetch --quiet --no-tags --depth=2 origin "$WRAPPER"
+          planned="$RUNNER_TEMP/plan.out"
+          if ! PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+              -m beadhive.bootstrap.remote_attestation_writer dispatch-plan --repo tooling \
+              --wrapper "$WRAPPER" --sha "$SHA" --bead "$BEAD" --corr "$CORR" --backend "$BACKEND" \
+              --github-output >"$planned" 2>"$RUNNER_TEMP/plan.err"; then
+            echo "::error title=dispatch refused::$(tr '\n' ' ' <"$RUNNER_TEMP/plan.err")"
+            exit 1
+          fi
+          cat "$planned" >>"$GITHUB_OUTPUT"
+
+  shard:
+    needs: plan
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.shard_matrix) }}
+    steps:
+      - name: check out the validator (this workflow's own commit) into tooling/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: check out the candidate C by sha into candidate/ (tested, never run as tooling)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - id: request
+        env:
+          REQUEST_JSON: ${{ needs.plan.outputs.request }}
+          EXPECT_TREE: ${{ needs.plan.outputs.tree }}
+          EXPECT_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/reports"
+          printf '%s\n' "$REQUEST_JSON" >"$work/request.json"
+          echo "BH_TEST_REPORT_DIR=$work/reports" >>"$GITHUB_ENV"
+          if [ "$(git -C candidate rev-parse 'HEAD^{tree}')" != "$EXPECT_TREE" ] \
+              || [ "$(git -C candidate rev-parse HEAD)" != "$EXPECT_COMMIT" ]; then
+            echo "::error title=wrong checkout::the checkout is not the request's commit and tree"
+            exit 1
+          fi
+          # Which runner runs: the validator's, whatever the candidate's copy says.
+          echo "validator runner blob: $(git -C tooling rev-parse HEAD:scripts/validate_runner.py)"
+          echo "candidate runner blob: $(git -C candidate rev-parse HEAD:scripts/validate_runner.py 2>/dev/null || echo none)"
+      - uses: ./tooling/.github/actions/validate-setup
+        with:
+          key: ${{ matrix.key }}
+          tooling: tooling
+          candidate: candidate
+      - id: run
+        working-directory: candidate
+        env:
+          KEY: ${{ matrix.key }}
+          INDEX: ${{ matrix.index }}
+          COUNT: ${{ matrix.count }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" run --key "$KEY" \
+            --index "$INDEX" --count "$COUNT" --out "$RUNNER_TEMP/bh-validate/run" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: write the verdicts (the validator's CLI, with the MEASURED tree and sha)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        env:
+          KEY: ${{ matrix.key }}
+          INDEX: ${{ matrix.index }}
+          COUNT: ${{ matrix.count }}
+          BACKEND: ${{ needs.plan.outputs.backend }}
+          RC: ${{ steps.run.outputs.rc }}
+          WALL: ${{ steps.run.outputs.wall_seconds }}
+          JUNIT_EXPECTED: ${{ steps.run.outputs.junit_expected }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          args=(verdict --request "$work/request.json" --key "$KEY" --index "$INDEX" --count "$COUNT"
+            --tree "$(git -C candidate rev-parse 'HEAD^{tree}')" --sha "$(git -C candidate rev-parse HEAD)"
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+            --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict"
+            --v2 --producer-backend "$BACKEND" --key-log "$work/run/key.log"
+            --fence-proof "$work/run/fence-proof.json")
+          if [ -n "$RC" ]; then
+            args+=(--exit-code "$RC" --wall-seconds "$WALL")
+          else
+            args+=(--error --wall-seconds 0) # the key never ran to a result: infrastructure error
+          fi
+          if [ "$JUNIT_EXPECTED" = false ]; then args+=(--no-junit); fi
+          PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+            -m beadhive.bootstrap.remote_validation "${args[@]}"
+      - name: stage the JUnit artifact (reports, test list, log)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/junit"
+          cp -p "$work"/reports/pytest-*.xml "$work/junit/" 2>/dev/null || true
+          cp -p "$work"/run/junit-keys.txt.gz "$work"/run/key.log "$work/junit/" 2>/dev/null || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: ${{ matrix.verdict_artifact }}
+          path: |
+            ${{ runner.temp }}/bh-validate/verdict/${{ matrix.verdict_file }}
+            ${{ runner.temp }}/bh-validate/verdict/verdict-v2-${{ matrix.label }}.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: ${{ matrix.junit_artifact }}
+          path: ${{ runner.temp }}/bh-validate/junit/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: the job fails when the key failed
+        if: ${{ !cancelled() }}
+        env:
+          RC: ${{ steps.run.outputs.rc }}
+        run: |
+          if [ "${RC:-1}" != 0 ]; then
+            echo "::error title=key failed::the key exited with ${RC:-no result}"
+            exit 1
+          fi
+
+  collect:
+    # One job per sharded key, after every shard: the full selection's count and the
+    # disjointness proof (validate.yml's collect job, with the validator from tooling/).
+    needs: [plan, shard]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_collect == 'true' }}
+    name: collect ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.collect_matrix) }}
+    steps:
+      - name: check out the validator (this workflow's own commit) into tooling/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: check out the candidate C by sha into candidate/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - id: request
+        env:
+          REQUEST_JSON: ${{ needs.plan.outputs.request }}
+          EXPECT_TREE: ${{ needs.plan.outputs.tree }}
+          EXPECT_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          mkdir -p "$work/reports"
+          printf '%s\n' "$REQUEST_JSON" >"$work/request.json"
+          echo "BH_TEST_REPORT_DIR=$work/reports" >>"$GITHUB_ENV"
+          if [ "$(git -C candidate rev-parse 'HEAD^{tree}')" != "$EXPECT_TREE" ] \
+              || [ "$(git -C candidate rev-parse HEAD)" != "$EXPECT_COMMIT" ]; then
+            echo "::error title=wrong checkout::the checkout is not the request's commit and tree"
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: junit-${{ matrix.key }}-*-of-${{ matrix.count }}
+          path: ${{ runner.temp }}/bh-validate/shards
+      - uses: ./tooling/.github/actions/validate-setup
+        with:
+          key: ${{ matrix.key }}
+          tooling: tooling
+          candidate: candidate
+      - id: collect
+        working-directory: candidate
+        env:
+          KEY: ${{ matrix.key }}
+          COUNT: ${{ matrix.count }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" collect --key "$KEY" \
+            --count "$COUNT" --out "$RUNNER_TEMP/bh-validate/collect-run" \
+            --github-output "$GITHUB_OUTPUT"
+      - id: disjoint
+        if: ${{ steps.collect.outputs.collect_ok == 'true' }}
+        env:
+          KEY: ${{ matrix.key }}
+          COUNT: ${{ matrix.count }}
+        run: |
+          work="$RUNNER_TEMP/bh-validate"
+          python3 tooling/scripts/validate_runner.py disjoint --key "$KEY" --count "$COUNT" \
+            --shards-dir "$work/shards" --ids "$work/collect-run/collect-ids.txt.gz" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: write the collect document (the validator's CLI, with the MEASURED tree and sha)
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        env:
+          KEY: ${{ matrix.key }}
+          COUNT: ${{ matrix.count }}
+          COLLECT_OK: ${{ steps.collect.outputs.collect_ok }}
+          DISJOINT: ${{ steps.disjoint.outputs.disjoint }}
+          SELECTED: ${{ steps.collect.outputs.selected }}
+          DESELECTED: ${{ steps.collect.outputs.deselected }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          args=(collect --request "$work/request.json" --key "$KEY" --count "$COUNT"
+            --tree "$(git -C candidate rev-parse 'HEAD^{tree}')" --sha "$(git -C candidate rev-parse HEAD)"
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+            --out "$work/collect")
+          if [ "$COLLECT_OK" = true ] && [ "$DISJOINT" = true ]; then
+            args+=(--selected "$SELECTED" --deselected "$DESELECTED")
+          else
+            args+=(--error) # collection failed, or the shards overlap / lost a test
+          fi
+          PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+            -m beadhive.bootstrap.remote_validation "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && steps.request.outcome == 'success' }}
+        with:
+          name: ${{ matrix.collect_artifact }}
+          path: ${{ runner.temp }}/bh-validate/collect/${{ matrix.collect_file }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: the job fails when the shards do not partition the selection
+        if: ${{ !cancelled() }}
+        env:
+          COLLECT_OK: ${{ steps.collect.outputs.collect_ok }}
+          DISJOINT: ${{ steps.disjoint.outputs.disjoint }}
+        run: |
+          if [ "$COLLECT_OK" != true ] || [ "$DISJOINT" != true ]; then
+            echo "::error title=shards do not reconcile::collection ok=${COLLECT_OK:-no}, disjoint=${DISJOINT:-no}"
+            exit 1
+          fi
+
+  attest:
+    # The ONLY job that may sign.  It never checks out or executes the candidate (C is fetched
+    # as objects, to resolve its tree first-hand), reads the shard artifacts as untrusted data,
+    # and restores no cache.  It runs whether the keys passed or not: the signer signs whatever
+    # the run produced; acceptance is the verifier's (trust ADR section 7).
+    needs: [plan, shard, collect]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    name: attest (never runs candidate code)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: check out the validator (this workflow's own commit) into tooling/
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: fetch the candidate's objects only (nothing checked out, nothing executed)
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: git -C tooling fetch --quiet --no-tags --depth=1 origin "$COMMIT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: verdict-*
+          path: ${{ runner.temp }}/bh-validate/artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: junit-*
+          path: ${{ runner.temp }}/bh-validate/artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: collect-*
+          path: ${{ runner.temp }}/bh-validate/artifacts
+      - name: write the key attestations (validator digest, first-hand candidate and workflow)
+        env:
+          REQUEST_JSON: ${{ needs.plan.outputs.request }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          WRAPPER: ${{ needs.plan.outputs.wrapper }}
+          CORR: ${{ needs.plan.outputs.corr }}
+          BACKEND: ${{ needs.plan.outputs.backend }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/bh-validate"
+          printf '%s\n' "$REQUEST_JSON" >"$work/request.json"
+          PYTHONPATH="$GITHUB_WORKSPACE/tooling/src" python3 -P \
+            -m beadhive.bootstrap.remote_attestation_writer attestation \
+            --request "$work/request.json" --artifacts "$work/artifacts" --repo tooling \
+            --commit "$COMMIT" --wrapper "$WRAPPER" --corr "$CORR" --backend "$BACKEND" \
+            --out "$work/attestation"
+      - name: sign the key attestations (Sigstore keyless, this job's OIDC token), only on request
+        id: sign
+        if: ${{ inputs.sign }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/bh-validate/attestation/attestation-*.json
+      - name: keep the bundle beside the attestations for offline verification
+        if: ${{ inputs.sign }}
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$RUNNER_TEMP/bh-validate/attestation/attestation.sigstore.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: attestation
+          path: ${{ runner.temp }}/bh-validate/attestation/
+          if-no-files-found: error
+          retention-days: 14

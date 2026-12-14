@@ -160,7 +160,7 @@ jobs:
             --tree "$(git rev-parse 'HEAD^{tree}')" --sha "$(git rev-parse HEAD)"
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
             --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict"
-            --v2 --producer-backend "${BH_PRODUCER_BACKEND:-gh-actions}" --key-log "$work/run/key.log"
+            --v2 --producer-backend gh-actions --key-log "$work/run/key.log"
             --fence-proof "$work/run/fence-proof.json")
           if [ -n "$RC" ]; then
             args+=(--exit-code "$RC" --wall-seconds "$WALL")

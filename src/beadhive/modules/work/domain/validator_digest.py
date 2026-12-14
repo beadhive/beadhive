@@ -46,8 +46,9 @@ __all__ = [
 
 #: Everything in the validator except the verdict workflow file: the setup action (and the
 #: toolchain installer and pins it runs), the shard runner and shard plugin, the verdict writer
-#: (``beadhive.bootstrap.remote_validation``) and every ``beadhive`` module it imports or would
-#: import to sign, package ``__init__`` files included.  ``tests/test_validator_digest.py``
+#: (``beadhive.bootstrap.remote_validation``), the signing job's attestation writer
+#: (``beadhive.bootstrap.remote_attestation_writer``) and every ``beadhive`` module they import,
+#: package ``__init__`` files included.  ``tests/test_validator_digest.py``
 #: proves this covers the writer's import closure.
 VALIDATOR_TOOLING_PATHS: tuple[str, ...] = (
     ".github/actions/validate-setup/",
@@ -57,6 +58,7 @@ VALIDATOR_TOOLING_PATHS: tuple[str, ...] = (
     "scripts/validate_shard_plugin.py",
     "src/beadhive/__init__.py",
     "src/beadhive/bootstrap/__init__.py",
+    "src/beadhive/bootstrap/remote_attestation_writer.py",
     "src/beadhive/bootstrap/remote_validation.py",
     "src/beadhive/modules/__init__.py",
     "src/beadhive/modules/work/__init__.py",
