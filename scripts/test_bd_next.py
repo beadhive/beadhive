@@ -32,6 +32,12 @@ Suites (``--suite``, repeatable; default all three):
 * ``fence-canary``: ``-m fence_canary`` (what ``just fence-canary`` runs), with the test version
   added to ``BH_FENCE_CANARY_BD_RANGE`` for this run only; the default range is not edited.
 
+``--rust`` (opt-in, ``real-service`` only) adds the Rust session layer's real-service tests
+(``crates/bd-api-v0-client/tests/real_service.rs``, bh-gqvpkq) against the same fresh store. The
+host half builds that test binary with cargo (``scripts/rust-env.sh``) and copies it into the run's
+log directory, which the fence can see; the inside half runs it with ``--ignored``.
+``--rust-only`` runs that group alone, without the pytest groups (``just test-bd-next-rust``).
+
 Use ``TMPDIR`` on a disk, never RAM: the fence's scratch root is created under it.
 """
 
@@ -52,7 +58,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +78,11 @@ SHARED_SERVER_ENV = (
     "BEADS_DOLT_SERVER_PORT",
 )
 WORKERS_CAP = 4
+#: The Rust real-service test binaries the host half built, ``os.pathsep``-separated (bh-gqvpkq).
+RUST_TESTS_ENV = "BH_TEST_BD_RUST_TESTS"
+#: The cargo test target the ``--rust`` group builds and runs.
+RUST_PACKAGE = "bd-api-v0-client"
+RUST_TEST = "real_service"
 
 #: Root integration tests whose subject is real ``bd`` (stores, claims, gates, serve, merge).
 INTEGRATION_CORE = (
@@ -188,6 +199,7 @@ def inside_command(
         str(log_dir),
         "--expect-version",
         expect_version,
+        *(["--rust-only"] if args.rust_only else []),
     ]
 
 
@@ -205,6 +217,51 @@ def select_binary(args: argparse.Namespace, environ: Mapping[str, str]) -> tuple
     if production is not None and Path(production).resolve() == binary.resolve():
         raise LaneError(f"the test bd {binary} is the bd on PATH; it must live in its own prefix")
     return binary, tool["version"]
+
+
+def rust_build_command(root: Path = ROOT) -> list[str]:
+    """Build (never run) the Rust real-service test binary; cargo prints its path as JSON."""
+    cargo = (
+        f". {root / 'scripts' / 'rust-env.sh'} && cargo test --locked -p {RUST_PACKAGE} "
+        f"--test {RUST_TEST} --no-run --message-format=json-render-diagnostics"
+    )
+    return ["bash", "-c", cargo]
+
+
+def rust_test_executables(messages: str) -> list[Path]:
+    """The ``--test real_service`` executables named in cargo's JSON messages."""
+    found = []
+    for line in messages.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(message, dict) or message.get("reason") != "compiler-artifact":
+            continue
+        target = message.get("target") or {}
+        if target.get("name") == RUST_TEST and message.get("executable"):
+            found.append(Path(message["executable"]))
+    return found
+
+
+def build_rust_tests(log_dir: Path, say: Callable[[str], None]) -> Path:
+    """Build the Rust real-service test binary on the host and copy it under ``log_dir`` (inside
+    the checkout, so the fence sees it; a target dir in ``$HOME`` is hidden behind its tmpfs)."""
+    say(f"test-bd-next: [rust] {' '.join(rust_build_command())}")
+    built = subprocess.run(
+        rust_build_command(), cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    if built.returncode != 0:
+        sys.stderr.write(built.stderr)
+        raise LaneError(f"building the Rust real-service tests failed (rc={built.returncode})")
+    executables = rust_test_executables(built.stdout)
+    if len(executables) != 1:
+        raise LaneError(f"expected one {RUST_TEST} test executable from cargo, got {executables}")
+    copy = log_dir / "rust" / RUST_TEST
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(executables[0], copy)
+    say(f"test-bd-next: [rust] test binary {copy} (sha256 {sha256(copy)})")
+    return copy
 
 
 def run_host(args: argparse.Namespace) -> int:
@@ -252,6 +309,9 @@ def run_host(args: argparse.Namespace) -> int:
         say(f"test-bd-next: production bd on PATH (not used): {shutil.which('bd')}")
 
     env = {**os.environ, "BH_TEST_BD": str(binary)}
+    env.pop(RUST_TESTS_ENV, None)
+    if args.rust:
+        env[RUST_TESTS_ENV] = str(build_rust_tests(log_dir, say))
     results: dict[str, int] = {}
     for suite in args.suite or SUITES:
         command = inside_command(suite, args, log_dir, version)
@@ -485,6 +545,16 @@ def run_pytest(
     return subprocess.run(command, cwd=ROOT, env=dict(env), check=False).returncode
 
 
+def rust_groups(environ: Mapping[str, str]) -> list[tuple[str, list[str]]]:
+    """``(name, argv)`` for each Rust test binary the host half built (none without ``--rust``):
+    the ``#[ignore]``d real-service tests, one at a time."""
+    binaries = [path for path in environ.get(RUST_TESTS_ENV, "").split(os.pathsep) if path]
+    return [
+        (f"real-service-rust-{Path(path).name}", [path, "--ignored", "--test-threads", "1"])
+        for path in binaries
+    ]
+
+
 def run_inside(args: argparse.Namespace) -> int:
     problems = isolation_problems(os.environ)
     if problems:
@@ -531,12 +601,21 @@ def run_inside(args: argparse.Namespace) -> int:
                 "(this run only)",
                 flush=True,
             )
-        for name, argv in pytest_groups(args.inside, args.integration_scope):
+        groups = [] if args.rust_only else pytest_groups(args.inside, args.integration_scope)
+        for name, argv in groups:
             group_rc = run_pytest(name, argv, args.workers, log_dir, env)
             print(f"test-bd-next: [{name}] rc={group_rc}", flush=True)
             # pytest 5 = nothing collected: a group with no test for this suite is not a failure.
             if group_rc not in (0, 5):
                 rc = 1
+        if args.inside == "real-service":
+            rust_env = {**env, "BH_TEST_BD_EXPECT_VERSION": version}
+            for name, argv in rust_groups(os.environ):
+                print(f"test-bd-next: [{name}] {' '.join(argv)}", flush=True)
+                group_rc = subprocess.run(argv, cwd=ROOT, env=rust_env, check=False).returncode
+                print(f"test-bd-next: [{name}] rc={group_rc}", flush=True)
+                if group_rc != 0:
+                    rc = 1
     shutil.rmtree(scratch, ignore_errors=True)
     return rc
 
@@ -554,11 +633,28 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
         default="test",
         help="production = the control run on the pinned bd on PATH",
     )
+    parser.add_argument(
+        "--rust",
+        action="store_true",
+        help="also run the Rust session's real-service tests (real-service suite only)",
+    )
+    parser.add_argument(
+        "--rust-only",
+        action="store_true",
+        help="run only the Rust real-service tests (implies --rust and --suite real-service)",
+    )
     parser.add_argument("--inside", choices=SUITES, help=argparse.SUPPRESS)
     parser.add_argument("--expect-version", default="", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not 1 <= args.workers <= WORKERS_CAP:
         parser.error(f"--workers must be 1..{WORKERS_CAP}")
+    if args.rust_only:
+        args.rust = True
+        if args.suite and args.suite != ["real-service"]:
+            parser.error("--rust-only runs the real-service suite alone")
+        args.suite = args.suite or (None if args.inside else ["real-service"])
+    if args.rust and not args.inside and "real-service" not in (args.suite or SUITES):
+        parser.error("--rust needs the real-service suite")
     return args
 
 
