@@ -625,3 +625,18 @@ def test_a_planted_unfenced_shard_makes_the_aggregate_mixed(tmp_path):
     attestation = _attest(tmp_path, REQUEST, STATEFUL, shards, _collect(REQUEST, "stateful", 2, 6))
     assert attestation["fence"]["state"] == "mixed"
     assert [s["state"] for s in attestation["fence"]["shards"]] == ["fenced", "unfenced"]
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_a_missing_artifact_after_a_failed_upload_is_infra_never_fail_or_pass(tmp_path, sharded):
+    """An upload that failed after bounded retries leaves no verdict and no collect document
+    (bh-rlgnua.4).  The signer records an error (infra/unknown): never a red key, and never a
+    pass the candidate could reach by making the upload fail."""
+    if sharded:
+        attestation = _attest(tmp_path, REQUEST, STATEFUL, {1: (None, {}), 2: (None, {})}, None)
+    else:
+        attestation = _attest(tmp_path, REQUEST, UNIT, {1: (None, {})}, None)
+    assert attestation["outcome"] == "error"
+    assert attestation["exit_code"] is None
+    assert attestation["outcome"] not in {"fail", "pass", "vacuous"}
+    assert any("artifact is missing" in item for item in attestation["problems"])

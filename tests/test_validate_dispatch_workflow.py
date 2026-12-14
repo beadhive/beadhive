@@ -492,3 +492,48 @@ def test_the_junit_staging_copies_regular_files_only(tmp_path):
     assert done.returncode == 0, done.stderr
     staged = sorted(path.name for path in (work / "junit").iterdir())
     assert staged == ["junit-keys.txt.gz", "pytest-real.xml"]
+
+
+RETRY_WORKFLOWS = (WORKFLOW_PATH, ".github/workflows/validate.yml")
+
+
+def _upload_groups(path: str):
+    """Each upload site as its (attempt 1, 2, 3, infra) steps, in job order."""
+    document = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    for job in document["jobs"].values():
+        steps = job["steps"]
+        for pos, step in enumerate(steps):
+            if str(step.get("id", "")).startswith("upload") and step["id"].endswith("a"):
+                yield job, steps[pos : pos + 6]
+
+
+@pytest.mark.reads_repo(paths=list(RETRY_WORKFLOWS))
+@pytest.mark.parametrize("path", RETRY_WORKFLOWS)
+def test_every_artifact_upload_is_retried_boundedly_and_never_reruns_the_tests(path):
+    """bh-rlgnua.4: a transient upload error re-runs the upload step only, at most 3 attempts."""
+    document = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    uploads = [
+        step
+        for job in document["jobs"].values()
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    groups = list(_upload_groups(path))
+    assert uploads and len(uploads) == 3 * len(groups)  # exactly three attempts per site
+    for _job, (first, wait2, second, wait3, third, infra) in groups:
+        sid = first["id"][:-1]
+        assert first["continue-on-error"] and second["continue-on-error"]
+        assert third["continue-on-error"]
+        assert f"steps.{sid}a.outcome == 'failure'" in second["if"]
+        assert f"steps.{sid}b.outcome == 'failure'" in third["if"]
+        assert f"steps.{sid}c.outcome == 'failure'" in infra["if"]
+        assert second["with"]["overwrite"] and third["with"]["overwrite"]
+        for retry in (second, third):  # the same artifact, same files
+            assert {k: v for k, v in retry["with"].items() if k != "overwrite"} == first["with"]
+        assert "sleep" in wait2["run"] and "sleep" in wait3["run"]
+        # Infra is reported, never a red job and never a pass: the step cannot fail the job.
+        assert "::warning" in infra["run"] and "unknown" in infra["run"]
+        assert "exit 1" not in infra["run"]
+    # The tests are never re-run by the retry: the key run is a single step.
+    runs = [s for job in document["jobs"].values() for s in job["steps"] if s.get("id") == "run"]
+    assert len(runs) == 1
