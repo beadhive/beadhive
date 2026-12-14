@@ -112,6 +112,7 @@ def _impl_check_unadmitted(api, bead, hive, *, permit=None):
                 bead=bead,
                 phase="check",
                 permit=permit,
+                target_ref=f"wt/batch/{grp}" if grp else _branch,
             ),
         )
         if rc:
@@ -643,7 +644,14 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, branch)),
             runner=CheckoutKeyRunner(
-                api.worktree, entry, branch, cfg=cfg, reuse=True, bead=bead, phase="submit"
+                api.worktree,
+                entry,
+                branch,
+                cfg=cfg,
+                reuse=True,
+                bead=bead,
+                phase="submit",
+                target_ref=branch,
             ),
         )
     else:
@@ -655,6 +663,7 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
             bead=bead,
             phase="submit",
             observed_active_run_id=observed_active_run_id,
+            target_ref=branch,
         )
     api.otel.record_validation_duration(
         api.time.perf_counter() - v_start,

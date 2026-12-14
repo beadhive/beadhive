@@ -542,10 +542,12 @@ def _legacy_review(
                 phase="review",
                 legacy_cmd=cmd,
                 repo_path=str(worktree.clone_for_branch(entry, branch)),
-                runner=CheckoutKeyRunner(worktree, entry, branch, reuse=not fresh),
+                runner=CheckoutKeyRunner(
+                    worktree, entry, branch, reuse=not fresh, target_ref=branch
+                ),
             )
         else:
-            rc = worktree.clean_checkout(entry, branch, cmd, reuse=not fresh)
+            rc = worktree.clean_checkout(entry, branch, cmd, reuse=not fresh, target_ref=branch)
         if getattr(rc, "bypassed", False):
             typer.echo("— validate BYPASSED")
         else:

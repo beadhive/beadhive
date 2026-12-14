@@ -406,7 +406,7 @@ def _record_group_commits(members, main, shas: list[str]) -> None:
 
 
 def _validate_group_checkout(
-    entry, cfg, head_sha, base_sha, repo_path, *, phase: str, reuse: bool
+    entry, cfg, head_sha, base_sha, repo_path, *, phase: str, reuse: bool, target_ref: str
 ) -> int:
     """Validate a batch branch through the configured attestation boundary.
 
@@ -431,6 +431,7 @@ def _validate_group_checkout(
             cfg=cfg,
             reuse=reuse,
             phase=phase,
+            target_ref=target_ref,
         )
     from .validation_key_runner import CheckoutKeyRunner
 
@@ -449,6 +450,7 @@ def _validate_group_checkout(
             cfg=cfg,
             reuse=True,
             phase=phase,
+            target_ref=target_ref,
         ),
     )
 
@@ -540,7 +542,14 @@ def submit_group(cfg, hive, group_arg, as_, after_gate=None):
         raise typer.Exit(1)
 
     rc = _validate_group_checkout(
-        entry, cfg, head_sha, base_sha, target, phase="submit", reuse=False
+        entry,
+        cfg,
+        head_sha,
+        base_sha,
+        target,
+        phase="submit",
+        reuse=False,
+        target_ref=branch,
     )
     if not validation_bypass.is_bypassed(rc):
         otel.count_validation(rc == 0, {"bh.batch": group, "bh.work.phase": "submit"})
@@ -789,7 +798,7 @@ def merge_group(cfg, group_arg, hive, rm):
         # exact command — the batch branch is unchanged since its submit. A changed tree or
         # command, or a stale/red entry, misses and runs.
         rc = _validate_group_checkout(
-            entry, cfg, head_sha, base_sha, target, phase="merge", reuse=True
+            entry, cfg, head_sha, base_sha, target, phase="merge", reuse=True, target_ref=base
         )
         if not validation_bypass.is_bypassed(rc):
             otel.count_validation(rc == 0, {"bh.batch": group, "bh.work.phase": "batch"})
