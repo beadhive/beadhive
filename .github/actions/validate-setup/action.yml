@@ -79,9 +79,25 @@ runs:
     - name: enable the fence (bubblewrap + the AppArmor userns sysctl, bh-q442v)
       shell: bash
       run: |
+        # Runner-network flakes (apt-get update exit 100) are transient: retry a bounded number
+        # of times with backoff, logging each retry, then fail loudly (bh-6l46wa.4).
+        retry() {
+          local attempts=4 attempt=1 delay=2
+          until "$@"; do
+            rc=$?
+            if [ "$attempt" -ge "$attempts" ]; then
+              echo "validate-setup: '$*' failed after $attempts attempts (exit $rc)" >&2
+              return "$rc"
+            fi
+            echo "validate-setup: '$*' failed (exit $rc), retry $attempt/$((attempts - 1)) in ${delay}s" >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+            delay=$((delay * 2))
+          done
+        }
         if ! command -v bwrap >/dev/null 2>&1; then
-          sudo apt-get update -qq >/dev/null
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >/dev/null
+          retry sudo apt-get update -qq >/dev/null
+          retry sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >/dev/null
         fi
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         if bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent true; then
