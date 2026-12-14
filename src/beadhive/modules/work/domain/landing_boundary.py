@@ -21,7 +21,8 @@ Its contract is an **allow-list on normalised full refs**:
   **batch branch** ``refs/heads/wt/batch/<group>`` -- the landed branch grammars
   (``worktree_git``'s ``wt/bead/(epic|issue)/<id>``, ``work_group``'s ``wt/batch/<group>``),
   restricted to one path component for ``<id>`` / ``<group>`` (no ``bh`` branch has more, and a
-  stricter recogniser can only send a target to ``finish``).
+  stricter recogniser can only send a target to ``finish``).  This container id grammar is
+  deliberately stricter than the landed ``wt/bead/(?:epic|issue)/(?P<bead>.+)`` grammar.
 * **Rows, first match wins** (routing ADR D4's table):
 
   1. no target, or a target or integration branch that cannot be established -> ``finish``;
@@ -159,9 +160,11 @@ def landing_boundary(phase: str, target_ref: str | None, integration_branch: str
         return "finish"
     if target == integration:  # row 2
         return "finish"
+    if not isinstance(phase, str):  # row 7: a non-string phase is unknown (even unhashable)
+        return "finish"
     if phase in SUBMIT_PHASES and (is_bead_branch(target) or is_batch_branch(target)):
         return "submit"  # row 3
-    column = _CONTAINER_PHASES.get(phase) if isinstance(phase, str) else None
+    column = _CONTAINER_PHASES.get(phase)
     if column is not None and is_container(target):  # rows 4-6
         return column
     return "finish"  # row 7

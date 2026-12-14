@@ -168,6 +168,12 @@ def test_row7_unknown_phase_strings_are_finish(phase, target):
     assert landing_boundary(phase, target, "main") == "finish"
 
 
+@pytest.mark.parametrize("phase", (None, 42, ["merge"], {"merge": 1}, {"submit"}))
+@pytest.mark.parametrize("target", (BEAD, BATCH, CONTAINER))
+def test_row7_a_non_string_phase_is_finish_even_when_unhashable(phase, target):
+    assert landing_boundary(phase, target, "main") == "finish"
+
+
 def test_the_container_is_recognised_positively_not_by_not_being_main():
     # A ref that is merely "not the integration branch" never reaches the merge column.
     assert landing_boundary("merge", "refs/heads/release/1.0", "main") == "finish"
