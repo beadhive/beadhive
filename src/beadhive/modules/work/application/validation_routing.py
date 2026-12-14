@@ -262,6 +262,18 @@ _OTHER = "refs/heads/other"
 _TAG = "refs/tags/v1"
 
 
+#: Column order of :func:`reachable_columns`; a test fails when a ``Column`` value is missing.
+COLUMN_ORDER: tuple[Column, ...] = (
+    "submit",
+    "merge",
+    "molecule",
+    "union",
+    "postland",
+    "finish",
+    "finish-exact",
+)
+
+
 def reachable_columns(phase: str, integration_branch: str = "main") -> tuple[Column, ...]:
     """Every column ``phase`` can reach: :func:`landing_boundary` over each target a phase can
     have (the integration branch, a container, a bead or batch branch, another ref, a tag,
@@ -276,8 +288,7 @@ def reachable_columns(phase: str, integration_branch: str = "main") -> tuple[Col
         None,
     )
     seen = {landing_boundary(phase, target, integration_branch) for target in targets}
-    order: tuple[Column, ...] = ("submit", "merge", "molecule", "union", "postland", "finish")
-    return tuple(column for column in order if column in seen)
+    return tuple(column for column in COLUMN_ORDER if column in seen)
 
 
 def _ineligible(
