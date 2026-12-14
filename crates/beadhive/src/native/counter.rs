@@ -97,10 +97,15 @@ pub(crate) fn operation_of(args: &[OsString]) -> String {
     if words.iter().any(|w| w == "--help" || w == "-h") {
         return "help".into();
     }
+    // A routed `bh --hive <hive> bd ...` / `bh -a bd ...` counts under the command it routes.
+    let words = match crate::native::argv::routing(&words) {
+        Ok((_, rest)) => rest,
+        Err(_) => &words[..],
+    };
     if words.first().is_none_or(|w| w.starts_with('-')) {
         return "unrecognised".into();
     }
-    let (node, _) = crate::catalog::tree().walk(&words);
+    let (node, _) = crate::catalog::tree().walk(words);
     node.target
         .map_or("unrecognised", |target| target.operation.name)
         .into()
@@ -267,6 +272,9 @@ mod tests {
         );
         assert_eq!(operation_of(&args(&[])), "unrecognised");
         assert_eq!(operation_of(&args(&["--hive", "h", "x"])), "unrecognised");
+        assert_eq!(operation_of(&args(&["--hive", "h", "bd", "show"])), "bd");
+        assert_eq!(operation_of(&args(&["-a", "bd", "list"])), "bd");
+        assert_eq!(operation_of(&args(&["-a", "-a", "bd"])), "unrecognised");
         assert_eq!(operation_of(&args(&["no-such-command"])), "unrecognised");
         assert_eq!(operation_of(&args(&["config", "get", "k"])), "config.get");
         assert_eq!(operation_of(&args(&["work", "claim", "b"])), "work.claim");
