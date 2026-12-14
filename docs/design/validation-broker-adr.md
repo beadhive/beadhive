@@ -723,3 +723,83 @@ Running a gate side by side (`bh-qhrl6`), as built:
 **Current figures, by reference only:** the full gate is 1,448 s on `2c256557`, with stateful at
 526 s and integration at 447 s, run sequentially. The ADR's own 2026-09-30 measurements are not
 restated.
+
+## Addendum 2026-12-13 — CI runners as remote placement targets, and warm state (Accepted)
+
+**Status:** Accepted 2026-12-13 by the operator (bead `bh-c93ba`, epic `bh-wjscr`; GO via the
+decision bead `bh-9isos`, stage 1 scope). Appended, not edited in: no text, figure or decision above
+changes.
+Coordinated with `bh-5mdar.6`, which is still open. Detail is in
+[validation-routing-adr.md](validation-routing-adr.md).
+
+**The row this answers.** [Rejected options](#rejected-options), last row: "CI runners" screened
+out in the design record for "loss of warm state" (the proposal's candidates table: "fresh
+checkout per job loses warm state"). That screen was made for a **runner under the single-host
+broker**: something that would execute the factory's own key runs on this host. For that role
+it stands unchanged. It was never measured for the role adoption trigger 1 names, **more than
+one host**: a remote placement target that runs a key elsewhere and returns a verdict. Spike
+`bh-dv4eo` measured that role on free GitHub-hosted runners (4 vCPU, 16 GB; runs 49051847187
+cold, 49052137471 warm, 49052605844 and 49053194430 sharded).
+
+**What "warm state" costs, measured** (`bh-dv4eo` E1, E2, E5):
+
+| Item | Cold | Warm (caches restored) |
+|---|---|---|
+| Job overhead (job span − key wall), median over 11 key jobs | ~125 s [86–163] | ~41 s [32–56] |
+| of which setup (toolchain, bubblewrap, git 2.55.0 build) | 111 s [71–132]; the git build alone 50–85 s | 19 s [8–29] |
+| Full-history checkout | 5 s [4–8] | 6 s [5–9] |
+| Key test wall | unchanged by warmth, except `rust` 50 s → 22 s (warm `target/`) | |
+
+So the loss is a **fixed per-job setup cost of about 85–110 s**, not slower tests. Four caches
+(tools 155 MB, git 64 MB, uv 74 MB, Rust 900 MB; 1.19 GB of the 10 GB repository cap) remove
+most of it.
+
+**What sharding buys back on the two long keys** (local = median since 2026-12-11 on the
+factory, the window whose suite matches what the runner collected; remote = the slowest shard's
+whole job):
+
+| Key | Local | Remote unsharded | Remote sharded, warm job | Remote sharded, cold job (estimated) |
+|---|---|---|---|---|
+| `integration` (651 tests) | 993 s (n 3; 940 s, n 4, filtered by test count) | 2221–2275 s | × 8: 401 s | × 8: ~490–510 s |
+| `stateful` (19,996 tests) | 461 s | 668–831 s | × 4: 373 s; × 8: 263 s | × 4: ~460 s; × 8: ~350 s |
+
+Every other key is at or below its local median plus the job overhead. End to end, a full
+fan-out of 17 jobs (`stateful` × 4, `integration` × 8, `root-composition`, `demos`, one packed
+small-keys job (estimated) and 2 collect jobs; `max-parallel` 17 of the account's 20) is
+**~7–7.5 min warm** and **~8.5–9 min cold**, against **~35 min (2110 s) for the same keys summed
+in sequence locally**. The fast profile (7 small keys) is ~2 min warm and ~3.5 min cold against
+311 s summed. Local side by side (`bh-qhrl6`) was not measured at today's suite size and is not
+compared here.
+
+**Answer.** For remote placement the warm-state objection is **not a reason to exclude CI
+runners**: its measured cost is per-job setup, cut by caches to ~32–56 s, and for the two long
+keys it is outweighed by sharding. The conclusion is drawn on the **cold** column: it holds
+there (sharded and cold, `integration` × 8 is ~490–510 s against 993 s and `stateful` × 8
+~350 s against 461 s; `stateful` × 4 cold only ties), and the warm column is an
+upside that depends on limits 1 and 4. Four limits remain, and they bound where it holds:
+
+1. **Warm exists only in phase 2.** A run restores caches only from its own ref or the default
+   branch. Every candidate is a fresh `refs/heads/validate/<bead>-<short-sha>`, so until a
+   trusted run of `main` seeds the caches (phase 2), every run is cold and must save nothing,
+   or ~8 candidates fill the 10 GB cap (`bh-dv4eo` E5, item 5). Plan with the cold column.
+2. **Some warm state is not cacheable today.** The collection prefilter's index is keyed to the
+   factory's interpreter and falls back to full collection on the runner (~50 s per shard,
+   `bh-dv4eo` E3, E8). testmon data or a coverage map would be the same kind of state (E9).
+3. **CPU variance sets the tail.** The same shard varies 1.5–1.7× across runner CPU models
+   (`bh-dv4eo` Verdict condition 2).
+4. **The phase-2 shape is not proven end to end** (`bh-dv4eo` Verdict condition 3). The one
+   run that dispatched on a branch with the candidate as a `sha` input, 49054534587, failed
+   before any key ran: only its checkout by sha is verified (E6). Phase 2 is both where warm
+   caches exist (limit 1) and the only `gh-actions` shape the trust ADR (`bh-buazy`) would ever
+   let count, and that ADR also lets a counting run use no cache until a signed seed manifest
+   exists. So any counting remote run is cold until both are shown.
+
+**What this addendum does not change.** The native broker stays the single-host scheduler, and
+CI runners stay out of that role. A CI runner enters only as a routed **remote backend**
+(function in, verdict out; `RemoteBackend` behind the router of the routing ADR), not as a
+`BrokerPort` adapter: it has no lease owner, no host brake and no nested grants, so the
+[bar for an adapter](#the-bar-for-a-hyperqueue-adapter) and the conformance kit do not apply in
+that form; the landed `tests/harness/remote_backend_conformance.py` is its kit. Its verdicts are
+**advisory** (operator fast-path choice, 2026-12-13): until `bh-buazy` and `bh-9isos` let a
+backend type count, a remote run adds work and relieves no local memory. Whether they count is
+not answered here.

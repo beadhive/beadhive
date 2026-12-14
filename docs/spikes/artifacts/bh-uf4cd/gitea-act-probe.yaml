@@ -1,0 +1,172 @@
+# THROWAWAY spike workflow (bh-uf4cd). It lives here, under docs/spikes/artifacts/, and is copied
+# to .gitea/workflows/ ONLY inside a scratch git repo outside this checkout, by run_exec_probe.py.
+# It must never land on main, under .github/ or under .gitea/.
+#
+# Question: how does Gitea's runner (gitea-runner, formerly act_runner) treat the parts of the
+# bh-q442v GitHub probe workflow (docs/spikes/artifacts/bh-q442v/gha-probe.yaml) that matter for
+# a remote validate backend: the bwrap fence of scripts/hermetic.sh in docker versus host mode,
+# the stock artifact actions, and actions/cache against the runner's own cache server?
+#
+# It is a TRIMMED copy of gha-probe.yaml: the `fence` job keeps that workflow's fence proof (raw
+# `bwrap --unshare-all`, then scripts/hermetic.sh with the four in-fence checks), but carries the
+# probe inline (the job image has no python3 for a .py carrier) and never uses sudo, sysctl or
+# AppArmor: on the runner the job's privileges come from the runner's configuration, not from
+# the job. The `key` matrix is dropped (no attest key runs here). The artifact and cache jobs are
+# new. Results are ADVISORY. No secrets; `gitea-runner exec` runs it without a Gitea server.
+name: gitea-act-probe (bh-uf4cd spike, throwaway)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fence:
+    # Can bwrap create the namespaces hermetic.sh needs, in this job's execution mode?
+    # PROBE_MODE is passed by the driver with `exec --env`; it only labels the transcript.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: probe the fence
+        shell: bash
+        run: |
+          # The runner runs `shell: bash` as `bash -e -o pipefail`, as GitHub does; the probe has
+          # to see failing commands, so -e is turned off and the last line decides the result.
+          set +e -uo pipefail
+          sysval() { cat "$1" 2>/dev/null || echo absent; }
+          echo "== fence probe (bh-uf4cd), mode=${PROBE_MODE:-unset}"
+          echo "uid=$(id -u) kernel=$(uname -r) $(uname -m)"
+          grep -E '^(PRETTY_NAME)=' /etc/os-release || true
+          if [ -f /.dockerenv ]; then echo "container=docker"; else echo "container=none"; fi
+          grep -E '^(CapEff|Seccomp|NoNewPrivs):' /proc/self/status
+          echo "apparmor label: $(cat /proc/self/attr/current 2>/dev/null || echo none)"
+          echo "unprivileged_userns_clone: $(sysval /proc/sys/kernel/unprivileged_userns_clone)"
+          echo "apparmor_restrict_unprivileged_userns: $(sysval /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
+          echo "max_user_namespaces: $(sysval /proc/sys/user/max_user_namespaces)"
+          echo "HOME=$HOME"
+
+          # Install bwrap only where the job is root in its own container; never sudo on a host.
+          if ! command -v bwrap >/dev/null 2>&1 && [ "$(id -u)" = 0 ] && [ -f /.dockerenv ]; then
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq >/dev/null && apt-get install -y -qq bubblewrap curl ca-certificates >/dev/null
+          fi
+          echo "bwrap: $(command -v bwrap || echo MISSING) $(bwrap --version 2>&1 | head -1)"
+
+          out="$(bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent true 2>&1)"; rc=$?
+          echo "raw bwrap --unshare-all: rc=$rc ${out}"
+
+          # The real fence, through the tree's own wrapper. A host-$HOME entry must be invisible
+          # inside: use an entry that already exists, and plant a marker only in an empty HOME,
+          # so a host-mode run never writes to the operator's real home directory.
+          sentinel="$(ls -A "$HOME" 2>/dev/null | head -1)"
+          planted=""
+          if [ -z "$sentinel" ]; then sentinel=".bh-uf4cd-host-marker"; touch "$HOME/$sentinel"; planted=1; fi
+          echo "host HOME sentinel: $sentinel (planted=${planted:-no})"
+          inner="$(SENTINEL="$sentinel" ./scripts/hermetic.sh bash -c '
+              echo "BH_HERMETIC_FENCE=${BH_HERMETIC_FENCE:-0}"
+              if [ -e "$HOME/$SENTINEL" ]; then echo host_home=visible; else echo host_home=hidden; fi
+              if touch .git/bh-uf4cd-probe 2>/dev/null; then echo git_dir=writable; rm -f .git/bh-uf4cd-probe; else echo git_dir=readonly; fi
+              if curl -sS -m 5 -o /dev/null https://github.com 2>/dev/null; then echo network=open; else echo network=closed; fi
+          ' 2>&1)"; rc=$?
+          [ -n "$planted" ] && rm -f "$HOME/$sentinel"
+          echo "hermetic.sh probe: rc=$rc"
+          while IFS= read -r line; do echo "  $line"; done <<<"$inner"
+          state=unfenced
+          if [ "$rc" -eq 0 ] && grep -qx 'BH_HERMETIC_FENCE=1' <<<"$inner" && grep -qx 'host_home=hidden' <<<"$inner" \
+              && grep -qx 'git_dir=readonly' <<<"$inner" && grep -qx 'network=closed' <<<"$inner"; then
+              state=fenced
+          fi
+          echo "FENCE_STATE=$state"
+          # A fence that is not there must fail the job, never pass it: hermetic.sh itself runs
+          # UNFENCED (rc 0, a stderr warning) when bwrap is missing.
+          [ "$state" = fenced ]
+
+  artifact-upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: write a verdict and a JUnit file
+        shell: bash
+        run: |
+          # Names only, never values: which CI markers does the job see (bh-q442v E5a)?
+          # @actions/artifact refuses any server that is not github.com (isGhes); on a Gitea
+          # runner it is the instance URL, and only the runner's toolkit patch lets v4+ through.
+          case "${GITHUB_SERVER_URL:-}" in https://github.com) echo "server-url=github.com" ;; *) echo "server-url=other (GHES path)" ;; esac
+          echo "ci-marker env names: $(env | cut -d= -f1 | grep -E '^(CI|GITHUB_ACTIONS|GITEA_ACTIONS|ACT|ACT_EXEC|FORCE_COLOR|PY_COLORS)$' | sort | tr '\n' ' ')"
+          mkdir -p out
+          printf 'key=probe tree=%s verdict=pass\n' "${GITHUB_SHA:-unknown}" >out/verdict.txt
+          printf '<testsuite name="probe" tests="1" failures="0"><testcase name="ok"/></testsuite>\n' >out/junit.xml
+          sha256sum out/* | tee out.sha256
+      # The same pin as gha-probe.yaml (v4.6.2), and the newest major (v7.0.2).
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: probe-verdict-v4
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-verdict-v7
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+
+  artifact-download:
+    needs: artifact-upload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: probe-verdict-v4
+          path: got-v4/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: probe-verdict-v7
+          path: got-v8/
+      - name: the downloaded files are the uploaded ones
+        shell: bash
+        run: |
+          set -euo pipefail
+          for d in got-v4 got-v8; do
+              echo "== $d"; ls -la "$d"; cat "$d/verdict.txt"; test -s "$d/junit.xml"
+          done
+          cmp got-v4/verdict.txt got-v8/verdict.txt
+          echo ARTIFACT_ROUNDTRIP=ok
+
+  cache-save:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: fill a cache directory
+        shell: bash
+        run: |
+          mkdir -p probe-cache
+          printf 'cached by bh-uf4cd\n' >probe-cache/payload.txt
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: probe-cache
+          key: bh-uf4cd-probe-${{ github.run_id }}
+
+  cache-restore:
+    needs: cache-save
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - id: restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: probe-cache
+          key: bh-uf4cd-probe-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: the restored file is the saved one
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "cache-hit=${{ steps.restore.outputs.cache-hit }}"
+          grep -qx 'cached by bh-uf4cd' probe-cache/payload.txt
+          echo CACHE_ROUNDTRIP=ok
