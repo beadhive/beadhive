@@ -2587,9 +2587,12 @@ def _readiness_switch(value):
 
 # ---- hive.sync (batch bead sync, trust-profiles ADR section 5, bh-midl0) ------------------
 
-#: The verbs that always push synchronously (partitioning ADR condition 18): lifecycle state is
-#: never published ahead of the worktree commits it describes. ``hive.sync.durable_verbs`` must
-#: keep them.
+#: The verbs ``hive.sync.durable_verbs`` must keep. Durability contract (amended 2026-12-14,
+#: DECISION bh-8v5mxc): a durable verb returns once its state is committed locally, its work
+#: backup is pushed (partitioning ADR condition 18's ordering, unchanged) and a flush is
+#: requested; it is published when the pusher's next push lands, which ``--await-sync`` waits
+#: for. These two request an immediate flush. The single pusher (bh-kptl2v) is opt-in and off by
+#: default; until it is on they keep today's best-effort push.
 SYNC_REQUIRED_DURABLE_VERBS: tuple[str, ...] = ("submit", "finish")
 #: The verbs that consult ``hive.sync.durable_verbs``.
 SYNC_DURABLE_VERB_CHOICES: tuple[str, ...] = ("submit", "finish", "close")
@@ -2748,8 +2751,12 @@ class HiveSyncConfig(_Section):
     )
     durable_verbs: list[str] = Field(
         default_factory=lambda: list(SYNC_REQUIRED_DURABLE_VERBS),
-        description="Verbs that push synchronously (`submit`, `finish`, `close`). `submit` and "
-        "`finish` are required (condition 18); other verbs may pass `--await-sync`.",
+        description="Durable verbs (`submit`, `finish`, `close`); `submit` and `finish` are "
+        "required and request an immediate flush. Contract (bh-8v5mxc): a durable verb returns "
+        "once its state is committed locally, its work backup is pushed (condition 18 ordering) "
+        "and a flush is requested; it is published when the pusher's next push lands, which "
+        "`--await-sync` waits for. The pusher is opt-in; until it is on these verbs push as "
+        "before. Other verbs may pass `--await-sync`.",
     )
 
     @field_validator("auto_commit", mode="before")

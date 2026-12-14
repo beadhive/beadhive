@@ -9,6 +9,9 @@ and the capability ceiling per profile, `open` never forwards and warns, frame-r
 **Amended:** 2026-12-05 by `bh-x9vnw6` (epic `bh-vx6qni`): shared integration for `open` hives, decided
 ([amendment](#amendment-2026-12-05-shared-integration-for-open-hives)); its "What the code does
 today" section was brought up to date by `bh-pgh1d1` once the code beads of the epic landed.
+**Amended:** 2026-12-14 by DECISION `bh-8v5mxc` (accepted by the operator; implementation molecule
+`bh-x1g80e`, this text by `bh-28xiw1`): the durability contract of section 5's durable verbs
+([amendment](#amendment-2026-12-14-durable-verbs-commit-locally-and-request-a-flush)).
 **Accepted:** by `bh-qj2x0`: the status moves to accepted, the beads that landed each part are
 named ([Landing](#landing)), and the open questions record a decision where the shipped code makes
 one (section 9). Where the shipped behaviour differs from the original proposal, the text says so
@@ -349,7 +352,10 @@ Rules:
 
 - **Condition 18 stands.** Lifecycle state is never published ahead of the worktree commits it
   describes, so `submit` and `finish` keep their synchronous push (or wait for the flush that
-  includes their commits) regardless of these settings.
+  includes their commits) regardless of these settings. *Amended 2026-12-14 (`bh-8v5mxc`):*
+  condition 18 is an ordering rule and does not require the push to be synchronous; a durable
+  verb commits locally, pushes its work backup and requests a flush
+  ([amendment](#amendment-2026-12-14-durable-verbs-commit-locally-and-request-a-flush)).
 - **Only the writer pushes `main`.** On a cut-over hive the auto-push runs under the same
   `bh_writer` check as a manual push; a replica under the `open` policy pushes its frame-private
   ref `refs/dolt/frame/<id>`, never `main`, and the writer merges it as section 4 describes.
@@ -671,3 +677,51 @@ source does now:
   `integration` attest key.
 - The "hold `main` unpushed until a release" rule is operator practice, not enforced in code; it no
   longer applies to a hive that opts in (D2).
+
+## Amendment 2026-12-14: durable verbs commit locally and request a flush
+
+**Status:** **Accepted** 2026-12-14 by the operator, as DECISION `bh-8v5mxc` (the GO verdict of
+spike epic `bh-hfjbtx`). Implementation molecule `bh-x1g80e`; this text is `bh-28xiw1`. It
+replaces the reason section 5 gives for the synchronous push of `submit` and `finish` ("Condition
+18 stands") and leaves condition 18 itself, and every other rule of section 5, unchanged.
+
+**Why.** Section 5 quoted condition 18 of the
+[partitioning ADR](hive-writer-partitioning-adr.md#binding-conditions) as the reason `submit` and
+`finish` push inline. Condition 18, as resolved by that ADR's M14 addendum, is an *ordering*
+rule: a verb that writes work-asserting state first pushes its work backup, and writes the state
+only once that push has landed. Because the order is fixed at write time, a state push that
+happens later than the verb still publishes the state after the work it describes. A deferred
+push does not break condition 18; publishing state ahead of its backup would. The inline push,
+meanwhile, puts a `dolt fsck` of 7 to 8 minutes on the lifecycle's critical path, and
+overlapping pushes to an S3 remote that ignores conditional writes can lose an update (evidence:
+[bh-1as1m7-push-fsck-cost.md](../spikes/bh-1as1m7-push-fsck-cost.md),
+[bh-l1e6kr-push-fsck-options.md](../spikes/bh-l1e6kr-push-fsck-options.md),
+[bh-hfjbtx.3-push-less-often.md](../spikes/bh-hfjbtx.3-push-less-often.md), Recommendation 4).
+
+**The contract.**
+
+- A durable verb (`hive.sync.durable_verbs`) returns once its state is **committed** to the
+  frame's local store, its work backup is pushed (condition 18's ordering, unchanged), and a
+  flush is **requested**.
+- The state is **published** when the pusher's next push lands. `--await-sync` waits for that
+  push.
+- `submit` and `finish` stay required in `hive.sync.durable_verbs`; they are the verbs that
+  request an *immediate* flush, rather than the verbs that push inline.
+- The pusher's interval defaults to **10 minutes** and is configurable.
+- Release and push-main always flush first: nothing leaves the host ahead of the bead state it
+  depends on.
+
+**Residual risk, accepted by the operator.** Losing the frame's disk before a flush loses the
+commits made since the last push. Their claims rewind and the work is resumable from its backup,
+as condition 18 already allows on frame loss. The two durability levels are now named: a verb's
+state is *committed* (survives a process or host restart, not the loss of the disk) when the verb
+returns, and *published* (other hosts can pull it) once the next push lands.
+
+**What the code does today.** The contract is carried by the single coalescing pusher
+(`bh-kptl2v`: the `hive.sync` loop as the one pusher per store), which is **opt-in and off by
+default**, after one lock per Dolt store around every push (`bh-8jvrue`). Until the pusher is
+switched on, `submit` and `finish` keep today's best-effort push (inline, or `submit`'s detached
+child under `work.state_push: background`), and `hive.sync.auto_push.interval` keeps its `5m`
+default. The user-facing statement of the contract is in
+[CONFIGURATION](../CONFIGURATION.md) (`hive.sync.durable_verbs`),
+[BEADS-SYNC](../BEADS-SYNC.md) and [HQ](../HQ.md).
