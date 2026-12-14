@@ -2744,6 +2744,19 @@
           },
           "title": "Durable Verbs",
           "type": "array"
+        },
+        "unpublished_after": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long bead state may stay unpublished before every verb prints a one-line stderr banner `state unpublished since <time> (<last error>)` (`bh doctor` and `bh hive ready` always show it). Unset: two `auto_push.interval`s. `off` turns the banner off. The state is read from `<bh home>/logs/state-push.log` and clears after the next successful push (bh-aagebe).",
+          "title": "Unpublished After"
         }
       },
       "title": "HiveSyncConfig",
