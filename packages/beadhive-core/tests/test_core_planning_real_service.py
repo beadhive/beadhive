@@ -39,6 +39,7 @@ from typing import Any
 
 import pytest
 
+from bd_api_v0_client.models import ApplyCreateItem, ApplyItem, ApplyItemKind
 from beadhive_beads_client import BeadsSession, ExpectedContext, LocalEndpoint
 from beadhive_core import (
     PLANNING_CAPABILITIES,
@@ -48,7 +49,6 @@ from beadhive_core import (
     PlanningCommands,
     SessionMoleculeFiler,
 )
-from beads_v1_3.models import ApplyCreateItem, ApplyItem, ApplyItemKind
 
 pytestmark = pytest.mark.real_service
 

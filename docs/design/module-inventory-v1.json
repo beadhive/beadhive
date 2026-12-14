@@ -994,11 +994,11 @@
       ],
       "port_status": "python",
       "public_interface": [
+        "bd_api_v0_client",
+        "bd_api_v0_client.models",
+        "bd_api_v0_client.types",
         "beadhive_beads_client",
-        "beadhive_beads_client.service",
-        "beads_v1_3",
-        "beads_v1_3.models",
-        "beads_v1_3.types"
+        "beadhive_beads_client.service"
       ]
     },
     {

@@ -27,6 +27,13 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+from bd_api_v0_client.models import (
+    AddCommentRequest,
+    IssueDetails,
+    IssuePatchBody,
+    UpdateIssueRequest,
+)
+from bd_api_v0_client.types import UNSET
 from beadhive_beads_client import (
     BeadsSession,
     IncompatibleService,
@@ -35,13 +42,6 @@ from beadhive_beads_client import (
     SessionTimeout,
 )
 from beadhive_beads_client.service import ServiceError
-from beads_v1_3.models import (
-    AddCommentRequest,
-    IssueDetails,
-    IssuePatchBody,
-    UpdateIssueRequest,
-)
-from beads_v1_3.types import UNSET
 
 from .routing import default_table
 

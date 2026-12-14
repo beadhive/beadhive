@@ -76,7 +76,7 @@ def _client() -> Any:
 
 
 def _models() -> Any:
-    return importlib.import_module("beads_v1_3.models")
+    return importlib.import_module("bd_api_v0_client.models")
 
 
 def _failures() -> tuple[type[BaseException], ...]:
