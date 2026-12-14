@@ -507,6 +507,7 @@ _REFUSE_SET = {**_CFG, "effects": "config-bytes", **_REFUSE}  # the file must st
 _HIVE = ("hive-path",)
 _ROUTED = {"cwd": "world", "normalizers": _HIVE}  # a routed bd: frames name the hive's checkout
 _FLEET = {**_ROUTED, "template": "hive-fx-fleet"}
+_FLEET_REV = {**_FLEET, "normalizers": (*_HIVE, *_REV)}  # `bd show --json` carries a revision
 _ROUTED_REFUSE = {**_ROUTED, **_REFUSE}
 _TEXT = {"expect_json": False}  # `--json` with frames around bd's JSON: not one document
 _TRIPLET = "github/fixorg/fixhive"
@@ -548,7 +549,7 @@ CASES: tuple[CaseSpec, ...] = (
     _c("bd", "all-in-the-hive", "--all", "bd", "list", "--status", "closed", normalizers=_HIVE),
     # two registered hives, one without a checkout: a frame each, a skip line, a summary
     _c("bd", "all-fleet", "--all", "bd", "list", **_FLEET),
-    _c("bd", "all-fleet-json", "-a", "bd", "show", "fx-aaa", "--json", **_FLEET, **_TEXT),
+    _c("bd", "all-fleet-json", "-a", "bd", "show", "fx-aaa", "--json", **_FLEET_REV, **_TEXT),
     # the payload's refusals: an unknown hive, a routing option after `bd`
     _c("bd", "routed-unknown-hive", "--hive", "nope", "bd", "show", "fx-aaa", **_ROUTED_REFUSE),
     _c("bd", "routed-unknown-triplet", "--hive", "github/o/nope", "bd", "list", **_ROUTED_REFUSE),
