@@ -644,6 +644,7 @@ def impl__validate_submit_checkout(api, entry, branch, cfg, bead=None, override=
             phase="submit",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, branch)),
+            target_ref=branch,
             runner=CheckoutKeyRunner(
                 api.worktree,
                 entry,

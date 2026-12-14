@@ -217,8 +217,11 @@ class AttestedReuse:
         return None
 
 
-def may_accept_at(cfg, boundary: str) -> bool:
-    """Cheap pre-check: does any global trust entry name ``mode: accept`` at ``boundary``?"""
+def may_accept_at(cfg, boundary: str | None) -> bool:
+    """Cheap pre-check: does any global trust entry name ``mode: accept`` at ``boundary``?
+
+    ``boundary=None`` asks for any column at all: the gate's first question, before it reads
+    anything else (the integration branch included) to work out its own column."""
     section = _work(cfg).get(routing_config.TRUST_KEY)
     if not isinstance(section, Mapping):
         return False
@@ -226,7 +229,7 @@ def may_accept_at(cfg, boundary: str) -> bool:
         isinstance(rule, Mapping)
         and rule.get("mode") == "accept"
         and isinstance(rule.get("accept_at"), list)
-        and boundary in rule["accept_at"]
+        and (boundary in rule["accept_at"] if boundary is not None else bool(rule["accept_at"]))
         for rule in section.values()
     )
 

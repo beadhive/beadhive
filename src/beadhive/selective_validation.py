@@ -856,10 +856,15 @@ def hive_trust_settings(cfg, entry, *, create: bool = False):
 
 
 def _attested_reuse(entry, cfg, phase: str | None, target_ref: str | None):
-    """The boundary read filter for this gate, or ``None`` (fails closed to ``None``)."""
+    """The boundary read filter for this gate, or ``None`` (fails closed to ``None``).
+
+    The cheap ``may_accept_at`` pre-check runs first: with no trust entry accepting at any
+    column, nothing else -- not even the integration branch -- is read."""
     try:
         from .bootstrap import attested_validation
 
+        if not attested_validation.may_accept_at(cfg, None):
+            return None
         return attested_validation.reuse_filter(
             cfg,
             entry,
