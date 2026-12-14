@@ -344,7 +344,15 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
         if bead:
             api.typer.echo("✗ pass either <id> or --group, not both", err=True)
             raise api.typer.Exit(1)
-        api.work_group.submit_group(cfg, hive, group, as_)
+
+        # The advisory remote lane (bh-8uqmq8): one run for the shared batch commit, recorded
+        # for every member, once the one gate is open. Off by default; never refuses.
+        def after_gate(entry, main, members, branch, actor):
+            api.work_show.start_advisory_lane(
+                cfg, entry, main, members[0], branch, actor, members=members
+            )
+
+        api.work_group.submit_group(cfg, hive, group, as_, after_gate=after_gate)
         return
     if not bead:
         api.typer.echo("✗ pass a bead <id> (or --group <ids> for a batch)", err=True)
@@ -392,6 +400,9 @@ def impl_submit(api, bead, as_, hive, group, override_validation="", override_ac
     api.otel.count_bead_transition("review_pending", {"bh.review.gate": gate})
     verb = "reused open" if reuse else "opened"
     api.typer.echo(f"✓ submitted {bead} @ {sha} — {verb} {gate} review gate (worktree left intact)")
+    # The advisory remote lane (bh-8uqmq8): only after the local keys passed and the gate opened,
+    # without waiting for the run. Off by default; a failure is a warning, never a refusal.
+    api.work_show.start_advisory_lane(cfg, entry, main, bead, branch, actor)
 
 
 def pair_before_state(api, cfg, entry, main, beads, sha, worktree, verb):

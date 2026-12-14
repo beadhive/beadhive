@@ -1112,6 +1112,18 @@ def _advisory_dir(hive: str | Path, *, create: bool = False) -> Path | None:
     return root / ADVISORY_DIR if root is not None else None
 
 
+#: Where ``bh work submit`` records the advisory run it started, one ``<bead>.json`` per bead
+#: (bh-8uqmq8; ``modules.work.application.advisory_lane``).  A sibling of ``advisory/``, so the
+#: record readers above never see these files.
+ADVISORY_RUNS_DIR = "advisory-runs"
+
+
+def advisory_runs_dir(hive: str | Path, *, create: bool = False) -> Path | None:
+    """``<git-private>/validation/advisory-runs`` for ``hive``, or ``None`` without a root."""
+    root = _validation_root(hive, create=create)
+    return root / ADVISORY_RUNS_DIR if root is not None else None
+
+
 def _advisory_file(record: dict) -> str:
     shard = record["shard"]
     return f"{record['key']}.shard-{shard['index']}-of-{shard['count']}.json"

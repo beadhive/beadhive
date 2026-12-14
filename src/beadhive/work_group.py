@@ -487,14 +487,17 @@ def _guard_group_base_ancestor(entry, branch, head_sha, base, base_sha, *, bound
     raise typer.Exit(1)
 
 
-def submit_group(cfg, hive, group_arg, as_):
+def submit_group(cfg, hive, group_arg, as_, after_gate=None):
     """Hand a whole work-group off to review from the ONE shared `wt/batch/<group>` worktree.
     Mirrors single-bead `submit` (clean tree, right branch, clean-checkout validation) with the
     batch history budget RELAXED to `max_commits × members`, then opens EXACTLY ONE review gate
     whose reason names every member — so the gate is description-visible to `review_gates(m)` for
     every member (a single `approve` on any member clears it, and a stray per-bead merge stays
     blocked) — and flips each member to `review=pending`. The batch's missing group-submit verb was
-    the fail-open: a batch had no path to open a review gate before `merge --group` (bh-n5z3.4)."""
+    the fail-open: a batch had no path to open a review gate before `merge --group` (bh-n5z3.4).
+
+    ``after_gate(entry, main, members, branch, actor)``, when given, runs once the gate is open
+    and every member is review=pending (submit's advisory-lane kick-off, bh-8uqmq8)."""
     from . import bd, work_logic  # lazy: guards/ensure_review_gate live in work_logic; avoid cycle
 
     members = _members(group_arg)
@@ -593,6 +596,8 @@ def submit_group(cfg, hive, group_arg, as_):
         f"✓ submitted batch {group} @ {sha} ({len(members)} beads: {', '.join(members)}) — "
         f"opened one {gate} review gate (approve any member to clear it)"
     )
+    if after_gate is not None:
+        after_gate(entry, main, tuple(members), branch, actor)
 
 
 def _reconcile_landed_group(
