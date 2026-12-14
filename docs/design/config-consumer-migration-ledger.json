@@ -2148,7 +2148,7 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 2152,
+        "line": 2151,
         "path": "tests/test_release_flow.py",
         "target": "beadhive.config.load"
       },

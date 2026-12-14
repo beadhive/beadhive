@@ -146,7 +146,7 @@ def _workspace_members_moved_in_step(
 
     A workspace (path) member is a lock row with no `source`. Every member that inherits the
     workspace version (`version.workspace = true`: `beadhive`, and the publish=false
-    `bd-api-v0-client` / `bd-api-v0-client-gen`) moves with the bump; the release hook's
+    `bd-api-v0-client-gen`) moves with the bump; the release hook's
     `cargo update -p beadhive --offline` rewrites them all. A member at the old workspace version
     must now be at `version` (a lagging one is a stale lock, not a version bump); a member on its
     own fixed version must not move at all, so its version is left in for the comparison."""

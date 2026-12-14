@@ -3,24 +3,24 @@
 //! `api`, an unknown value refused loudly, never defaulted).
 //!
 //! The caller hands in the already-loaded host config document and the hive's
-//! `managed_repos` entry (this crate does not load config); [`Route::resolve`] does the
+//! `managed_repos` entry (this module does not load config); [`Route::resolve`] does the
 //! layering. What each route means for a caller holding a
-//! [`crate::session::SessionError`]:
+//! [`crate::bd_api_v0::session::SessionError`]:
 //!
 //! - [`Route::Cli`]: never open a session; the `bd` route always.
 //! - [`Route::Api`] (the default): a session error that
-//!   [`is_session_unavailable`](crate::session::SessionError::is_session_unavailable)
+//!   [`is_session_unavailable`](crate::bd_api_v0::session::SessionError::is_session_unavailable)
 //!   fails the command closed with [`Route::refusal`]; nothing selects the `bd` route
 //!   silently.
 //! - [`Route::ApiCliFallback`]: the API when a capable session opens, else the `bd`
 //!   route, selected before executing anything (never a retry of a failed call).
 //!
-//! A [`CliCompatibilityRequired`](crate::session::SessionError::CliCompatibilityRequired)
+//! A [`CliCompatibilityRequired`](crate::bd_api_v0::session::SessionError::CliCompatibilityRequired)
 //! error is per operation and takes the operation's CLI route under every route.
 
 use serde_json::Value;
 
-use crate::session::SessionError;
+use crate::bd_api_v0::session::SessionError;
 
 /// The config key.
 pub const CONFIG_KEY: &str = "work.beads.route";
@@ -125,7 +125,7 @@ impl Route {
             "no capable Beads session for {hive}: {detail}. {CONFIG_KEY} is 'api', so the bd CLI \
              route is not selected — start the service with `{}`, or set {CONFIG_KEY} to \
              'api+cli-fallback' (or 'cli') for this hive",
-            crate::discovery::start_command(hive)
+            crate::bd_api_v0::discovery::start_command(hive)
         )
     }
 }

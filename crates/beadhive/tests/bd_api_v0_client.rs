@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::thread::JoinHandle;
 
-use bd_api_v0_client::types;
+use beadhive::bd_api_v0::types;
 
 /// Answer exactly one request with `status` and the JSON `body`; the thread returns the
 /// request line it received (`GET /healthz HTTP/1.1`).
@@ -43,7 +43,7 @@ fn respond_once(status: &str, body: &'static str) -> (String, JoinHandle<String>
 #[tokio::test]
 async fn health_decodes_the_typed_answer() {
     let (base, server) = respond_once("200 OK", r#"{"status":"ok"}"#);
-    let client = bd_api_v0_client::client(&base).unwrap();
+    let client = beadhive::bd_api_v0::client(&base).unwrap();
 
     let health = client.health().send().await.unwrap().into_inner();
 
@@ -54,7 +54,7 @@ async fn health_decodes_the_typed_answer() {
 #[tokio::test]
 async fn get_issue_encodes_its_path_and_query() {
     let (base, server) = respond_once("503 Service Unavailable", "{}");
-    let client = bd_api_v0_client::client(&base).unwrap();
+    let client = beadhive::bd_api_v0::client(&base).unwrap();
 
     // The answer is not a valid IssueDetails; only the request matters here.
     let result = client
@@ -73,7 +73,7 @@ async fn get_issue_encodes_its_path_and_query() {
 
 #[test]
 fn the_ring_provider_is_installed_for_https() {
-    let client = bd_api_v0_client::client("https://bd.invalid");
+    let client = beadhive::bd_api_v0::client("https://bd.invalid");
 
     assert!(client.is_ok());
     assert!(rustls::crypto::CryptoProvider::get_default().is_some());
@@ -90,7 +90,7 @@ async fn get_issue_decodes_rfc3339_timestamps_into_jiff() {
         "updated_at":"2026-12-14T04:26:51.123456789Z",
         "closed_at":null}"#;
     let (base, server) = respond_once("200 OK", body);
-    let client = bd_api_v0_client::client(&base).unwrap();
+    let client = beadhive::bd_api_v0::client(&base).unwrap();
 
     let issue = client
         .get_issue()
@@ -130,7 +130,7 @@ async fn get_issue_decodes_rfc3339_timestamps_into_jiff() {
 #[test]
 fn the_default_timeouts_are_progenitors_fifteen_seconds() {
     assert_eq!(
-        bd_api_v0_client::DEFAULT_TIMEOUT,
+        beadhive::bd_api_v0::DEFAULT_TIMEOUT,
         std::time::Duration::from_secs(15)
     );
 }
@@ -150,9 +150,9 @@ async fn client_with_timeouts_applies_the_request_timeout() {
         let _ = released.recv();
         drop(stream);
     });
-    let client = bd_api_v0_client::client_with_timeouts(
+    let client = beadhive::bd_api_v0::client_with_timeouts(
         &base,
-        bd_api_v0_client::DEFAULT_TIMEOUT,
+        beadhive::bd_api_v0::DEFAULT_TIMEOUT,
         std::time::Duration::from_millis(100),
     )
     .unwrap();
@@ -162,7 +162,7 @@ async fn client_with_timeouts_applies_the_request_timeout() {
     drop(release);
     server.join().unwrap();
     match result {
-        Err(bd_api_v0_client::Error::CommunicationError(error)) => assert!(error.is_timeout()),
+        Err(beadhive::bd_api_v0::Error::CommunicationError(error)) => assert!(error.is_timeout()),
         other => panic!("expected a timeout, got {other:?}"),
     }
 }

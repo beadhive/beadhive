@@ -331,7 +331,7 @@ impl World {
             "bd_executable": "/opt/bd/bd",
             "bd_version": "1.3.4",
             "pid": pid,
-            "process_start": bd_api_v0_client::discovery::process_start_token(pid),
+            "process_start": beadhive::bd_api_v0::discovery::process_start_token(pid),
             "supervisor": "host-daemon",
             "supervisor_pid": null,
             "started_at": "2026-12-14T00:00:00+00:00",

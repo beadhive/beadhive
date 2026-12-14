@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::session::{
+use crate::bd_api_v0::session::{
     Endpoint, ExpectedContext, Session, SessionError, DEFAULT_READ_TIMEOUT, DEFAULT_WRITE_TIMEOUT,
 };
 
@@ -205,8 +205,9 @@ impl EndpointRecord {
 
 /// The Linux PID-reuse fence for `pid`: `linux:<starttime>` from `/proc/<pid>/stat`, the
 /// value the Python `process_start_token` records on Linux, or `unavailable` where there
-/// is no `/proc` entry to read. (On macOS Python records `ps:<lstart>`; this crate spawns
-/// nothing but `bd` and `git`, so it does not compute that form: see [`process_alive`].)
+/// is no `/proc` entry to read. (On macOS Python records `ps:<lstart>`; this module
+/// spawns nothing but `bd` and `git`, so it does not compute that form: see
+/// [`process_alive`].)
 #[must_use]
 pub fn process_start_token(pid: i64) -> String {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))

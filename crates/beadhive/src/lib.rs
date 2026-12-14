@@ -59,6 +59,7 @@ include!(concat!(env!("OUT_DIR"), "/static_share.rs"));
 
 #[cfg(feature = "uv-download")]
 mod acquire;
+pub mod bd_api_v0;
 pub mod catalog;
 mod guard;
 mod home;

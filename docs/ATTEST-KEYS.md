@@ -222,7 +222,7 @@ runs `rust-fmt-check` (the pinned nightly named by `rustfmt-nightly.toml`), `rus
 `bd-api-v0-client-check` and `rust-deny`, each sourcing `scripts/rust-env.sh`.
 `bd-api-v0-client-check` (bh-euz8ao) is the Rust analogue of `beads-client-check`'s
 `regenerate.py`: it checks the pinned `/v0` spec's sha256, regenerates
-`crates/bd-api-v0-client/src/generated.rs` in memory with progenitor and fails on any byte of
+`crates/beadhive/src/bd_api_v0/generated.rs` in memory with progenitor and fails on any byte of
 difference; `just bd-api-v0-client-regen` rewrites it. That helper finds cargo on `PATH` or in
 rustup's proxy directory and cargo-deny on `PATH` or through `mise which`, and wires sccache
 lazily: `CARGO_INCREMENTAL=0` only when a wrapper resolves, otherwise it stays unset.

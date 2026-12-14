@@ -1,6 +1,6 @@
 //! The API route of the native bd reads (bh-avrqlz): `show`, `list`, `search` and
 //! `comments` answered over the hive's supervised `bd serve` (the bd /v0 HTTP API,
-//! through `bd-api-v0-client`) instead of a spawned `bd`, when the hive's
+//! through `crate::bd_api_v0`) instead of a spawned `bd`, when the hive's
 //! `work.beads.route` selects the API, its service answers, and the read has a shape
 //! whose `bd --json` text the API reproduces byte for byte. Everything else is the `bd`
 //! route, exactly as before.
@@ -12,7 +12,7 @@
 //! escapes included), never decoded and re-encoded. Measured against bd 1.3.4 and 1.4.0
 //! on fresh stores with gate, wisp, template and infrastructure rows and `list.limit`
 //! set (the test-bd lane's opt-in `zz_bd_and_the_api_print_the_same_routed_reads`, in
-//! `crates/bd-api-v0-client/tests/real_service.rs`), for these shapes only
+//! `crates/beadhive/tests/bd_api_v0_real_service.rs`), for these shapes only
 //! ([`servable`]):
 //!
 //! | `bd` argv | API request | `bd --json` text |
@@ -37,7 +37,7 @@
 //! read, or an id that is not `<prefix>-<hash>` keeps the `bd` route, decided before
 //! anything is sent.
 //!
-//! **Routes** (`bd_api_v0_client::route`):
+//! **Routes** (`crate::bd_api_v0::route`):
 //!
 //! - `cli`: the `bd` route; no session is opened.
 //! - `api` (also the default when no route is set) / `api+cli-fallback`: the hive's
@@ -66,14 +66,14 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use bd_api_v0_client::discovery::HiveService;
-use bd_api_v0_client::route::Route;
-use bd_api_v0_client::session::{Session, SessionError};
-use bd_api_v0_client::{ByteStream, Client, ClientInfo, Error, ResponseValue};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::work_read::Hive;
+use crate::bd_api_v0::discovery::HiveService;
+use crate::bd_api_v0::route::Route;
+use crate::bd_api_v0::session::{Session, SessionError};
+use crate::bd_api_v0::{ByteStream, Client, ClientInfo, Error, ResponseValue};
 use crate::native::config::{HostConfig, Refusal};
 use crate::native::Env;
 
