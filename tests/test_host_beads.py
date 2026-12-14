@@ -14,6 +14,7 @@ import os
 import shutil
 import signal
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -429,6 +430,40 @@ def test_supervision_loop_retries_after_intent_directory_io_failure(tmp_path, mo
     assert "Cannot reconcile Beads supervision intents" in caplog.text
 
 
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        # A zombie still answers kill(0); it is dead for our purposes.
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def _reap_own_child(pid_file: Path) -> None:
+    """Kill, by pid, only the stand-in child this test spawned behind bwrap; assert it is gone.
+
+    The bwrap wrapper does not forward SIGTERM, so the supervisor stopping its own pid leaves
+    the real child serving as an orphan; the child records its pid for exactly this reaping.
+    """
+    if not pid_file.exists() or not pid_file.read_text().strip():
+        return
+    pid = int(pid_file.read_text())
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 5
+    while _pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if _pid_alive(pid):
+        os.kill(pid, signal.SIGKILL)
+        time.sleep(0.1)
+    assert not _pid_alive(pid), f"stand-in child {pid} left running"
+
+
 def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(
     tmp_path, stand_in_bd, monkeypatch
 ):
@@ -445,9 +480,11 @@ def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(
     gate.parent.mkdir()
     gate.touch()
     child = tmp_path / "real-bd"
+    child_pid_file = runtime / "child.pid"
     child.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
+        f"open({str(child_pid_file)!r}, 'w').write(str(os.getpid()))\n"
         "assert os.getcwd() == sys.argv[sys.argv.index('-C') + 1]\n"
         "gate_path = os.path.join(os.environ['BEADS_SHARED_SERVER_DIR'], 'dolt.gate.lock')\n"
         "with open(gate_path, 'a') as gate: gate.write('acquired\\n')\n"
@@ -480,6 +517,7 @@ def test_supervised_child_uses_repo_cwd_and_external_gate_write_boundary(
         assert not (main / "forbidden-write").exists()
     finally:
         supervision.shutdown()
+        _reap_own_child(child_pid_file)
 
 
 def test_daemon_component_shuts_supervisors_down_on_drain(tmp_path, stand_in_bd):
