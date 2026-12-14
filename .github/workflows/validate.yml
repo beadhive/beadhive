@@ -36,6 +36,10 @@ env:
   # the suite's own uv users breaks them. The runner script strips CI/GITHUB_ACTIONS from the key's
   # environment, so this explicit switch is what reaches admission; BH_ passes the fence.
   BH_VALIDATION_UV_RECLAIM: "0"
+  # The keys the runner runs WITHOUT its own fence (no fenced leg; trust ADR section 7); every
+  # other key runs whole inside the runner's fence, which writes the fence proof (bh-08gx1e).
+  # validate-dispatch.yml holds the same list; tests/test_validate_runner.py pins both.
+  FENCE_NOT_APPLICABLE_KEYS: "architecture-contracts docs rust unit"
 
 jobs:
   plan:
@@ -146,8 +150,9 @@ jobs:
           INDEX: ${{ matrix.index }}
           COUNT: ${{ matrix.count }}
         run: |
-          python3 scripts/validate_runner.py run --key "$KEY" --index "$INDEX" --count "$COUNT" \
-            --out "$RUNNER_TEMP/bh-validate/run" --github-output "$GITHUB_OUTPUT"
+          python3 -I scripts/validate_runner.py run --key "$KEY" --index "$INDEX" --count "$COUNT" \
+            --out "$RUNNER_TEMP/bh-validate/run" --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" \
+            --github-output "$GITHUB_OUTPUT"
       - name: write the verdict (the contract CLI, with the MEASURED tree and sha)
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         env:
@@ -165,7 +170,8 @@ jobs:
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
             --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict"
             --v2 --producer-backend gh-actions --key-log "$work/run/key.log"
-            --fence-proof "$work/run/fence-proof.json")
+            --fence-proof "$work/run/fence-proof.json"
+            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS")
           if [ -n "$RC" ]; then
             args+=(--exit-code "$RC" --wall-seconds "$WALL")
           else
@@ -179,8 +185,10 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/bh-validate"
           mkdir -p "$work/junit"
-          cp -p "$work"/reports/pytest-*.xml "$work/junit/" 2>/dev/null || true
-          cp -p "$work"/run/junit-keys.txt.gz "$work"/run/key.log "$work/junit/" 2>/dev/null || true
+          # Regular files only (bh-08gx1e): cp would follow a symlink planted in the drop zone.
+          for f in "$work"/reports/pytest-*.xml "$work"/run/junit-keys.txt.gz "$work"/run/key.log; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then cp -p -- "$f" "$work/junit/"; fi
+          done
           # The signed-shape verdict rides in the junit artifact (the backend ignores extras).
           cp -p "$work"/verdict/verdict-v2-*.json "$work/junit/" 2>/dev/null || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

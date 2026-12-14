@@ -24,13 +24,26 @@
 #   only job with `id-token: write` and `attestations: write`; every other job is read-only.
 #
 # Dispatch inputs reach scripts through env:, never through ${{ }} inside run:.  Every action is
-# pinned by commit sha.  No cache step of any kind.  Fenced legs write a fence proof
-# (docs, unit, architecture-contracts and rust have none and say `not-applicable`); a missing
-# proof for any other key says `unfenced` (trust ADR section 7: advisory).  A shard job runs candidate code
-# with the job's runtime token (bh-qpxui E10 row 2): it can forge its own verdict, which is why
-# the attest job re-derives the candidate, the command, the JUnit digest, the workflow identity
-# and the validator itself.  This workflow cannot run for real until it is on the default branch
-# (bh-dv4eo E7); GH1 (docs/runbooks/gh1-validate-dispatch.md) is its entry criterion.
+# pinned by commit sha.  No cache step of any kind.
+#
+# The fence proof is the VALIDATOR's, never the candidate's (bh-08gx1e; trust ADR section 7,
+# amendment F1).  The runner from tooling/ runs every command of a key from the candidate's tree
+# -- its `just --dry-run` included -- inside tooling's own fence (tooling/scripts/isolation.py and
+# isolation-profiles.toml, both in the validator path set), which runs the four checks inside the
+# same fence first and writes them to $RUNNER_TEMP/bh-validate/fence/, a path the fenced
+# candidate cannot see; the verdict step reads it from there.  The candidate's environment
+# never names a proof (BH_FENCE_PROOF is removed), and its own scripts/isolate fences its legs
+# inside the validator's without being asked for a proof.  The setup action runs the
+# candidate's `uv sync` (its build hooks are candidate code) in tooling's containment too, so no
+# candidate code runs on the bare runner of a fenced key before the proof is written.
+# FENCE_NOT_APPLICABLE_KEYS below is the validator's list of keys it runs unfenced: they say
+# `not-applicable` whatever their proof says, the verdict and attest steps cap them, and every
+# other key's `not-applicable` is `unfenced` (trust ADR section 7: advisory).  A shard job runs
+# candidate code with the job's runtime token (bh-qpxui E10 row 2): it can forge its own
+# verdict, which is why the attest job re-derives the candidate, the command, the JUnit digest,
+# the workflow identity and the validator itself.  This workflow cannot run for real until it is
+# on the default branch (bh-dv4eo E7); GH1 (docs/runbooks/gh1-validate-dispatch.md) is its entry
+# criterion.
 name: validate-dispatch
 run-name: bh-validate ${{ inputs.corr }}
 
@@ -88,6 +101,10 @@ env:
   # Never reclaim the uv cache on a runner (bh-55z75u.3), as validate.yml; the setup action also
   # sets it. The runner script strips CI/GITHUB_ACTIONS from the key's environment.
   BH_VALIDATION_UV_RECLAIM: "0"
+  # The keys the validator runs WITHOUT its fence (they have no fenced leg; trust ADR section 7):
+  # the runner, the verdict writer and the attestation writer read this one list, never the
+  # candidate's recipes.  tests/test_validate_runner.py pins it to this repo's justfile.
+  FENCE_NOT_APPLICABLE_KEYS: "architecture-contracts docs rust unit"
 
 jobs:
   plan:
@@ -191,9 +208,12 @@ jobs:
           INDEX: ${{ matrix.index }}
           COUNT: ${{ matrix.count }}
         run: |
-          python3 "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" run --key "$KEY" \
+          # The validator's fence wraps the key and writes the proof under fence/, never in the
+          # candidate's reach (bh-08gx1e).
+          python3 -I "$GITHUB_WORKSPACE/tooling/scripts/validate_runner.py" run --key "$KEY" \
             --index "$INDEX" --count "$COUNT" --out "$RUNNER_TEMP/bh-validate/run" \
-            --github-output "$GITHUB_OUTPUT"
+            --proof "$RUNNER_TEMP/bh-validate/fence/fence-proof.json" \
+            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" --github-output "$GITHUB_OUTPUT"
       - name: write the verdicts (the validator's CLI, with the MEASURED tree and sha)
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         env:
@@ -212,7 +232,8 @@ jobs:
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
             --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict"
             --backend "$BACKEND" --v2 --producer-backend "$BACKEND" --key-log "$work/run/key.log"
-            --fence-proof "$work/run/fence-proof.json")
+            --fence-proof "$work/fence/fence-proof.json"
+            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS")
           if [ -n "$RC" ]; then
             args+=(--exit-code "$RC" --wall-seconds "$WALL")
           else
@@ -227,8 +248,11 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/bh-validate"
           mkdir -p "$work/junit"
-          cp -p "$work"/reports/pytest-*.xml "$work/junit/" 2>/dev/null || true
-          cp -p "$work"/run/junit-keys.txt.gz "$work"/run/key.log "$work/junit/" 2>/dev/null || true
+          # Regular files only (bh-08gx1e): the report drop zone is writable inside the fence,
+          # and cp would follow a symlink the candidate planted there to any file on the runner.
+          for f in "$work"/reports/pytest-*.xml "$work"/run/junit-keys.txt.gz "$work"/run/key.log; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then cp -p -- "$f" "$work/junit/"; fi
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         with:
@@ -419,7 +443,7 @@ jobs:
             -m beadhive.bootstrap.remote_attestation_writer attestation \
             --request "$work/request.json" --artifacts "$work/artifacts" --repo tooling \
             --commit "$COMMIT" --wrapper "$WRAPPER" --corr "$CORR" --backend "$BACKEND" \
-            --out "$work/attestation"
+            --not-applicable-keys "$FENCE_NOT_APPLICABLE_KEYS" --out "$work/attestation"
       - name: sign the key attestations (Sigstore keyless, this job's OIDC token), only on request
         id: sign
         if: ${{ inputs.sign }}

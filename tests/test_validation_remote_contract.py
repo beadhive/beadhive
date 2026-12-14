@@ -665,7 +665,8 @@ signed_only = {
             "unfenced",
         ),
         ({**_FULL_PROOF, "mechanism": None}, None, "unfenced"),
-        ({"state": "not-applicable", "mechanism": None, "checks": {}}, None, "not-applicable"),
+        # A proof cannot make a key not-applicable: only the validator's list can (bh-08gx1e).
+        ({"state": "not-applicable", "mechanism": None, "checks": {}}, None, "unfenced"),
         ("garbage", None, "unfenced"),
     ],
     ids=[
@@ -684,6 +685,28 @@ def test_the_v2_fence_is_asserted_from_the_checks_and_fails_closed(
 ):
     _, v2, _ = _v2_run(tmp_path, capsys, monkeypatch, proof=proof, log=log)
     assert json.loads(v2.read_text())["fence"]["state"] == state
+
+
+@pytest.mark.parametrize("listed", ["stateful", "docs,stateful", "docs stateful unit"])
+def test_a_key_the_validator_lists_is_not_applicable_whatever_its_proof_says(
+    tmp_path, capsys, monkeypatch, listed
+):
+    """bh-08gx1e: on a key the validator runs unfenced, the candidate ran on the bare runner and
+    could have written any proof; the validator's list, not the proof, decides."""
+    extra = ("--not-applicable-keys", listed)
+    _, v2, _ = _v2_run(tmp_path, capsys, monkeypatch, *extra, proof=_FULL_PROOF)
+    fence = json.loads(v2.read_text())["fence"]
+    assert fence == {
+        "state": "not-applicable",
+        "mechanism": None,
+        "checks": dict.fromkeys(signed.FENCE_CHECKS),
+    }
+
+
+def test_a_key_the_validator_does_not_list_keeps_its_proven_fence(tmp_path, capsys, monkeypatch):
+    extra = ("--not-applicable-keys", "docs unit")
+    _, v2, _ = _v2_run(tmp_path, capsys, monkeypatch, *extra, proof=_FULL_PROOF)
+    assert json.loads(v2.read_text())["fence"]["state"] == "fenced"
 
 
 def test_v2_is_not_written_without_the_flag_and_an_error_shard_still_parses(

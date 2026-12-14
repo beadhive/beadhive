@@ -614,6 +614,110 @@ right.
   verdicts included: a signed record that a run was unfenced is useful evidence. Acceptance is
   the verifier's.
 
+#### Amendment F1 (proposed 2026-12-14): the validator, not the candidate tree, writes the fence proof
+
+**Date:** 2026-12-14 · **Status: Proposed.** Acceptance is the operator's; an `Accepted:` line
+goes here when the operator accepts it. · **Bead:** `bh-08gx1e` (raised by the `bh-2f0ww3`
+dispatcher) · **Amends:** this section (who writes the proof and where) and, by its last
+bullet, the validator path set of section 4.
+
+**Why.** Until this amendment the proof was written by the candidate checkout's own isolation
+port (`bh-5s1ozj`) and relayed through the verdict. Candidate code could therefore claim
+`fenced` with four passing checks without being fenced, in three ways: by changing its own
+`scripts/isolation.py`; by writing the `BH_FENCE_PROOF` file from any recipe line that ran
+outside the front door; or by dropping the front door from a recipe so that the key read as
+`not-applicable`.
+
+**Decision (proposed).**
+
+- **Who writes it: the validator.** The runner from the validator's checkout
+  (`tooling/scripts/validate_runner.py` in `validate-dispatch.yml`) runs every command of a key
+  from the candidate's tree inside its own bubblewrap fence. That includes the recipe's
+  `just --dry-run`, whose backticks are candidate code. The fence is built from the validator's
+  copies of `scripts/isolation.py` and `scripts/isolation-profiles.toml` (the `gate` profile),
+  never the candidate's. It selects `bwrap` explicitly and never falls back to an unfenced run:
+  without bwrap it exits 125 and the key does not run. The four checks run inside a fence built
+  from the same arguments, and the result is recorded before the command starts. The
+  candidate's own `scripts/isolate` still fences its legs, nested inside the validator's fence,
+  but its proof is never requested.
+- **Where: outside anything the candidate can write.** The proof goes to
+  `$RUNNER_TEMP/bh-validate/fence/fence-proof.json`, which the fence's tmpfs `$HOME` hides and
+  no bind exposes. The port refuses to start a fence whose proof path lies inside one of its
+  writable binds (the checkout, the scratch root, the uv cache, the report directory), because
+  a proof the command could rewrite after the checks proves nothing. The verdict step reads the
+  proof from that path.
+- **The candidate is never told.** `BH_FENCE_PROOF` is removed from the key's environment, and
+  no variable holds the proof path. This holds in fenced legs and in `not-applicable` legs.
+- **`not-applicable` is the validator's list, not the candidate's recipe.**
+  `FENCE_NOT_APPLICABLE_KEYS` in the workflow (`architecture-contracts docs rust unit`) names
+  the keys the validator runs without its fence. A test pins that list to the keys whose recipes
+  have no fenced leg. Those keys are `not-applicable` whatever their job writes: the verdict
+  writer and the attestation writer both cap them (`remote_attestation.fence_for_key`). For any
+  other key, a shard that says `not-applicable` counts as `unfenced`.
+- **No candidate code on the bare runner of a fenced key before the proof.** The setup action
+  brings the fence up first. It then runs the candidate's `uv sync`, whose build hooks are
+  candidate code, inside the validator's containment: the same fence with the host network kept
+  for the downloads, so a proof could never call it fenced. Both the fence and the containment
+  hide the container-runtime sockets, because a process that reaches one controls the host.
+  Neither runs the cache-locality helper, which would run the checkout's Python outside the
+  fence.
+- **No host socket under `/run` reaches into the fence.** A read-only `/` still lets a fenced
+  process `connect()` to every host unix socket, and the independent forgery review of this
+  amendment found the forgery that follows: through the host user's session bus
+  (`/run/user/<uid>/bus`), `systemd-run --user` ran a command OUTSIDE the fence, as the host
+  user, that rewrote the validator's proof after the checks had passed. The validator's fence
+  and its containment therefore lay a tmpfs over `/run` (and so `/var/run`), which hides the
+  user's session bus and systemd manager, the system bus, the ssh and gpg agents and the
+  container runtimes at once. Only the resolver file that `/etc/resolv.conf` points into is
+  re-bound, read-only, so the containment's `uv sync` keeps DNS. The fence also starts a new
+  session, so the command cannot push input into a terminal. A live test pins that no socket of
+  the host user's runtime directory, nor the system bus, is visible inside the fence, and that
+  the `systemd-run --user` escape writes nothing.
+- **The staged JUnit artifact holds regular files only.** The report drop zone is writable
+  inside the fence, and the staging step's `cp` would follow a symlink planted there to any
+  file on the runner. Symlinks are skipped.
+- **The validator path set (section 4) gains `scripts/isolation.py` and
+  `scripts/isolation-profiles.toml`.** `scripts/isolate` and `scripts/hermetic.sh` are not
+  added, because the validator never runs them. The validator digest therefore changes, and the
+  new one is recorded on `bh-08gx1e` per `docs/runbooks/validator-digest-allow-list.md`.
+  Allow-listing it is the operator's step.
+
+**Accept mode stays blocked.** Until a follow-up closes the artifact-squatting residual
+below, no fenced remote verdict may be accepted: F1 makes the proof the validator's, but the
+attestation still relays verdict artifacts that a non-fenced job of the same run can have
+uploaded first. Moving `mode` to `accept` for any key is gated on that follow-up, whatever this
+amendment's status.
+
+**Residuals (stated, not closed by F1).**
+
+- **Artifact squatting by the run's non-fenced jobs (blocks accept mode).** The shard jobs of
+  `not-applicable` keys, the rust key's toolchain step and the collect jobs still run candidate code
+  on the bare runner, holding the job's runtime token. That code can upload a fake verdict under a
+  fenced key's artifact name before the real shard does (the squatting of Option B; `bh-qpxui` E10
+  row 2). F1 closes the path through the proof but not that one. Closing it needs either every job's
+  candidate code inside a validator containment with no route to the token, or verdict artifacts
+  bound to the job that wrote them. Until then, a `fenced` attestation is only as strong as the
+  weakest job of its run, and accept mode stays blocked (above).
+- **Host sockets: the `/run` class is closed, two narrower ones remain.** The user-bus forgery
+  the review found, and every other host socket under `/run`, is closed by the fence's private
+  `/run` (above). Two cases stay outside it. A host unix socket kept elsewhere is visible
+  through the read-only `/` (for example a Nix daemon's `/nix/var/nix/daemon-socket`; a hosted
+  runner has none, and the masks cover the container runtimes wherever they live). And the
+  download containment keeps the host network namespace, so during the setup's `uv sync` the
+  host's abstract unix sockets (an X server's `@/tmp/.X11-unix/*`, for example) stay reachable;
+  the closed fence the key runs in has its own network namespace and reaches none.
+- **Escapes from the fence itself** (a kernel or bubblewrap bug) are outside the four checks.
+- **Keys that need the network in an unfenced line.** `root-composition`'s release smoke
+  (`uv build`, `uv run --with`) resolves packages from the index. Inside the validator's closed
+  fence it is expected to fail remotely until those lines run offline. The key is already off
+  `accept_keys`.
+- **Nesting on a hosted runner.** The candidate's bubblewrap legs now start inside the
+  validator's fence. A GH1 rerun after this amendment lands confirms that nesting on
+  `ubuntu-24.04`.
+- **Phase 1 (`validate.yml`)** runs the same runner from the candidate's own tree, so there the
+  "validator" is the candidate. That is unchanged: a `candidate-ref` dispatch is never an
+  attestation (section 4).
+
 ### 8. Opt-in configuration and staging
 
 Every switch is off by default. The trust configuration is fleet-level and operator-approved,

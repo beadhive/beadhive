@@ -194,9 +194,20 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
 
 ## Residuals to carry
 
-- A shard reports `fenced` only from the isolation port's fence proof. A missing or weaker proof
-  is `unfenced`, and an unfenced or mixed attestation is advisory under section 7 however it
-  verifies.
+- A shard reports `fenced` only from the validator's fence proof: the runner from `tooling/`
+  runs the key in its own fence and writes the proof outside the candidate's reach (bh-08gx1e).
+  A missing or weaker proof is `unfenced`, and an unfenced or mixed attestation is advisory
+  under section 7 however it verifies. The validator's fence nests the candidate's own
+  bubblewrap legs inside it; rerun GH1 after bh-08gx1e lands to confirm that nesting on a
+  hosted runner.
+- The validator's fence lays a tmpfs over `/run`, so no host socket under it is reachable from a
+  key (bh-08gx1e: through the runner user's session bus, `systemd-run --user` ran a command
+  outside the fence that rewrote the proof). On the GH1 rerun, probe from inside a fenced key
+  that `/run/user/1001/bus` (the hosted runner user's bus), `/run/user/1001/systemd/private` and
+  `/run/dbus/system_bus_socket` are absent, and from the runner itself whether the bus exists at
+  all. Record both on the bead: the live test
+  (`tests/test_validator_fence.py::test_the_validator_fence_cannot_reach_the_host_users_runtime_sockets`)
+  skips where the host has no such socket, which includes a key running inside the fence.
 - Candidate code in a shard job holds that job's runtime token, so it can forge its own shard
   verdict or upload artifacts. The attest job re-derives the candidate, the command, the merged
   JUnit digest, the workflow identity and the validator itself, and it refuses any shard that

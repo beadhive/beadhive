@@ -1007,3 +1007,102 @@ def test_the_front_door_hands_the_proof_path_to_the_adapter_never_to_the_command
     seen.clear()
     isolation.main(["--profile", "gate", "--", "true"], checkout=str(tmp_path), env={})
     assert seen[0].proof == ""
+
+
+# ---- the remote validator's own fence (bh-08gx1e) ---------------------------------------------
+
+
+def _validator_plan(host, **fields):
+    spec = IsolationSpec(("uv", "sync"), "/repo", GATE, {"HOME": "/home/u"}, **fields)
+    return BwrapRunner("/usr/bin/bwrap", host=host).plan(spec, SCRATCH), spec
+
+
+def test_the_validator_fence_never_runs_the_checkouts_cache_locality_helper():
+    host = FakeHost(dirs={"/home/u/.cache/uv"}, cache=["/c", "hardlink"])
+    plan, _ = _validator_plan(host, cache_locality=False)
+    assert host.cache_calls == []  # it would run the checkout's Python outside the fence
+    assert list(plan.args[-3:]) == ["--bind", "/home/u/.cache/uv", "/home/u/.cache/uv"]
+
+
+def test_the_validator_fence_hides_the_container_sockets_that_exist_last():
+    host = FakeHost(files={"/run/docker.sock", "/var/link/docker.sock"})
+    host.realpath = lambda path: path.replace("/var/link/", "/run/")  # /var/run -> /run
+    masked = ("/run/docker.sock", "/var/link/docker.sock", "/run/podman/podman.sock")
+    plan, _ = _validator_plan(host, masked=masked)
+    assert list(plan.args[len(BASE) :]) == ["--ro-bind", "/dev/null", "/run/docker.sock"]
+
+
+def test_a_download_containment_keeps_the_host_network_and_nothing_else():
+    plan, _ = _validator_plan(FakeHost(), share_network=True)
+    assert list(plan.args) == [*BASE, "--share-net"]
+    assert list(_validator_plan(FakeHost())[0].args) == BASE  # the default stays closed
+
+
+@pytest.mark.parametrize(
+    "proof,exposed",
+    [
+        ("/repo/fence-proof.json", "/repo"),  # the checkout under test
+        (f"{SCRATCH}/p.json", SCRATCH),  # the scratch root
+        ("/home/u/.cache/uv/p.json", "/home/u/.cache/uv"),  # the uv cache
+        ("/reports/p.json", "/reports"),  # the report drop zone
+        ("/runner/fence/p.json", ""),  # outside every writable bind
+        ("/repository/p.json", ""),  # a sibling that only shares a prefix
+    ],
+)
+def test_a_proof_the_fenced_command_could_rewrite_is_found(proof, exposed):
+    host = FakeHost(dirs={"/home/u/.cache/uv", "/reports"})
+    spec = IsolationSpec(
+        ("true",), "/repo", GATE, {"HOME": "/home/u", "BH_TEST_REPORT_DIR": "/reports"}, "", proof
+    )
+    runner = BwrapRunner("/usr/bin/bwrap", host=host)
+    assert runner.writable_proof_bind(spec, runner.plan(spec, SCRATCH)) == exposed
+
+
+def _private_host(resolver="/run/systemd/resolve/stub-resolv.conf", files=()):
+    host = FakeHost(files={resolver, *files})
+    host.realpath = lambda path: resolver if path == "/etc/resolv.conf" else path
+    return host
+
+
+def test_the_validator_fence_hides_host_run_and_keeps_only_the_resolver_file():
+    """A read-only ``/`` still lets the fence ``connect()`` to the host user's session bus
+    (``systemd-run --user`` then runs a command outside it): a tmpfs ``/run`` hides every host
+    socket there, ahead of every bind, and only the resolver file comes back, read-only."""
+    plan, _ = _validator_plan(_private_host(), private_run=True)
+    tmpfs_tmp = BASE.index("/tmp") + 1
+    resolver = "/run/systemd/resolve/stub-resolv.conf"
+    private = ["--tmpfs", "/run", "--ro-bind", resolver, resolver]
+    assert list(plan.args) == [*BASE[:tmpfs_tmp], *private, *BASE[tmpfs_tmp:]]
+
+
+@pytest.mark.parametrize(
+    "resolver", ["/etc/resolv.conf.real", "/run/resolvconf/missing.conf"], ids=["outside", "gone"]
+)
+def test_a_resolver_outside_run_or_missing_is_never_rebound(resolver):
+    host = _private_host(resolver)
+    if resolver.startswith("/run/"):
+        host.files.clear()
+    plan, _ = _validator_plan(host, private_run=True)
+    tmpfs_tmp = BASE.index("/tmp") + 1
+    assert list(plan.args) == [*BASE[:tmpfs_tmp], "--tmpfs", "/run", *BASE[tmpfs_tmp:]]
+
+
+def test_masks_under_a_private_run_are_dropped_and_the_rest_kept():
+    host = _private_host(files={"/run/docker.sock", "/srv/docker.sock"})
+    plan, _ = _validator_plan(
+        host, private_run=True, masked=("/run/docker.sock", "/srv/docker.sock")
+    )
+    assert list(plan.args[-3:]) == ["--ro-bind", "/dev/null", "/srv/docker.sock"]
+    assert plan.args.count("/dev/null") == 1
+
+
+def test_a_new_session_detaches_the_validator_fence_from_the_terminal():
+    plan, _ = _validator_plan(FakeHost(), new_session=True)
+    after = BASE.index("--die-with-parent") + 1
+    assert list(plan.args) == [*BASE[:after], "--new-session", *BASE[after:]]
+
+
+def test_the_front_door_keeps_the_host_run_and_its_session():
+    """The front door never sets the validator's fields: a local gate run keeps its terminal."""
+    plan = _plan(host=_private_host())
+    assert "/run" not in plan.args and "--new-session" not in plan.args
