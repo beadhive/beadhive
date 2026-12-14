@@ -99,6 +99,7 @@ __all__ = [
     "DispatchedRun",
     "GhActionsBackend",
     "GhResult",
+    "DEFAULT_GH_TIMEOUT",
     "GhRunner",
     "DEFAULT_POLL_POLICY",
     "PollPolicy",
@@ -156,8 +157,15 @@ class GhRunner(Protocol):
     def __call__(self, args: Sequence[str]) -> GhResult: ...
 
 
-def run_gh(args: Sequence[str]) -> GhResult:
-    """The real runner: ``gh`` with the operator's own auth, never prompting, stdin closed."""
+#: Default for ``work.validation_remote.gh_timeout_seconds`` (bh-og176l).
+DEFAULT_GH_TIMEOUT = 120.0
+
+
+def run_gh(args: Sequence[str], timeout: float | None = DEFAULT_GH_TIMEOUT) -> GhResult:
+    """The real runner: ``gh`` with the operator's own auth, never prompting, stdin closed.
+
+    ``timeout`` (seconds; ``None`` = unbounded) bounds the call; on expiry the result is a failed
+    one (exit 124, "timed out"), which the backend surfaces as a warning and a still-pending run."""
     env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"}
     try:
         done = subprocess.run(
@@ -167,7 +175,11 @@ def run_gh(args: Sequence[str]) -> GhResult:
             capture_output=True,
             text=True,
             check=False,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired:
+        verb = " ".join(args[:2])
+        return GhResult(124, "", f"gh {verb} timed out after {timeout:g}s")
     except OSError as exc:
         return GhResult(127, "", f"cannot run gh: {exc}")
     return GhResult(done.returncode, done.stdout, done.stderr)
@@ -331,6 +343,16 @@ class GhActionsBackend:
         try:
             remote_push.delete_validate_ref(
                 self.config, repo=self.repo, ref=ref.ref, remote=self.remote, runner=self.git
+            )
+        except RemotePushError as exc:
+            raise RemoteBackendError(str(exc)) from None
+
+    def prune(self) -> list[str]:
+        """Delete the remote's expired validate refs (``remote_push.prune_validate_refs``): only
+        refs under the configured validate prefix, older than ``prune_after_days``."""
+        try:
+            return remote_push.prune_validate_refs(
+                self.config, repo=self.repo, remote=self.remote, runner=self.git, clock=self.clock
             )
         except RemotePushError as exc:
             raise RemoteBackendError(str(exc)) from None

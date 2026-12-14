@@ -53,18 +53,28 @@ work:
         type: local
 ```
 
-The mapping is field for field: `keys` becomes `accepts.keys`; `repository`, `shards`,
-`max_parallel`, `ref_prefix` and `prune_after_days` carry over unchanged; `backend: gh-actions`
-becomes `type: gh-actions` and the entry name; `dispatch: candidate-ref` is the phase-1 push-triggered
-lane the old key runs. The `local` entry is required: a routed key with no entry that can take it
-refuses the gate before it runs.
+The mapping: `keys` becomes `accepts.keys`; `repository`, `shards`, `max_parallel`, `ref_prefix`
+and `prune_after_days` carry over; `backend: gh-actions` becomes `type: gh-actions` and the entry
+name; `dispatch: candidate-ref` is the phase-1 push-triggered lane the old key runs. The `local`
+entry is required: a routed key with no entry that can take it refuses the gate before it runs.
 
-With no trust entry (the default), the table behaves like the old lane: the keys run locally and
-an advisory copy goes to `gh-actions`, the gate never waits on it, and its results are stored as
-advisory records. The same request is pushed to the same validate ref (a test checks that the old
-lane and this table push the same ref and the same wrapper commit for the same candidate). What
-changes is who sends it (the router, at every routed gate, rather than once at submit) and that
-the advisory records now carry the entry's name as `backend_name`.
+Four keys of the old section have **no counterpart** in a routing entry: `prune_interval_hours`,
+`git_timeout_seconds`, `push_timeout_seconds` and `gh_timeout_seconds`. A routed entry uses fixed
+bounds, the same as those keys' defaults: 60 s for each git call, 300 s for a git push or fetch,
+and 120 s for each `gh` call. Values you set for these keys in the old section do not apply once
+routing runs. The routed path also **never prunes** old validate refs: only the old lane's submit
+does, and `prune_after_days` (the largest across the entries) only sets how long the route ledger
+keeps a request whose run never finishes. Prune them by hand (see
+[Pruning by hand](../VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions) in
+VALIDATION-PROFILES.md).
+
+With no trust entry (the default), the table sends the same advisory request as the old lane: the
+keys run locally and an advisory copy goes to `gh-actions`, the gate never waits on it, and its
+results are stored as advisory records. The same request is pushed to the same validate ref (a test
+checks that the old lane and this table push the same ref and the same wrapper commit for the same
+candidate). What changes is who sends it (the router, at every routed gate, rather than once at
+submit), that the advisory records now carry the entry's name as `backend_name`, and the fixed
+bounds and missing prune above.
 
 ## Steps
 

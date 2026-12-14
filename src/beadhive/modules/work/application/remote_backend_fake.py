@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..contracts.remote_backend import (
@@ -102,6 +104,14 @@ class FakeRemoteBackend:
     conclusion: Conclusion | None = None
     can_cancel: bool = True
     cancels: int = field(default=0, init=False)
+    #: The fake remote's refs and their tip times: every submit adds its validate ref; a test
+    #: seeds others (``refs/heads/main``, ...) to prove ``prune`` never reaches outside the prefix.
+    remote_refs: dict[str, datetime] = field(default_factory=dict)
+    #: ``prune``'s age cutoff and clock (a test sets them; no real time is read).
+    prune_after: timedelta = timedelta(days=7)
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    prune_calls: int = field(default=0, init=False)
+    prune_error: str = ""
     _runs: dict[str, _FakeRun] = field(default_factory=dict, init=False, repr=False)
 
     # -- the port ---------------------------------------------------------------------------
@@ -123,7 +133,24 @@ class FakeRemoteBackend:
         )
         # A resubmit of the same request is the same ref: it restarts the run (force-push).
         self._runs[ref.ref] = _FakeRun(request=request, ref=ref)
+        self.remote_refs[ref.ref] = self.clock()
         return ref
+
+    def prune(self) -> list[str]:
+        """Delete the fake remote's expired refs under ``ref_prefix`` and nothing else (the same
+        confinement as ``remote_push.prune_validate_refs``); return them, sorted."""
+        self.prune_calls += 1
+        if self.prune_error:
+            raise RemoteBackendError(self.prune_error)
+        cutoff = self.clock() - self.prune_after
+        gone = sorted(
+            ref
+            for ref, tip in self.remote_refs.items()
+            if ref.startswith(self.ref_prefix) and tip < cutoff
+        )
+        for ref in gone:
+            del self.remote_refs[ref]
+        return gone
 
     def poll(self, ref: RunRef) -> RunStatus:
         run = self._run(ref)

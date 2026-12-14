@@ -1012,6 +1012,93 @@ class ValidationMemoryConfig(_Section):
         return _memory_size(value, name=info.field_name, allow_zero=True)
 
 
+class ValidationDiskConfig(_Section):
+    """Free-disk admission floor for validation runs (bh-0mif2a)."""
+
+    enabled: bool = Field(
+        True,
+        description="Refuse to start a run when a filesystem it writes is below its floor.",
+    )
+    floor: str = Field(
+        "10G",
+        description=(
+            "Minimum free space on each filesystem a run writes (worktree root, uv cache, "
+            "BH_HOME, TMPDIR): bytes, K/M/G/T, or a percentage of that filesystem; 0 or none "
+            "disables. Below it the run is refused, exit 2. BH_VALIDATION_DISK_FLOOR overrides "
+            "it per invocation."
+        ),
+    )
+    floors: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Per-target floor overriding `floor`; keys: worktree, uv_cache, bh_home, tmpdir."
+        ),
+    )
+    paths: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Per-target path overriding where that filesystem is measured; same keys as `floors`."
+        ),
+    )
+
+    @field_validator("floor", mode="before")
+    @classmethod
+    def _floor(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+    @field_validator("floors", "paths")
+    @classmethod
+    def _targets(cls, value, info):
+        unknown = set(value) - {"worktree", "uv_cache", "bh_home", "tmpdir"}
+        if unknown:
+            raise ValueError(
+                f"{info.field_name} has unknown target(s): {', '.join(sorted(unknown))}"
+            )
+        if info.field_name == "floors":
+            for key, size in value.items():
+                _memory_size(size, name=f"floors.{key}", allow_zero=True)
+        return value
+
+
+class ValidationUvReclaimConfig(_Section):
+    """Reclaim per-tree workspace-package builds from the uv cache (bh-kybeap)."""
+
+    enabled: bool = Field(
+        True,
+        description="Run `uv cache clean <workspace packages>` when the uv cache disk runs low.",
+    )
+    trigger_free: str = Field(
+        "30G",
+        description=(
+            "Reclaim at admission when the uv cache filesystem has less free space than this "
+            "(bytes, K/M/G/T or a percentage); 0 or none never reclaims. "
+            "BH_VALIDATION_UV_RECLAIM=0 disables it per invocation."
+        ),
+    )
+    timeout_seconds: int = Field(
+        600,
+        ge=1,
+        description="Longest to wait on uv's cache lock (uv waits politely; never --force).",
+    )
+    extra_packages: list[str] = Field(
+        default_factory=list,
+        description="Package names cleaned in addition to those derived from the uv workspace.",
+    )
+    quiesce_locks: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Lane lock files that must all be free, like the host validation slots, before a "
+            "reclaim; each is held exclusively for the clean and a held one defers it. "
+            "BH_VALIDATION_UV_RECLAIM_LOCKS adds more per invocation (os.pathsep-separated)."
+        ),
+    )
+
+    @field_validator("trigger_free", mode="before")
+    @classmethod
+    def _trigger(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+
 class ValidationBrokerBudgetConfig(_Section):
     """`work.validation_broker.budget` — the most the local engine may grant at once (bh-qrixp)."""
 
@@ -1294,6 +1381,39 @@ class RemoteValidationConfig(_Section):
         7,
         ge=1,
         description="Days a validate ref is kept before it is pruned.",
+    )
+    prune_interval_hours: int = Field(
+        24,
+        ge=1,
+        description=(
+            "Hours between the lane's automatic prune of expired validate refs (after a "
+            "successful submit push); one prune per host per interval, kept by a stamp file. "
+            "Only refs under the validate prefix are ever deleted; a failure is a warning."
+        ),
+    )
+    git_timeout_seconds: int = Field(
+        60,
+        ge=1,
+        description=(
+            "Seconds each git call of the lane (rev-parse, ls-remote, ...) may take before it is "
+            "abandoned. A timeout is a warning; the run stays pending for the next poll."
+        ),
+    )
+    push_timeout_seconds: int = Field(
+        300,
+        ge=1,
+        description=(
+            "Seconds a git push or fetch of the lane may take before it is abandoned (a "
+            "transfer needs longer than a local git call). A timeout is a warning."
+        ),
+    )
+    gh_timeout_seconds: int = Field(
+        120,
+        ge=1,
+        description=(
+            "Seconds each gh call of the lane (run list, run view, run download) may take before "
+            "it is abandoned. A timeout is a warning; the run stays pending for the next poll."
+        ),
     )
 
     @field_validator("repository")
@@ -2397,6 +2517,20 @@ class WorkConfig(_Section):
         description=(
             "Host memory policy for validation children: MemoryHigh/MemoryMax in the user "
             "systemd scope and a MemAvailable admission floor."
+        ),
+    )
+    validation_disk: ValidationDiskConfig = Field(
+        default_factory=ValidationDiskConfig,
+        description=(
+            "Host free-disk floor for validation runs: refuse to start (exit 2) when the "
+            "worktree root, uv cache, BH_HOME or TMPDIR filesystem is below it."
+        ),
+    )
+    validation_uv_reclaim: ValidationUvReclaimConfig = Field(
+        default_factory=ValidationUvReclaimConfig,
+        description=(
+            "Host reclaim of per-tree workspace-package builds from the uv cache when its "
+            "filesystem runs low (names derived from the uv workspace members)."
         ),
     )
     validation_broker: ValidationBrokerConfig = Field(

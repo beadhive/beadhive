@@ -70,6 +70,8 @@ runs:
         # managed cache on the same device as .venv, and the fenced --offline syncs would miss.
         export UV_CACHE_DIR="$HOME/.cache/uv"
         echo "UV_CACHE_DIR=$UV_CACHE_DIR" >>"$GITHUB_ENV"
+        # Never reclaim this cache from admission on a runner (bh-55z75u.3; also set by the workflow).
+        echo "BH_VALIDATION_UV_RECLAIM=0" >>"$GITHUB_ENV"
         uv sync --locked
         export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/warm-venv"
         uv sync --locked --all-packages --all-groups -q

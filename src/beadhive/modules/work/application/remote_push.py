@@ -57,7 +57,10 @@ __all__ = [
     "GitRunner",
     "RemotePushError",
     "WrapperMismatch",
+    "DEFAULT_GIT_TIMEOUT",
+    "DEFAULT_PUSH_TIMEOUT",
     "assert_validate_target",
+    "bounded_git_runner",
     "build_wrapper",
     "delete_validate_ref",
     "prune_validate_refs",
@@ -118,17 +121,27 @@ def redact(text: str) -> str:
     return _USERINFO.sub(r"\g<scheme>***@", text)
 
 
+#: Defaults for ``work.validation_remote``'s ``git_timeout_seconds`` / ``push_timeout_seconds``
+#: (bh-og176l): every git call the lane makes is bounded; a transfer (push, fetch) gets longer.
+DEFAULT_GIT_TIMEOUT = 60.0
+DEFAULT_PUSH_TIMEOUT = 300.0
+_TRANSFER_VERBS = frozenset({"push", "fetch"})
+
+
 def run_git(
     args: Sequence[str],
     *,
     cwd: Path,
     env: Mapping[str, str] | None = None,
     input: str | None = None,
+    timeout: float | None = DEFAULT_GIT_TIMEOUT,
 ) -> GitResult:
     """The real runner: ``git`` with the caller's own auth, never prompting on a terminal.
 
     No prompt can block it: the terminal prompt and Git Credential Manager's interactive mode are
-    off, and stdin is ``/dev/null`` unless ``input`` is given."""
+    off, and stdin is ``/dev/null`` unless ``input`` is given.  ``timeout`` (seconds; ``None``
+    = unbounded) bounds the call: on expiry the child is killed and the result is a failed one
+    (exit 124, "timed out"), which callers already surface as a warning."""
     merged = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", **(env or {})}
     stdin = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
     done = subprocess.run(
@@ -139,8 +152,33 @@ def run_git(
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout,
     )
     return GitResult(done.returncode, done.stdout, done.stderr)
+
+
+def bounded_git_runner(
+    git_timeout: float = DEFAULT_GIT_TIMEOUT, push_timeout: float = DEFAULT_PUSH_TIMEOUT
+) -> GitRunner:
+    """:func:`run_git` with the configured bounds: ``push_timeout`` for push and fetch (they
+    move data), ``git_timeout`` for every other call.  A timeout is a failed :class:`GitResult`
+    (exit 124), never an exception."""
+
+    def runner(
+        args: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str] | None = None,
+        input: str | None = None,
+    ) -> GitResult:
+        bound = push_timeout if args and args[0] in _TRANSFER_VERBS else git_timeout
+        try:
+            return run_git(args, cwd=cwd, env=env, input=input, timeout=bound)
+        except subprocess.TimeoutExpired:
+            verb = args[0] if args else "git"
+            return GitResult(124, "", f"git {verb} timed out after {bound:g}s")
+
+    return runner
 
 
 def _git(
