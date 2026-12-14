@@ -77,6 +77,7 @@ __all__ = [
     "owner_alive",
     "owner_verifiable",
     "producer_problem",
+    "run_binding_problem",
 ]
 
 Purpose = Literal["gate", "shadow"]
@@ -650,6 +651,19 @@ def producer_problem(entry: LedgerEntry | None, attestation: Mapping | None) -> 
     return None
 
 
+def run_binding_problem(entry: LedgerEntry, ref: RunRef) -> str | None:
+    """Why ``ref`` is not the run ``entry`` recorded, or ``None``: both must name the same run
+    id and attempt, and the ledger must have found the run."""
+    if entry.ref.run_id is None or entry.ref.run_attempt is None:
+        return "the route ledger never recorded the run"
+    if (entry.ref.run_id, entry.ref.run_attempt) != (ref.run_id, ref.run_attempt):
+        return (
+            f"the result names run {_echo(ref.run_id)} attempt {_echo(ref.run_attempt)}, not the "
+            f"route ledger's run {entry.ref.run_id} attempt {entry.ref.run_attempt}"
+        )
+    return None
+
+
 def attest_checked(
     ledger: RouteLedger,
     policy: TrustPolicy,
@@ -663,7 +677,12 @@ def attest_checked(
     """``policy.attest`` behind the producer cross-check: a mismatch (or a routed ``entry`` that
     is not the ledger's) is an identity refusal -- ``Advisory`` -- and the verifier never runs.
     Only the ``gate`` entry is consulted: attestation feeds the gate; a shadow's results go to
-    the advisory store through ``reclaim``/``ingest``, never through ``attest``."""
+    the advisory store through ``reclaim``/``ingest``, never through ``attest``.
+
+    Run binding (``bh-1f99cy``): for a signed result the ledger entry must hold the same run
+    (``run_id`` and ``run_attempt``) as ``result.ref``, so the run the seam binds the signed
+    ``workflow`` to is the one this client recorded.  The caller keeps the ledger current with
+    ``update_ref`` after its last poll, before it calls this."""
     found = ledger.find(result.ref, purpose="gate")
     problem = producer_problem(found, result.attestation)
     if (
@@ -672,6 +691,8 @@ def attest_checked(
         and (found.name, found.type) != (entry.name, entry.type)
     ):
         problem = f"the ledger routed {found.name!r}, not {entry.name!r}"
+    if problem is None and found is not None and result.attestation is not None:
+        problem = run_binding_problem(found, result.ref)
     if problem is not None:
         return Advisory(f"identity refused: {problem}")
     return policy.attest(entry, key, boundary, tree, cmd_hash, result)

@@ -20,9 +20,10 @@ router's static check, which needs a ``local`` entry at ``finish``, holds under 
 configuration.  The trust config, the section 2 acceptance table and condition 13 bound remote
 types only.
 
-:class:`AdvisoryOnly` is the implementation in force until the real policy lands (bead
-``bh-1f99cy``): ``counts`` is ``entry.type == "local"`` for every key and column, and ``attest``
-always answers ``Advisory`` -- no remote verdict counts anywhere.
+:class:`AdvisoryOnly` answers ``counts`` with ``entry.type == "local"`` for every key and column,
+and ``attest`` always with ``Advisory`` -- no remote verdict counts anywhere.  It stays the
+answer of the real policy (``application.trust_policy.ConfiguredTrustPolicy``, bead
+``bh-1f99cy``) under ``mode: off``, byte for byte.
 
 Standard library and the work domain and contracts only.
 """
@@ -56,6 +57,7 @@ __all__ = [
     "RemoteResult",
     "TrustDecision",
     "TrustPolicy",
+    "check_identity",
     "landing_boundary",
 ]
 
@@ -124,12 +126,20 @@ class RemoteResult:
     marked ``unreconciled``.  The signed shape adds the run's key ``attestation`` (the parsed
     ``remote-attestation-v1`` document) and the retained signature ``bundle`` file (trust ADR
     sections 5 and 6); both are ``None`` for an unsigned run.
+
+    ``corr`` (added by ``bh-1f99cy``, additive: default ``None``) is the correlation id the
+    client dispatched the run with (``dispatch_inputs``).  The real seam binds the signed
+    ``request.corr`` to it, so a signed result without it never counts.  The exact signed bytes
+    are the canonical text of ``attestation`` (``remote_attestation.attestation_text``, what the
+    aggregate job writes) and the merged JUnit report is ``junit-<key>.xml`` beside ``bundle``
+    in the downloaded ``attestation`` artifact (``application.trust_policy``).
     """
 
     ref: RunRef
     verdicts: tuple[RemoteVerdict, ...]
     attestation: Mapping | None = None
     bundle: Path | None = None
+    corr: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ref, RunRef):
@@ -140,13 +150,17 @@ class RemoteResult:
             raise TypeError("RemoteResult verdicts must be a tuple of RemoteVerdict")
         if self.bundle is not None and self.attestation is None:
             raise ValueError("RemoteResult has a signature bundle but no attestation")
+        if self.corr is not None and not isinstance(self.corr, str):
+            raise TypeError("RemoteResult corr must be a string")
 
     @property
     def signed(self) -> bool:
         return self.attestation is not None and self.bundle is not None
 
 
-def _check_identity(key: str, boundary: str, tree: str, cmd_hash: str) -> None:
+def check_identity(key: str, boundary: str, tree: str, cmd_hash: str) -> None:
+    """Raise ``ValueError`` unless ``key``, ``boundary``, ``tree`` and ``cmd_hash`` are the
+    shapes an :class:`Accepted` names (every seam implementation checks them first)."""
     if not is_name(key):
         raise ValueError(f"attest key is not a key name: {key!r}")
     if boundary not in COLUMNS:
@@ -179,7 +193,7 @@ class Accepted:
     def __post_init__(self) -> None:
         if self.entry.is_local:
             raise ValueError("a local entry's verdict is never an attestation of the seam")
-        _check_identity(self.key, self.boundary, self.tree, self.cmd_hash)
+        check_identity(self.key, self.boundary, self.tree, self.cmd_hash)
 
     @property
     def counts(self) -> bool:
@@ -246,5 +260,5 @@ class AdvisoryOnly:
         cmd_hash: str,
         result: RemoteResult,
     ) -> TrustDecision:
-        _check_identity(key, boundary, tree, cmd_hash)
+        check_identity(key, boundary, tree, cmd_hash)
         return Advisory(ADVISORY_ONLY_REASON)
