@@ -511,8 +511,9 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-#: bd's own dolt auto-push is an unfenced pusher (no push lock, a full remote fsck per push), so
-#: the supervised ``bd serve`` never inherits it from the host environment (bh-0j84u0).
+#: Duplicated from ``beadhive.engine.BD_AUTO_PUSH_ENV`` on purpose: this package must not import
+#: the bh core. bd's own dolt auto-push is an unfenced pusher (no push lock, a full remote fsck
+#: per push), so the supervised ``bd serve`` never inherits it from the host (bh-0j84u0).
 AUTO_PUSH_ENV = "BD_DOLT_AUTO_PUSH"
 
 
