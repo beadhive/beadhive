@@ -929,6 +929,9 @@ def test_retire_flushes_before_releasing_and_skips_the_flushed_hive_after(monkey
 
 
 needs_just = pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
+#: Running a recipe of the checkout's justfile counts as a whole-checkout read for the
+#: data-read guard (docs/TEST_PROCESS_POLICY.md), so these tests declare ``**``.
+runs_just_recipe = pytest.mark.reads_repo(paths=["**"])
 
 
 def _stub_bh(tmp_path: Path, *, has_flush: bool, flush_exit: int) -> Path:
@@ -963,6 +966,7 @@ def _just(bh: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 @needs_just
+@runs_just_recipe
 def test_just_flush_recipe_waits_and_stops_on_a_failed_flush(tmp_path):
     ok = _just(_stub_bh(tmp_path, has_flush=True, flush_exit=0), "_flush-bead-state")
     assert ok.returncode == 0, ok.stderr
@@ -972,6 +976,7 @@ def test_just_flush_recipe_waits_and_stops_on_a_failed_flush(tmp_path):
 
 
 @needs_just
+@runs_just_recipe
 def test_just_flush_recipe_on_an_older_bh_warns_and_does_not_block(tmp_path):
     res = _just(_stub_bh(tmp_path, has_flush=False, flush_exit=1), "_flush-bead-state")
     assert res.returncode == 0, res.stderr
