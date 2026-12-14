@@ -64,8 +64,10 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
 
    ```sh
    C="$(git rev-parse HEAD)"; BEAD=bh-6l46wa
-   uv run python scripts/gh1_push_wrapper.py --repository beadhive/beadhive \
-     --bead "$BEAD" --commit "$C" --key docs
+   OUT="$(uv run python scripts/gh1_push_wrapper.py --repository beadhive/beadhive \
+     --bead "$BEAD" --commit "$C" --key docs)" || exit 1
+   printf '%s\n' "$OUT"
+   W="$(printf '%s' "$OUT" | jq -r .head_sha)"
    ```
 
    To rehearse without GitHub, add `--remote /path/to/bare.git`.
@@ -121,14 +123,13 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    bh config set --scope fleet work.validation_trust.gh-actions.pins.trusted_root_sha256 "$PIN"
    ```
 
-   Download the run's artifacts, then verify with the production verifier. The first run, with
+   Verify the artifacts from step 4 with the production verifier. The first run, with
    `validator_digests` still empty, passes every earlier check and then refuses with
    `validator-digest-unknown`; that refusal is expected (step 6 and the
    [allow-list runbook](validator-digest-allow-list.md) add the digest, and a second run must say
    `verified`):
 
    ```sh
-   gh run download "$RUN_ID" -R beadhive/beadhive -n attestation -D gh1/
    TREE="$(git rev-parse "$C^{tree}")"
    CMD_HASH="$(jq -r .cmd_hash gh1/attestation-docs.json)"
    uv run python scripts/gh1_verify.py --entry gh-actions \
@@ -156,7 +157,8 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    attestation's `validator.digest`:
 
    ```sh
-   uv run python -c "from beadhive.modules.work.application.validator_digest import validator_digest; print(validator_digest('$WORKFLOW_SHA', workflow='.github/workflows/validate-dispatch.yml').digest)"
+   WF_SHA="$(jq -r .workflow.sha gh1/attestation-docs.json)"
+   uv run python -c "from beadhive.modules.work.application.validator_digest import validator_digest; print(validator_digest('$WF_SHA', workflow='.github/workflows/validate-dispatch.yml').digest)"
    ```
 
    Then add the digest it printed to the allow-list

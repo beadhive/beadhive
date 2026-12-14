@@ -83,3 +83,11 @@ def test_an_unknown_commit_pushes_nothing(script, repo, tmp_path, capsys):
     )
     assert code == 1 and "not pushed" in capsys.readouterr().err
     assert sh(bare, "for-each-ref") == ""
+
+
+def test_a_missing_git_checkout_is_a_not_pushed_error(script, tmp_path, capsys):
+    code = script.main(
+        ["--repository", "o/r", "--bead", "bh-x1", "--commit", "f" * 40]
+        + ["--repo", str(tmp_path / "does-not-exist")]
+    )
+    assert code == 1 and "not pushed" in capsys.readouterr().err

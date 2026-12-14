@@ -60,7 +60,8 @@ work:
       accept_at: []             # subset of [submit, merge]
       accept_keys: []           # keys whose verdicts may count
       validator_digests: []     # empty refuses accept mode
-      pins: {identity: "", trusted_root_sha256: "", repository_id: null}
+      pins: {identity: "", source_ref: "", trusted_root_sha256: "", repository_id: null}
+      # every pin above is required to verify
 ```
 
 Trust is read from the global layer only. A per-hive or host value is refused, never merged. A
@@ -126,13 +127,17 @@ under `validation/runs/`.
 **A clean report** passes every check except the three that only say whether the operator has
 opted the key in: `mode`, `accept-at` and `accept-keys`. A key cannot be listed in
 `accept_keys` before its agreement is shown, so those three are not held against the verdict. It
-is a **verified green**: the signed outcome is `pass`, exit 0, with no problems.
+is a **verified green**: the signed outcome is `pass`, exit 0, with no problems. Of the three
+excluded checks, `mode` is the entry's own switch; `accept-at` and `accept-keys` are the two extra
+policy checks that a clean report also leaves out.
 
 **The remote result** of a report:
 
 - `green`: the report is clean.
 - `red`: the report is not clean, and a stored shard record of the same tree, key and entry name
-  has outcome `fail`.
+  has outcome `fail`. That stored red comes from a shard record that candidate code can forge, so
+  it can only inflate `agree` on a tree that is locally red; it can never create a contradicted
+  green.
 - `unverified`: anything else (an unsigned run, a failed pin, an unfenced run, an `error` or
   `vacuous` outcome). It counts for nothing, and the report names the first failed check.
 

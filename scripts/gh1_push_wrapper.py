@@ -74,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
                 remote=args.remote,
             )
             ref = backend.submit(request)
-    except (RemoteBackendError, subprocess.CalledProcessError, ValueError) as exc:
+    except (RemoteBackendError, subprocess.CalledProcessError, ValueError, OSError) as exc:
         print(f"not pushed: {type(exc).__name__}: {exc}"[:400], file=sys.stderr)
         return 1
     print(
