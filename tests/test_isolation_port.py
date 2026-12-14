@@ -757,3 +757,253 @@ def test_a_hung_bwrap_probe_is_not_usable(monkeypatch):
 
     assert isolation.bwrap_usable({"PATH": "/fake"}) is False
     assert seen["timeout"] == isolation.BWRAP_PROBE_TIMEOUT_SECONDS
+
+
+# ---- the fence proof (bh-5s1ozj) --------------------------------------------------------------
+
+ALL_PASS = "flag=pass\nhome_hidden=pass\ngit_readonly=pass\nnetwork_closed=pass\n"
+
+
+@pytest.mark.parametrize(
+    ("setuid_root", "restrict", "mechanism"),
+    [
+        (True, "1", "setuid"),
+        (False, None, "userns"),
+        (False, "0", "sysctl"),
+        (False, "1", "apparmor"),
+        (False, "", None),  # the switch exists but could not be read
+        (False, "2", None),
+    ],
+)
+def test_the_fence_mechanism_is_named_from_the_host(setuid_root, restrict, mechanism):
+    assert isolation.fence_mechanism_of(setuid_root, restrict) == mechanism
+
+
+def test_probe_output_reports_each_check_and_anything_else_is_not_asserted():
+    out = "noise\nflag=pass\nhome_hidden=fail\ngit_readonly=skip\nnetwork_closed=maybe\n"
+    assert isolation.parse_probe_output(out) == {
+        "flag": True,
+        "home_hidden": False,
+        "git_readonly": None,
+        "network_closed": None,
+    }
+    assert isolation.parse_probe_output("") == dict.fromkeys(isolation.FENCE_CHECKS)
+
+
+def test_a_proof_is_fenced_with_a_mechanism_and_four_passing_checks():
+    proof = isolation.fence_proof("bwrap", "sysctl", isolation.parse_probe_output(ALL_PASS))
+
+    assert proof == {
+        "schema": isolation.FENCE_PROOF_SCHEMA,
+        "state": "fenced",
+        "mechanism": "sysctl",
+        "checks": dict.fromkeys(isolation.FENCE_CHECKS, True),
+        "reasons": [],
+        "adapters": ["bwrap"],
+        "runs": 1,
+    }
+
+
+@pytest.mark.parametrize("check", isolation.FENCE_CHECKS)
+@pytest.mark.parametrize(("result", "reason"), [("fail", "failed"), ("skip", "was not asserted")])
+def test_any_check_not_holding_keeps_the_proof_unfenced_with_its_reason(check, result, reason):
+    out = ALL_PASS.replace(f"{check}=pass", f"{check}={result}")
+    proof = isolation.fence_proof("bwrap", "sysctl", isolation.parse_probe_output(out))
+
+    assert proof["state"] == "unfenced"
+    assert proof["reasons"] == [f"check {check} {reason}"]
+
+
+@pytest.mark.parametrize("mechanism", [None, "", "not a name", "-leading-dash"])
+def test_a_proof_without_a_named_mechanism_is_never_fenced(mechanism):
+    proof = isolation.fence_proof("bwrap", mechanism, isolation.parse_probe_output(ALL_PASS))
+
+    assert proof["state"] == "unfenced"
+    assert proof["mechanism"] is None
+    assert proof["reasons"] == ["no fence mechanism"]
+
+
+def test_any_other_reason_keeps_the_proof_unfenced():
+    checks = isolation.parse_probe_output(ALL_PASS)
+    proof = isolation.fence_proof("bwrap", "userns", checks, ["the fence probe exited 1"])
+    assert proof["state"] == "unfenced"
+    assert proof["reasons"] == ["the fence probe exited 1"]
+
+
+def test_the_none_adapter_proof_is_unfenced_with_reasons():
+    proof = isolation.fence_proof("none", None, {}, ["no fence"])
+
+    assert proof["state"] == "unfenced"
+    assert proof["checks"] == dict.fromkeys(isolation.FENCE_CHECKS)
+    assert proof["reasons"][0] == "no fence"
+    assert "no fence mechanism" in proof["reasons"]
+
+
+def _fenced(mechanism="sysctl"):
+    return isolation.fence_proof("bwrap", mechanism, isolation.parse_probe_output(ALL_PASS))
+
+
+def test_legs_merge_fenced_only_when_every_leg_is_fenced_under_one_mechanism():
+    both = isolation.merge_fence_proofs(_fenced(), _fenced())
+    assert (both["state"], both["mechanism"], both["runs"]) == ("fenced", "sysctl", 2)
+
+    failing = isolation.fence_proof(
+        "bwrap", "sysctl", isolation.parse_probe_output(ALL_PASS.replace("flag=pass", "flag=fail"))
+    )
+    for merged in (
+        isolation.merge_fence_proofs(_fenced(), failing),
+        isolation.merge_fence_proofs(failing, _fenced()),
+    ):
+        assert merged["state"] == "unfenced"
+        assert merged["checks"]["flag"] is False
+        assert merged["reasons"] == ["check flag failed"]
+
+    unfenced = isolation.fence_proof("none", None, {}, ["no fence"])
+    merged = isolation.merge_fence_proofs(_fenced(), unfenced)
+    assert merged["state"] == "unfenced"
+    assert merged["adapters"] == ["bwrap", "none"]
+    assert merged["checks"] == dict.fromkeys(isolation.FENCE_CHECKS)
+
+    mixed = isolation.merge_fence_proofs(_fenced("sysctl"), _fenced("apparmor"))
+    assert mixed["state"] == "unfenced" and mixed["mechanism"] is None
+    assert mixed["reasons"][0] == "the legs disagree on the mechanism: sysctl, apparmor"
+
+
+def test_the_recorded_proof_merges_every_leg_of_the_run(tmp_path):
+    path = str(tmp_path / "fence-proof.json")
+
+    assert isolation.record_fence_proof(path, _fenced())["state"] == "fenced"
+    second = isolation.record_fence_proof(path, _fenced())
+    assert (second["state"], second["runs"]) == ("fenced", 2)
+    third = isolation.record_fence_proof(path, isolation.fence_proof("none", None, {}, ["x"]))
+    assert third["state"] == "unfenced" and third["runs"] == 3
+
+    import json
+
+    assert json.loads(Path(path).read_text()) == third
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "{not json",
+        b"\xff\xfe not utf-8",
+        '{"state": "fenced"}',
+        '{"schema": "beadhive.fence-proof/v1", "state": "fenced", "checks": {}, "reasons": [],'
+        ' "adapters": [], "runs": true}',
+    ],
+)
+def test_an_unreadable_earlier_proof_makes_the_run_unfenced(tmp_path, earlier):
+    path = tmp_path / "fence-proof.json"
+    path.write_bytes(earlier if isinstance(earlier, bytes) else earlier.encode())
+
+    written = isolation.record_fence_proof(str(path), _fenced())
+
+    assert written["state"] == "unfenced"
+    assert f"an earlier fence proof in {path} is unreadable" in written["reasons"]
+
+
+def test_an_unwritable_proof_is_a_warning_not_a_failure(tmp_path, capsys):
+    path = str(tmp_path / "absent-dir" / "fence-proof.json")
+    isolation._report_fence_proof(path, _fenced())
+    assert f"isolate: cannot record the fence proof in {path}" in capsys.readouterr().err
+
+
+class ProbeHost(FakeHost):
+    """A FakeHost whose probe answers *stdout* and records what it was asked to run."""
+
+    def __init__(self, stdout=ALL_PASS, status=0, mechanism="sysctl", **kwargs):
+        super().__init__(**kwargs)
+        self.stdout, self.status, self.mechanism = stdout, status, mechanism
+        self.probes: list[tuple[list[str], dict, bool]] = []
+
+    def fence_mechanism(self, bwrap):
+        return self.mechanism
+
+    def run_fence_probe(self, argv, env):
+        home_marker = argv[argv.index("fence-proof") + 2]
+        planted = bool(home_marker) and os.path.exists(home_marker)
+        self.probes.append((list(argv), dict(env), planted))
+        return self.status, self.stdout
+
+
+def _prove(host, home, checkout="/repo"):
+    spec = IsolationSpec(("true",), checkout, GATE, {"HOME": str(home)})
+    runner = BwrapRunner("/usr/bin/bwrap", host=host)
+    plan = runner.plan(spec, SCRATCH)
+    return runner.prove(spec, plan), plan
+
+
+def test_the_checks_run_inside_a_fence_built_from_the_commands_own_arguments(tmp_path):
+    host = ProbeHost(dirs={"/repo/.git"})
+
+    proof, plan = _prove(host, tmp_path)
+
+    assert proof["state"] == "fenced" and proof["mechanism"] == "sysctl"
+    argv, env, planted = host.probes[0]
+    assert argv[: 1 + len(plan.args)] == ["/usr/bin/bwrap", *plan.args]
+    tail = argv[1 + len(plan.args) :]
+    assert tail[:2] == ["/bin/sh", "-c"] and tail[3] == "fence-proof"
+    token, home_marker, git_dirs = tail[4], tail[5], tail[6:]
+    assert home_marker == str(tmp_path / f".bh-fence-proof-{token}")
+    assert planted, "the home marker was not planted in the real HOME before the probe"
+    assert not os.path.exists(home_marker), "the home marker was left in the real HOME"
+    assert git_dirs == ["/repo/.git"]
+    assert env == {"HOME": str(tmp_path)}
+
+
+def test_a_linked_worktree_checks_its_common_dir(tmp_path):
+    host = ProbeHost(files={"/repo/.git"}, dirs={"/main/.git"}, common="/main/.git")
+    _prove(host, tmp_path)
+    assert host.probes[0][0][-1] == "/main/.git"
+
+
+def test_a_failing_probe_or_check_is_unfenced(tmp_path):
+    proof, _ = _prove(ProbeHost(dirs={"/repo/.git"}, status=1), tmp_path)
+    assert proof["state"] == "unfenced"
+    assert "the fence probe exited 1" in proof["reasons"]
+    assert proof["checks"] == dict.fromkeys(isolation.FENCE_CHECKS), "a failed probe asserted"
+
+    out = ALL_PASS.replace("network_closed=pass", "network_closed=fail")
+    proof, _ = _prove(ProbeHost(dirs={"/repo/.git"}, stdout=out), tmp_path)
+    assert proof["state"] == "unfenced"
+    assert proof["reasons"] == ["check network_closed failed"]
+
+
+def test_an_unplantable_home_marker_is_not_asserted(tmp_path):
+    host = ProbeHost(dirs={"/repo/.git"}, stdout=ALL_PASS)
+    proof, _ = _prove(host, tmp_path / "absent-home")
+    argv = host.probes[0][0]
+    assert argv[argv.index("fence-proof") + 2] == ""
+    assert proof["state"] == "unfenced"
+    assert proof["reasons"][0].startswith("cannot plant the home marker")
+
+
+def test_the_front_door_hands_the_proof_path_to_the_adapter_never_to_the_command(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / isolation.PROFILES_FILE).write_text(GATE_TOML)
+    seen = []
+
+    class Recorder:
+        name = "recorder"
+
+        def capabilities(self):
+            return frozenset()
+
+        def run(self, spec):
+            seen.append(spec)
+            return 0
+
+    monkeypatch.setattr(isolation, "select_runner", lambda env, checkout: Recorder())
+    monkeypatch.chdir(tmp_path)
+    env = {"PATH": os.defpath, "BH_FENCE_PROOF": "out/fence-proof.json"}
+
+    assert isolation.main(["--profile", "gate", "--", "true"], checkout=str(tmp_path), env=env) == 0
+    assert seen[0].proof == str(tmp_path / "out" / "fence-proof.json")
+    assert isolation.FENCE_PROOF_ENV not in seen[0].env
+
+    seen.clear()
+    isolation.main(["--profile", "gate", "--", "true"], checkout=str(tmp_path), env={})
+    assert seen[0].proof == ""

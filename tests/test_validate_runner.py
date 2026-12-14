@@ -372,22 +372,23 @@ def test_shards_selected_by_the_plugin_partition_a_real_collection(tmp_path: Pat
 # ---- run through a fake `just` ----------------------------------------------------------------
 
 
-def test_run_writes_the_log_test_list_and_outputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _run_demo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run_line: str
+) -> tuple[Path, dict[str, str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "just"
     fake.write_text(
         "#!/bin/sh\n"
         'if [ "$1" = "--dry-run" ]; then\n'
-        '  echo "uv run python scripts/pytest_with_report.py -q" >&2; exit 0\n'
+        f'  echo "{dry_run_line}" >&2; exit 0\n'
         "fi\n"
         "printf '<testsuites><testsuite>"
         '<testcase classname="tests.test_x" name="t1"/></testsuite></testsuites>'
         "' "
         '>"$BH_TEST_REPORT_DIR/pytest-1.xml"\n'
         'echo "ran $1 ci=${CI:-unset} gha=${GITHUB_ACTIONS:-unset} nc=$NO_COLOR"\n'
+        'echo "proof=${BH_FENCE_PROOF:-unset}"\n'
         "exit 3\n",
         encoding="utf-8",
     )
@@ -398,6 +399,9 @@ def test_run_writes_the_log_test_list_and_outputs(
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     out, github_output = tmp_path / "out", tmp_path / "gh-output"
+    out.mkdir()
+    stale = out / runner.FENCE_PROOF_FILE
+    stale.write_text('{"state": "fenced"}', encoding="utf-8")  # a leftover must not speak
     monkeypatch.chdir(tmp_path)  # the fake `just` runs with cwd here, not the checkout
     argv = [
         "run",
@@ -418,14 +422,59 @@ def test_run_writes_the_log_test_list_and_outputs(
     outputs = dict(
         line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines()
     )
+    return out, outputs
+
+
+def test_run_writes_the_log_test_list_and_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, outputs = _run_demo(
+        tmp_path,
+        monkeypatch,
+        "./scripts/isolate --profile stateful -- uv run python scripts/pytest_with_report.py -q",
+    )
+    stale = out / runner.FENCE_PROOF_FILE
     assert outputs["rc"] == "3"
     assert outputs["junit_expected"] == "true"
     assert float(outputs["wall_seconds"]) >= 0
-    assert "ran attest-demo ci=unset gha=unset nc=1" in (out / "key.log").read_text(
-        encoding="utf-8"
-    )
+    log = (out / "key.log").read_text(encoding="utf-8")
+    assert "ran attest-demo ci=unset gha=unset nc=1" in log
+    # The isolation port is pointed at this run's proof, and an earlier one is gone.
+    assert f"proof={out.resolve() / runner.FENCE_PROOF_FILE}" in log
+    assert not stale.exists()  # a fenced key leaves the proof to its legs: none ran, so none
     with gzip.open(out / runner.JUNIT_KEYS_FILE, "rt", encoding="utf-8") as handle:
         assert handle.read().split() == ["tests.test_x::t1"]
+
+
+def test_a_key_with_no_fenced_leg_records_not_applicable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, _ = _run_demo(tmp_path, monkeypatch, "uv run python scripts/pytest_with_report.py -q")
+    proof = json.loads((out / runner.FENCE_PROOF_FILE).read_text(encoding="utf-8"))
+    assert proof["state"] == "not-applicable" and proof["mechanism"] is None
+    assert set(proof["checks"].values()) == {None}  # the stale "fenced" leftover is gone
+
+
+@pytest.mark.reads_repo(paths=["justfile"])
+def test_not_applicable_keys_are_the_documented_unfenced_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only docs, unit, architecture-contracts and rust have no fenced leg (trust ADR 7)."""
+    # A dry run only expands recipes, so a copy of the justfile in a scratch cwd is enough;
+    # `just` then never starts in the checkout.
+    text = Path("justfile").read_text(encoding="utf-8")
+    (tmp_path / "justfile").write_text(text, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    keys = re.findall(r"^attest-([a-z-]+):", text, re.M)
+    unfenced = {
+        key
+        for key in keys
+        if not any(
+            runner._FENCE_FRONT_DOORS.search(line)
+            for line in runner.expand(f"attest-{key}", runner.just_dry_run)
+        )
+    }
+    assert unfenced == {"docs", "unit", "architecture-contracts", "rust"}
 
 
 def test_usage_errors_exit_two(capsys: pytest.CaptureFixture[str]) -> None:

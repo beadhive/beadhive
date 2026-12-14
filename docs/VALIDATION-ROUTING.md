@@ -206,13 +206,14 @@ These are properties of the code as it stands. None is hidden by the report.
    `mode` start off. Once routing is enabled, `advisory_shadow` defaults to `true`, so a stopped
    remote entry still receives an advisory copy until you set it `false`.
 
-7. **Nothing writes a fence proof yet.** Every shard verdict says `unfenced`, so the `fence`
-   check fails for every key (a key can pass it only as fenced under `fence_mechanisms`, or as
-   `not-applicable` and listed in `fence_exempt_keys`). Until a fence proof exists, every pair in
-   the shadow report is `unverified` with `fence` as its first failed check, no key can reach
-   `agree` or `contradicted_green`, and no attestation can be accepted. `shadow` is still worth
-   running: it proves the rest of the chain (signature, pins, validator digest, binding) and keeps
-   the evidence. Do not weaken `fence_mechanisms` to get a green.
+7. **The fence proof decides the `fence` check.** The isolation port writes a proof for each
+   fenced leg of a key run, and the runner carries it into every shard verdict. A shard is
+   `fenced` only when the proof says so, names a mechanism and has all four checks true. A
+   missing, malformed or weaker proof is `unfenced`. A key with no fenced leg records
+   `not-applicable`. The attestation relays the shard states and reports `mixed` when they
+   disagree. The `fence` check passes only for `fenced` under `fence_mechanisms`, or for
+   `not-applicable` on a key listed in `fence_exempt_keys`; an unfenced or mixed key stays
+   `unverified` and cannot be accepted. Do not weaken `fence_mechanisms` to get a green.
 8. **Ingest happens at the start of the next routed gate.** A shadow is never waited on. Its run
    is read, and its trust report written, by the orphan pass that opens a routed gate (any
    `bh work submit` or `merge` that runs keys under `work.gate.model: keys` with routing on).

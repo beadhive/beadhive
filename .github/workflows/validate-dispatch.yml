@@ -24,8 +24,9 @@
 #   only job with `id-token: write` and `attestations: write`; every other job is read-only.
 #
 # Dispatch inputs reach scripts through env:, never through ${{ }} inside run:.  Every action is
-# pinned by commit sha.  No cache step of any kind.  Nothing writes a fence proof yet, so every
-# shard verdict says `unfenced` (trust ADR section 7: advisory).  A shard job runs candidate code
+# pinned by commit sha.  No cache step of any kind.  Fenced legs write a fence proof
+# (docs, unit, architecture-contracts and rust have none and say `not-applicable`); a missing
+# proof for any other key says `unfenced` (trust ADR section 7: advisory).  A shard job runs candidate code
 # with the job's runtime token (bh-qpxui E10 row 2): it can forge its own verdict, which is why
 # the attest job re-derives the candidate, the command, the JUnit digest, the workflow identity
 # and the validator itself.  This workflow cannot run for real until it is on the default branch

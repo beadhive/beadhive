@@ -10,8 +10,9 @@ decides. It is where stage 1 starts, and the report it feeds is how you decide o
 ([gh1-validate-dispatch](gh1-validate-dispatch.md)). The schema cannot check this; you do.
 
 **Read the limits first.** Two of them decide what you will see: only an entry named `gh-actions`
-passes the identity check (limit 1), and nothing writes a fence proof yet, so every shadow pair
-is expected to be `unverified` at the `fence` check (limit 7). Shadow still proves the signature,
+passes the identity check (limit 1), and a shadow pair stays `unverified` at the `fence` check
+unless every shard of the key carries a fenced proof, or the key is `not-applicable` and listed in
+`fence_exempt_keys` (limit 7). Shadow still proves the signature,
 pins, validator digest and binding.
 
 ## Steps
