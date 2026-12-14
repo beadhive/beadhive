@@ -32,13 +32,13 @@ ran in exports no `BH_*`, `WS_*` or `PYTHON*` name, which I confirmed by name).
   (`hq_service_verifier.py:112`), then the Rust loader (`native/config/mod.rs:164`) and its
   delegation reasons.
 * **Planted world** (`docs/spikes/artifacts/bh-anuoy1/planted_effective_config.py`, driven by
-  `run_planted.sh`): a scratch `BH_HOME` whose host file has `hq.route: api`,
+  `run_planted.py`): a scratch `BH_HOME` whose host file has `hq.route: api`,
   `hq.authority_mode: trusted` and a planted `hq.api.floor_path`; an HQ checkout directory whose
   `fleet.yaml` deliberately **differs** from the stubbed hq-service snapshot; the snapshot itself
   stubbed at `hq_control_plane.attach_fleet_config` (so the route, mode, merge, validation, cache
   and banner are this checkout's real code, only the network read is faked). One Python process per
   scenario, so the cross-process cache is what carries state. Raw output:
-  `artifacts/bh-anuoy1/results/planted-run.txt`.
+  `artifacts/bh-anuoy1/results/planted-run.json`.
 * **Invocations**: `bh-nv6v67`'s method, re-run on a **new window**, 2026-11-30 03:00Z to
   2026-12-14 03:00Z (14 days): `count_shapes.py` for the totals, the committed
   `shapes-classified.json` for per-shape native-or-delegate (probed by `bh-nv6v67` with the shipped
@@ -126,7 +126,7 @@ Order is `_root` order (`cli_root.py:380-394`), all on stderr, all skipped for `
 completion (`_is_help_or_completion_invocation`) except the banner, which prints before help.
 
 1. **Trusted banner**, once per process, flushed first (`hq_authority_enforce.py:55-58`, `:624`).
-   Exact text, as observed in the planted run (`results/planted-run.txt`) and in this seat's own
+   Exact text, as observed in the planted run (`results/planted-run.json`) and in this seat's own
    `bh work brief` output:
 
    ```text
@@ -181,7 +181,7 @@ is not output parity on this host.
   `fetched_at <= now < valid_until` with `valid_until - fetched_at <= 300 s`. Requires an absolute
   `hq.api.floor_path` (or `hq.sql.floor_path`); without one, no key, no cache (`:743`).
   `BH_HQ_CONFIG_CACHE=off|0|false|no` turns it off (`:652`).
-* **Invalidation**, as exercised in the planted run (`results/planted-run.txt`):
+* **Invalidation**, as exercised in the planted run (`results/planted-run.json`):
 
   | Event | Result | Mechanism |
   |---|---|---|
@@ -338,8 +338,8 @@ larger port with a smaller marginal gain (the other half is calls that fall outs
 ## Reproduce
 
 ```sh
-# planted worlds (checkout python; stderr kept per scenario)
-PY=.venv/bin/python docs/spikes/artifacts/bh-anuoy1/run_planted.sh
+# planted worlds (the checkout python; one process per scenario, stderr kept)
+.venv/bin/python docs/spikes/artifacts/bh-anuoy1/run_planted.py > docs/spikes/artifacts/bh-anuoy1/results/planted-run.json
 # invocation share and cache-reuse replay (reads transcript counts only)
 python3 docs/spikes/scripts/bh-nv6v67/count_shapes.py --days 14 --out /tmp/counts.json
 python3 docs/spikes/artifacts/bh-anuoy1/sim_cache_reuse.py --ttl 30 --ttl 300
