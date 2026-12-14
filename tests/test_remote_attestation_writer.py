@@ -396,7 +396,7 @@ def test_a_key_with_no_junit_needs_no_report(tmp_path):
     attestation = _attest(tmp_path, REQUEST, DOCS, {1: shard})
     assert attestation["outcome"] == "pass"
     assert attestation["junit"]["expected"] is False and attestation["junit"]["sha256"] is None
-    assert attestation["fence"]["state"] == "unfenced"  # no fence proof is written yet
+    assert attestation["fence"]["state"] == "unfenced"  # no proof: unfenced, fail closed
     assert not (tmp_path / "junit-docs.xml").exists()
 
 
@@ -561,3 +561,28 @@ def test_the_attestation_cli_writes_one_signed_subject_per_key(
     # The candidate is resolved first-hand: a commit the repo does not hold is refused.
     assert writer.main([*argv[:8], "1" * 40, *argv[9:]]) == 2
     assert "not available" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "proof,state",
+    [
+        (FENCED, "fenced"),
+        (None, "unfenced"),  # a missing proof is unfenced
+        ({**FENCED, "state": "unfenced"}, "unfenced"),  # the port's own state is honoured
+        ({**FENCED, "state": "mixed"}, "unfenced"),
+        ({k: v for k, v in FENCED.items() if k != "state"}, "unfenced"),
+        ({**FENCED, "state": "not-applicable"}, "not-applicable"),
+    ],
+)
+def test_the_shard_fence_follows_the_proof_state(proof, state):
+    assert cli.fence_from_proof(proof)["state"] == state
+
+
+def test_a_planted_unfenced_shard_makes_the_aggregate_mixed(tmp_path):
+    shards = {
+        1: _shard(tmp_path, REQUEST, "stateful", 1, 2),
+        2: _shard(tmp_path, REQUEST, "stateful", 2, 2, proof=None),
+    }
+    attestation = _attest(tmp_path, REQUEST, STATEFUL, shards, _collect(REQUEST, "stateful", 2, 6))
+    assert attestation["fence"]["state"] == "mixed"
+    assert [s["state"] for s in attestation["fence"]["shards"]] == ["fenced", "unfenced"]

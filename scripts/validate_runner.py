@@ -19,7 +19,8 @@ names) lives in ``beadhive.bootstrap.remote_validation`` and is never redefined 
     Prints and appends ``rc=``, ``wall_seconds=`` and ``junit_expected=`` to ``--github-output``.
     ``BH_FENCE_PROOF`` points the isolation port at ``DIR/fence-proof.json`` (removed first): each
     fenced leg of the key writes the four checks it asserted inside its fence there, and the
-    verdict step reads it (``--fence-proof``).  A key with no fenced leg leaves no proof.
+    verdict step reads it (``--fence-proof``).  A key whose recipe has no fenced leg gets a
+    ``not-applicable`` proof from the runner itself; a missing proof for any other key is unfenced.
     Exits 0 whatever the key's result so the verdict is always written; exit 2 = usage error.
 
 ``collect --key K --count N --out DIR [--github-output FILE]``
@@ -66,6 +67,8 @@ DURATIONS_SOURCE = Path("tests/harness/test_durations.json")
 #: The isolation port writes the key run's fence proof to the file this names (bh-5s1ozj).
 FENCE_PROOF_ENV = "BH_FENCE_PROOF"
 FENCE_PROOF_FILE = "fence-proof.json"
+#: A recipe line that runs through the isolation front door is a fenced leg (trust ADR 7).
+_FENCE_FRONT_DOORS = re.compile(r"scripts/isolate\b|isolation\.py|hermetic\.sh")
 
 
 class RunnerError(Exception):
@@ -94,6 +97,17 @@ def expand(recipe: str, dry_run: Callable[[str], str]) -> list[str]:
         else:
             lines.append(line)
     return lines
+
+
+def write_not_applicable_proof(path: Path) -> None:
+    """Record that the key has no fenced leg; only a missing proof otherwise means unfenced.
+
+    The verdict step reads this as ``not-applicable``, and the verifier counts that state only
+    for keys the operator lists in ``fence_exempt_keys``.
+    """
+    checks = {"flag": None, "home_hidden": None, "git_readonly": None, "network_closed": None}
+    document = {"state": "not-applicable", "mechanism": None, "checks": checks}
+    path.write_text(json.dumps(document, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def just_dry_run(recipe: str) -> str:
@@ -304,6 +318,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     env[FENCE_PROOF_ENV] = str(proof)
     recipe = f"attest-{args.key}"
     lines = expand(recipe, just_dry_run)
+    if not any(_FENCE_FRONT_DOORS.search(line) for line in lines):
+        write_not_applicable_proof(proof)  # no fenced leg: nothing can write one (ADR 7)
     junit_expected = bool(pytest_lines(lines))
     if args.count > 1:
         mapped = shard_durations(DURATIONS_SOURCE, SHARD_DURATIONS)

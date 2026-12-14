@@ -137,7 +137,8 @@ def fence_from_proof(proof: object, *, log_text: str = "") -> dict:
     ``proof`` is the isolation port's per-run proof: ``{"state": ..., "mechanism": name | null,
     "checks": {flag, home_hidden, git_readonly, network_closed}}`` (each check true, false or
     null for not run), or ``None`` when no proof exists.  ``fenced`` needs a named mechanism and
-    all four checks true; anything weaker is ``unfenced``; ``not-applicable`` is kept only when
+    all four checks true and the proof's own ``state`` ``fenced``; anything weaker (a missing proof
+    included, for a key with a fenced leg) is ``unfenced``; ``not-applicable`` is kept only when
     the proof says so (a key with no fenced leg).  A ``log_text`` naming an unfenced run forces
     ``unfenced``.  Malformed proofs are ``unfenced`` too: fail closed, the verdict still writes.
     """
@@ -154,7 +155,11 @@ def fence_from_proof(proof: object, *, log_text: str = "") -> dict:
         mechanism = named if isinstance(named, str) and contract.is_name(named) else None
         if proof.get("state") == "not-applicable":
             state = "not-applicable"
-        elif mechanism is not None and all(value is True for value in checks.values()):
+        elif (
+            proof.get("state") == "fenced"  # the port's own verdict: any other state fails closed
+            and mechanism is not None
+            and all(value is True for value in checks.values())
+        ):
             state = "fenced"
     if any(marker in log_text for marker in UNFENCED_MARKERS):
         state = "unfenced"
