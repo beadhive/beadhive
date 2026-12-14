@@ -598,6 +598,31 @@ def test_an_await_sync_close_hands_off_with_an_immediate_flush(world, monkeypatc
     assert "✓ synced" in out and world.bd.pushes == 1
 
 
+def test_an_await_sync_close_of_a_forwarded_checkout_returns_without_waiting(
+    world, monkeypatch, capsys
+):
+    """bh-s2vdum: a forwarded checkout's state is the primary's to publish, so no flush here
+    ever carries the close; --await-sync returns at once, as `bh hive flush` answers
+    ``forwarded``, rather than running out the timeout."""
+    _close_world(world, monkeypatch, ENTRY)
+    monkeypatch.setattr(engine, "forwarded", lambda cwd: True)
+    world.loop.tick()
+    work_close.close(
+        "fx-1",
+        await_sync=True,
+        await_timeout=600,
+        push=lambda *a: pytest.fail("close pushed"),
+        wait=lambda _s: pytest.fail("waited for a flush only the primary makes"),
+        clock=world.clock,
+        now=world.clock,
+        state_path=world.state_path,
+    )
+    out = capsys.readouterr().out
+    assert "forwarded: the hive's primary publishes it" in out
+    assert world.bd.commits == [] and world.bd.pushes == 0
+    assert hive_sync_state.recorded("fx", path=world.state_path).flush_requested_at is None
+
+
 # =============================================================================================
 # Explicit flush: --wait blocks until the push lands; a failure or a timeout is surfaced
 # =============================================================================================

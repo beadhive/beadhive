@@ -780,7 +780,7 @@ def test_the_bd_passthrough_holds_the_store_lock_around_a_dolt_push():
     [run_one] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_one"]
     body = ast.unparse(run_one)
 
-    assert "_is_store_publish(args)" in body
+    assert "guard.is_store_publish(args)" in body
     assert "state_push.store_lock(cwd)" in body
 
 

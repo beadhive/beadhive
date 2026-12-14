@@ -1179,6 +1179,9 @@ def bounded_bd(store, args, *, label: str, missing_hint: str):
                 ["bd", "-C", str(store), *args],
                 timeout=AGGREGATE_TIMEOUT,
                 label=f"{label} bd {verb} against {store}",
+                # `bh hq bd` writes through here too: bd's own auto-push would be an unfenced
+                # pusher, so it is forced off as on every bd process bh spawns (bh-s2vdum).
+                env=engine.no_auto_push_env(),
             ).returncode
     except (ChildTimeout, AggregateBusy) as exc:
         # Names the store AND the verb, and is a FAILURE. What this replaced was a call that

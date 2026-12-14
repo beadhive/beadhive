@@ -14,7 +14,8 @@ With ``hive.sync.single_pusher`` on (bh-kptl2v) a close never pushes: it commits
 hands the state to the pusher (:func:`beadhive.state_pusher.hand_off`), asking for an immediate
 flush when ``close`` is durable or ``--await-sync`` waits for one. A checkout the loop does not
 serve (unregistered, or no checkout of the hive here) is not handed off: it pushes inline as
-above, as if the key were off and auto-push with it.
+above, as if the key were off and auto-push with it. A forwarded checkout's state is the hive
+primary's to publish, so ``--await-sync`` there returns at once, as ``bh hive flush`` does.
 
 A failed or timed-out wait exits 1 with the last recorded error; the close itself stands.
 """
@@ -102,6 +103,15 @@ def close(
         typer.echo(f"✓ state pushed ({why})")
         return
     if not await_sync:
+        return
+    from . import engine
+
+    if engine.forwarded(hive_dir):
+        # The hive's primary publishes a forwarded checkout's state; no flush here ever carries
+        # it, so waiting would only run out the timeout. `bh hive flush` answers the same.
+        typer.echo(
+            f"• {bead}'s close is forwarded: the hive's primary publishes it; nothing to wait for"
+        )
         return
     requested = hive_sync_state.request_flush(prefix, now=now, path=state_path)
     typer.echo(f"… waiting up to {await_timeout}s for the hive.sync flush of {prefix}")
