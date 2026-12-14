@@ -271,6 +271,7 @@ def test_the_work_facade_forwards_target_ref(monkeypatch):
     assert seen["args"][-1] == "main"
 
 
+@pytest.mark.reads_repo(paths=["src/beadhive/prepush.py", "src/beadhive/release.py"])
 @pytest.mark.parametrize(
     "module,function",
     [("prepush", "run_missing_keys"), ("release", None)],

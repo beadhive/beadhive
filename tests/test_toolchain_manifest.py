@@ -403,6 +403,10 @@ def test_apt_failure_is_bounded_then_a_clear_error() -> None:
     assert sleeps == [2.0, 4.0, 8.0]
 
 
+#: The fence step's retry() function is read from the composite action itself.
+_READS_SETUP_ACTION = pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
+
+
 def _setup_retry_function() -> str:
     import yaml  # local: only this test needs it
 
@@ -434,12 +438,14 @@ def _run_retry(tmp_path: Path, failures: int) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
+@_READS_SETUP_ACTION
 def test_the_setup_action_retries_apt_with_backoff_then_succeeds(tmp_path: Path) -> None:
     _, out = _run_retry(tmp_path, 2)
     assert "rc=0 calls=3" in out and "sleep 2" in out and "sleep 4" in out
     assert out.count("retry ") == 2
 
 
+@_READS_SETUP_ACTION
 def test_the_setup_action_apt_retry_is_bounded_then_fails_loudly(tmp_path: Path) -> None:
     _, out = _run_retry(tmp_path, 99)
     assert "rc=1 calls=4" in out and "failed after 4 attempts" in out
