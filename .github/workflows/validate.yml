@@ -1,6 +1,7 @@
 # The advisory GitHub Actions validation lane (bh-d0q7vs, epic bh-ggzzgt).
 #
-# A client pushes a WRAPPER commit W to refs/heads/validate/<bead>-<short-sha>.  W's only parent is
+# A client pushes a WRAPPER commit W to refs/heads/bh/validate/<bead>-<short-sha> (the
+# work.validation_remote.ref_base default, bh-am7yv4).  W's only parent is
 # the candidate C and W's tree is C's tree plus .beadhive/validate-request.json (the request
 # file, schema docs/schemas/remote-validation-request-v1.schema.json).  This workflow plans the
 # jobs from that file, then runs every requested attest key (or shard of one) on C, never on W,
@@ -17,7 +18,9 @@ name: validate
 
 on:
   push:
-    branches: ["validate/**"]
+    # Must cover work.validation_remote.ref_base (default refs/heads/bh/validate/): a repository
+    # that sets another base edits this filter to match (bh doctor flags a mismatch).
+    branches: ["bh/validate/**"]
 
 permissions:
   contents: read

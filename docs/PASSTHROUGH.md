@@ -22,7 +22,7 @@ reason to prefer `bh bd` over a direct `bd`: bh can only respect a lock it is as
 - **Unknown verbs count as writes.** The allowlist is of reads (`guard.BD_READ_VERBS`), so a
   bd verb bh hasn't heard of is gated rather than waved through. Forgetting to add one costs a
   legible refusal; the other direction costs a silent hole.
-- **Per hive under `-a`/`-r`** — a fleet-wide passthrough refuses only the hives this host
+- **Per hive under `-a`/`--hive`** — a fleet-wide passthrough refuses only the hives this host
   isn't primary for, and still runs the rest.
 - **Nothing is gated on a single-host factory.** An absent lease means "unconfigured", not
   "someone else's"; exclusive primary switches on when a second host adopts.
@@ -133,9 +133,9 @@ bh git workspace list
 bh git workspace --help            # → git-workspace --help
 ```
 
-## Hive routing (`-a` / `-r`)
+## Hive routing (`-a` / `--hive`)
 
-`-r <hive>` (and `bh report <hive>`) is bh's spelling of bd's `--repo` override — the top
+`--hive <hive>` (and `bh report <hive>`) is bh's spelling of bd's `--repo` override — the top
 rung of the routing ladder. Routing is by subject and visibility, never by actor; the
 operative table is in
 [beads-methodology-divergence-adr.md](design/beads-methodology-divergence-adr.md), and what
@@ -148,12 +148,13 @@ they go on `bh`, before the subcommand:
 ```sh
 bh -a bd dolt push                 # every registered hive
 bh -a git status
-bh -r ag-infra git log --oneline   # one hive
-bh -r ag-infra bd ready
+bh --hive ag-infra git log --oneline   # one hive
+bh --hive ag-infra bd ready
 ```
 
 - `-a/--all` → every entry in `managed_repos` (registered hives; the bh domain).
-- `-r/--hive <id>` → one hive (resolution below).
+- `--hive <id>` → one hive (resolution below). There is no short spelling: `-r` was removed
+  (bh-2l1m.5), and after `bd` it is bd's own `--reverse`.
 - no flag → the current directory (today's plain passthrough; works without git-workspace).
 
 For *all cloned repos* (broader than registered hives), use git-workspace's own runner:
@@ -164,20 +165,24 @@ For *all cloned repos* (broader than registered hives), use git-workspace's own 
 - The root callback captures the flags; `route.targets(cfg, mode, target)` resolves them to
   `[(label, cwd)]`.
 - `route.fan_out(targets, runner)` runs each, printing a `=== <hive>  <path> ===` header for
-  multi-target runs, **continuing past failures**, and ending with an
-  `N ok / M failed / K skipped` summary (exit non-zero if any failed). A single
-  current-directory run propagates the child's exact exit code.
-- `bh -r/-a bd create` applies each target hive's own triplet (cwd-aware).
+  every routed target (one `--hive` included), skipping a hive with no checkout (a
+  `⚠ skip` line on stderr), **continuing past failures**, and ending with an
+  `N ok / M failed / K skipped` summary (exit 1 if any failed). A plain current-directory run
+  propagates the child's exact exit code.
+- `bh --hive/-a bd create` applies each target hive's own triplet (cwd-aware).
+- The Rust shim answers a routed `bd show|comments|list|search` read itself, with the same
+  frames, summary and exit status (bh-huzz9g, `crates/beadhive/src/native/ops/bd/route.rs`);
+  everything else routed, and every refusal, is the Python payload's.
 
 ### Gating & guards
 
-- `-a`/`-r` no longer gate on a `git_workspace.enabled` flag — git-workspace is a required dep
-  ([INTEGRATIONS.md](INTEGRATIONS.md)), always present. `-r <id>` still fails fast if `<id>`
+- `-a`/`--hive` no longer gate on a `git_workspace.enabled` flag — git-workspace is a required dep
+  ([INTEGRATIONS.md](INTEGRATIONS.md)), always present. `--hive <id>` still fails fast if `<id>`
   doesn't resolve to a registered hive in `managed_repos`.
 - They're honored only by `bd`/`git`; using them elsewhere, with `bh git workspace …`, or
   after the subcommand is rejected (see [CLI](CLI.md#global-routing-flags)).
 
-### Resolving `-r <id>` (`hive_match`)
+### Resolving `--hive <id>` (`hive_match`)
 
 Set under `git_workspace` in config; default `flexible`:
 

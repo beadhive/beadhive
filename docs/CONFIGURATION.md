@@ -1756,7 +1756,8 @@ to that count, every shard of the key is recorded as `error`.
 | `work.validation_remote.keys` | `[]` | list of attest key names, no repeats | Keys to run remotely, in order. |
 | `work.validation_remote.shards` | `{}` | map of key to `1`..`32` | Shards per key; an unlisted key runs unsharded (`1`). |
 | `work.validation_remote.max_parallel` | `17` | `1`..`20` | Most remote jobs at once. GitHub Free allows 20 concurrent jobs for the whole account, shared with every other run; the default 17 is the full fan-out of spike `bh-dv4eo` Recommendation item 7 (15 key jobs plus the `collect` jobs of `stateful` and `integration`), leaving 3 slots free. A value above 20 is refused. |
-| `work.validation_remote.ref_prefix` | `refs/heads/validate/` | `refs/heads/validate/` or a sub-prefix ending in `/` | Where validate refs are pushed. A prefix outside `refs/heads/validate/` is refused. |
+| `work.validation_remote.ref_base` | `refs/heads/bh/validate/` (unset with a `ref_prefix` under the legacy `refs/heads/validate/`: that legacy base) | a branch namespace: starts with `refs/heads/`, ends with `/`, at least one segment, a valid ref name, never equal to, containing or under `refs/heads/main`, `refs/heads/wt/` or the hive's integration branch | The namespace every validate ref is pushed, force-updated and pruned under (bh-am7yv4). Fleet default with a per-hive override. Changing it means editing the push trigger of the repository's `validate.yml` to match (`branches: ["<base without refs/heads/>**"]`); `bh doctor` flags a hive whose workflow does not. The shape, `main` and `refs/heads/wt/` rules are refused at config load, layer by layer; the hive's own integration branch is checked on the merged config (`bh config validate`, `bh doctor`), and the lane refuses to push under a base that overlaps it. |
+| `work.validation_remote.ref_prefix` | the effective `ref_base` | `ref_base` or a sub-prefix of it ending in `/` | Where validate refs are pushed. Checked on the merged config, so a hive may narrow a fleet `ref_base` with its own `ref_prefix`; a prefix outside the effective `ref_base` is flagged by `bh config validate` and refused by the lane. A config from before `ref_base` existed (`ref_prefix: refs/heads/validate/`, no `ref_base`) keeps the legacy base and keeps working. |
 | `work.validation_remote.prune_after_days` | `7` | int, `1` or more | Days a validate ref is kept before it is pruned. |
 | `work.validation_remote.prune_interval_hours` | `24` | int, `1` or more | Hours between the automatic prune that follows a successful submit push. One prune per host per interval, kept by the `prune.stamp` file in the hive's advisory runs directory; the stamp is written before the attempt, so a failing remote is retried next interval. A prune failure is a `⚠` warning and never fails the submit. |
 | `work.validation_remote.git_timeout_seconds` | `60` | int, `1` or more | Seconds each git call of the lane (rev-parse, ls-remote, cat-file, ...) may take. |
@@ -1774,13 +1775,25 @@ molecule bead and of the container tip and warns, naming the key and the run URL
 missing result, then proceeds. A push, poll or network failure is a warning, never a refusal.
 With the section off, none of the three makes a remote call.
 
-**Push rule.** The lane pushes only refs under `refs/heads/validate/`:
-`refs/heads/validate/<bead>-<first 12 hex of the commit>`, force-updated on resubmit, never
+**Push rule.** The lane pushes only refs under the effective `ref_base` (default
+`refs/heads/bh/validate/`): `<ref_prefix><bead>-<first 12 hex of the commit>`, by default
+`refs/heads/bh/validate/<bead>-<first 12 hex of the commit>`, force-updated on resubmit, never
 merged, never a pull request. A ref older than `prune_after_days` is deleted by
 `remote_push.prune_validate_refs`, which submit runs after a successful push at most once per
 `prune_interval_hours` per host (show and finish never prune); it deletes only refs under the
 validate prefix. Every git and gh call is bounded by the timeout fields above. Every push and delete
-goes through one choke point that refuses any other destination before git runs.
+goes through one choke point that refuses any computed ref outside the effective base before git
+runs. A user who changes `ref_base` must edit their `validate.yml` push trigger to match: the
+phase-1 trigger is static YAML, read by GitHub from the pushed tree.
+
+The one exception is the migration from the old default `refs/heads/validate/`: for one
+`prune_after_days` window after the first automatic prune on an upgraded host (the window is kept
+by a `legacy-sweep.stamp` beside `prune.stamp`), that prune also deletes the legacy refs named
+exactly `refs/heads/validate/<bead>-<12 hex>` whose tip is a lane wrapper commit, and nothing else
+under the legacy base; then the sweep stops. Details:
+[validation-routing-migration](runbooks/validation-routing-migration.md#the-validate-ref-base-bh-am7yv4).
+The operator's standing push grant was worded for `refs/heads/validate/*` and must be restated for
+the new base.
 
 **Enabling it for one hive.** Put the section in the hive's own `work` override, so other hives
 stay off. In `config.yaml` that is the hive's `managed_repos` entry (`ManagedRepoEntry.work`):
@@ -1859,7 +1872,7 @@ Each `backends` entry:
 | `workflow`, `workflow_name` (`gh-actions`) | `.github/workflows/validate.yml`, `validate` | A `main-with-input` entry at these defaults uses `validate-dispatch.yml` / `validate-dispatch`. |
 | `shards` (`gh-actions`) | `{}` | Shards per key on this entry, `1`..`32`; with `accepts.keys` set, a sharded key must be in it. |
 | `max_parallel` (`gh-actions`) | `17` | `1`..`20`; enabled entries on one owner sum to at most 20. |
-| `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/validate/`, `7` | As `work.validation_remote`. Gate requests are pushed under `ref_prefix` and advisory shadows under `<ref_prefix>shadow/`; two enabled entries on one repository must not share either, or the table is refused. |
+| `ref_base`, `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/bh/validate/`, the entry's `ref_base`, `7` | As `work.validation_remote`, with the same `ref_base` rules and defaults. Gate requests are pushed under `ref_prefix` and advisory shadows under `<ref_prefix>shadow/`; two enabled entries on one repository must not share either, or the table is refused. A `candidate-ref` entry's `workflow` push trigger must cover its `ref_base` (`bh doctor` flags it). |
 | `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds`, `gh_timeout_seconds` (`gh-actions`) | `24`, `60`, `300`, `120` | As `work.validation_remote`: hours between the entry's automatic prune at a routed gate; seconds each git call, each git push or fetch, and each `gh` call may take. |
 | `runner_labels`, `timeout`, `token_ref` (`gh-actions`) | `[]`, `60m`, absent | Labels checked against the workflow's `runs-on`; run deadline; `fnox:<profile>/<KEY>`, never a literal secret. |
 

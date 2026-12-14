@@ -24,6 +24,8 @@ from ..contracts.remote_backend import (
     unreconciled,
 )
 from ..domain.remote_validation import (
+    LEGACY_REF_PREFIX,
+    REF_PREFIX,
     RemoteRequest,
     collect_document,
     collect_text,
@@ -44,6 +46,13 @@ def _is_validate_ref(ref: str, prefix: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _is_legacy_ref(ref: str) -> bool:
+    """Whether ``ref`` is an exact legacy lane name (``<bead>-<12 hex>``, never a shadow ref)."""
+    if ref.removeprefix(LEGACY_REF_PREFIX).startswith("shadow/"):
+        return False
+    return _is_validate_ref(ref, LEGACY_REF_PREFIX)
 
 
 @dataclass
@@ -109,7 +118,10 @@ class FakeRemoteBackend:
     workdir: Path
     repository: str = "example/example"
     name: str = "gh-actions"
-    ref_prefix: str = "refs/heads/validate/"
+    #: The validate-ref base (``work.validation_remote.ref_base``): every submit, force-update
+    #: and prune stays under it.  ``ref_prefix`` defaults to it; one outside it is refused.
+    ref_base: str = REF_PREFIX
+    ref_prefix: str = ""
     failing: frozenset[str] = frozenset()
     missing: frozenset[str] = frozenset()
     dropped: frozenset[str] = frozenset()
@@ -123,8 +135,18 @@ class FakeRemoteBackend:
     prune_after: timedelta = timedelta(days=7)
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     prune_calls: int = field(default=0, init=False)
+    legacy_sweeps: int = field(default=0, init=False)
     prune_error: str = ""
     _runs: dict[str, _FakeRun] = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.ref_prefix:
+            self.ref_prefix = self.ref_base
+        if not self.ref_prefix.startswith(self.ref_base) or not self.ref_prefix.endswith("/"):
+            raise ValueError(
+                f"ref_prefix must be the ref_base {self.ref_base} or a sub-prefix of it: "
+                f"{self.ref_prefix!r}"
+            )
 
     # -- the port ---------------------------------------------------------------------------
 
@@ -145,7 +167,7 @@ class FakeRemoteBackend:
         ref = RunRef(
             backend=self.name,
             repository=self.repository,
-            ref=validate_ref_name(request.bead, request.commit, prefix=prefix),
+            ref=validate_ref_name(request.bead, request.commit, prefix=prefix, base=self.ref_base),
             head_sha=head,
             commit=request.commit,
             tree=request.tree,
@@ -156,17 +178,21 @@ class FakeRemoteBackend:
         self.remote_refs[ref.ref] = self.clock()
         return ref
 
-    def prune(self) -> list[str]:
+    def prune(self, *, legacy: bool = False) -> list[str]:
         """Delete the fake remote's expired refs under ``ref_prefix`` and nothing else (the same
-        confinement as ``remote_push.prune_validate_refs``); return them, sorted."""
+        confinement as ``remote_push.prune_validate_refs``); return them, sorted.  ``legacy``
+        also deletes every ``<bead>-<12 hex>`` ref directly under the legacy base, as
+        ``remote_push.sweep_legacy_refs`` does (the fake has no commit subjects to check)."""
         self.prune_calls += 1
+        self.legacy_sweeps += int(legacy)
         if self.prune_error:
             raise RemoteBackendError(self.prune_error)
         cutoff = self.clock() - self.prune_after
         gone = sorted(
             ref
             for ref, tip in self.remote_refs.items()
-            if tip < cutoff and _is_validate_ref(ref, self.ref_prefix)
+            if (tip < cutoff and _is_validate_ref(ref, self.ref_prefix))
+            or (legacy and self.ref_base != LEGACY_REF_PREFIX and _is_legacy_ref(ref))
         )
         for ref in gone:
             del self.remote_refs[ref]

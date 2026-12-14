@@ -1,0 +1,342 @@
+[
+ {
+  "authority_mode": "trusted",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 1,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 1,
+  "scenario": "seed",
+  "served_from_shared_cache": false,
+  "stderr": [
+   "\u26a0 HQ authority mode is TRUSTED on this frame \u2014 authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+  ],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ },
+ {
+  "authority_mode": "trusted",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 1,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 0,
+  "scenario": "reuse",
+  "served_from_shared_cache": true,
+  "stderr": [
+   "\u26a0 HQ authority mode is TRUSTED on this frame \u2014 authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+  ],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ },
+ {
+  "authority_mode": "trusted",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 1,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 0,
+  "scenario": "checkout",
+  "served_from_shared_cache": true,
+  "stderr": [
+   "\u26a0 HQ authority mode is TRUSTED on this frame \u2014 authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+  ],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ },
+ {
+  "authority_mode": "trusted",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 2,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 1,
+  "scenario": "host-edit",
+  "served_from_shared_cache": false,
+  "stderr": [
+   "\u26a0 HQ authority mode is TRUSTED on this frame \u2014 authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+  ],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ },
+ {
+  "authority_mode": "trusted",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 2,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 0,
+  "scenario": "reuse",
+  "served_from_shared_cache": true,
+  "stderr": [
+   "\u26a0 HQ authority mode is TRUSTED on this frame \u2014 authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+  ],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ },
+ {
+  "authority_mode": "trusted",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 2,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 1,
+  "scenario": "floor",
+  "served_from_shared_cache": false,
+  "stderr": [
+   "\u26a0 HQ authority mode is TRUSTED on this frame \u2014 authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+  ],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ },
+ {
+  "authority_mode": "trusted",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 2,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 0,
+  "scenario": "reuse",
+  "served_from_shared_cache": true,
+  "stderr": [
+   "\u26a0 HQ authority mode is TRUSTED on this frame \u2014 authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+  ],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ },
+ {
+  "authority_mode": "trusted",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 2,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 1,
+  "scenario": "expiry",
+  "served_from_shared_cache": false,
+  "stderr": [
+   "\u26a0 HQ authority mode is TRUSTED on this frame \u2014 authority, heartbeat and config are not signature-verified (BH_HQ_AUTHORITY_MODE / hq.authority_mode; see docs/CONFIGURATION.md)"
+  ],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ },
+ {
+  "authority_mode": "signed",
+  "cache_dir_mode": "0o700",
+  "cache_files": {
+   "effective": 2,
+   "host_verdict": 1
+  },
+  "effective_keys_from_service_fleet": [
+   "work",
+   "worktrees"
+  ],
+  "entry_file_mode": "0o600",
+  "entry_key_names": [
+   "authority_mode",
+   "code",
+   "fetched_at",
+   "floor",
+   "floor_path",
+   "host",
+   "payload",
+   "payload_sha256",
+   "revision",
+   "route",
+   "schema",
+   "valid_until"
+  ],
+  "entry_validity_s": 30.0,
+  "exit": 0,
+  "live_snapshot_reads": 1,
+  "scenario": "signed",
+  "served_from_shared_cache": false,
+  "stderr": [],
+  "verdict": "ok",
+  "work.max_commits_is_service_value": true,
+  "worktrees.ephemeral": true
+ }
+]

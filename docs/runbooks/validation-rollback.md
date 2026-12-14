@@ -66,11 +66,12 @@ bh doctor --json | jq '.validation_routing | {problems, notes, scopes: [.scopes[
 - **Records.** Attested records under `<git-private>/validation/attested/` and trust reports under
   `trust-reports/` stay on disk. With `mode: off` or routing off they are never read by a gate.
   The shadow report in `bh doctor` still reads trust reports, so it keeps showing history.
-- **Validate refs.** Refs under `refs/heads/validate/` stay on the remote. Submit, show and
-  finish do not prune them. Delete one that is no longer needed:
+- **Validate refs.** Refs under the effective `ref_base` (default `refs/heads/bh/validate/`;
+  `refs/heads/validate/` before bh-am7yv4) stay on the remote. Submit, show and finish do not
+  prune them. Delete one that is no longer needed:
 
   ```sh
-  git push origin --delete "validate/<bead>-<short-sha>"
+  git push origin --delete "bh/validate/<bead>-<short-sha>"
   ```
 
 - **Runs in flight.** A remote run already dispatched finishes on GitHub. With routing off nothing

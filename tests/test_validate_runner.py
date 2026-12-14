@@ -41,7 +41,18 @@ def _workflow() -> dict:
 @reads_workflow
 def test_workflow_triggers_on_validate_ref_pushes_only() -> None:
     triggers = _workflow()[True]  # YAML 1.1 reads the key `on` as True
-    assert triggers == {"push": {"branches": ["validate/**"]}}
+    # The work.validation_remote.ref_base default, refs/heads/bh/validate/ (bh-am7yv4).
+    assert triggers == {"push": {"branches": ["bh/validate/**"]}}
+
+
+@reads_workflow
+def test_the_workflow_trigger_matches_the_default_ref_base_and_doctor_would_say_so() -> None:
+    from beadhive.modules.config.application.validation_routing import validate_trigger_problems
+    from beadhive.modules.config.contracts import REMOTE_VALIDATION_REF_BASE
+
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert validate_trigger_problems(text, REMOTE_VALIDATION_REF_BASE) == []
+    assert validate_trigger_problems(text, "refs/heads/alice/ci/") != []
 
 
 @reads_workflow

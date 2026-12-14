@@ -71,6 +71,10 @@ KEY_MIN_READER: dict[str, str] = {
     # routing and its global-only trust section (bh-nr83ti; routing ADR D1, trust ADR section 8).
     "work.validation_routing": "0.49.0",
     "work.validation_trust": "0.49.0",
+    # Keys of the 0.50.0 cycle (absent from the v0.49.0 config schema): the configurable
+    # validate-ref base (bh-am7yv4), on the advisory lane and on each gh-actions routing entry.
+    "work.validation_remote.ref_base": "0.50.0",
+    "work.validation_routing.backends[].ref_base": "0.50.0",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key
