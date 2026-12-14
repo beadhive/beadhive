@@ -753,7 +753,10 @@ def test_bd_engine_forwards_only_a_forwarded_checkout_and_fails_closed(tmp_path,
     eng = engine.BdEngine()
 
     eng.invoke(["list"], cwd=plain)
-    assert "env" not in calls[-1][1]  # an ordinary checkout is untouched
+    # an ordinary checkout is untouched beyond bd's auto-push being off (bh-0j84u0)
+    plain_env = calls[-1][1].get("env", {})
+    assert plain_env.get("BEADS_DOLT_SERVER_HOST") == os.environ.get("BEADS_DOLT_SERVER_HOST")
+    assert plain_env.get("BEADS_DOLT_PASSWORD") == os.environ.get("BEADS_DOLT_PASSWORD")
 
     hf.point(hive, hf.ForwardTarget("p", 3, EP), prefix=DB, self_frame="me", endpoints={"p": EP})
     eng.invoke(["create", "--title", "x"], cwd=hive)

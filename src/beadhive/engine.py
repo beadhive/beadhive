@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -570,6 +571,25 @@ def forwarded(cwd) -> bool:
     return _forward_noop(cwd, ["dolt", "push"]) is not None
 
 
+BD_AUTO_PUSH_ENV = "BD_DOLT_AUTO_PUSH"
+_log = logging.getLogger(__name__)
+
+
+def no_auto_push_env(env=None) -> dict:
+    """``env`` (default: the process environment) with bd's ``dolt.auto-push`` forced off.
+
+    bd's own auto-push is an unfenced pusher: it bypasses bh's push lock and coalescing, and
+    every push pays a full remote fsck (bh-hfjbtx.3 Recommendation 5). bh publishes only through
+    its managed push, so every bd process bh spawns carries ``BD_DOLT_AUTO_PUSH=false``, and a
+    user-set value is overridden (with a debug line) rather than honored."""
+    merged = dict(os.environ if env is None else env)
+    prior = merged.get(BD_AUTO_PUSH_ENV)
+    if prior is not None and prior != "false":
+        _log.debug("overriding %s=%r with 'false' for bh's bd call", BD_AUTO_PUSH_ENV, prior)
+    merged[BD_AUTO_PUSH_ENV] = "false"
+    return merged
+
+
 class Engine(Protocol):
     """The operations `bh` needs from a beads-compatible backend."""
 
@@ -873,8 +893,7 @@ class BdEngine:
             kw["text_input"] = text_input
         if pin_process_cwd:
             kw["cwd"] = cwd if cwd is None else str(cwd)
-        if env is not None:
-            kw["env"] = env
+        kw["env"] = no_auto_push_env(env)
         try:
             result = bd_mod._run(cmd, **kw)
         except subprocess.TimeoutExpired:
