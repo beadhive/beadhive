@@ -41,7 +41,7 @@ BACKEND = (
 )
 
 
-@pytest.mark.reads_repo(paths=["pyproject.toml", "packages/*/pyproject.toml"])
+@pytest.mark.reads_repo(paths=["pyproject.toml", "packages"])
 def test_names_derive_from_pyproject_members():
     names = reclaim.workspace_packages(REPO)
     members = [
