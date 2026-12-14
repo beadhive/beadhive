@@ -1114,8 +1114,11 @@ The finish runs in this order. Steps 1-5 hold no merge slot; steps 6-9 hold it.
    recorded through the seam's shadow evaluation (1b.3, "In `shadow`"), and they skip routing
    ADR D4's re-route, because they already run locally in step 4.
 
-   **The dispatch group.** The workflow's concurrency group is `bh-validate-dispatch-<bead>`
-   with `cancel-in-progress: true` (`.github/workflows/validate-dispatch.yml:66-69`), so any
+   **The dispatch group.** The workflow's concurrency group was `bh-validate-dispatch-<bead>`
+   when this amendment was written (it is now
+   `bh-validate-dispatch-<purpose>-<backend>-<bead>`, bh-gbbdbz, so a gate and a shadow
+   never share a group) with `cancel-in-progress: true`
+   (`.github/workflows/validate-dispatch.yml:66-69`), so any
    later dispatch with `bead` = the epic cancels M's run. This amendment therefore adds a
    **shadow-suppression rule** with an explicit scope. It applies to a bead only while both of
    these hold:
@@ -1420,7 +1423,10 @@ applies these: as edits to open beads, and as follow-up beads for the closed one
 
 ### Open issues
 
-- **The per-bead dispatch group may also bite stage 1.** The phase-2 workflow's concurrency
+- **The per-bead dispatch group may also bite stage 1.** (Superseded in part by bh-gbbdbz: the
+  group is now `bh-validate-dispatch-<purpose>-<backend>-<bead>`, so gate and shadow runs of one bead
+  no longer cancel each other; two gate requests on one entry and purpose still do. The text
+  below is the original analysis.) The phase-2 workflow's concurrency
   group is `bh-validate-dispatch-<bead>` with `cancel-in-progress: true`
   (`.github/workflows/validate-dispatch.yml:66-69`). It is meant to let a newer dispatch for
   a bead supersede an older one (`bh-dv4eo` Recommendation 2). It also cancels any two
