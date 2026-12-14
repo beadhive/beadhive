@@ -437,3 +437,37 @@ def test_run_git_never_waits_on_a_prompt(monkeypatch, tmp_path):
     for kwargs in seen:
         assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
         assert kwargs["env"]["GCM_INTERACTIVE"] == "never"
+
+
+# ---- every git call is bounded (bh-og176l) ---------------------------------------------------
+
+
+def test_run_git_passes_its_timeout_and_a_hang_becomes_a_failed_result(tmp_path, monkeypatch):
+    seen = []
+
+    def hang(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+    runner = rp.bounded_git_runner(git_timeout=4, push_timeout=9)
+    out = [runner(["push", "r"], cwd=tmp_path), runner(["ls-remote", "r"], cwd=tmp_path)]
+    assert seen == [9, 4] and [r.returncode for r in out] == [124, 124]
+    with pytest.raises(subprocess.TimeoutExpired):
+        rp.run_git(["status"], cwd=tmp_path)  # the raw runner keeps the default bound, raises
+    assert seen[-1] == rp.DEFAULT_GIT_TIMEOUT
+
+
+def test_a_timed_out_prune_is_a_remote_push_error_not_a_hang(repo, bare, monkeypatch):
+    def hang(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+    with pytest.raises(rp.RemotePushError, match="timed out"):
+        rp.prune_validate_refs(
+            cfg(),
+            repo=repo,
+            remote=str(bare),
+            runner=rp.bounded_git_runner(1, 1),
+            clock=lambda: NOW,
+        )

@@ -140,7 +140,9 @@ def test_group_submit_starts_one_run_for_the_shared_commit_and_records_every_mem
     out = capsys.readouterr().out
     assert "✓ submitted batch samefile" in out
     assert out.index("✓ submitted batch") < out.index("advisory lane: pushed")
-    assert len(lane.builds) == 1 and out.count("advisory lane: pushed") == 1
+    # One push; the second backend build is the once-a-day prune after it.
+    assert len(lane.builds) == 2 and lane.prune_calls == 1
+    assert out.count("advisory lane: pushed") == 1
     sha = _git("rev-parse", "wt/batch/samefile", cwd=hive.main).stdout.strip()
     runs = _runs_dir(hive)
     first, second = (advisory_lane.load_run(runs, m) for m in ("mr-1.1", "mr-1.2"))
@@ -281,3 +283,15 @@ def test_finish_warns_on_a_red_container_tip_run_and_still_lands(
     [tip] = [row for row in captured.err.splitlines() if "container tip" in row]
     assert tip.startswith("⚠ advisory unit: FAIL") and url in tip
     assert fakebd.beads["mr-9"]["status"] == "closed"
+
+
+def test_submit_prunes_once_a_day_and_a_prune_failure_never_fails_the_submit(
+    hive, fakebd, lane, capsys
+):
+    lane.prune_error = "ls-remote timed out"
+    _submit(hive, fakebd, "mr-1")
+    assert lane.prune_calls == 1
+    assert "could not prune validate refs" in capsys.readouterr().err
+    assert fakebd.beads["mr-1"]["status"] != "closed"
+    _submit(hive, fakebd, "mr-2")  # inside the interval: stamped, so no second prune
+    assert lane.prune_calls == 1

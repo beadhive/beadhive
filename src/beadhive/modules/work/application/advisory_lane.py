@@ -28,7 +28,7 @@ import os
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from beadhive.modules.config.contracts import RemoteValidationConfig
@@ -36,7 +36,8 @@ from beadhive.modules.config.contracts import RemoteValidationConfig
 from ..contracts.remote_backend import RemoteBackend, RunRef
 from ..domain.remote_validation import KeyRequest, RemoteRequest, parse_request
 from . import remote_backend_gh
-from .remote_push import redact
+from .remote_backend_gh import run_gh
+from .remote_push import bounded_git_runner, redact
 
 __all__ = [
     "RED_STATES",
@@ -46,11 +47,14 @@ __all__ = [
     "SubmittedRun",
     "backend_for",
     "failure_text",
+    "PRUNE_STAMP",
     "kick_off",
     "key_line",
     "key_states",
     "load_run",
     "missing_line",
+    "prune_if_due",
+    "not_sent_line",
     "refresh",
     "resolve_config",
     "run_line",
@@ -81,7 +85,16 @@ def resolve_config(
 def backend_for(config: RemoteValidationConfig, *, repo: Path, workdir: Path) -> RemoteBackend:
     """The configured backend.  The one seam the verbs build a backend through (tests swap it
     for ``FakeRemoteBackend``); ``gh-actions`` is the only backend today."""
-    return remote_backend_gh.GhActionsBackend(config=config, repo=repo, workdir=workdir)
+    gh_timeout = float(config.gh_timeout_seconds)
+    return remote_backend_gh.GhActionsBackend(
+        config=config,
+        repo=repo,
+        workdir=workdir,
+        git=bounded_git_runner(
+            float(config.git_timeout_seconds), float(config.push_timeout_seconds)
+        ),
+        gh=lambda args: run_gh(args, timeout=gh_timeout),
+    )
 
 
 @dataclass(frozen=True)
@@ -254,6 +267,65 @@ def kick_off(
     return LaneResult(run=run, lines=(_started_line(run),))
 
 
+#: The stamp file (in the runs directory) recording when this host last pruned the remote.
+PRUNE_STAMP = "prune.stamp"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _stamp_age_ok(stamp: Path, *, now: datetime, interval: timedelta) -> bool:
+    """True when no readable stamp is younger than ``interval``."""
+    try:
+        last = datetime.fromisoformat(stamp.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return True
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=UTC)
+    return now - last >= interval
+
+
+def prune_if_due(
+    config: RemoteValidationConfig,
+    *,
+    runs_dir: Path | None,
+    backend: Callable[[], RemoteBackend],
+    now: Callable[[], datetime] = _utcnow,
+) -> LaneResult:
+    """Prune expired validate refs from the remote, at most once per ``prune_interval_hours``.
+
+    The stamp (:data:`PRUNE_STAMP` in ``runs_dir``) is written BEFORE the prune is attempted, so
+    a failing remote is retried at the next interval, not at every submit; when it cannot be
+    written nothing is pruned.  Only the backend's own validate prefix is ever deleted from
+    (``remote_push.prune_validate_refs``).  Never raises: a failure is a warning in the result.
+    Disabled, no ``runs_dir``, a backend without ``prune`` or a recent stamp: a no-op."""
+    if not config.enabled or runs_dir is None or config.problems():
+        return LaneResult()
+    stamp = runs_dir / PRUNE_STAMP
+    moment = now()
+    if not _stamp_age_ok(stamp, now=moment, interval=timedelta(hours=config.prune_interval_hours)):
+        return LaneResult()
+    try:
+        lane = backend()
+        prune = getattr(lane, "prune", None)
+        if not callable(prune):
+            return LaneResult()
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(moment.isoformat() + "\n", encoding="utf-8")
+        gone = prune()
+    except Exception as exc:  # noqa: BLE001 -- advisory: a prune failure is a warning
+        return LaneResult(
+            warnings=(
+                f"⚠ advisory lane: could not prune validate refs: {failure_text(exc)} "
+                f"{_ADVISORY_ONLY}",
+            )
+        )
+    if not gone:
+        return LaneResult()
+    return LaneResult(lines=(f"· advisory lane: pruned {len(gone)} expired validate ref(s)",))
+
+
 def _started_line(run: SubmittedRun) -> str:
     names = ", ".join(
         item.key if item.shards == 1 else f"{item.key}×{item.shards}" for item in run.keys
@@ -416,6 +488,12 @@ def key_line(state: KeyState, *, subject: str = "") -> str:
 def missing_line(subject: str, why: str) -> str:
     """The one warning for a subject with no advisory result at all while the lane is on."""
     return f"⚠ advisory [{subject}]: MISSING — {why} {_ADVISORY_ONLY}"
+
+
+def not_sent_line(subject: str) -> str:
+    """The info line (not a warning) for a subject the lane was never asked to run, such as a
+    container tip: nothing pushes it, so the absence of a result is the normal case."""
+    return f"· {subject}: not sent to the advisory lane {_ADVISORY_ONLY}"
 
 
 def run_line(run: SubmittedRun) -> str:

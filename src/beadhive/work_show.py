@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import json
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import typer
@@ -200,6 +201,15 @@ def start_advisory_lane(
             backend=_lane_backend(lane, main, workdir),
             also_record=members,
         )
+        if result.run is not None:  # the push worked: the one moment the remote is known reachable
+            pruned = advisory_lane.prune_if_due(
+                lane, runs_dir=runs_dir, backend=_lane_backend(lane, main, workdir)
+            )
+            result = replace(
+                result,
+                lines=(*result.lines, *pruned.lines),
+                warnings=(*result.warnings, *pruned.warnings),
+            )
     except Exception as exc:  # noqa: BLE001 — the lane never fails a submit
         typer.echo(f"⚠ advisory lane not started: {advisory_lane.failure_text(exc)}", err=True)
         return
