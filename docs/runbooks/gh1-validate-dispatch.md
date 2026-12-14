@@ -191,8 +191,9 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
 
 ## Residuals to carry
 
-- Nothing writes a fence proof yet, so every shard reports `unfenced`, and every attestation is
-  advisory under section 7 however it verifies.
+- A shard reports `fenced` only from the isolation port's fence proof. A missing or weaker proof
+  is `unfenced`, and an unfenced or mixed attestation is advisory under section 7 however it
+  verifies.
 - Candidate code in a shard job holds that job's runtime token, so it can forge its own shard
   verdict or upload artifacts. The attest job re-derives the candidate, the command, the merged
   JUnit digest, the workflow identity and the validator itself, and it refuses any shard that

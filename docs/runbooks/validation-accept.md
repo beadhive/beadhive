@@ -15,10 +15,13 @@ Check each; do not proceed on a guess.
 
 1. GH1 is recorded, and `shadow` has run on the hive for this key
    ([validation-shadow](validation-shadow.md)).
-2. **The fence limit.** Nothing writes a fence proof yet (overview, limit 7), so the `fence`
-   check fails for every key and no attestation can be accepted today. A key moves to `accept`
-   only once a pair for it is not `unverified` at `fence`. If the report still shows
-   `unverified (first failed check: fence N)` for the key, stop here.
+2. **The fence limit.** The `fence` check passes only when every shard of the key carries a
+   fenced proof (overview, limit 7), or the key is `not-applicable` and listed in
+   `fence_exempt_keys`, and the proof's mechanism is in `fence_mechanisms`. The proof comes from
+   the candidate tree's isolation port, so it is relayed and forgeable (a residual, not a
+   guarantee). A key moves to `accept` only once a pair for it is not `unverified` at
+   `fence`. If the report still shows `unverified (first failed check: fence N)` for the key,
+   stop here.
 3. The report for the key shows `contradicted_green 0` and no unexplained `disagree` or
    `unverified`. How many `agree` pairs is enough is your call: the code states counts, not a
    bar. State your number before you look (for example 20 for a cheap key, more for one that
