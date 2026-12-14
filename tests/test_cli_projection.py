@@ -203,8 +203,9 @@ def test_generated_projection_preserves_help_and_every_migrated_flag() -> None:
         # then `needs-info` and `wake` (bh-61xkc), then `investigate` (bh-u3a53), then the
         # `labels` and `triage` groups (bh-v3fe7), then the `validation` group (bh-0qazu), then
         # `close` (hive.sync, bh-midl0; merged with main in bh-sfp9o.6), then `refresh`
-        # (bh-d7bncq).
-        ("work",): "b565f7a223d873717db14dac2143f327377cc91be0abdaac2fb397e09b5bc886",
+        # (bh-d7bncq). The `show` help line now names the advisory lane (bh-lzr6j6.3; previous
+        # digest b565f7a223d873717db14dac2143f327377cc91be0abdaac2fb397e09b5bc886).
+        ("work",): "cea3ae0cf450ad8d7449aa7aa57ec804011c4feb5800cc056059b1d6133da273",
         ("plan",): "fbc6d3a66870dbee5175f04e6228acaf4a2c3f80c1e4164649207e5edaf3a0c7",
     }
     for path, digest in expected_help.items():

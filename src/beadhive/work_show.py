@@ -382,11 +382,12 @@ def show(
     json_out: bool = _JSONOUT,
     hive: str = _HIVE,
 ):
+    # The advisory remote lane (bh-8uqmq8): show polls the bead's recorded run once and reads
+    # the advisory records stored locally; it never mutates the branch, bd or a gate.
     """Render a bead branch's local history (base..branch) from several perspectives — plus a
     gates section listing every gate touching the bead — so an agent can judge how noisy it is
-    before submit/merge. With the advisory remote lane on, it also polls the bead's recorded run
-    once and lists every key's advisory result with the run URL (bh-8uqmq8; stored locally as
-    advisory records). Never mutates the branch, bd or a gate; always exits 0."""
+    before submit/merge. With the advisory lane on, also lists each key's remote result and run
+    URL. Read-only; always exits 0."""
     cfg = config.load()
     entry, main, _target, branch = worktree.locate(cfg, hive, bead)
     if json_out:
