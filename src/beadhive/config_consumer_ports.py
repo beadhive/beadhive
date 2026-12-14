@@ -83,6 +83,7 @@ work_settings = CapabilitySettings(
         "home",
         "ledger_ttl",
         "load",
+        "load_host",
         "max_commits",
         "observaloop_enabled",
         "observaloop_profile_name",

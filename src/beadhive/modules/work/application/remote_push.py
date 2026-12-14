@@ -51,6 +51,8 @@ from ..domain.remote_validation import (
 )
 
 __all__ = [
+    "PHASE2_WRAPPER_SUBJECT",
+    "WRAPPER_SUBJECT",
     "GitResult",
     "GitRunner",
     "RemotePushError",
@@ -72,6 +74,17 @@ log = logging.getLogger(__name__)
 _USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]*@")
 _PRUNE_NAMESPACE = "refs/bh-validate-prune/"
 _WRAPPER_SUBJECT = "chore(validate): request advisory remote validation"
+#: W's message for a phase-1 request (the push itself starts the ``validate`` workflow).
+WRAPPER_SUBJECT = _WRAPPER_SUBJECT
+#: The wrapper subject for a phase-2 (``dispatch: main-with-input``) request.  Its W is pushed
+#: under ``refs/heads/validate/`` only so W and C are fetchable by sha; the run that matters is
+#: the dispatched ``validate-dispatch`` workflow.  ``[skip ci]`` in the pushed head commit's
+#: message is GitHub's documented way to start no ``on: push`` workflow for that push, so the
+#: phase-1 ``validate`` workflow (``on: push: branches: ["validate/**"]``) does not also run the
+#: request on runner budget.  ``workflow_dispatch`` runs are not affected by it.  The message is
+#: in no trust input: ``verify_wrapper`` checks W's parent and tree, and the attestation binds
+#: W's sha, never its message.
+PHASE2_WRAPPER_SUBJECT = "chore(validate): request phase-2 remote validation [skip ci]"
 
 
 class RemotePushError(RuntimeError):
@@ -199,11 +212,13 @@ def build_wrapper(
     *,
     when: datetime,
     index_dir: Path | None = None,
+    subject: str = _WRAPPER_SUBJECT,
 ) -> str:
     """Create W (parent ``request.commit``; tree = C's tree + the request file); return its sha.
 
     Pure object creation in ``repo`` (no network, no ref update, the working tree and index
-    untouched -- a throwaway index file is used).  ``when`` stamps author and committer."""
+    untouched -- a throwaway index file is used).  ``when`` stamps author and committer;
+    ``subject`` is W's message (:data:`PHASE2_WRAPPER_SUBJECT` for a phase-2 request)."""
     commit = request.commit
     tree = _git(runner, repo, ["rev-parse", "--verify", f"{commit}^{{tree}}"]).strip()
     if tree != request.tree:
@@ -227,7 +242,7 @@ def build_wrapper(
     sha = _git(
         runner,
         repo,
-        ["commit-tree", wrapped, "-p", commit, "-m", _WRAPPER_SUBJECT],
+        ["commit-tree", wrapped, "-p", commit, "-m", subject],
         env=env,
     ).strip()
     return sha
@@ -318,19 +333,21 @@ def push_request(
     remote: str | None = None,
     runner: GitRunner = run_git,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    subject: str = _WRAPPER_SUBJECT,
 ) -> RunRef:
     """Push W for an already-built ``request`` (``RemoteBackend.submit``); return its RunRef.
 
     The second half of :func:`push_validate_ref`: ``config`` supplies only the repository, the
     backend name and the ref prefix, and must be enabled and usable.  W is built and checked
     with :func:`verify_wrapper` BEFORE anything is pushed, so a wrapper that is not exactly C
-    plus the request file never reaches the remote."""
+    plus the request file never reaches the remote.  ``subject`` is W's message
+    (:data:`PHASE2_WRAPPER_SUBJECT` keeps the push from starting the phase-1 workflow)."""
     if not config.enabled:
         raise RemotePushError("work.validation_remote is disabled; nothing is pushed")
     _usable(config)
     ref_name = validate_ref_name(request.bead, request.commit, prefix=config.ref_prefix)
     assert_validate_target(ref_name, prefix=config.ref_prefix)
-    wrapper = build_wrapper(runner, repo, request, when=clock())
+    wrapper = build_wrapper(runner, repo, request, when=clock(), subject=subject)
     run_ref = RunRef(
         backend=config.backend,
         repository=config.repository,
