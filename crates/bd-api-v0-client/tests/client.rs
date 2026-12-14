@@ -78,3 +78,91 @@ fn the_ring_provider_is_installed_for_https() {
     assert!(client.is_ok());
     assert!(rustls::crypto::CryptoProvider::get_default().is_some());
 }
+
+/// `format: date-time` decodes to `jiff::Timestamp` (not chrono): an RFC 3339 instant
+/// with nanoseconds, under a numeric offset and under `Z`, is the same instant; a JSON
+/// `null` for an optional timestamp is `None`; and the typed value re-encodes as RFC 3339
+/// UTC that decodes back to the same instants.
+#[tokio::test]
+async fn get_issue_decodes_rfc3339_timestamps_into_jiff() {
+    let body = r#"{"id":"bh-1","title":"t","priority":2,"revision":"7",
+        "created_at":"2026-12-14T05:26:51.123456789+01:00",
+        "updated_at":"2026-12-14T04:26:51.123456789Z",
+        "closed_at":null}"#;
+    let (base, server) = respond_once("200 OK", body);
+    let client = bd_api_v0_client::client(&base).unwrap();
+
+    let issue = client
+        .get_issue()
+        .id("bh-1")
+        .send()
+        .await
+        .unwrap()
+        .into_inner();
+
+    assert_eq!(server.join().unwrap(), "GET /v0/beads/issues/bh-1 HTTP/1.1");
+    let expected: jiff::Timestamp = "2026-12-14T04:26:51.123456789Z".parse().unwrap();
+    assert_eq!(issue.created_at, expected);
+    assert_eq!(issue.updated_at, expected);
+    assert_eq!(issue.created_at.subsec_nanosecond(), 123_456_789);
+    assert!(issue.closed_at.is_none());
+
+    let encoded = serde_json::to_value(&issue).unwrap();
+    assert_eq!(
+        encoded
+            .get("created_at")
+            .and_then(serde_json::Value::as_str),
+        Some("2026-12-14T04:26:51.123456789Z")
+    );
+    assert_eq!(
+        encoded
+            .get("updated_at")
+            .and_then(serde_json::Value::as_str),
+        Some("2026-12-14T04:26:51.123456789Z")
+    );
+    assert!(encoded.get("closed_at").is_none());
+    let decoded: types::IssueDetails = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded.created_at, issue.created_at);
+    assert_eq!(decoded.updated_at, issue.updated_at);
+    assert!(decoded.closed_at.is_none());
+}
+
+#[test]
+fn the_default_timeouts_are_progenitors_fifteen_seconds() {
+    assert_eq!(
+        bd_api_v0_client::DEFAULT_TIMEOUT,
+        std::time::Duration::from_secs(15)
+    );
+}
+
+/// The request timeout given to `client_with_timeouts` reaches reqwest: a server that
+/// accepts the connection and never answers ends in a timeout error, not a hang. The
+/// outcome does not depend on scheduling: the server never answers, so the request can
+/// only end by timing out.
+#[tokio::test]
+async fn client_with_timeouts_applies_the_request_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        // Hold the connection open, silent, until the test is done with it.
+        let _ = released.recv();
+        drop(stream);
+    });
+    let client = bd_api_v0_client::client_with_timeouts(
+        &base,
+        bd_api_v0_client::DEFAULT_TIMEOUT,
+        std::time::Duration::from_millis(100),
+    )
+    .unwrap();
+
+    let result = client.health().send().await;
+
+    drop(release);
+    server.join().unwrap();
+    match result {
+        Err(bd_api_v0_client::Error::CommunicationError(error)) => assert!(error.is_timeout()),
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+}

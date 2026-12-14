@@ -51,10 +51,17 @@
 //!
 //! reqwest is built with rustls and the `ring` provider only (no aws-lc-rs, no native-tls
 //! or OpenSSL). reqwest then has no crypto provider of its own: build the HTTP client
-//! with [`http_client_builder`] (or [`client`]), which installs ring as the process
-//! default first. The generated `Client::new` does NOT do that, and reqwest panics
-//! building a client with no provider installed, so call [`install_ring_provider`] before
-//! using it.
+//! with [`http_client_builder`] (or [`client`] / [`client_with_timeouts`]), which
+//! installs ring as the process default first. The generated `Client::new` does NOT do
+//! that, and reqwest panics building a client with no provider installed, so call
+//! [`install_ring_provider`] before using it.
+//!
+//! # Timeouts
+//!
+//! [`client`] keeps progenitor's `Client::new` defaults: a 15-second connect timeout and
+//! a 15-second whole-request timeout ([`DEFAULT_TIMEOUT`]). [`client_with_timeouts`]
+//! takes both explicitly. [`http_client_builder`] alone has reqwest's default of no
+//! timeout.
 
 // The generated module only: progenitor's output does not meet the workspace's
 // hand-written code policy (pedantic clippy, no unwrap/expect/panic/indexing, Debug on
@@ -87,22 +94,47 @@ pub fn install_ring_provider() {
     }
 }
 
+/// The connect and whole-request timeout [`client`] applies: 15 seconds each, the same
+/// as progenitor's generated `Client::new`, so building through this crate (to get the
+/// ring provider) does not quietly drop them. reqwest's own default is no timeout at all,
+/// which would let one stalled `bd serve` hang a `bh` command indefinitely.
+pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// A reqwest client builder that is safe to `build()`: ring is installed first
-/// ([`install_ring_provider`]). Add timeouts and headers before building.
+/// ([`install_ring_provider`]). It carries reqwest's defaults, which have NO timeout: add
+/// timeouts (or use [`client`] / [`client_with_timeouts`]) and headers before building.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
     install_ring_provider();
     reqwest::Client::builder()
 }
 
-/// The generated [`Client`] for `baseurl` (scheme, host, port; no `/v0` suffix) over a
-/// client from [`http_client_builder`] with reqwest's defaults.
+/// The generated [`Client`] for `baseurl` (scheme, host, port; no `/v0` suffix) with
+/// [`DEFAULT_TIMEOUT`] as both the connect timeout and the whole-request timeout, like
+/// progenitor's `Client::new`. A slow operation (a long `listIssues` page) takes
+/// [`client_with_timeouts`] instead.
 ///
 /// # Errors
 ///
 /// When reqwest cannot build the HTTP client (its TLS backend fails to initialize).
 pub fn client(baseurl: &str) -> Result<Client, reqwest::Error> {
-    Ok(Client::new_with_client(
-        baseurl,
-        http_client_builder().build()?,
-    ))
+    client_with_timeouts(baseurl, DEFAULT_TIMEOUT, DEFAULT_TIMEOUT)
+}
+
+/// The generated [`Client`] for `baseurl` with an explicit `connect` timeout (TCP and TLS
+/// connect) and `request` timeout (the whole request, from connect to the end of the
+/// body), over a client from [`http_client_builder`].
+///
+/// # Errors
+///
+/// When reqwest cannot build the HTTP client (its TLS backend fails to initialize).
+pub fn client_with_timeouts(
+    baseurl: &str,
+    connect: std::time::Duration,
+    request: std::time::Duration,
+) -> Result<Client, reqwest::Error> {
+    let http = http_client_builder()
+        .connect_timeout(connect)
+        .timeout(request)
+        .build()?;
+    Ok(Client::new_with_client(baseurl, http))
 }
