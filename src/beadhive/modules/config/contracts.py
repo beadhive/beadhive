@@ -1283,6 +1283,39 @@ class RemoteValidationConfig(_Section):
         ge=1,
         description="Days a validate ref is kept before it is pruned.",
     )
+    prune_interval_hours: int = Field(
+        24,
+        ge=1,
+        description=(
+            "Hours between the lane's automatic prune of expired validate refs (after a "
+            "successful submit push); one prune per host per interval, kept by a stamp file. "
+            "Only refs under the validate prefix are ever deleted; a failure is a warning."
+        ),
+    )
+    git_timeout_seconds: int = Field(
+        60,
+        ge=1,
+        description=(
+            "Seconds each git call of the lane (rev-parse, ls-remote, ...) may take before it is "
+            "abandoned. A timeout is a warning; the run stays pending for the next poll."
+        ),
+    )
+    push_timeout_seconds: int = Field(
+        300,
+        ge=1,
+        description=(
+            "Seconds a git push or fetch of the lane may take before it is abandoned (a "
+            "transfer needs longer than a local git call). A timeout is a warning."
+        ),
+    )
+    gh_timeout_seconds: int = Field(
+        120,
+        ge=1,
+        description=(
+            "Seconds each gh call of the lane (run list, run view, run download) may take before "
+            "it is abandoned. A timeout is a warning; the run stays pending for the next poll."
+        ),
+    )
 
     @field_validator("repository")
     @classmethod

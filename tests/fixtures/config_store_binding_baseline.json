@@ -1562,9 +1562,13 @@
             "validation_remote": {
               "backend": "gh-actions",
               "enabled": false,
+              "gh_timeout_seconds": 120,
+              "git_timeout_seconds": 60,
               "keys": [],
               "max_parallel": 17,
               "prune_after_days": 7,
+              "prune_interval_hours": 24,
+              "push_timeout_seconds": 300,
               "ref_prefix": "refs/heads/validate/",
               "repository": "",
               "shards": {}
