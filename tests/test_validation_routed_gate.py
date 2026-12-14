@@ -21,6 +21,8 @@ run, no wall-clock wait; planted dummy values only.
   and still runs locally | ``test_submit_with_a_shadow_entry_records_shadow_results`` |
 
 Review carry-overs: (a) ``test_a_phase2_wrapper_*``; (b) ``test_no_shadow_*``.
+Review round 1: S1 (a gate start that fails part-way leaks no remote run)
+``test_a_*_raising_*``; nits N1/N2/N4/N6 in the tests after them.
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ from beadhive.modules.work.application.validation_router import (
     Pacing,
     RouterIO,
     ValidationRouter,
+    _no_signed_material,
     shadow_blocked,
 )
 from beadhive.modules.work.application.validation_routing import NoRoute, Route
@@ -529,6 +532,194 @@ def test_a_main_with_input_gate_request_is_dispatched_with_its_corr(tmp_path):
     assert entry.corr == "0f8fad5b-d9cb-469f-a165-70867728950e" and entry.ref.run_id is not None
     assert gate.finish(LocalRuns()) == {"unit": 0}
     assert trust.attested[0][-1] == entry.corr  # RemoteResult.corr is the dispatch's
+
+
+# ---- a gate start that fails part-way leaks no remote run (review S1) -------------------------
+
+
+@dataclass
+class RaisingFake(FakeRemoteBackend):
+    """A backend whose push raises something no handler expects (a bug, or ``^C``)."""
+
+    error: type[BaseException] = RuntimeError
+
+    def submit(self, request: RemoteRequest) -> RunRef:
+        raise self.error("planted")
+
+
+@dataclass
+class RaisingDispatchFake(DispatchFake):
+    """A ``main-with-input`` backend whose push succeeds and whose dispatch then raises."""
+
+    error: type[BaseException] = RuntimeError
+
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool) -> RunRef:
+        self.dispatched.append((ref.bead, corr, sign))
+        raise self.error("planted")
+
+
+class UnitOnGhAOnly(Trust):
+    """``unit`` counts only on gh-a and ``docs`` only on gh-b: one gate request per entry."""
+
+    def counts(self, entry, key, boundary):
+        return entry.type == "local" or (entry.name, key) in {("gh-a", "unit"), ("gh-b", "docs")}
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_a_later_entry_raising_cancels_and_releases_the_runs_already_dispatched(tmp_path, error):
+    first = fake(tmp_path, "gh-a")
+    second = fake(tmp_path, "gh-b", RaisingFake, error=error)
+    tbl = table(gh("gh-a"), gh("gh-b"), local())
+    r, _clock, _lines = router(tmp_path, tbl, UnitOnGhAOnly(), first, second)
+    with pytest.raises(error, match="planted"):
+        r.start([key("unit"), key("docs")], CANDIDATE)
+    assert first.cancels == 1
+    (kept,) = r.ledger.entries()
+    assert (kept.name, kept.purpose) == ("gh-a", "gate")
+    assert (kept.state, kept.cancel) == ("released", "cancelled")
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_a_shadow_send_raising_cancels_the_gate_runs_already_dispatched(tmp_path, error):
+    gate_entry = fake(tmp_path, "gh-a")
+    shadow_entry = fake(tmp_path, "gh-b", RaisingFake, error=error)
+    tbl = table(gh("gh-b"), gh("gh-a"), local())  # trust stops gh-b first: the shadow's entry
+    r, _clock, _lines = router(tmp_path, tbl, Trust("gh-a"), gate_entry, shadow_entry)
+    with pytest.raises(error, match="planted"):
+        r.start([key("unit")], CANDIDATE)  # gate on gh-a, then its shadow to gh-b raises
+    assert gate_entry.cancels == 1
+    (kept,) = r.ledger.entries()
+    assert (kept.name, kept.purpose) == ("gh-a", "gate")
+    assert (kept.state, kept.cancel) == ("released", "cancelled")
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_a_request_in_the_ledger_is_cancelled_and_released_when_its_dispatch_raises(
+    tmp_path, error
+):
+    phase2 = fake(tmp_path, "gh-m", RaisingDispatchFake, error=error)
+    tbl = table(gh("gh-m", dispatch="main-with-input"), local())
+    r, _clock, _lines = router(tmp_path, tbl, Trust("gh-m"), phase2)
+    with pytest.raises(error, match="planted"):
+        r.start([key("unit")], CANDIDATE)
+    assert phase2.dispatched and phase2.cancels == 1
+    (kept,) = r.ledger.entries()
+    assert (kept.state, kept.cancel) == ("released", "cancelled")
+    assert error.__name__ in kept.reason
+
+
+# ---- review nits N1, N2, N4, N6 ---------------------------------------------------------------
+
+
+def test_an_os_error_while_polling_counts_as_a_failed_poll(tmp_path):
+    flaky = fake(tmp_path, "gh-a")
+    r, gate, spare, _clock, lines = _one_remote(tmp_path, flaky, auto=False)
+
+    def broken_poll(_ref):
+        raise OSError("planted")
+
+    flaky.poll = broken_poll
+    runs = LocalRuns()
+    assert gate.finish(runs) == {"unit": 0} and runs.ran == ["unit"] and spare._runs == {}
+    assert any("polling failed: OSError" in line for line in lines)
+
+
+def test_an_os_error_fetching_signed_material_is_an_unsigned_result():
+    class Port:
+        def signed_material(self, ref, key):
+            raise OSError("planted")
+
+    assert _no_signed_material(Port(), None, "unit") == (None, None)
+
+
+def test_an_accepted_dispatch_the_ledger_cannot_record_is_post_execution(tmp_path):
+    """N2: GitHub took the dispatch, so its run may exist: never retried on another remote."""
+    phase2 = fake(tmp_path, "gh-m", DispatchFake)
+    spare = fake(tmp_path, "gh-spare", DispatchFake)
+    tbl = table(
+        gh("gh-m", dispatch="main-with-input"),
+        gh("gh-spare", dispatch="main-with-input"),
+        local(),
+        retry_unknown=1,
+    )
+    r, _clock, lines = router(tmp_path, tbl, Trust("gh-m", "gh-spare"), phase2, spare)
+
+    def full_disk(_entry, _ref):
+        raise OSError("planted")
+
+    r.ledger.update_ref = full_disk
+    gate = r.start([key("unit")], CANDIDATE)
+    assert gate.local == ["unit"] and gate.remote == [] and gate.attempts["unit"] == 0
+    assert len(phase2.dispatched) == 1 and spare.dispatched == []
+    (kept,) = r.ledger.entries()
+    assert kept.state == "released" and "cannot record" in kept.reason
+    assert any("post-execution exit 75 on gh-m" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("raised", "off"),
+    [(FileNotFoundError, False), (PermissionError, True), (ValueError, True)],
+    ids=["absent", "unreadable", "invalid"],
+)
+def test_an_existing_but_unreadable_host_config_turns_routing_off(monkeypatch, raised, off):
+    from types import SimpleNamespace
+
+    from beadhive import config_consumer_ports, selective_validation
+    from beadhive.bootstrap.validation_routing import routing_table
+
+    def load_host():
+        raise raised("planted")
+
+    monkeypatch.setattr(
+        config_consumer_ports, "work_settings", SimpleNamespace(load_host=load_host)
+    )
+    host_work = selective_validation._host_work()
+    assert (host_work is not None) is off
+    cfg = {"work": {"validation_routing": {"enabled": True, "backends": [local()]}}}
+    assert routing_table(cfg, None, host_work=host_work).enabled is not off
+
+
+def test_an_identity_refusal_is_named_instead_of_the_missing_shard(tmp_path):
+    """N6: the routed backend refused the shard's verdict; the warning says why first."""
+
+    @dataclass
+    class Refusing(FakeRemoteBackend):
+        def refusals(self, ref, key):
+            return (f"{key}-1-of-1: verdict refused: names another run (planted)",)
+
+    refused = fake(tmp_path, "gh-a", Refusing, missing=frozenset({"unit-1-of-1"}))
+    _r, gate, _spare, _clock, lines = _one_remote(tmp_path, refused)
+    assert gate.finish(LocalRuns()) == {"unit": 0}
+    (line,) = [line for line in lines if "post-execution exit 75 on gh-a" in line]
+    assert line.index("verdict refused") < line.index("missing shard")
+
+
+def test_the_routed_backend_keeps_what_its_last_fetch_refused(tmp_path):
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+    from beadhive.modules.work.application import remote_backend_gh
+    from beadhive.modules.work.domain.remote_validation import ArtifactName
+
+    entry = GhActionsRoutingBackend(name="gh-x", type="gh-actions", repository=REPOSITORY)
+    backend = RoutedGhActionsBackend(
+        config=EntryPushConfig(entry), repo=tmp_path, workdir=tmp_path / "dl"
+    )
+    ref = RunRef(
+        backend="gh-x",
+        repository=REPOSITORY,
+        ref=validate_ref_name(BEAD, COMMIT),
+        head_sha="c" * 40,
+        commit=COMMIT,
+        tree=TREE,
+        bead=BEAD,
+    )
+    name = ArtifactName("verdict", "unit", 1, 1)
+    fetched = remote_backend_gh._Fetched(
+        ref, None, [], {name: ("unit-1-of-1: verdict refused: backend (planted)",)}, {}
+    )
+    backend._fetch = lambda _ref: fetched
+    assert backend.fetch(ref) == []
+    assert backend.refusals(ref, "unit") == ("unit-1-of-1: verdict refused: backend (planted)",)
+    assert backend.refusals(ref, "docs") == ()
 
 
 # ---- carry-over (a): a phase-2 wrapper push starts no phase-1 run -----------------------------

@@ -66,6 +66,7 @@ from .validation_routing import Observation
 
 __all__ = [
     "BREAKER_FILE",
+    "CancelState",
     "HealthCache",
     "LedgerEntry",
     "Outcome",

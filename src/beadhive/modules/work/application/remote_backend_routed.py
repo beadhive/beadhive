@@ -43,7 +43,12 @@ from pathlib import Path
 
 from beadhive.modules.config.contracts import GhActionsRoutingBackend
 
-from ..contracts.remote_backend import RemoteBackendError, RemoteRunUnobserved, RunRef
+from ..contracts.remote_backend import (
+    RemoteBackendError,
+    RemoteRunUnobserved,
+    RemoteVerdict,
+    RunRef,
+)
 from ..domain.remote_validation import RemoteRequest
 from .remote_backend_gh import (
     DISPATCH_WORKFLOW,
@@ -103,6 +108,10 @@ class RoutedGhActionsBackend(GhActionsBackend):
     integration_branch: str = "main"
     lookup: DispatchLookup = field(default_factory=DispatchLookup)
     sleep: Callable[[float], None] = time.sleep
+    #: Per validate ref, per key: why the last :meth:`fetch` refused a verdict (identity).
+    _refused: dict[str, dict[str, tuple[str, ...]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         entry = getattr(self.config, "entry", None)
@@ -156,6 +165,21 @@ class RoutedGhActionsBackend(GhActionsBackend):
             )
         except RemotePushError as exc:
             raise RemoteBackendError(str(exc)) from None
+
+    def fetch(self, ref: RunRef) -> list[RemoteVerdict]:
+        """The landed ``fetch``; what it refused is kept for :meth:`refusals`."""
+        fetched = self._fetch(ref)
+        by_key: dict[str, tuple[str, ...]] = {}
+        for name, reasons in sorted(fetched.refused.items()):
+            by_key[name.key] = (*by_key.get(name.key, ()), *reasons)
+        self._refused[ref.ref] = by_key
+        return fetched.verdicts
+
+    def refusals(self, ref: RunRef, key: str) -> tuple[str, ...]:
+        """Why the last :meth:`fetch` of ``ref`` refused ``key``'s verdicts (a verdict whose
+        identity is not this run's, say), so the router names that instead of the missing
+        shard it leaves; empty when nothing was refused."""
+        return self._refused.get(ref.ref, {}).get(key, ())
 
     # -- phase 2 ---------------------------------------------------------------------------
 

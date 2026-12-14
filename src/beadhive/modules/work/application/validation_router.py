@@ -44,6 +44,7 @@ Nothing here reads config, the environment, git or a clock of its own.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -65,7 +66,7 @@ from ..contracts.remote_backend import (
 )
 from ..contracts.trust_seam import Accepted, Column, RemoteResult, TrustPolicy
 from ..domain.remote_validation import KeyRequest, RemoteRequest
-from .route_ledger import LedgerEntry, RouteLedger, attest_checked
+from .route_ledger import CancelState, LedgerEntry, RouteLedger, attest_checked
 from .validation_routing import (
     Durations,
     NoRoute,
@@ -151,8 +152,8 @@ def _no_signed_material(
         return None, None
     try:
         return fetch(ref, key)
-    except RemoteBackendError:
-        return None, None
+    except (RemoteBackendError, OSError):
+        return None, None  # no signed material: the result is unsigned and runs locally
 
 
 @dataclass
@@ -254,10 +255,19 @@ class ValidationRouter:
         return self.ledger.observation(self.table, health=health, local_queued=self.io.local_queued)
 
     def start(self, keys: Sequence[GateKey], candidate: Candidate) -> RoutedGate:
-        """Route ``keys``, dispatch the remote ones and the shadows; see :class:`RoutedGate`."""
+        """Route ``keys``, dispatch the remote ones and the shadows; see :class:`RoutedGate`.
+
+        Anything raised part-way (a backend bug, ``KeyboardInterrupt``) closes the gate before
+        it propagates: every remote gate run already dispatched is cancelled where the backend
+        can and released, every shadow sent is released, so no run leaks unrecorded."""
         gate = RoutedGate(self, keys, candidate)
-        gate._place_all()
-        gate._send_shadows()
+        try:
+            gate._place_all()
+            gate._send_shadows()
+        except BaseException:
+            with contextlib.suppress(Exception):  # the original error is the one to report
+                gate.close()
+            raise
         return gate
 
 
@@ -365,13 +375,17 @@ class RoutedGate:
     ) -> tuple[LedgerEntry | None, str]:
         """Push (and for main-with-input dispatch) one request; ``(ledger entry, "")`` or
         ``(None, why)`` on a pre-execution failure (the validate ref is deleted).  A dispatch
-        that was accepted but whose run is unobserved raises :class:`RemoteRunUnobserved` with
-        the ledger entry released (kept for a later advisory ingest)."""
+        that was accepted but whose run is unobserved -- or whose run the ledger cannot record
+        (an ``OSError``) -- raises :class:`RemoteRunUnobserved` with the ledger entry released
+        (kept for a later advisory ingest).  Anything else raised once the request is in the
+        ledger (a backend bug, ``KeyboardInterrupt``) cancels the run where the backend can and
+        releases the entry before it propagates."""
         port = self.io.backends.get(backend.name)
         if port is None:
             return None, "no backend is configured for this entry"
         ref: RunRef | None = None
         entry: LedgerEntry | None = None
+        found: RunRef | None = None
         try:
             request = self._request(backend, names)
             ref = port.submit(request)
@@ -395,9 +409,20 @@ class RoutedGate:
                     found = dispatch(ref, corr=corr, sign=bool(self.io.signs(backend.name)))
                 except RemoteRunUnobserved as exc:
                     why = f"dispatched, but its run is unobserved: {exc}"[:300]
-                    self.router.ledger.release(entry, why)
+                    with contextlib.suppress(OSError):
+                        self.router.ledger.release(entry, why)
                     raise RemoteRunUnobserved(why) from None
-                entry = self.router.ledger.update_ref(entry, found)
+                try:
+                    entry = self.router.ledger.update_ref(entry, found)
+                except OSError as exc:
+                    # GitHub accepted the dispatch: the run may be running.  Post-execution.
+                    why = (
+                        f"dispatched (run {found.run_id}), but the route ledger cannot record "
+                        f"it: {type(exc).__name__}"
+                    )[:300]
+                    with contextlib.suppress(OSError):
+                        self.router.ledger.release(entry, why)
+                    raise RemoteRunUnobserved(why) from None
             return entry, ""
         except RemoteRunUnobserved:
             raise
@@ -407,6 +432,28 @@ class RoutedGate:
             if ref is not None:
                 _delete_ref(port, ref)
             return None, f"{type(exc).__name__}: {exc}"[:300]
+        except BaseException as exc:
+            with contextlib.suppress(Exception):  # the original error is the one to report
+                self._abandon(port, ref, entry, found, exc)
+            raise
+
+    def _abandon(
+        self,
+        port: RemoteBackend,
+        ref: RunRef | None,
+        entry: LedgerEntry | None,
+        found: RunRef | None,
+        exc: BaseException,
+    ) -> None:
+        """Best effort while ``exc`` propagates out of :meth:`_submit`: a request already in
+        the ledger is cancelled where the backend can and released (a later reclaim pass
+        ingests it); one pushed but never recorded has its validate ref deleted."""
+        if entry is None:
+            if ref is not None:
+                _delete_ref(port, ref)
+            return
+        why = f"the gate stopped while sending this request ({type(exc).__name__})"
+        self.router.ledger.release(entry, why, _cancel_ref(port, found or entry.ref))
 
     def _dispatch_gate(self, backend: RoutingEntry, names: list[str]) -> tuple[list[str], bool]:
         """Dispatch one remote gate request: ``(keys to route again, may have run)``.  A
@@ -542,7 +589,7 @@ class RoutedGate:
         elapsed = self.io.clock() - remote.started
         try:
             status = port.poll(remote.entry.ref)
-        except RemoteBackendError as exc:
+        except (RemoteBackendError, OSError) as exc:
             remote.errors += 1
             if remote.errors < self.io.pacing.max_poll_errors:
                 return None
@@ -573,13 +620,7 @@ class RoutedGate:
         port = self.io.backends.get(remote.backend.name)
         if port is None:
             return "abandoned"
-        try:
-            port.cancel(remote.entry.ref)
-            return "cancelled"
-        except RemoteCancelUnsupported:
-            return "abandoned"
-        except RemoteBackendError:
-            return "none"
+        return _cancel_ref(port, remote.entry.ref)
 
     def _completed(self, remote: _Remote, port: RemoteBackend) -> dict[str, int | None]:
         ref = remote.entry.ref
@@ -605,9 +646,10 @@ class RoutedGate:
                 continue
             if aggregate.outcome != "pass":
                 outcomes.append("unknown")
+                reasons = (*_refusals(port, ref, name), *aggregate.reasons)
                 self.io.warn(
                     f"  ? {name}: post-execution exit 75 on {remote.backend.name} "
-                    f"({'; '.join(aggregate.reasons)[:200]}); running locally"
+                    f"({'; '.join(reasons)[:200]}); running locally"
                 )
                 out[name] = None
                 continue
@@ -674,6 +716,24 @@ class RoutedGate:
 
 def _route_one(job: RouteJob, router: ValidationRouter, obs: Observation) -> Route | NoRoute:
     return route(job, router.table, obs, router.trust, router.durations)
+
+
+def _refusals(port: RemoteBackend, ref: RunRef, key: str) -> tuple[str, ...]:
+    """Why ``port``'s last fetch of ``ref`` refused ``key``'s verdicts, where it can say (the
+    routed gh-actions backend): an identity refusal leaves only a missing shard otherwise."""
+    refusals = getattr(port, "refusals", None)
+    return tuple(refusals(ref, key)) if callable(refusals) else ()
+
+
+def _cancel_ref(port: RemoteBackend, ref: RunRef) -> CancelState:
+    """Ask ``port`` to stop ``ref``'s run: what the ledger records about it."""
+    try:
+        port.cancel(ref)
+        return "cancelled"
+    except RemoteCancelUnsupported:
+        return "abandoned"
+    except RemoteBackendError:
+        return "none"
 
 
 def _delete_ref(port: RemoteBackend, ref: RunRef) -> None:

@@ -923,16 +923,28 @@ def _routing_requested(cfg, entry) -> bool:
     return False
 
 
+#: The host layer to use when host.yaml exists but cannot be read: routing off (the one value a
+#: host may set), since an unreadable file might be the one switching it off.
+_HOST_ROUTING_OFF = {"validation_routing": {"enabled": False}}
+
+
 def _host_work() -> Mapping | None:
     """This host's own ``work`` layer (host.yaml), read only when routing is requested: its
     ``validation_routing.enabled: false`` turns routing off whatever a hive sets (routing ADR
-    D1).  ``None`` when it cannot be read."""
+    D1).  ``None`` when there is no host.yaml; routing OFF when one exists but cannot be read
+    (or does not validate): an unreadable host layer never lets a hive turn routing on."""
     try:
         from .config_consumer_ports import work_settings
 
         host = work_settings.load_host()
-    except Exception:  # noqa: BLE001 -- no readable host layer: no host override
-        return None
+    except FileNotFoundError:
+        return None  # no host layer: no host override
+    except Exception as exc:  # noqa: BLE001 -- an unreadable host layer fails safe: routing off
+        typer.echo(
+            f"  · validation routing off: this host's config cannot be read ({type(exc).__name__})",
+            err=True,
+        )
+        return _HOST_ROUTING_OFF
     work = host.get("work") if isinstance(host, Mapping) else None
     return work if isinstance(work, Mapping) else None
 
