@@ -622,6 +622,21 @@ CONDITIONS = {
         },
         "fence",
     ),
+    "1.8 mixed (one planted unfenced shard)": (
+        {
+            "run": {
+                "fence": {
+                    "state": "mixed",
+                    "mechanisms": ["sysctl"],
+                    "shards": [
+                        {"index": 1, "state": "fenced", "mechanism": "sysctl"},
+                        {"index": 2, "state": "unfenced", "mechanism": None},
+                    ],
+                }
+            }
+        },
+        "fence",
+    ),
     "1.8 mechanism not allow-listed": ({"rule": {"fence_mechanisms": ["apparmor"]}}, "fence"),
     "1.8 not-applicable but not exempt": (
         {
