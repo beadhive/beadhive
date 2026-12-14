@@ -245,7 +245,12 @@ def test_engine_writes_carry_batch_auto_commit_and_reads_skip_it(monkeypatch, tm
     bd = engine.BdEngine()
     bd.invoke(["close", "fx-1"], cwd=tmp_path, capture=True)
     bd.invoke(["show", "fx-1"], cwd=tmp_path, capture=True)
-    assert seen == [{hive_sync_settings.BD_AUTO_COMMIT_ENV: "batch"}, None]
+    # every bd call carries BD_DOLT_AUTO_PUSH=false (bh-0j84u0); only the write also carries batch
+    off = engine.BD_AUTO_PUSH_ENV
+    assert seen[0][hive_sync_settings.BD_AUTO_COMMIT_ENV] == "batch"
+    assert seen[0][off] == "false"
+    assert hive_sync_settings.BD_AUTO_COMMIT_ENV not in seen[1]
+    assert seen[1][off] == "false"
     assert looked == [str(tmp_path)]
 
 

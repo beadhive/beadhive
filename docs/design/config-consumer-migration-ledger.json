@@ -699,7 +699,7 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 55,
+        "line": 70,
         "path": "tests/test_engine.py",
         "target": "beadhive.config.load"
       },
