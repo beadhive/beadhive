@@ -14,13 +14,15 @@ What moves to the API, and what does not (and why):
   and reason), the open-label queue, the bound-report, outbox and proposal listings, and every
   outbox document at once (``read_outboxes``, decoded from the outbox listing's own rows);
 * writes: type/priority updates, assignment, tracking and investigates edges, the plain and the
-  held close, and the four metadata documents (a compare-and-set against the row just read, so a
+  held close, the ``<dimension>:`` label clearing (``plan.labels.update`` through the matrix) and
+  the four metadata documents (a compare-and-set against the row just read, so a
   document that moved since is refused where ``bd update --metadata`` would overwrite it);
 * the lookup by ``external_ref`` answers from an index of the bound reports (the API has no
   ``external_ref`` filter) and CONFIRMS A MISS on the CLI, so a bead bound by ``external_ref``
   alone is still found and a re-import still never duplicates it;
-* CLI only: the creates, because the service cannot record ``created_by`` (nor derive ``owner``
-  as ``bd create`` does) and the reporter's provenance is part of a report's state; the gate
+* CLI only: the creates (the one single-create route, ``plan.issue.create``, is api-ready but is
+  NOT taken here, because the service cannot record ``created_by`` (nor derive ``owner``
+  as ``bd create`` does) and the reporter's provenance is part of a report's state); the gate
   create / resolve / list and ``bd set-state``, which the operation matrix classifies as CLI
   compatibility (and whose event history is part of intake's contract); and ``bd
   find-duplicates``, which has no API at all.
@@ -37,7 +39,7 @@ as :class:`IntakeStoreError`, never as a silent empty read.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 from beadhive.modules.intake.contracts import (
@@ -111,6 +113,13 @@ class ReportApi(Protocol):
     def set_document(
         self, bead: str, key: str, document: Any, *, current: Any, present: bool, actor: str
     ) -> None: ...
+
+    def serves(self, operation: str) -> bool:
+        """Whether the matrix row ``operation`` is servable over this session (decided before
+        anything is sent). A row that is not keeps its CLI route for that one write."""
+        ...
+
+    def remove_labels(self, bead: str, labels: Sequence[str], *, actor: str) -> None: ...
 
 
 class ApiReportStore(BdReportStore):
@@ -262,14 +271,25 @@ class ApiReportStore(BdReportStore):
     # -- writes ------------------------------------------------------------------------------
 
     def create(self, draft: ReportDraft) -> str:
-        """The parent's create (the CLI, see the module docstring), then the lookup index is
-        dropped: the next lookup re-reads it, so a racing duplicate of the new bead shows up."""
+        """The parent's create, then the lookup index is dropped: the next lookup re-reads it,
+        so a racing duplicate of the new bead shows up."""
         self._bound = None
         return super().create(draft)
 
     def create_work(self, draft: WorkDraft) -> str:
         self._bound = None
         return super().create_work(draft)
+
+    def _remove_labels(self, bead: str, labels: Sequence[str], *, actor: str) -> None:
+        api = self._api()
+        if api is None or not api.serves("plan.labels.update"):
+            return super()._remove_labels(bead, labels, actor=actor)
+        if not labels:
+            return
+        try:
+            api.remove_labels(bead, labels, actor=actor)
+        except ReportApiError as exc:
+            raise self._failed(exc, "clear_state", bead) from exc
 
     def update_fields(self, bead: str, *, issue_type: str, priority: str, actor: str) -> None:
         self._wrote()
