@@ -129,6 +129,10 @@ class Refusal:
         if not isinstance(self.detail, str) or not self.detail.strip():
             raise ValueError("a refusal needs a non-empty detail")
 
+    @property
+    def verified(self) -> bool:
+        return False
+
 
 class VerificationRefusal(Exception):
     """Raised inside a verifier to stop at the first failing check; carries its :class:`Refusal`."""
