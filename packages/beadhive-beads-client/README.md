@@ -76,8 +76,19 @@ post-1.3 defaulted input while it still holds its default (`_POST_1_3_DEFAULTED_
 non-default value is sent. `test_session` pins that table against every defaulted input the
 generated client has, so a regeneration that adds one fails until it is classified.
 
-Operations new in 1.4.0 (blocked list, batch get, heartbeat, reclaim, molecule advance) are
-generated but not yet on the session surface; they are capability-gated where added.
+Operations new in 1.4.0 are capability-gated session methods (bh-ubbsc9). Each checks its
+capability first; a server that does not advertise it (every bd 1.3.x) gets
+`CliCompatibilityRequired` (`.capability` set, message naming the matrix rows) and no request:
+
+| Method | Capability | Request | Returns | Kind |
+|---|---|---|---|---|
+| `list_blocked(parent=, label=, label_any=, exclude_label=)` | `blocked.list` | `GET /v0/beads/blocked` | `BlockedPage` (refused if `has_more`) | read |
+| `batch_get_issues(ids)` | `issues.batchGet` | `POST /v0/beads/issues:batchGet` | `BatchGetIssuesResult` (`issues` + `missing`) | read, max `BATCH_GET_MAX_IDS` (1000) |
+| `heartbeat_issue(id, HeartbeatIssueRequest)` | `issues.heartbeat` | `POST /v0/beads/issues/{id}:heartbeat` | `HeartbeatIssueResponse` | write |
+| `reclaim_issues(ReclaimIssuesRequest)` | `issues.reclaim` | `POST /v0/beads/issues:reclaim` | `ReclaimIssuesResult` | write |
+| `advance_molecule(id, AdvanceMoleculeRequest)` | `issues.advanceMolecule` | `POST /v0/beads/issues/{id}:advanceMolecule` | `AdvanceMoleculeResponse` | write |
+
+A read times out as `SessionTimeout`; a write's lost response is `IndeterminateWrite`.
 
 The session returns generated models. `ServiceProblem.problem` retains the
 generated RFC 9457 payload. A read deadline raises `SessionTimeout`; a write
@@ -87,10 +98,15 @@ compatibility or administrative operations. It never retries an HTTP write
 through `bd`. Delete and sweep are absent from the session surface.
 
 The installed `operation_matrix_v1.json` is the routing authority for the
-filed `bh-bwnys.1` and `bh-sy36q.2/.3/.5` consumers. Each named operation is
+filed `bh-bwnys.1` and `bh-sy36q.2/.3/.5` consumers. Its `beads_release` is the
+supported range `>=1.3.0,<1.5.0`. Each named operation is
 exactly one of `api-ready`, `cli-compatibility`, `administrative`, or `denied`.
 Every API-ready row names its `BeadsSession` method and real-service evidence;
-every compatibility or administrative row is accepted by `require_cli`.
+every compatibility or administrative row is accepted by `require_cli`. A
+`cli-compatibility` row may add `api_ready_when` (`capability`, `session_method`,
+`since`, `evidence`): the API route on a server advertising that capability
+(`capability_gated_operations()` lists them; `beadhive_core.RoutingTable.select`
+resolves the route per server).
 Dedicated HTTP routes are supported for comments, claim release, and metadata
 compare-and-set, while guarded issue update owns label changes.
 
@@ -105,5 +121,6 @@ Beads v1.3 has no gate lookup, create, or resolve route. Generic issue creation
 cannot set `await_type` or atomically reproduce `bd gate create --blocks`, and
 generic close is not a proven gate resolution. Review and kickoff gate
 operations therefore remain named CLI compatibility routes. The same applies
-to renewable lease heartbeat and reclaim, merge-slot coordination, Beadhive
-state dimensions, and the unproved batch and partial-failure variants.
+to merge-slot coordination, Beadhive state dimensions, and the unproved batch
+and partial-failure variants; renewable lease heartbeat and reclaim stay CLI
+routes on 1.3.x and are capability-gated to the API on 1.4.0.

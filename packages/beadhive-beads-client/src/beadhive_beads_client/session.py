@@ -23,7 +23,9 @@ import httpx
 from bd_api_v0_client.api.default import (
     add_comment,
     add_dependencies,
+    advance_molecule,
     apply_batch,
+    batch_get_issues,
     claim_issue,
     claim_next_issue,
     close_issue,
@@ -32,10 +34,13 @@ from bd_api_v0_client.api.default import (
     get_issue,
     get_setting,
     health,
+    heartbeat_issue,
+    list_blocked_issues,
     list_dependencies,
     list_issues,
     list_ready_work,
     list_settings,
+    reclaim_issues,
     release_issue,
     remove_dependency,
     reopen_issue,
@@ -46,8 +51,13 @@ from bd_api_v0_client.models import (
     AddCommentRequest,
     AddDependenciesRequest,
     AddDependenciesResponse,
+    AdvanceMoleculeRequest,
+    AdvanceMoleculeResponse,
     ApplyBatchRequest,
     ApplyBatchResponse,
+    BatchGetIssuesRequest,
+    BatchGetIssuesResult,
+    BlockedPage,
     ClaimNextRequest,
     ClaimNextResponse,
     ClaimRequest,
@@ -60,12 +70,16 @@ from bd_api_v0_client.models import (
     ContextResponse,
     CreateIssueRequest,
     DependencyEdges,
+    HeartbeatIssueRequest,
+    HeartbeatIssueResponse,
     Issue,
     IssueDetails,
     IssuesPage,
     ListIssuesSort,
     Problem,
     ReadyPage,
+    ReclaimIssuesRequest,
+    ReclaimIssuesResult,
     ReleaseIssueRequest,
     ReleaseIssueResponse,
     RemoveDependencyRequest,
@@ -137,6 +151,22 @@ def cli_compatibility_operations() -> frozenset[str]:
         if row["classification"] in {"cli-compatibility", "administrative"}
     )
 
+
+def capability_gated_operations() -> dict[str, tuple[str, ...]]:
+    """Each capability that upgrades a ``cli-compatibility`` row to an API route, mapped to the
+    row names it upgrades (the rows' ``api_ready_when.capability``), in matrix order."""
+    gated: dict[str, list[str]] = {}
+    for row in load_operation_matrix()["operations"]:
+        gate = row.get("api_ready_when")
+        if gate is not None:
+            gated.setdefault(str(gate["capability"]), []).append(str(row["name"]))
+    return {capability: tuple(names) for capability, names in gated.items()}
+
+
+#: ``BatchGetIssuesRequest.ids`` ``maxItems``: the cap is on the request, counted before the
+#: server collapses duplicates. A caller with more ids splits them (each request is its own
+#: snapshot).
+BATCH_GET_MAX_IDS = 1000
 
 #: Supported bd releases: at least this version, any later 1.x.y (major version is the cap).
 MIN_BD_VERSION = (1, 3, 0)
@@ -215,7 +245,19 @@ class IndeterminateWrite(RuntimeError):
 
 
 class CliCompatibilityRequired(RuntimeError):
-    """A named operation must be performed through an explicitly selected CLI path."""
+    """A named operation must be performed through an explicitly selected CLI path.
+
+    Raised by :meth:`BeadsSession.require_cli` for a row with no API route at all, and — before
+    any request is sent — by a capability-gated session method whose capability the negotiated
+    server does not advertise (``capability`` names it; a bd 1.3.x server advertises none of the
+    1.4.0 operations). Deliberately NOT an :class:`IncompatibleService`: the session is capable,
+    only this one operation takes its named ``bd`` route on this server, so a caller selects that
+    route for the operation instead of treating the whole session as unavailable.
+    """
+
+    def __init__(self, message: str, *, capability: str | None = None) -> None:
+        self.capability = capability
+        super().__init__(message)
 
 
 class ServiceProblem(RuntimeError):
@@ -483,6 +525,22 @@ class BeadsSession:
             raise CapabilityMissing(f"Beads capability missing: {capability}")
         return client
 
+    def _require_or_cli(self, capability: str) -> None:
+        """Refuse a capability-gated (bd 1.4.0+) operation before any request when the negotiated
+        server does not advertise ``capability``: :class:`CliCompatibilityRequired` names the
+        matrix rows whose CLI route the caller selects instead (a 1.3.x server), never the
+        :class:`CapabilityMissing` that marks the whole session unusable."""
+        if self.context is None:
+            raise RuntimeError("Beads session is not open")
+        if capability in self.context.capabilities:
+            return
+        rows = capability_gated_operations().get(capability, ())
+        raise CliCompatibilityRequired(
+            f"{', '.join(rows) or capability}: Beads {self.context.bd_version} does not "
+            f"advertise {capability}; select the named CLI compatibility route",
+            capability=capability,
+        )
+
     @staticmethod
     def _unwrap(response: Response[T | Problem]) -> T:
         if isinstance(response.parsed, Problem):
@@ -706,6 +764,92 @@ class BeadsSession:
         return self._write(
             "issues.casMetadata", compare_and_set_metadata.sync_detailed, issue_id, body=body
         )  # type: ignore[return-value]
+
+    # ---- capability-gated operations (bd 1.4.0, ``api_ready_when`` matrix rows) ---------------
+    # Each checks its capability FIRST and raises ``CliCompatibilityRequired`` without sending
+    # anything when the server lacks it; with it, the call behaves like every other session
+    # method (``ServiceProblem``, ``SessionTimeout`` for a read, ``IndeterminateWrite`` for a
+    # write — never replayed through ``bd``).
+
+    def list_blocked(
+        self,
+        *,
+        parent: str | None = None,
+        label: list[str] | None = None,
+        label_any: list[str] | None = None,
+        exclude_label: list[str] | None = None,
+    ) -> BlockedPage:
+        """``GET /v0/beads/blocked`` (``blocked.list``): ``bd blocked --json``'s listing, each
+        item carrying ``blocked_by``. One response, no limit and no cursor: a page claiming
+        ``has_more`` is refused (:class:`IncompatibleService`), as the spec requires, rather than
+        read as the whole listing. ``parent`` narrows to direct children (and dotted ids under
+        it), like ``bd blocked --parent`` — not ``list_issues``' recursive ``parent``. Filters
+        left ``None`` are not sent."""
+        self._require_or_cli("blocked.list")
+        kwargs: dict[str, object] = {}
+        if parent is not None:
+            kwargs["parent"] = parent
+        if label is not None:
+            kwargs["label"] = label
+        if label_any is not None:
+            kwargs["label_any"] = label_any
+        if exclude_label is not None:
+            kwargs["exclude_label"] = exclude_label
+        page: BlockedPage = self._read(  # type: ignore[assignment]
+            "blocked.list", list_blocked_issues.sync_detailed, **kwargs
+        )
+        if page.has_more:
+            raise IncompatibleService(
+                "Beads blocked listing is truncated (has_more) with no cursor"
+            )
+        return page
+
+    def batch_get_issues(self, ids: list[str]) -> BatchGetIssuesResult:
+        """``POST /v0/beads/issues:batchGet`` (``issues.batchGet``): many issues in ONE snapshot.
+        A read despite the POST (a timeout is :class:`SessionTimeout`). ``issues`` keeps the
+        request's first-mention order and each entry carries its ``revision``; an id naming no
+        row is listed in ``missing``, never a ``404``. Hydration is labels only (no dependencies,
+        dependents or comments — ``get_issue`` has those). At most :data:`BATCH_GET_MAX_IDS` ids
+        per call (``ValueError`` before sending); an empty list is legal."""
+        self._require_or_cli("issues.batchGet")
+        if len(ids) > BATCH_GET_MAX_IDS:
+            raise ValueError(f"batch get names {len(ids)} ids; the cap is {BATCH_GET_MAX_IDS}")
+        return self._read(  # type: ignore[return-value]
+            "issues.batchGet",
+            batch_get_issues.sync_detailed,
+            body=BatchGetIssuesRequest(ids=list(ids)),
+        )
+
+    def heartbeat_issue(self, issue_id: str, body: HeartbeatIssueRequest) -> HeartbeatIssueResponse:
+        """``POST /v0/beads/issues/{id}:heartbeat`` (``issues.heartbeat``): ``bd heartbeat``.
+        Fenced on the holder (``body.actor``) and the live claim; a refresh writes only the lease
+        (``revision`` unchanged), while ``rearmed: true`` reminted ``revision`` — re-read before a
+        guarded write. Safe to repeat."""
+        self._require_or_cli("issues.heartbeat")
+        return self._write(  # type: ignore[return-value]
+            "issues.heartbeat", heartbeat_issue.sync_detailed, issue_id, body=body
+        )
+
+    def reclaim_issues(self, body: ReclaimIssuesRequest) -> ReclaimIssuesResult:
+        """``POST /v0/beads/issues:reclaim`` (``issues.reclaim``): ``bd reclaim``. Reverts every
+        stale lease in scope to ``open`` in one transaction; scope members narrow and AND-combine,
+        ``any_replica`` widens. An id that is not a stale lease is simply absent from
+        ``reclaimed``; each reclaimed entry carries the row's fresh ``revision``."""
+        self._require_or_cli("issues.reclaim")
+        return self._write("issues.reclaim", reclaim_issues.sync_detailed, body=body)  # type: ignore[return-value]
+
+    def advance_molecule(
+        self, issue_id: str, body: AdvanceMoleculeRequest
+    ) -> AdvanceMoleculeResponse:
+        """``POST /v0/beads/issues/{id}:advanceMolecule`` (``issues.advanceMolecule``): the
+        operation behind ``bd close --continue``, for an already-closed step ``issue_id``. Names
+        the molecule's next ready step; with ``body.auto_claim`` it also claims it for
+        ``body.actor`` (a write, hence :class:`IndeterminateWrite` on a lost response). A step in
+        no molecule answers with ``molecule_id`` unset."""
+        self._require_or_cli("issues.advanceMolecule")
+        return self._write(  # type: ignore[return-value]
+            "issues.advanceMolecule", advance_molecule.sync_detailed, issue_id, body=body
+        )
 
     @staticmethod
     def require_cli(operation: str) -> None:

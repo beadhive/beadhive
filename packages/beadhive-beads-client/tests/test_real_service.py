@@ -17,13 +17,16 @@ import pytest
 from bd_api_v0_client.models import (
     AddCommentRequest,
     AddDependenciesRequest,
+    AdvanceMoleculeRequest,
     ClaimNextRequest,
     ClaimRequest,
     CloseIssueRequest,
     CompareAndSetMetadataRequest,
     CreateIssueRequest,
     DependencyEdge,
+    HeartbeatIssueRequest,
     IssuePatchBody,
+    ReclaimIssuesRequest,
     ReleaseIssueRequest,
     RemoveDependencyRequest,
     ReopenIssueRequest,
@@ -32,6 +35,7 @@ from bd_api_v0_client.models import (
 from bd_api_v0_client.types import UNSET
 from beadhive_beads_client import (
     BeadsSession,
+    CliCompatibilityRequired,
     ExpectedContext,
     IncompatibleService,
     IndeterminateWrite,
@@ -254,6 +258,114 @@ def test_real_v13_reads_mutations_and_reconciliation() -> None:
         timeout=30,
     )
     assert actor in result.stdout
+
+
+#: The capabilities bd 1.4.0 adds for the capability-gated matrix rows (bh-ubbsc9).
+GATED_CAPABILITIES = frozenset(
+    {
+        "blocked.list",
+        "issues.batchGet",
+        "issues.heartbeat",
+        "issues.reclaim",
+        "issues.advanceMolecule",
+    }
+)
+
+
+def test_real_capability_gated_operations() -> None:
+    """bd 1.4.0 serves the five gated operations; a bd 1.3.x server advertises none of them, and
+    each session method then names its CLI route before sending anything (bh-ubbsc9)."""
+    url = os.environ.get("BEADS_V13_URL")
+    project = os.environ.get("BEADS_V13_PROJECT_ID")
+    database = os.environ.get("BEADS_V13_DATABASE")
+    workspace = os.environ.get("BEADS_V13_WORKSPACE")
+    if not all((url, project, database, workspace)):
+        pytest.skip("set BEADS_V13_URL, PROJECT_ID, DATABASE and WORKSPACE for scratch service")
+    assert url and project and database and workspace
+    expected = ExpectedContext(project, database, repo_root=Path(workspace))
+    actor = "beadhive-gated-conformance"
+    tag = uuid4().hex[:8]
+
+    with BeadsSession(RemoteEndpoint(url), expected) as session:
+        assert session.context is not None
+        advertised = GATED_CAPABILITIES & set(session.context.capabilities)
+        if session.server_wire_revision is None:  # bd 1.3.x: every gated row takes its CLI route
+            assert not advertised
+            calls = (
+                lambda: session.list_blocked(),
+                lambda: session.batch_get_issues(["x"]),
+                lambda: session.heartbeat_issue("x", HeartbeatIssueRequest(actor=actor)),
+                lambda: session.reclaim_issues(ReclaimIssuesRequest(actor=actor)),
+                lambda: session.advance_molecule("x", AdvanceMoleculeRequest(actor=actor)),
+            )
+            for call in calls:
+                with pytest.raises(CliCompatibilityRequired):
+                    call()
+            return
+        assert advertised == GATED_CAPABILITIES, session.context.bd_version
+
+        root = session.create_issue(
+            CreateIssueRequest(
+                actor=actor, title=f"gated root {tag}", issue_type="epic", priority=4
+            )
+        )
+        first, second = (
+            session.create_issue(
+                CreateIssueRequest(
+                    actor=actor,
+                    title=f"gated step {n} {tag}",
+                    issue_type="task",
+                    priority=4,  # behind the other real-service test's claim_next candidates
+                    parent_id=root.id,
+                )
+            )
+            for n in (1, 2)
+        )
+        edge = DependencyEdge(issue_id=second.id, depends_on_id=first.id, type_="blocks")
+        assert session.add_dependencies(AddDependenciesRequest(actor=actor, edges=[edge])).added
+
+        # blocked.list: the second step, blocked by the first, under the root
+        blocked = session.list_blocked(parent=root.id)
+        assert not blocked.has_more
+        rows = {row.id: row for row in blocked.items}
+        assert first.id not in rows
+        assert first.id in rows[second.id].blocked_by
+
+        # issues.batchGet: request order, revisions, misses reported not refused
+        missing = f"gated-missing-{tag}"
+        got = session.batch_get_issues([second.id, missing, first.id, second.id])
+        assert [row.id for row in got.issues] == [second.id, first.id]
+        assert all(isinstance(row.revision, str) and row.revision for row in got.issues)
+        assert got.missing == [missing]
+
+        # issues.heartbeat: holder-fenced lease refresh of a live claim
+        claimed = session.claim_issue(first.id, ClaimRequest(actor=actor))
+        assert claimed.issue.assignee == actor
+        beat = session.heartbeat_issue(first.id, HeartbeatIssueRequest(actor=actor))
+        assert beat.id == first.id and beat.holder == actor
+        assert beat.lease_expires_at > beat.heartbeat_at
+        with pytest.raises(ServiceProblem):
+            session.heartbeat_issue(first.id, HeartbeatIssueRequest(actor=f"other-{tag}"))
+
+        # issues.reclaim: a live lease is never eligible; an unknown id is absent, not refused
+        swept = session.reclaim_issues(ReclaimIssuesRequest(actor=actor, ids=[first.id, missing]))
+        assert swept.reclaimed == []
+        assert session.get_issue(first.id).assignee == actor
+
+        # issues.advanceMolecule: close the first step, advance and claim the next ready one
+        revision = session.get_issue(first.id).revision
+        session.close_issue(
+            first.id, CloseIssueRequest(actor=actor, reason="step done", expected_version=revision)
+        )
+        advanced = session.advance_molecule(
+            first.id, AdvanceMoleculeRequest(actor=actor, auto_claim=True)
+        )
+        assert advanced.closed_step.id == first.id
+        assert advanced.molecule_id == root.id
+        assert not advanced.complete
+        assert advanced.claimed and advanced.next_step is not UNSET
+        assert advanced.next_step.id == second.id
+        assert session.get_issue(second.id).assignee == actor
 
 
 def test_real_v13_authenticated_context() -> None:
