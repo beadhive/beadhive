@@ -388,6 +388,7 @@ def test_run_writes_the_log_test_list_and_outputs(
         "' "
         '>"$BH_TEST_REPORT_DIR/pytest-1.xml"\n'
         'echo "ran $1 ci=${CI:-unset} gha=${GITHUB_ACTIONS:-unset} nc=$NO_COLOR"\n'
+        'echo "proof=${BH_FENCE_PROOF:-unset}"\n'
         "exit 3\n",
         encoding="utf-8",
     )
@@ -398,6 +399,9 @@ def test_run_writes_the_log_test_list_and_outputs(
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     out, github_output = tmp_path / "out", tmp_path / "gh-output"
+    out.mkdir()
+    stale = out / runner.FENCE_PROOF_FILE
+    stale.write_text('{"state": "fenced"}', encoding="utf-8")  # a leftover must not speak
     monkeypatch.chdir(tmp_path)  # the fake `just` runs with cwd here, not the checkout
     argv = [
         "run",
@@ -421,9 +425,11 @@ def test_run_writes_the_log_test_list_and_outputs(
     assert outputs["rc"] == "3"
     assert outputs["junit_expected"] == "true"
     assert float(outputs["wall_seconds"]) >= 0
-    assert "ran attest-demo ci=unset gha=unset nc=1" in (out / "key.log").read_text(
-        encoding="utf-8"
-    )
+    log = (out / "key.log").read_text(encoding="utf-8")
+    assert "ran attest-demo ci=unset gha=unset nc=1" in log
+    # The isolation port is pointed at this run's proof, and an earlier one is gone.
+    assert f"proof={out.resolve() / runner.FENCE_PROOF_FILE}" in log
+    assert not stale.exists()
     with gzip.open(out / runner.JUNIT_KEYS_FILE, "rt", encoding="utf-8") as handle:
         assert handle.read().split() == ["tests.test_x::t1"]
 

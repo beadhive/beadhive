@@ -17,6 +17,9 @@ names) lives in ``beadhive.bootstrap.remote_validation`` and is never redefined 
     selection is :mod:`validate_shard_plugin` (``-p``, on the lane's own command line, never in
     ``PYTEST_ADDOPTS``: the suite starts nested pytest runs that inherit the environment).
     Prints and appends ``rc=``, ``wall_seconds=`` and ``junit_expected=`` to ``--github-output``.
+    ``BH_FENCE_PROOF`` points the isolation port at ``DIR/fence-proof.json`` (removed first): each
+    fenced leg of the key writes the four checks it asserted inside its fence there, and the
+    verdict step reads it (``--fence-proof``).  A key with no fenced leg leaves no proof.
     Exits 0 whatever the key's result so the verdict is always written; exit 2 = usage error.
 
 ``collect --key K --count N --out DIR [--github-output FILE]``
@@ -60,6 +63,9 @@ DEFAULT_TMPDIR = "/tmp/bh-validate-tmp"  # noqa: S108 - short on purpose (unix s
 SHARD_DIR = Path("/opt/bh-validate/pyextra")
 SHARD_DURATIONS = Path("/opt/bh-validate/durations.json")
 DURATIONS_SOURCE = Path("tests/harness/test_durations.json")
+#: The isolation port writes the key run's fence proof to the file this names (bh-5s1ozj).
+FENCE_PROOF_ENV = "BH_FENCE_PROOF"
+FENCE_PROOF_FILE = "fence-proof.json"
 
 
 class RunnerError(Exception):
@@ -293,6 +299,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     env, reports = _prepare_environment(args)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    proof = out.resolve() / FENCE_PROOF_FILE
+    proof.unlink(missing_ok=True)  # only this run's legs may speak for its fence
+    env[FENCE_PROOF_ENV] = str(proof)
     recipe = f"attest-{args.key}"
     lines = expand(recipe, just_dry_run)
     junit_expected = bool(pytest_lines(lines))
