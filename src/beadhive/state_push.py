@@ -91,6 +91,8 @@ from .config_consumer_ports import work_settings as config
 MODES = ("sync", "background")
 DEFAULT_MODE = "sync"
 LOG_NAME = "state-push.log"
+# Process-table names that mean a push may still be running under a lock holder.
+_PUSH_PROCESS_NAMES = frozenset({"bd", "dolt"})
 
 
 def mode(cfg, entry=None) -> str:
@@ -473,7 +475,7 @@ def _has_push_child(pid: int) -> bool:
     todo, seen = [pid], {pid}
     while todo:
         for child, name in children.get(todo.pop(), []):
-            if name in ("bd", "dolt"):
+            if name in _PUSH_PROCESS_NAMES:
                 return True
             if child not in seen:
                 seen.add(child)
