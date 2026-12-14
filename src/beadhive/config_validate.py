@@ -186,21 +186,31 @@ def plugin_settings_problems(cfg) -> list[dict]:
     return [_problem("error", row.render()) for row in plugin_settings.check_config(cfg)]
 
 
-def _routing_scopes(cfg) -> list[tuple[str, RoutingFindings]]:
+def _work_of(document) -> Mapping:
+    work = document.get("work") if isinstance(document, Mapping) else None
+    return work if isinstance(work, Mapping) else {}
+
+
+def _routing_scopes(cfg, host=None) -> list[tuple[str, RoutingFindings]]:
     """Routing/trust findings for the global scope, then each hive's effective config, each
-    hive keeping only what the global scope does not already report."""
+    hive keeping only what the global scope does not already report. ``host`` is this host's
+    own document (host.yaml): its ``work.validation_routing.enabled: false`` turns routing off
+    in every scope, whatever a hive sets (routing ADR D1)."""
     from .config_work_settings import attest_config
 
     raw = dict(cfg) if isinstance(cfg, Mapping) else {}
-    global_work = raw.get("work") if isinstance(raw.get("work"), Mapping) else {}
-    scopes = [("work", validation_routing.check_scope(global_work, None))]
+    global_work = _work_of(raw)
+    host_work = _work_of(host)
+    scopes = [("work", validation_routing.check_scope(global_work, None, host_work=host_work))]
     seen_problems, seen_notes = set(scopes[0][1].problems), set(scopes[0][1].notes)
     for i, entry in enumerate(raw.get("managed_repos") or []):
         if not isinstance(entry, Mapping):
             continue
-        hive_work = entry.get("work") if isinstance(entry.get("work"), Mapping) else {}
+        hive_work = _work_of(entry)
         catalog = [key.name for key in attest_config(raw, entry).keys] or None
-        found = validation_routing.check_scope(global_work, hive_work, catalog=catalog)
+        found = validation_routing.check_scope(
+            global_work, hive_work, host_work=host_work, catalog=catalog
+        )
         label = entry.get("prefix") or entry.get("repo") or str(i)
         scopes.append(
             (
@@ -214,24 +224,29 @@ def _routing_scopes(cfg) -> list[tuple[str, RoutingFindings]]:
     return scopes
 
 
-def validation_routing_problems(cfg) -> list[dict]:
+def validation_routing_problems(cfg, host=None) -> list[dict]:
     """Errors from `work.validation_routing` / `work.validation_trust` on the effective config
-    of the global scope and of every hive (routing ADR D3, trust ADR section 8).
+    of the global scope and of every hive (routing ADR D3, trust ADR section 8). ``host`` is
+    this host's own document (``config.load_host()``), read for its one-way routing off switch;
+    None reads no host layer.
 
     Separate from :func:`validate_config` on purpose: these are refused at use (the router and
     the trust seam re-check them), and a routing misconfiguration must not decide a frame's
     heartbeat eligibility."""
     return [
         _problem("error", f"`{scope}`: {problem}")
-        for scope, found in _routing_scopes(cfg)
+        for scope, found in _routing_scopes(cfg, host)
         for problem in found.problems
     ]
 
 
-def validation_routing_notes(cfg) -> list[str]:
+def validation_routing_notes(cfg, host=None) -> list[str]:
     """The doctor-note hook: trust entries inert in some scope (an unrouted trust name, or an
-    ``accept``-mode remote entry in a ``pr`` or ``loose`` hive, OD1 = A). Never a refusal."""
-    return [f"`{scope}`: {note}" for scope, found in _routing_scopes(cfg) for note in found.notes]
+    ``accept``-mode remote entry in a ``pr`` or ``loose`` hive, OD1 = A). Never a refusal.
+    ``host`` as for :func:`validation_routing_problems`."""
+    return [
+        f"`{scope}`: {note}" for scope, found in _routing_scopes(cfg, host) for note in found.notes
+    ]
 
 
 def validate_config(cfg) -> list[dict]:

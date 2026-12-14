@@ -4295,6 +4295,15 @@ def _failure_detail(exc: BaseException) -> str:
     return detail
 
 
+def _host_layer_or_empty():
+    """This host's own document (host.yaml) for the routing off switch; ``{}`` when unreadable
+    (a host.yaml problem is reported by the load above, not here)."""
+    try:
+        return config.load_host() or {}
+    except Exception:  # noqa: BLE001 - no readable host layer: no host off switch
+        return {}
+
+
 def _run_config_validate(fix: bool) -> None:
     from . import config_validate as cv
 
@@ -4310,7 +4319,7 @@ def _run_config_validate(fix: bool) -> None:
     problems = (
         cv.validate_config(cfg)
         + cv.plugin_settings_problems(cfg)
-        + cv.validation_routing_problems(cfg)
+        + cv.validation_routing_problems(cfg, host=_host_layer_or_empty())
     )
     if rejection is not None:
         problems.append(config._problem("error", rejection))

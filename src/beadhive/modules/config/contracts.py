@@ -1385,7 +1385,8 @@ LANDING_COLUMNS: tuple[str, ...] = ("submit", "merge", "molecule", "union", "pos
 #: The only columns a trust entry may list in ``accept_at`` (trust ADR sections 2 and 8).
 TRUST_ACCEPT_COLUMNS: tuple[str, ...] = ("submit", "merge")
 #: The trust modes (trust ADR section 8): off is today's behaviour byte for byte.
-TRUST_MODES: tuple[str, ...] = ("off", "shadow", "accept")
+_TrustMode = Literal["off", "shadow", "accept"]
+TRUST_MODES: tuple[str, ...] = typing.get_args(_TrustMode)
 #: The dispatch shape a ``local`` entry hands the trust seam (routing ADR D2, D10).
 LOCAL_DISPATCH_SHAPE = "in-process"
 #: Default ``timeout`` of a gh-actions entry (routing ADR D3), sized from bh-dv4eo's cold walls.
@@ -1406,10 +1407,16 @@ _TOKEN_SHAPE = re.compile(
 )
 _ROUTING_SECTION = "work.validation_routing"
 _TRUST_SECTION = "work.validation_trust"
+#: The name rule every routing/trust name follows, as the refusals print it.
+_NAME_RULE = "[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 
 
 def _refuse_token_shape(field: str, value: str) -> str:
-    """``value``, unless it looks like a credential (refused without echoing it)."""
+    """``value``, unless it looks like a credential (refused without echoing it).
+
+    Every string field of `work.validation_routing` and `work.validation_trust` runs through
+    this first (routing ADR D9, failure row 21; trust ADR D3): a credential-shaped value is
+    refused before any other rule can print it."""
     if _TOKEN_SHAPE.search(value):
         raise ValueError(
             f"{field} holds a value shaped like a credential; secrets are never config values "
@@ -1418,11 +1425,25 @@ def _refuse_token_shape(field: str, value: str) -> str:
     return value
 
 
+def _check_name(field: str, name: str) -> str:
+    """One routing/trust name: not credential-shaped, and ``_NAME_RULE``. The refusal names the
+    field and the rule, never the value."""
+    _refuse_token_shape(field, name)
+    if not _REMOTE_NAME.fullmatch(name):
+        raise ValueError(f"{field} must match {_NAME_RULE}")
+    return name
+
+
 def _check_names(field: str, names: list[str]) -> list[str]:
-    """Attest-key-shaped names, none repeated (the landed ``validation_remote.keys`` rule)."""
-    bad = [name for name in names if not _REMOTE_NAME.fullmatch(name)]
+    """Attest-key-shaped names, none repeated (the landed ``validation_remote.keys`` rule).
+    Refusals name the field, the rule and the offending positions, never a value."""
+    for name in names:
+        _refuse_token_shape(field, name)
+    bad = [index for index, name in enumerate(names) if not _REMOTE_NAME.fullmatch(name)]
     if bad:
-        raise ValueError(f"{field} has invalid name(s): {bad}")
+        raise ValueError(
+            f"{field} has invalid name(s) at index {bad}: each must match {_NAME_RULE}"
+        )
     if len(set(names)) != len(names):
         raise ValueError(f"{field} must not repeat a name")
     return names
@@ -1438,9 +1459,7 @@ def routing_duration_seconds(value: int | str) -> int:
         return value
     match = _ROUTING_DURATION.fullmatch(value)
     if match is None:
-        raise ValueError(
-            f"not a duration (want an int of seconds or <int>[smh], e.g. 45m): {value!r}"
-        )
+        raise ValueError("not a duration (want an int of seconds or <int>[smh], e.g. 45m)")
     return int(match.group(1)) * _DURATION_UNIT_SECONDS[match.group(2)]
 
 
@@ -1498,7 +1517,7 @@ class RoutingAccepts(_Section):
                 "accepts.keys must not be empty: an empty allow-list never matches (omit it "
                 "to accept every key)"
             )
-        return _check_names("accepts.keys", v)
+        return _check_names(f"{_ROUTING_SECTION}.backends[].accepts.keys", v)
 
     def admits(self, key: str) -> bool:
         """Whether ``keys`` lets ``key`` through (duration is the router's, routing ADR D5)."""
@@ -1525,12 +1544,7 @@ class _RoutingBackendBase(_Section):
     @field_validator("name")
     @classmethod
     def _entry_name(cls, v: str) -> str:
-        if not _REMOTE_NAME.fullmatch(v):
-            raise ValueError(
-                f"{_ROUTING_SECTION}.backends[].name must match "
-                f"[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}: {v!r}"
-            )
-        return v
+        return _check_name(f"{_ROUTING_SECTION}.backends[].name", v)
 
     @property
     def is_remote(self) -> bool:
@@ -1632,9 +1646,11 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     @field_validator("repository")
     @classmethod
     def _owner_name(cls, v: str) -> str:
+        field = f"{_ROUTING_SECTION}.backends[].repository"
+        _refuse_token_shape(field, v)
         parts = v.split("/")
         if len(parts) != 2 or not all(_REMOTE_NAME.fullmatch(p) for p in parts):
-            raise ValueError(f"{_ROUTING_SECTION}.backends[].repository must be owner/name: {v!r}")
+            raise ValueError(f"{field} must be owner/name, each part matching {_NAME_RULE}")
         return v
 
     @field_validator("workflow")
@@ -1644,7 +1660,7 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
         parts = v.split("/")
         if not v or v.startswith("/") or any(part in ("", ".", "..") for part in parts):
             raise ValueError(
-                f"{_ROUTING_SECTION}.backends[].workflow must be a repository-relative path: {v!r}"
+                f"{_ROUTING_SECTION}.backends[].workflow must be a repository-relative path"
             )
         return v
 
@@ -1659,8 +1675,6 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     @field_validator("runner_labels")
     @classmethod
     def _labels(cls, v: list[str]) -> list[str]:
-        for label in v:
-            _refuse_token_shape(f"{_ROUTING_SECTION}.backends[].runner_labels", label)
         return _check_names(f"{_ROUTING_SECTION}.backends[].runner_labels", v)
 
     @field_validator("token_ref")
@@ -1691,25 +1705,27 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
     @classmethod
     def _shard_counts(cls, v: dict[str, int]) -> dict[str, int]:
         _check_names(f"{_ROUTING_SECTION}.backends[].shards", list(v))
-        bad = {
-            key: count
+        bad = sorted(
+            key
             for key, count in v.items()
             if isinstance(count, bool) or not 1 <= count <= REMOTE_VALIDATION_MAX_SHARDS
-        }
+        )
         if bad:
+            # The keys passed the name check above; the counts are never echoed.
             raise ValueError(
-                f"{_ROUTING_SECTION}.backends[].shards must be 1..{REMOTE_VALIDATION_MAX_SHARDS}: "
-                f"{bad}"
+                f"{_ROUTING_SECTION}.backends[].shards must be 1..{REMOTE_VALIDATION_MAX_SHARDS} "
+                f"per key; refused for key(s): {bad}"
             )
         return v
 
     @field_validator("ref_prefix")
     @classmethod
     def _under_validate(cls, v: str) -> str:
+        field = f"{_ROUTING_SECTION}.backends[].ref_prefix"
+        _refuse_token_shape(field, v)
         if not _is_validate_ref_prefix(v):
             raise ValueError(
-                f"{_ROUTING_SECTION}.backends[].ref_prefix must be "
-                f"{REMOTE_VALIDATION_REF_PREFIX} or a sub-prefix ending in '/': {v!r}"
+                f"{field} must be {REMOTE_VALIDATION_REF_PREFIX} or a sub-prefix ending in '/'"
             )
         return v
 
@@ -1823,9 +1839,10 @@ class ValidationRoutingConfig(_Section):
             where = f"{_ROUTING_SECTION}.backends[{index}].type"
             reason = VALIDATION_ROUTING_DEFERRED_TYPES.get(kind) if isinstance(kind, str) else None
             if reason is not None:
+                # A deferred type is one of the names above, never a configured secret.
                 raise ValueError(f"{where} {kind!r} is refused: {reason}")
             raise ValueError(
-                f"{where} must be one of {list(VALIDATION_ROUTING_TYPES)}: {kind!r} is unknown"
+                f"{where} must be one of {list(VALIDATION_ROUTING_TYPES)}: the value is unknown"
             )
         return v
 
@@ -1841,6 +1858,7 @@ class ValidationRoutingConfig(_Section):
     @field_validator("fnox_config")
     @classmethod
     def _absolute(cls, v: str) -> str:
+        _refuse_token_shape(f"{_ROUTING_SECTION}.fnox_config", v)
         if v and not Path(v).expanduser().is_absolute():
             raise ValueError(f"{_ROUTING_SECTION}.fnox_config must be an absolute path")
         return v
@@ -1978,11 +1996,10 @@ class GhActionsTrustPins(_Section):
     @field_validator("source_ref")
     @classmethod
     def _branch_ref(cls, v: str) -> str:
+        field = f"{_TRUST_SECTION}.<name>.pins.source_ref"
+        _refuse_token_shape(field, v)
         if v and (not v.startswith("refs/heads/") or v == "refs/heads/"):
-            raise ValueError(
-                f"{_TRUST_SECTION}.<name>.pins.source_ref must be a full branch ref "
-                f"(refs/heads/<branch>): {v!r}"
-            )
+            raise ValueError(f"{field} must be a full branch ref (refs/heads/<branch>)")
         return v
 
     @field_validator("trusted_root_sha256")
@@ -2014,7 +2031,7 @@ class ValidationTrustConfig(_Section):
             "refused. local is refused; v1 implements gh-actions."
         ),
     )
-    mode: Literal["off", "shadow", "accept"] = Field(
+    mode: _TrustMode = Field(
         "off",
         description=(
             "off (the default; today's behaviour), shadow (verify and record, never count) or "
@@ -2079,12 +2096,12 @@ class ValidationTrustConfig(_Section):
     @field_validator("accept_at")
     @classmethod
     def _accept_columns(cls, v: list[str]) -> list[str]:
-        outside = [column for column in v if column not in TRUST_ACCEPT_COLUMNS]
+        outside = [index for index, column in enumerate(v) if column not in TRUST_ACCEPT_COLUMNS]
         if outside:
             raise ValueError(
                 f"{_TRUST_SECTION}.<name>.accept_at may list only {list(TRUST_ACCEPT_COLUMNS)}; "
-                f"refused: {outside} (trust ADR section 8: molecule, union, postland and finish "
-                "never accept a remote verdict)"
+                f"refused at index {outside} (trust ADR section 8: molecule, union, postland and "
+                "finish never accept a remote verdict)"
             )
         if len(set(v)) != len(v):
             raise ValueError(f"{_TRUST_SECTION}.<name>.accept_at must not repeat a column")
@@ -2099,6 +2116,8 @@ class ValidationTrustConfig(_Section):
     @classmethod
     def _mechanisms(cls, v: list[str]) -> list[str]:
         """Adapter names such as ``sysctl`` or ``container:<runtime>`` (trust ADR section 7)."""
+        for name in v:
+            _refuse_token_shape(f"{_TRUST_SECTION}.<name>.fence_mechanisms", name)
         if any(not name or name != name.strip() or " " in name for name in v):
             raise ValueError(
                 f"{_TRUST_SECTION}.<name>.fence_mechanisms entries must be non-blank names"
@@ -2116,11 +2135,10 @@ class ValidationTrustConfig(_Section):
             parsed = _TIMEDELTA.validate_python(v)
         except ValidationError:
             raise ValueError(
-                f"{_TRUST_SECTION}.<name>.max_age is not an ISO-8601 duration (want PT4H / P1D): "
-                f"{v!r}"
+                f"{_TRUST_SECTION}.<name>.max_age is not an ISO-8601 duration (want PT4H / P1D)"
             ) from None
         if parsed.total_seconds() <= 0:
-            raise ValueError(f"{_TRUST_SECTION}.<name>.max_age must be positive: {v!r}")
+            raise ValueError(f"{_TRUST_SECTION}.<name>.max_age must be positive")
         return v
 
     @field_validator("validator_digests")
@@ -2591,11 +2609,11 @@ class WorkConfig(_Section):
     @field_validator("validation_trust")
     @classmethod
     def _trust_entry_names(cls, v):
-        bad = sorted(name for name in v if not _REMOTE_NAME.fullmatch(name))
-        if bad:
+        for name in v:
+            _refuse_token_shape("work.validation_trust.<name> (an entry name)", name)
+        if any(not _REMOTE_NAME.fullmatch(name) for name in v):
             raise ValueError(
-                "work.validation_trust entry names must be routing entry names "
-                f"([A-Za-z0-9][A-Za-z0-9._-]{{0,127}}): {bad}"
+                f"work.validation_trust entry names must be routing entry names ({_NAME_RULE})"
             )
         return v
 

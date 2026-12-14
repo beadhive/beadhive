@@ -163,7 +163,8 @@ def test_a_complete_routing_and_trust_config_validates_with_no_findings():
 @pytest.mark.parametrize("column", ["molecule", "union", "postland", "finish", "deploy"])
 def test_trust_refuses_a_column_outside_submit_and_merge(column):
     message = _refused(ValidationTrustConfig, _trust(accept_at=["submit", column]))
-    assert "accept_at" in message and "['submit', 'merge']" in message and column in message
+    assert "accept_at" in message and "['submit', 'merge']" in message
+    assert "refused at index [1]" in message
 
 
 def test_trust_refuses_local_as_a_type():
@@ -410,20 +411,109 @@ def test_routing_refuses_a_malformed_token_ref_without_echoing_it():
     assert "token_ref must be fnox:<profile>/<KEY>" in hyphen_key
 
 
-def test_no_routing_field_takes_a_credential_shaped_value():
-    for field, value in (
-        ("workflow", f"x/{DUMMY_TOKEN}.yml"),
-        ("workflow_name", DUMMY_TOKEN),
-        ("runner_labels", [DUMMY_TOKEN]),
-    ):
-        message = _refused(ValidationRoutingConfig, _routing(_gh(**{field: value})))
-        assert f"backends[].{field} holds a value shaped like a credential" in message
-        assert DUMMY_TOKEN not in message
+_CREDENTIAL_SHAPED_ROUTING = (
+    # (the refused field as the message names it, a routing section carrying the dummy)
+    ("backends[].name", _routing(_gh(name=DUMMY_TOKEN))),
+    ("backends[].name", _routing(_local(name=DUMMY_TOKEN))),
+    ("backends[].repository", _routing(_gh(repository=f"example/{DUMMY_TOKEN}"))),
+    ("backends[].workflow", _routing(_gh(workflow=f"x/{DUMMY_TOKEN}.yml"))),
+    ("backends[].workflow_name", _routing(_gh(workflow_name=DUMMY_TOKEN))),
+    ("backends[].runner_labels", _routing(_gh(runner_labels=[DUMMY_TOKEN]))),
+    ("backends[].accepts.keys", _routing(_gh(accepts={"keys": [DUMMY_TOKEN]}))),
+    ("backends[].accepts.keys", _routing(_local(accepts={"keys": ["unit", DUMMY_TOKEN]}))),
+    ("backends[].shards", _routing(_gh(shards={DUMMY_TOKEN: 2}))),
+    ("backends[].ref_prefix", _routing(_gh(ref_prefix=f"refs/heads/validate/{DUMMY_TOKEN}/"))),
+    ("fnox_config", {"fnox_config": f"/etc/{DUMMY_TOKEN}.toml"}),
+)
+
+_CREDENTIAL_SHAPED_TRUST = (
+    ("fence_mechanisms", _trust(fence_mechanisms=[DUMMY_TOKEN])),
+    ("accept_keys", _trust(accept_keys=[DUMMY_TOKEN])),
+    ("fence_exempt_keys", _trust(fence_exempt_keys=[DUMMY_TOKEN])),
+    ("pins.source_ref", _trust(pins={"source_ref": f"refs/heads/{DUMMY_TOKEN}"})),
+    ("pins.identity", _trust(pins={"identity": f"{IDENTITY}{DUMMY_TOKEN}"})),
+    ("pins.seed_identity", _trust(pins={"seed_identity": f"{SEED_IDENTITY}{DUMMY_TOKEN}"})),
+)
+
+
+@pytest.mark.parametrize(("field", "section"), _CREDENTIAL_SHAPED_ROUTING)
+def test_no_routing_field_takes_a_credential_shaped_value(field, section):
+    message = _refused(ValidationRoutingConfig, section)
+    assert f"work.validation_routing.{field} holds a value shaped like a credential" in message
+    assert DUMMY_TOKEN not in message
     through_root = _refused(
-        config_contracts.BeadhiveConfig,
-        {"work": {"validation_routing": _routing(_gh(workflow_name=DUMMY_TOKEN))}},
+        config_contracts.BeadhiveConfig, {"work": {"validation_routing": section}}
     )
     assert DUMMY_TOKEN not in through_root
+
+
+@pytest.mark.parametrize(("field", "entry"), _CREDENTIAL_SHAPED_TRUST)
+def test_no_trust_field_takes_a_credential_shaped_value(field, entry):
+    message = _refused(ValidationTrustConfig, entry)
+    assert f"work.validation_trust.<name>.{field} holds a value shaped like a credential" in message
+    assert DUMMY_TOKEN not in message
+    through_root = _refused(
+        config_contracts.BeadhiveConfig, {"work": {"validation_trust": {"gh-actions": entry}}}
+    )
+    assert DUMMY_TOKEN not in through_root
+
+
+def test_a_credential_shaped_trust_entry_name_is_refused_without_echo():
+    message = _refused(
+        config_contracts.BeadhiveConfig, {"work": {"validation_trust": {DUMMY_TOKEN: _trust()}}}
+    )
+    assert "work.validation_trust.<name> (an entry name) holds a value shaped like" in message
+    assert DUMMY_TOKEN not in message
+
+
+@pytest.mark.parametrize(
+    ("model", "data", "rule"),
+    [
+        (ValidationRoutingConfig, _routing(_gh(name="-secretish")), "backends[].name must match"),
+        (
+            ValidationRoutingConfig,
+            _routing(_gh(repository="secretish")),
+            "backends[].repository must be owner/name",
+        ),
+        (
+            ValidationRoutingConfig,
+            _routing(_gh(accepts={"keys": ["-secretish"]})),
+            "accepts.keys has invalid name(s) at index [0]",
+        ),
+        (
+            ValidationRoutingConfig,
+            _routing(_gh(ref_prefix="refs/heads/secretish/")),
+            "backends[].ref_prefix must be refs/heads/validate/",
+        ),
+        (
+            ValidationRoutingConfig,
+            _routing(_gh(workflow="/secretish.yml")),
+            "backends[].workflow must be a repository-relative path",
+        ),
+        (ValidationRoutingConfig, _routing(_gh(timeout="secretish")), "not a duration"),
+        (
+            ValidationRoutingConfig,
+            _routing({"name": "x", "type": "secretish"}),
+            "backends[0].type must be one of",
+        ),
+        (
+            ValidationTrustConfig,
+            _trust(pins={"source_ref": "secretish"}),
+            "pins.source_ref must be a full branch ref",
+        ),
+        (ValidationTrustConfig, _trust(max_age="secretish"), "max_age is not an ISO-8601"),
+        (ValidationTrustConfig, _trust(accept_at=["secretish"]), "refused at index [0]"),
+        (
+            config_contracts.BeadhiveConfig,
+            {"work": {"validation_trust": {"-secretish": _trust()}}},
+            "entry names must be",
+        ),
+    ],
+)
+def test_refusals_name_the_field_and_rule_never_the_value(model, data, rule):
+    message = _refused(model, data)
+    assert rule in message
+    assert "secretish" not in message
 
 
 def test_routing_refuses_a_missing_repository_and_a_bad_one():
@@ -549,6 +639,35 @@ def test_hive_routing_merges_field_by_field_and_backends_replace_whole():
     assert [entry.name for entry in effective.backends] == ["only"]
     inherited = checks.effective_routing(global_work, {"validation_routing": {"enabled": True}})
     assert [entry.name for entry in inherited.backends] == ["gh-actions", "factory-local-any"]
+
+
+def test_a_host_off_switch_wins_over_a_hive_that_turns_routing_on():
+    global_work = {"validation_routing": {"enabled": False, "backends": [_gh(), _local()]}}
+    hive_work = {"validation_routing": {"enabled": True}}
+    host_off = {"validation_routing": {"enabled": False}}
+    assert checks.effective_routing(global_work, hive_work).enabled is True
+    assert checks.effective_routing(global_work, hive_work, host_work=host_off).enabled is False
+    on_globally = {"validation_routing": {"enabled": True, "backends": [_local()]}}
+    assert checks.effective_routing(on_globally, None, host_work=host_off).enabled is False
+    # One way only: a host `enabled: true` never turns routing on.
+    host_on = {"validation_routing": {"enabled": True}}
+    assert checks.effective_routing(global_work, None, host_work=host_on).enabled is False
+
+
+def test_config_validate_reads_the_host_off_switch_in_every_hive():
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {"validation_routing": {"backends": [_gh(enabled=False)]}},
+        "managed_repos": [
+            {"repo": "example", "prefix": "ex", "work": {"validation_routing": {"enabled": True}}}
+        ],
+    }
+    (problem,) = validation_routing_problems(cfg)  # the hive turned routing on: it is checked
+    assert problem["message"].startswith("`managed_repos[0] (ex)`:")
+    assert "enabled is true but no backend entry is enabled" in problem["message"]
+    host = {"work": {"validation_routing": {"enabled": False}}}
+    assert validation_routing_problems(cfg, host=host) == []
+    assert validation_routing_notes(cfg, host=host) == []
 
 
 def test_a_host_may_only_turn_routing_off_and_set_its_fnox_config():

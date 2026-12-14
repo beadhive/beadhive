@@ -61,13 +61,27 @@ def _setting(
     return (global_work or {}).get(key)
 
 
+def host_turns_routing_off(host_work: Mapping[str, Any] | None) -> bool:
+    """Whether this host's own layer (host.yaml ``work``) sets `work.validation_routing.enabled`
+    to ``false``: the one-way off switch of routing ADR D1 (failure row 26)."""
+    return _section(host_work, ROUTING_KEY).get("enabled") is False
+
+
 def effective_routing(
-    global_work: Mapping[str, Any] | None, hive_work: Mapping[str, Any] | None = None
+    global_work: Mapping[str, Any] | None,
+    hive_work: Mapping[str, Any] | None = None,
+    *,
+    host_work: Mapping[str, Any] | None = None,
 ) -> ValidationRoutingConfig:
     """The hive's effective `work.validation_routing`: its own section merged over the global
-    one, mappings field by field and ``backends`` whole (routing ADR D1). Raises the model's
+    one, mappings field by field and ``backends`` whole (routing ADR D1); then, when this host's
+    own ``work`` layer (``host_work``) sets ``enabled: false``, routing is off whatever the
+    hive or global layer says. A host can only switch routing off, never on: ``enabled: true``
+    in ``host_work`` changes nothing (the partition refuses it at load). Raises the model's
     ``ValidationError`` when the merged section is invalid."""
     merged = deep_merge(_section(global_work, ROUTING_KEY), _section(hive_work, ROUTING_KEY))
+    if host_turns_routing_off(host_work):
+        merged["enabled"] = False
     return ValidationRoutingConfig.model_validate(merged)
 
 
@@ -185,12 +199,14 @@ def check_scope(
     global_work: Mapping[str, Any] | None,
     hive_work: Mapping[str, Any] | None = None,
     *,
+    host_work: Mapping[str, Any] | None = None,
     catalog: Collection[str] | None = None,
 ) -> RoutingFindings:
     """Every routing and trust finding for one scope: the global section alone
     (``hive_work`` None) or one hive's effective config (global trust plus that hive's
-    effective routing and ``work`` settings). ``catalog`` is the scope's attest key names
-    (None skips the catalog check).
+    effective routing and ``work`` settings). ``host_work`` is this host's own ``work`` layer,
+    read for its one-way ``validation_routing.enabled: false`` (see :func:`effective_routing`).
+    ``catalog`` is the scope's attest key names (None skips the catalog check).
 
     A section that does not validate is reported by schema validation, not here, so its
     findings are skipped rather than guessed."""
@@ -204,7 +220,7 @@ def check_scope(
     if trust is not None and hive_work is None:
         problems.extend(validation_trust_problems(trust))
     try:
-        routing = effective_routing(global_work, hive_work)
+        routing = effective_routing(global_work, hive_work, host_work=host_work)
     except ValidationError:
         return RoutingFindings(problems=tuple(problems))
     remote = deep_merge(_section(global_work, REMOTE_KEY), _section(hive_work, REMOTE_KEY))
@@ -244,6 +260,7 @@ __all__ = (
     "check_scope",
     "effective_routing",
     "global_trust",
+    "host_turns_routing_off",
     "inert_trust_notes",
     "runner_labels",
     "trust_layer_problems",
