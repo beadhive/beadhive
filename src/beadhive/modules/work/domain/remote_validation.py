@@ -496,11 +496,16 @@ _REF_TAIL = re.compile(
 )
 
 
+#: Mirrors ``VALIDATION_SHADOW_REF_DIR``: shadow refs live one level under the effective prefix.
+_SHADOW_TAIL_DIR = "shadow/"
+
+
 def parse_validate_ref(ref: str, *, prefix: str = REF_PREFIX) -> tuple[str, str]:
     """``(bead, short_sha)`` of a validate ref under ``prefix``; ``ValueError`` otherwise."""
     if not ref.startswith(prefix):
         raise ValueError(f"not a validate ref under {prefix}: {ref!r}")
-    match = _REF_TAIL.fullmatch(ref[len(prefix) :])
+    tail = ref[len(prefix) :].removeprefix(_SHADOW_TAIL_DIR)  # advisory shadow ref (bh-gbbdbz)
+    match = _REF_TAIL.fullmatch(tail)
     if match is None:
         raise ValueError(f"not a validate ref name: {ref!r}")
     return match["bead"], match["sha"]

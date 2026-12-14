@@ -27,6 +27,7 @@ from ..domain.remote_validation import (
     RemoteRequest,
     collect_document,
     collect_text,
+    parse_validate_ref,
     run_url,
     validate_ref_name,
     verdict_document,
@@ -34,6 +35,15 @@ from ..domain.remote_validation import (
 )
 
 __all__ = ["FakeRemoteBackend"]
+
+
+def _is_validate_ref(ref: str, prefix: str) -> bool:
+    """Whether ``ref`` parses as a validate ref (gate or shadow) under ``prefix``."""
+    try:
+        parse_validate_ref(ref, prefix=prefix)
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass
@@ -156,7 +166,7 @@ class FakeRemoteBackend:
         gone = sorted(
             ref
             for ref, tip in self.remote_refs.items()
-            if ref.startswith(self.ref_prefix) and tip < cutoff
+            if tip < cutoff and _is_validate_ref(ref, self.ref_prefix)
         )
         for ref in gone:
             del self.remote_refs[ref]

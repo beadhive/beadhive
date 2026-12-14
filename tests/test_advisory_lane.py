@@ -328,14 +328,17 @@ def _prune_world(tmp_path, **overrides):
         workdir=tmp_path / "fake", repository=REPOSITORY, clock=lambda: clock["now"]
     )
     stale = "refs/heads/validate/bh-old-aaaaaaaaaaaa"
+    shadow = "refs/heads/validate/shadow/bh-sh-cccccccccccc"
     fresh = "refs/heads/validate/bh-new-bbbbbbbbbbbb"
     outside = [
         "refs/heads/main",
         "refs/heads/wt/bead/bh-x",
         "refs/tags/v1",
         "refs/heads/validated/x",
+        "refs/heads/validate/shadow/not-a-validate-name",
     ]
     fake.remote_refs[stale] = T0 - 8 * DAY
+    fake.remote_refs[shadow] = T0 - 8 * DAY
     fake.remote_refs[fresh] = T0 - DAY
     for ref in outside:
         fake.remote_refs[ref] = T0 - 400 * DAY  # ancient, still never touched
@@ -354,7 +357,7 @@ def _prune(tmp_path, clock, fake, lane=None):
 def test_prune_deletes_only_expired_validate_refs_and_never_one_outside_the_prefix(tmp_path):
     clock, fake, stale, fresh, outside = _prune_world(tmp_path)
     result = _prune(tmp_path, clock, fake)
-    assert "pruned 1" in result.lines[0] and not result.warnings
+    assert "pruned 2" in result.lines[0] and not result.warnings
     assert set(fake.remote_refs) == {fresh, *outside}
 
 

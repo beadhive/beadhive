@@ -428,6 +428,11 @@ def test_validate_ref_names_round_trip_and_stay_under_the_prefix():
             contract.validate_ref_name("bh-x1", COMMIT, prefix=prefix)
     with pytest.raises(ValueError):
         contract.parse_validate_ref("refs/heads/main")
+    tail = "bh-x1-" + "b" * 12
+    assert contract.parse_validate_ref("refs/heads/validate/shadow/" + tail) == ("bh-x1", "b" * 12)
+    for bad in ("shadow/shadow/", "other/"):
+        with pytest.raises(ValueError):
+            contract.parse_validate_ref("refs/heads/validate/" + bad + tail)
 
 
 # ---- the job plan and the runner CLI --------------------------------------------------------
