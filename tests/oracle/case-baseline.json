@@ -2,6 +2,10 @@
   "format_version": 1,
   "operations": {
     "bd": [
+      "all-fleet",
+      "all-fleet-json",
+      "all-in-the-hive",
+      "all-list",
       "comments",
       "comments-json",
       "comments-none",
@@ -12,6 +16,14 @@
       "list-json",
       "list-status-closed",
       "passthrough-disabled",
+      "routed-by-triplet",
+      "routed-comments",
+      "routed-list-json",
+      "routed-not-found",
+      "routed-show",
+      "routed-unknown-hive",
+      "routed-unknown-triplet",
+      "routing-flag-after-bd",
       "search",
       "search-bad-flag",
       "search-json",
@@ -68,7 +80,8 @@
       "bad-status",
       "list",
       "list-json",
-      "list-status-open"
+      "list-status-open",
+      "routing-refused"
     ],
     "work.ready": [
       "bad-flag",

@@ -41,7 +41,17 @@ const M3_OPERATIONS: [&str; 11] = [
 ];
 
 /// Cases that carry a JSON flag but print no JSON document, and why.
-const NOT_A_DOCUMENT: [(&str, &str, &str); 2] = [
+const NOT_A_DOCUMENT: [(&str, &str, &str); 4] = [
+    (
+        "bd",
+        "all-fleet-json",
+        "a routed `bh -a bd`: bd's document sits between the fan-out's frames and summary",
+    ),
+    (
+        "bd",
+        "routed-list-json",
+        "a routed `bh --hive bd`: bd's document sits between a frame and the summary",
+    ),
     (
         "config.set",
         "json-list",
