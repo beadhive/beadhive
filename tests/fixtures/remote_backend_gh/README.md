@@ -32,3 +32,15 @@ run was cancelled. On a run that is not completed it succeeds with no output and
 serves the run as `completed` / `cancelled` (jobs too); on a completed run it refuses with
 gh's `Cannot cancel a workflow run that is completed`; `cancel_refusal` forces any other error.
 Re-record by cancelling a real validate run through `RecordingGh`.
+
+## Dispatch lookup (bh-rvl3a7): recorded, read-only
+
+`dispatch-49051879321/transcript.json` is the phase-2 dispatch client's run lookup, recorded with
+read-only `gh run list` / `gh run view` calls (no run was dispatched to record it) against
+bh-dv4eo's real `workflow_dispatch` run
+<https://github.com/beadhive/beadhive/actions/runs/49051879321> and the six other dispatches of
+the same workflow and branch that share its listing. Each `calls` entry is the exact gh argument
+list and the JSON body gh printed. `tests/test_remote_backend_gh_dispatch.py` replays it through
+`find_dispatched_run` and `read_dispatched_run`; the dispatch itself (`gh workflow run`, whose
+run URL gh 2.97 prints, bh-dv4eo E7) is driven by a scripted fake there, because no phase-2
+workflow can be dispatched before it is on the default branch.

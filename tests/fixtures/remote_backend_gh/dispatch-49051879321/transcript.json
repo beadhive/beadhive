@@ -1,0 +1,132 @@
+{
+  "branch": "spike/gha-probe",
+  "calls": [
+    {
+      "args": [
+        "run",
+        "list",
+        "-R",
+        "beadhive/beadhive",
+        "--workflow",
+        "dv4eo-roundtrip.yaml",
+        "--event",
+        "workflow_dispatch",
+        "--branch",
+        "spike/gha-probe",
+        "-L",
+        "20",
+        "--json",
+        "databaseId,workflowName,status,conclusion,attempt,headSha,headBranch,event,displayTitle"
+      ],
+      "recorded": true,
+      "returncode": 0,
+      "stdout": [
+        {
+          "attempt": 1,
+          "conclusion": "failure",
+          "databaseId": 49054534587,
+          "displayTitle": "dv4eo dv4eo-shaprobe-pullmerge warm",
+          "event": "workflow_dispatch",
+          "headBranch": "spike/gha-probe",
+          "headSha": "29d73891417bd871cdf33233a7dd8bdc961b4084",
+          "status": "completed",
+          "workflowName": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+        },
+        {
+          "attempt": 1,
+          "conclusion": "success",
+          "databaseId": 49053194430,
+          "displayTitle": "dv4eo dv4eo-20261213T015021Z-ac3395623 warm",
+          "event": "workflow_dispatch",
+          "headBranch": "spike/gha-probe",
+          "headSha": "ac33956232675ca95817907f9db82ea6946b7e16",
+          "status": "completed",
+          "workflowName": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+        },
+        {
+          "attempt": 1,
+          "conclusion": "failure",
+          "databaseId": 49052605844,
+          "displayTitle": "dv4eo dv4eo-20261213T014338Z-ac3395623 warm",
+          "event": "workflow_dispatch",
+          "headBranch": "spike/gha-probe",
+          "headSha": "ac33956232675ca95817907f9db82ea6946b7e16",
+          "status": "completed",
+          "workflowName": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+        },
+        {
+          "attempt": 1,
+          "conclusion": "cancelled",
+          "databaseId": 49052565926,
+          "displayTitle": "dv4eo dv4eo-20261213T014309Z-ac3395623 warm",
+          "event": "workflow_dispatch",
+          "headBranch": "spike/gha-probe",
+          "headSha": "ac33956232675ca95817907f9db82ea6946b7e16",
+          "status": "completed",
+          "workflowName": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+        },
+        {
+          "attempt": 1,
+          "conclusion": "cancelled",
+          "databaseId": 49052487525,
+          "displayTitle": "dv4eo dv4eo-20261213T014214Z-ac3395623 warm",
+          "event": "workflow_dispatch",
+          "headBranch": "spike/gha-probe",
+          "headSha": "ac33956232675ca95817907f9db82ea6946b7e16",
+          "status": "completed",
+          "workflowName": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+        },
+        {
+          "attempt": 1,
+          "conclusion": "failure",
+          "databaseId": 49052137471,
+          "displayTitle": "dv4eo dv4eo-20261213T013815Z-ac3395623 warm",
+          "event": "workflow_dispatch",
+          "headBranch": "spike/gha-probe",
+          "headSha": "ac33956232675ca95817907f9db82ea6946b7e16",
+          "status": "completed",
+          "workflowName": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+        },
+        {
+          "attempt": 1,
+          "conclusion": "success",
+          "databaseId": 49051879321,
+          "displayTitle": "dv4eo dv4eo-dispatchtest-1 warm",
+          "event": "workflow_dispatch",
+          "headBranch": "spike/gha-probe",
+          "headSha": "ac33956232675ca95817907f9db82ea6946b7e16",
+          "status": "completed",
+          "workflowName": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+        }
+      ]
+    },
+    {
+      "args": [
+        "run",
+        "view",
+        "49051879321",
+        "-R",
+        "beadhive/beadhive",
+        "--json",
+        "databaseId,workflowName,status,conclusion,attempt,headSha,headBranch,event,displayTitle"
+      ],
+      "recorded": true,
+      "returncode": 0,
+      "stdout": {
+        "attempt": 1,
+        "conclusion": "success",
+        "databaseId": 49051879321,
+        "displayTitle": "dv4eo dv4eo-dispatchtest-1 warm",
+        "event": "workflow_dispatch",
+        "headBranch": "spike/gha-probe",
+        "headSha": "ac33956232675ca95817907f9db82ea6946b7e16",
+        "status": "completed",
+        "workflowName": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+      }
+    }
+  ],
+  "source": "https://github.com/beadhive/beadhive/actions/runs/49051879321",
+  "title": "dv4eo dv4eo-dispatchtest-1 warm",
+  "workflow": "dv4eo-roundtrip.yaml",
+  "workflow_name": "dv4eo-roundtrip (bh-dv4eo spike, throwaway)"
+}
