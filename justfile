@@ -1047,6 +1047,20 @@ fence-canary:
     ./scripts/isolate --profile gate -- uv run python scripts/pytest_with_report.py -n auto tests \
         packages/beadhive-hq-storage-dolt/tests -m "fence_canary"
 
+# OPT-IN, never a gate (bh-2jtgy2): the real-bd tests against the bd TEST binary ([tools.bd-test]
+# in scripts/toolchain.toml, bd 1.4.0, installed into its own prefix and never on PATH; production
+# stays on [tools.bd]). Fenced, fresh disposable stores only; `bd --version` is in the run log
+# (build/test-bd-next/<stamp>/run.log). suite: real-service | integration | fence-canary | all.
+# scope=all runs the whole -m integration lane instead of the bd core subset; against=production is
+# the control run of the same suites on the pinned bd. Set TMPDIR to a disk, never RAM.
+# run the real-bd tests against the pinned bd test binary on fresh stores
+test-bd-next suite="all" scope="core" workers="4" against="test":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=(--install --integration-scope {{quote(scope)}} --workers {{quote(workers)}} --against {{quote(against)}})
+    if [ {{quote(suite)}} != all ]; then args+=(--suite {{quote(suite)}}); fi
+    uv run --no-sync python scripts/test_bd_next.py "${args[@]}"
+
 # NIGHTLY/CANARY: the full fake-against-Dolt hypothesis budget the gate skips (hq-storage-check runs
 # fake-vs-fake plus a 5-example Dolt smoke). Default profile `gate` = 25 x 20, derandomized, no
 # shrinking; pass profile=nightly for the shrinking run capped at 100 examples (bh-xxkf7.3).
