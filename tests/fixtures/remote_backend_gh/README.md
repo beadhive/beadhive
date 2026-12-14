@@ -24,3 +24,11 @@ runs the backend, and the RemoteBackend conformance kit, with no network and no 
 
 Only the JSON bodies gh printed are kept: no tokens, no HTTP headers. Re-record by driving a run
 with `RecordingGh` / `RecordingGit` from the replay module and the backend's real runners.
+
+## Cancel (bh-fax3mh): synthetic, not recorded
+
+`ReplayGh` also answers `gh run cancel <id> -R <repo>`. That answer is NOT a recording: no real
+run was cancelled. On a run that is not completed it succeeds with no output and from then on
+serves the run as `completed` / `cancelled` (jobs too); on a completed run it refuses with
+gh's `Cannot cancel a workflow run that is completed`; `cancel_refusal` forces any other error.
+Re-record by cancelling a real validate run through `RecordingGh`.
