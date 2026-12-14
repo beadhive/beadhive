@@ -11,6 +11,7 @@ from pathlib import Path
 from bd_api_v0_client.models import ContextResponse, IssuesPage, Problem, ReadyPage
 from beadhive_beads_client import (
     BeadsSession,
+    capability_gated_operations,
     cli_compatibility_operations,
     load_operation_matrix,
 )
@@ -89,6 +90,9 @@ DOWNSTREAM_OPERATIONS = {
     "work.lease.heartbeat",
     "work.lease.reclaim",
     "work.lease.release",
+    "work.blocked.list",
+    "work.issue.batch-get",
+    "work.molecule.advance",
     "work.merge-slot.check",
     "work.merge-slot.create",
     "work.merge-slot.acquire",
@@ -130,7 +134,7 @@ def test_versioned_operation_matrix_covers_filed_downstream_contract() -> None:
     matrix = load_operation_matrix()
     assert matrix == installed
     assert matrix["version"] == 1
-    assert matrix["beads_release"] == "1.3.0"
+    assert matrix["beads_release"] == ">=1.3.0,<1.5.0"  # bd 1.3.x and 1.4.x (bh-ubbsc9)
     rows = matrix["operations"]
     names = [row["name"] for row in rows]
     assert len(names) == len(set(names))
@@ -150,6 +154,16 @@ def test_versioned_operation_matrix_covers_filed_downstream_contract() -> None:
     assert categories["issues.delete"] == categories["issues.sweep"] == "denied"
 
 
+#: bh-ubbsc9: the rows a bd 1.4.0 capability upgrades from their CLI route to the API.
+GATED_ROWS = {
+    "work.lease.heartbeat": ("issues.heartbeat", "heartbeat_issue"),
+    "work.lease.reclaim": ("issues.reclaim", "reclaim_issues"),
+    "work.blocked.list": ("blocked.list", "list_blocked"),
+    "work.issue.batch-get": ("issues.batchGet", "batch_get_issues"),
+    "work.molecule.advance": ("issues.advanceMolecule", "advance_molecule"),
+}
+
+
 def test_matrix_api_and_cli_routes_match_the_supported_session_surface() -> None:
     rows = load_operation_matrix()["operations"]
     for row in rows:
@@ -157,9 +171,26 @@ def test_matrix_api_and_cli_routes_match_the_supported_session_surface() -> None
             assert "real-service" in row["evidence"]
             assert callable(getattr(BeadsSession, row["session_method"]))
             assert "reason" not in row
+            assert "api_ready_when" not in row
         else:
             assert "session_method" not in row
             assert row.get("reason")
+        gate = row.get("api_ready_when")
+        if gate is not None:
+            assert row["classification"] == "cli-compatibility"
+            assert set(gate) == {"capability", "session_method", "since", "evidence"}
+            assert gate["since"] == "1.4.0"
+            assert "real-service" in gate["evidence"]
+            assert callable(getattr(BeadsSession, gate["session_method"]))
+    gated = {
+        row["name"]: (row["api_ready_when"]["capability"], row["api_ready_when"]["session_method"])
+        for row in rows
+        if "api_ready_when" in row
+    }
+    assert gated == GATED_ROWS
+    assert capability_gated_operations() == {
+        capability: (name,) for name, (capability, _method) in GATED_ROWS.items()
+    }
     assert cli_compatibility_operations() == {
         row["name"]
         for row in rows

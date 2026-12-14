@@ -837,3 +837,307 @@ def test_settings_reads_need_their_capability_before_sending() -> None:
         with pytest.raises(IncompatibleService, match="config.get"):
             session.get_setting("issue_prefix")
         assert len(seen) == sent
+
+
+# ---- capability-gated (bd 1.4.0) operations, bh-ubbsc9 ------------------------------------------
+
+_STAMP = "2026-12-14T10:00:00Z"
+_ISSUE = {"id": "bx-1", "title": "one", "priority": 2, "created_at": _STAMP, "updated_at": _STAMP}
+_GATED_CAPABILITIES = [
+    "blocked.list",
+    "issues.batchGet",
+    "issues.heartbeat",
+    "issues.reclaim",
+    "issues.advanceMolecule",
+]
+
+#: One served answer per gated operation, keyed by (method, path) as the 1.4.0 spec routes it.
+_GATED_ANSWERS: dict[tuple[str, str], dict[str, object]] = {
+    ("GET", "/v0/beads/blocked"): {
+        "items": [{**_ISSUE, "blocked_by_count": 1, "blocked_by": ["bx-0"]}],
+        "has_more": False,
+    },
+    ("POST", "/v0/beads/issues:batchGet"): {
+        "issues": [{**_ISSUE, "revision": "r7"}],
+        "missing": ["bx-404"],
+    },
+    ("POST", "/v0/beads/issues/bx-1:heartbeat"): {
+        "id": "bx-1",
+        "holder": "agent",
+        "heartbeat_at": _STAMP,
+        "lease_expires_at": "2026-12-14T10:05:00Z",
+        "rearmed": False,
+    },
+    ("POST", "/v0/beads/issues:reclaim"): {
+        "reclaimed": [{"id": "bx-1", "previous_owner": "gone", "revision": "r8"}]
+    },
+    ("POST", "/v0/beads/issues/bx-1:advanceMolecule"): {
+        "closed_step": {**_ISSUE, "status": "closed"},
+        "complete": False,
+        "claimed": True,
+        "molecule_id": "bx-epic",
+        "next_step": {**_ISSUE, "id": "bx-2", "assignee": "agent"},
+    },
+}
+
+
+def _gated_session(
+    seen: list[httpx.Request],
+    *,
+    v14: bool,
+    answers: dict[tuple[str, str], object] | None = None,
+) -> BeadsSession:
+    """A bd 1.4.0 server advertising every gated capability, or a 1.3.x one advertising none."""
+    served = (
+        {**context_v14(), "capabilities": [*CAPABILITIES, *_GATED_CAPABILITIES]}
+        if v14
+        else context()
+    )
+    table = {**_GATED_ANSWERS, **(answers or {})}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v0/beads/context":
+            return httpx.Response(200, json=served)
+        if request.url.path == "/v0/beads/ready":
+            return httpx.Response(200, json={"items": [], "has_more": False})
+        answer = table[(request.method, request.url.path)]
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(200, json=answer)
+
+    return BeadsSession(
+        RemoteEndpoint("http://127.0.0.1:8080"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def _gated_calls() -> dict[str, tuple[object, ...]]:
+    """Each gated session method (the matrix's ``api_ready_when.session_method``) with sample
+    arguments, its capability, the request it must send and the typed answer it returns."""
+    from bd_api_v0_client.models import (
+        AdvanceMoleculeRequest,
+        AdvanceMoleculeResponse,
+        BatchGetIssuesResult,
+        BlockedPage,
+        HeartbeatIssueRequest,
+        HeartbeatIssueResponse,
+        ReclaimIssuesRequest,
+        ReclaimIssuesResult,
+    )
+
+    return {
+        "list_blocked": (
+            "blocked.list",
+            lambda s: s.list_blocked(parent="bx-epic", label=["a"]),
+            ("GET", "/v0/beads/blocked"),
+            BlockedPage,
+        ),
+        "batch_get_issues": (
+            "issues.batchGet",
+            lambda s: s.batch_get_issues(["bx-1", "bx-404"]),
+            ("POST", "/v0/beads/issues:batchGet"),
+            BatchGetIssuesResult,
+        ),
+        "heartbeat_issue": (
+            "issues.heartbeat",
+            lambda s: s.heartbeat_issue("bx-1", HeartbeatIssueRequest(actor="agent")),
+            ("POST", "/v0/beads/issues/bx-1:heartbeat"),
+            HeartbeatIssueResponse,
+        ),
+        "reclaim_issues": (
+            "issues.reclaim",
+            lambda s: s.reclaim_issues(ReclaimIssuesRequest(actor="clock", ids=["bx-1"])),
+            ("POST", "/v0/beads/issues:reclaim"),
+            ReclaimIssuesResult,
+        ),
+        "advance_molecule": (
+            "issues.advanceMolecule",
+            lambda s: s.advance_molecule(
+                "bx-1", AdvanceMoleculeRequest(actor="agent", auto_claim=True)
+            ),
+            ("POST", "/v0/beads/issues/bx-1:advanceMolecule"),
+            AdvanceMoleculeResponse,
+        ),
+    }
+
+
+def _gated_rows() -> dict[str, dict[str, object]]:
+    from beadhive_beads_client import load_operation_matrix
+
+    return {
+        row["name"]: row["api_ready_when"]
+        for row in load_operation_matrix()["operations"]
+        if "api_ready_when" in row
+    }
+
+
+def test_every_gated_matrix_row_names_a_tested_session_method_and_its_capability() -> None:
+    calls = _gated_calls()
+    rows = _gated_rows()
+    assert sorted(gate["session_method"] for gate in rows.values()) == sorted(calls)
+    for gate in rows.values():
+        assert gate["capability"] == calls[str(gate["session_method"])][0]
+    assert sorted(gate["capability"] for gate in rows.values()) == sorted(_GATED_CAPABILITIES)
+
+
+@pytest.mark.parametrize("method", sorted(_gated_calls()))
+def test_gated_method_calls_the_api_on_a_server_advertising_its_capability(method: str) -> None:
+    capability, call, (verb, path), model = _gated_calls()[method]
+    seen: list[httpx.Request] = []
+    with _gated_session(seen, v14=True) as session:
+        sent = len(seen)
+        answer = call(session)  # type: ignore[operator]
+    assert isinstance(answer, model)  # type: ignore[arg-type]
+    assert [(r.method, r.url.path) for r in seen[sent:]] == [(verb, path)]
+    assert seen[-1].headers["Bd-Project-Id"] == "expected"
+
+
+@pytest.mark.parametrize("method", sorted(_gated_calls()))
+def test_gated_method_raises_cli_compatibility_on_a_1_3_server_before_sending(method: str) -> None:
+    from beadhive_beads_client import CapabilityMissing, capability_gated_operations
+
+    capability, call, _request, _model = _gated_calls()[method]
+    seen: list[httpx.Request] = []
+    with _gated_session(seen, v14=False) as session:
+        sent = len(seen)
+        with pytest.raises(CliCompatibilityRequired) as refusal:
+            call(session)  # type: ignore[operator]
+        assert len(seen) == sent
+    assert refusal.value.capability == capability
+    assert not isinstance(refusal.value, CapabilityMissing)
+    for row in capability_gated_operations()[str(capability)]:
+        assert row in str(refusal.value)
+
+
+def test_gated_methods_refuse_a_closed_session() -> None:
+    session = _gated_session([], v14=True)
+    with pytest.raises(RuntimeError, match="not open"):
+        session.list_blocked()
+
+
+def test_gated_request_bodies_and_query_match_the_spec() -> None:
+    import json
+
+    seen: list[httpx.Request] = []
+    with _gated_session(seen, v14=True) as session:
+        calls = _gated_calls()
+        for method in calls:
+            calls[method][1](session)  # type: ignore[operator]
+        session.list_blocked()
+    by_path = {r.url.path: r for r in seen}
+    blocked = [r for r in seen if r.url.path == "/v0/beads/blocked"]
+    assert dict(blocked[0].url.params) == {"parent": "bx-epic", "label": "a"}
+    assert dict(blocked[1].url.params) == {}  # filters left None are not sent
+    assert json.loads(by_path["/v0/beads/issues:batchGet"].content) == {"ids": ["bx-1", "bx-404"]}
+    assert json.loads(by_path["/v0/beads/issues/bx-1:heartbeat"].content) == {"actor": "agent"}
+    assert json.loads(by_path["/v0/beads/issues:reclaim"].content) == {
+        "actor": "clock",
+        "ids": ["bx-1"],
+    }
+    assert json.loads(by_path["/v0/beads/issues/bx-1:advanceMolecule"].content) == {
+        "actor": "agent",
+        "auto_claim": True,
+    }
+
+
+def test_advance_molecule_omits_auto_claim_at_its_default() -> None:
+    import json
+
+    from bd_api_v0_client.models import AdvanceMoleculeRequest
+
+    seen: list[httpx.Request] = []
+    with _gated_session(seen, v14=True) as session:
+        session.advance_molecule("bx-1", AdvanceMoleculeRequest(actor="agent"))
+    assert json.loads(seen[-1].content) == {"actor": "agent"}
+
+
+def test_gated_answers_decode_to_the_typed_models() -> None:
+    from bd_api_v0_client.models import HeartbeatIssueRequest, ReclaimIssuesRequest
+
+    with _gated_session([], v14=True) as session:
+        blocked = session.list_blocked()
+        assert [(i.id, i.blocked_by) for i in blocked.items] == [("bx-1", ["bx-0"])]
+        got = session.batch_get_issues(["bx-1", "bx-404"])
+        assert [(i.id, i.revision) for i in got.issues] == [("bx-1", "r7")]
+        assert got.missing == ["bx-404"]
+        beat = session.heartbeat_issue("bx-1", HeartbeatIssueRequest(actor="agent"))
+        assert (beat.holder, beat.rearmed) == ("agent", False)
+        swept = session.reclaim_issues(ReclaimIssuesRequest(actor="clock"))
+        assert [(r.id, r.previous_owner) for r in swept.reclaimed] == [("bx-1", "gone")]
+
+
+def test_blocked_listing_claiming_more_is_refused_not_read_as_whole() -> None:
+    truncated = {("GET", "/v0/beads/blocked"): {"items": [], "has_more": True}}
+    with _gated_session([], v14=True, answers=truncated) as session:
+        with pytest.raises(IncompatibleService, match="has_more"):
+            session.list_blocked()
+
+
+def test_batch_get_refuses_more_ids_than_the_request_cap_before_sending() -> None:
+    from beadhive_beads_client import BATCH_GET_MAX_IDS
+
+    seen: list[httpx.Request] = []
+    with _gated_session(seen, v14=True) as session:
+        sent = len(seen)
+        with pytest.raises(ValueError, match="cap"):
+            session.batch_get_issues([f"bx-{n}" for n in range(BATCH_GET_MAX_IDS + 1)])
+        assert len(seen) == sent
+        assert session.batch_get_issues([]) is not None  # empty is legal
+
+
+def test_gated_reads_time_out_as_reads_and_writes_are_indeterminate() -> None:
+    from bd_api_v0_client.models import (
+        AdvanceMoleculeRequest,
+        HeartbeatIssueRequest,
+        ReclaimIssuesRequest,
+    )
+    from beadhive_beads_client import SessionTimeout
+
+    lost = httpx.ReadTimeout("lost")
+    answers: dict[tuple[str, str], object] = {key: lost for key in _GATED_ANSWERS}
+    with _gated_session([], v14=True, answers=answers) as session:
+        with pytest.raises(SessionTimeout):
+            session.list_blocked()
+        with pytest.raises(SessionTimeout):
+            session.batch_get_issues(["bx-1"])
+        with pytest.raises(IndeterminateWrite):
+            session.heartbeat_issue("bx-1", HeartbeatIssueRequest(actor="agent"))
+        with pytest.raises(IndeterminateWrite):
+            session.reclaim_issues(ReclaimIssuesRequest(actor="clock"))
+        with pytest.raises(IndeterminateWrite):
+            session.advance_molecule("bx-1", AdvanceMoleculeRequest(actor="agent"))
+
+
+def test_a_refused_gated_write_is_a_typed_problem() -> None:
+    from bd_api_v0_client.models import HeartbeatIssueRequest
+
+    problem = {
+        "status": 409,
+        "title": "Conflict",
+        "code": "not_holder",
+        "request_id": "r1",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v0/beads/context":
+            return httpx.Response(
+                200, json={**context_v14(), "capabilities": [*CAPABILITIES, "issues.heartbeat"]}
+            )
+        if request.url.path == "/v0/beads/ready":
+            return httpx.Response(200, json={"items": [], "has_more": False})
+        return httpx.Response(409, json=problem)
+
+    with BeadsSession(
+        RemoteEndpoint("http://127.0.0.1:8080"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(handler),
+    ) as session:
+        with pytest.raises(ServiceProblem) as refusal:
+            session.heartbeat_issue("bx-1", HeartbeatIssueRequest(actor="other"))
+    assert refusal.value.problem.code == "not_holder"
