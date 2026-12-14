@@ -1250,7 +1250,10 @@ command needs to answer from the entry without starting Python (M4 tier 1, optio
 [the native fleet options spike](spikes/bh-bevbqq-native-fleet-options.md)). The exact contract
 is `SHARED_EFFECTIVE_SCHEMA_DOC` in `src/beadhive/config_store.py`. The native fields are:
 
-- `host_sha256`, the digest of the HOST file's bytes (stricter than the parsed mapping);
+- `host_path`, the HOST file the writer read (as `config_path()` resolved it), and
+  `host_sha256`, the digest of its bytes (stricter than the parsed mapping). A native reader
+  digests that named path and never resolves the HOST file from the environment itself; a
+  relative path (a relative `BH_CONFIG`) makes the entry `stale`;
 - `env_sha256`, the digest of the variables that select the files, resolve the route and the
   authority mode, or turn reuse off: `BH_HOME`, `WS_HOME`, `BH_CONFIG`, `WS_CONFIG`, `BH_HQ`,
   `WS_HQ`, `HOME`, `BH_HQ_ROUTE`, `BH_HQ_AUTHORITY_MODE`, `BH_HQ_AUTHORITY_ENFORCE`,
@@ -1261,22 +1264,30 @@ is `SHARED_EFFECTIVE_SCHEMA_DOC` in `src/beadhive/config_store.py`. The native f
   trust profile and the admission policy;
 - `editable`, whether the payload runs from a checkout rather than an installed distribution;
 - `stderr`, the authority banner startup prints, and only that: the reader handles the
-  unpublished-state line and the pending `~/.ws` home migration itself;
-- `nudges`, the count of config diagnostics the writing process emitted: `null` (a miss) until
-  its CLI root records the true count, `0` included;
+  unpublished-state line and the pending `~/.ws` home migration itself (it refuses when
+  `BH_HOME` and `WS_HOME` are each unset or empty while `~/.ws` is a directory);
+- `nudges`, the count of config diagnostics the writing process emitted through its CLI
+  root's startup: `null` (a miss) until that root records the true count, `0` included. The
+  count depends on argv: with `--help`, `-h` or `--dry-run` anywhere in argv, or for shell
+  completion, the root skips those diagnostics and records nothing, so the entry stays `null`;
 - `stale`, set when a native input moved between the digests taken before the live read and
   after it, when the HOST bytes no longer parse to the mapping the payload came from, or when
   an operator settings file (a non-empty `BH_HQ_OPERATOR_SETTINGS`, or an operator verb's
   `--operator-settings`) resolved the authority mode: that file's `hq.authority_mode` sets the
   mode, and no digest a reader re-checks carries it.
 
-Python's reader ignores the native fields. A native reader refuses outright, reading no entry,
-when `BH_HQ_CONFIG_CACHE` is off (stripped and case-insensitive `0`, `off`, `false` or `no`), as
-Python then reads live. Otherwise it answers only from an owner-only entry in an owner-only
-(`0700`) directory that is not stale, records `0` nudges, is on `hq.route: api` and matches
-every digest now. As before, `signed` mode writes and reads no entry, an input of Python's own
-key that moves under the read writes no entry, and a prune or drop removes the whole file. The
-per-code HOST verdict file (`host-*.json`) stays schema 1.
+Python's reader ignores the native fields. Like Python's `config_paths.Env`, a native reader treats
+a variable set to the empty string as unset wherever it reads a value: the home that holds the
+entries is the first non-empty `BH_HOME` or `WS_HOME`, else `~/.beadhive`, with `~` expanded as
+Python's `os.path.expanduser` does (`$HOME` whenever it is set, even when empty; the passwd home
+only when `HOME` is unset). It reads values only for that directory, the cache switch and the
+`~/.ws` rule; `env_sha256` hashes the raw values, empty or not, and every other path comes from the
+entry. A native reader refuses outright, reading no entry, when `BH_HQ_CONFIG_CACHE` is off
+(stripped and case-insensitive `0`, `off`, `false` or `no`), as Python then reads live. Otherwise it
+answers only from an owner-only entry in an owner-only (`0700`) directory that is not stale, records
+`0` nudges, is on `hq.route: api` and matches every digest now. As before, `signed` mode writes and
+reads no entry, an input of Python's own key that moves under the read writes no entry, and a prune
+or drop removes the whole file. The per-code HOST verdict file (`host-*.json`) stays schema 1.
 
 ### Batch bead sync {#hive-sync}
 

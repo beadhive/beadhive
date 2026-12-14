@@ -438,6 +438,20 @@
         "target": "beadhive.config.gh_login"
       },
       {
+        "facade_target": "beadhive.config._DEFAULT_HOME_NEW",
+        "kind": "direct-facade",
+        "line": 1361,
+        "path": "tests/test_config_load_cache.py",
+        "target": "beadhive.config._DEFAULT_HOME_NEW"
+      },
+      {
+        "facade_target": "beadhive.config._DEFAULT_HOME_OLD",
+        "kind": "direct-facade",
+        "line": 1362,
+        "path": "tests/test_config_load_cache.py",
+        "target": "beadhive.config._DEFAULT_HOME_OLD"
+      },
+      {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
         "line": 168,

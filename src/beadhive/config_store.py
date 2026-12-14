@@ -666,13 +666,23 @@ SHARED_EFFECTIVE_SELECTING_ENV = (
 )
 SHARED_EFFECTIVE_SCHEMA_DOC = r"""The schema 2 cross-process effective-config entry.
 
-Path: ``<BH_HOME>/state/hq-effective-config/<name>.json`` (see also
-``docs/HQ.md#config-cache-schema-2``).
+Path: ``<home>/state/hq-effective-config/<name>.json`` (see also
+``docs/HQ.md#config-cache-schema-2``). ``<home>`` resolves as Python's ``config.home()`` does
+(``config_paths.Env``, which ignores EMPTY values): the first of ``BH_HOME``, ``WS_HOME`` that is
+set to a non-empty value, else ``~/.beadhive``. Set-but-empty is unset there and in every other
+rule below that reads a variable's value. ``~`` expands as Python's ``os.path.expanduser``
+does: to ``$HOME`` whenever ``HOME`` is set, EVEN TO THE EMPTY STRING (``~/.ws`` is then
+``/.ws``), and to the passwd entry's home directory only when ``HOME`` is unset (unlike a
+reader that treats an empty ``HOME`` as unset). That directory
+location, the ``BH_HQ_CONFIG_CACHE`` refusal and the ``~/.ws`` refusal (under ``stderr``) are
+the only places a native reader interprets a variable itself: it never re-derives a file path
+from the environment, it digests the paths the entry names, and only once ``env_sha256`` (which
+hashes the raw values, empty or not) matched.
 
 A native reader first refuses outright (reads no entry) when ``BH_HQ_CONFIG_CACHE`` is off:
-its value, stripped and lower-cased, is one of ``0``, ``off``, ``false``, ``no``. Python then
-reuses nothing and reads live. (No entry is written under one, and ``env_sha256`` carries the
-variable, so such a reader never matches an entry anyway.)
+its value, stripped and lower-cased, is one of ``0``, ``off``, ``false``, ``no`` (unset or
+empty is on). Python then reuses nothing and reads live. (No entry is written under one, and
+``env_sha256`` carries the variable, so such a reader never matches an entry anyway.)
 
 ``<name>`` is ``sha256(code + "|" + host)[:32]`` (hex): a native reader cannot compute it (it
 digests the PARSED HOST mapping), so it scans the directory, which holds at most
@@ -704,10 +714,18 @@ Python's fields (schema 1, unchanged; Python's reader checks every one of them):
 * ``payload`` (str): the merged effective config, compact JSON; ``payload_sha256`` (str): the
   sha256 hex of its UTF-8 bytes.
 
-The native fields (schema 2; in a ``stale`` entry a digest may be ``null`` and ``inputs`` empty):
+The native fields (schema 2; in a ``stale`` entry a digest or path may be ``null`` and
+``inputs`` empty):
 
-* ``host_sha256`` (str): sha256 hex of the HOST file's BYTES (``$BH_CONFIG``, else
-  ``<home>/config.yaml``), stricter than ``host``: a comment edit is a native miss.
+* ``host_path`` (str, absolute): the HOST file the writer read, as Python's ``config_path()``
+  resolved it: the first of ``BH_CONFIG``, ``WS_CONFIG`` set to a non-empty value (``~``
+  expanded), else ``<home>/config.yaml``. A native reader digests THIS path; it never resolves
+  the HOST file from the environment itself. The path is a function of the environment
+  ``env_sha256`` covers, so a reader whose environment matched resolves the same file Python
+  would. A relative path (a relative ``BH_CONFIG`` resolves against the working directory, which
+  no digest carries) makes the entry ``stale``.
+* ``host_sha256`` (str): sha256 hex of the bytes of the file at ``host_path`` (read through
+  symlinks), stricter than ``host``: a comment edit is a native miss.
 * ``env_sha256`` (str): sha256 hex of the selecting environment, one line per name of
   :data:`SHARED_EFFECTIVE_SELECTING_ENV` in that order: ``NAME=value\n`` when set (even to the
   empty string; the raw value bytes), ``NAME\n`` when unset. The names, in order: ``BH_HOME``,
@@ -731,23 +749,32 @@ The native fields (schema 2; in a ``stale`` entry a digest may be ``null`` and `
   checkout).
 * ``stderr`` (list of str): the authority banner startup prints on stderr (the trusted banner,
   after the deprecation warning when ``BH_HQ_AUTHORITY_ENFORCE=false`` set the mode), each line
-  without its newline. Only that: the reader must still produce or refuse on its own the other
-  startup output, which depends on more than this entry. Namely the unpublished-state line
-  (``state_unpublished.banner``, printed unless ``--json``/``-j``/``--quiet``/``-q``, ``doctor``
-  or a serving verb), and the pending ``~/.ws`` home migration (``BH_HOME`` and ``WS_HOME``
-  unset while ``~/.ws`` is a directory): a native reader refuses there, since Python would
-  move the home first.
-* ``nudges`` (int or null): the structured config diagnostics this process emitted
-  (``config._warning``; they carry a timestamp, so no reader can reproduce them). ``null``
-  until the writing process's CLI root records the true count, ``0`` included, once startup's
-  diagnostics have run (:func:`note_startup_nudges`); a process the entry served only raises
-  a recorded count. ``null`` is a miss: a native reader answers only at ``0``.
+  without its newline, for every invocation that reaches the CLI root (``-V``/``--version``
+  exits before it and prints none). Only that: the reader must still produce or refuse on its
+  own the other startup output, which depends on more than this entry. Namely the
+  unpublished-state line (``state_unpublished.banner``, printed unless ``--help``/``-h``/
+  ``--dry-run``/``--json``/``-j``/``--quiet``/``-q`` is anywhere in argv, shell completion,
+  ``doctor`` or a serving verb), and the pending ``~/.ws`` home migration (``BH_HOME`` and
+  ``WS_HOME`` each unset OR EMPTY, as Python's ``config._env("home") is None``, while ``~/.ws``,
+  with ``~`` expanded as above, is a directory): a native reader refuses there, since Python
+  would move the home first.
+* ``nudges`` (int or null): the structured config diagnostics the writing process emitted
+  (``config._warning``; they carry a timestamp, so no reader can reproduce them) through the end
+  of its CLI root's startup. ``null`` until that writer's CLI root records the true count, ``0``
+  included, once startup's diagnostics have run (:func:`note_startup_nudges`). The count depends
+  on argv: an invocation with ``--help``, ``-h`` or ``--dry-run`` anywhere in argv, or shell
+  completion, skips those diagnostics, so its CLI root records nothing and the entry stays
+  ``null``. The writer stays the writer while it re-serves the exact bytes it wrote (its CLI
+  root's own config reads do), so a full invocation records its count. A process the entry only
+  served raises a recorded count to its own (a full invocation only) and never fills in a
+  ``null``: its environment may differ from the writer's. ``null`` is a miss: a native reader
+  answers only at ``0``.
 * ``stale`` (bool): ``true`` when a native input moved between the digests taken BEFORE the live
   read and the ones taken after it, the HOST bytes no longer parse to the mapping the payload
-  was derived from, or an operator settings file resolved the authority mode. A native reader
-  treats a stale entry as a miss; Python's reader ignores the native fields (its own key
-  re-checks what it relies on). An input of Python's own key (the key fields or the floor)
-  moving under the read writes no entry at all, as in schema 1.
+  was derived from, the HOST path is relative, or an operator settings file resolved the
+  authority mode. A native reader treats a stale entry as a miss; Python's reader ignores the
+  native fields (its own key re-checks what it relies on). An input of Python's own key (the
+  key fields or the floor) moving under the read writes no entry at all, as in schema 1.
 
 Every entry is one file, so a prune (:func:`_prune_shared`) or a same-host drop
 (:func:`_drop_shared_effective`) removes its native fields with it.
@@ -1052,6 +1079,10 @@ def _native_inputs() -> dict | None:
         return None
     try:
         host_path = Path(import_module("beadhive.config").config_path())
+        if not host_path.is_absolute():
+            # A relative ``$BH_CONFIG`` resolves against the working directory, which no
+            # digest a reader re-checks carries.
+            raise ValueError("the HOST file path is relative")
         inputs = [
             {"name": name, "path": path, "sha256": _file_digest(Path(path))}
             for name, path in _native_input_paths()
@@ -1108,8 +1139,7 @@ def _native_fields(key: Mapping, before: dict | None) -> dict:
         stale = after["host_sha256"] is None or not _host_bytes_parse_to(
             after["host_path"], key["host"]
         )
-    fields = after or {"host_sha256": None, "env_sha256": None, "inputs": []}
-    fields.pop("host_path", None)
+    fields = after or {"host_sha256": None, "host_path": None, "env_sha256": None, "inputs": []}
     try:
         stderr = _startup_lines()
     except Exception:  # noqa: BLE001 - unknown startup output: not answerable natively
@@ -1125,7 +1155,12 @@ def _native_fields(key: Mapping, before: dict | None) -> dict:
 
 
 def _use_entry(path: Path, raw: bytes, *, wrote: bool) -> None:
+    """Remember the entry this process now uses. Serving the exact bytes this process wrote
+    keeps it the writer (the CLI root's own config reads re-serve the entry the import-time
+    read wrote), so the count :func:`note_startup_nudges` records is still its true one."""
     global _entry_in_use
+    if not wrote and _entry_in_use == (path, raw, True):
+        return
     _entry_in_use = (path, raw, wrote)
 
 
@@ -1136,8 +1171,9 @@ def count_nudge() -> None:
 
 
 def note_startup_nudges() -> None:
-    """Startup's config diagnostics have run (the CLI root): record ``nudges`` on the entry this
-    process wrote or served, so a native reader never answers without lines Python printed.
+    """Startup's config diagnostics have run (the CLI root, for a full invocation only: never
+    ``--help``/``-h``/``--dry-run``/completion, which skip them): record ``nudges`` on the entry
+    this process wrote or served, so a native reader never answers without lines Python printed.
 
     The process that wrote the entry records its true count, ``0`` included (until then the
     entry says ``null``, a native miss). A process the entry only served raises a recorded

@@ -703,6 +703,7 @@ def test_byte_identical_host_is_validated_once_per_code(host, now, monkeypatch):
 # read marks the entry stale, and ``signed`` still writes nothing.
 
 NATIVE_FIELDS = {
+    "host_path",
     "host_sha256",
     "env_sha256",
     "inputs",
@@ -789,6 +790,7 @@ def test_trusted_api_read_writes_schema_2_with_every_native_field(api_host, tmp_
     assert entry["route"] == "api" and entry["authority_mode"] == "trusted"
     assert entry["payload"] == json.dumps(payload, separators=(",", ":"))
     assert entry["stale"] is False
+    assert entry["host_path"] == str(path)
     assert entry["host_sha256"] == _sha(path.read_bytes())
     expected_env = "".join(
         f"{name}={os.environ[name]}\n" if name in os.environ else f"{name}\n"
@@ -947,6 +949,7 @@ def test_an_operator_settings_file_flipped_to_signed_leaves_no_answerable_entry(
     entry = _entry_json()
     assert entry["stale"] is True
     assert entry["env_sha256"] is None and entry["inputs"] == []
+    assert entry["host_path"] is None and entry["host_sha256"] is None
 
 
 def test_an_empty_operator_settings_variable_names_no_file(api_host, monkeypatch):
@@ -1202,3 +1205,166 @@ def test_a_drop_removes_the_whole_entry(api_host):
     config_publish_signal.published()
     directory = config.home() / "state" / config_store.SHARED_EFFECTIVE_DIR
     assert list(directory.glob("*.json")) == []
+
+
+def _native_answerable(entry: dict) -> bool:
+    """A reader following ``SHARED_EFFECTIVE_SCHEMA_DOC``'s native checks on one entry: not
+    stale, ``0`` nudges, the same selecting environment, then the HOST file and every input at
+    the paths the entry NAMES (never re-derived from the environment) still at their digests."""
+
+    def digest(path: str) -> str | None:
+        try:
+            return _sha(Path(path).read_bytes())
+        except FileNotFoundError:
+            return None
+
+    return (
+        entry["stale"] is False
+        and entry["nudges"] == 0
+        and entry["route"] == "api"
+        and entry["env_sha256"] == config_store._selecting_env_digest()
+        and Path(entry["host_path"]).is_absolute()
+        and entry["host_sha256"] == digest(entry["host_path"])
+        and all(item["sha256"] == digest(item["path"]) for item in entry["inputs"])
+    )
+
+
+def test_an_empty_bh_config_falls_back_to_ws_config_and_the_entry_names_that_file(
+    api_host, monkeypatch, tmp_path
+):
+    """Python ignores an EMPTY ``BH_CONFIG`` and reads ``WS_CONFIG`` (``config_paths.Env``,
+    ``env_ignore_empty``), without the deprecation nudge (that fires only when ``BH_CONFIG`` is
+    unset). The entry names the file Python read, so a reader digests that file, not
+    ``<home>/config.yaml``: an edit to it after the write leaves nothing answerable."""
+    from beadhive import hq_authority_enforce
+
+    _, path = api_host
+    selected = tmp_path / "selected.yaml"
+    selected.write_bytes(path.read_bytes())
+    monkeypatch.setenv("BH_CONFIG", "")
+    monkeypatch.setenv("WS_CONFIG", str(selected))
+    hq_authority_enforce.reset_cache()
+    assert config.config_path() == selected
+    _load()
+    config_store.note_startup_nudges()
+    entry = _entry_json()
+    assert entry["host_path"] == str(selected)
+    assert entry["nudges"] == 0  # no deprecation nudge: BH_CONFIG is set (if empty)
+    assert _native_answerable(entry)
+    document = json.loads(selected.read_text())
+    document["work"] = {"max_commits": 9}
+    selected.write_text(json.dumps(document))
+    assert path.read_bytes() != selected.read_bytes()
+    assert not _native_answerable(_entry_json())
+
+
+def test_a_relative_host_path_marks_the_entry_stale(api_host, monkeypatch, tmp_path):
+    """A relative ``BH_CONFIG`` resolves against the working directory, which no digest
+    carries."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BH_CONFIG", "config.yaml")
+    _load()
+    entry = _entry_json()
+    assert entry["stale"] is True
+    assert entry["host_path"] is None
+
+
+def _fresh_cli_process() -> None:
+    """A new ``bh`` process: no in-process memo, entry in use, nudge count or authority memo."""
+    from beadhive import hq_authority_enforce
+
+    with config_store._load_cache_lock:
+        config_store._load_cache.clear()
+        config_store._process_entry = config_store._process_host = None
+    with config_store._sql_effective_lock:
+        config_store._sql_effective.clear()
+        config_store._sql_fleet.clear()
+    hq_authority_enforce.reset_cache()
+    config_store._entry_in_use = None
+    config_store._nudge_count = 0
+
+
+def _run_cli(monkeypatch, argv: list[str]):
+    """One ``bh <argv>`` process that writes the entry: its import-time config read, then the
+    CLI root (``cli_root._root``) and the verb, with ``sys.argv`` as the root reads it."""
+    import sys
+
+    from typer.testing import CliRunner
+
+    from beadhive import cli
+
+    for entry in _entries():
+        entry.unlink()
+    monkeypatch.setattr(sys, "argv", ["bh", *argv])
+    _fresh_cli_process()
+    config.load()  # the import-time read (``strict_config_snapshot``): it writes the entry
+    assert _entry_json()["nudges"] is None
+    return CliRunner().invoke(cli.app, argv)
+
+
+@pytest.mark.parametrize("current", [False, True], ids=["one-nudge", "no-nudge"])
+def test_a_normal_cli_writer_records_its_true_startup_count(api_host, monkeypatch, current):
+    """The CLI root's own config reads re-serve the entry the import-time read wrote; the
+    process stays its writer and records its true count, ``0`` included. (A fleet without a
+    current ``schema_version`` draws the stale-schema nudge.)"""
+    from beadhive.modules.config.contracts import SCHEMA_VERSION
+
+    store, _ = api_host
+    if current:
+        # Same revision, so the floor holds and the import-time read seeds the entry.
+        store.documents = (
+            FleetConfigDocument("fleet.yaml", f"schema_version: {SCHEMA_VERSION}\n{SHARED_FLEET}"),
+        )
+    result = _run_cli(monkeypatch, ["config", "get", "hq.mode"])
+    assert result.exit_code == 0, result.output
+    entry = _entry_json()
+    assert entry["nudges"] == config_store._nudge_count
+    if not current:
+        assert entry["nudges"] >= 1  # the stale-schema nudge: a native miss
+        assert not _native_answerable(entry)
+    else:
+        assert entry["nudges"] == 0
+        assert _native_answerable(entry)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["config", "get", "--help"],
+        ["config", "get", "-h"],
+        ["config", "get", "hq.mode", "--dry-run"],
+    ],
+    ids=["help", "h", "dry-run"],
+)
+def test_a_cli_writer_that_skipped_startup_diagnostics_records_no_count(
+    api_host, monkeypatch, argv
+):
+    """``--help``/``-h``/``--dry-run`` make the CLI root skip its config diagnostics; Python
+    would print them on a full invocation, so the entry stays ``null`` (a native miss)."""
+    _run_cli(monkeypatch, argv)
+    entry = _entry_json()
+    assert entry["nudges"] is None
+    assert not _native_answerable(entry)
+
+
+@pytest.mark.parametrize(
+    "bh_home, ws_home",
+    [(None, None), ("", None), (None, ""), ("", "")],
+    ids=["unset", "bh-empty", "ws-empty", "both-empty"],
+)
+def test_the_ws_home_rule_treats_an_empty_home_variable_as_unset(
+    monkeypatch, tmp_path, bh_home, ws_home
+):
+    """The documented ``~/.ws`` refusal reads ``BH_HOME``/``WS_HOME`` as Python's migration guard
+    does (``config._env("home") is None``): set-but-empty is unset. Both default homes point into
+    this test's directory and no cache fixture runs, so nothing here can reach the real home."""
+    monkeypatch.setattr(config, "_DEFAULT_HOME_NEW", tmp_path / ".beadhive")
+    monkeypatch.setattr(config, "_DEFAULT_HOME_OLD", tmp_path / ".ws")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name, value in (("BH_HOME", bh_home), ("WS_HOME", ws_home)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert config._env("home") is None
+    assert config.home() == tmp_path / ".beadhive"
