@@ -996,9 +996,7 @@ def test_a_routed_gate_prunes_each_remote_entry_once_per_interval(tmp_path):
     fake_backend = fake(tmp_path, "gh-actions")
     out: list[str] = []
     for _ in range(2):  # the second pass is inside the interval: the stamp stops it
-        routing._prune_entries(
-            tbl, {"gh-actions": fake_backend}, tmp_path, out.append, out.append
-        )
+        routing._prune_entries(tbl, {"gh-actions": fake_backend}, tmp_path, out.append, out.append)
     assert fake_backend.prune_calls == 1
     assert (tmp_path / "route-prune" / "gh-actions" / "prune.stamp").is_file()
 
