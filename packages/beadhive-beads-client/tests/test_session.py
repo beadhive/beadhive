@@ -547,3 +547,96 @@ def test_settings_reads_need_their_capability_before_sending() -> None:
         with pytest.raises(IncompatibleService, match="config.get"):
             session.get_setting("issue_prefix")
         assert len(seen) == sent
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:x@example.invalid:9",
+        "http://127.0.0.1:8080@example.invalid:9",
+        "http://127.0.0.1@example.invalid",
+        "http://127.0.0.1:8080:pw@evil.example:9",
+        "http://user:p@ss@127.0.0.1:8080",
+        "http://@127.0.0.1:8080",
+        "http://:@127.0.0.1:8080",
+        "https://user@example.invalid",
+        "https://user:pw@example.invalid",
+        "https://@example.invalid",
+        "https://example.invalid@evil.invalid",
+        "http://127.0.0.1:8080\\@example.invalid",
+        "http://127.0.0.1\\.example.invalid:8080",
+        "http://127.0.0.1:8080 @example.invalid",
+        " http://127.0.0.1:8080",
+        "http://127.0.0.1:8080\n",
+        "http://127.0.0.1:8080\t",
+        "http://127.0.0.1%2e.evil.invalid:8080",
+        "http://127.0.0.1%40example.invalid:8080",
+        "http://127.0.0.1.evil.invalid:8080",
+        "http://localhost.evil.invalid:8080",
+        "http://localhost:8080",
+        "http://127.0.0.1.:8080",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1",
+        "http://[::1]:8080",
+        "http://[::ffff:127.0.0.1]:8080",
+        "http://[127.0.0.1]:8080",
+        "http://0.0.0.0:8080",
+        "http://example.invalid",
+        "http://example.invalid:8080",
+        "ftp://127.0.0.1:8080",
+        "file:///etc/passwd",
+        "https://",
+        "https:///path",
+        "https://[::1",
+        "127.0.0.1:8080",
+        "",
+    ],
+)
+def test_remote_endpoint_refuses_unsafe_urls(url: str) -> None:
+    session = BeadsSession(
+        RemoteEndpoint(url, "planted-dummy-token"),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(lambda _r: httpx.Response(500)),
+    )
+    with pytest.raises(ValueError):
+        session.open()
+
+
+@pytest.mark.parametrize(
+    ("url", "token"),
+    [
+        ("http://127.0.0.1:8080", None),
+        ("http://127.0.0.1:8080", "planted-dummy-token"),
+        ("http://127.0.0.1:8080/", "planted-dummy-token"),
+        ("HTTP://127.0.0.1:8080", "planted-dummy-token"),
+        ("https://example.invalid", "planted-dummy-token"),
+        ("HTTPS://Example.invalid", "planted-dummy-token"),
+        ("https://[::1]:8443", "planted-dummy-token"),
+        ("https://127.0.0.1:8443", "planted-dummy-token"),
+    ],
+)
+def test_remote_endpoint_accepts_safe_urls(url: str, token: str | None) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v0/beads/context":
+            return httpx.Response(200, json=context())
+        return httpx.Response(200, json={"items": [], "has_more": False})
+
+    with BeadsSession(
+        RemoteEndpoint(url, token),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(handler),
+    ):
+        pass
+
+
+@pytest.mark.parametrize("url", ["https://example.invalid", "http://example.invalid"])
+def test_remote_endpoint_requires_token_off_loopback(url: str) -> None:
+    session = BeadsSession(
+        RemoteEndpoint(url),
+        ExpectedContext("expected", "scratch"),
+        transport=httpx.MockTransport(lambda _r: httpx.Response(500)),
+    )
+    with pytest.raises(ValueError):
+        session.open()
