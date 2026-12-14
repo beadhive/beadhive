@@ -119,6 +119,14 @@ def test_the_network_guard_is_live(no_network):
 _NETWORK_MODULES = {"socket", "ssl", "http", "urllib", "httpx", "requests", "aiohttp", "sigstore"}
 
 
+@pytest.mark.reads_repo(
+    paths=[
+        "src/beadhive/modules/work/application/sigstore_offline.py",
+        "src/beadhive/modules/work/application/keyless_verifier.py",
+        "src/beadhive/modules/work/domain/keyless_policy.py",
+        "src/beadhive/modules/work/contracts/attestation_verifier.py",
+    ]
+)
 @pytest.mark.parametrize(
     "module", [sigstore_offline, adapter_module, keyless_policy, port], ids=lambda m: m.__name__
 )

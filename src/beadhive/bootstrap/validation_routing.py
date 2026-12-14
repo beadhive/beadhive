@@ -27,6 +27,7 @@ hive's trust settings, the advisory store, the catalog, the duration history).
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -65,6 +66,7 @@ __all__ = [
     "RoutingRefused",
     "backend_for",
     "gate_router",
+    "nested_request",
     "reclaim_routes",
     "routing_table",
     "unnamed_bead_health",
@@ -87,6 +89,16 @@ backend_for: Callable[..., RemoteBackend] = routed_gh_backend
 #: ``store_advisory(verdict, junit_paths, backend_name)``: ``validation_records.ingest_advisory``
 #: bound to the hive (``selective_validation`` passes it; this module imports no legacy code).
 AdvisoryStore = Callable[[dict, list, str], object]
+
+
+def nested_request(environ: Mapping[str, str] | None = None) -> bool:
+    """Is this gate a nested request served from its parent's broker grant (routing ADR D2)?
+
+    Such a request is never routed.  The broker's lease variable is looked up here, at the
+    composition edge, so ``selective_validation`` names no broker package (bh-6l46wa.6)."""
+    from beadhive_validation_broker import LEASE_ENV
+
+    return bool((os.environ if environ is None else environ).get(LEASE_ENV))
 
 
 @dataclass(frozen=True)
