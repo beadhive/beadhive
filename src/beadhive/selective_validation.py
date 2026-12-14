@@ -976,9 +976,11 @@ def _gate_router(entry, cfg, *, keys: Sequence, pending: Sequence, phase, target
     or ``2`` when an enabled routing configuration is refused (printed; no key runs)."""
     if not _routing_requested(cfg, entry):
         return None
-    from beadhive_validation_broker import LEASE_ENV
+    # Only now, with routing requested, is the routed path imported (bh-6l46wa.6): this module
+    # names no broker or backend package, and routing off imports nothing new.
+    from .bootstrap import validation_routing as routing
 
-    if os.environ.get(LEASE_ENV):
+    if routing.nested_request():
         return None  # a nested request is served from its parent's grant, never routed (D2)
     if config.gate_model(cfg, entry) != "keys":
         typer.echo(
@@ -987,7 +989,6 @@ def _gate_router(entry, cfg, *, keys: Sequence, pending: Sequence, phase, target
         )
         return None
     from . import registry
-    from .bootstrap import validation_routing as routing
 
     hive = registry.hive_dir(entry)
 
