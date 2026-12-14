@@ -394,42 +394,55 @@ def passthrough(store_env, monkeypatch):
     return hive, seen
 
 
-@pytest.mark.parametrize(
-    ("args", "locked"),
-    [
-        (["dolt", "push"], True),
-        (["dolt", "push", "--remote", "origin"], True),
-        (["dolt", "--actor", "ops/a", "push"], True),  # a global flag's value is no verb
-        (["dolt", "--remote", "origin", "push"], True),  # cobra takes push's flags first
-        (["-C", ".", "dolt", "push"], True),
-        # an unknown leading flag may have taken a value: classify from `dolt`, fail closed
-        (["--unknownflag", "v", "dolt", "push"], True),
-        (["federation", "sync"], True),  # pushes to each peer remote
-        (["federation", "sync", "--peer", "town-b"], True),
-        (["sync"], True),  # pull, conflict check, then push to the configured Dolt remote
-        (["sync", "--remote", "origin"], True),
-        (["-C", ".", "sync"], True),
-        (["--unk", "v", "sync"], True),
-        (["sql", "CALL DOLT_PUSH('origin', 'main')"], True),
-        (["sql", "-- publish\ncall dolt_push ('origin')"], True),
-        (["dolt", "pull"], False),
-        (["dolt", "status"], False),
-        (["dolt", "remote", "list"], False),
-        (["list", "--status", "open"], False),
-        (["--unknownflag", "v", "list"], False),
-        (["federation", "status"], False),
-        (["backup", "sync"], False),  # writes the backup destination, not the store's remote
-        (["sql", "SELECT COUNT(*) FROM issues"], False),
-        (["comments", "add", "bh-1", "run dolt push after CALL DOLT_PUSH()"], False),
-        (["comments", "add", "bh-1", "dolt", "push"], False),
-    ],
-)
+#: Every argv shape that can (True) or cannot (False) push the store. The passthrough's push
+#: lock and the guard's publish refusals ask the same matcher (bh-s2vdum), so both tests below
+#: run this one table.
+PUBLISH_SHAPES = [
+    (["dolt", "push"], True),
+    (["dolt", "push", "--remote", "origin"], True),
+    (["dolt", "--actor", "ops/a", "push"], True),  # a global flag's value is no verb
+    (["dolt", "--remote", "origin", "push"], True),  # cobra takes push's flags first
+    (["-C", ".", "dolt", "push"], True),
+    # an unknown leading flag may have taken a value: classify from `dolt`, fail closed
+    (["--unknownflag", "v", "dolt", "push"], True),
+    (["federation", "sync"], True),  # pushes to each peer remote
+    (["federation", "sync", "--peer", "town-b"], True),
+    (["sync"], True),  # pull, conflict check, then push to the configured Dolt remote
+    (["sync", "--remote", "origin"], True),
+    (["-C", ".", "sync"], True),
+    (["--unk", "v", "sync"], True),
+    (["sql", "CALL DOLT_PUSH('origin', 'main')"], True),
+    (["sql", "-- publish\ncall dolt_push ('origin')"], True),
+    (["dolt", "pull"], False),
+    (["dolt", "status"], False),
+    (["dolt", "remote", "list"], False),
+    (["list", "--status", "open"], False),
+    (["--unknownflag", "v", "list"], False),
+    (["federation", "status"], False),
+    (["backup", "sync"], False),  # writes the backup destination, not the store's remote
+    (["sql", "SELECT COUNT(*) FROM issues"], False),
+    (["comments", "add", "bh-1", "run dolt push after CALL DOLT_PUSH()"], False),
+    (["comments", "add", "bh-1", "dolt", "push"], False),
+    (["dolt", "sync"], False),  # bd has no `dolt sync`
+]
+
+
+@pytest.mark.parametrize(("args", "locked"), PUBLISH_SHAPES)
 def test_bh_bd_dolt_push_holds_the_store_lock(passthrough, args, locked):
     hive, seen = passthrough
 
     assert bd._run_one(args, str(hive)) == 0
 
     assert seen == [(args, locked)]
+
+
+@pytest.mark.parametrize(("args", "publish"), PUBLISH_SHAPES)
+def test_the_guard_classifies_every_publish_shape_as_the_lock_does(args, publish):
+    """bh-s2vdum: ``guard.is_store_publish`` (the publish refusals and the ``publish``
+    capability) is the matcher the passthrough lock uses; bd keeps no second copy."""
+    assert guard.is_store_publish(args) is publish
+    assert bool(guard.store_publish_form(args)) is publish
+    assert not hasattr(bd, "_is_store_publish")
 
 
 def test_bh_bd_dolt_push_refuses_when_the_lock_cannot_be_taken(
