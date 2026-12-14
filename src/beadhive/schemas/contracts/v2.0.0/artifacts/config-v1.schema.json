@@ -2738,7 +2738,7 @@
           "description": "The host daemon's periodic push."
         },
         "durable_verbs": {
-          "description": "Verbs that push synchronously (`submit`, `finish`, `close`). `submit` and `finish` are required (condition 18); other verbs may pass `--await-sync`.",
+          "description": "Durable verbs (`submit`, `finish`, `close`); `submit` and `finish` are required and request an immediate flush. Contract (bh-8v5mxc): a durable verb returns once its state is committed locally, its work backup is pushed (condition 18 ordering) and a flush is requested; it is published when the pusher's next push lands, which `--await-sync` waits for. The pusher is opt-in; until it is on these verbs push as before. Other verbs may pass `--await-sync`.",
           "items": {
             "type": "string"
           },
