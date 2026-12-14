@@ -17,8 +17,9 @@ validator change**: it changes every digest, and accept mode refuses the new one
 operator allow-lists it.
 
 Fail-closed rules (:func:`select_validator_blobs`): every entry must match at least one blob at
-the commit, a match that is not a blob (a submodule) is refused, and so is a path the line
-format cannot carry (a newline).
+the commit, a match that is not a blob (a submodule) is refused, so is a blob that is not a
+regular file (mode ``100644`` / ``100755``) -- a symlink's blob is its link text, so the digest
+would be blind to its target -- and so is a path the line format cannot carry (a newline).
 
 Pure: standard library only, no I/O.  Reading the tree at a commit is
 ``modules.work.application.validator_digest``'s.
@@ -72,6 +73,8 @@ _WORKFLOW_PATH = re.compile(
     r"\.(?:github|gitea|forgejo)/workflows/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ya?ml"
 )
 _BLOB_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+#: The git tree modes of a regular file; a symlink (120000) is a blob holding only link text.
+_REGULAR_FILE_MODES = frozenset({"100644", "100755"})
 
 
 class ValidatorDigestError(ValueError):
@@ -110,8 +113,9 @@ def select_validator_blobs(entries: Iterable[TreeEntry], paths: Sequence[str]) -
     """``{path: blob id}`` of the tree ``entries`` the path set ``paths`` covers.
 
     Raises :class:`ValidatorDigestError` when an entry of ``paths`` matches no blob, when a
-    covered tree entry is not a blob (a submodule), or when a covered path or blob id cannot be
-    carried by the ``<path> <blob id>`` line format.
+    covered tree entry is not a blob (a submodule) or not a regular file (a symlink, whose blob
+    is only its link text), or when a covered path or blob id cannot be carried by the
+    ``<path> <blob id>`` line format.
     """
     selected: dict[str, str] = {}
     matched: set[str] = set()
@@ -121,6 +125,10 @@ def select_validator_blobs(entries: Iterable[TreeEntry], paths: Sequence[str]) -
             continue
         if item.type != "blob":
             raise ValidatorDigestError(f"validator path {item.path!r} is a {item.type}, not a blob")
+        if item.mode not in _REGULAR_FILE_MODES:
+            raise ValidatorDigestError(
+                f"validator path {item.path!r} has mode {item.mode}, not a regular file"
+            )
         if "\n" in item.path or not _BLOB_ID.fullmatch(item.object):
             raise ValidatorDigestError(f"validator path {item.path!r} cannot be digested")
         selected[item.path] = item.object

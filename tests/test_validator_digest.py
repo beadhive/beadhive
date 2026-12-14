@@ -138,6 +138,22 @@ def test_selection_fails_closed():
         select_validator_blobs([TreeEntry("100644", "blob", blob, "d/a\nb")], ["d/"])
 
 
+@pytest.mark.parametrize("mode", ["120000", "040000", "100664", "160000", ""])
+def test_selection_refuses_a_covered_blob_that_is_not_a_regular_file(mode):
+    # A symlink's blob is its link text: digesting it would be blind to the link's target.
+    blob = "1" * 40
+    regular = TreeEntry("100755", "blob", blob, "d/run.sh")
+    assert select_validator_blobs([regular], ["d/"]) == {"d/run.sh": blob}
+    with pytest.raises(ValidatorDigestError, match="not a regular file"):
+        select_validator_blobs([regular, TreeEntry(mode, "blob", blob, "d/link")], ["d/"])
+    with pytest.raises(ValidatorDigestError, match="not a regular file"):
+        select_validator_blobs([TreeEntry(mode, "blob", blob, "a.py")], ["a.py"])
+    # Outside the path set the mode is irrelevant.
+    assert select_validator_blobs(
+        [regular, TreeEntry(mode, "blob", blob, "elsewhere/link")], ["d/"]
+    ) == {"d/run.sh": blob}
+
+
 # ---- at a commit ----------------------------------------------------------------------------
 
 
@@ -220,6 +236,13 @@ def test_a_path_set_file_absent_at_the_commit_is_a_failure(validator_repo):
     repo, _commit_id = validator_repo
     _git(repo, "rm", "-q", "scripts/validate_shard_plugin.py")
     with pytest.raises(ValidatorDigestError, match="validate_shard_plugin"):
+        validator_digest(_commit(repo), workflow=WORKFLOW, repo=repo)
+
+
+def test_a_symlink_in_the_path_set_at_the_commit_is_a_failure(validator_repo):
+    repo, _commit_id = validator_repo
+    (repo / ".github/actions/validate-setup/lib/link.sh").symlink_to("helper.sh")
+    with pytest.raises(ValidatorDigestError, match="120000"):
         validator_digest(_commit(repo), workflow=WORKFLOW, repo=repo)
 
 
