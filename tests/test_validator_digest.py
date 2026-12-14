@@ -303,6 +303,7 @@ def _imports(path: Path, module: str) -> set[str]:
 @pytest.mark.reads_repo(paths=["src/beadhive/**", "scripts/**", ".github/actions/**"])
 def test_the_path_set_covers_the_verdict_writers_import_closure():
     roots = [
+        "beadhive.bootstrap.remote_attestation_writer",
         "beadhive.bootstrap.remote_validation",
         "beadhive.modules.work.application.validator_digest",
     ]
