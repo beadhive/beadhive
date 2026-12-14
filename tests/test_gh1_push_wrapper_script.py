@@ -67,7 +67,7 @@ def test_it_pushes_exactly_one_validate_ref_with_a_skip_ci_wrapper(
     )
     assert code == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["ref"] == f"refs/heads/validate/bh-x1-{commit[:12]}"
+    assert out["ref"] == f"refs/heads/bh/validate/bh-x1-{commit[:12]}"
     assert out["commit"] == commit and out["tree"] == sh(repo, "rev-parse", "HEAD^{tree}")
     refs = sh(bare, "for-each-ref", "--format=%(refname) %(objectname)").splitlines()
     assert refs == [f"{out['ref']} {out['head_sha']}"]

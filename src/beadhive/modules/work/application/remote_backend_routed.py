@@ -94,10 +94,10 @@ _PHASE1_WORKFLOW_NAME = "validate"
 @dataclass(frozen=True)
 class EntryPushConfig:
     """The section shape ``remote_push`` reads (``enabled``, ``backend``, ``repository``,
-    ``ref_prefix``, ``problems()``), taken from one routing entry.  ``backend`` is the entry's
-    NAME, so the pushed request's :class:`RunRef` names the entry.  ``purpose`` picks the ref
-    namespace: the entry's ``ref_prefix`` for a ``gate`` request, ``<ref_prefix>shadow/`` for a
-    ``shadow`` one."""
+    ``ref_base``, ``ref_prefix``, ``problems()``), taken from one routing entry.  ``backend`` is
+    the entry's NAME, so the pushed request's :class:`RunRef` names the entry.  ``purpose``
+    picks the ref namespace: the entry's ``ref_prefix`` for a ``gate`` request,
+    ``<ref_prefix>shadow/`` for a ``shadow`` one."""
 
     entry: GhActionsRoutingBackend
     enabled: bool = True
@@ -110,6 +110,11 @@ class EntryPushConfig:
     @property
     def repository(self) -> str:
         return self.entry.repository
+
+    @property
+    def ref_base(self) -> str:
+        """The entry's validate-ref base: a shadow's ``<ref_prefix>shadow/`` stays under it."""
+        return self.entry.ref_base
 
     @property
     def ref_prefix(self) -> str:
@@ -125,8 +130,11 @@ class EntryPushConfig:
     def prune_interval_hours(self) -> int:
         return self.entry.prune_interval_hours
 
-    def problems(self) -> list[str]:
-        return []  # the effective routing section's problems() refuse the gate before this
+    def problems(self, *, integration_branch: str = "main") -> list[str]:
+        """The entry's validate-ref namespace problems (bh-am7yv4).  The effective routing
+        section's ``problems()`` refuse the gate with the hive's own integration branch before
+        this; it is re-checked here so no push or prune runs under a namespace that is not."""
+        return self.entry.ref_namespace_problems(integration_branch=integration_branch)
 
 
 @dataclass

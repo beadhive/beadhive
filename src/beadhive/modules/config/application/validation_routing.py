@@ -24,8 +24,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..contracts import (
+    GhActionsRoutingBackend,
+    RemoteValidationConfig,
     ValidationRoutingConfig,
     ValidationTrustConfig,
+    ref_namespace_problems,
     routing_name_is_safe,
     validation_trust_problems,
 )
@@ -35,9 +38,14 @@ ROUTING_KEY = "validation_routing"
 TRUST_KEY = "validation_trust"
 REMOTE_KEY = "validation_remote"
 
+#: The phase-1 workflow the ``work.validation_remote`` lane's pushes start (``validate.yml``).
+PHASE1_WORKFLOW = ".github/workflows/validate.yml"
+
 #: Defaults of the two per-hive settings condition 13 reads (``config_work_settings``).
 _DEFAULT_LANDING = "local"
 _DEFAULT_VALIDATION = "relaxed"
+#: The ``work.integration_branch`` default (``config_work_settings.integration_branch``).
+_DEFAULT_INTEGRATION = "main"
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +210,40 @@ def _condition_13_notes(
     ]
 
 
+def integration_branch_of(
+    global_work: Mapping[str, Any] | None, hive_work: Mapping[str, Any] | None = None
+) -> str:
+    """The scope's ``work.integration_branch`` (per hive > global > ``main``), which every
+    effective validate-ref base must clear (bh-am7yv4)."""
+    return str(_setting(global_work, hive_work, "integration_branch") or _DEFAULT_INTEGRATION)
+
+
+def remote_namespace_problems(
+    global_work: Mapping[str, Any] | None, hive_work: Mapping[str, Any] | None = None
+) -> list[str]:
+    """Why the scope's MERGED, enabled ``work.validation_remote`` cannot push under its
+    validate-ref namespace (bh-am7yv4): its ``ref_prefix`` outside the effective ``ref_base``,
+    or a base that overlaps the scope's own ``integration_branch``.  Each layer only passes the
+    field limits at load, because a fleet ``ref_base`` meets a hive's ``ref_prefix`` and
+    ``integration_branch`` only here.  Off, or a section that does not validate (schema
+    validation's to report): no finding."""
+    from pydantic import ValidationError
+
+    merged = deep_merge(_section(global_work, REMOTE_KEY), _section(hive_work, REMOTE_KEY))
+    if merged.get("enabled") is not True:
+        return []
+    try:
+        remote = RemoteValidationConfig.model_validate(merged)
+    except ValidationError:
+        return []
+    return ref_namespace_problems(
+        "work.validation_remote",
+        remote.ref_base,
+        remote.ref_prefix,
+        integration_branch=integration_branch_of(global_work, hive_work),
+    )
+
+
 def check_scope(
     global_work: Mapping[str, Any] | None,
     hive_work: Mapping[str, Any] | None = None,
@@ -230,13 +272,19 @@ def check_scope(
         trust = None
     if trust is not None and hive_work is None:
         problems.extend(validation_trust_problems(trust))
+    integration_branch = integration_branch_of(global_work, hive_work)
+    problems.extend(remote_namespace_problems(global_work, hive_work))
     try:
         routing = effective_routing(global_work, hive_work, host_work=host_work)
     except ValidationError:
         return RoutingFindings(problems=tuple(problems))
     remote = deep_merge(_section(global_work, REMOTE_KEY), _section(hive_work, REMOTE_KEY))
     problems.extend(
-        routing.problems(validation_remote_enabled=remote.get("enabled") is True, catalog=catalog)
+        routing.problems(
+            validation_remote_enabled=remote.get("enabled") is True,
+            catalog=catalog,
+            integration_branch=integration_branch,
+        )
     )
     notes: list[str] = []
     if trust is not None:
@@ -266,6 +314,120 @@ def runner_labels(workflow_text: str) -> set[str]:
     return labels
 
 
+def _push_branch_filters(document: object) -> tuple[list[str], list[str]] | None:
+    """The workflow's push branch filters as ``(include, exclude)`` patterns: ``include`` is
+    ``["**"]`` when the push trigger has no ``branches`` filter, ``exclude`` gathers
+    ``branches-ignore`` and ``!`` patterns.  ``None`` when there is no push trigger at all.
+    YAML 1.1 readers turn the key ``on`` into ``True``, so both spellings are read."""
+    if not isinstance(document, Mapping):
+        return None
+    triggers = document.get("on", document.get(True))
+    if triggers == "push" or (isinstance(triggers, list) and "push" in triggers):
+        return ["**"], []
+    if not isinstance(triggers, Mapping) or "push" not in triggers:
+        return None
+    push = triggers.get("push")
+    if not isinstance(push, Mapping):
+        return ["**"], []
+
+    def patterns(key: str) -> list[str]:
+        value = push.get(key)
+        values = value if isinstance(value, list) else [value]
+        return [item for item in values if isinstance(item, str)]
+
+    if "branches" in push:
+        listed = patterns("branches")
+        include = [item for item in listed if not item.startswith("!")]
+        exclude = [item[1:] for item in listed if item.startswith("!")]
+    elif "tags" in push or "tags-ignore" in push:
+        include, exclude = [], []
+    else:
+        include, exclude = ["**"], []
+    return include, exclude + patterns("branches-ignore")
+
+
+def _covers_namespace(pattern: str, namespace: str) -> bool:
+    """Whether the GitHub branch filter ``pattern`` matches every branch under ``namespace``
+    (``bh/validate/``): ``**``, or ``<p>**`` where ``namespace`` starts with ``<p>``.  A ``*``
+    pattern stops at ``/`` and so never covers a whole namespace."""
+    if not pattern.endswith("**") or "*" in pattern[:-2] or "?" in pattern:
+        return False
+    return namespace.startswith(pattern[:-2])
+
+
+def _could_exclude(pattern: str, namespace: str) -> bool:
+    """Whether an exclusion ``pattern`` could match some branch under ``namespace``."""
+    stem = pattern.split("*", 1)[0].split("?", 1)[0]
+    return stem.startswith(namespace) or namespace.startswith(stem)
+
+
+def trigger_checks(
+    global_work: Mapping[str, Any] | None,
+    hive_work: Mapping[str, Any] | None = None,
+    *,
+    host_work: Mapping[str, Any] | None = None,
+) -> list[tuple[str, str]]:
+    """``(workflow path, ref_base)`` for every push-triggered (phase-1) workflow the scope's
+    effective config relies on (bh-am7yv4): the enabled ``work.validation_remote`` lane's
+    ``validate.yml``, and each enabled ``candidate-ref`` gh-actions routing entry's ``workflow``.
+    A ``main-with-input`` entry is dispatched, so its push trigger does not matter.  A section
+    that does not validate is schema validation's to report, so it is skipped here."""
+    from pydantic import ValidationError
+
+    pairs: list[tuple[str, str]] = []
+    remote = deep_merge(_section(global_work, REMOTE_KEY), _section(hive_work, REMOTE_KEY))
+    if remote.get("enabled") is True:
+        try:
+            pairs.append((PHASE1_WORKFLOW, RemoteValidationConfig.model_validate(remote).ref_base))
+        except ValidationError:
+            pass
+    try:
+        routing = effective_routing(global_work, hive_work, host_work=host_work)
+    except ValidationError:
+        routing = None
+    if routing is not None and routing.enabled:
+        pairs += [
+            (entry.workflow, entry.ref_base)
+            for entry in routing.enabled_backends()
+            if isinstance(entry, GhActionsRoutingBackend) and entry.dispatch == "candidate-ref"
+        ]
+    return list(dict.fromkeys(pairs))
+
+
+def validate_trigger_problems(
+    workflow_text: str, ref_base: str, *, workflow: str = ".github/workflows/validate.yml"
+) -> list[str]:
+    """Why the phase-1 workflow at ``workflow`` would not start on a ref pushed under the
+    effective ``ref_base`` (bh-am7yv4), with the one-line fix; empty when it would.
+
+    The phase-1 trigger is static YAML (``on: push: branches``), and GitHub reads it from the
+    pushed tree, so a repository that changes ``ref_base`` must edit it to match.  Only a
+    positive ``<namespace>**`` (or wider) pattern counts; an exclusion (``!`` or
+    ``branches-ignore``) that could match a ref under the base is a problem too.  An unreadable
+    workflow is reported, never guessed."""
+    from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
+
+    namespace = ref_base.removeprefix("refs/heads/")
+    fix = f'set its on.push.branches to ["{namespace}**"]'
+    try:
+        document = YAML(typ="safe").load(workflow_text)
+    except YAMLError:
+        return [f"{workflow} is not valid YAML; its push trigger cannot be checked ({fix})"]
+    filters = _push_branch_filters(document)
+    if filters is None:
+        return [f"{workflow} has no on.push trigger, so no validate ref starts it ({fix})"]
+    include, exclude = filters
+    covered = any(_covers_namespace(pattern, namespace) for pattern in include)
+    excluded = any(_could_exclude(pattern, namespace) for pattern in exclude)
+    if covered and not excluded:
+        return []
+    return [
+        f"{workflow}: its push trigger does not match the validate-ref base {ref_base}, so a "
+        f"pushed validate ref starts no run ({fix})"
+    ]
+
+
 __all__ = (
     "RoutingFindings",
     "check_scope",
@@ -273,7 +435,11 @@ __all__ = (
     "global_trust",
     "host_turns_routing_off",
     "inert_trust_notes",
+    "integration_branch_of",
+    "remote_namespace_problems",
     "runner_labels",
     "trust_layer_problems",
+    "trigger_checks",
     "trust_type_problems",
+    "validate_trigger_problems",
 )

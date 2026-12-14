@@ -461,7 +461,7 @@ def test_a_gate_run_and_a_shadow_of_one_bead_on_one_main_with_input_entry_stay_a
     by_purpose = {e.purpose: e.ref.ref for e in r.ledger.entries()}
     assert by_purpose == {
         "gate": validate_ref_name(BEAD, COMMIT),
-        "shadow": validate_ref_name(BEAD, COMMIT, prefix="refs/heads/validate/shadow/"),
+        "shadow": validate_ref_name(BEAD, COMMIT, prefix="refs/heads/bh/validate/shadow/"),
     }
     assert sorted(phase2.purposes) == sorted(by_purpose.items())  # one dispatch each
     assert {run.ref.ref for run in phase2._runs.values()} == set(by_purpose.values())
@@ -751,10 +751,10 @@ def _git_runner(args, *, cwd, env=None, input=None):
     ("dispatch", "skips"), [("main-with-input", True), ("candidate-ref", False)]
 )
 def test_a_phase2_wrapper_push_carries_skip_ci_and_a_phase1_one_does_not(tmp_path, dispatch, skips):
-    """Carry-over (a): the phase-1 workflow runs on ``push`` to ``validate/**``.  A phase-2
+    """Carry-over (a): the phase-1 workflow runs on ``push`` to ``bh/validate/**``.  A phase-2
     request's W is pushed there too (so W and C are fetchable), so its message carries
     ``[skip ci]`` -- GitHub starts no push-triggered workflow for it -- while a phase-1 W, whose
-    push IS its run, does not.  The ref stays under ``refs/heads/validate/`` (the push choke
+    push IS its run, does not.  The ref stays under ``refs/heads/bh/validate/`` (the push choke
     point and the standing grant), and no workflow file is edited.  Pushed to a local bare
     repository: no network."""
     from beadhive.modules.config.contracts import GhActionsRoutingBackend
@@ -783,7 +783,7 @@ def test_a_phase2_wrapper_push_carries_skip_ci_and_a_phase1_one_does_not(tmp_pat
         max_parallel=1,
     )
     ref = backend.submit(request)
-    assert ref.backend == "gh-actions" and ref.ref.startswith("refs/heads/validate/")
+    assert ref.backend == "gh-actions" and ref.ref.startswith("refs/heads/bh/validate/")
     message = _sh(bare, "log", "-1", "--format=%B", ref.head_sha)
     assert ("[skip ci]" in message) is skips
     assert _sh(bare, "rev-parse", ref.ref) == ref.head_sha
@@ -808,7 +808,7 @@ def test_a_gate_and_a_shadow_of_one_candidate_push_to_their_own_refs(tmp_path):
         type="gh-actions",
         repository=REPOSITORY,
         dispatch="main-with-input",
-        ref_prefix="refs/heads/validate/m/",
+        ref_prefix="refs/heads/bh/validate/m/",
     )
     backend = RoutedGhActionsBackend(
         config=EntryPushConfig(entry), repo=work, workdir=tmp_path / "dl", remote=str(bare)
@@ -828,8 +828,8 @@ def test_a_gate_and_a_shadow_of_one_candidate_push_to_their_own_refs(tmp_path):
 
     gate = backend.submit(request("unit"))
     shadow = backend.submit_shadow(request("docs"))
-    assert gate.ref == validate_ref_name(BEAD, commit, prefix="refs/heads/validate/m/")
-    assert shadow.ref == validate_ref_name(BEAD, commit, prefix="refs/heads/validate/m/shadow/")
+    assert gate.ref == validate_ref_name(BEAD, commit, prefix="refs/heads/bh/validate/m/")
+    assert shadow.ref == validate_ref_name(BEAD, commit, prefix="refs/heads/bh/validate/m/shadow/")
     assert gate.head_sha != shadow.head_sha
     assert _sh(bare, "rev-parse", gate.ref) == gate.head_sha  # the shadow moved nothing
     assert _sh(bare, "rev-parse", shadow.ref) == shadow.head_sha
