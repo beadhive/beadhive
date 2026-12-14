@@ -140,10 +140,19 @@ def test_only_the_narrow_escape_hatches_are_host_overridable():
     """Pins the narrow host escape hatches without opening unrelated fleet policy:
     ``worktrees.ephemeral`` and the bh-bc2rj host override of the fleet write policy
     (bh-sxhnq), which the trust-profile resolution refuses when it would loosen, and its
-    sibling ``work.integration.mode`` (bh-ktyvw6), which may likewise only tighten."""
+    sibling ``work.integration.mode`` (bh-ktyvw6), which may likewise only tighten, and
+    ``work.validation_routing.enabled`` (routing ADR D1), which a host may only turn off."""
     assert FLEET_HOST_OVERRIDE_ALLOWLIST == frozenset(
-        {"worktrees.ephemeral", "hive.write_policy", "work.integration.mode"}
+        {
+            "worktrees.ephemeral",
+            "hive.write_policy",
+            "work.integration.mode",
+            "work.validation_routing.enabled",
+        }
     )
+    assert is_host_overridable("work.validation_routing.enabled")
+    assert not is_host_overridable("work.validation_routing.backends")
+    assert not is_host_overridable("work.validation_trust")
     assert is_host_overridable("worktrees.ephemeral")
     assert is_host_overridable("hive.write_policy")
     assert is_host_overridable("work.integration.mode")
