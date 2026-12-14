@@ -47,7 +47,7 @@ fn hive(root: &Path) -> HiveService {
 fn record(service: &HiveService, url: &str) -> Value {
     std::fs::create_dir_all(&service.service_dir).unwrap();
     let token_file = service.service_dir.join("token");
-    std::fs::write(&token_file, format!("{TOKEN}\n")).unwrap();
+    support::write_token_file(&token_file, &format!("{TOKEN}\n"));
     let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
     let pid = i64::from(std::process::id());
     json!({
@@ -281,7 +281,7 @@ async fn a_live_service_that_disagrees_is_a_mismatch_and_a_silent_one_is_unready
     // The token is required by the live service: an empty token file is unready, not foreign.
     let mock = authenticated();
     publish(&service, &record(&service, &mock.url));
-    std::fs::write(service.service_dir.join("token"), "\n").unwrap();
+    support::write_token_file(&service.service_dir.join("token"), "\n");
     let (state, message) = refused(&service).await;
     assert_eq!(state, ServiceState::Unready);
     assert!(message.contains("token file unusable"), "{message}");

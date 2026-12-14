@@ -6,13 +6,11 @@
 
 mod support;
 
-use std::time::Duration;
-
 use bd_api_v0_client::session::{
     Endpoint, ExpectedContext, Session, SessionError, CLIENT_WIRE_REVISION,
 };
 use serde_json::json;
-use support::{context_v13, context_v14, problem, serving, set, Answer, Mock};
+use support::{context_v13, context_v14, problem, serving, set, write_token_file, Answer, Mock};
 
 const HANDSHAKE: [&str; 2] = ["/healthz", "/v0/beads/context"];
 const NEGOTIATION: [&str; 3] = ["/healthz", "/v0/beads/context", "/v0/beads/ready"];
@@ -229,9 +227,14 @@ async fn a_gated_operation_on_bd_1_3_is_routed_to_the_cli_before_sending() {
         .to_string()
         .contains("select the named CLI compatibility route"));
     assert_eq!(mock.paths(), NEGOTIATION);
-    // An ungated capability the server lacks is the session-level error instead.
+    // An ungated capability the session never required is a caller bug, still not a dead
+    // session: only opening is ever session-unavailable.
     let missing = session.require("memories.list").unwrap_err();
-    assert!(matches!(missing, SessionError::CapabilityMissing { .. }));
+    assert!(matches!(
+        missing,
+        SessionError::CapabilityNotNegotiated { .. }
+    ));
+    assert!(!missing.is_session_unavailable());
 }
 
 #[tokio::test]
@@ -309,7 +312,7 @@ async fn the_token_comes_from_the_first_non_blank_line_of_its_file() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("session-token-file");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("token");
-    std::fs::write(&file, "\n  planted-dummy-token  \nsecond\n").unwrap();
+    write_token_file(&file, "\n  planted-dummy-token  \nsecond\n");
     let mock = Mock::start(serving(context_v14(2, 2)));
     let session = Session::open(
         Endpoint::with_token_file(&mock.url, &file).unwrap(),
@@ -322,10 +325,76 @@ async fn the_token_comes_from_the_first_non_blank_line_of_its_file() {
         mock.seen().first().unwrap().header("authorization"),
         Some("Bearer planted-dummy-token")
     );
-    std::fs::write(&file, "\n \n").unwrap();
+    write_token_file(&file, "\n \n");
     let error = Endpoint::with_token_file(&mock.url, &file).unwrap_err();
     assert!(matches!(error, SessionError::InvalidEndpoint(_)));
     assert!(error.to_string().contains("has no token"));
+}
+
+/// The token file must be one the service could have minted: a regular file closed to
+/// group and others (the Python `service.ensure_token` rule).
+#[cfg(unix)]
+#[test]
+fn a_token_file_open_to_others_or_not_regular_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("session-token-trust");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("token");
+    write_token_file(&file, "planted-dummy-token\n");
+    assert!(Endpoint::with_token_file("http://127.0.0.1:9", &file).is_ok());
+
+    for mode in [0o640, 0o604, 0o660] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        let error = Endpoint::with_token_file("http://127.0.0.1:9", &file).unwrap_err();
+        assert!(
+            matches!(error, SessionError::InvalidEndpoint(_)),
+            "{mode:o}"
+        );
+        assert!(error.to_string().contains("chmod 600"), "{error}");
+        assert!(!error.to_string().contains("planted-dummy-token"));
+    }
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let error = Endpoint::with_token_file("http://127.0.0.1:9", &link).unwrap_err();
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+    let error = Endpoint::with_token_file("http://127.0.0.1:9", &dir).unwrap_err();
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+}
+
+/// Redirects are never followed: a `3xx` during negotiation is an incompatible service
+/// and the redirect target is never requested.
+#[tokio::test]
+async fn a_redirect_while_opening_is_incompatible_and_not_followed() {
+    let target = Mock::start(serving(context_v14(2, 2)));
+    let location = format!("{}/v0/beads/context", target.url);
+    for (redirected, seen) in [
+        ("/healthz", &["/healthz"][..]),
+        ("/v0/beads/context", &HANDSHAKE[..]),
+        ("/v0/beads/ready", &NEGOTIATION[..]),
+    ] {
+        let to = location.clone();
+        let serve = serving(context_v14(2, 2));
+        let mock = Mock::start(move |request| {
+            if request.path == redirected {
+                Answer::Redirect(302, to.clone())
+            } else {
+                serve(request)
+            }
+        });
+        let error = open(&mock).await.unwrap_err();
+        assert!(
+            matches!(error, SessionError::IncompatibleService(_)),
+            "{redirected}: {error:?}"
+        );
+        assert!(error.is_session_unavailable());
+        assert!(!error.to_string().contains(&target.url), "{error}");
+        assert_eq!(mock.paths(), seen);
+    }
+    assert!(target.seen().is_empty());
 }
 
 #[tokio::test]
@@ -372,64 +441,96 @@ async fn a_refused_readiness_read_is_not_ready() {
     );
 }
 
-/// After negotiation: a refusal is a typed problem, a slow read is a timeout, a lost read
-/// is a transport failure, and a lost write is indeterminate (never a CLI replay).
+/// An open session with a service that, after negotiating, answers reads by issue id and
+/// creates by title with every kind of failure; and the redirect target, which must never
+/// see a request.
+async fn off_contract() -> (Session, Mock, Mock) {
+    let target = Mock::start(serving(context_v14(2, 2)));
+    let elsewhere = format!("{}/v0/beads/issues/bh-1", target.url);
+    let mock = Mock::start(move |seen| {
+        let title = serde_json::from_str::<serde_json::Value>(&seen.body)
+            .ok()
+            .and_then(|body| {
+                body.get("title")
+                    .and_then(|t| t.as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        match (seen.method.as_str(), seen.path.as_str(), title.as_str()) {
+            (_, "/healthz", _) => Answer::Json(200, json!({"status": "ok"})),
+            (_, "/v0/beads/context", _) => Answer::Json(200, context_v14(2, 2)),
+            (_, "/v0/beads/ready", _) => Answer::Json(200, support::empty_page()),
+            (_, "/v0/beads/issues/bh-404", _) => Answer::Json(404, problem(404, "not_found")),
+            (_, "/v0/beads/issues/bh-gone", _) | ("POST", _, "lost") => Answer::Drop,
+            (_, "/v0/beads/issues/bh-418", _) | ("POST", _, "teapot") => {
+                Answer::Json(418, json!({"weird": true}))
+            }
+            (_, "/v0/beads/issues/bh-moved", _) | ("POST", _, "moved") => {
+                Answer::Redirect(307, elsewhere.clone())
+            }
+            (_, "/v0/beads/issues/bh-shape", _) | ("POST", _, "shape") => {
+                Answer::Json(200, json!({"not": "an issue"}))
+            }
+            ("POST", _, "crash") => Answer::Json(500, json!({"weird": true})),
+            ("POST", _, "refused-500") => Answer::Json(500, problem(500, "internal")),
+            (_, _, _) => Answer::Json(409, problem(409, "conflict")),
+        }
+    });
+    let session = open(&mock).await.unwrap();
+    (session, mock, target)
+}
+
+/// Once work may have run, the command never switches to the CLI.
+fn assert_never_session_unavailable(errors: &[SessionError], count: usize) {
+    assert_eq!(errors.len(), count);
+    for error in errors {
+        assert!(!error.is_session_unavailable(), "{error:?}");
+        assert!(!error.is_cli_compatibility_required(), "{error:?}");
+    }
+}
+
+/// After negotiation: a refusal is a typed problem, a lost read is a transport failure,
+/// an answer outside the contract (a redirect included) is unexpected, and none of them
+/// is session-unavailable. (The timeout mapping is unit-tested in `src/session.rs`, with
+/// no wall-clock deadline in play.)
 #[tokio::test]
-async fn reads_and_writes_fail_with_distinct_typed_errors() {
-    let mock = Mock::start(
-        move |seen| match (seen.method.as_str(), seen.path.as_str()) {
-            (_, "/healthz") => Answer::Json(200, json!({"status": "ok"})),
-            (_, "/v0/beads/context") => Answer::Json(200, context_v14(2, 2)),
-            (_, "/v0/beads/ready") => Answer::Json(200, support::empty_page()),
-            (_, "/v0/beads/issues/bh-404") => Answer::Json(404, problem(404, "not_found")),
-            (_, "/v0/beads/issues/bh-slow") => Answer::Hang,
-            (_, "/v0/beads/issues/bh-gone") | ("POST", "/v0/beads/issues") => Answer::Drop,
-            (_, "/v0/beads/issues/bh-418") => Answer::Json(418, json!({"weird": true})),
-            (_, _) => Answer::Json(409, problem(409, "conflict")),
-        },
-    );
-    // The hanging read can only end by timing out; the deadline is generous so the loopback
-    // negotiation under the same deadline never races it on a loaded host.
-    let endpoint = Endpoint::new(&mock.url, None)
-        .unwrap()
-        .with_timeouts(Duration::from_secs(3), Duration::from_secs(3));
-    let session = Session::open(endpoint, &expected()).await.unwrap();
+async fn reads_never_fail_session_unavailable() {
+    let (session, _mock, target) = off_contract().await;
     let get = |id: &'static str| session.read("issues.get", move |c| c.get_issue().id(id).send());
+    let mut errors = Vec::new();
 
     match get("bh-404").await.unwrap_err() {
         SessionError::ServiceProblem(problem) => {
             assert_eq!((problem.status, problem.code.as_str()), (404, "not_found"));
+            errors.push(SessionError::ServiceProblem(problem));
         }
         other => panic!("{other:?}"),
     }
-    assert!(matches!(
-        get("bh-slow").await.unwrap_err(),
-        SessionError::SessionTimeout { .. }
-    ));
-    assert!(matches!(
-        get("bh-gone").await.unwrap_err(),
-        SessionError::Transport(_)
-    ));
-    let undocumented = get("bh-418").await.unwrap_err();
+    let gone = get("bh-gone").await.unwrap_err();
+    assert!(matches!(gone, SessionError::Transport(_)), "{gone:?}");
+    errors.push(gone);
+    for (id, message) in [
+        ("bh-418", "undocumented HTTP 418"),
+        ("bh-moved", "undocumented HTTP 307"),
+        ("bh-shape", "unexpected shape"),
+    ] {
+        let error = get(id).await.unwrap_err();
+        assert!(
+            matches!(error, SessionError::UnexpectedResponse(_)),
+            "{id}: {error:?}"
+        );
+        assert!(error.to_string().contains(message), "{error}");
+        errors.push(error);
+    }
+    let unnegotiated = session
+        .read("memories.list", |c| c.list_memories().send())
+        .await
+        .unwrap_err();
     assert!(
-        undocumented.to_string().contains("undocumented HTTP 418"),
-        "{undocumented}"
+        matches!(unnegotiated, SessionError::CapabilityNotNegotiated { .. }),
+        "{unnegotiated:?}"
     );
-
-    let create = |title: &'static str| {
-        session.write("issues.create", move |c| {
-            c.create_issue()
-                .body_map(|body| body.title(title).actor("dev"))
-                .send()
-        })
-    };
-    let lost = create("lost").await.unwrap_err();
-    assert!(
-        matches!(lost, SessionError::IndeterminateWrite { .. }),
-        "{lost:?}"
-    );
-    assert!(!lost.is_session_unavailable());
-
+    errors.push(unnegotiated);
     let missing = session
         .read("issues.get", |c| c.get_issue().send())
         .await
@@ -438,6 +539,64 @@ async fn reads_and_writes_fail_with_distinct_typed_errors() {
         matches!(missing, SessionError::InvalidRequest(_)),
         "{missing:?}"
     );
+    errors.push(missing);
+
+    assert_never_session_unavailable(&errors, 7);
+    assert!(target.seen().is_empty(), "a redirect was followed");
+}
+
+/// After negotiation: a write that may have committed is indeterminate (never a CLI
+/// replay), a refusal is a typed problem or an unexpected `4xx`, and none of them is
+/// session-unavailable.
+#[tokio::test]
+async fn writes_never_fail_session_unavailable() {
+    let (session, _mock, target) = off_contract().await;
+    let mut errors = Vec::new();
+    let create = |title: &'static str| {
+        session.write("issues.create", move |c| {
+            c.create_issue()
+                .body_map(|body| body.title(title).actor("dev"))
+                .send()
+        })
+    };
+    // A lost reply, a success that does not decode, a non-Problem 5xx and a redirect may
+    // each have committed.
+    for title in ["lost", "shape", "crash", "moved"] {
+        let error = create(title).await.unwrap_err();
+        assert!(
+            matches!(error, SessionError::IndeterminateWrite { .. }),
+            "{title}: {error:?}"
+        );
+        errors.push(error);
+    }
+    // A Problem (any status) and a non-Problem 4xx are refusals: nothing was written.
+    for (title, status) in [("refused-500", 500), ("conflict", 409)] {
+        match create(title).await.unwrap_err() {
+            SessionError::ServiceProblem(problem) => {
+                assert_eq!(problem.status, status);
+                errors.push(SessionError::ServiceProblem(problem));
+            }
+            other => panic!("{title}: {other:?}"),
+        }
+    }
+    let teapot = create("teapot").await.unwrap_err();
+    assert!(
+        matches!(teapot, SessionError::UnexpectedResponse(_)),
+        "{teapot:?}"
+    );
+    errors.push(teapot);
+    let unnegotiated = session
+        .write("issues.close", |c| c.create_issue().send())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        unnegotiated,
+        SessionError::CapabilityNotNegotiated { .. }
+    ));
+    errors.push(unnegotiated);
+
+    assert_never_session_unavailable(&errors, 8);
+    assert!(target.seen().is_empty(), "a redirect was followed");
 }
 
 #[tokio::test]
@@ -457,6 +616,7 @@ async fn a_refused_write_is_a_typed_problem_not_indeterminate() {
         })
         .await
         .unwrap_err();
+    assert!(!error.is_session_unavailable());
     match error {
         SessionError::ServiceProblem(problem) => assert_eq!(problem.code, "unknown_parameter"),
         other => panic!("{other:?}"),

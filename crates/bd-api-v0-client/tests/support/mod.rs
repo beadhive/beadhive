@@ -38,6 +38,8 @@ impl Seen {
 pub enum Answer {
     /// Answer with a status and a JSON body.
     Json(u16, Value),
+    /// Answer with a redirect status pointing at `location` (empty body).
+    Redirect(u16, String),
     /// Hold the connection open and never answer.
     Hang,
     /// Close the connection without answering.
@@ -69,6 +71,7 @@ impl Mock {
                 record.lock().unwrap().push(request.clone());
                 match handler(&request) {
                     Answer::Json(status, body) => respond(stream, status, &body),
+                    Answer::Redirect(status, location) => redirect(stream, status, &location),
                     // Keep the socket open (and silent) for the life of the test process.
                     Answer::Hang => held.push(stream),
                     Answer::Drop => drop(stream),
@@ -134,6 +137,26 @@ fn respond(mut stream: TcpStream, status: u16, body: &Value) {
          connection: close\r\n\r\n{body}",
         body.len()
     );
+}
+
+fn redirect(mut stream: TcpStream, status: u16, location: &str) {
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} X\r\nlocation: {location}\r\ncontent-length: 0\r\n\
+         connection: close\r\n\r\n"
+    );
+}
+
+/// Write `content` to a fresh token file at `path`, closed to group and others (`0600`),
+/// as the service mints it.
+pub fn write_token_file(path: &std::path::Path, content: &str) {
+    let _ = std::fs::remove_file(path);
+    std::fs::write(path, content).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }
 
 pub const CAPABILITIES: [&str; 5] = [

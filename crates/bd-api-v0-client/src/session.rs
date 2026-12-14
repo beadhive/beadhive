@@ -34,7 +34,14 @@
 //!   `ServiceNotReady`, plus discovery's `ServiceUnavailable` / `HiveNotServable`. These
 //!   are what the Python `beads_routing.unavailable_errors()` names: the caller may
 //!   select its `bd` CLI route for the whole command, before executing anything, when
-//!   `work.beads.route` allows it ([`crate::route::Route::allows_cli_route`]).
+//!   `work.beads.route` allows it ([`crate::route::Route::allows_cli_route`]). Only the
+//!   results of opening ([`Session::open`],
+//!   [`crate::discovery::HiveService::open_session`],
+//!   [`crate::discovery::HiveService::for_hive`]) and [`crate::route::Route::resolve`]
+//!   are ever session-unavailable: [`Session::read`], [`Session::read_gated`],
+//!   [`Session::write`] and [`Session::require`] never return such an error, because once
+//!   a work operation may have run, switching the command to the CLI would replay or mix
+//!   routes.
 //! - **One operation is not served here** ([`SessionError::CliCompatibilityRequired`]): a
 //!   capability-gated (bd 1.4.0) operation on a server that does not advertise it, raised
 //!   by [`Session::require_or_cli`] / [`Session::read_gated`] before anything is sent.
@@ -42,6 +49,16 @@
 //!   route.
 //! - **A write may have committed** ([`SessionError::IndeterminateWrite`]): reconcile by
 //!   reading. Never replay the write through `bd`.
+//! - **An answer outside the contract after the session opened**
+//!   ([`SessionError::UnexpectedResponse`]): an undocumented status or body on a read, or
+//!   a non-Problem `4xx` on a write. Reported, never routed.
+//!
+//! # Transport
+//!
+//! Redirects are never followed (a `3xx` is an undocumented answer like any other: during
+//! negotiation [`SessionError::IncompatibleService`], afterwards
+//! [`SessionError::UnexpectedResponse`]), and a loopback endpoint never goes through a
+//! proxy.
 //!
 //! # Post-1.3 defaulted inputs
 //!
@@ -150,12 +167,12 @@ const PROBLEM_BODY_LIMIT: usize = 1 << 20;
 #[non_exhaustive]
 pub enum SessionError {
     /// The endpoint itself is refused before anything is sent: plain HTTP off loopback,
-    /// HTTPS with no token, an unusable token file, an unparseable URL (the Python
-    /// `ValueError`).
+    /// HTTPS with no token, credentials in the URL, an unusable token file, an
+    /// unparseable URL (the Python `ValueError`). The message never repeats the URL.
     InvalidEndpoint(String),
-    /// The service identity or wire contract differs from the pinned `/v0` contract: API
-    /// or release version, project, database or repository, a malformed context, an
-    /// undocumented HTTP status or body.
+    /// While opening: the service identity or wire contract differs from the pinned `/v0`
+    /// contract: API or release version, project, database or repository, a malformed
+    /// context, an undocumented HTTP status (a redirect included) or body.
     IncompatibleService(String),
     /// The negotiated service does not advertise a capability the session requires.
     CapabilityMissing {
@@ -201,6 +218,23 @@ pub enum SessionError {
     /// The generated builder refused the request before sending it (a missing or invalid
     /// input): a caller bug.
     InvalidRequest(String),
+    /// After the session opened, the service answered outside the contract: an
+    /// undocumented status (a redirect included) or a body that does not decode, on a
+    /// read; a non-Problem `4xx` on a write. Unlike [`SessionError::IncompatibleService`]
+    /// it is NOT session-unavailable: work may already have run, so the command reports
+    /// it rather than switching to the CLI.
+    UnexpectedResponse(String),
+    /// A read or write named a capability the negotiated server does not advertise, and
+    /// it is not a capability-gated one ([`Session::require_or_cli`]). Nothing was sent.
+    /// A caller bug: require the capability when opening
+    /// ([`ExpectedContext::requiring`]), where a missing one is
+    /// [`SessionError::CapabilityMissing`] before any work. NOT session-unavailable.
+    CapabilityNotNegotiated {
+        /// The capability the operation needs.
+        capability: String,
+        /// The server's `bd_version`.
+        bd_version: String,
+    },
     /// Discovery: no verified `bd serve` for the hive. `state` is the Python
     /// `ServiceState` (`absent`, `stale`, `mismatch`, `unready`); the message names
     /// the start command.
@@ -223,9 +257,12 @@ pub enum SessionError {
 impl SessionError {
     /// Whether no capable session can be had: the errors the Python
     /// `beads_routing.unavailable_errors()` names (`IncompatibleService` and its
-    /// subclasses, the service family, `SessionUnavailable`). Raised before any work
-    /// operation, so the caller may select its CLI route for the whole command when
-    /// the route allows it.
+    /// subclasses, the service family, `SessionUnavailable`). Only opening
+    /// ([`Session::open`], [`crate::discovery::HiveService::open_session`],
+    /// [`crate::discovery::HiveService::for_hive`]) and
+    /// [`crate::route::Route::resolve`] return one, before any work operation, so the
+    /// caller may select its CLI route for the whole command when the route allows it.
+    /// A read or a write never does.
     #[must_use]
     pub fn is_session_unavailable(&self) -> bool {
         matches!(
@@ -257,7 +294,16 @@ impl std::fmt::Display for SessionError {
             | Self::InvalidRequest(message)
             | Self::HiveNotServable(message)
             | Self::RouteConfigInvalid(message)
+            | Self::UnexpectedResponse(message)
             | Self::WireRevisionUnsupported { message, .. } => f.write_str(message),
+            Self::CapabilityNotNegotiated {
+                capability,
+                bd_version,
+            } => write!(
+                f,
+                "{capability}: Beads {bd_version} does not advertise {capability} and the \
+                 session did not require it"
+            ),
             Self::CapabilityMissing { capabilities } => {
                 write!(f, "Beads capability missing: {}", capabilities.join(", "))
             }
@@ -321,11 +367,16 @@ pub fn bd_version_supported(version: &str) -> bool {
 
 /// The first non-blank line of a token file, trimmed (the Python `_read_token`).
 ///
+/// On unix the file must also be one the service could have minted (the Python
+/// `service.ensure_token` rule): a regular file, not a symlink, closed to group and
+/// others (`0600` or stricter).
+///
 /// # Errors
 ///
-/// [`SessionError::InvalidEndpoint`] when the file cannot be read or holds no token. The
-/// message names the path, never the token.
+/// [`SessionError::InvalidEndpoint`] when the file cannot be read, fails the trust check
+/// or holds no token. The message names the path, never the token.
 pub fn read_token(path: &Path) -> Result<String, SessionError> {
+    trust_token_file(path)?;
     let text = std::fs::read_to_string(path).map_err(|error| {
         SessionError::InvalidEndpoint(format!(
             "Beads token file {} unreadable: {error}",
@@ -344,13 +395,46 @@ pub fn read_token(path: &Path) -> Result<String, SessionError> {
         })
 }
 
+/// The unix trust check of [`read_token`].
+#[cfg(unix)]
+fn trust_token_file(path: &Path) -> Result<(), SessionError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let refuse = |why: &str| {
+        Err(SessionError::InvalidEndpoint(format!(
+            "Beads token file {} {why}",
+            path.display()
+        )))
+    };
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => return refuse(&format!("unreadable: {error}")),
+    };
+    if !metadata.file_type().is_file() {
+        return refuse("is not a regular file");
+    }
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return refuse("is open to group or others; chmod 600 it");
+    }
+    Ok(())
+}
+
+/// No permission bits to check off unix.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn trust_token_file(_path: &Path) -> Result<(), SessionError> {
+    Ok(())
+}
+
 /// Where a session connects, with its bearer token and deadlines (the Python
-/// `RemoteEndpoint`). Construction enforces the loopback-or-HTTPS rule: `https://` with a
-/// token, or plain `http://127.0.0.1:<port>` (token optional). Nothing else, not even
-/// `http://localhost`.
+/// `RemoteEndpoint`). Construction enforces the loopback-or-HTTPS rule on the parsed URL:
+/// `https://` with a token, or plain `http` to the IPv4 host `127.0.0.1` with an explicit
+/// port (token optional). Nothing else: not `http://localhost`, not `[::1]`, not a URL
+/// with a username or password (under either scheme), a query or a fragment.
 #[derive(Clone)]
 pub struct Endpoint {
     url: String,
+    loopback: bool,
     token: Option<String>,
     read_timeout: Duration,
     write_timeout: Duration,
@@ -360,6 +444,7 @@ impl std::fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Endpoint")
             .field("url", &self.url)
+            .field("loopback", &self.loopback)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("read_timeout", &self.read_timeout)
             .field("write_timeout", &self.write_timeout)
@@ -369,26 +454,60 @@ impl std::fmt::Debug for Endpoint {
 
 impl Endpoint {
     /// An endpoint at `url` (scheme, host, port; no `/v0`) with the default deadlines.
+    /// The URL is kept in its parsed, normalized form without a trailing `/`
+    /// ([`Endpoint::url`]). A blank token (empty or whitespace) counts as no token; a
+    /// token is trimmed.
+    ///
+    /// Plain HTTP needs an explicit port, and the scheme's default port (`80`) is never
+    /// explicit to the URL parser, so `http://127.0.0.1:80` is refused too.
     ///
     /// # Errors
     ///
-    /// [`SessionError::InvalidEndpoint`] for plain HTTP to anything but `127.0.0.1`, or
-    /// HTTPS with no token.
+    /// [`SessionError::InvalidEndpoint`] for an unparseable URL, a URL carrying a
+    /// username or password, a query or a fragment, plain HTTP to anything but
+    /// `127.0.0.1` with an explicit port, any other scheme, or HTTPS with no token.
+    /// The message never repeats the URL, which may carry a secret.
     pub fn new(url: impl Into<String>, token: Option<String>) -> Result<Self, SessionError> {
-        let url = url.into();
-        let loopback = url.starts_with("http://127.0.0.1:");
-        if !url.starts_with("https://") && !loopback {
-            return Err(SessionError::InvalidEndpoint(format!(
-                "remote Beads endpoint requires HTTPS or explicit loopback, not {url}"
-            )));
+        let refuse = |why: &str| {
+            Err(SessionError::InvalidEndpoint(format!(
+                "Beads endpoint {why}"
+            )))
+        };
+        let Ok(parsed) = reqwest::Url::parse(&url.into()) else {
+            return refuse("URL does not parse");
+        };
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return refuse("URL must not carry a username or password");
         }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return refuse("URL must not carry a query or a fragment");
+        }
+        let loopback = match parsed.scheme() {
+            "https" => false,
+            "http" => {
+                // A special-scheme host that reads as IPv4 is parsed (and serialized) as
+                // one, so this is exactly the IPv4 host 127.0.0.1 (`127.1` and `0x7f.1`
+                // normalize to it; a domain never serializes to it).
+                let host_is_loopback = parsed.host_str() == Some("127.0.0.1");
+                if !host_is_loopback || parsed.port().is_none() {
+                    return refuse(
+                        "over plain HTTP must be http://127.0.0.1:<port>; anything else needs \
+                         HTTPS",
+                    );
+                }
+                true
+            }
+            _ => return refuse("requires HTTPS or explicit loopback HTTP"),
+        };
+        let token = token
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty());
         if token.is_none() && !loopback {
-            return Err(SessionError::InvalidEndpoint(
-                "remote Beads endpoint requires a bearer token".to_owned(),
-            ));
+            return refuse("over HTTPS requires a bearer token");
         }
         Ok(Self {
-            url,
+            url: parsed.as_str().trim_end_matches('/').to_owned(),
+            loopback,
             token,
             read_timeout: DEFAULT_READ_TIMEOUT,
             write_timeout: DEFAULT_WRITE_TIMEOUT,
@@ -469,14 +588,19 @@ impl Endpoint {
         timeout: Duration,
         project_id: Option<&str>,
     ) -> Result<reqwest::Client, SessionError> {
-        crate::http_client_builder()
+        let builder = crate::http_client_builder()
             .default_headers(self.headers(project_id)?)
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(timeout)
-            .timeout(timeout)
-            .build()
-            .map_err(|error| {
-                SessionError::InvalidEndpoint(format!("cannot build the HTTP client: {error}"))
-            })
+            .timeout(timeout);
+        let builder = if self.loopback {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        builder.build().map_err(|error| {
+            SessionError::InvalidEndpoint(format!("cannot build the HTTP client: {error}"))
+        })
     }
 }
 
@@ -562,7 +686,9 @@ impl Session {
         let handshake = Client::new_with_client(&endpoint.url, http.clone());
         match handshake.health().send().await {
             Ok(_) => {}
-            Err(Error::CommunicationError(error)) => return Err(not_ready(&error)),
+            Err(Error::CommunicationError(error) | Error::ResponseBodyError(error)) => {
+                return Err(not_ready(&error))
+            }
             Err(error) => {
                 return Err(SessionError::IncompatibleService(format!(
                     "Beads health probe returned {}",
@@ -583,15 +709,15 @@ impl Session {
             &endpoint.url,
             endpoint.http(endpoint.write_timeout, project_id)?,
         );
-        match read.list_ready_work().limit(1_u64).send().await {
-            Ok(_) => {}
-            Err(Error::CommunicationError(error)) => return Err(not_ready(&error)),
-            Err(error) => {
-                return Err(match decode_error(error).await {
-                    SessionError::ServiceProblem(problem) => refused_handshake(problem),
-                    other => other,
-                })
-            }
+        if let Err(error) = read.list_ready_work().limit(1_u64).send().await {
+            return Err(match classify(error).await {
+                Failure::Problem(problem) => refused_handshake(problem),
+                Failure::Transport(error) => not_ready(&error),
+                Failure::Unexpected { message, .. } | Failure::Payload(message) => {
+                    SessionError::IncompatibleService(message)
+                }
+                Failure::Invalid(message) => SessionError::InvalidRequest(message),
+            });
         }
         Ok(Self {
             endpoint,
@@ -646,17 +772,21 @@ impl Session {
         &self.read
     }
 
-    /// Refuse an operation whose capability the server does not advertise.
+    /// Refuse an operation whose capability the server does not advertise. A session
+    /// requires its capabilities when it opens ([`ExpectedContext::requiring`]), so this
+    /// failing is a caller bug, and it is never session-unavailable.
     ///
     /// # Errors
     ///
-    /// [`SessionError::CapabilityMissing`].
+    /// [`SessionError::CapabilityNotNegotiated`] (never `CapabilityMissing`, which only
+    /// opening returns).
     pub fn require(&self, capability: &str) -> Result<(), SessionError> {
         if self.has_capability(capability) {
             Ok(())
         } else {
-            Err(SessionError::CapabilityMissing {
-                capabilities: vec![capability.to_owned()],
+            Err(SessionError::CapabilityNotNegotiated {
+                capability: capability.to_owned(),
+                bd_version: self.context.bd_version.clone(),
             })
         }
     }
@@ -688,10 +818,13 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`SessionError::CapabilityMissing`] before sending;
+    /// Never a session-unavailable error
+    /// ([`SessionError::is_session_unavailable`]):
+    /// [`SessionError::CapabilityNotNegotiated`] before sending;
     /// [`SessionError::SessionTimeout`]; [`SessionError::Transport`];
-    /// [`SessionError::ServiceProblem`]; [`SessionError::IncompatibleService`] for an
-    /// undocumented status or body; [`SessionError::InvalidRequest`].
+    /// [`SessionError::ServiceProblem`]; [`SessionError::UnexpectedResponse`] for an
+    /// undocumented status (a redirect included) or body;
+    /// [`SessionError::InvalidRequest`].
     pub async fn read<'a, T, F, Fut>(&'a self, capability: &str, call: F) -> Result<T, SessionError>
     where
         F: FnOnce(&'a Client) -> Fut,
@@ -700,18 +833,14 @@ impl Session {
         self.require(capability)?;
         match call(&self.read).await {
             Ok(value) => Ok(value.into_inner()),
-            Err(Error::CommunicationError(error) | Error::ResponseBodyError(error)) => {
-                Err(if error.is_timeout() {
-                    SessionError::SessionTimeout {
-                        capability: capability.to_owned(),
-                    }
-                } else if error.is_builder() {
-                    SessionError::InvalidRequest(error.to_string())
-                } else {
-                    SessionError::Transport(format!("Beads read failed: {capability}: {error}"))
-                })
-            }
-            Err(error) => Err(decode_error(error).await),
+            Err(error) => Err(match classify(error).await {
+                Failure::Problem(problem) => SessionError::ServiceProblem(problem),
+                Failure::Transport(error) => read_transport_failure(capability, &error),
+                Failure::Unexpected { message, .. } | Failure::Payload(message) => {
+                    SessionError::UnexpectedResponse(message)
+                }
+                Failure::Invalid(message) => SessionError::InvalidRequest(message),
+            }),
         }
     }
 
@@ -738,12 +867,19 @@ impl Session {
     /// [`SessionError::IndeterminateWrite`]: reconcile by reading, never replay through `bd`.
     /// A capability-gated write calls [`Session::require_or_cli`] first.
     ///
+    /// Only an answer that proves the write was refused is anything but indeterminate: a
+    /// decoded Problem ([`SessionError::ServiceProblem`]) or a non-Problem `4xx`
+    /// ([`SessionError::UnexpectedResponse`]). A lost or truncated response, a success
+    /// whose body does not decode, a non-Problem `5xx` and any other undocumented status
+    /// (a redirect included) may have committed: [`SessionError::IndeterminateWrite`].
+    ///
     /// # Errors
     ///
-    /// [`SessionError::CapabilityMissing`] before sending;
-    /// [`SessionError::IndeterminateWrite`]; [`SessionError::ServiceProblem`]
-    /// (nothing written); [`SessionError::IncompatibleService`];
-    /// [`SessionError::InvalidRequest`].
+    /// Never a session-unavailable error
+    /// ([`SessionError::is_session_unavailable`]):
+    /// [`SessionError::CapabilityNotNegotiated`] or [`SessionError::InvalidRequest`]
+    /// before sending; [`SessionError::IndeterminateWrite`];
+    /// [`SessionError::ServiceProblem`]; [`SessionError::UnexpectedResponse`].
     pub async fn write<'a, T, F, Fut>(
         &'a self,
         capability: &str,
@@ -756,15 +892,46 @@ impl Session {
         self.require(capability)?;
         match call(&self.write).await {
             Ok(value) => Ok(value.into_inner()),
-            Err(Error::CommunicationError(error)) if error.is_builder() => {
-                Err(SessionError::InvalidRequest(error.to_string()))
-            }
-            Err(Error::CommunicationError(_) | Error::ResponseBodyError(_)) => {
-                Err(SessionError::IndeterminateWrite {
-                    capability: capability.to_owned(),
-                })
-            }
-            Err(error) => Err(decode_error(error).await),
+            Err(error) => Err(match classify(error).await {
+                Failure::Problem(problem) => SessionError::ServiceProblem(problem),
+                Failure::Transport(error) => write_transport_failure(capability, &error),
+                Failure::Unexpected {
+                    status: Some(400..=499),
+                    message,
+                } => SessionError::UnexpectedResponse(message),
+                Failure::Unexpected { .. } | Failure::Payload(_) => {
+                    SessionError::IndeterminateWrite {
+                        capability: capability.to_owned(),
+                    }
+                }
+                Failure::Invalid(message) => SessionError::InvalidRequest(message),
+            }),
+        }
+    }
+}
+
+/// A read's transport failure: a timeout, a request the builder refused before sending,
+/// or the service going away.
+fn read_transport_failure(capability: &str, error: &reqwest::Error) -> SessionError {
+    if error.is_timeout() {
+        SessionError::SessionTimeout {
+            capability: capability.to_owned(),
+        }
+    } else if error.is_builder() {
+        SessionError::InvalidRequest(error.to_string())
+    } else {
+        SessionError::Transport(format!("Beads read failed: {capability}: {error}"))
+    }
+}
+
+/// A write's transport failure: indeterminate unless the builder refused the request
+/// before sending it.
+fn write_transport_failure(capability: &str, error: &reqwest::Error) -> SessionError {
+    if error.is_builder() {
+        SessionError::InvalidRequest(error.to_string())
+    } else {
+        SessionError::IndeterminateWrite {
+            capability: capability.to_owned(),
         }
     }
 }
@@ -820,45 +987,58 @@ async fn collect(stream: ByteStream) -> Option<Vec<u8>> {
     }
 }
 
-/// Every non-transport error of a generated call, as the Python `_unwrap` reads it.
-async fn decode_error(error: Error<ByteStream>) -> SessionError {
+/// What a generated call's error says, before the caller (opening, a read, a write)
+/// decides what it means for it, as the Python `_unwrap` reads it.
+enum Failure {
+    /// A decoded RFC 9457 refusal.
+    Problem(Box<types::Problem>),
+    /// A status outside the documented contract, or a documented error status whose body
+    /// is not a Problem; `status` is `None` when no status applies.
+    Unexpected {
+        status: Option<u16>,
+        message: String,
+    },
+    /// A documented success whose body does not decode.
+    Payload(String),
+    /// The generated builder refused an input; nothing was sent.
+    Invalid(String),
+    /// The transport failed (connect, timeout, a lost or truncated response).
+    Transport(reqwest::Error),
+}
+
+/// An undocumented answer with `status`, or a documented error status whose body is not
+/// a Problem.
+fn undocumented(status: u16, body: Option<&[u8]>) -> Failure {
+    match body.and_then(parse_problem) {
+        Some(problem) => Failure::Problem(problem),
+        None => Failure::Unexpected {
+            status: Some(status),
+            message: format!("Beads returned undocumented HTTP {status}"),
+        },
+    }
+}
+
+async fn classify(error: Error<ByteStream>) -> Failure {
     match error {
         Error::ErrorResponse(response) => {
             let status = response.status().as_u16();
-            match collect(response.into_inner())
-                .await
-                .as_deref()
-                .and_then(parse_problem)
-            {
-                Some(problem) => SessionError::ServiceProblem(problem),
-                None => SessionError::IncompatibleService(format!(
-                    "Beads returned undocumented HTTP {status}"
-                )),
-            }
+            undocumented(status, collect(response.into_inner()).await.as_deref())
         }
         Error::UnexpectedResponse(response) => {
             let status = response.status().as_u16();
-            match response
-                .bytes()
-                .await
-                .ok()
-                .as_deref()
-                .and_then(parse_problem)
-            {
-                Some(problem) => SessionError::ServiceProblem(problem),
-                None => SessionError::IncompatibleService(format!(
-                    "Beads returned undocumented HTTP {status}"
-                )),
-            }
+            undocumented(status, response.bytes().await.ok().as_deref())
         }
-        Error::InvalidResponsePayload(_, error) => SessionError::IncompatibleService(format!(
-            "Beads response has an unexpected shape: {error}"
-        )),
-        Error::InvalidRequest(message) => SessionError::InvalidRequest(message),
+        Error::InvalidResponsePayload(_, error) => {
+            Failure::Payload(format!("Beads response has an unexpected shape: {error}"))
+        }
+        Error::InvalidRequest(message) => Failure::Invalid(message),
         Error::CommunicationError(error)
         | Error::ResponseBodyError(error)
-        | Error::InvalidUpgrade(error) => SessionError::Transport(error.to_string()),
-        Error::Custom(message) => SessionError::IncompatibleService(message),
+        | Error::InvalidUpgrade(error) => Failure::Transport(error),
+        Error::Custom(message) => Failure::Unexpected {
+            status: None,
+            message,
+        },
     }
 }
 
@@ -1007,32 +1187,76 @@ mod tests {
 
     #[test]
     fn the_endpoint_rule_is_loopback_or_https_with_a_token() {
-        assert!(Endpoint::new("http://127.0.0.1:8080", None).is_ok());
-        assert!(Endpoint::new("https://bd.example", Some("t".into())).is_ok());
-        for (url, token) in [
-            ("http://localhost:8080", None),
-            ("http://10.0.0.1:8080", Some("t".to_owned())),
-            ("http://[::1]:8080", None),
-            ("https://bd.example", None),
-            ("ftp://127.0.0.1:8080", None),
+        for (url, token, normalized) in [
+            ("http://127.0.0.1:8080", None, "http://127.0.0.1:8080"),
+            ("http://127.0.0.1:8080/", None, "http://127.0.0.1:8080"),
+            ("HTTP://127.0.0.1:8080", None, "http://127.0.0.1:8080"),
+            // IPv4 shorthands parse to the same address, and the normalized URL is what is
+            // dialled.
+            ("http://127.1:8080", None, "http://127.0.0.1:8080"),
+            ("http://0x7f.0.0.1:8080", None, "http://127.0.0.1:8080"),
+            ("https://bd.example", Some("t"), "https://bd.example"),
+            (
+                "https://bd.example:8443/prefix/",
+                Some("t"),
+                "https://bd.example:8443/prefix",
+            ),
         ] {
-            assert!(
-                matches!(
-                    Endpoint::new(url, token),
-                    Err(SessionError::InvalidEndpoint(_))
-                ),
-                "{url}"
-            );
+            let endpoint = Endpoint::new(url, token.map(str::to_owned)).unwrap();
+            assert_eq!(endpoint.url(), normalized, "{url}");
+            assert_eq!(endpoint.loopback, normalized.starts_with("http:"), "{url}");
+        }
+        for (url, token) in [
+            // The prefix rule this replaces accepted this one: the host is example.invalid.
+            ("http://127.0.0.1:8080@example.invalid:9", None),
+            ("http://127.0.0.1:x@example.invalid:9", None),
+            ("http://planted:dummy@127.0.0.1:8080", None),
+            ("http://planted@127.0.0.1:8080", None),
+            ("https://planted@bd.example", Some("t")),
+            ("https://planted:dummy@bd.example", Some("t")),
+            ("http://127.0.0.1", None),
+            ("http://127.0.0.1:80", None),
+            ("http://127.0.0.2:8080", None),
+            ("http://127.0.0.1.example:8080", None),
+            ("http://localhost:8080", None),
+            ("http://10.0.0.1:8080", Some("t")),
+            ("http://[::1]:8080", None),
+            ("http://127.0.0.1:8080/?x=1", None),
+            ("http://127.0.0.1:8080/#x", None),
+            ("https://bd.example", None),
+            ("https://bd.example", Some("")),
+            ("https://bd.example", Some(" \t ")),
+            ("ftp://127.0.0.1:8080", None),
+            ("127.0.0.1:8080", None),
+            ("", None),
+            ("not a url", None),
+        ] {
+            match Endpoint::new(url, token.map(str::to_owned)) {
+                Err(error @ SessionError::InvalidEndpoint(_)) => {
+                    let message = error.to_string();
+                    assert!(message.starts_with("Beads endpoint "), "{url}: {message}");
+                    for secret in ["example.invalid", "planted", "dummy", "x=1"] {
+                        assert!(!message.contains(secret), "{url}: {message}");
+                    }
+                    assert!(!error.is_session_unavailable());
+                }
+                other => panic!("{url}: {other:?}"),
+            }
         }
     }
 
     #[test]
-    fn the_endpoint_never_prints_its_token() {
-        let endpoint =
-            Endpoint::new("https://bd.example", Some("planted-dummy-token".into())).unwrap();
-        assert!(!format!("{endpoint:?}").contains("planted-dummy-token"));
-        let headers = endpoint.headers(None).unwrap();
-        assert!(!format!("{headers:?}").contains("planted-dummy-token"));
+    fn a_blank_token_counts_as_missing() {
+        for blank in ["", "  ", "\n\t"] {
+            let endpoint = Endpoint::new("http://127.0.0.1:8080", Some(blank.to_owned())).unwrap();
+            assert!(!endpoint.has_token(), "{blank:?}");
+            assert!(endpoint.headers(None).unwrap().get(AUTHORIZATION).is_none());
+        }
+        let endpoint = Endpoint::new("http://127.0.0.1:8080", Some(" t \n".to_owned())).unwrap();
+        assert_eq!(
+            endpoint.headers(None).unwrap().get(AUTHORIZATION).unwrap(),
+            "Bearer t"
+        );
     }
 
     #[test]
@@ -1046,5 +1270,58 @@ mod tests {
         assert_eq!(expected.clone().requiring(none), expected);
         let narrowed = expected.requiring(["issues.get"]);
         assert_eq!(narrowed.required_capabilities.len(), 1);
+    }
+
+    /// A request to a listener that accepts the connection (the kernel backlog does) and
+    /// never answers can only end in its deadline. The clock is paused, so the deadline
+    /// is reached by tokio's auto-advance, not by waiting: no wall-clock race.
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_read_is_a_session_timeout_and_a_timed_out_write_is_indeterminate() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/v0/beads/issues/bh-1",
+            silent.local_addr().unwrap()
+        );
+        let http = crate::http_client_builder()
+            .no_proxy()
+            .timeout(Duration::from_hours(1))
+            .build()
+            .unwrap();
+        let error = http.get(&url).send().await.unwrap_err();
+        assert!(error.is_timeout(), "{error:?}");
+
+        let read = read_transport_failure("issues.get", &error);
+        assert!(
+            matches!(&read, SessionError::SessionTimeout { capability } if capability == "issues.get"),
+            "{read:?}"
+        );
+        let write = write_transport_failure("issues.create", &error);
+        assert!(
+            matches!(&write, SessionError::IndeterminateWrite { capability } if capability == "issues.create"),
+            "{write:?}"
+        );
+        for error in [read, write] {
+            assert!(!error.is_session_unavailable(), "{error:?}");
+        }
+        drop(silent);
+    }
+
+    /// A request the builder refuses never left: an invalid request for a read and a
+    /// write alike, never indeterminate.
+    #[tokio::test]
+    async fn a_request_the_builder_refuses_is_invalid_not_indeterminate() {
+        let http = crate::http_client_builder().no_proxy().build().unwrap();
+        let error = http.get("not a url").send().await.unwrap_err();
+        assert!(error.is_builder(), "{error:?}");
+        for mapped in [
+            read_transport_failure("issues.get", &error),
+            write_transport_failure("issues.create", &error),
+        ] {
+            assert!(
+                matches!(mapped, SessionError::InvalidRequest(_)),
+                "{mapped:?}"
+            );
+            assert!(!mapped.is_session_unavailable());
+        }
     }
 }

@@ -37,4 +37,7 @@ rustix = { version = "1", default-features = false, features = ["std", "process"
 
 [dev-dependencies]
 # tests/client.rs drives the generated client against a one-shot loopback HTTP responder.
-tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
+# `test-util` pauses the clock, so the session's timeout mapping is tested with no wall-clock wait.
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "test-util"] }
+# tests/defaulted_inputs.rs reads the pinned spec (the generator's YAML reader, same pin).
+serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize"] }

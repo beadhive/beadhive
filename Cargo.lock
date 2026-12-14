@@ -95,6 +95,7 @@ dependencies = [
  "rustix",
  "rustls",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "tokio",
 ]
