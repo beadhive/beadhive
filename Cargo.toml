@@ -74,6 +74,11 @@ install-updater = false
 # The GitHub Release uploads only the archives, the installer and sha256.sum, so the checksum
 # list must not name a source tarball nobody can download.
 source-tarball = false
+# Build `bh` alone (`cargo build -p beadhive`), never `--workspace`: a workspace build unifies
+# the publish=false bd-api-v0-client crates' reqwest/rustls features into `bh`'s dependency
+# graph, so the shipped binary would change (bh-euz8ao measured 5,244,704 B for -p beadhive vs
+# 5,216,760 B for --workspace) whenever a tooling crate's features move.
+precise-builds = true
 
 # The release profile of the standalone archives and the platform wheels' `bh`: cargo-dist's
 # `dist build` compiles with `--profile dist` (ADR A6; .github/workflows/release.yml, bh-lnjw6p).
