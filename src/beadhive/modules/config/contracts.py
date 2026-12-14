@@ -1060,6 +1060,37 @@ class ValidationDiskConfig(_Section):
         return value
 
 
+class ValidationUvReclaimConfig(_Section):
+    """Reclaim per-tree workspace-package builds from the uv cache (bh-kybeap)."""
+
+    enabled: bool = Field(
+        True,
+        description="Run `uv cache clean <workspace packages>` when the uv cache disk runs low.",
+    )
+    trigger_free: str = Field(
+        "30G",
+        description=(
+            "Reclaim at admission when the uv cache filesystem has less free space than this "
+            "(bytes, K/M/G/T or a percentage); 0 or none never reclaims. "
+            "BH_VALIDATION_UV_RECLAIM=0 disables it per invocation."
+        ),
+    )
+    timeout_seconds: int = Field(
+        600,
+        ge=1,
+        description="Longest to wait on uv's cache lock (uv waits politely; never --force).",
+    )
+    extra_packages: list[str] = Field(
+        default_factory=list,
+        description="Package names cleaned in addition to those derived from the uv workspace.",
+    )
+
+    @field_validator("trigger_free", mode="before")
+    @classmethod
+    def _trigger(cls, value, info):
+        return _memory_size(value, name=info.field_name, allow_zero=True)
+
+
 class ValidationBrokerBudgetConfig(_Section):
     """`work.validation_broker.budget` — the most the local engine may grant at once (bh-qrixp)."""
 
@@ -1648,6 +1679,13 @@ class WorkConfig(_Section):
         description=(
             "Host free-disk floor for validation runs: refuse to start (exit 2) when the "
             "worktree root, uv cache, BH_HOME or TMPDIR filesystem is below it."
+        ),
+    )
+    validation_uv_reclaim: ValidationUvReclaimConfig = Field(
+        default_factory=ValidationUvReclaimConfig,
+        description=(
+            "Host reclaim of per-tree workspace-package builds from the uv cache when its "
+            "filesystem runs low (names derived from the uv workspace members)."
         ),
     )
     validation_broker: ValidationBrokerConfig = Field(

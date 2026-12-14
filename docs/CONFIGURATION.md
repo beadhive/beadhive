@@ -1703,6 +1703,23 @@ Nothing is deleted.
 | `work.validation_disk.floors` | `{}` | Per-target floor overriding `floor`; keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`. |
 | `work.validation_disk.paths` | `{}` | Per-target path to measure instead of the default; same keys. |
 
+## `work.validation_uv_reclaim` — uv cache workspace-build reclaim {#work-validation-uv-reclaim}
+
+Host-owned (bh-kybeap). Each worktree builds its own workspace-package wheels into the uv cache
+and `uv cache prune` never reclaims them. When the uv cache filesystem has less than
+`trigger_free` free, admission runs `uv cache clean <names>` for the repo's own workspace
+packages only, then applies the `work.validation_disk` floor. The names are derived from
+`[tool.uv.workspace].members` plus the root project; third-party wheels and build backends are
+kept, and live `.venv` directories keep their hard-linked copies. uv waits on its own cache lock;
+`--force` is never used.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
+| `work.validation_uv_reclaim.trigger_free` | `30G` | Reclaim when the uv cache filesystem has less free space; bytes, `K`/`M`/`G`/`T` or a percentage; `0`/`none` never reclaims. |
+| `work.validation_uv_reclaim.timeout_seconds` | `600` | Longest to wait on uv's cache lock. |
+| `work.validation_uv_reclaim.extra_packages` | `[]` | Names cleaned in addition to the derived members. |
+
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 
 Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run

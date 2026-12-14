@@ -16,7 +16,7 @@ from pathlib import Path
 import platformdirs
 import typer
 
-from . import otel, validation_disk, validation_memory, validation_records
+from . import otel, validation_disk, validation_memory, validation_records, validation_uv_reclaim
 
 
 @dataclass(frozen=True)
@@ -55,8 +55,14 @@ def _admit_memory(cfg: dict) -> dict:
 
 def _admit_disk(cfg: dict) -> dict:
     """Refuse to start, exit 2, when a filesystem a run writes is below its free-space floor."""
+    # Free the uv cache's per-tree workspace builds first when the cache filesystem is low
+    # (bh-kybeap), so a recoverable shortage is reclaimed rather than refused.
+    reclaim = validation_uv_reclaim.maybe_reclaim(cfg, statvfs=_statvfs)
     try:
-        return validation_disk.admit(cfg, statvfs=_statvfs)
+        record = validation_disk.admit(cfg, statvfs=_statvfs)
+        if reclaim is not None:
+            record["uv_reclaim"] = reclaim
+        return record
     except validation_disk.DiskFloorBreach as exc:
         typer.echo(
             f"✗ validation not started: {exc}. {validation_disk.hint()} Tune "

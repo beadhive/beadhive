@@ -261,6 +261,12 @@ worktrees:
 #                                  # BH_VALIDATION_DISK_FLOOR overrides it per invocation.
 #     floors: {}                   # per-target floor: worktree|uv_cache|bh_home|tmpdir
 #     paths: {}                    # per-target path to measure instead of the default
+#   validation_uv_reclaim:         # host-owned uv cache reclaim of workspace-package builds (bh-kybeap).
+#     enabled: true                # `uv cache clean <workspace members>` only; never a full clean.
+#     trigger_free: "30G"          # run at admission when the uv cache filesystem has less free.
+#                                  # BH_VALIDATION_UV_RECLAIM=0 disables it per invocation.
+#     timeout_seconds: 600         # wait on uv's cache lock this long (never --force)
+#     extra_packages: []           # cleaned in addition to the derived workspace members
 #   validation_broker:             # host-owned, opt-in validation broker engine (bh-qrixp).
 #     engine: slots                # slots (today's admission) | local; BH_VALIDATION_BROKER_ENGINE
 #                                  # overrides it. A failing local engine falls back to slots.
