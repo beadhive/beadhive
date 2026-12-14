@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import json
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import typer
@@ -200,6 +201,15 @@ def start_advisory_lane(
             backend=_lane_backend(lane, main, workdir),
             also_record=members,
         )
+        if result.run is not None:  # the push worked: the one moment the remote is known reachable
+            pruned = advisory_lane.prune_if_due(
+                lane, runs_dir=runs_dir, backend=_lane_backend(lane, main, workdir)
+            )
+            result = replace(
+                result,
+                lines=(*result.lines, *pruned.lines),
+                warnings=(*result.warnings, *pruned.warnings),
+            )
     except Exception as exc:  # noqa: BLE001 — the lane never fails a submit
         typer.echo(f"⚠ advisory lane not started: {advisory_lane.failure_text(exc)}", err=True)
         return
@@ -280,7 +290,8 @@ def advisory_finish_lines(cfg, entry, main, epic: str, rev: str) -> list[str]:
 
     Each bead with a recorded run: polled once while the lane is on, one line per key (red and
     missing ones are warnings naming the key and the run URL).  While the lane is on, a bead or
-    the container tip with no result at all is one MISSING warning.  Never raises; finish
+    a bead with no result at all is one MISSING warning; a container tip never sent to the lane (the
+    normal case: nothing pushes it) is one info line, not a warning.  Never raises; finish
     proceeds whatever this prints."""
     try:
         lane = _lane_or_none(cfg, entry)
@@ -311,9 +322,7 @@ def advisory_finish_lines(cfg, entry, main, epic: str, rev: str) -> list[str]:
             subject = f"container tip {tree[:12]}"
             lines += [advisory_lane.key_line(state, subject=subject) for state in tip]
             if not tip and enabled:
-                lines.append(
-                    advisory_lane.missing_line(subject, "no advisory run for this exact tree")
-                )
+                lines.append(advisory_lane.not_sent_line(subject))
         return lines
     except Exception as exc:  # noqa: BLE001 — advisory evidence is informational, never a failure
         return [f"⚠ advisory results unavailable: {advisory_lane.failure_text(exc)}"]

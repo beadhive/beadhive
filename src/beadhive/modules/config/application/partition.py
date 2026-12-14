@@ -17,6 +17,8 @@ HOST_PREFIXES: frozenset[str] = frozenset(
         "work.validation_slots",
         "work.validation_priority",
         "work.validation_memory",
+        "work.validation_disk",
+        "work.validation_uv_reclaim",
         "work.validation_broker",
         # The host's fnox config path resolves every routing token_ref (routing ADR D1, D9); the
         # rest of `work.validation_routing` is fleet-owned and a host may only turn it off.

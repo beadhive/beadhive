@@ -1688,6 +1688,47 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
+
+Host-owned (bh-0mif2a). Admission refuses to start a validation run, exit `2`, when a filesystem
+the run writes to has less free space than its floor. The checked targets are `worktree` (the
+worktrees root), `uv_cache` (`UV_CACHE_DIR`, else uv's platform cache dir), `bh_home` (`BH_HOME`)
+and `tmpdir` (`TMPDIR`, often RAM). The error names each short target, its path and its free space.
+Nothing is deleted.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_disk.enabled` | `true` | `false` turns the check off. |
+| `work.validation_disk.floor` | `10G` | Minimum free space per target: bytes, `K`/`M`/`G`/`T`, or a percentage of that filesystem; `0` or `none` disables. `BH_VALIDATION_DISK_FLOOR` overrides it for one invocation (`0` skips the check). |
+| `work.validation_disk.floors` | `{}` | Per-target floor overriding `floor`; keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`. |
+| `work.validation_disk.paths` | `{}` | Per-target path to measure instead of the default; same keys. |
+
+## `work.validation_uv_reclaim` — uv cache workspace-build reclaim {#work-validation-uv-reclaim}
+
+Host-owned (bh-kybeap). Each worktree builds its own workspace-package wheels into the uv cache
+and `uv cache prune` never reclaims them. When the uv cache filesystem has less than
+`trigger_free` free, admission runs `uv cache clean <names>` for the repo's own workspace
+packages only, then applies the `work.validation_disk` floor. The names are derived from
+`[tool.uv.workspace].members` plus the root project; third-party wheels and build backends are
+kept, and live `.venv` directories keep their hard-linked copies. uv waits on its own cache lock;
+`--force` is never used.
+
+The clean runs only on a quiet host (bh-55z75u.3), because `uv cache clean` racing another uv user
+of the cache breaks it: every host validation slot lock and every `quiesce_locks` file is taken
+exclusively and non-blocking and held for the clean, and on Linux no other `uv`/`uvx` process of
+the same user may be running. A held lock or a running uv process defers the reclaim with one log
+line (`uv_reclaim.status: deferred`); the disk floor still decides. A lock held by the run's own
+launcher (a lane wrapper) defers it too. It never runs on CI (`CI` or `GITHUB_ACTIONS` set), and
+the validate workflow sets `BH_VALIDATION_UV_RECLAIM=0`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
+| `work.validation_uv_reclaim.trigger_free` | `30G` | Reclaim when the uv cache filesystem has less free space; bytes, `K`/`M`/`G`/`T` or a percentage; `0`/`none` never reclaims. |
+| `work.validation_uv_reclaim.timeout_seconds` | `600` | Longest to wait on uv's cache lock. |
+| `work.validation_uv_reclaim.extra_packages` | `[]` | Names cleaned in addition to the derived members. |
+| `work.validation_uv_reclaim.quiesce_locks` | `[]` | Lane lock files that must be free (and are held) for the clean, besides the host slots; `BH_VALIDATION_UV_RECLAIM_LOCKS` adds more (`os.pathsep`-separated). |
+
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 
 Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run
@@ -1715,6 +1756,10 @@ to that count, every shard of the key is recorded as `error`.
 | `work.validation_remote.max_parallel` | `17` | `1`..`20` | Most remote jobs at once. GitHub Free allows 20 concurrent jobs for the whole account, shared with every other run; the default 17 is the full fan-out of spike `bh-dv4eo` Recommendation item 7 (15 key jobs plus the `collect` jobs of `stateful` and `integration`), leaving 3 slots free. A value above 20 is refused. |
 | `work.validation_remote.ref_prefix` | `refs/heads/validate/` | `refs/heads/validate/` or a sub-prefix ending in `/` | Where validate refs are pushed. A prefix outside `refs/heads/validate/` is refused. |
 | `work.validation_remote.prune_after_days` | `7` | int, `1` or more | Days a validate ref is kept before it is pruned. |
+| `work.validation_remote.prune_interval_hours` | `24` | int, `1` or more | Hours between the automatic prune that follows a successful submit push. One prune per host per interval, kept by the `prune.stamp` file in the hive's advisory runs directory; the stamp is written before the attempt, so a failing remote is retried next interval. A prune failure is a `⚠` warning and never fails the submit. |
+| `work.validation_remote.git_timeout_seconds` | `60` | int, `1` or more | Seconds each git call of the lane (rev-parse, ls-remote, cat-file, ...) may take. |
+| `work.validation_remote.push_timeout_seconds` | `300` | int, `1` or more | Seconds a git push or fetch of the lane may take (data moves, so it gets longer than a local call). |
+| `work.validation_remote.gh_timeout_seconds` | `120` | int, `1` or more | Seconds each `gh` call (run list, run view, run download) may take. A timeout is a `⚠` warning and the run stays pending for the next poll; submit, show and finish still complete. |
 
 Where the lane shows up (bh-8uqmq8; walkthrough in
 [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions)):
@@ -1729,8 +1774,10 @@ With the section off, none of the three makes a remote call.
 
 **Push rule.** The lane pushes only refs under `refs/heads/validate/`:
 `refs/heads/validate/<bead>-<first 12 hex of the commit>`, force-updated on resubmit, never
-merged, never a pull request. A ref older than `prune_after_days` is due for deletion by
-`remote_push.prune_validate_refs` (submit, show and finish do not prune). Every push and delete
+merged, never a pull request. A ref older than `prune_after_days` is deleted by
+`remote_push.prune_validate_refs`, which submit runs after a successful push at most once per
+`prune_interval_hours` per host (show and finish never prune); it deletes only refs under the
+validate prefix. Every git and gh call is bounded by the timeout fields above. Every push and delete
 goes through one choke point that refuses any other destination before git runs.
 
 **Enabling it for one hive.** Put the section in the hive's own `work` override, so other hives

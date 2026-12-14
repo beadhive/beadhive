@@ -63,15 +63,29 @@ run their own local validation for their phase and decide on that alone.
 - **`bh work finish <epic>`.** Before it validates, finish prints the advisory state of every
   bead in the molecule and of the container tip, the same way. A red or missing result is a
   `⚠` warning naming the key and the run URL; a bead with no recorded run, or a container tip
-  with no result for its exact tree, is one `MISSING` warning. Finish then proceeds as before.
+  with no recorded result is one `MISSING` warning. A container tip that was never sent to the
+  lane (the normal case: nothing pushes it) is one `·` info line, "not sent to the advisory
+  lane", not a warning; a tip run that exists and is red still warns. Finish then proceeds as
+  before.
 
 The lane only ever pushes refs under `refs/heads/validate/` (one `validate/<bead>-<sha12>` per
 submitted commit, force-updated on resubmit). They are never merged and never opened as pull
-requests. A ref older than `prune_after_days` (7) is due for deletion by
-`remote_push.prune_validate_refs`; submit, show and finish do not prune. Every push goes
+requests. A ref older than `prune_after_days` (7) is deleted by
+`remote_push.prune_validate_refs`. Submit runs it after a successful push, at most once per
+`prune_interval_hours` (24) per host (a stamp file; a failure is a warning, never a failed
+submit); show and finish do not prune. Every git and gh call is bounded by
+`git_timeout_seconds`, `push_timeout_seconds` and `gh_timeout_seconds`; a timeout is a warning
+and leaves the run pending. Every push goes
 through the one choke point in `beadhive.modules.work.application.remote_push`, which refuses
 any other destination before git runs. Auth is whatever `git` and `gh` already have; no token
 is read or printed.
+
+**Pruning by hand.** From a clone of the hive, as the operator (this ignores the daily stamp;
+it deletes only expired refs under `refs/heads/validate/` and prints the ones it removed):
+
+```sh
+uv run python -c 'from pathlib import Path; from beadhive.modules.config.contracts import RemoteValidationConfig as C; from beadhive.modules.work.application import remote_push as rp; print(rp.prune_validate_refs(C(enabled=True, repository="OWNER/NAME", keys=["unit"]), repo=Path("."), runner=rp.bounded_git_runner()))'
+```
 
 ## Routed remote validation (opt-in, beyond the advisory lane)
 

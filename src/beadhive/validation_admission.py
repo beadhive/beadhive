@@ -16,7 +16,7 @@ from pathlib import Path
 import platformdirs
 import typer
 
-from . import otel, validation_memory, validation_records
+from . import otel, validation_disk, validation_memory, validation_records, validation_uv_reclaim
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,8 @@ class Permit:
     memory: dict | None = None
     #: The 1- and 5-minute host load average when the permit was granted.
     load: dict | None = None
+    #: The free-disk floor record (bh-0mif2a); None only for hand-built permits.
+    disk: dict | None = None
 
     @property
     def wait_seconds(self) -> float:
@@ -49,6 +51,33 @@ def _admit_memory(cfg: dict) -> dict:
             err=True,
         )
         raise typer.Exit(75) from None
+
+
+def _admit_disk(cfg: dict) -> dict:
+    """Refuse to start, exit 2, when a filesystem a run writes is below its free-space floor."""
+    # Free the uv cache's per-tree workspace builds first when the cache filesystem is low
+    # (bh-kybeap), so a recoverable shortage is reclaimed rather than refused.  Only on a quiet
+    # host: every slot here is taken for the clean, and a held one defers it (bh-55z75u.3).
+    reclaim = validation_uv_reclaim.maybe_reclaim(
+        cfg, statvfs=_statvfs, slot_root=slot_root(), echo=lambda line: typer.echo(line, err=True)
+    )
+    try:
+        record = validation_disk.admit(cfg, statvfs=_statvfs)
+        if reclaim is not None:
+            record["uv_reclaim"] = reclaim
+        return record
+    except validation_disk.DiskFloorBreach as exc:
+        typer.echo(
+            f"✗ validation not started: {exc}. {validation_disk.hint()} Tune "
+            "work.validation_disk (BH_VALIDATION_DISK_FLOOR=0 skips it).",
+            err=True,
+        )
+        raise typer.Exit(2) from None
+
+
+def _statvfs(path: str):
+    """Indirection so tests inject a fake disk without touching the real ones."""
+    return os.statvfs(path)
 
 
 def slot_root() -> Path:
@@ -321,9 +350,10 @@ def host_slot(cfg: dict, entry=None, *, phase: str = "validation", root: Path | 
     from .hq_authority_expiry import warn_if_expiring
 
     warn_if_expiring()  # before the gate starts, so a long gate is not fenced mid-run
+    disk = _admit_disk(cfg)  # before any slot or wait: a full disk never queues
     slots = configured_slots(cfg, entry)
     if slots == 0:
-        permit = Permit(-1, 0.0, _admit_memory(cfg), validation_records.load_snapshot())
+        permit = Permit(-1, 0.0, _admit_memory(cfg), validation_records.load_snapshot(), disk)
         otel.record_validation_queue_wait(0.0, _attributes(entry, phase))
         otel.count_validation_admitted(_attributes(entry, phase))
         typer.echo("  → validation admission disabled; executing without a host slot")
@@ -344,7 +374,11 @@ def host_slot(cfg: dict, entry=None, *, phase: str = "validation", root: Path | 
             try:
                 queue_seconds = time.monotonic() - started
                 permit = Permit(
-                    index, queue_seconds, _admit_memory(cfg), validation_records.load_snapshot()
+                    index,
+                    queue_seconds,
+                    _admit_memory(cfg),
+                    validation_records.load_snapshot(),
+                    disk,
                 )
                 attrs = _attributes(entry, phase)
                 otel.record_validation_queue_wait(permit.queue_seconds, attrs)
