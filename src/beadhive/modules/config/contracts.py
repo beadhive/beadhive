@@ -1298,6 +1298,10 @@ class ValidationBrokerConfig(_Section):
 #: ``beadhive.modules.work.domain.remote_validation`` (REF_PREFIX, MAX_PARALLEL,
 #: DEFAULT_MAX_PARALLEL, MAX_SHARDS).
 REMOTE_VALIDATION_REF_PREFIX = "refs/heads/validate/"
+#: The sub-prefix of a routing entry's ``ref_prefix`` its advisory SHADOW requests are pushed
+#: under, so a shadow never shares a validate ref with a gate request of the same candidate
+#: (bh-gbbdbz).  Gate requests use the ``ref_prefix`` itself.
+VALIDATION_SHADOW_REF_DIR = "shadow/"
 REMOTE_VALIDATION_MAX_PARALLEL = 20
 #: bh-dv4eo Recommendation item 7: a full fan-out is 17 jobs, leaving 3 of the account-shared 20.
 REMOTE_VALIDATION_DEFAULT_MAX_PARALLEL = 17
@@ -1772,7 +1776,38 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
             "of it ending in '/' (workflow_dispatch takes branches only, bh-dv4eo E6)."
         ),
     )
-    prune_after_days: int = Field(7, ge=1, description="Days a validate ref is kept.")
+    prune_after_days: int = Field(
+        7,
+        ge=1,
+        description=(
+            "Days a validate ref is kept before the entry's automatic prune deletes it; also "
+            "how long the route ledger keeps a request whose run never finishes."
+        ),
+    )
+    prune_interval_hours: int = Field(
+        24,
+        ge=1,
+        description=(
+            "Hours between the entry's automatic prune of expired validate refs (at a routed "
+            "gate); one prune per host per interval, kept by a stamp file. Only refs under the "
+            "entry's ref_prefix are ever deleted; a failure is a warning."
+        ),
+    )
+    git_timeout_seconds: int = Field(
+        60,
+        ge=1,
+        description="Seconds each git call of the entry (rev-parse, ls-remote, ...) may take.",
+    )
+    push_timeout_seconds: int = Field(
+        300,
+        ge=1,
+        description="Seconds a git push or fetch of the entry may take.",
+    )
+    gh_timeout_seconds: int = Field(
+        120,
+        ge=1,
+        description="Seconds each gh call of the entry (run list, run view, ...) may take.",
+    )
 
     @field_validator("repository")
     @classmethod
@@ -2032,6 +2067,7 @@ class ValidationRoutingConfig(_Section):
         if catalog is not None:
             found.extend(self._catalog_problems(set(catalog)))
         found.extend(self._account_limit_problems())
+        found.extend(self._shared_ref_problems())
         return found
 
     def _remote_entry_problems(self, entry: GhActionsRoutingBackend) -> list[str]:
@@ -2060,6 +2096,28 @@ class ValidationRoutingConfig(_Section):
                     f"{_ROUTING_SECTION} entry {entry.name!r}: accepts.keys names key(s) not "
                     f"in this hive's attest catalog: {unknown}"
                 )
+        return found
+
+    def _shared_ref_problems(self) -> list[str]:
+        """Enabled gh-actions entries on one repository whose validate refs would collide.
+
+        Each entry pushes gate requests under its ``ref_prefix`` and shadow requests under
+        ``<ref_prefix>shadow/``; two entries sharing either namespace would push one candidate's
+        wrappers to the same ref, so one overwrites the other (bh-gbbdbz)."""
+        owners: dict[tuple[str, str], str] = {}
+        found = []
+        for entry in self.enabled_backends():
+            if not isinstance(entry, GhActionsRoutingBackend):
+                continue
+            for prefix in (entry.ref_prefix, entry.ref_prefix + VALIDATION_SHADOW_REF_DIR):
+                first = owners.setdefault((entry.repository, prefix), entry.name)
+                if first != entry.name:
+                    found.append(
+                        f"{_ROUTING_SECTION} entries {first!r} and {entry.name!r} both push "
+                        f"validate refs under {prefix} on one repository: give each its own "
+                        "ref_prefix (a shadow uses <ref_prefix>shadow/)"
+                    )
+                    break
         return found
 
     def _account_limit_problems(self) -> list[str]:

@@ -20,7 +20,8 @@ run, no wall-clock wait; planted dummy values only.
 | End to end against the fake backend | submit with a ``shadow`` entry records shadow results
   and still runs locally | ``test_submit_with_a_shadow_entry_records_shadow_results`` |
 
-Review carry-overs: (a) ``test_a_phase2_wrapper_*``; (b) ``test_no_shadow_*``.
+Review carry-overs: (a) ``test_a_phase2_wrapper_*``; (b), superseded by bh-gbbdbz:
+``test_a_gate_run_and_a_shadow_of_one_bead_*``.
 Review round 1: S1 (a gate start that fails part-way leaks no remote run)
 ``test_a_*_raising_*``; nits N1/N2/N4/N6 in the tests after them.
 """
@@ -53,7 +54,6 @@ from beadhive.modules.work.application.validation_router import (
     RouterIO,
     ValidationRouter,
     _no_signed_material,
-    shadow_blocked,
 )
 from beadhive.modules.work.application.validation_routing import NoRoute, Route
 from beadhive.modules.work.contracts.remote_backend import (
@@ -125,10 +125,12 @@ class DispatchFake(FakeRemoteBackend):
     """A fake ``main-with-input`` backend: ``dispatch`` finds the run at once."""
 
     dispatched: list = field(default_factory=list)
+    purposes: list = field(default_factory=list)
     refuse_dispatch: bool = False
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool) -> RunRef:
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef:
         self.dispatched.append((ref.bead, corr, sign))
+        self.purposes.append((purpose, ref.ref))
         if self.refuse_dispatch:
             raise RemoteBackendError("dispatch refused (planted)")
         self.advance(ref)
@@ -140,7 +142,7 @@ class UnobservedFake(DispatchFake):
     """GitHub accepted the dispatch, but its run is never found: unobserved, not proof that
     nothing ran."""
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool) -> RunRef:
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef:
         self.dispatched.append((ref.bead, corr, sign))
         raise RemoteRunUnobserved("no validate-dispatch run named for the corr (planted)")
 
@@ -154,6 +156,9 @@ class BrokenFake(FakeRemoteBackend):
     def submit(self, request: RemoteRequest) -> RunRef:
         self.submits += 1
         raise RemoteBackendError("push refused (planted)")
+
+    def submit_shadow(self, request: RemoteRequest) -> RunRef:
+        return self.submit(request)
 
 
 class Clock:
@@ -438,10 +443,11 @@ def test_no_shadow_when_advisory_shadow_is_off(tmp_path):
     assert gate.local == ["unit"] and remote._runs == {} and r.ledger.entries() == []
 
 
-def test_no_shadow_for_a_bead_with_a_gate_run_on_a_main_with_input_entry(tmp_path):
-    """Review carry-over (b): one key is a gate job on the phase-2 entry, the other key's shadow
-    would go to the same entry; the per-bead concurrency group would cancel the gate's run, so
-    the shadow is not dispatched."""
+def test_a_gate_run_and_a_shadow_of_one_bead_on_one_main_with_input_entry_stay_apart(tmp_path):
+    """bh-gbbdbz (it replaces review carry-over (b)'s hold-back): one key is a gate job on the
+    phase-2 entry, the other key's shadow goes to the same entry.  Both are sent, each on its
+    own validate ref and with its own dispatch purpose (the concurrency group's key), so
+    neither cancels nor overwrites the other."""
     phase2 = fake(tmp_path, "gh-m", DispatchFake)
     tbl = table(gh("gh-m", dispatch="main-with-input"), local())
 
@@ -449,53 +455,34 @@ def test_no_shadow_for_a_bead_with_a_gate_run_on_a_main_with_input_entry(tmp_pat
         def counts(self, entry, key, boundary):
             return entry.type == "local" or key == "unit"
 
-    r, _clock, lines = router(tmp_path, tbl, GateOnlyForUnit(), phase2)
+    r, _clock, _lines = router(tmp_path, tbl, GateOnlyForUnit(), phase2)
     gate = r.start([key("unit"), key("docs")], CANDIDATE)
     assert [x.backend.name for x in gate.remote] == ["gh-m"] and gate.local == ["docs"]
-    assert len(phase2.dispatched) == 1  # the gate's dispatch only
-    assert [e.purpose for e in r.ledger.entries()] == ["gate"]
-    assert any(
-        "advisory shadow on gh-m not sent" in line and "concurrency" in line for line in lines
-    )
+    by_purpose = {e.purpose: e.ref.ref for e in r.ledger.entries()}
+    assert by_purpose == {
+        "gate": validate_ref_name(BEAD, COMMIT),
+        "shadow": validate_ref_name(BEAD, COMMIT, prefix="refs/heads/validate/shadow/"),
+    }
+    assert sorted(phase2.purposes) == sorted(by_purpose.items())  # one dispatch each
+    assert {run.ref.ref for run in phase2._runs.values()} == set(by_purpose.values())
+    shadow_keys = [
+        sorted(k.key for k in run.request.keys)
+        for run in phase2._runs.values()
+        if run.ref.ref == by_purpose["shadow"]
+    ]
+    assert shadow_keys == [["docs"]]
 
 
-def _ledger_entry(tmp_path, name, *, bead=BEAD, purpose="gate"):
-    ledger = RouteLedger(tmp_path / f"ledger-{name}-{bead}-{purpose}")
-    ref = RunRef(
-        backend=name,
-        repository=REPOSITORY,
-        ref=validate_ref_name(bead, COMMIT),
-        head_sha="c" * 40,
-        commit=COMMIT,
-        tree=TREE,
-        bead=bead,
-    )
-    return ledger.open(ref, type="gh-actions", purpose=purpose, keys=["unit"], jobs=1)
+def test_a_shadow_on_a_backend_that_cannot_keep_it_apart_is_not_sent(tmp_path):
+    @dataclass
+    class GateRefsOnly(FakeRemoteBackend):
+        submit_shadow = None  # type: ignore[assignment]
 
-
-@pytest.mark.parametrize(
-    ("gate_on", "bead", "purpose", "target", "blocked"),
-    [
-        ("gh-m", BEAD, "gate", "gh-m", True),
-        ("gh-m", BEAD, "gate", "gh-m2", True),  # same bead, another phase-2 entry: one group
-        ("gh-m", "bh-other", "gate", "gh-m", False),  # another bead: another group
-        ("gh-m", BEAD, "shadow", "gh-m", False),  # only a gate run is protected (stage 1)
-        ("gh-c", BEAD, "gate", "gh-m", False),  # the gate run is phase 1: another workflow
-        ("gh-m", BEAD, "gate", "gh-c", False),  # the shadow is phase 1: another workflow
-    ],
-)
-def test_no_shadow_rule_is_scoped_to_main_with_input_gate_runs_of_the_bead(
-    tmp_path, gate_on, bead, purpose, target, blocked
-):
-    tbl = table(
-        gh("gh-m", dispatch="main-with-input"),
-        gh("gh-m2", dispatch="main-with-input"),
-        gh("gh-c"),
-        local(),
-    )
-    entry = _ledger_entry(tmp_path, gate_on, bead=bead, purpose=purpose)
-    found = shadow_blocked([entry], tbl, tbl.backend(target), BEAD)
-    assert (found is not None) is blocked
+    remote = fake(tmp_path, "gh-a", GateRefsOnly)
+    r, _clock, lines = router(tmp_path, table(gh("gh-a"), local()), Trust(), remote)
+    gate = r.start([key("unit")], CANDIDATE)
+    assert gate.local == ["unit"] and remote._runs == {} and r.ledger.entries() == []
+    assert any("advisory shadow on gh-a not sent" in line for line in lines)
 
 
 def test_a_shadow_of_the_same_tree_already_in_flight_is_not_sent_twice(tmp_path):
@@ -546,6 +533,9 @@ class RaisingFake(FakeRemoteBackend):
     def submit(self, request: RemoteRequest) -> RunRef:
         raise self.error("planted")
 
+    def submit_shadow(self, request: RemoteRequest) -> RunRef:
+        return self.submit(request)
+
 
 @dataclass
 class RaisingDispatchFake(DispatchFake):
@@ -553,7 +543,7 @@ class RaisingDispatchFake(DispatchFake):
 
     error: type[BaseException] = RuntimeError
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool) -> RunRef:
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef:
         self.dispatched.append((ref.bead, corr, sign))
         raise self.error("planted")
 
@@ -800,6 +790,99 @@ def test_a_phase2_wrapper_push_carries_skip_ci_and_a_phase1_one_does_not(tmp_pat
     remote_push.verify_wrapper(_git_runner, work, ref)  # the trust input is unchanged
 
 
+def test_a_gate_and_a_shadow_of_one_candidate_push_to_their_own_refs(tmp_path):
+    """bh-gbbdbz: on one entry, a gate request's W and a shadow's W of the same candidate land
+    on two refs (``<ref_prefix>`` and ``<ref_prefix>shadow/``), so neither overwrites the other,
+    and deleting the shadow's ref leaves the gate's.  A local bare repository: no network."""
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+
+    work, bare = tmp_path / "work", tmp_path / "remote.git"
+    work.mkdir()
+    _sh(work, "init", "-q", "-b", "main")
+    (work / "a.txt").write_text("a\n")
+    _sh(work, "add", "a.txt")
+    _sh(work, "commit", "-q", "--no-gpg-sign", "-m", "feat: c")
+    _sh(tmp_path, "init", "-q", "--bare", str(bare))
+    entry = GhActionsRoutingBackend(
+        name="gh-m",
+        type="gh-actions",
+        repository=REPOSITORY,
+        dispatch="main-with-input",
+        ref_prefix="refs/heads/validate/m/",
+    )
+    backend = RoutedGhActionsBackend(
+        config=EntryPushConfig(entry), repo=work, workdir=tmp_path / "dl", remote=str(bare)
+    )
+    backend.git = _git_runner
+    commit = _sh(work, "rev-parse", "HEAD")
+
+    def request(*keys: str) -> RemoteRequest:
+        return RemoteRequest(
+            tree=_sh(work, "rev-parse", "HEAD^{tree}"),
+            commit=commit,
+            bead=BEAD,
+            requester="planted",
+            keys=tuple(KeyRequest(k) for k in keys),
+            max_parallel=1,
+        )
+
+    gate = backend.submit(request("unit"))
+    shadow = backend.submit_shadow(request("docs"))
+    assert gate.ref == validate_ref_name(BEAD, commit, prefix="refs/heads/validate/m/")
+    assert shadow.ref == validate_ref_name(BEAD, commit, prefix="refs/heads/validate/m/shadow/")
+    assert gate.head_sha != shadow.head_sha
+    assert _sh(bare, "rev-parse", gate.ref) == gate.head_sha  # the shadow moved nothing
+    assert _sh(bare, "rev-parse", shadow.ref) == shadow.head_sha
+    backend.delete(shadow)
+    assert _sh(bare, "for-each-ref", "--format=%(refname)") == gate.ref
+
+
+@pytest.mark.parametrize(("purpose", "sent"), [("gate", None), ("shadow", "purpose=shadow")])
+def test_a_phase2_dispatch_names_its_purpose_only_for_a_shadow(tmp_path, purpose, sent):
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+
+    entry = GhActionsRoutingBackend(
+        name="gh-fast", type="gh-actions", repository=REPOSITORY, dispatch="main-with-input"
+    )
+    calls: list[list[str]] = []
+    view = {
+        "databaseId": 77,
+        "workflowName": "validate-dispatch",
+        "status": "queued",
+        "conclusion": "",
+        "attempt": 1,
+        "headSha": "d" * 40,
+        "headBranch": "main",
+        "event": "workflow_dispatch",
+        "displayTitle": "bh-validate 0f8fad5b-d9cb-469f-a165-70867728950e",
+    }
+
+    def gh_runner(args):
+        calls.append(list(args))
+        if args[:2] == ["workflow", "run"]:
+            return GhResult(0, f"https://github.com/{REPOSITORY}/actions/runs/77\n")
+        return GhResult(0, json.dumps(view))
+
+    backend = RoutedGhActionsBackend(
+        config=EntryPushConfig(entry), repo=tmp_path, workdir=tmp_path / "dl", gh=gh_runner
+    )
+    submitted = RunRef(
+        backend="gh-fast",
+        repository=REPOSITORY,
+        ref=validate_ref_name(BEAD, COMMIT),
+        head_sha="c" * 40,
+        commit=COMMIT,
+        tree=TREE,
+        bead=BEAD,
+    )
+    backend.dispatch(
+        submitted, corr="0f8fad5b-d9cb-469f-a165-70867728950e", sign=False, purpose=purpose
+    )
+    fields = [arg for arg in calls[0] if "=" in arg]
+    assert "backend=gh-fast" in fields
+    assert [f for f in fields if f.startswith("purpose=")] == ([sent] if sent else [])
+
+
 def test_a_phase2_run_is_polled_as_the_dispatched_workflow_dispatch_run(tmp_path):
     from beadhive.modules.config.contracts import GhActionsRoutingBackend
 
@@ -871,6 +954,63 @@ def test_the_production_routed_backend_bounds_git_and_a_hang_is_a_failed_result(
     out = [backend.git(["push", "r"], cwd=tmp_path), backend.git(["ls-remote"], cwd=tmp_path)]
     assert [r.returncode for r in out] == [124, 124]
     assert seen == [remote_push.DEFAULT_PUSH_TIMEOUT, remote_push.DEFAULT_GIT_TIMEOUT]
+
+
+def test_the_routed_backend_honours_the_entrys_own_bounds(tmp_path, monkeypatch):
+    """The entry's git, push and gh timeouts replace the fixed defaults (bh-6zm7wp)."""
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+    from beadhive.modules.work.application import remote_backend_routed as routed
+
+    seen = []
+
+    def hang(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    entry = GhActionsRoutingBackend(
+        name="gh-x",
+        type="gh-actions",
+        repository=REPOSITORY,
+        git_timeout_seconds=7,
+        push_timeout_seconds=11,
+        gh_timeout_seconds=13,
+    )
+    backend = routed.routed_gh_backend(
+        entry, repo=tmp_path, workdir=tmp_path / "dl", integration_branch="main"
+    )
+    monkeypatch.setattr(subprocess, "run", hang)
+    backend.git(["fetch", "r"], cwd=tmp_path)
+    backend.git(["ls-remote"], cwd=tmp_path)
+    assert backend.gh(["run", "list"]).returncode == 124
+    assert seen == [11.0, 7.0, 13.0]
+
+
+def _prune_table(**entry):
+    return table(gh("gh-actions", **entry), local())
+
+
+def test_a_routed_gate_prunes_each_remote_entry_once_per_interval(tmp_path):
+    from beadhive.bootstrap import validation_routing as routing
+
+    tbl = _prune_table(prune_interval_hours=2)
+    fake_backend = fake(tmp_path, "gh-actions")
+    out: list[str] = []
+    for _ in range(2):  # the second pass is inside the interval: the stamp stops it
+        routing._prune_entries(tbl, {"gh-actions": fake_backend}, tmp_path, out.append, out.append)
+    assert fake_backend.prune_calls == 1
+    assert (tmp_path / "route-prune" / "gh-actions" / "prune.stamp").is_file()
+
+
+def test_a_routed_prune_failure_is_a_warning_not_an_error(tmp_path):
+    from beadhive.bootstrap import validation_routing as routing
+
+    fake_backend = fake(tmp_path, "gh-actions", prune_error="remote down (planted)")
+    warned: list[str] = []
+    routing._prune_entries(
+        _prune_table(), {"gh-actions": fake_backend}, tmp_path, lambda _l: None, warned.append
+    )
+    assert fake_backend.prune_calls == 1
+    assert any("could not prune" in w for w in warned)
 
 
 @pytest.mark.parametrize(("accepted", "unobserved"), [(True, True), (False, False)])
@@ -1025,7 +1165,7 @@ def _snapshot(root: Path) -> dict[str, bytes]:
     return {
         str(path.relative_to(root)): path.read_bytes()
         for path in sorted(root.rglob("*"))
-        if path.is_file()
+        if path.is_file() and "route-prune" not in path.parts  # housekeeping stamp, no record
     }
 
 

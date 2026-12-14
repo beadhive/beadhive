@@ -160,21 +160,21 @@
       {
         "facade_target": "beadhive.config.load",
         "kind": "direct-facade",
-        "line": 654,
+        "line": 657,
         "path": "tests/test_capabilities.py",
         "target": "beadhive.config.load"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 655,
+        "line": 658,
         "path": "tests/test_capabilities.py",
         "target": "beadhive.config.load_host"
       },
       {
         "facade_target": "beadhive.config.hq_dir",
         "kind": "direct-facade",
-        "line": 656,
+        "line": 659,
         "path": "tests/test_capabilities.py",
         "target": "beadhive.config.hq_dir"
       },
@@ -2435,14 +2435,14 @@
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 234,
+        "line": 246,
         "path": "tests/test_validation_routing_report.py",
         "target": "beadhive.config.load_host"
       },
       {
         "facade_target": "beadhive.config.load_host",
         "kind": "direct-facade",
-        "line": 246,
+        "line": 258,
         "path": "tests/test_validation_routing_report.py",
         "target": "beadhive.config.load_host"
       },

@@ -98,6 +98,9 @@ runs:
           done
         }
         if ! command -v bwrap >/dev/null 2>&1; then
+          # The validate setup needs nothing from the Microsoft apt source, and it now answers
+          # 403 ("is no longer signed"), failing apt-get update; disable it first (bh-91h1jw).
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           retry sudo apt-get update -qq >/dev/null
           retry sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >/dev/null
         fi

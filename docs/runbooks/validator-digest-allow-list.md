@@ -9,7 +9,8 @@ recomputes it from your local git and accepts the attestation only when it is in
 
 The digest changes whenever `.github/workflows/validate-dispatch.yml` or a validator file
 changes, so **every such change on `main` needs a new entry before its runs verify**. That
-includes the follow-up that makes the workflow pass `--backend` (known limit 1 in the
+includes bh-gbbdbz, which made the workflow pass `--backend` and keyed its concurrency group by
+purpose and entry (known limits 1 and 3 in the
 [overview](../VALIDATION-ROUTING.md#known-limits)).
 
 Adding a digest is a trust decision: you are saying that code is allowed to sign verdicts. Review

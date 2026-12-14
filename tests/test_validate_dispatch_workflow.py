@@ -7,12 +7,28 @@ of the two-checkout isolation is the push-trigger twin run recorded on the bead 
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
+from beadhive.modules.work.application.remote_backend_gh import DISPATCH_PURPOSES
+from beadhive.modules.work.contracts.remote_backend import (
+    RemoteVerdict,
+    RunRef,
+    reconcile_shards,
+    verdict_identity_problem,
+)
+from beadhive.modules.work.domain.remote_validation import (
+    KeyRequest,
+    parse_artifact_name,
+    validate_ref_name,
+)
 from beadhive.modules.work.domain.validator_digest import is_workflow_path, validator_paths
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +60,14 @@ def test_dispatch_only_with_the_candidate_and_a_sign_flag_defaulting_to_false():
     triggers = _workflow()[True]  # YAML 1.1 reads the key `on` as True
     assert set(triggers) == {"workflow_dispatch"}  # never push, never a PR
     inputs = triggers["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"sha", "wrapper", "bead", "corr", "backend", "sign"}
+    assert set(inputs) == {"sha", "wrapper", "bead", "corr", "backend", "sign", "purpose"}
+    assert inputs["purpose"] == {
+        "description": inputs["purpose"]["description"],
+        "required": False,
+        "default": "gate",
+        "type": "choice",
+        "options": list(DISPATCH_PURPOSES),
+    }
     assert inputs["sign"] == {
         "description": inputs["sign"]["description"],
         "required": False,
@@ -168,13 +191,184 @@ def test_the_plan_job_fetches_objects_only_and_checks_the_inputs_with_the_valida
     }
 
 
+def _writer(job: str) -> dict:
+    """The job's one step that writes a document with the validator's remote_validation CLI."""
+    steps = _workflow()["jobs"][job]["steps"]
+    (write,) = [s for s in steps if "bootstrap.remote_validation" in s.get("run", "")]
+    return write
+
+
 @reads_workflow
-def test_the_shard_verdict_carries_the_dispatched_backend_name():
-    shard = _workflow()["jobs"]["shard"]
-    write = next(s for s in shard["steps"] if "remote_validation" in s.get("run", ""))
+@pytest.mark.parametrize("job", ["shard", "collect"])
+def test_every_verdict_and_collect_document_names_the_dispatched_backend(job):
+    """bh-gbbdbz: the v1 documents name the routing entry, not the default ``gh-actions``."""
+    write = _writer(job)
     assert write["env"]["BACKEND"] == "${{ needs.plan.outputs.backend }}"
-    assert '--producer-backend "$BACKEND"' in write["run"]
+    assert '--backend "$BACKEND"' in write["run"]
+    if job == "shard":
+        assert '--producer-backend "$BACKEND"' in write["run"]
     assert "BH_PRODUCER_BACKEND" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+def _group(document: dict, inputs: dict) -> str:
+    """The run's concurrency group for ``inputs`` (the input defaults filled in, as GitHub does)."""
+    declared = document[True]["workflow_dispatch"]["inputs"]
+    values = {name: spec.get("default") for name, spec in declared.items()} | inputs
+    return re.sub(
+        r"\$\{\{\s*inputs\.([a-z]+)\s*\}\}",
+        lambda found: str(values[found.group(1)]),
+        document["concurrency"]["group"],
+    )
+
+
+@reads_workflow
+def test_a_gate_and_a_shadow_of_one_bead_never_share_a_concurrency_group():
+    """bh-gbbdbz: ``cancel-in-progress`` only supersedes a newer dispatch of the same bead,
+    entry and purpose; a gate run and a shadow of one bead, or one bead's gate runs on two
+    entries, are in different groups.  The client sends ``purpose`` only for a shadow."""
+    from beadhive.modules.work.application.remote_backend_gh import dispatch_inputs
+
+    document = _workflow()
+    assert document["concurrency"]["cancel-in-progress"] is True
+    ref = RunRef(
+        backend="gh-m",
+        repository="example/example",
+        ref=validate_ref_name("bh-x", "b" * 40),
+        head_sha="c" * 40,
+        commit="b" * 40,
+        tree="a" * 40,
+        bead="bh-x",
+    )
+    corr = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+    def sent(backend: str, purpose: str) -> str:
+        inputs = dispatch_inputs(ref, corr=corr, backend=backend, sign=False, purpose=purpose)
+        return _group(document, inputs)
+
+    gate, shadow = sent("gh-m", "gate"), sent("gh-m", "shadow")
+    assert gate != shadow
+    assert sent("gh-m", "gate") == gate  # a newer gate dispatch still supersedes the older
+    assert sent("gh-other", "gate") != gate  # another entry's gate run of the bead
+    assert "bh-x" in gate and "gh-m" in gate
+
+
+_JUNIT = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<testsuites><testsuite name="pytest" tests="1">'
+    '<testcase classname="planted" name="shard{index}"/>'
+    "</testsuite></testsuites>\n"
+)
+_RUN = {"GITHUB_REPOSITORY": "example/example", "GITHUB_RUN_ID": "77", "GITHUB_RUN_ATTEMPT": "1"}
+
+
+def _run_step(step: dict, env: dict, workspace: Path, job_env: dict | None = None) -> None:
+    """Run one ``run:`` block as the runner would (bash -e, from the workspace root) with the
+    step's own ``env:`` names, each set from ``env`` (every name must be given), plus what an
+    earlier step of the job exported (``job_env``, the ``$GITHUB_ENV`` lines)."""
+    assert set(step["env"]) == set(env), "the step's env: names changed"
+    shim = workspace.parent / "bin"
+    shim.mkdir(exist_ok=True)
+    python3 = shim / "python3"
+    python3.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    python3.chmod(0o755)
+    base = {
+        "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(workspace.parent),
+        "GITHUB_WORKSPACE": str(workspace),
+        "RUNNER_TEMP": str(workspace.parent / "runner"),
+        **_RUN,
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=workspace,
+        env=base | (job_env or {}) | env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+@pytest.mark.reads_repo(paths=[WORKFLOW_PATH, "src/beadhive/**"])  # the steps import src
+@pytest.mark.parametrize("backend", ["gh-fast", "gh-actions"])
+def test_a_non_default_entry_name_passes_the_identity_check_end_to_end(tmp_path, backend):
+    """bh-gbbdbz acceptance row 1: the shard and collect steps of the workflow, run as written
+    (the validator from ``tooling/src``, the candidate measured in ``candidate/``) for an entry
+    named ``backend``, write documents that pass the client's identity check and reconcile for
+    a run of that entry -- the checks the routed backend's fetch applies."""
+    workspace = tmp_path / "ws"
+    candidate = workspace / "candidate"
+    candidate.mkdir(parents=True)
+    (workspace / "tooling").mkdir()
+    (workspace / "tooling" / "src").symlink_to(ROOT / "src")
+    git = ["git", "-C", str(candidate), "-c", "user.name=planted", "-c", "user.email=p@example"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (candidate / "a.txt").write_text("a\n")
+    subprocess.run([*git, "add", "a.txt"], check=True)
+    subprocess.run([*git, "commit", "-q", "--no-gpg-sign", "-m", "feat: c"], check=True)
+
+    def rev(spec: str) -> str:
+        return subprocess.run(
+            [*git, "rev-parse", spec], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    commit, tree = rev("HEAD"), rev("HEAD^{tree}")
+    work = tmp_path / "runner" / "bh-validate"
+    work.mkdir(parents=True)
+    request = {
+        "schema": 1,
+        "tree": tree,
+        "commit": commit,
+        "bead": "bh-x",
+        "requester": "planted",
+        "keys": [{"key": "stateful", "shards": 2}],
+        "max_parallel": 3,
+    }
+    (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
+    for index in (1, 2):
+        reports = tmp_path / f"reports-{index}"
+        reports.mkdir()
+        (reports / "pytest-stateful.xml").write_text(_JUNIT.format(index=index))
+        shard_env = {
+            "KEY": "stateful",
+            "INDEX": str(index),
+            "COUNT": "2",
+            "BACKEND": backend,
+            "RC": "0",
+            "WALL": "1",
+            "JUNIT_EXPECTED": "true",
+        }
+        _run_step(_writer("shard"), shard_env, workspace, {"BH_TEST_REPORT_DIR": str(reports)})
+    collect_env = {
+        "KEY": "stateful",
+        "COUNT": "2",
+        "BACKEND": backend,
+        "COLLECT_OK": "true",
+        "DISJOINT": "true",
+        "SELECTED": "2",
+        "DESELECTED": "0",
+    }
+    _run_step(_writer("collect"), collect_env, workspace)
+
+    ref = RunRef(
+        backend=backend,
+        repository="example/example",
+        ref=validate_ref_name("bh-x", commit),
+        head_sha="c" * 40,
+        commit=commit,
+        tree=tree,
+        bead="bh-x",
+    ).with_run(77, 1)
+    verdicts = []
+    for path in sorted((work / "verdict").glob("verdict-stateful-*-of-2.json")):
+        body = json.loads(path.read_text(encoding="utf-8"))
+        assert verdict_identity_problem(ref, body) is None
+        verdicts.append(RemoteVerdict(shard=parse_artifact_name(path.stem), verdict=body))
+    assert len(verdicts) == 2
+    for path in (work / "verdict").glob("verdict-v2-*.json"):
+        assert json.loads(path.read_text(encoding="utf-8"))["producer"]["backend"] == backend
+    collect = json.loads((work / "collect" / "collect-stateful-of-2.json").read_text())
+    assert reconcile_shards(ref, KeyRequest("stateful", 2), collect, verdicts) == ()
 
 
 @reads_workflow
@@ -206,3 +400,14 @@ def test_the_setup_action_defaults_keep_the_single_checkout_lane_unchanged():
         "rust toolchains (the rust key only)",
     ):
         assert steps[name]["working-directory"] == "${{ inputs.candidate }}"
+
+
+@pytest.mark.reads_repo(paths=[".github/actions/validate-setup/action.yml"])
+def test_the_setup_action_disables_the_microsoft_apt_source_before_apt_get_update():
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    steps = action["runs"]["steps"]
+    fence = next(s for s in steps if str(s.get("name", "")).startswith("enable the fence"))
+    run = fence["run"]
+    removal = run.index("rm -f /etc/apt/sources.list.d/microsoft-prod.list")
+    assert removal < run.index("retry sudo apt-get update")
+    assert "retry sudo apt-get update" in run

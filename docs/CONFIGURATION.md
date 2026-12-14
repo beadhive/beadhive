@@ -1848,7 +1848,7 @@ Each `backends` entry:
 
 | Field | Default | Effect |
 |---|---|---|
-| `name` | required | `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Trust and verdict provenance are keyed by it. Name a `gh-actions` entry `gh-actions` (see the overview, known limit 1). |
+| `name` | required | `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Trust and verdict provenance are keyed by it. Name a `candidate-ref` entry `gh-actions` (see the overview, known limit 1); a `main-with-input` entry can have any name. |
 | `type` | required | `local` or `gh-actions`. |
 | `enabled` | `true` | Skip the entry without deleting it. |
 | `accepts.keys` | every key | Allow-list of attest key names; must exist in the hive's catalog; empty is refused. |
@@ -1859,7 +1859,8 @@ Each `backends` entry:
 | `workflow`, `workflow_name` (`gh-actions`) | `.github/workflows/validate.yml`, `validate` | A `main-with-input` entry at these defaults uses `validate-dispatch.yml` / `validate-dispatch`. |
 | `shards` (`gh-actions`) | `{}` | Shards per key on this entry, `1`..`32`; with `accepts.keys` set, a sharded key must be in it. |
 | `max_parallel` (`gh-actions`) | `17` | `1`..`20`; enabled entries on one owner sum to at most 20. |
-| `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/validate/`, `7` | As `work.validation_remote`. |
+| `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/validate/`, `7` | As `work.validation_remote`. Gate requests are pushed under `ref_prefix` and advisory shadows under `<ref_prefix>shadow/`; two enabled entries on one repository must not share either, or the table is refused. |
+| `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds`, `gh_timeout_seconds` (`gh-actions`) | `24`, `60`, `300`, `120` | As `work.validation_remote`: hours between the entry's automatic prune at a routed gate; seconds each git call, each git push or fetch, and each `gh` call may take. |
 | `runner_labels`, `timeout`, `token_ref` (`gh-actions`) | `[]`, `60m`, absent | Labels checked against the workflow's `runs-on`; run deadline; `fnox:<profile>/<KEY>`, never a literal secret. |
 
 Each `work.validation_trust.<entry name>` (global layer only; one per routing entry name, `type`

@@ -741,6 +741,9 @@ DISPATCH_RUN_NAME = "bh-validate {corr}"
 #: The run fields the dispatch lookup reads.
 DISPATCH_RUN_FIELDS = (*RUN_FIELDS, "displayTitle")
 _CORR = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+#: The phase-2 workflow's ``purpose`` input: what the request is for.  It only keys the run's
+#: concurrency group, so a gate run and an advisory shadow of one bead never cancel each other.
+DISPATCH_PURPOSES = ("gate", "shadow")
 
 
 @dataclass(frozen=True)
@@ -770,13 +773,18 @@ class DispatchedRun:
     found_by: str
 
 
-def dispatch_inputs(ref: RunRef, *, corr: str, backend: str, sign: bool) -> dict[str, str]:
+def dispatch_inputs(
+    ref: RunRef, *, corr: str, backend: str, sign: bool, purpose: str = "gate"
+) -> dict[str, str]:
     """The ``workflow_dispatch`` inputs for ``ref``'s pushed wrapper; refuses malformed values.
 
     ``sha`` is the candidate C, ``wrapper`` the pushed W, ``bead`` the request's, ``corr`` the
     caller's correlation id (a lowercase UUID, from the route ledger), ``backend`` the routing
-    entry's NAME (the signer echoes it as ``producer.backend``) and ``sign`` whether the run
-    signs (only when the trust entry is ``shadow`` or ``accept``, trust ADR section 8).
+    entry's NAME (every verdict and collect document names it, and the signer echoes it as
+    ``producer.backend``) and ``sign`` whether the run signs (only when the trust entry is
+    ``shadow`` or ``accept``, trust ADR section 8).  ``purpose`` (one of
+    :data:`DISPATCH_PURPOSES`) is sent only for a ``shadow``: the workflow's input defaults to
+    ``gate``, so a gate dispatch is unchanged and still runs on a workflow without the input.
     """
     if not isinstance(corr, str) or _CORR.fullmatch(corr) is None:
         raise ValueError(f"dispatch corr must be a lowercase UUID: {corr!r}")
@@ -784,7 +792,9 @@ def dispatch_inputs(ref: RunRef, *, corr: str, backend: str, sign: bool) -> dict
         raise ValueError(f"dispatch backend must be a routing entry name: {backend!r}")
     if type(sign) is not bool:
         raise ValueError("dispatch sign must be a bool")
-    return {
+    if purpose not in DISPATCH_PURPOSES:
+        raise ValueError(f"dispatch purpose must be one of {list(DISPATCH_PURPOSES)}: {purpose!r}")
+    inputs = {
         "sha": ref.commit,
         "wrapper": ref.head_sha,
         "bead": ref.bead,
@@ -792,6 +802,9 @@ def dispatch_inputs(ref: RunRef, *, corr: str, backend: str, sign: bool) -> dict
         "backend": backend,
         "sign": "true" if sign else "false",
     }
+    if purpose != "gate":
+        inputs["purpose"] = purpose
+    return inputs
 
 
 def _printed_run_id(text: str, repository: str) -> int | None:
@@ -912,6 +925,7 @@ def dispatch_main_with_input(
     corr: str,
     backend: str,
     sign: bool = False,
+    purpose: str = "gate",
     branch: str = "main",
     gh: GhRunner = run_gh,
     workflow: str = DISPATCH_WORKFLOW,
@@ -922,7 +936,8 @@ def dispatch_main_with_input(
     """Dispatch the phase-2 workflow on ``branch`` for ``ref``'s pushed wrapper; find its run.
 
     ``ref`` is what ``submit`` returned (W pushed, no run yet).  ``gh workflow run <workflow>
-    --ref <branch> -f sha=C -f wrapper=W -f bead -f corr -f backend -f sign``, then the run id
+    --ref <branch> -f sha=C -f wrapper=W -f bead -f corr -f backend -f sign`` (and ``-f
+    purpose=shadow`` for an advisory shadow, :func:`dispatch_inputs`), then the run id
     from the URL gh printed, else :func:`find_dispatched_run` by the run name, polled up to
     ``lookup.attempts`` times with ``sleep`` (injected) between.  The run found is read back
     (``gh run view``) and must be the dispatch workflow's ``workflow_dispatch`` run on
@@ -932,7 +947,7 @@ def dispatch_main_with_input(
     if not isinstance(ref, RunRef) or ref.run_id is not None:
         raise RemoteBackendError("dispatch takes a submitted RunRef whose run is not found yet")
     try:
-        inputs = dispatch_inputs(ref, corr=corr, backend=backend, sign=sign)
+        inputs = dispatch_inputs(ref, corr=corr, backend=backend, sign=sign, purpose=purpose)
     except ValueError as exc:
         raise RemoteBackendError(str(exc)) from None
     args = ["workflow", "run", Path(workflow).name, "-R", ref.repository, "--ref", branch]
