@@ -27,14 +27,12 @@
 //!   them, and a value Python would lower-case differently delegates (bh-8snmro).
 //!   Disabled delegates: the refusal names the switch in the payload's wording, which
 //!   only a literal could reproduce here.
-//! - **Hive routing** (`route.targets`): only the current-directory mode is native. The
-//!   root routing options (`--all`/`-a`, `--hive`) are root options, which the recogniser
-//!   never accepts ([`crate::native::argv`]), so a routed invocation delegates. The
-//!   routed payload loads the effective config, prints a `=== <hive> ===` frame per
-//!   target and then invalidates the metadata cache with a background reload thread whose
-//!   writes race process exit; that last effect cannot be reproduced exactly, so routing
-//!   stays Python's. (`bh bd list --all` is bd's own `list --all`, not routing: it is
-//!   native.)
+//! - **Hive routing** (`route.targets`): without a root routing option, the current
+//!   directory, below. `bh --hive <hive> bd ...` and `bh -a bd ...` (the recogniser reads
+//!   one routing option in front of `bd`, [`crate::native::argv::routing`]) are the
+//!   routed passthrough, [`route`]: a frame per hive, bd in each checkout, a summary, and
+//!   the payload's metadata-cache invalidation. (`bh bd list --all` is bd's own `list
+//!   --all`, not routing; `-r` is bd's `--reverse`, never a hive.)
 //! - **The guards** (`route.reject_inline_flags`, `guard.guard_bd`,
 //!   `guard.bd_write_refusal`, `bd.wisp_cleanup_refusal`,
 //!   `engine._replica_ident_refusal`): for an allow-listed read each one returns without
@@ -99,7 +97,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::native::argv::Invocation;
+use crate::native::argv::{Invocation, Routing};
 use crate::native::config::{self, HostConfig};
 use crate::native::{Context, Env, Finished, Handled};
 use crate::process::Outcome;
@@ -295,8 +293,13 @@ const READ_VERBS: [(&str, &[&str]); 4] = [
     ("show", SHOW_FLAGS),
 ];
 
+mod route;
+
 /// Runs `bh bd <read verb> ...` natively, or delegates.
 pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
+    if invocation.routing != Routing::Cwd {
+        return route::handle(&invocation.routing, &invocation.extras, ctx);
+    }
     match prepare(&invocation.extras, ctx) {
         Ok(()) => run(&invocation.extras, ctx),
         Err(reason) => Handled::Delegate(reason),
@@ -307,6 +310,16 @@ pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
 /// allow-list, startup, the setup gate, the passthrough switch, the child's environment
 /// the forward marker and the descriptors bd would inherit.
 fn prepare(args: &[String], ctx: &Context) -> Result<(), &'static str> {
+    prelude(args, ctx)?;
+    workspace_given(&ctx.env)?;
+    forward_marker_absent(&ctx.cwd)?;
+    no_inherited_descriptors()
+}
+
+/// What every `bh bd` read checks first, routed or not: the platform, the verb
+/// allow-list, startup, the setup gate, the passthrough switch and the telemetry overlay
+/// startup would load from the working directory. The host config, when it passes.
+fn prelude(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
     if !cfg!(target_os = "linux") {
         return Err("the inherited descriptors can only be listed on Linux");
     }
@@ -316,10 +329,8 @@ fn prepare(args: &[String], ctx: &Context) -> Result<(), &'static str> {
     if !passthrough_enabled(&ctx.env, &host)? {
         return Err("the bd passthrough is disabled (the payload's refusal is its own text)");
     }
-    workspace_given(&ctx.env)?;
     no_telemetry_overlay(&ctx.cwd)?;
-    forward_marker_absent(&ctx.cwd)?;
-    no_inherited_descriptors()
+    Ok(host)
 }
 
 /// The allow-listed verb `args` (the words after `bh bd`) reads with, when it is a read
@@ -585,7 +596,7 @@ trait Started {
 }
 
 /// How this process ends once bd is reaped.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Exit {
     /// Exit with this status.
     Code(u8),
@@ -633,32 +644,51 @@ fn exit_status(outcome: Outcome) -> u8 {
 /// Starts bd and answers with its exit status. Once bd has started the answer is final:
 /// nothing past this point may delegate, or bd would run twice.
 fn run(args: &[String], ctx: &Context) -> Handled {
-    match spawned::Spawned::start(args, &ctx.cwd) {
-        Ok(mut child) => {
-            let code = match bounded(&mut child, BD_TIMEOUT) {
-                Exit::Code(code) => code,
-                Exit::Die(signal) => {
-                    spawned::die_of(signal);
-                    // Only if dying failed: the shell's `128 + signal`.
-                    u8::try_from(signal.saturating_add(128) & 0xff).unwrap_or(WAIT_FAILED)
-                }
-            };
-            Handled::Done(Finished {
-                code,
-                ..Finished::default()
-            })
+    let mut session = match spawned::Session::start() {
+        Ok(session) => session,
+        Err(reason) => return Handled::Delegate(reason),
+    };
+    let exit = match session.spawn(args, &ctx.cwd) {
+        Ok(mut bd) => {
+            let exit = bounded(&mut bd, BD_TIMEOUT);
+            bd.finish();
+            exit
         }
-        Err(reason) => Handled::Delegate(reason),
+        Err(not_started) => {
+            session.release();
+            return Handled::Delegate(match not_started {
+                spawned::NotStarted::NotFound => {
+                    "bd could not be started (the payload reports that itself)"
+                }
+                spawned::NotStarted::Other(reason) => reason,
+            });
+        }
+    };
+    Handled::Done(Finished {
+        code: exit_code(exit),
+        ..Finished::default()
+    })
+}
+
+/// The exit status for `exit`, dying of its signal first when it names one.
+fn exit_code(exit: Exit) -> u8 {
+    match exit {
+        Exit::Code(code) => code,
+        Exit::Die(signal) => {
+            spawned::die_of(signal);
+            // Only if dying failed: the shell's `128 + signal`.
+            u8::try_from(signal.saturating_add(128) & 0xff).unwrap_or(WAIT_FAILED)
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
-mod spawned {
+pub(super) mod spawned {
     use std::path::Path;
     use std::process::{Child, Command};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::thread::{self, JoinHandle};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use std::{fs, io};
 
     use rustix::io::Errno;
@@ -673,23 +703,46 @@ mod spawned {
 
     /// What the helper threads report.
     enum Event {
-        /// bd has ended; it is still waitable (not reaped).
-        Exited,
+        /// The bd with this pid has ended; it is still waitable (not reaped).
+        Exited(u32),
         /// This process caught the signal with this number.
         Signal(i32),
     }
 
-    /// A bd running in the foreground. Only [`Spawned::child`] reaps it, so its pid
-    /// cannot be reused before a kill: the waiting thread only watches (`WNOWAIT`).
-    pub(super) struct Spawned {
-        child: Child,
+    /// The interrupts, caught for the life of the passthrough: one bd in the current
+    /// directory, or one per routed hive (a signal between two of them is held until the
+    /// fan-out asks, [`Session::pending`]).
+    pub(super) struct Session {
+        catcher: Handle,
+        catching: Option<JoinHandle<()>>,
+        send: Sender<Event>,
         events: Receiver<Event>,
+        /// Signals drained while clearing a finished bd's events.
+        held: Vec<i32>,
     }
 
-    impl Spawned {
-        /// Starts `bd <args>` in `cwd` with this process's stdio and environment, with
-        /// the interrupts caught first. Every failure here is before bd exists.
-        pub(super) fn start(args: &[String], cwd: &Path) -> Result<Self, &'static str> {
+    /// Why a bd did not start; bd does not exist in either case.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum NotStarted {
+        /// No `bd` on `PATH`, or no such working directory: the payload's
+        /// `FileNotFoundError`, which its `run.run` turns into exit 127.
+        NotFound,
+        /// Anything else.
+        Other(&'static str),
+    }
+
+    /// A bd running in the foreground. Only [`Bd::child`] reaps it, so its pid cannot be
+    /// reused before a kill: the waiting thread only watches (`WNOWAIT`).
+    pub(super) struct Bd<'s> {
+        session: &'s mut Session,
+        child: Child,
+        pid: u32,
+        watcher: Option<JoinHandle<()>>,
+    }
+
+    impl Session {
+        /// Catches the interrupts. Every failure here is before bd exists.
+        pub(super) fn start() -> Result<Self, &'static str> {
             let caught = not_ignored()?;
             let mut signals =
                 Signals::new(caught).map_err(|_| "the interrupt signals cannot be caught")?;
@@ -706,64 +759,101 @@ mod spawned {
                     }
                 })
                 .map_err(|_| "no thread to catch the interrupt signals on")?;
+            Ok(Self {
+                catcher,
+                catching: Some(catching),
+                send,
+                events,
+                held: Vec::new(),
+            })
+        }
+
+        /// Starts `bd <args>` in `cwd` with this process's stdio and environment.
+        pub(super) fn spawn(&mut self, args: &[String], cwd: &Path) -> Result<Bd<'_>, NotStarted> {
             let (give, take) = mpsc::channel::<Pid>();
-            let on_exit = send.clone();
-            let waiting = thread::Builder::new()
+            let on_exit = self.send.clone();
+            let watcher = thread::Builder::new()
                 .name("bh-bd-wait".into())
-                .spawn(move || watch(&take, &on_exit));
-            if waiting.is_err() {
-                return Err(release(
-                    &catcher,
-                    catching,
-                    &events,
-                    "no thread to wait for bd on",
-                ));
-            }
-            let Ok(mut child) = Command::new("bd").args(args).current_dir(cwd).spawn() else {
-                return Err(release(
-                    &catcher,
-                    catching,
-                    &events,
-                    "bd could not be started (the payload reports that itself)",
-                ));
+                .spawn(move || watch(&take, &on_exit))
+                .map_err(|_| NotStarted::Other("no thread to wait for bd on"))?;
+            let mut child = match Command::new("bd").args(args).current_dir(cwd).spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    // `give` goes with this frame, so the watcher ends without a pid.
+                    drop(give);
+                    let _ = watcher.join();
+                    return Err(if error.kind() == io::ErrorKind::NotFound {
+                        NotStarted::NotFound
+                    } else {
+                        NotStarted::Other(
+                            "bd could not be started (the payload reports that itself)",
+                        )
+                    });
+                }
             };
-            let watched = i32::try_from(child.id())
+            let pid = child.id();
+            let handed = i32::try_from(pid)
                 .ok()
                 .and_then(Pid::from_raw)
-                .is_some_and(|pid| give.send(pid).is_ok());
-            if !watched {
+                .is_some_and(|raw| give.send(raw).is_ok());
+            if !handed {
                 // No watcher: wait here, unbounded, rather than run bd twice.
                 let _ = child.wait();
-                let _ = send.send(Event::Exited);
+                let _ = self.send.send(Event::Exited(pid));
             }
-            Ok(Self { child, events })
+            Ok(Bd {
+                session: self,
+                child,
+                pid,
+                watcher: Some(watcher),
+            })
+        }
+
+        /// The first signal caught while no bd was being waited for, if any.
+        pub(super) fn pending(&mut self) -> Option<i32> {
+            for event in self.events.try_iter() {
+                if let Event::Signal(signal) = event {
+                    self.held.push(signal);
+                }
+            }
+            (!self.held.is_empty()).then(|| self.held.remove(0))
+        }
+
+        /// Undoes the catching after a failed start, so the payload answers as if nothing
+        /// had been caught: a signal that already arrived gets its default action now.
+        pub(super) fn release(mut self) {
+            self.catcher.close();
+            if let Some(catching) = self.catching.take() {
+                let _ = catching.join();
+            }
+            if let Some(signal) = self.pending() {
+                die_of(signal);
+            }
         }
     }
 
-    /// The waiting thread: reports once bd has ended, leaving it for [`Spawned`] to reap.
+    impl Bd<'_> {
+        /// Lets the waiting thread end (bd is reaped by now, so it does at once) and
+        /// keeps any signal its events held, so no report of this bd reaches the
+        /// next one.
+        pub(super) fn finish(mut self) {
+            if let Some(watcher) = self.watcher.take() {
+                let _ = watcher.join();
+            }
+            for event in self.session.events.try_iter() {
+                if let Event::Signal(signal) = event {
+                    self.session.held.push(signal);
+                }
+            }
+        }
+    }
+
+    /// The waiting thread: reports once bd has ended, leaving it for [`Bd`] to reap.
     fn watch(take: &Receiver<Pid>, on_exit: &Sender<Event>) {
         let Ok(pid) = take.recv() else { return };
         let until_ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
         while matches!(waitid(WaitId::Pid(pid), until_ended), Err(Errno::INTR)) {}
-        let _ = on_exit.send(Event::Exited);
-    }
-
-    /// Undoes the catching after a failed start, so the payload answers as if nothing had
-    /// been caught: a signal that already arrived gets its default action now.
-    fn release(
-        catcher: &Handle,
-        catching: JoinHandle<()>,
-        events: &Receiver<Event>,
-        reason: &'static str,
-    ) -> &'static str {
-        catcher.close();
-        let _ = catching.join();
-        for event in events.try_iter() {
-            if let Event::Signal(signal) = event {
-                die_of(signal);
-            }
-        }
-        reason
+        let _ = on_exit.send(Event::Exited(pid.as_raw_nonzero().get().unsigned_abs()));
     }
 
     /// The caught signals this process does not ignore. One ignored on entry stays
@@ -784,16 +874,26 @@ mod spawned {
         let _ = signal_hook::low_level::emulate_default_handler(signal);
     }
 
-    impl Started for Spawned {
+    impl Started for Bd<'_> {
         fn wait_within(&mut self, limit: Duration) -> io::Result<Waited> {
-            match self.events.recv_timeout(limit) {
-                Ok(Event::Exited) => self
-                    .child
-                    .wait()
-                    .map(|status| Waited::Ended(super::outcome(status))),
-                Ok(Event::Signal(signal)) => Ok(Waited::Signal(signal)),
-                Err(RecvTimeoutError::Timeout) => Ok(Waited::Running),
-                Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::BrokenPipe.into()),
+            let deadline = Instant::now().checked_add(limit);
+            loop {
+                let left = deadline.map_or(limit, |d| d.saturating_duration_since(Instant::now()));
+                match self.session.events.recv_timeout(left) {
+                    Ok(Event::Exited(pid)) if pid == self.pid => {
+                        return self
+                            .child
+                            .wait()
+                            .map(|status| Waited::Ended(super::outcome(status)));
+                    }
+                    // An earlier bd's report: it is reaped already.
+                    Ok(Event::Exited(_)) => {}
+                    Ok(Event::Signal(signal)) => return Ok(Waited::Signal(signal)),
+                    Err(RecvTimeoutError::Timeout) => return Ok(Waited::Running),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Err(io::ErrorKind::BrokenPipe.into())
+                    }
+                }
             }
         }
 
@@ -806,21 +906,51 @@ mod spawned {
 }
 
 #[cfg(not(target_os = "linux"))]
-mod spawned {
+pub(super) mod spawned {
     use std::path::Path;
 
     /// Never built: [`super::prepare`] delegates off Linux.
-    pub(super) enum Spawned {}
+    pub(super) enum Session {}
 
-    impl Spawned {
-        pub(super) fn start(_args: &[String], _cwd: &Path) -> Result<Self, &'static str> {
+    /// Never built.
+    pub(super) enum Bd {}
+
+    /// Why a bd did not start.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum NotStarted {
+        /// Never built.
+        NotFound,
+        /// Never built.
+        Other(&'static str),
+    }
+
+    impl Session {
+        pub(super) fn start() -> Result<Self, &'static str> {
             Err("the inherited descriptors can only be listed on Linux")
+        }
+
+        pub(super) fn spawn(&mut self, _args: &[String], _cwd: &Path) -> Result<Bd, NotStarted> {
+            match *self {}
+        }
+
+        pub(super) fn pending(&mut self) -> Option<i32> {
+            match *self {}
+        }
+
+        pub(super) fn release(self) {
+            match self {}
+        }
+    }
+
+    impl Bd {
+        pub(super) fn finish(self) {
+            match self {}
         }
     }
 
     pub(super) fn die_of(_signal: i32) {}
 
-    impl super::Started for Spawned {
+    impl super::Started for Bd {
         fn wait_within(&mut self, _limit: std::time::Duration) -> std::io::Result<super::Waited> {
             match *self {}
         }
@@ -1321,13 +1451,16 @@ mod tests {
             handle(&invocation(&["bd", "show", "fx-aaa"]), &ctx(&[])),
             Handled::Delegate(_)
         ));
-        // A root routing option is never recognised: routing delegates.
+        // Routed the same way: decided before the config is read.
         for routed in [
-            &["--hive", "fx", "bd", "show", "x"][..],
-            &["-a", "bd", "list"],
-            &["--all", "bd", "list"],
+            &["--hive", "fx", "bd", "update", "x"][..],
+            &["-a", "bd", "list", "--bogus"],
+            &["--all", "bd"],
         ] {
-            assert!(argv::recognise_with(&words(routed), |_| true).is_err());
+            assert!(
+                matches!(handle(&invocation(routed), &ctx(&[])), Handled::Delegate(_)),
+                "{routed:?}"
+            );
         }
     }
 }
