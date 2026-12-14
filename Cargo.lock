@@ -92,8 +92,10 @@ dependencies = [
  "progenitor-client",
  "regress",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "tokio",
 ]

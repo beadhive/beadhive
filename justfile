@@ -1079,6 +1079,14 @@ test-bd-next suite="all" scope="core" workers="4" against="test":
     if [ {{quote(suite)}} != all ]; then args+=(--suite {{quote(suite)}}); fi
     uv run --no-sync python scripts/test_bd_next.py "${args[@]}"
 
+# OPT-IN, never a gate (bh-gqvpkq): the Rust session layer's real-service tests
+# (crates/bd-api-v0-client/tests/real_service.rs) through the same lane: built on the host, run
+# inside the fence against one fresh store and its two `bd serve`. against=production is the
+# control run on the pinned bd.
+# run the Rust session's real-bd tests against the pinned bd test binary on a fresh store
+test-bd-next-rust against="test":
+    uv run --no-sync python scripts/test_bd_next.py --install --rust-only --workers 1 --against {{quote(against)}}
+
 # NIGHTLY/CANARY: the full fake-against-Dolt hypothesis budget the gate skips (hq-storage-check runs
 # fake-vs-fake plus a 5-example Dolt smoke). Default profile `gate` = 25 x 20, derandomized, no
 # shrinking; pass profile=nightly for the shrinking run capped at 100 examples (bh-xxkf7.3).

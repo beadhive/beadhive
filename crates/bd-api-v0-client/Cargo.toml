@@ -29,6 +29,15 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
+# `kill(pid, 0)` for the endpoint record's liveness check (src/discovery.rs): this crate forbids
+# `unsafe`, and the anti-cheat gate allows spawning only `bd` and `git`, so not `ps`. Already in
+# the lockfile through crates/beadhive (same version and features).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
+
 [dev-dependencies]
 # tests/client.rs drives the generated client against a one-shot loopback HTTP responder.
-tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
+# `test-util` pauses the clock, so the session's timeout mapping is tested with no wall-clock wait.
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "test-util"] }
+# tests/defaulted_inputs.rs reads the pinned spec (the generator's YAML reader, same pin).
+serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize"] }
