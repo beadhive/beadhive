@@ -10,6 +10,9 @@ from. This check keeps the other two declarations of the same pins honest:
 * a manifest tool with ``flake = "beads" | "dolt"`` must match flake.nix's release version AND the
   SRI hash of each linux asset, decoded to hex, for every platform the manifest lists;
 * every digest is well formed and every url names the pinned version;
+* a tool that installs a name another tool also installs (the bd 1.4.0 TEST binary beside the
+  pinned bd, bh-2jtgy2) carries ``own_prefix``, so it lands in its own directory and never
+  shadows the pin on PATH; at most one tool per installed name may go without it;
 * no Pants entry (scie-pants / pants) in the manifest. (.mise.toml's own Pants pin is removed by
   the Pants-removal work, not policed here.)
 
@@ -56,6 +59,38 @@ def flake_pins(flake_text: str) -> dict[str, dict]:
     return pins
 
 
+def installed_names(name: str, tool: dict) -> set[str]:
+    """The file names ``tool`` puts in its install directory (any platform)."""
+    names: set[str] = set()
+    for entry in tool.get("platforms", {}).values():
+        names.update(Path(member).name for member in entry.get("extract", []))
+        if entry.get("install_as"):
+            names.add(entry["install_as"])
+    if tool.get("kind") in ("npm", "git-source"):
+        names.add(name)
+    return names
+
+
+def collision_errors(tools: dict) -> list[str]:
+    """A name installed by two tools must not reach PATH twice: all but one carry own_prefix."""
+    errors: list[str] = []
+    owners: dict[str, list[str]] = {}
+    for name, tool in tools.items():
+        own = tool.get("own_prefix")
+        if own is not None and (not isinstance(own, str) or "/" in own or own in ("", ".", "..")):
+            errors.append(f"{name}: own_prefix must be one plain directory name, got {own!r}")
+        for installed in installed_names(name, tool):
+            owners.setdefault(installed, []).append(name)
+    for installed, names in sorted(owners.items()):
+        on_path = [n for n in names if not tools[n].get("own_prefix")]
+        if len(names) > 1 and len(on_path) > 1:
+            errors.append(
+                f"{installed!r} is installed by {', '.join(on_path)}: all but one need own_prefix "
+                "so a test binary never shadows the pinned one on PATH"
+            )
+    return errors
+
+
 def drift_errors(manifest: dict, mise: dict, flake_text: str) -> list[str]:
     errors: list[str] = []
     tools = manifest.get("tools", {})
@@ -65,6 +100,7 @@ def drift_errors(manifest: dict, mise: dict, flake_text: str) -> list[str]:
     for key in list(tools) + list(manifest.get("notes", {})):
         if "pants" in key.lower():
             errors.append(f"{key}: Pants has no place in the toolchain manifest")
+    errors.extend(collision_errors(tools))
 
     for name, tool in tools.items():
         version = tool.get("version", "")

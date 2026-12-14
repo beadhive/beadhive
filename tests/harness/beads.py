@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 from pathlib import Path
 
 import pytest
 
 from beadhive.run import run
+from harness.bd_binary import bd_executable
 from harness.dolt_root import process_dolt_root
 
-skip_if_no_bd = pytest.mark.skipif(shutil.which("bd") is None, reason="bd not installed")
+# BH_TEST_BD (the bd test lane, harness.bd_binary) counts as installed; else bd on PATH.
+skip_if_no_bd = pytest.mark.skipif(bd_executable() is None, reason="bd not installed")
 
 
 # Dolt ops route through a shared dolt sql-server; cap them so a contended/wedged server
