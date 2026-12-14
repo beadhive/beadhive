@@ -147,9 +147,18 @@ local case falls out for free.
   `open` runs the frame-ref merge (no `--strategy`; `metadata.clone_id` stays the writer's; an
   id collision is held, never resolved by taking a side; a conflicting ref blocks nothing).
   `hive.sync.auto_commit: batch` maps onto bd's `dolt.auto-commit` so local writes coalesce
-  until the next flush. `submit` and `finish` still push synchronously (condition 18);
-  `close` may join them through `hive.sync.durable_verbs`, and `bh work close --await-sync`
-  asks the daemon for a flush and waits for the push that started after the close. Every
+  until the next flush. **Durability contract** (amended 2026-12-14, DECISION `bh-8v5mxc`): a
+  durable verb (`hive.sync.durable_verbs`: `submit` and `finish`, and `close` if added) returns
+  once its state is committed locally, its work backup is pushed (condition 18's ordering,
+  unchanged), and a flush is requested; the state is published when the pusher's next push
+  lands. `submit` and `finish` request an immediate flush, the pusher's interval defaults to
+  10 minutes (configurable), and release and push-main always flush first. Residual risk,
+  accepted: losing the frame's disk before a flush loses those commits; claims rewind and the
+  work is resumable from its backup. The single pusher that carries this contract
+  (`bh-kptl2v`) is opt-in and off by default; until it is on, `submit` and `finish` keep
+  today's best-effort push (inline, or `submit`'s detached child under
+  `work.state_push: background`). `bh work close --await-sync` asks the daemon for a flush and
+  waits for the push that started after the close. Every
   background push and pull records a typed outcome in `$BH_HOME/state/hive-sync.json`;
   `bh doctor` (write policy section) shows pending commits, the last push, the last error and
   the next retry per hive.
