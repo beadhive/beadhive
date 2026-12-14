@@ -2095,6 +2095,9 @@ def _run_sync_remotes(
         push=do_push,
         remote=remote or "",
         force=force,
+        # An explicit --push is an explicit flush (bh-kptl2v): a hive whose hive.sync loop is its
+        # single pusher waits for that push; the default pull-then-push only requests one.
+        pusher=sync_remote.PUSHER_AWAIT if push else sync_remote.PUSHER_REQUEST,
     )
     if do_pull and not dry_run:
         _backfill_after_sync(plan)
@@ -2219,6 +2222,34 @@ def sync_peers_cmd(
 
 
 hive_app.add_typer(sync_app, name="sync", rich_help_panel=HIVE_PANEL)
+
+
+@hive_app.command(
+    "flush",
+    help="ask the hive.sync single pusher (hive.sync.single_pusher) to push this hive's bead "
+    "state now; --wait blocks until that push lands and exits 1 when it fails or times out. "
+    "With the key off the hive's verbs push inline and there is nothing to flush.",
+)
+def hive_flush(
+    hive_id: str = typer.Argument("", help="hive to flush (default: the hive owning cwd)"),
+    wait: bool = typer.Option(
+        False, "--wait", help="block until the pusher's push of it lands (or fails)"
+    ),
+    timeout: int = typer.Option(
+        1800, "--timeout", min=1, help="seconds --wait waits before exiting 1"
+    ),
+):
+    from . import state_pusher
+
+    try:
+        cfg = config.load()
+    except FileNotFoundError:
+        # No bh config: no hive can have hive.sync.single_pusher on, so nothing waits for a
+        # pusher (`just push` / `just release` call this before git connects).
+        cfg = {}
+    code = state_pusher.flush_cmd(cfg, hive_id, wait=wait, timeout_s=float(timeout))
+    if code:
+        raise typer.Exit(code)
 
 
 def _run_hive_remote(
@@ -4295,6 +4326,15 @@ def _failure_detail(exc: BaseException) -> str:
     return detail
 
 
+def _host_layer_or_empty():
+    """This host's own document (host.yaml) for the routing off switch; ``{}`` when unreadable
+    (a host.yaml problem is reported by the load above, not here)."""
+    try:
+        return config.load_host() or {}
+    except Exception:  # noqa: BLE001 - no readable host layer: no host off switch
+        return {}
+
+
 def _run_config_validate(fix: bool) -> None:
     from . import config_validate as cv
 
@@ -4307,7 +4347,11 @@ def _run_config_validate(fix: bool) -> None:
             raise typer.Exit(1)
         return
 
-    problems = cv.validate_config(cfg) + cv.plugin_settings_problems(cfg)
+    problems = (
+        cv.validate_config(cfg)
+        + cv.plugin_settings_problems(cfg)
+        + cv.validation_routing_problems(cfg, host=_host_layer_or_empty())
+    )
     if rejection is not None:
         problems.append(config._problem("error", rejection))
     if not problems:

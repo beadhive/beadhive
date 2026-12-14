@@ -20,9 +20,10 @@ pub(crate) struct Env {
 
 /// `BH_*` variables a native port may run with: the shim's own (the payload never reads
 /// them, or consumes them at startup), the path overrides the native config loader
-/// implements itself, and variables shown not to change the output or the effects of a
-/// read-only command. Anything else named `BH_*` delegates.
-const ALLOWED_BH_VARS: [&str; 15] = [
+/// implements itself, variables shown not to change the output or the effects of a
+/// read-only command, and variables every port they reach implements itself or delegates
+/// on. Anything else named `BH_*` delegates.
+const ALLOWED_BH_VARS: [&str; 18] = [
     // The shim's own (src/lib.rs, src/guard.rs, src/process.rs, src/uv.rs).
     "BH_NATIVE",
     // The fallback counter's opt-in (src/native/counter.rs): read by the shim only.
@@ -46,6 +47,21 @@ const ALLOWED_BH_VARS: [&str; 15] = [
     "BH_SKIP_SETUP_CHECK",
     // The test fence's marker; the payload never reads it.
     "BH_HERMETIC_FENCE",
+    // Pass-through, not delegate (bh-8snmro): seats export these, and delegating on them
+    // made every native verb Python's on those seats. Where the payload reads each one:
+    //
+    // - `BH_DEV`, the seat identity (`identity._env_actor`, `config_store`'s
+    //   `guard_hq_registry_controller`). No native read resolves an actor: the `bh bd`
+    //   passthrough's `guard_bd` judges only `github push/sync`, never a read verb, and bd and git
+    //   inherit the variable on both sides alike. A host-config write refuses a controller seat
+    //   (`ctrl/`), so `config set/unset` delegate on one (`ops::config_write`).
+    // - `BH_BD_PASS_ENABLED` and `BH_DEBUG`, the passthrough switch's overrides
+    //   (`config._pass_enabled`): the `bh bd` port implements that precedence (`ops::bd`).
+    //   `BH_DEBUG`'s other readers (the plan gate, the wisp-cleanup guard, the `bh git` switch)
+    //   sit on paths no native verb takes.
+    "BH_DEV",
+    "BH_BD_PASS_ENABLED",
+    "BH_DEBUG",
 ];
 
 impl Env {
@@ -165,10 +181,20 @@ mod tests {
             ("BH_HOME", "/h/b"),
             ("BH_NATIVE", ""),
             ("GIT_WORKSPACE", "/w"),
+            ("BH_DEV", "dev/x"),
+            ("BH_BD_PASS_ENABLED", "1"),
+            ("BH_DEBUG", "1"),
         ]);
         assert_eq!(ok.startup_doubt(), None);
         for (name, value) in [
-            ("BH_DEBUG", "1"),
+            ("bh_debug", "1"),
+            ("Bh_Dev", "dev/x"),
+            ("bh_bd_pass_enabled", "1"),
+            ("WS_DEV", "dev/x"),
+            ("WS_DEBUG", "1"),
+            ("WS_BD_PASS_ENABLED", "1"),
+            ("BH_CREW", "dev/x"),
+            ("BH_GIT_PASS_ENABLED", "0"),
             ("bh_home", "/x"),
             ("Bh_Config", "/x"),
             ("WS_HOME", "/x"),

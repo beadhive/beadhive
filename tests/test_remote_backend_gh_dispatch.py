@@ -1,0 +1,316 @@
+"""The phase-2 ``main-with-input`` dispatch client of the gh-actions backend (bh-rvl3a7).
+
+No network: a scripted fake ``gh`` drives the dispatch and both lookups, and the run lookup is
+replayed against a recorded transcript of a real ``workflow_dispatch`` run
+(``tests/fixtures/remote_backend_gh/dispatch-49051879321``).  Tokens are planted dummies only.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import pytest
+import yaml
+
+from beadhive.modules.work.application import remote_backend_gh as ghb
+from beadhive.modules.work.contracts.remote_backend import RemoteBackendError, RunRef
+from beadhive.modules.work.domain.remote_validation import validate_ref_name
+
+ROOT = Path(__file__).resolve().parents[1]
+TRANSCRIPT = ROOT / "tests" / "fixtures" / "remote_backend_gh" / "dispatch-49051879321"
+REPOSITORY = "example/example"
+CANDIDATE = "c" * 40
+WRAPPER = "d" * 40
+MAIN_SHA = "a" * 40
+CORR = "0f6b6c1e-3c1d-4c43-9a43-1b1d0c7e5a10"
+TITLE = f"bh-validate {CORR}"
+TOKEN = "ghp_DUMMYTOKENDUMMYTOKEN0123456789"  # planted, never real
+RUN_ID = 4242
+
+
+def _ref() -> RunRef:
+    return RunRef(
+        backend="gh-actions",
+        repository=REPOSITORY,
+        ref=validate_ref_name("bh-x", CANDIDATE),
+        head_sha=WRAPPER,
+        commit=CANDIDATE,
+        tree="e" * 40,
+        bead="bh-x",
+    )
+
+
+def _run(**changes) -> dict:
+    run = {
+        "databaseId": RUN_ID,
+        "workflowName": ghb.DISPATCH_WORKFLOW_NAME,
+        "status": "queued",
+        "conclusion": "",
+        "attempt": 1,
+        "headSha": MAIN_SHA,
+        "headBranch": "main",
+        "event": "workflow_dispatch",
+        "displayTitle": TITLE,
+    }
+    run.update(changes)
+    return run
+
+
+class FakeGh:
+    """Answers ``workflow run``, ``run list`` and ``run view`` from scripted results."""
+
+    def __init__(
+        self,
+        *,
+        dispatch: ghb.GhResult,
+        listings: Sequence[list] = (),
+        view: dict | None = None,
+    ) -> None:
+        self.dispatch = dispatch
+        self.listings = list(listings)
+        self.view = view if view is not None else _run()
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: Sequence[str]) -> ghb.GhResult:
+        args = list(args)
+        self.calls.append(args)
+        if args[:2] == ["workflow", "run"]:
+            return self.dispatch
+        if args[:2] == ["run", "list"]:
+            listing = self.listings.pop(0) if self.listings else []
+            return ghb.GhResult(0, json.dumps(listing))
+        if args[:2] == ["run", "view"]:
+            return ghb.GhResult(0, json.dumps(self.view))
+        raise AssertionError(f"unexpected gh call {args}")
+
+
+def _printed(run_id: int = RUN_ID, repository: str = REPOSITORY) -> ghb.GhResult:
+    return ghb.GhResult(0, f"https://github.com/{repository}/actions/runs/{run_id}\n")
+
+
+def _dispatch(gh, **changes):
+    sleeps: list[float] = []
+    arguments = {"corr": CORR, "backend": "gh-fast", "gh": gh, "sleep": sleeps.append}
+    arguments.update(changes)
+    return ghb.dispatch_main_with_input(_ref(), **arguments), sleeps
+
+
+# ---- dispatch, then the run from gh's printed URL ---------------------------------------------
+
+
+def test_dispatch_runs_the_workflow_on_main_with_the_candidate_as_input():
+    gh = FakeGh(dispatch=_printed())
+    found, sleeps = _dispatch(gh, sign=True)
+    assert gh.calls[0] == [
+        "workflow",
+        "run",
+        "validate-dispatch.yml",
+        "-R",
+        REPOSITORY,
+        "--ref",
+        "main",
+        "-f",
+        f"sha={CANDIDATE}",
+        "-f",
+        f"wrapper={WRAPPER}",
+        "-f",
+        "bead=bh-x",
+        "-f",
+        f"corr={CORR}",
+        "-f",
+        "backend=gh-fast",
+        "-f",
+        "sign=true",
+    ]
+    assert gh.calls[1][:3] == ["run", "view", str(RUN_ID)]
+    assert len(gh.calls) == 2 and sleeps == []  # 0 list polls (bh-dv4eo E7)
+    assert found == ghb.DispatchedRun(
+        run=_ref().with_run(RUN_ID, 1),
+        corr=CORR,
+        backend="gh-fast",
+        sign=True,
+        branch="main",
+        workflow_sha=MAIN_SHA,
+        found_by="dispatch-output",
+    )
+
+
+def test_sign_defaults_to_false():
+    gh = FakeGh(dispatch=_printed())
+    found, _ = _dispatch(gh)
+    assert "sign=false" in gh.calls[0] and found.sign is False
+
+
+def test_a_printed_url_of_another_repository_is_not_taken():
+    gh = FakeGh(dispatch=_printed(1, "other/repo"), listings=[[_run()]])
+    found, _ = _dispatch(gh)
+    assert found.found_by == "run-list" and found.run.run_id == RUN_ID
+
+
+# ---- the run-name fallback ---------------------------------------------------------------------
+
+
+def test_without_a_printed_url_the_run_is_found_by_its_run_name():
+    unrelated = _run(databaseId=1, displayTitle="bh-validate 11111111-1111-4111-8111-111111111111")
+    gh = FakeGh(dispatch=ghb.GhResult(0, ""), listings=[[unrelated], [unrelated, _run()]])
+    found, sleeps = _dispatch(gh, lookup=ghb.DispatchLookup(attempts=5, delay=2.5))
+    listing = gh.calls[1]
+    assert listing[:2] == ["run", "list"]
+    for flag, value in {
+        "--workflow": "validate-dispatch.yml",
+        "--event": "workflow_dispatch",
+        "--branch": "main",
+    }.items():
+        assert listing[listing.index(flag) + 1] == value
+    assert sleeps == [2.5]
+    assert (found.found_by, found.run.run_id) == ("run-list", RUN_ID)
+
+
+def test_a_run_never_found_fails_closed_after_the_lookups():
+    gh = FakeGh(dispatch=ghb.GhResult(0, ""), listings=[[]] * 3)
+    with pytest.raises(RemoteBackendError, match="after 3 lookups; failing closed"):
+        _dispatch(gh, lookup=ghb.DispatchLookup(attempts=3, delay=1.0))
+    assert len([call for call in gh.calls if call[:2] == ["run", "list"]]) == 3
+
+
+def test_two_runs_with_one_correlation_id_are_refused():
+    gh = FakeGh(dispatch=ghb.GhResult(0, ""), listings=[[_run(), _run(databaseId=RUN_ID + 1)]])
+    with pytest.raises(RemoteBackendError, match="more than one dispatched run"):
+        _dispatch(gh)
+
+
+# ---- the run found must be the dispatched run ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"event": "push"},
+        {"headBranch": "validate/bh-x-cccccccccccc"},
+        {"workflowName": "validate"},
+        {"displayTitle": "bh-validate 11111111-1111-4111-8111-111111111111"},
+        {"databaseId": RUN_ID + 1},
+        {"headSha": "main"},
+        {"attempt": 0},
+    ],
+)
+def test_a_run_that_is_not_the_dispatched_one_is_refused(changes):
+    gh = FakeGh(dispatch=_printed(), view=_run(**changes))
+    with pytest.raises(RemoteBackendError):
+        _dispatch(gh)
+
+
+# ---- inputs, refusals and tokens ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"corr": "not-a-uuid"},
+        {"corr": CORR.upper()},
+        {"backend": "two words"},
+        {"sign": "true"},
+        {"purpose": "review"},
+    ],
+)
+def test_malformed_inputs_are_refused_before_any_gh_call(changes):
+    gh = FakeGh(dispatch=_printed())
+    with pytest.raises(RemoteBackendError):
+        _dispatch(gh, **changes)
+    assert gh.calls == []
+
+
+def test_a_found_run_is_not_dispatched_again():
+    gh = FakeGh(dispatch=_printed())
+    with pytest.raises(RemoteBackendError, match="not found yet"):
+        ghb.dispatch_main_with_input(_ref().with_run(1, 1), corr=CORR, backend="gh", gh=gh)
+    assert gh.calls == []
+
+
+def test_a_refused_dispatch_surfaces_redacted_and_never_carries_a_token():
+    refusal = ghb.GhResult(1, "", f"HTTP 403 from https://x:{TOKEN}@api.github.com/")
+    gh = FakeGh(dispatch=refusal)
+    with pytest.raises(RemoteBackendError) as raised:
+        _dispatch(gh)
+    assert TOKEN not in str(raised.value) and "***@api.github.com" in str(raised.value)
+    # The client passes no credential of its own: gh's own auth is the only auth.
+    assert not any("token" in part.lower() for part in gh.calls[0])
+
+
+def test_the_client_never_reads_a_token_from_the_environment(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", TOKEN)
+    monkeypatch.setenv("GITHUB_TOKEN", TOKEN)
+    gh = FakeGh(dispatch=_printed())
+    found, _ = _dispatch(gh)
+    assert TOKEN not in repr(gh.calls) and TOKEN not in repr(found)
+
+
+# ---- the recorded transcript --------------------------------------------------------------------
+
+
+def _replay() -> tuple[dict, Callable[[Sequence[str]], ghb.GhResult], list]:
+    transcript = json.loads((TRANSCRIPT / "transcript.json").read_text(encoding="utf-8"))
+    calls: list[list[str]] = []
+
+    def gh(args: Sequence[str]) -> ghb.GhResult:
+        calls.append(list(args))
+        for call in transcript["calls"]:
+            if call["args"] == list(args):
+                return ghb.GhResult(call["returncode"], json.dumps(call["stdout"]))
+        raise AssertionError(f"not in the transcript: {list(args)}")
+
+    return transcript, gh, calls
+
+
+@pytest.mark.reads_repo(paths=["tests/fixtures/remote_backend_gh/dispatch-49051879321/**"])
+def test_the_lookup_finds_the_one_recorded_dispatch_run_among_its_siblings():
+    transcript, gh, calls = _replay()
+    lookup = {
+        "title": transcript["title"],
+        "branch": transcript["branch"],
+        "workflow": transcript["workflow"],
+        "workflow_name": transcript["workflow_name"],
+    }
+    found = ghb.find_dispatched_run(gh, "beadhive/beadhive", **lookup)
+    assert found is not None and found["databaseId"] == 49051879321
+    assert len(transcript["calls"][0]["stdout"]) == 7  # six other dispatches share the listing
+    view = ghb.read_dispatched_run(
+        gh,
+        "beadhive/beadhive",
+        found["databaseId"],
+        title=transcript["title"],
+        branch=transcript["branch"],
+        workflow_name=transcript["workflow_name"],
+    )
+    assert view["headSha"] == "ac33956232675ca95817907f9db82ea6946b7e16"
+    assert [call[:2] for call in calls] == [["run", "list"], ["run", "view"]]
+    # Another title, or a run read back under another title, is not that run.
+    assert (
+        ghb.find_dispatched_run(gh, "beadhive/beadhive", **{**lookup, "title": "dv4eo x"}) is None
+    )
+    with pytest.raises(RemoteBackendError):
+        ghb.read_dispatched_run(
+            gh,
+            "beadhive/beadhive",
+            49051879321,
+            title="dv4eo other",
+            branch=transcript["branch"],
+            workflow_name=transcript["workflow_name"],
+        )
+
+
+@pytest.mark.reads_repo(paths=[".github/workflows/validate-dispatch.yml"])
+def test_the_client_names_the_workflow_as_the_workflow_names_itself():
+    text = (ROOT / ghb.DISPATCH_WORKFLOW).read_text(encoding="utf-8")
+    document = yaml.safe_load(text)
+    assert document["name"] == ghb.DISPATCH_WORKFLOW_NAME
+    assert document["run-name"] == ghb.DISPATCH_RUN_NAME.format(corr="${{ inputs.corr }}")
+    inputs = document[True]["workflow_dispatch"]["inputs"]  # YAML 1.1 reads `on` as True
+    sent = ghb.dispatch_inputs(_ref(), corr=CORR, backend="b", sign=False, purpose="shadow")
+    assert set(inputs) == set(sent)
+    # A gate dispatch omits ``purpose`` (the workflow's default), so a workflow that predates
+    # the input still takes it (bh-gbbdbz).
+    gate = ghb.dispatch_inputs(_ref(), corr=CORR, backend="b", sign=False)
+    assert set(sent) - set(gate) == {"purpose"} and inputs["purpose"]["default"] == "gate"

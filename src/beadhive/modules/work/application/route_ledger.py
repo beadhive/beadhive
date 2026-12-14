@@ -1,0 +1,727 @@
+"""The route ledger, capacity, orphan handling, circuit breaker and producer cross-check.
+
+Routing ADR D6 and D7 (failure-mode rows 2, 9-13, 16, 18, 27).  The router
+(:mod:`.validation_routing`) is pure; everything it must not do lives here: one JSON file per
+open remote request under ``<root>/<backend>/<job>.json`` (``<root>`` is
+``<git-private>/validation/routes``), host-wide, written atomically under one ``flock``.
+
+* **Ledger.**  :meth:`RouteLedger.open` records a request's :class:`RunRef`, entry type,
+  purpose, owner (pid + start token of the requesting ``bh``), keys and job count;
+  :meth:`RouteLedger.close` deletes it.  :meth:`RouteLedger.in_flight` is the router's capacity
+  input (jobs of open requests per entry, shard and collect jobs included).
+* **Circuit breaker.**  :meth:`RouteLedger.record_outcome` counts consecutive exit-75 results
+  per remote entry; ``unhealthy_after`` of them mark the entry unhealthy for ``cooldown_s``.
+  A pass, a genuine red and an advisory-only trust answer all show the backend worked, so they
+  reset the count and never advance it.  After the cooldown the entry is healthy again with a
+  fresh count.
+* **Observation.**  :meth:`RouteLedger.observation` builds the router's
+  :class:`~.validation_routing.Observation` from the persisted state plus the caller's own
+  health probes (cached ``health_ttl_s`` by :class:`HealthCache`) and engine queue counts.
+* **Orphans.**  :meth:`RouteLedger.reclaim` walks the ledger: an open entry whose owner is dead,
+  or a released one (timeout, run not found, fail-fast), has its gate run cancelled through
+  ``RemoteBackend.cancel`` (a backend that cannot cancel is recorded ``abandoned``); a shadow is
+  left to finish.  Once a run is terminal its results go to the ``ingest`` callback (the
+  advisory store, never the gate) and the entry is deleted, so nothing leaks across restarts.
+  An entry older than ``max_age_s`` whose run never became terminal is dropped.
+* **Producer cross-check.**  :func:`producer_problem` / :func:`attest_checked` compare a signed
+  attestation's ``producer.backend`` / ``producer.type`` with the ledger entry BEFORE the trust
+  seam's verifier runs; a mismatch is an ``Advisory`` (a post-execution 75, an identity failure).
+
+All clocks, process probes and backends are injected; nothing reads the environment.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Literal
+
+from beadhive.modules.config.contracts import ValidationRoutingConfig
+
+from ..contracts.remote_backend import (
+    RemoteBackend,
+    RemoteBackendError,
+    RemoteCancelUnsupported,
+    RemoteRunNotComplete,
+    RemoteVerdict,
+    RunRef,
+)
+from ..contracts.trust_seam import (
+    Advisory,
+    BackendEntry,
+    Column,
+    RemoteResult,
+    TrustDecision,
+    TrustPolicy,
+)
+from .validation_routing import Observation
+
+__all__ = [
+    "BREAKER_FILE",
+    "CancelState",
+    "HealthCache",
+    "LedgerEntry",
+    "Outcome",
+    "Owner",
+    "Reclaimed",
+    "RouteLedger",
+    "attest_checked",
+    "current_owner",
+    "owner_alive",
+    "owner_verifiable",
+    "producer_problem",
+    "run_binding_problem",
+]
+
+Purpose = Literal["gate", "shadow"]
+#: A remote's contribution to the breaker: ``ok``, ``red`` and ``advisory`` show the backend
+#: worked (reset); ``unknown`` is a counted exit 75 (pre- or post-execution).
+Outcome = Literal["ok", "red", "advisory", "unknown"]
+CancelState = Literal["none", "cancelled", "abandoned"]
+
+BREAKER_FILE = ".breaker.json"
+_LOCK_FILE = ".lock"
+
+
+# --- owners ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Owner:
+    """The requesting ``bh``: its pid and a start token that survives pid reuse."""
+
+    pid: int
+    start: str
+
+    def to_json(self) -> dict:
+        return {"pid": self.pid, "start": self.start}
+
+    @classmethod
+    def from_json(cls, data: Mapping) -> Owner:
+        return cls(pid=int(data["pid"]), start=str(data["start"]))
+
+
+_UNAVAILABLE = "unavailable"
+
+
+def _start_token(pid: int) -> str:
+    """A token that differs when ``pid`` is reused: Linux ``/proc`` starttime, else (macOS and
+    other BSDs) ``ps -o lstart=``.  ``unavailable`` when neither can be read."""
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+        return f"linux:{raw[raw.rfind(')') + 2 :].split()[19]}"
+    except (OSError, IndexError):
+        pass
+    try:
+        done = subprocess.run(  # noqa: S603 -- fixed argv, integer pid
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return _UNAVAILABLE
+    started = " ".join(done.stdout.split())
+    return f"ps:{started}" if done.returncode == 0 and started else _UNAVAILABLE
+
+
+def current_owner() -> Owner:
+    return Owner(pid=os.getpid(), start=_start_token(os.getpid()))
+
+
+def owner_alive(owner: Owner) -> bool:
+    """Whether ``owner`` is still running: the pid exists and, where a start token can be read
+    on both sides, it matches (a reused pid is a different process)."""
+    try:
+        os.kill(owner.pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # exists, owned by someone else
+    now = _start_token(owner.pid)
+    return _UNAVAILABLE in (now, owner.start) or now == owner.start
+
+
+def owner_verifiable(owner: Owner) -> bool:
+    """Whether :func:`owner_alive` could compare start tokens for ``owner``.  When it cannot, a
+    live pid might be a reused one, so ``reclaim`` lets ``max_age_s`` expire such an entry
+    instead of trusting the pid for ever."""
+    return _UNAVAILABLE not in (owner.start, _start_token(owner.pid))
+
+
+# --- entries -----------------------------------------------------------------------------
+
+
+def _ref_json(ref: RunRef) -> dict:
+    return {
+        "backend": ref.backend,
+        "repository": ref.repository,
+        "ref": ref.ref,
+        "head_sha": ref.head_sha,
+        "commit": ref.commit,
+        "tree": ref.tree,
+        "bead": ref.bead,
+        "run_id": ref.run_id,
+        "run_attempt": ref.run_attempt,
+    }
+
+
+@dataclass(frozen=True)
+class LedgerEntry:
+    """One open remote request.  ``ref.backend`` is the routing entry's name.
+
+    ``state`` is ``open`` (its owner is running it) or ``released`` (the gate stopped waiting:
+    timeout, run not found, fail-fast; the run is kept only to cancel and ingest it).
+    ``cancel`` records what happened to a gate run an orphan pass or a release stopped.
+    ``corr`` is the correlation id a ``main-with-input`` request was dispatched with (the trust
+    seam binds the signed ``request.corr`` to it) and ``boundary`` the gate's column; both are
+    optional (``None`` for a request that has neither), added by bh-71xzhx.
+    """
+
+    job: str
+    ref: RunRef
+    type: str
+    purpose: Purpose
+    owner: Owner
+    keys: tuple[str, ...]
+    jobs: int
+    opened_at: float
+    state: Literal["open", "released"] = "open"
+    reason: str = ""
+    cancel: CancelState = "none"
+    corr: str | None = None
+    boundary: str | None = None
+
+    @property
+    def name(self) -> str:
+        return self.ref.backend
+
+    def to_json(self) -> dict:
+        return {
+            "job": self.job,
+            "ref": _ref_json(self.ref),
+            "type": self.type,
+            "purpose": self.purpose,
+            "owner": self.owner.to_json(),
+            "keys": list(self.keys),
+            "jobs": self.jobs,
+            "opened_at": self.opened_at,
+            "state": self.state,
+            "reason": self.reason,
+            "cancel": self.cancel,
+            "corr": self.corr,
+            "boundary": self.boundary,
+        }
+
+    @classmethod
+    def from_json(cls, data: Mapping) -> LedgerEntry:
+        purpose = data["purpose"]
+        state = data["state"]
+        cancel = data["cancel"]
+        if purpose not in ("gate", "shadow") or state not in ("open", "released"):
+            raise ValueError("malformed ledger entry")
+        if cancel not in ("none", "cancelled", "abandoned"):
+            raise ValueError("malformed ledger entry")
+        corr, boundary = data.get("corr"), data.get("boundary")
+        if not isinstance(corr, str | None) or not isinstance(boundary, str | None):
+            raise ValueError("malformed ledger entry")
+        return cls(
+            job=str(data["job"]),
+            ref=RunRef(**data["ref"]),
+            type=str(data["type"]),
+            purpose=purpose,
+            owner=Owner.from_json(data["owner"]),
+            keys=tuple(str(k) for k in data["keys"]),
+            jobs=int(data["jobs"]),
+            opened_at=float(data["opened_at"]),
+            state=state,
+            reason=str(data["reason"]),
+            cancel=cancel,
+            corr=corr,
+            boundary=boundary,
+        )
+
+
+@dataclass(frozen=True)
+class Reclaimed:
+    """What one :meth:`RouteLedger.reclaim` pass did to one entry.
+
+    ``action``: ``ingested`` (terminal, results handed to ``ingest``, entry removed),
+    ``closed`` (terminal with nothing to ingest, removed), ``pending`` (still running; kept),
+    ``expired`` (older than ``max_age_s``, removed), ``discarded`` (unreadable file, removed),
+    ``skipped`` (owner alive, nothing to do).  ``cancel`` is what the pass did to the run.
+    """
+
+    job: str
+    name: str
+    action: Literal["ingested", "closed", "pending", "expired", "discarded", "skipped"]
+    cancel: CancelState = "none"
+    note: str = ""
+
+
+class HealthCache:
+    """A TTL cache of backend health probes (``health_ttl_s``): a probe returns ``None`` for
+    healthy or a value-free reason.  In memory, per process; the clock is injected."""
+
+    def __init__(self, ttl_s: float, now: Callable[[], float] = time.monotonic) -> None:
+        self._ttl = ttl_s
+        self._now = now
+        self._seen: dict[str, tuple[float, str | None]] = {}
+
+    def check(self, name: str, probe: Callable[[], str | None]) -> str | None:
+        at = self._now()
+        hit = self._seen.get(name)
+        if hit is not None and at - hit[0] < self._ttl:
+            return hit[1]
+        try:
+            reason = probe()
+        except Exception as exc:  # noqa: BLE001 -- a probe that raises is unhealthy
+            reason = f"health probe failed: {type(exc).__name__}"
+        self._seen[name] = (at, reason)
+        return reason
+
+
+# --- the ledger --------------------------------------------------------------------------
+
+
+class RouteLedger:
+    """``<root>/<backend>/<job>.json`` plus the per-backend breaker, host-wide and locked."""
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        now: Callable[[], float] = time.time,
+        owner: Callable[[], Owner] = current_owner,
+        alive: Callable[[Owner], bool] = owner_alive,
+        verifiable: Callable[[Owner], bool] = owner_verifiable,
+    ) -> None:
+        self.root = Path(root)
+        self._now = now
+        self._owner = owner
+        self._alive = alive
+        self._verifiable = verifiable
+
+    # -- storage ---------------------------------------------------------------------------
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        self.root.mkdir(parents=True, exist_ok=True)
+        with open(self.root / _LOCK_FILE, "a+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    def _path(self, name: str, job: str) -> Path:
+        return self.root / name / f"{job}.json"
+
+    @staticmethod
+    def _write(path: Path, payload: Mapping[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".w.", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def _files(self) -> list[Path]:
+        if not self.root.is_dir():
+            return []
+        return sorted(
+            p for p in self.root.glob("*/*.json") if not p.name.startswith(".") and p.is_file()
+        )
+
+    def _read(self, path: Path) -> LedgerEntry | None:
+        try:
+            return LedgerEntry.from_json(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    # -- the ledger proper -----------------------------------------------------------------
+
+    @staticmethod
+    def job_id(ref: RunRef, purpose: Purpose) -> str:
+        return f"{ref.bead}-{ref.head_sha[:12]}-{purpose}"
+
+    def open(
+        self,
+        ref: RunRef,
+        *,
+        type: str,
+        purpose: Purpose,
+        keys: Iterable[str],
+        jobs: int,
+        corr: str | None = None,
+        boundary: str | None = None,
+    ) -> LedgerEntry:
+        """Record a request just submitted (the requesting process is its owner).  ``corr`` and
+        ``boundary`` are kept for a later ingest (see :class:`LedgerEntry`)."""
+        if jobs < 1:
+            raise ValueError("a ledger entry charges at least one job")
+        entry = LedgerEntry(
+            job=self.job_id(ref, purpose),
+            ref=ref,
+            type=type,
+            purpose=purpose,
+            owner=self._owner(),
+            keys=tuple(keys),
+            jobs=jobs,
+            opened_at=self._now(),
+            corr=corr,
+            boundary=boundary,
+        )
+        with self._locked():
+            self._write(self._path(entry.name, entry.job), entry.to_json())
+        return entry
+
+    def entries(self, name: str | None = None) -> list[LedgerEntry]:
+        """Every readable entry (optionally one backend's), oldest first.  Reading never
+        creates the ledger: with no ledger directory there is nothing in flight."""
+        if not self.root.is_dir():
+            return []
+        with self._locked():
+            found = [e for p in self._files() if (e := self._read(p)) is not None]
+        found = [e for e in found if name is None or e.name == name]
+        return sorted(found, key=lambda e: (e.opened_at, e.job))
+
+    def find(self, ref: RunRef, purpose: Purpose | None = None) -> LedgerEntry | None:
+        """The entry for ``ref``'s request (ignoring which attempt/run was found).  ``purpose``
+        selects the gate or the shadow entry; without it the gate entry wins."""
+        for wanted in (purpose,) if purpose else ("gate", "shadow"):
+            entry = self._read(self._path(ref.backend, self.job_id(ref, wanted)))
+            if entry is not None and entry.ref.same_request(ref):
+                return entry
+        return None
+
+    def _fresh(self, entry: LedgerEntry) -> LedgerEntry | None:
+        """The entry as stored now (call under the lock): a caller's copy may be stale."""
+        return self._read(self._path(entry.name, entry.job))
+
+    def update_ref(self, entry: LedgerEntry, ref: RunRef) -> LedgerEntry:
+        """Keep the enriched ``ref`` (the run id once found) on ``entry``.  Applied to the stored
+        entry under the lock, so a concurrent release or cancel record is never overwritten.  A
+        no-op when the entry is already gone (closed or reclaimed by another process)."""
+        with self._locked():
+            fresh = self._fresh(entry)
+            if fresh is None:
+                return replace(entry, ref=ref)  # gone: nothing to persist
+            updated = replace(fresh, ref=ref)
+            self._write(self._path(entry.name, entry.job), updated.to_json())
+        return updated
+
+    def release(self, entry: LedgerEntry, reason: str, cancel: CancelState = "none") -> LedgerEntry:
+        """The gate stopped waiting (timeout, run not found, fail-fast): keep the ``RunRef`` so a
+        later pass can ingest the run's results (never into the gate).  Applied to the stored
+        entry under the lock: an already recorded cancel is kept, never reset to ``none``, and
+        an entry already gone (closed or reclaimed elsewhere) is a silent no-op."""
+        with self._locked():
+            fresh = self._fresh(entry)
+            if fresh is None:
+                return replace(entry, state="released", reason=reason, cancel=cancel)
+            updated = replace(
+                fresh,
+                state="released",
+                reason=reason if fresh.state == "open" else fresh.reason or reason,
+                cancel=cancel if cancel != "none" else fresh.cancel,
+            )
+            self._write(self._path(entry.name, entry.job), updated.to_json())
+        return updated
+
+    def close(self, entry: LedgerEntry) -> None:
+        with self._locked():
+            self._path(entry.name, entry.job).unlink(missing_ok=True)
+
+    def in_flight(self) -> dict[str, int]:
+        """Jobs of open requests per entry name (the router's capacity input)."""
+        load: dict[str, int] = {}
+        for entry in self.entries():
+            load[entry.name] = load.get(entry.name, 0) + entry.jobs
+        return load
+
+    # -- circuit breaker -------------------------------------------------------------------
+
+    def _breaker_path(self, name: str) -> Path:
+        return self.root / name / BREAKER_FILE
+
+    def _breaker(self, name: str) -> dict:
+        try:
+            data = json.loads(self._breaker_path(name).read_text(encoding="utf-8"))
+            return {"consecutive": int(data["consecutive"]), "until": float(data["until"])}
+        except (OSError, ValueError, KeyError, TypeError):
+            return {"consecutive": 0, "until": 0.0}
+
+    def record_outcome(self, name: str, outcome: Outcome, table: ValidationRoutingConfig) -> None:
+        """Count one result of remote entry ``name`` (routing ADR D6): ``unknown`` advances the
+        consecutive count and, at ``unhealthy_after``, opens the breaker for ``cooldown_s``;
+        any other outcome resets it."""
+        with self._locked():
+            state = self._breaker(name)
+            at = self._now()
+            if state["until"] and at >= state["until"]:
+                state = {"consecutive": 0, "until": 0.0}  # cooldown over: a fresh count
+            if outcome == "unknown":
+                state["consecutive"] += 1
+                if state["consecutive"] >= table.unhealthy_after and not state["until"]:
+                    state["until"] = at + table.cooldown_s
+            else:
+                state = {"consecutive": 0, "until": 0.0}
+            self._write(self._breaker_path(name), state)
+
+    def breaker_reason(self, name: str) -> str | None:
+        """Why ``name`` is unhealthy by the breaker (value-free), or ``None``."""
+        state = self._breaker(name)
+        at = self._now()
+        if state["until"] and at < state["until"]:
+            return (
+                f"circuit open after {state['consecutive']} consecutive exit-75 results; "
+                f"retry in {state['until'] - at:.0f}s"
+            )
+        return None
+
+    # -- observation -----------------------------------------------------------------------
+
+    def observation(
+        self,
+        table: ValidationRoutingConfig,
+        *,
+        health: Mapping[str, str | None] | None = None,
+        local_queued: Mapping[str, int] | None = None,
+    ) -> Observation:
+        """The router's snapshot: breaker-open and probe-unhealthy remotes (``health`` maps an
+        entry name to a probe reason or ``None``), the ledger's in-flight job counts for
+        remotes and the engine's queued count for ``local`` entries."""
+        unhealthy: dict[str, str] = {}
+        in_flight = self.in_flight()
+        for backend in table.enabled_backends():
+            if not backend.is_remote:
+                in_flight[backend.name] = (local_queued or {}).get(backend.name, 0)
+                continue
+            reason = self.breaker_reason(backend.name) or (health or {}).get(backend.name)
+            if reason:
+                unhealthy[backend.name] = reason
+        return Observation(unhealthy=unhealthy, in_flight=in_flight)
+
+    # -- orphans ---------------------------------------------------------------------------
+
+    def reclaim(
+        self,
+        backends: Mapping[str, RemoteBackend],
+        ingest: Callable[[LedgerEntry, list[RemoteVerdict]], object],
+        *,
+        max_age_s: float,
+    ) -> list[Reclaimed]:
+        """One orphan pass over the whole ledger (routing ADR D7, row 18).
+
+        For each entry that is released or whose owner is dead: cancel a ``gate`` run once
+        (``cancelled``, or ``abandoned`` when the backend cannot cancel; a shadow is never
+        cancelled), poll it, and once terminal fetch its verdicts, hand them to ``ingest`` (the
+        advisory store) and delete the entry.  Never raises: a backend failure leaves the entry
+        for the next pass.  An entry older than ``max_age_s`` whose backend is gone or whose
+        run never terminates is dropped, so the ledger cannot leak."""
+        results: list[Reclaimed] = []
+        if not self.root.is_dir():
+            return results  # no ledger yet: nothing to reclaim, and nothing is created
+        with self._locked():
+            files = self._files()
+        for path in files:
+            entry = self._read(path)
+            if entry is None:
+                with self._locked():
+                    if self._read(path) is None:  # still unreadable under the lock
+                        path.unlink(missing_ok=True)
+                results.append(Reclaimed(path.stem, path.parent.name, "discarded"))
+                continue
+            results.append(self._reclaim_entry(path, backends, ingest, max_age_s))
+        return results
+
+    @contextlib.contextmanager
+    def _entry_lock(self, path: Path) -> Iterator[bool]:
+        """A non-blocking per-entry lock (``.<job>.lock`` beside the entry).  The cancel, poll,
+        ingest and delete of one entry are one critical section, so two processes running an
+        orphan pass cannot both cancel or both ingest it; the loser sees ``False`` and skips.
+        The ledger-wide lock is NOT held across the network calls."""
+        lock = path.with_name(f".{path.stem}.lock")
+        with open(lock, "a+") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+                if not path.exists():
+                    lock.unlink(missing_ok=True)
+
+    def _reclaim_entry(
+        self,
+        path: Path,
+        backends: Mapping[str, RemoteBackend],
+        ingest: Callable[[LedgerEntry, list[RemoteVerdict]], object],
+        max_age_s: float,
+    ) -> Reclaimed:
+        with self._entry_lock(path) as mine:
+            if not mine:
+                return Reclaimed(path.stem, path.parent.name, "skipped", note="being reclaimed")
+            with self._locked():
+                entry = self._read(path)  # re-read: another process may have finished it
+            if entry is None:
+                return Reclaimed(path.stem, path.parent.name, "skipped", note="already gone")
+            if entry.state == "open" and self._alive(entry.owner):
+                # A live pid whose start token cannot be compared might be a reused pid (no
+                # token off Linux/macOS): trust it only until max_age_s, then treat as dead.
+                unverified = not self._verifiable(entry.owner)
+                if not (unverified and self._now() - entry.opened_at > max_age_s):
+                    return Reclaimed(entry.job, entry.name, "skipped")
+            return self._reclaim_one(entry, backends.get(entry.name), ingest, max_age_s)
+
+    def _reclaim_one(
+        self,
+        entry: LedgerEntry,
+        backend: RemoteBackend | None,
+        ingest: Callable[[LedgerEntry, list[RemoteVerdict]], object],
+        max_age_s: float,
+    ) -> Reclaimed:
+        expired = self._now() - entry.opened_at > max_age_s
+        if entry.state == "open":
+            entry = self.release(entry, "its requesting process died")
+        if backend is None:
+            return (
+                self._drop(entry, "expired", "no backend for this entry")
+                if expired
+                else (
+                    Reclaimed(
+                        entry.job, entry.name, "pending", entry.cancel, "no backend for entry"
+                    )
+                )
+            )
+        note = ""
+        if entry.purpose == "gate" and entry.cancel == "none":
+            try:
+                backend.cancel(entry.ref)
+                entry = self.release(entry, entry.reason, "cancelled")
+            except RemoteCancelUnsupported:
+                entry = self.release(entry, entry.reason, "abandoned")
+            except RemoteBackendError as exc:
+                note = f"cancel failed: {type(exc).__name__}"
+        try:
+            status = backend.poll(entry.ref)
+            entry = self.update_ref(entry, status.run)
+            if status.state != "completed":
+                if expired:
+                    return self._drop(entry, "expired", "run never became terminal")
+                return Reclaimed(entry.job, entry.name, "pending", entry.cancel, note)
+            verdicts = backend.fetch(status.run)
+        except RemoteRunNotComplete:
+            return Reclaimed(entry.job, entry.name, "pending", entry.cancel, note)
+        except RemoteBackendError as exc:
+            if expired:
+                return self._drop(entry, "expired", f"{type(exc).__name__}")
+            return Reclaimed(
+                entry.job, entry.name, "pending", entry.cancel, note or type(exc).__name__
+            )
+        if verdicts:
+            ingest(entry, verdicts)
+        self.close(entry)
+        return Reclaimed(entry.job, entry.name, "ingested" if verdicts else "closed", entry.cancel)
+
+    def _drop(self, entry: LedgerEntry, action: Literal["expired"], note: str) -> Reclaimed:
+        self.close(entry)
+        return Reclaimed(entry.job, entry.name, action, entry.cancel, note)
+
+
+# --- producer cross-check (trust ADR; routing ADR D7 row 13) -------------------------------
+
+
+_ECHO_MAX = 40
+
+
+def _echo(value: object) -> str:
+    """A bounded repr of an attacker-controlled attestation field, safe to put in a reason."""
+    text = repr(value)
+    return text if len(text) <= _ECHO_MAX else f"{text[: _ECHO_MAX - 3]}..."
+
+
+def producer_problem(entry: LedgerEntry | None, attestation: Mapping | None) -> str | None:
+    """Why a signed attestation's ``producer`` does not match the ledger entry, or ``None``.
+
+    An unsigned result (``attestation is None``) has no producer to compare.  A signed one with
+    no ledger entry for its run is refused: the client never routed it."""
+    if attestation is None:
+        return None
+    if entry is None:
+        return "no route ledger entry for this run"
+    producer = attestation.get("producer")
+    if not isinstance(producer, Mapping):
+        return "the attestation names no producer"
+    if producer.get("backend") != entry.name:
+        return (
+            f"producer.backend {_echo(producer.get('backend'))} is not the routed entry "
+            f"{entry.name!r}"
+        )
+    if producer.get("type") != entry.type:
+        return f"producer.type {_echo(producer.get('type'))} is not the routed type {entry.type!r}"
+    return None
+
+
+def run_binding_problem(entry: LedgerEntry, ref: RunRef) -> str | None:
+    """Why ``ref`` is not the run ``entry`` recorded, or ``None``: both must name the same run
+    id and attempt, and the ledger must have found the run."""
+    if entry.ref.run_id is None or entry.ref.run_attempt is None:
+        return "the route ledger never recorded the run"
+    if (entry.ref.run_id, entry.ref.run_attempt) != (ref.run_id, ref.run_attempt):
+        return (
+            f"the result names run {_echo(ref.run_id)} attempt {_echo(ref.run_attempt)}, not the "
+            f"route ledger's run {entry.ref.run_id} attempt {entry.ref.run_attempt}"
+        )
+    return None
+
+
+def attest_checked(
+    ledger: RouteLedger,
+    policy: TrustPolicy,
+    entry: BackendEntry,
+    key: str,
+    boundary: Column,
+    tree: str,
+    cmd_hash: str,
+    result: RemoteResult,
+) -> TrustDecision:
+    """``policy.attest`` behind the producer cross-check: a mismatch (or a routed ``entry`` that
+    is not the ledger's) is an identity refusal -- ``Advisory`` -- and the verifier never runs.
+    Only the ``gate`` entry is consulted: attestation feeds the gate; a shadow's results go to
+    the advisory store through ``reclaim``/``ingest``, never through ``attest``.
+
+    Run binding (``bh-1f99cy``): for a signed result the ledger entry must hold the same run
+    (``run_id`` and ``run_attempt``) as ``result.ref``, so the run the seam binds the signed
+    ``workflow`` to is the one this client recorded.  The caller keeps the ledger current with
+    ``update_ref`` after its last poll, before it calls this."""
+    found = ledger.find(result.ref, purpose="gate")
+    problem = producer_problem(found, result.attestation)
+    if (
+        problem is None
+        and found is not None
+        and (found.name, found.type) != (entry.name, entry.type)
+    ):
+        problem = f"the ledger routed {found.name!r}, not {entry.name!r}"
+    if problem is None and found is not None and result.attestation is not None:
+        problem = run_binding_problem(found, result.ref)
+    if problem is not None:
+        return Advisory(f"identity refused: {problem}")
+    return policy.attest(entry, key, boundary, tree, cmd_hash, result)

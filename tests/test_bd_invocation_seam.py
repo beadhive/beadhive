@@ -37,7 +37,7 @@ def test_invoke_owns_hive_actor_capture_env_and_default_timeout(monkeypatch):
                 "capture": True,
                 "timeout": engine.STATE_TIMEOUT,
                 "cwd": "/hive",
-                "env": {"X": "1"},
+                "env": {"X": "1", "BD_DOLT_AUTO_PUSH": "false"},
             },
         )
     ]

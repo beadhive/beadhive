@@ -49,6 +49,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import errno
+import importlib
 import json
 import os
 import re
@@ -206,11 +207,14 @@ class FenceEngine(Protocol):
         rewind (server mode quiesces forwarders first). Raises :class:`SqlFailed`."""
         ...
 
-    def push(self) -> bool: ...
+    def push(self) -> bool:
+        """Publish local ``main``, fast-forward only; ``False`` on a non-fast-forward. Holds
+        this store's push lock (:func:`_store_push_lock`) around the push."""
+        ...
 
     def push_branch(self, branch: str) -> None:
-        """Publish local ``main`` to the remote branch ``branch`` (the orphan divert, bh-4z3oz).
-        Raises :class:`DataUnreachable` when the push fails."""
+        """Publish local ``main`` to the remote branch ``branch`` (the orphan divert, bh-4z3oz)
+        under this store's push lock. Raises :class:`DataUnreachable` when the push fails."""
         ...
 
     def execute_session(self, statements: Sequence[str]) -> None:
@@ -307,6 +311,28 @@ def _push_outcome(res: subprocess.CompletedProcess, where: str) -> bool:
     raise DataUnreachable(f"push from {where} failed: {text[:400]}")
 
 
+@contextlib.contextmanager
+def _store_push_lock(identity: str):
+    """Hold the per-store push lock (``state_push.identity_lock``, bh-8jvrue) around one push
+    of the store named ``identity``: the same lock ``Engine.push_state`` holds, so a fence push
+    never overlaps another push of that store on this host, whatever branch or ref it targets
+    (the remote manifest is per database). Re-entrant: an open-policy publish pushes from
+    inside ``Engine.push_state``'s hold. A lock that cannot be taken raises
+    :class:`DataUnreachable` with nothing sent.
+
+    ``state_push`` is resolved at the call, as ``engine`` resolves it: it imports
+    ``fence_orphan``, which imports this module."""
+    state_push = importlib.import_module("beadhive.state_push")
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(state_push.identity_lock(identity))
+        except OSError as exc:
+            raise DataUnreachable(
+                f"cannot take this store's push lock, so the push did not run: {exc}"
+            ) from exc
+        yield
+
+
 class DoltCliEngine:
     """Embedded mode: the Dolt CLI run in ``.beads/embeddeddolt/<db>``."""
 
@@ -382,11 +408,19 @@ class DoltCliEngine:
         if res.returncode != 0:
             raise SqlFailed(f"reset --hard {rev} in {self.db_dir}: {_output(res)[:400]}")
 
+    def _push_lock(self):
+        """This store's push lock: the database directory IS the store (bh-x1g80e.3)."""
+        state_push = importlib.import_module("beadhive.state_push")
+        return _store_push_lock(state_push.database_identity(self.db_dir))
+
     def push(self) -> bool:
-        return _push_outcome(self._dolt("push", self.remote, self.branch), str(self.db_dir))
+        with self._push_lock():
+            res = self._dolt("push", self.remote, self.branch)
+        return _push_outcome(res, str(self.db_dir))
 
     def push_branch(self, branch: str) -> None:
-        res = self._dolt("push", self.remote, f"{self.branch}:{branch}")
+        with self._push_lock():
+            res = self._dolt("push", self.remote, f"{self.branch}:{branch}")
         if res.returncode != 0:
             raise DataUnreachable(
                 f"push {self.branch}:{branch} from {self.db_dir}: {_output(res)[:400]}"
@@ -1126,18 +1160,27 @@ class BdServerEngine:
         if res.returncode != 0:
             raise SqlFailed(f"reset to {rev} via {self.hive_dir}: {_output(res)[:400]}")
 
+    def _push_lock(self):
+        """This store's push lock, keyed by the hive's store exactly as ``Engine.push_state``
+        keys it (shared-server data dir + database), never by the hive clone (bh-x1g80e.3)."""
+        state_push = importlib.import_module("beadhive.state_push")
+        return _store_push_lock(state_push.store_identity(self.hive_dir))
+
     def push(self) -> bool:
-        args = ["dolt", "push"] + (["--remote", self.remote] if self.remote != _REMOTE else [])
-        return _push_outcome(self._bd(*args), str(self.hive_dir))
+        named = ["--remote", self.remote] if self.remote != _REMOTE else []
+        with self._push_lock():
+            res = self._bd("dolt", "push", *named)
+        return _push_outcome(res, str(self.hive_dir))
 
     def push_branch(self, branch: str) -> None:
         refspec = quote(f"{self.branch}:{branch}")
-        statement = f"CALL DOLT_PUSH({quote(self.remote)}, {refspec})"
         where = f"push {self.branch}:{branch} via {self.hive_dir}"
-        held = self._over_held(lambda s: s.run([statement]), error=DataUnreachable, where=where)
-        if held is not _VIA_BD:
-            return
-        res = self._bd("sql", f"CALL DOLT_PUSH({quote(self.remote)}, {refspec})")
+        with self._push_lock():
+            statement = f"CALL DOLT_PUSH({quote(self.remote)}, {refspec})"
+            held = self._over_held(lambda s: s.run([statement]), error=DataUnreachable, where=where)
+            if held is not _VIA_BD:
+                return
+            res = self._bd("sql", f"CALL DOLT_PUSH({quote(self.remote)}, {refspec})")
         if res.returncode != 0:
             raise DataUnreachable(
                 f"push {self.branch}:{branch} via {self.hive_dir}: {_output(res)[:400]}"

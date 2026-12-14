@@ -180,12 +180,13 @@ def start_advisory_lane(
     """Submit's kick-off: push the advisory request for ``branch``'s commit and record the run.
 
     Disabled (the default): returns at once, no backend built, no remote call.  Enabled: one
-    push of a ``refs/heads/validate/*`` ref, no waiting.  Every failure is a warning line.
+    push of a validate ref (under ``ref_base``), no waiting.  Every failure is a warning line.
     ``members`` (a batch submit): the one run is recorded for each of them as well."""
     try:
         lane = advisory_lane_config(cfg, entry)
         if not lane.enabled:
             return
+        integration = config.integration_branch(cfg, entry)
         commit = worktree._branch_sha(entry, branch)
         hive = registry.hive_dir(entry)
         runs_dir = validation_records.advisory_runs_dir(hive, create=True)
@@ -200,10 +201,14 @@ def start_advisory_lane(
             runs_dir=runs_dir,
             backend=_lane_backend(lane, main, workdir),
             also_record=members,
+            integration_branch=integration,
         )
         if result.run is not None:  # the push worked: the one moment the remote is known reachable
             pruned = advisory_lane.prune_if_due(
-                lane, runs_dir=runs_dir, backend=_lane_backend(lane, main, workdir)
+                lane,
+                runs_dir=runs_dir,
+                backend=_lane_backend(lane, main, workdir),
+                integration_branch=integration,
             )
             result = replace(
                 result,
@@ -230,7 +235,9 @@ def _refreshed_run(lane, entry, main, bead: str):
         return advisory_lane.refresh(
             run,
             backend=_lane_backend(lane, main, Path(scratch)),
-            store=functools.partial(validation_records.ingest_advisory, hive),
+            store=functools.partial(
+                validation_records.ingest_advisory, hive, backend_name=run.ref.backend
+            ),
             runs_dir=runs_dir,
             name=bead,
         )
@@ -549,10 +556,13 @@ def _legacy_review(
                 phase="review",
                 legacy_cmd=cmd,
                 repo_path=str(worktree.clone_for_branch(entry, branch)),
-                runner=CheckoutKeyRunner(worktree, entry, branch, reuse=not fresh),
+                target_ref=branch,
+                runner=CheckoutKeyRunner(
+                    worktree, entry, branch, reuse=not fresh, target_ref=branch
+                ),
             )
         else:
-            rc = worktree.clean_checkout(entry, branch, cmd, reuse=not fresh)
+            rc = worktree.clean_checkout(entry, branch, cmd, reuse=not fresh, target_ref=branch)
         if getattr(rc, "bypassed", False):
             typer.echo("— validate BYPASSED")
         else:

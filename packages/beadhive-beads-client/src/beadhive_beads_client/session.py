@@ -16,6 +16,7 @@ from functools import cache
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
 import attrs
 import httpx
@@ -377,9 +378,8 @@ class BeadsSession:
             startup_deadline = time.monotonic() + endpoint.startup_seconds
         else:
             url, token = endpoint.url, endpoint.token
-            if not url.startswith("https://") and not url.startswith("http://127.0.0.1:"):
-                raise ValueError("remote Beads endpoint requires HTTPS or explicit loopback")
-            if token is None and not url.startswith("http://127.0.0.1:"):
+            loopback = _check_remote_url(url)
+            if token is None and not loopback:
                 raise ValueError("remote Beads endpoint requires a bearer token")
             startup_deadline = time.monotonic()
         # Bd-Wire-Revision is optional and additive: a pre-signal server ignores it, a 1.4+ server
@@ -887,3 +887,30 @@ class BeadsSession:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=2)
+
+
+def _check_remote_url(url: str) -> bool:
+    """Validate a remote endpoint URL; return True when it is explicit http loopback.
+
+    The URL is parsed (never prefix-matched). Userinfo, whitespace, control
+    characters, backslashes and percent-escapes are refused outright, so the
+    host that is checked is the host that is dialled.
+    """
+    msg = "remote Beads endpoint requires HTTPS or explicit loopback"
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F or c == "\\" for c in url):
+        raise ValueError(msg)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+        host = parts.hostname
+    except ValueError as exc:
+        raise ValueError(msg) from exc
+    if "@" in parts.netloc:
+        raise ValueError("remote Beads endpoint must not contain userinfo")
+    if not host or "%" in parts.netloc:
+        raise ValueError(msg)
+    if parts.scheme == "https":
+        return False
+    if parts.scheme == "http" and host == "127.0.0.1" and port is not None:
+        return True
+    raise ValueError(msg)

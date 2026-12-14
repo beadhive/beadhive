@@ -9,9 +9,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from beadhive.modules.config.contracts import VALIDATION_SHADOW_REF_DIR
+
 from ..contracts.remote_backend import (
     Conclusion,
     RemoteBackendError,
+    RemoteCancelUnsupported,
     RemoteRunNotComplete,
     RemoteVerdict,
     RunRef,
@@ -21,9 +24,12 @@ from ..contracts.remote_backend import (
     unreconciled,
 )
 from ..domain.remote_validation import (
+    LEGACY_REF_PREFIX,
+    REF_PREFIX,
     RemoteRequest,
     collect_document,
     collect_text,
+    parse_validate_ref,
     run_url,
     validate_ref_name,
     verdict_document,
@@ -33,6 +39,14 @@ from ..domain.remote_validation import (
 __all__ = ["FakeRemoteBackend"]
 
 
+def _is_legacy_ref(ref: str) -> bool:
+    try:
+        parse_validate_ref(ref, prefix=LEGACY_REF_PREFIX)
+    except ValueError:
+        return False
+    return True
+
+
 @dataclass
 class _FakeRun:
     request: RemoteRequest
@@ -40,6 +54,7 @@ class _FakeRun:
     step: int = 0
     run_id: int | None = None
     attempt: int = 1
+    cancelled: bool = False
 
 
 #: The fake's progression, one entry per :meth:`FakeRemoteBackend.advance`.
@@ -84,16 +99,27 @@ class FakeRemoteBackend:
     than the shards ran (a test no shard ran); ``conclusion`` overrides the completed run's
     conclusion (default: ``failure`` if any job fails or is missing, else ``success`` -- every
     job of a ``dropped`` key is green).
+
+    ``cancel`` stops an open run: its next poll is ``completed`` with conclusion ``cancelled``
+    and its ``fetch`` returns no verdict (no job uploaded one before it stopped).  Cancelling a
+    completed or already-cancelled run is a no-op; :attr:`cancels` counts the calls that
+    stopped a run.  With ``can_cancel`` false the fake behaves like a backend that cannot
+    cancel (:class:`RemoteCancelUnsupported`).
     """
 
     workdir: Path
     repository: str = "example/example"
     name: str = "gh-actions"
-    ref_prefix: str = "refs/heads/validate/"
+    #: The validate-ref base (``work.validation_remote.ref_base``): every submit, force-update
+    #: and prune stays under it.  ``ref_prefix`` defaults to it; one outside it is refused.
+    ref_base: str = REF_PREFIX
+    ref_prefix: str = ""
     failing: frozenset[str] = frozenset()
     missing: frozenset[str] = frozenset()
     dropped: frozenset[str] = frozenset()
     conclusion: Conclusion | None = None
+    can_cancel: bool = True
+    cancels: int = field(default=0, init=False)
     #: The fake remote's refs and their tip times: every submit adds its validate ref; a test
     #: seeds others (``refs/heads/main``, ...) to prove ``prune`` never reaches outside the prefix.
     remote_refs: dict[str, datetime] = field(default_factory=dict)
@@ -101,12 +127,30 @@ class FakeRemoteBackend:
     prune_after: timedelta = timedelta(days=7)
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     prune_calls: int = field(default=0, init=False)
+    legacy_sweeps: int = field(default=0, init=False)
     prune_error: str = ""
     _runs: dict[str, _FakeRun] = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.ref_prefix:
+            self.ref_prefix = self.ref_base
+        if not self.ref_prefix.startswith(self.ref_base) or not self.ref_prefix.endswith("/"):
+            raise ValueError(
+                f"ref_prefix must be the ref_base {self.ref_base} or a sub-prefix of it: "
+                f"{self.ref_prefix!r}"
+            )
 
     # -- the port ---------------------------------------------------------------------------
 
     def submit(self, request: RemoteRequest) -> RunRef:
+        return self._submit(request, self.ref_prefix)
+
+    def submit_shadow(self, request: RemoteRequest) -> RunRef:
+        """``submit`` for an advisory shadow: its ref is under ``<ref_prefix>shadow/``, as the
+        routed gh-actions backend's is, so it never shares a ref with a gate request."""
+        return self._submit(request, self.ref_prefix + VALIDATION_SHADOW_REF_DIR)
+
+    def _submit(self, request: RemoteRequest, prefix: str) -> RunRef:
         if not isinstance(request, RemoteRequest):
             raise TypeError("submit takes a RemoteRequest")
         head = hashlib.sha1(
@@ -115,7 +159,7 @@ class FakeRemoteBackend:
         ref = RunRef(
             backend=self.name,
             repository=self.repository,
-            ref=validate_ref_name(request.bead, request.commit, prefix=self.ref_prefix),
+            ref=validate_ref_name(request.bead, request.commit, prefix=prefix, base=self.ref_base),
             head_sha=head,
             commit=request.commit,
             tree=request.tree,
@@ -126,17 +170,21 @@ class FakeRemoteBackend:
         self.remote_refs[ref.ref] = self.clock()
         return ref
 
-    def prune(self) -> list[str]:
+    def prune(self, *, legacy: bool = False) -> list[str]:
         """Delete the fake remote's expired refs under ``ref_prefix`` and nothing else (the same
-        confinement as ``remote_push.prune_validate_refs``); return them, sorted."""
+        confinement as ``remote_push.prune_validate_refs``); return them, sorted.  ``legacy``
+        also deletes every ``<bead>-<12 hex>`` ref directly under the legacy base, as
+        ``remote_push.sweep_legacy_refs`` does (the fake has no commit subjects to check)."""
         self.prune_calls += 1
+        self.legacy_sweeps += int(legacy)
         if self.prune_error:
             raise RemoteBackendError(self.prune_error)
         cutoff = self.clock() - self.prune_after
         gone = sorted(
             ref
             for ref, tip in self.remote_refs.items()
-            if ref.startswith(self.ref_prefix) and tip < cutoff
+            if (ref.startswith(self.ref_prefix) and tip < cutoff)
+            or (legacy and self.ref_base != LEGACY_REF_PREFIX and _is_legacy_ref(ref))
         )
         for ref in gone:
             del self.remote_refs[ref]
@@ -154,6 +202,8 @@ class FakeRemoteBackend:
         if _FAKE_STEPS[run.step][0] != "completed":
             raise RemoteRunNotComplete(f"run for {ref.ref} has not completed")
         assert run.run_id is not None
+        if run.cancelled:
+            return []
         out = []
         for shard in run.request.shards():
             if shard.label in self.missing:
@@ -215,6 +265,18 @@ class FakeRemoteBackend:
                 out = [unreconciled(v, problems) if v.shard.key == item.key else v for v in out]
         return out
 
+    def cancel(self, ref: RunRef) -> None:
+        run = self._run(ref)
+        if not self.can_cancel:
+            raise RemoteCancelUnsupported(f"{self.name} (fake) cannot cancel; abandon the run")
+        if _FAKE_STEPS[run.step][0] == "completed":
+            return  # idempotent: a completed (or already cancelled) run is left as it is
+        if run.run_id is None:
+            run.run_id = self._next_run_id()
+        run.cancelled = True
+        run.step = len(_FAKE_STEPS) - 1
+        self.cancels += 1
+
     # -- test controls ----------------------------------------------------------------------
 
     def advance(self, ref: RunRef) -> None:
@@ -223,7 +285,7 @@ class FakeRemoteBackend:
         if run.step < len(_FAKE_STEPS) - 1:
             run.step += 1
         if _FAKE_STEPS[run.step][1] and run.run_id is None:
-            run.run_id = 1000 + len([r for r in self._runs.values() if r.run_id is not None])
+            run.run_id = self._next_run_id()
 
     def rerun(self, ref: RunRef) -> None:
         """Start the next attempt of a completed run: same run id and URL, attempt + 1."""
@@ -231,6 +293,7 @@ class FakeRemoteBackend:
         if _FAKE_STEPS[run.step][0] != "completed":
             raise RemoteBackendError(f"run for {ref.ref} has not completed; cannot re-run")
         run.attempt += 1
+        run.cancelled = False
         run.step = 1  # the run exists again, waiting for a runner
 
     def complete(self, ref: RunRef) -> None:
@@ -246,11 +309,16 @@ class FakeRemoteBackend:
             raise RemoteBackendError(f"no run submitted for {ref.ref} at {ref.head_sha[:12]}")
         return run
 
+    def _next_run_id(self) -> int:
+        return 1000 + len([r for r in self._runs.values() if r.run_id is not None])
+
     def _url(self, run: _FakeRun) -> str:
         assert run.run_id is not None
         return run_url(self.repository, run.run_id)
 
     def _conclusion(self, run: _FakeRun) -> Conclusion:
+        if run.cancelled:
+            return "cancelled"
         if self.conclusion is not None:
             return self.conclusion
         labels = {item.label for item in (*run.request.shards(), *run.request.collects())}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,7 +14,11 @@ import pytest
 from beadhive.modules.config.contracts import RemoteValidationConfig
 from beadhive.modules.work.application import remote_push as rp
 from beadhive.modules.work.contracts.remote_backend import RunRef
-from beadhive.modules.work.domain.remote_validation import REQUEST_PATH, parse_request
+from beadhive.modules.work.domain.remote_validation import (
+    LEGACY_REF_PREFIX,
+    REQUEST_PATH,
+    parse_request,
+)
 
 TOKEN = "ghp_DUMMYTOKENDUMMYTOKEN0123456789"
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
@@ -126,8 +131,8 @@ def test_enabled_pushes_exactly_one_wrapper_ref(repo, bare):
     c = head(repo)
     ref = push(repo, bare)
     refs = sh(bare, "for-each-ref", "--format=%(refname) %(objectname)").splitlines()
-    assert refs == [f"refs/heads/validate/bh-x1-{c[:12]} {ref.head_sha}"]
-    assert ref.ref == f"refs/heads/validate/bh-x1-{c[:12]}"
+    assert refs == [f"refs/heads/bh/validate/bh-x1-{c[:12]} {ref.head_sha}"]
+    assert ref.ref == f"refs/heads/bh/validate/bh-x1-{c[:12]}"
     w = ref.head_sha
     assert sh(bare, "rev-list", "--parents", "-n1", w).split() == [w, c]
     assert (ref.commit, ref.tree, ref.bead, ref.repository) == (
@@ -227,9 +232,9 @@ def test_verify_refuses_a_request_naming_another_commit(repo, bare):
     [
         "refs/heads/main",
         "refs/heads/validate",
-        "refs/tags/validate/bh-x1-0123456789ab",
-        "refs/heads/validate/../main",
-        "refs/heads/validate/not-a-ref",
+        "refs/tags/bh/validate/bh-x1-0123456789ab",
+        "refs/heads/bh/validate/../main",
+        "refs/heads/bh/validate/not-a-ref",
         "refs/dolt/data",
         "refs/heads/wt/bead/issue/x",
     ],
@@ -237,22 +242,22 @@ def test_verify_refuses_a_request_naming_another_commit(repo, bare):
 def test_a_push_target_outside_validate_is_refused_before_git_runs(repo, bare, target):
     spy = Spy(real=False)
     with pytest.raises(rp.RemotePushError, match="refusing to push"):
-        rp._push(spy, repo, str(bare), [(target, "a" * 40)], prefix="refs/heads/validate/")
+        rp._push(spy, repo, str(bare), [(target, "a" * 40)], prefix="refs/heads/bh/validate/")
     with pytest.raises(rp.RemotePushError, match="refusing to push"):
-        rp._push(spy, repo, str(bare), [(target, None)], prefix="refs/heads/validate/")
+        rp._push(spy, repo, str(bare), [(target, None)], prefix="refs/heads/bh/validate/")
     assert spy.calls == []
 
 
 def test_one_bad_target_refuses_the_whole_push(repo, bare):
     spy = Spy(real=False)
-    good = "refs/heads/validate/bh-x1-0123456789ab"
+    good = "refs/heads/bh/validate/bh-x1-0123456789ab"
     with pytest.raises(rp.RemotePushError):
         rp._push(
             spy,
             repo,
             str(bare),
             [(good, "a" * 40), ("refs/heads/main", "a" * 40)],
-            prefix="refs/heads/validate/",
+            prefix="refs/heads/bh/validate/",
         )
     assert spy.calls == []
 
@@ -267,7 +272,9 @@ def test_every_push_the_module_makes_stays_in_the_validate_namespace(repo, bare)
     push(repo, bare, runner=spy)
     pushes = [c for c in spy.calls if c[0] == "push"]
     assert len(pushes) == 1
-    assert all(spec.split(":", 1)[1].startswith("refs/heads/validate/") for spec in pushes[0][3:])
+    assert all(
+        spec.split(":", 1)[1].startswith("refs/heads/bh/validate/") for spec in pushes[0][3:]
+    )
     assert "--no-verify" not in sum(spy.calls, [])
 
 
@@ -283,14 +290,18 @@ def _stale_ref(repo, bare, name, when):
 
 
 def test_prune_deletes_only_old_validate_refs_with_an_injected_clock(repo, bare):
-    old = _stale_ref(repo, bare, "refs/heads/validate/bh-a-aaaaaaaaaaaa", NOW - timedelta(days=8))
-    edge = _stale_ref(
-        repo, bare, "refs/heads/validate/bh-b-bbbbbbbbbbbb", NOW - timedelta(days=6, hours=23)
+    old = _stale_ref(
+        repo, bare, "refs/heads/bh/validate/bh-a-aaaaaaaaaaaa", NOW - timedelta(days=8)
     )
-    new = _stale_ref(repo, bare, "refs/heads/validate/bh-c-cccccccccccc", NOW - timedelta(hours=1))
+    edge = _stale_ref(
+        repo, bare, "refs/heads/bh/validate/bh-b-bbbbbbbbbbbb", NOW - timedelta(days=6, hours=23)
+    )
+    new = _stale_ref(
+        repo, bare, "refs/heads/bh/validate/bh-c-cccccccccccc", NOW - timedelta(hours=1)
+    )
     # outside the namespace, however old, is never touched
     other = _stale_ref(repo, bare, "refs/heads/main", NOW - timedelta(days=400))
-    junk = _stale_ref(repo, bare, "refs/heads/validate/free-form", NOW - timedelta(days=400))
+    junk = _stale_ref(repo, bare, "refs/heads/bh/validate/free-form", NOW - timedelta(days=400))
     gone = rp.prune_validate_refs(
         cfg(), repo=repo, remote=str(bare), runner=Spy(), clock=lambda: NOW
     )
@@ -305,11 +316,145 @@ def test_prune_honours_a_shorter_window_and_an_empty_remote(repo, bare):
         rp.prune_validate_refs(cfg(), repo=repo, remote=str(bare), runner=Spy(), clock=lambda: NOW)
         == []
     )
-    young = _stale_ref(repo, bare, "refs/heads/validate/bh-a-aaaaaaaaaaaa", NOW - timedelta(days=2))
+    young = _stale_ref(
+        repo, bare, "refs/heads/bh/validate/bh-a-aaaaaaaaaaaa", NOW - timedelta(days=2)
+    )
     gone = rp.prune_validate_refs(
         cfg(prune_after_days=1), repo=repo, remote=str(bare), runner=Spy(), clock=lambda: NOW
     )
     assert gone == [young]
+
+
+# ---- a configured ref_base and the legacy migration (bh-am7yv4) ------------------------------
+
+
+def _wrapper_ref(repo, bare, name, when, subject=rp.WRAPPER_SUBJECT):
+    env = {
+        "GIT_COMMITTER_DATE": f"{int(when.timestamp())} +0000",
+        "GIT_AUTHOR_DATE": f"{int(when.timestamp())} +0000",
+    }
+    tree = sh(repo, "rev-parse", "HEAD^{tree}")
+    sha = sh(repo, "commit-tree", tree, "-p", "HEAD", "-m", subject, env=env)
+    sh(repo, "push", "-q", str(bare), f"{sha}:{name}")
+    return name
+
+
+def test_a_configured_base_keeps_push_force_update_and_prune_under_it(repo, bare):
+    alice = cfg(ref_base="refs/heads/alice/ci/")
+    spy = Spy()
+    first = push(repo, bare, config=alice, runner=spy)
+    again = push(repo, bare, config=alice, runner=spy)  # a re-push force-updates the same ref
+    assert first.ref == again.ref == f"refs/heads/alice/ci/bh-x1-{head(repo)[:12]}"
+    pushed = [spec for call in spy.calls if call[0] == "push" for spec in call[3:]]
+    assert pushed and all(
+        spec.split(":", 1)[1].startswith("refs/heads/alice/ci/") for spec in pushed
+    )
+    outside = _stale_ref(
+        repo, bare, "refs/heads/bh/validate/bh-a-aaaaaaaaaaaa", NOW - timedelta(days=400)
+    )
+    later = NOW + timedelta(days=8)
+    gone = rp.prune_validate_refs(
+        alice, repo=repo, remote=str(bare), runner=Spy(), clock=lambda: later
+    )
+    assert gone == [first.ref]
+    left = sh(bare, "for-each-ref", "--format=%(refname)").splitlines()
+    assert outside in left and first.ref not in left
+
+
+def test_a_computed_ref_outside_the_base_is_refused_before_git_runs(repo, bare):
+    spy = Spy(real=False)
+    base = "refs/heads/alice/ci/"
+    for target, prefix in (
+        ("refs/heads/bh/validate/bh-x1-0123456789ab", "refs/heads/bh/validate/"),
+        ("refs/heads/alice/bh-x1-0123456789ab", "refs/heads/alice/"),
+    ):
+        with pytest.raises(rp.RemotePushError, match="only refs/heads/alice/ci/\\* may be pushed"):
+            rp._push(spy, repo, str(bare), [(target, "a" * 40)], prefix=prefix, base=base)
+    with pytest.raises(rp.RemotePushError, match="at least one namespace segment"):
+        rp.assert_validate_target(
+            "refs/heads/bh-x1-0123456789ab", prefix="refs/heads/", base="refs/heads/"
+        )
+    assert spy.calls == []
+
+
+@pytest.mark.parametrize(
+    ("base", "rule"),
+    [
+        ("refs/heads/main/", "refs/heads/main"),
+        ("refs/heads/wt/", "refs/heads/wt"),
+        ("refs/heads/wt/bead/", "refs/heads/wt"),
+        ("refs/tags/v/", "must start with refs/heads/"),
+        ("refs/heads/a..b/", "valid ref name"),
+        ("refs/heads/x.lock/", "valid ref name"),
+    ],
+)
+def test_the_choke_point_re_applies_the_full_ref_base_limits(repo, bare, base, rule):
+    """bh-am7yv4 review (hardening): a base that never passed config validation (here handed
+    straight to the choke point) is refused with the config's own rule before git runs."""
+    spy = Spy(real=False)
+    ref = base + "bh-x1-0123456789ab"
+    with pytest.raises(rp.RemotePushError, match=re.escape(rule)):
+        rp._push(spy, repo, str(bare), [(ref, "a" * 40)], prefix=base, base=base)
+    assert spy.calls == []
+
+
+def test_the_legacy_sweep_deletes_only_exact_lane_wrappers_under_the_legacy_base(repo, bare):
+    stranded = _wrapper_ref(
+        repo, bare, "refs/heads/validate/bh-a-aaaaaaaaaaaa", NOW - timedelta(hours=1)
+    )
+    phase2 = _wrapper_ref(
+        repo,
+        bare,
+        "refs/heads/validate/bh-b-bbbbbbbbbbbb",
+        NOW - timedelta(days=30),
+        subject=rp.PHASE2_WRAPPER_SUBJECT,
+    )
+    # Untouched: a nested legacy ref, a free-form name, a lane-shaped name that is not a lane
+    # wrapper, and anything outside the legacy base.
+    nested = _wrapper_ref(
+        repo, bare, "refs/heads/validate/shadow/bh-c-cccccccccccc", NOW - timedelta(days=30)
+    )
+    free = _wrapper_ref(repo, bare, "refs/heads/validate/free-form", NOW - timedelta(days=30))
+    foreign = _wrapper_ref(
+        repo,
+        bare,
+        "refs/heads/validate/bh-d-dddddddddddd",
+        NOW - timedelta(days=30),
+        subject="feat: somebody else's branch",
+    )
+    main = _stale_ref(repo, bare, "refs/heads/main", NOW - timedelta(days=400))
+    gone = rp.sweep_legacy_refs(cfg(), repo=repo, remote=str(bare), runner=Spy())
+    assert gone == sorted([stranded, phase2])
+    left = sh(bare, "for-each-ref", "--format=%(refname)").splitlines()
+    assert sorted(left) == sorted([nested, free, foreign, main])
+    assert sh(repo, "for-each-ref", "refs/bh-validate-prune/") == ""
+
+
+def test_the_legacy_sweep_is_a_no_op_when_the_base_is_the_legacy_one(repo, bare):
+    kept = _wrapper_ref(repo, bare, "refs/heads/validate/bh-a-aaaaaaaaaaaa", NOW)
+    spy = Spy(real=False)
+    legacy = cfg(ref_base=LEGACY_REF_PREFIX)
+    assert rp.sweep_legacy_refs(legacy, repo=repo, remote=str(bare), runner=spy) == []
+    # A pre-upgrade config (ref_prefix under the legacy base, no ref_base) keeps the legacy base
+    # as its effective one, so it has nothing stranded to sweep either (bh-am7yv4 review).
+    old_config = cfg(ref_prefix=LEGACY_REF_PREFIX)
+    assert rp.ref_base_of(old_config) == LEGACY_REF_PREFIX
+    assert rp.sweep_legacy_refs(old_config, repo=repo, remote=str(bare), runner=spy) == []
+    assert rp.sweep_legacy_refs(cfg(enabled=False), repo=repo, remote=str(bare), runner=spy) == []
+    assert spy.calls == []
+    assert kept in sh(bare, "for-each-ref", "--format=%(refname)").splitlines()
+
+
+def test_prune_with_legacy_also_sweeps_and_without_it_never_does(repo, bare):
+    stranded = _wrapper_ref(repo, bare, "refs/heads/validate/bh-a-aaaaaaaaaaaa", NOW)
+    plain = rp.prune_validate_refs(
+        cfg(), repo=repo, remote=str(bare), runner=Spy(), clock=lambda: NOW
+    )
+    assert plain == []
+    swept = rp.prune_validate_refs(
+        cfg(), repo=repo, remote=str(bare), runner=Spy(), clock=lambda: NOW, legacy=True
+    )
+    assert swept == [stranded]
 
 
 # ---- tokens never surface --------------------------------------------------------------------
@@ -383,7 +528,7 @@ def test_push_request_pushes_the_given_request_and_verifies_before_pushing(repo,
     ref = rp.push_request(
         cfg(), repo=repo, request=request, remote=str(bare), runner=spy, clock=lambda: NOW
     )
-    assert ref.ref == f"refs/heads/validate/bh-x1-{request.commit[:12]}"
+    assert ref.ref == f"refs/heads/bh/validate/bh-x1-{request.commit[:12]}"
     assert (ref.commit, ref.tree, ref.bead) == (request.commit, request.tree, request.bead)
     # The config's keys do not matter: the pushed request file is the backend's request.
     pushed = json.loads(sh(bare, "show", f"{ref.head_sha}:{REQUEST_PATH}"))
@@ -410,14 +555,19 @@ def test_delete_validate_ref_removes_exactly_that_ref(repo, bare):
     assert spy.calls == [["push", "--quiet", str(bare), f":{first.ref}"]]
 
 
-@pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/validate/../main", "refs/tags/x"])
+@pytest.mark.parametrize(
+    "ref", ["refs/heads/main", "refs/heads/bh/validate/../main", "refs/tags/x"]
+)
 def test_delete_validate_ref_refuses_anything_else_before_git_runs(repo, bare, ref):
     spy = Spy(real=False)
     with pytest.raises(rp.RemotePushError, match="refusing to push"):
         rp.delete_validate_ref(cfg(), repo=repo, ref=ref, remote=str(bare), runner=spy)
     with pytest.raises(rp.RemotePushError, match="disabled"):
         rp.delete_validate_ref(
-            cfg(enabled=False), repo=repo, ref="refs/heads/validate/bh-x1-" + "a" * 12, runner=spy
+            cfg(enabled=False),
+            repo=repo,
+            ref="refs/heads/bh/validate/bh-x1-" + "a" * 12,
+            runner=spy,
         )
     assert spy.calls == []
 
