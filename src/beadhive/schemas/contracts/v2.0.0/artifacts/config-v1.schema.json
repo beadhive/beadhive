@@ -5131,7 +5131,7 @@
           "type": "boolean"
         },
         "keys": {
-          "description": "Attest keys to run remotely, in order. An enabled section without any is refused at submit.",
+          "description": "Attest keys to run remotely, in order. An enabled section without any starts no run (submit warns).",
           "items": {
             "type": "string"
           },
@@ -5161,7 +5161,7 @@
         },
         "repository": {
           "default": "",
-          "description": "owner/name of the repository whose workflow runs the keys and that receives the validate refs. An enabled section without it is refused at submit.",
+          "description": "owner/name of the repository whose workflow runs the keys and that receives the validate refs. An enabled section without it starts no run (submit warns).",
           "title": "Repository",
           "type": "string"
         },
@@ -5169,7 +5169,7 @@
           "additionalProperties": {
             "type": "integer"
           },
-          "description": "Shards per key, 1 to 32; a key not listed runs unsharded (1). An entry for a key not in the effective `keys` makes the section unusable (it is refused, not guessed).",
+          "description": "Shards per key, 1 to 32; a key not listed runs unsharded (1). An entry for a key not in the effective `keys` makes the section unusable (no run starts; submit warns).",
           "title": "Shards",
           "type": "object"
         }
