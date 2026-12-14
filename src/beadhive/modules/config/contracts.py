@@ -2749,6 +2749,14 @@ class HiveSyncConfig(_Section):
     auto_pull: HiveSyncAutoPull = Field(
         default_factory=HiveSyncAutoPull, description="The host daemon's periodic pull."
     )
+    unpublished_after: str | None = Field(
+        None,
+        description="How long bead state may stay unpublished before every verb prints a "
+        "one-line stderr banner `state unpublished since <time> (<last error>)` (`bh doctor` "
+        "and `bh hive ready` always show it). Unset: two `auto_push.interval`s. `off` turns "
+        "the banner off. The state is read from `<bh home>/logs/state-push.log` and clears "
+        "after the next successful push (bh-aagebe).",
+    )
     durable_verbs: list[str] = Field(
         default_factory=lambda: list(SYNC_REQUIRED_DURABLE_VERBS),
         description="Durable verbs (`submit`, `finish`, `close`); `submit` and `finish` are "
@@ -2763,6 +2771,13 @@ class HiveSyncConfig(_Section):
     @classmethod
     def _auto_commit(cls, v):
         return _sync_auto_commit(v)
+
+    @field_validator("unpublished_after")
+    @classmethod
+    def _unpublished_after(cls, v):
+        if v is None or str(v).strip().lower() == "off":
+            return v
+        return _sync_duration(v)
 
     @field_validator("durable_verbs")
     @classmethod

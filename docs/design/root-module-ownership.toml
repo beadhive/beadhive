@@ -401,6 +401,7 @@ paths = [
   "src/beadhive/state_stream_gate_projection.py",
   "src/beadhive/state_stream_polling.py",
   "src/beadhive/state_stream_process.py",
+  "src/beadhive/state_unpublished.py",
   "src/beadhive/storage_migrate.py",
   "src/beadhive/store_bootstrap.py",
   "src/beadhive/store_identity.py",
