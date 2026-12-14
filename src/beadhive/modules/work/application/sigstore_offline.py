@@ -28,6 +28,15 @@ first problem with its own :data:`~..domain.keyless_policy.REFUSAL_REASONS` code
 The answer, :class:`VerifiedBundle`, carries the statement, the leaf's Fulcio claims and the
 log's integrated time.  Pins, subjects and freshness are the caller's
 (``application.keyless_verifier``).
+
+Malformed material never raises anything but :class:`VerificationRefusal`: every field is
+type-checked before it is read, integers are ASCII digits within bounds, and
+:func:`verify_bundle` and :func:`parse_trusted_root` turn anything left over into
+``bundle-malformed`` / ``trusted-root-malformed`` without echoing the input.
+
+Residual: Rekor v2 entries (``dsse`` ``0.0.2``, no signed entry timestamp, the signing time
+from an RFC 3161 timestamp authority) are not verified here; such a bundle refuses with
+``tlog-entry`` until a later adapter reads them, so it fails closed rather than passing.
 """
 
 from __future__ import annotations
@@ -41,7 +50,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.certificate_transparency import Version as SctVersion
@@ -97,6 +106,10 @@ _CLAIM_OIDS = {
 _DSSE_KIND = ("dsse", "0.0.1")
 _MAX_BUNDLE_BYTES = 1 << 20
 _MAX_PROOF_HASHES = 64
+#: Rekor's integers are int64; the integrated time must also be a representable instant.
+_MAX_INT64 = (1 << 63) - 1
+_MAX_INTEGRATED_TIME = 253402300799  # 9999-12-31T23:59:59Z
+_MAX_INT_DIGITS = 19
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
@@ -139,6 +152,11 @@ def _refuse(reason: str, detail: str) -> VerificationRefusal:
     return VerificationRefusal(reason, detail)
 
 
+def _mapping(value: object) -> Mapping:
+    """``value`` when it is a JSON object, else an empty one (so a lookup finds nothing)."""
+    return value if isinstance(value, Mapping) else {}
+
+
 def _time(value: object, what: str) -> dt.datetime:
     if not isinstance(value, str):
         raise _refuse("trusted-root-malformed", f"{what} is not an RFC 3339 time")
@@ -175,14 +193,16 @@ def _log_keys(items: object, what: str) -> dict[bytes, LogKey]:
     for item in items:
         if not isinstance(item, Mapping):
             raise _refuse("trusted-root-malformed", f"a {what} entry is not an object")
-        key_id = _b64(item.get("logId", {}).get("keyId"), "trusted-root-malformed", f"{what} id")
+        key_id = _b64(
+            _mapping(item.get("logId")).get("keyId"), "trusted-root-malformed", f"{what} id"
+        )
         public = item.get("publicKey")
         if not isinstance(public, Mapping):
             raise _refuse("trusted-root-malformed", f"a {what} entry has no publicKey")
         raw = _b64(public.get("rawBytes"), "trusted-root-malformed", f"{what} key")
         try:
             key = serialization.load_der_public_key(raw)
-        except ValueError:
+        except (ValueError, UnsupportedAlgorithm):
             raise _refuse("trusted-root-malformed", f"a {what} key is not DER") from None
         start, end = _window(public, f"{what} key")
         keys[key_id] = LogKey(key_id=key_id, public_key=key, start=start, end=end)
@@ -194,8 +214,19 @@ def parse_trusted_root(data: bytes) -> TrustedRoot:
 
     Every document's authorities and logs are trusted together, as ``gh attestation verify
     --custom-trusted-root`` does.  Raises :class:`VerificationRefusal` with
-    ``trusted-root-malformed`` on anything it cannot read.
+    ``trusted-root-malformed`` on anything it cannot read, and nothing else.
     """
+    try:
+        return _parse_trusted_root(data)
+    except VerificationRefusal:
+        raise
+    except Exception:  # malformed material must refuse, never raise
+        raise _refuse("trusted-root-malformed", "the trusted root could not be read") from None
+
+
+def _parse_trusted_root(data: bytes) -> TrustedRoot:
+    if not isinstance(data, bytes):
+        raise _refuse("trusted-root-malformed", "the trusted root is not bytes")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -205,7 +236,7 @@ def parse_trusted_root(data: bytes) -> TrustedRoot:
         if line.strip():
             try:
                 documents.append(json.loads(line))
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 raise _refuse("trusted-root-malformed", "a trusted root line is not JSON") from None
     if not documents:
         raise _refuse("trusted-root-malformed", "the trusted root is empty")
@@ -218,19 +249,22 @@ def parse_trusted_root(data: bytes) -> TrustedRoot:
             or document.get("mediaType") != TRUSTED_ROOT_MEDIA_TYPE
         ):
             raise _refuse("trusted-root-malformed", "a document is not a v0.1 trusted root")
-        for item in document.get("certificateAuthorities") or []:
-            certificates = (
-                (item.get("certChain") or {}).get("certificates")
-                if isinstance(item, Mapping)
-                else None
-            )
+        authority_items = document.get("certificateAuthorities") or []
+        if not isinstance(authority_items, list):
+            raise _refuse("trusted-root-malformed", "certificateAuthorities is not a list")
+        for item in authority_items:
+            if not isinstance(item, Mapping):
+                raise _refuse("trusted-root-malformed", "a certificate authority is not an object")
+            certificates = _mapping(item.get("certChain")).get("certificates")
             if not isinstance(certificates, list) or not certificates:
                 raise _refuse("trusted-root-malformed", "a certificate authority has no chain")
             try:
                 chain = tuple(
                     x509.load_der_x509_certificate(
                         _b64(
-                            c.get("rawBytes"), "trusted-root-malformed", "an authority certificate"
+                            _mapping(c).get("rawBytes"),
+                            "trusted-root-malformed",
+                            "an authority certificate",
                         )
                     )
                     for c in certificates
@@ -271,14 +305,35 @@ def _verify_signature(public_key: object, signature: bytes, data: bytes) -> bool
 # ---- the transparency-log entry --------------------------------------------------------------
 
 
-def _int(value: object, reason: str, what: str) -> int:
-    if isinstance(value, bool):
+def _int(value: object, reason: str, what: str, *, maximum: int = _MAX_INT64) -> int:
+    """A non-negative integer up to ``maximum``: a JSON number, or ASCII decimal digits (the
+    protobuf JSON form of an int64); a bool, a non-ASCII digit or an overlong string refuses."""
+    if (
+        isinstance(value, str)
+        and 0 < len(value) <= _MAX_INT_DIGITS
+        and value.isascii()
+        and value.isdigit()
+    ):
+        number = int(value)
+    elif type(value) is int:
+        number = value
+    else:
         raise _refuse(reason, f"{what} is not an integer")
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
-    if isinstance(value, int) and value >= 0:
-        return value
-    raise _refuse(reason, f"{what} is not an integer")
+    if not 0 <= number <= maximum:
+        raise _refuse(reason, f"{what} is out of range")
+    return number
+
+
+def _envelope_signature(envelope: Mapping) -> bytes:
+    """The DSSE envelope's one signature: exactly one, an object with base64 ``sig``."""
+    signatures = envelope.get("signatures")
+    if (
+        not isinstance(signatures, list)
+        or len(signatures) != 1
+        or not isinstance(signatures[0], Mapping)
+    ):
+        raise _refuse("bundle-malformed", "the envelope must hold exactly one signature")
+    return _b64(signatures[0].get("sig"), "bundle-malformed", "the envelope signature")
 
 
 def _hash_children(left: bytes, right: bytes) -> bytes:
@@ -341,11 +396,13 @@ def _verify_tlog_entry(
     kind = entry.get("kindVersion")
     if not isinstance(kind, Mapping) or (kind.get("kind"), kind.get("version")) != _DSSE_KIND:
         raise _refuse("tlog-entry", "the log entry is not a dsse 0.0.1 entry")
-    log_id = _b64((entry.get("logId") or {}).get("keyId"), "tlog-entry", "the entry's log id")
+    log_id = _b64(_mapping(entry.get("logId")).get("keyId"), "tlog-entry", "the entry's log id")
     log = root.tlogs.get(log_id)
     if log is None:
         raise _refuse("tlog-entry", "the entry's log is not in the trusted root")
-    integrated = _int(entry.get("integratedTime"), "tlog-entry", "integratedTime")
+    integrated = _int(
+        entry.get("integratedTime"), "tlog-entry", "integratedTime", maximum=_MAX_INTEGRATED_TIME
+    )
     log_index = _int(entry.get("logIndex"), "tlog-entry", "logIndex")
     integrated_at = dt.datetime.fromtimestamp(integrated, dt.UTC)
     if not log.valid_at(integrated_at):
@@ -354,7 +411,7 @@ def _verify_tlog_entry(
     body = _b64(encoded_body, "tlog-entry", "canonicalizedBody")
 
     promise = _b64(
-        (entry.get("inclusionPromise") or {}).get("signedEntryTimestamp"),
+        _mapping(entry.get("inclusionPromise")).get("signedEntryTimestamp"),
         "tlog-promise",
         "the signed entry timestamp",
     )
@@ -387,22 +444,21 @@ def _verify_tlog_entry(
     )
     if computed != expected_root:
         raise _refuse("tlog-inclusion", "the inclusion proof does not reach its root hash")
-    _verify_checkpoint((proof.get("checkpoint") or {}).get("envelope"), log, size, expected_root)
+    _verify_checkpoint(_mapping(proof.get("checkpoint")).get("envelope"), log, size, expected_root)
 
     try:
         parsed = json.loads(body)
-        spec = parsed["spec"]
-        payload_hash = spec["payloadHash"]
-        logged = spec["signatures"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, RecursionError):
         raise _refuse("tlog-entry", "the entry body is not a dsse entry") from None
-    if (parsed.get("kind"), parsed.get("apiVersion")) != _DSSE_KIND:
+    spec = _mapping(_mapping(parsed).get("spec"))
+    payload_hash = spec.get("payloadHash")
+    logged = spec.get("signatures")
+    if (_mapping(parsed).get("kind"), _mapping(parsed).get("apiVersion")) != _DSSE_KIND:
         raise _refuse("tlog-entry", "the entry body is not a dsse 0.0.1 entry")
     payload = _b64(envelope.get("payload"), "bundle-malformed", "the envelope payload")
     if payload_hash != {"algorithm": "sha256", "value": hashlib.sha256(payload).hexdigest()}:
         raise _refuse("tlog-entry", "the logged payload hash is not the envelope's")
-    signatures = envelope.get("signatures")
-    if not isinstance(logged, list) or len(logged) != 1 or not isinstance(signatures, list):
+    if not isinstance(logged, list) or len(logged) != 1 or not isinstance(logged[0], Mapping):
         raise _refuse("tlog-entry", "the logged signatures are not the envelope's")
     logged_sig = _b64(logged[0].get("signature"), "tlog-entry", "the logged signature")
     verifier = _b64(logged[0].get("verifier"), "tlog-entry", "the logged verifier")
@@ -410,7 +466,7 @@ def _verify_tlog_entry(
         logged_cert = x509.load_pem_x509_certificate(verifier)
     except ValueError:
         raise _refuse("tlog-entry", "the logged verifier is not a certificate") from None
-    envelope_sig = _b64(signatures[0].get("sig"), "bundle-malformed", "the envelope signature")
+    envelope_sig = _envelope_signature(envelope)
     if logged_sig != envelope_sig or logged_cert != leaf:
         raise _refuse("tlog-entry", "the logged signature or certificate is not the bundle's")
     return integrated_at, log_index
@@ -438,9 +494,11 @@ def _chain_at(
             .build_client_verifier()
         )
         try:
-            return list(verifier.verify(leaf, list(authority.chain[:-1])).chain)
-        except VerificationError:
+            chain = list(verifier.verify(leaf, list(authority.chain[:-1])).chain)
+        except (VerificationError, ValueError, TypeError, UnsupportedAlgorithm):
             continue
+        if len(chain) >= 2:
+            return chain
     raise _refuse(
         "certificate-chain",
         "the certificate does not chain to a trusted Fulcio authority at the log's time",
@@ -554,8 +612,18 @@ class VerifiedBundle:
 def verify_bundle(bundle: bytes, root: TrustedRoot) -> VerifiedBundle:
     """Verify one Sigstore bundle offline against ``root`` (module docstring).
 
-    Raises :class:`VerificationRefusal` naming the first failing check.
+    Raises :class:`VerificationRefusal` naming the first failing check, and nothing else: what
+    no check names is ``bundle-malformed``.
     """
+    try:
+        return _verify_bundle(bundle, root)
+    except VerificationRefusal:
+        raise
+    except Exception:  # malformed material must refuse, never raise
+        raise _refuse("bundle-malformed", "the bundle could not be read") from None
+
+
+def _verify_bundle(bundle: bytes, root: TrustedRoot) -> VerifiedBundle:
     if not isinstance(bundle, bytes) or len(bundle) > _MAX_BUNDLE_BYTES:
         raise _refuse("bundle-malformed", "the bundle is not bytes of a sane size")
     lines = [line for line in bundle.splitlines() if line.strip()]
@@ -563,7 +631,7 @@ def verify_bundle(bundle: bytes, root: TrustedRoot) -> VerifiedBundle:
         raise _refuse("bundle-malformed", "the bundle file must hold exactly one bundle")
     try:
         document = json.loads(lines[0])
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         raise _refuse("bundle-malformed", "the bundle is not JSON") from None
     if not isinstance(document, Mapping) or document.get("mediaType") not in BUNDLE_MEDIA_TYPES:
         raise _refuse("bundle-malformed", "the bundle is not a v0.3 Sigstore bundle")
@@ -571,6 +639,10 @@ def verify_bundle(bundle: bytes, root: TrustedRoot) -> VerifiedBundle:
     envelope = document.get("dsseEnvelope")
     if not isinstance(material, Mapping) or not isinstance(envelope, Mapping):
         raise _refuse("bundle-malformed", "the bundle has no verification material or envelope")
+    signature = _envelope_signature(envelope)
+    payload_type = envelope.get("payloadType")
+    if not isinstance(payload_type, str):
+        raise _refuse("bundle-malformed", "the envelope has no payload type")
     certificate = material.get("certificate")
     if not isinstance(certificate, Mapping):
         raise _refuse("bundle-malformed", "the bundle has no leaf certificate")
@@ -591,26 +663,17 @@ def verify_bundle(bundle: bytes, root: TrustedRoot) -> VerifiedBundle:
     _check_usage(leaf)
     _verify_sct(leaf, chain[1], root)
 
-    signatures = envelope.get("signatures")
-    payload_type = envelope.get("payloadType")
-    if (
-        not isinstance(signatures, list)
-        or len(signatures) != 1
-        or not isinstance(payload_type, str)
-    ):
-        raise _refuse("bundle-malformed", "the envelope must hold exactly one signature")
     payload = _b64(envelope.get("payload"), "bundle-malformed", "the envelope payload")
-    signature = _b64(signatures[0].get("sig"), "bundle-malformed", "the envelope signature")
     encoded_type = payload_type.encode()
     pae = b"DSSEv1 %d %s %d %s" % (len(encoded_type), encoded_type, len(payload), payload)
     if not _verify_signature(leaf.public_key(), signature, pae):
         raise _refuse("signature", "the envelope signature does not verify with the certificate")
 
     if payload_type != IN_TOTO_PAYLOAD_TYPE:
-        raise _refuse("statement", f"the payload type is {payload_type!r}, not in-toto")
+        raise _refuse("statement", "the envelope's payload type is not in-toto")
     try:
         statement = json.loads(payload)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         raise _refuse("statement", "the statement is not JSON") from None
     if not isinstance(statement, Mapping) or statement.get("_type") != IN_TOTO_STATEMENT_V1:
         raise _refuse("statement", "the payload is not an in-toto v1 statement")

@@ -26,7 +26,11 @@ order, with one :data:`~..domain.keyless_policy.REFUSAL_REASONS` code per check:
    (``validator-digest-unknown``).
 
 Never ``--signer-workflow`` or ``--owner``: the identity is compared whole.  Git runs only
-against the local repository; nothing here opens a network connection.
+against the local repository with lazy fetching, terminal prompts and replace refs off
+(:func:`run_local_git`); nothing here opens a network connection.
+
+``verify`` never raises on bad material: what no check names (a value of the wrong type, an
+error no step anticipated) is a ``bundle-malformed`` refusal whose detail never echoes the input.
 """
 
 from __future__ import annotations
@@ -34,6 +38,8 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
+import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
@@ -57,15 +63,17 @@ from ..domain.keyless_policy import (
 )
 from ..domain.landing_boundary import normalise_branch_ref
 from ..domain.remote_attestation import RemoteAttestationError, parse_remote_attestation
+from ..domain.remote_validation import is_object_id
 from ..domain.validator_digest import ValidatorDigest, ValidatorDigestError
 from .sigstore_offline import TrustedRoot, VerifiedBundle, parse_trusted_root, verify_bundle
-from .validator_digest import GitRunner, _run_git, validator_digest
+from .validator_digest import GitRunner, validator_digest
 
 __all__ = [
     "VERIFIER_NAME",
     "BundleVerifier",
     "KeylessVerifier",
     "keyless_pins",
+    "run_local_git",
 ]
 
 #: The ``verification.verifier`` name an attested record carries.
@@ -73,6 +81,30 @@ VERIFIER_NAME = "beadhive.sigstore-keyless/v1"
 
 #: Verifies a bundle against a parsed trusted root (``sigstore_offline.verify_bundle``).
 BundleVerifier = Callable[[bytes, TrustedRoot], VerifiedBundle]
+
+#: The verifier's git never reaches a remote or a person, and reads objects as stored:
+#: ``GIT_NO_LAZY_FETCH`` stops a partial clone fetching a missing object (a missing validator
+#: commit stays missing), ``GIT_TERMINAL_PROMPT`` stops a credential prompt, and
+#: ``GIT_NO_REPLACE_OBJECTS`` stops a local replace ref substituting another validator tree.
+GIT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
+
+_MALFORMED = Refusal("bundle-malformed", "the verification material could not be read")
+
+
+def run_local_git(args: Sequence[str], repo: Path) -> tuple[int, bytes]:
+    """The verifier's :data:`GitRunner`: ``git -C repo <args>`` under :data:`GIT_ENV`, stdin
+    closed; a git that cannot start answers 127."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, **GIT_ENV},
+            check=False,
+        )
+    except OSError:
+        return 127, b""
+    return proc.returncode, proc.stdout
 
 
 def keyless_pins(config: ValidationTrustConfig) -> KeylessPins:
@@ -101,7 +133,7 @@ class KeylessVerifier:
         validator_digests: Iterable[str],
         repo: str | Path,
         integration_branch: str,
-        git: GitRunner = _run_git,
+        git: GitRunner = run_local_git,
         bundle_verifier: BundleVerifier = verify_bundle,
     ) -> None:
         if not isinstance(trusted_root, bytes):
@@ -124,10 +156,19 @@ class KeylessVerifier:
         trusted_root: bytes,
         repo: str | Path,
         integration_branch: str,
-        git: GitRunner = _run_git,
+        git: GitRunner = run_local_git,
     ) -> AttestationVerifier:
-        """The verifier for trust entry ``backend``; a :class:`RefusingVerifier` with
-        ``pins-incomplete`` when a pin is unset, so it fails every verification."""
+        """The verifier for trust entry ``backend``; a :class:`RefusingVerifier`, so it fails
+        every verification, when the entry is not ``gh-actions`` or a pin is unset
+        (``pins-incomplete``) or ``trusted_root`` is not bytes (``trusted-root-malformed``)."""
+        if getattr(config, "type", None) != "gh-actions":
+            return RefusingVerifier(
+                Refusal("pins-incomplete", "the trust entry is not a gh-actions entry")
+            )
+        if not isinstance(trusted_root, bytes):
+            return RefusingVerifier(
+                Refusal("trusted-root-malformed", "the trusted root is not the file's bytes")
+            )
         try:
             pins = keyless_pins(config)
         except PinsError as exc:
@@ -147,22 +188,26 @@ class KeylessVerifier:
             return self._verify(request)
         except VerificationRefusal as refused:
             return refused.refusal
+        except Exception:  # the port never raises on bad material
+            return _MALFORMED
 
-    def verify_signed(
+    def _verify_signed(
         self, *, attestation: bytes, bundle: bytes, now: dt.datetime, max_age: dt.timedelta
     ) -> VerifiedBundle | Refusal:
-        """Steps 1-5 only: are these exact ``attestation`` bytes signed under the pins, and
-        fresh?  The document itself is not read (any schema), so this is what a signed file
-        that is not a ``remote-attestation-v1`` document, such as ``bh-qpxui``'s spike verdict,
-        can be checked against."""
+        """Steps 1-5 only, for tests: are these exact ``attestation`` bytes signed under the
+        pins, and fresh?  The document itself is not read (any schema), so ``bh-qpxui``'s E12
+        spike verdict, which is not a ``remote-attestation-v1`` document, can be checked.  Not
+        part of the port: a caller that accepts attestations uses :meth:`verify`."""
         try:
-            return self._verify_signed(attestation, bundle, now, max_age)
+            return self._signed_steps(attestation, bundle, now, max_age)
         except VerificationRefusal as refused:
             return refused.refusal
+        except Exception:  # never raises on bad material
+            return _MALFORMED
 
     # ---- the steps ---------------------------------------------------------------------------
 
-    def _verify_signed(
+    def _signed_steps(
         self, attestation: bytes, bundle: bytes, now: dt.datetime, max_age: dt.timedelta
     ) -> VerifiedBundle:
         root_sha256 = hashlib.sha256(self.trusted_root).hexdigest()
@@ -179,7 +224,7 @@ class KeylessVerifier:
         return verified
 
     def _verify(self, request: VerificationRequest) -> VerifiedAttestation:
-        bundle = self._verify_signed(
+        bundle = self._signed_steps(
             request.attestation, request.bundle, request.now, request.max_age
         )
         attestation = _parse(request.attestation)
@@ -212,6 +257,10 @@ class KeylessVerifier:
         return code
 
     def _check_validator(self, commit: str, attestation: dict) -> ValidatorDigest:
+        if not is_object_id(commit):
+            raise VerificationRefusal(
+                "certificate-claims", "the certificate's buildSignerDigest is not a git object id"
+            )
         if self._git_rc(["cat-file", "-e", f"{commit}^{{commit}}"]) != 0:
             raise VerificationRefusal(
                 "validator-commit-missing",
@@ -289,6 +338,6 @@ def _check_fresh(signed_at: dt.datetime, now: dt.datetime, max_age: dt.timedelta
 def _parse(data: bytes) -> dict:
     try:
         return parse_remote_attestation(json.loads(data))
-    except (ValueError, UnicodeDecodeError, RemoteAttestationError) as exc:
+    except (ValueError, RecursionError, RemoteAttestationError) as exc:
         detail = str(exc) if isinstance(exc, RemoteAttestationError) else "not JSON"
         raise VerificationRefusal("attestation-schema", detail[:500]) from None

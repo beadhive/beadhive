@@ -311,7 +311,7 @@ def _run_invocation(uri: str, repository: str) -> tuple[int, int] | None:
     if not uri.startswith(prefix):
         return None
     run, sep, attempt = uri[len(prefix) :].partition("/attempts/")
-    if not sep or not run.isdigit() or not attempt.isdigit():
+    if not sep or not _is_ascii_number(run) or not _is_ascii_number(attempt):
         return None
     run_id, run_attempt = int(run), int(attempt)
     if run_id < 1 or run_attempt < 1 or str(run_id) != run or str(run_attempt) != attempt:
@@ -396,5 +396,10 @@ def attestation_refusal(
     return None
 
 
+def _is_ascii_number(value: str) -> bool:
+    """ASCII decimal digits only, short enough to be an id (``"²".isdigit()`` is true)."""
+    return 0 < len(value) <= 19 and value.isascii() and value.isdigit()
+
+
 def _int(value: str | None) -> int | None:
-    return int(value) if isinstance(value, str) and value.isdigit() else None
+    return int(value) if isinstance(value, str) and _is_ascii_number(value) else None
