@@ -603,6 +603,8 @@ def _sandbox_validation_host(tmp_path_factory, monkeypatch):
     # the gate running this suite was already admitted against it.  Floor tests fake meminfo.
     monkeypatch.setenv("BH_VALIDATION_MEMORY_FLOOR", "0")
     monkeypatch.delenv("BH_VALIDATION_MEMORY", raising=False)
+    # Likewise the free-disk floor (bh-0mif2a): never read the real disks; floor tests inject one.
+    monkeypatch.setenv("BH_VALIDATION_DISK_FLOOR", "0")
 
 
 @pytest.fixture

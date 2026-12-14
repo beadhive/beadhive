@@ -1688,6 +1688,21 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
+
+Host-owned (bh-0mif2a). Admission refuses to start a validation run, exit `2`, when a filesystem
+the run writes to has less free space than its floor. The checked targets are `worktree` (the
+worktrees root), `uv_cache` (`UV_CACHE_DIR`, else uv's platform cache dir), `bh_home` (`BH_HOME`)
+and `tmpdir` (`TMPDIR`, often RAM). The error names each short target, its path and its free space.
+Nothing is deleted.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_disk.enabled` | `true` | `false` turns the check off. |
+| `work.validation_disk.floor` | `10G` | Minimum free space per target: bytes, `K`/`M`/`G`/`T`, or a percentage of that filesystem; `0` or `none` disables. `BH_VALIDATION_DISK_FLOOR` overrides it for one invocation (`0` skips the check). |
+| `work.validation_disk.floors` | `{}` | Per-target floor overriding `floor`; keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`. |
+| `work.validation_disk.paths` | `{}` | Per-target path to measure instead of the default; same keys. |
+
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 
 Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run

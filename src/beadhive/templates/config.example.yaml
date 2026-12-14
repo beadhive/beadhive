@@ -254,6 +254,13 @@ worktrees:
 #                                  # BH_VALIDATION_MEMORY_FLOOR overrides it per invocation.
 #     admission_timeout_seconds: 1800  # then refuse to start (exit 75); 0 waits forever.
 #     admission_poll_seconds: 5
+#   validation_disk:               # host-owned free-disk floor (bh-0mif2a); refuse, exit 2.
+#     enabled: true
+#     floor: "10G"                 # free space on worktree root, uv cache, BH_HOME and TMPDIR.
+#                                  # bytes, K/M/G/T or % of the filesystem; 0/none disables.
+#                                  # BH_VALIDATION_DISK_FLOOR overrides it per invocation.
+#     floors: {}                   # per-target floor: worktree|uv_cache|bh_home|tmpdir
+#     paths: {}                    # per-target path to measure instead of the default
 #   validation_broker:             # host-owned, opt-in validation broker engine (bh-qrixp).
 #     engine: slots                # slots (today's admission) | local; BH_VALIDATION_BROKER_ENGINE
 #                                  # overrides it. A failing local engine falls back to slots.

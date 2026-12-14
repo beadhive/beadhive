@@ -5844,6 +5844,42 @@
       "title": "ValidationBrokerRootConfig",
       "type": "object"
     },
+    "ValidationDiskConfig": {
+      "additionalProperties": false,
+      "description": "Free-disk admission floor for validation runs (bh-0mif2a).",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Refuse to start a run when a filesystem it writes is below its floor.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "floor": {
+          "default": "10G",
+          "description": "Minimum free space on each filesystem a run writes (worktree root, uv cache, BH_HOME, TMPDIR): bytes, K/M/G/T, or a percentage of that filesystem; 0 or none disables. Below it the run is refused, exit 2. BH_VALIDATION_DISK_FLOOR overrides it per invocation.",
+          "title": "Floor",
+          "type": "string"
+        },
+        "floors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Per-target floor overriding `floor`; keys: worktree, uv_cache, bh_home, tmpdir.",
+          "title": "Floors",
+          "type": "object"
+        },
+        "paths": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Per-target path overriding where that filesystem is measured; same keys as `floors`.",
+          "title": "Paths",
+          "type": "object"
+        }
+      },
+      "title": "ValidationDiskConfig",
+      "type": "object"
+    },
     "ValidationMemoryConfig": {
       "additionalProperties": false,
       "description": "Memory bounds and memory-aware admission for validation subprocesses (bh-jg7fy).",
@@ -6131,6 +6167,10 @@
           "description": "Emergency per-hive switch that bypasses validation command execution without changing configured commands or creating green attestations.",
           "title": "Validation Bypass",
           "type": "boolean"
+        },
+        "validation_disk": {
+          "$ref": "#/$defs/ValidationDiskConfig",
+          "description": "Host free-disk floor for validation runs: refuse to start (exit 2) when the worktree root, uv cache, BH_HOME or TMPDIR filesystem is below it."
         },
         "validation_memory": {
           "$ref": "#/$defs/ValidationMemoryConfig",
