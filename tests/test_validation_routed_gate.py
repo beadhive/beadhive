@@ -956,6 +956,65 @@ def test_the_production_routed_backend_bounds_git_and_a_hang_is_a_failed_result(
     assert seen == [remote_push.DEFAULT_PUSH_TIMEOUT, remote_push.DEFAULT_GIT_TIMEOUT]
 
 
+def test_the_routed_backend_honours_the_entrys_own_bounds(tmp_path, monkeypatch):
+    """The entry's git, push and gh timeouts replace the fixed defaults (bh-6zm7wp)."""
+    from beadhive.modules.config.contracts import GhActionsRoutingBackend
+    from beadhive.modules.work.application import remote_backend_routed as routed
+
+    seen = []
+
+    def hang(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    entry = GhActionsRoutingBackend(
+        name="gh-x",
+        type="gh-actions",
+        repository=REPOSITORY,
+        git_timeout_seconds=7,
+        push_timeout_seconds=11,
+        gh_timeout_seconds=13,
+    )
+    backend = routed.routed_gh_backend(
+        entry, repo=tmp_path, workdir=tmp_path / "dl", integration_branch="main"
+    )
+    monkeypatch.setattr(subprocess, "run", hang)
+    backend.git(["fetch", "r"], cwd=tmp_path)
+    backend.git(["ls-remote"], cwd=tmp_path)
+    assert backend.gh(["run", "list"]).returncode == 124
+    assert seen == [11.0, 7.0, 13.0]
+
+
+def _prune_table(**entry):
+    return table(gh("gh-actions", **entry), local())
+
+
+def test_a_routed_gate_prunes_each_remote_entry_once_per_interval(tmp_path):
+    from beadhive.bootstrap import validation_routing as routing
+
+    tbl = _prune_table(prune_interval_hours=2)
+    fake_backend = fake(tmp_path, "gh-actions")
+    out: list[str] = []
+    for _ in range(2):  # the second pass is inside the interval: the stamp stops it
+        routing._prune_entries(
+            tbl, {"gh-actions": fake_backend}, tmp_path, out.append, out.append
+        )
+    assert fake_backend.prune_calls == 1
+    assert (tmp_path / "route-prune" / "gh-actions" / "prune.stamp").is_file()
+
+
+def test_a_routed_prune_failure_is_a_warning_not_an_error(tmp_path):
+    from beadhive.bootstrap import validation_routing as routing
+
+    fake_backend = fake(tmp_path, "gh-actions", prune_error="remote down (planted)")
+    warned: list[str] = []
+    routing._prune_entries(
+        _prune_table(), {"gh-actions": fake_backend}, tmp_path, lambda _l: None, warned.append
+    )
+    assert fake_backend.prune_calls == 1
+    assert any("could not prune" in w for w in warned)
+
+
 @pytest.mark.parametrize(("accepted", "unobserved"), [(True, True), (False, False)])
 def test_a_phase2_dispatch_whose_run_is_not_found_is_unobserved_only_if_accepted(
     tmp_path, accepted, unobserved
@@ -1108,7 +1167,7 @@ def _snapshot(root: Path) -> dict[str, bytes]:
     return {
         str(path.relative_to(root)): path.read_bytes()
         for path in sorted(root.rglob("*"))
-        if path.is_file()
+        if path.is_file() and "route-prune" not in path.parts  # housekeeping stamp, no record
     }
 
 

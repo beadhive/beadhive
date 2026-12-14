@@ -6,8 +6,8 @@
     "cyclomatic_sum": 1431,
     "functions": 343,
     "functions_over_10": 18,
-    "nonblank_lines": 8705,
-    "physical_lines": 10025,
+    "nonblank_lines": 8736,
+    "physical_lines": 10056,
     "python_files": 20
   },
   "before": {
@@ -29,8 +29,8 @@
     "cyclomatic_sum": 1135,
     "functions": 262,
     "functions_over_10": 16,
-    "nonblank_lines": 6363,
-    "physical_lines": 7235,
+    "nonblank_lines": 6394,
+    "physical_lines": 7266,
     "python_files": 6
   },
   "metric_definition": {

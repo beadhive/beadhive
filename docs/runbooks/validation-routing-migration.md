@@ -30,6 +30,10 @@ work:
     max_parallel: 12
     ref_prefix: refs/heads/validate/
     prune_after_days: 7
+    prune_interval_hours: 24
+    git_timeout_seconds: 60
+    push_timeout_seconds: 300
+    gh_timeout_seconds: 120
 ```
 
 becomes one routing entry named `gh-actions` followed by a `local` catch-all:
@@ -49,22 +53,33 @@ work:
         max_parallel: 12
         ref_prefix: refs/heads/validate/
         prune_after_days: 7
+        prune_interval_hours: 24
+        git_timeout_seconds: 60
+        push_timeout_seconds: 300
+        gh_timeout_seconds: 120
       - name: factory-local
         type: local
 ```
 
-The mapping: `keys` becomes `accepts.keys`; `repository`, `shards`, `max_parallel`, `ref_prefix`
-and `prune_after_days` carry over; `backend: gh-actions` becomes `type: gh-actions` and the entry
-name; `dispatch: candidate-ref` is the phase-1 push-triggered lane the old key runs. The `local`
-entry is required: a routed key with no entry that can take it refuses the gate before it runs.
+The mapping: `keys` becomes `accepts.keys`; `repository`, `shards`, `max_parallel`, `ref_prefix`,
+`prune_after_days`, `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds` and
+`gh_timeout_seconds` carry over under the same names and defaults; `backend: gh-actions` becomes
+`type: gh-actions` and the entry name; `dispatch: candidate-ref` is the phase-1 push-triggered lane
+the old key runs. The `local` entry is required: a routed key with no entry that can take it refuses
+the gate before it runs.
 
-Four keys of the old section have **no counterpart** in a routing entry: `prune_interval_hours`,
-`git_timeout_seconds`, `push_timeout_seconds` and `gh_timeout_seconds`. A routed entry uses fixed
-bounds, the same as those keys' defaults: 60 s for each git call, 300 s for a git push or fetch,
-and 120 s for each `gh` call. Values you set for these keys in the old section do not apply once
-routing runs. The routed path also **never prunes** old validate refs: only the old lane's submit
-does, and `prune_after_days` (the largest across the entries) only sets how long the route ledger
-keeps a request whose run never finishes. Prune them by hand (see
+The four settings map field for field:
+
+| `work.validation_remote` | Routing entry field | Default | Effect on the routed path |
+|---|---|---|---|
+| `prune_interval_hours` | `prune_interval_hours` | `24` | Hours between the entry's automatic prune of expired validate refs; the prune runs at a routed gate, once per host per interval per entry (a stamp file under the hive's validation directory), and a failure is a warning. |
+| `git_timeout_seconds` | `git_timeout_seconds` | `60` | Bound on each git call of the entry. |
+| `push_timeout_seconds` | `push_timeout_seconds` | `300` | Bound on a git push or fetch of the entry. |
+| `gh_timeout_seconds` | `gh_timeout_seconds` | `120` | Bound on each `gh` call of the entry. |
+
+`prune_after_days` is the age at which the entry's prune deletes a validate ref, and (the largest
+across the entries) how long the route ledger keeps a request whose run never finishes. A timeout is
+a failed call, as on the old lane. Pruning by hand is still possible (see
 [Pruning by hand](../VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions) in
 VALIDATION-PROFILES.md).
 
@@ -73,8 +88,7 @@ keys run locally and an advisory copy goes to `gh-actions`, the gate never waits
 results are stored as advisory records. The same request is pushed to the same validate ref (a test
 checks that the old lane and this table push the same ref and the same wrapper commit for the same
 candidate). What changes is who sends it (the router, at every routed gate, rather than once at
-submit), that the advisory records now carry the entry's name as `backend_name`, and the fixed
-bounds and missing prune above.
+submit), and that the advisory records now carry the entry's name as `backend_name`.
 
 ## Steps
 

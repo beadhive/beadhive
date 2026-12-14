@@ -1776,7 +1776,38 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
             "of it ending in '/' (workflow_dispatch takes branches only, bh-dv4eo E6)."
         ),
     )
-    prune_after_days: int = Field(7, ge=1, description="Days a validate ref is kept.")
+    prune_after_days: int = Field(
+        7,
+        ge=1,
+        description=(
+            "Days a validate ref is kept before the entry's automatic prune deletes it; also "
+            "how long the route ledger keeps a request whose run never finishes."
+        ),
+    )
+    prune_interval_hours: int = Field(
+        24,
+        ge=1,
+        description=(
+            "Hours between the entry's automatic prune of expired validate refs (at a routed "
+            "gate); one prune per host per interval, kept by a stamp file. Only refs under the "
+            "entry's ref_prefix are ever deleted; a failure is a warning."
+        ),
+    )
+    git_timeout_seconds: int = Field(
+        60,
+        ge=1,
+        description="Seconds each git call of the entry (rev-parse, ls-remote, ...) may take.",
+    )
+    push_timeout_seconds: int = Field(
+        300,
+        ge=1,
+        description="Seconds a git push or fetch of the entry may take.",
+    )
+    gh_timeout_seconds: int = Field(
+        120,
+        ge=1,
+        description="Seconds each gh call of the entry (run list, run view, ...) may take.",
+    )
 
     @field_validator("repository")
     @classmethod
