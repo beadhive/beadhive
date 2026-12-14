@@ -117,6 +117,7 @@ dependencies = [
 name = "beadhive"
 version = "0.48.0"
 dependencies = [
+ "bd-api-v0-client",
  "dirs",
  "flate2",
  "jsonschema 0.65.0",
@@ -128,6 +129,7 @@ dependencies = [
  "sha2",
  "signal-hook",
  "tar",
+ "tokio",
  "ureq",
  "yaml-edit",
 ]

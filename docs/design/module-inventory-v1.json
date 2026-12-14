@@ -299,7 +299,9 @@
       ]
     },
     {
-      "allowed_dependencies": [],
+      "allowed_dependencies": [
+        "crates/bd-api-v0-client"
+      ],
       "id": "crates/beadhive",
       "impact_key": "rust",
       "kind": "crate",

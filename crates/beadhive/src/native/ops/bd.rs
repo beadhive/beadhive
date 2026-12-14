@@ -87,6 +87,14 @@
 //!   is killed with SIGKILL and reaped first, and then this process dies of the same
 //!   signal with its default action, so the wait status matches the payload's.
 //!
+//! - **The Beads API route** (bh-avrqlz, [`super::beads_api`]): in a hive's registry
+//!   directory, a `--json` read the API reproduces byte for byte (`show <id>`, `comments
+//!   <id>`, `list -n N`, `list --all [-n N]`, `search <q>`) is answered over the hive's
+//!   service when its `work.beads.route` selects the API, without starting bd. With no
+//!   capable service (under any route, `api` included), with the `cli` route, and after
+//!   the service's `404 not_found` for a `show` / `comments` id, bd starts as above.
+//!   Everything else starts bd exactly as before.
+//!
 //! Nothing here reads the corpus or carries recorded output: the only fixed texts are
 //! bd's verb and flag names, the config, marker and `/proc` paths, and git's argument
 //! vector.
@@ -97,6 +105,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::{beads_api, work_read};
 use crate::native::argv::Invocation;
 use crate::native::config::{self, HostConfig};
 use crate::native::{Context, Env, Finished, Handled};
@@ -295,16 +304,49 @@ const READ_VERBS: [(&str, &[&str]); 4] = [
 
 /// Runs `bh bd <read verb> ...` natively, or delegates.
 pub(crate) fn handle(invocation: &Invocation, ctx: &Context) -> Handled {
-    match prepare(&invocation.extras, ctx) {
-        Ok(()) => run(&invocation.extras, ctx),
+    let args = &invocation.extras;
+    match prepare(args, ctx).and_then(|host| over_api(args, ctx, &host)) {
+        Ok(Some(done)) => Handled::Done(done),
+        Ok(None) => run(args, ctx),
         Err(reason) => Handled::Delegate(reason),
     }
 }
 
+/// The read's answer over the Beads API ([`super::beads_api`]), when the working
+/// directory IS a hive's registry directory, that hive routes to the API and the read has
+/// a shape the API answers byte for byte; `None` keeps the `bd` route. Every `Err` is
+/// decided before anything is sent.
+fn over_api(
+    args: &[String],
+    ctx: &Context,
+    host: &HostConfig,
+) -> Result<Option<Finished>, &'static str> {
+    // Only a `--json` read can be served: the table reads never ask git for the hive.
+    if !args.iter().any(|a| a == "--json") {
+        return Ok(None);
+    }
+    let Ok(Some(hive)) = work_read::current_hive(host, ctx) else {
+        return Ok(None);
+    };
+    if !beads_api::hive_at(&ctx.cwd, &hive) {
+        return Ok(None);
+    }
+    let Some(read) = beads_api::servable(args, beads_api::prefix(&hive.entry)) else {
+        return Ok(None);
+    };
+    let outcome = beads_api::fetch(&ctx.env, host, &hive, &read)?;
+    Ok(beads_api::printed(outcome).map(|answer| Finished {
+        stdout: answer.stdout.into_bytes(),
+        stderr: answer.stderr.into_bytes(),
+        code: answer.code,
+    }))
+}
+
 /// Every check that decides native-or-delegate, none of which starts bd: the verb
 /// allow-list, startup, the setup gate, the passthrough switch, the child's environment
-/// the forward marker and the descriptors bd would inherit.
-fn prepare(args: &[String], ctx: &Context) -> Result<(), &'static str> {
+/// the forward marker and the descriptors bd would inherit. The host config, when the
+/// read may run.
+fn prepare(args: &[String], ctx: &Context) -> Result<HostConfig, &'static str> {
     if !cfg!(target_os = "linux") {
         return Err("the inherited descriptors can only be listed on Linux");
     }
@@ -317,7 +359,8 @@ fn prepare(args: &[String], ctx: &Context) -> Result<(), &'static str> {
     workspace_given(&ctx.env)?;
     no_telemetry_overlay(&ctx.cwd)?;
     forward_marker_absent(&ctx.cwd)?;
-    no_inherited_descriptors()
+    no_inherited_descriptors()?;
+    Ok(host)
 }
 
 /// The allow-listed verb `args` (the words after `bh bd`) reads with, when it is a read

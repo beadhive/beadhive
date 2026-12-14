@@ -39,5 +39,8 @@ rustix = { version = "1", default-features = false, features = ["std", "process"
 # tests/client.rs drives the generated client against a one-shot loopback HTTP responder.
 # `test-util` pauses the clock, so the session's timeout mapping is tested with no wall-clock wait.
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "test-util"] }
+# tests/real_service.rs keeps each API row as the bytes bd's encoder wrote (`raw_value`), to compare
+# them with `bd --json` byte for byte.
+serde_json = { version = "1.0", features = ["raw_value"] }
 # tests/defaulted_inputs.rs reads the pinned spec (the generator's YAML reader, same pin).
 serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize"] }
