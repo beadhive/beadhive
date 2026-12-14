@@ -388,7 +388,9 @@ PLAN: tuple[str, ...] = (
 )
 
 
-def _step_release_leases(hq_dir, host_id, held, *, dry_run: bool) -> StepResult:
+def _step_release_leases(
+    hq_dir, host_id, held, *, dry_run: bool, cfg=None, flushed: set[str] | None = None
+) -> StepResult:
     if not held:
         return StepResult("release leases", "skipped", "nothing held")
     prefixes = [prefix for prefix, _lease in held]
@@ -398,7 +400,14 @@ def _step_release_leases(hq_dir, host_id, held, *, dry_run: bool) -> StepResult:
         )
     released: list[str] = []
     failed: list[str] = []
+    cfg = config.load() if cfg is None else cfg
     for prefix, _lease in held:
+        # bh-kptl2v: a hive whose hive.sync loop is its single pusher flushes first and waits;
+        # once its lease is gone this host no longer pushes it. A failed flush keeps the lease.
+        flush_failure = host_cli.flush_before_handover(cfg, prefix)
+        if flush_failure:
+            failed.append(f"{prefix}: {flush_failure}")
+            continue
         try:
             outcome = host_lease.release("origin", prefix, host_id=host_id, cwd=hq_dir)
         except host_lease.HostLeaseRejected as exc:
@@ -406,6 +415,8 @@ def _step_release_leases(hq_dir, host_id, held, *, dry_run: bool) -> StepResult:
             continue
         host_lease.cache(prefix, outcome, cwd=hq_dir)
         released.append(prefix)
+        if flushed is not None:
+            flushed.add(prefix)
     if failed:
         return StepResult("release leases", "failed", "; ".join(failed))
     return StepResult(
@@ -413,7 +424,9 @@ def _step_release_leases(hq_dir, host_id, held, *, dry_run: bool) -> StepResult:
     )
 
 
-def _step_sync_hives(assessment: HostAssessment, *, dry_run: bool) -> StepResult:
+def _step_sync_hives(
+    assessment: HostAssessment, *, dry_run: bool, flushed: set[str] | None = None
+) -> StepResult:
     """Sync + push every hive's beads AND code. Reaching this step with an offending (dirty/
     blocked) hive necessarily means the top-level gate ALREADY required — and got —
     `--backup`/`--confirm` for it (every status `sync_remote` refuses on is a status
@@ -421,8 +434,14 @@ def _step_sync_hives(assessment: HostAssessment, *, dry_run: bool) -> StepResult
     (`assessment.hives`) is a KNOWN, already-consented risk the reclaim step's own gate
     resolves next — reported `skipped`, not `failed`. An offending hive `assess()` called SAFE
     is a genuine surprise (e.g. a push attempt that failed for an unrelated reason, like a
-    transient network error) and DOES count as a step failure."""
-    plan = sync_remote.sync_remote(dry_run=dry_run)
+    transient network error) and DOES count as a step failure.
+
+    A hive whose hive.sync loop is its single pusher (bh-kptl2v) flushes through it and waits
+    (an explicit flush point); one already flushed before its lease release (``flushed``) pushes
+    inline whatever is left, since this host no longer pushes it once the lease is gone."""
+    plan = sync_remote.sync_remote(
+        dry_run=dry_run, pusher=sync_remote.PUSHER_AWAIT, flushed=frozenset(flushed or ())
+    )
     known_risk = {hv.hive for hv in assessment.hives if hv.verdict != RetireVerdict.SAFE}
     surprises = [h for h in plan.offending if h not in known_risk]
     if surprises:
@@ -598,10 +617,13 @@ def retire(
     _gate(assessment, backup=backup, confirm=confirm)
 
     held, _unreadable = host_cli._scan_leases(hq_dir, cfg, host_id=host_id)
+    flushed: set[str] = set()
     # Mirrors `PLAN`'s own order exactly (zipped below) — one canonical source of the ordering.
     step_fns = (
-        lambda: _step_release_leases(hq_dir, host_id, held, dry_run=dry_run),
-        lambda: _step_sync_hives(assessment, dry_run=dry_run),
+        lambda: _step_release_leases(
+            hq_dir, host_id, held, dry_run=dry_run, cfg=cfg, flushed=flushed
+        ),
+        lambda: _step_sync_hives(assessment, dry_run=dry_run, flushed=flushed),
         lambda: _step_reclaim_hives(
             cfg, dry_run=dry_run, backup=backup, confirm=confirm, purge=purge
         ),

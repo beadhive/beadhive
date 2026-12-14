@@ -538,19 +538,21 @@ def impl__reconcile_landed_molecule(api, cfg, entry, main, epic, epic_data, mol_
 
 def _durable_push(api, cfg, main, message):
     """`finish` is a durable verb (hive.sync, bh-midl0; partitioning ADR condition 18): it
-    publishes the epic's close synchronously once the molecule has landed, whatever
-    ``hive.sync`` says — never ahead of the commits it describes. Best-effort like submit's
-    push: a failure warns and never unwinds the completed land."""
-    api._push_state(cfg, main, "", message)
+    publishes the epic's close synchronously once the molecule has landed — never ahead of the
+    commits it describes. Best-effort like submit's push: a failure warns and never unwinds the
+    completed land. With `hive.sync.single_pusher` on (bh-kptl2v) it commits and requests an
+    IMMEDIATE flush from the pusher instead, and returns without the 7-10 min push."""
+    api._push_state(cfg, main, "", message, immediate=True)
 
 
 def _publish_nonwriter_merge(api, cfg, entry, main, bead):
     """A non-writer frame's merge (open + shared, bh-vx6qni.5; write audit NEW-2) closed the bead
     and recorded its linkage on this frame's own replica only. Publish them to the frame ref now,
     after the land's push is confirmed (condition 18: never ahead of the commits they describe),
-    as submit and finish do, so the writer's frame-ref merge does not see main landed with the
-    bead still open. Best-effort like ``_push_state``; a writer frame or any other mode publishes
-    exactly as before (nothing)."""
+    so the writer's frame-ref merge does not see main landed with the bead still open.
+    Best-effort like ``_push_state``; a writer frame or any other mode publishes exactly as before
+    (nothing). With ``hive.sync.single_pusher`` on (bh-kptl2v) it hands off WITHOUT an immediate
+    flush, unlike submit and finish: the loop's timer or ``max_pending`` carries it."""
     if work_local_lock.applies(cfg, entry):
         api._push_state(cfg, main, "", f"merge {bead}", entry=entry)
 

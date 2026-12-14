@@ -74,8 +74,9 @@ def test_generated_cli_and_mcp_inventory_exactly_covers_the_catalog() -> None:
         # (bh-vw6x2), `hq publish-registration` (bh-8nla1l), six `host runtime` verbs
         # (bh-vukgy5), then `work close`, `hq why` and `hive frames` (bh-sfp9o, wire 2.42.0),
         # then `host runtime launcher-restore` (bh-luz16s) and `host runtime adopt` and
-        # `unadopt` (bh-2x5kma, wire 2.43.0), then `work refresh` (bh-d7bncq, wire 2.44.0)
-        "cli": 324,
+        # `unadopt` (bh-2x5kma, wire 2.43.0), then `work refresh` (bh-d7bncq, wire 2.44.0),
+        # then `hive flush` (bh-kptl2v, wire 2.45.0)
+        "cli": 325,
         "gateway": 36,
         "mcp-resource": 21,
         "mcp-tool": 10,

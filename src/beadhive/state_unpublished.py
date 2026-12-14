@@ -6,17 +6,22 @@ data source here: a store is *unpublished* from its first failed push after its 
 successful one until the next success, so a verb can say so without a dolt call, a server
 start or a store open. Only the log tail is read.
 
-``pending`` is the seam for the coalescing pusher (bh-kptl2v): a mapping of store key to the
-time its oldest not-yet-flushed commit was made. A store that is pending but has no failed
-push is reported as ``flush pending`` from that time, and a failure streak that began later
-keeps the older pending time. Nothing in this module reads it yet; callers pass it.
+``pending`` is the single pusher's seam (``hive.sync.single_pusher``, bh-kptl2v): a mapping of
+store key to the time its oldest not-yet-pushed commit was made. A store that is pending but has
+no failed push is reported as ``flush pending`` from that time, and a failure streak that began
+later keeps the older pending time. Unless a caller passes it, it is read from the pusher's
+unpushed markers, ``<bh home>/run/state-push/<store key>.flush.json``
+(:func:`beadhive.state_push.note_unpushed`; :func:`read_pending`), which exist only while that key
+is on and a verb has committed state no push has carried yet.
 
-Pure apart from :func:`read_tail` and :func:`default_log_path`; no dolt, git or bd.
+Pure apart from :func:`read_tail`, :func:`read_pending` and the two default paths; no dolt, git
+or bd.
 """
 
 from __future__ import annotations
 
 import datetime
+import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -28,10 +33,11 @@ from .modules.config.contracts import sync_duration_seconds
 #: Same file as :data:`beadhive.state_push.LOG_NAME` (a test pins them together); named here so
 #: a verb's banner does not import the engine.
 LOG_NAME = "state-push.log"
+#: Same as :data:`beadhive.state_push.FLUSH_SUFFIX` and its ``lock_dir`` (a test pins them).
+FLUSH_SUFFIX = ".flush.json"
 #: How much of the log's end is read. A failure streak that began before it reads as starting
 #: at the oldest failure in the tail (a lower bound on how long the state has been unpublished).
 TAIL_BYTES = 256 * 1024
-DEFAULT_PUSH_INTERVAL = "5m"
 #: The banner appears once the state has been unpublished for this many push intervals.
 DEFAULT_INTERVALS = 2
 OFF = "off"
@@ -57,6 +63,29 @@ class Unpublished:
 
 def default_log_path() -> Path:
     return config.home() / "logs" / LOG_NAME
+
+
+def default_marker_dir() -> Path:
+    return config.home() / "run" / "state-push"
+
+
+def read_pending(directory: Path | None = None) -> dict[str, datetime.datetime]:
+    """The single pusher's unpushed markers: store key → its oldest unpushed commit (UTC).
+    ``{}`` when there are none or they cannot be read."""
+    found: dict[str, datetime.datetime] = {}
+    try:
+        paths = sorted((directory or default_marker_dir()).glob(f"*{FLUSH_SUFFIX}"))
+    except OSError:
+        return found
+    for path in paths:
+        try:
+            since = json.loads(path.read_text(encoding="utf-8")).get("since")
+            found[path.name.removesuffix(FLUSH_SUFFIX)] = datetime.datetime.fromtimestamp(
+                float(since), datetime.UTC
+            )
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+            continue
+    return found
 
 
 def read_tail(path: Path, limit: int = TAIL_BYTES) -> list[str]:
@@ -126,7 +155,9 @@ def current(
     now: datetime.datetime | None = None,
 ) -> list[Unpublished]:
     """:func:`find` over the push log's tail, keeping only state unpublished for at least
-    ``older_than`` seconds."""
+    ``older_than`` seconds. ``pending`` defaults to :func:`read_pending`."""
+    if pending is None:
+        pending = read_pending()
     found = find(read_tail(log or default_log_path()), store=store, pending=pending)
     if older_than <= 0:
         return found
@@ -136,8 +167,13 @@ def current(
 
 def threshold_seconds(cfg) -> float | None:
     """Seconds the state must stay unpublished before the banner shows, from
-    ``hive.sync.unpublished_after`` (default two ``hive.sync.auto_push.interval``s); ``None``
-    when set to ``off``. An invalid hand-edited value reads as the default."""
+    ``hive.sync.unpublished_after`` (default two ``hive.sync.auto_push.interval``s, ``10m`` each
+    when unset with ``single_pusher`` on); ``None`` when set to ``off``. An invalid hand-edited
+    value reads as the default.
+
+    The default follows the longest push interval of the fleet and of every hive with
+    ``single_pusher`` on in its own ``hive.sync`` (a pusher hive's commits wait for its own
+    timer, so the banner must not fire before that hive's two intervals have passed)."""
     sync = ((cfg or {}).get("hive") or {}).get("sync") or {}
     raw = sync.get("unpublished_after")
     if isinstance(raw, str) and raw.strip().lower() == OFF:
@@ -147,11 +183,17 @@ def threshold_seconds(cfg) -> float | None:
             return sync_duration_seconds(raw)
         except ValueError:
             pass
-    interval = (sync.get("auto_push") or {}).get("interval") or DEFAULT_PUSH_INTERVAL
-    try:
-        return DEFAULT_INTERVALS * sync_duration_seconds(interval)
-    except ValueError:
-        return DEFAULT_INTERVALS * sync_duration_seconds(DEFAULT_PUSH_INTERVAL)
+    from . import hive_sync_settings
+
+    intervals = [hive_sync_settings.resolve(sync).push_interval_s]
+    for entry in (cfg or {}).get("managed_repos") or ():
+        own = ((entry or {}).get("hive") or {}).get("sync") if isinstance(entry, dict) else None
+        if not own:
+            continue
+        settings = hive_sync_settings.resolve(sync, own)
+        if settings.single_pusher:
+            intervals.append(settings.push_interval_s)
+    return DEFAULT_INTERVALS * max(intervals)
 
 
 def banner(cfg, *, log: Path | None = None, now: datetime.datetime | None = None) -> str | None:

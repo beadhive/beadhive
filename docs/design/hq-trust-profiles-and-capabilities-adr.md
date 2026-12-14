@@ -717,11 +717,16 @@ as condition 18 already allows on frame loss. The two durability levels are now 
 state is *committed* (survives a process or host restart, not the loss of the disk) when the verb
 returns, and *published* (other hosts can pull it) once the next push lands.
 
-**What the code does today.** The contract is carried by the single coalescing pusher
-(`bh-kptl2v`: the `hive.sync` loop as the one pusher per store), which is **opt-in and off by
-default**, after one lock per Dolt store around every push (`bh-8jvrue`). Until the pusher is
-switched on, `submit` and `finish` keep today's best-effort push (inline, or `submit`'s detached
-child under `work.state_push: background`), and `hive.sync.auto_push.interval` keeps its `5m`
-default. The user-facing statement of the contract is in
+**What the code does today.** The contract is carried by the single coalescing pusher,
+`hive.sync.single_pusher` (`bh-kptl2v`: the `hive.sync` loop as the one pusher per store), which
+is **opt-in and off by default**, on top of one lock per Dolt store around every push
+(`bh-8jvrue`). With it on, the lifecycle verbs commit locally and leave the push to the loop
+(`submit`, `finish`, `bh hive sync` and a durable or `--await-sync` `close` request an immediate
+flush; the others ride the timer), the loop pushes on `hive.sync.auto_push.interval` (`10m` when unset),
+early after `max_pending` commits and at once for a flush, and the explicit flush points
+(`bh hive flush --wait`, `bh hive sync --push`, `just push` / `just release`, host retire and
+`bh host lease release`) wait for that push. While it is off, `submit` and `finish` keep today's
+best-effort push (inline, or `submit`'s detached child under `work.state_push: background`), and
+`hive.sync.auto_push.interval` defaults to `5m`. The user-facing statement of the contract is in
 [CONFIGURATION](../CONFIGURATION.md) (`hive.sync.durable_verbs`),
 [BEADS-SYNC](../BEADS-SYNC.md) and [HQ](../HQ.md).
