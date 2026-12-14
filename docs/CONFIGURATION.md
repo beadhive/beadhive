@@ -1860,6 +1860,7 @@ Each `backends` entry:
 | `shards` (`gh-actions`) | `{}` | Shards per key on this entry, `1`..`32`; with `accepts.keys` set, a sharded key must be in it. |
 | `max_parallel` (`gh-actions`) | `17` | `1`..`20`; enabled entries on one owner sum to at most 20. |
 | `ref_prefix`, `prune_after_days` (`gh-actions`) | `refs/heads/validate/`, `7` | As `work.validation_remote`. Gate requests are pushed under `ref_prefix` and advisory shadows under `<ref_prefix>shadow/`; two enabled entries on one repository must not share either, or the table is refused. |
+| `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds`, `gh_timeout_seconds` (`gh-actions`) | `24`, `60`, `300`, `120` | As `work.validation_remote`: hours between the entry's automatic prune at a routed gate; seconds each git call, each git push or fetch, and each `gh` call may take. |
 | `runner_labels`, `timeout`, `token_ref` (`gh-actions`) | `[]`, `60m`, absent | Labels checked against the workflow's `runs-on`; run deadline; `fnox:<profile>/<KEY>`, never a literal secret. |
 
 Each `work.validation_trust.<entry name>` (global layer only; one per routing entry name, `type`

@@ -65,6 +65,7 @@ from .remote_backend_gh import (
     DispatchLookup,
     GhActionsBackend,
     dispatch_main_with_input,
+    run_gh,
 )
 from .remote_push import (
     PHASE2_WRAPPER_SUBJECT,
@@ -115,6 +116,14 @@ class EntryPushConfig:
         if self.purpose == "shadow":
             return self.entry.ref_prefix + VALIDATION_SHADOW_REF_DIR
         return self.entry.ref_prefix
+
+    @property
+    def prune_after_days(self) -> int:
+        return self.entry.prune_after_days
+
+    @property
+    def prune_interval_hours(self) -> int:
+        return self.entry.prune_interval_hours
 
     def problems(self) -> list[str]:
         return []  # the effective routing section's problems() refuse the gate before this
@@ -337,13 +346,16 @@ def routed_gh_backend(
 ) -> RoutedGhActionsBackend:
     """The production backend for ``entry`` (the composition's one construction seam).
 
-    Every git call is bounded like the advisory lane's (bh-og176l): the default timeouts, with
-    the longer one for push and fetch, and a timeout is a failed result, never an exception.
-    ``gh`` keeps ``run_gh``'s own default bound."""
+    Every git call is bounded like the advisory lane's (bh-og176l) by the entry's own
+    ``git_timeout_seconds`` / ``push_timeout_seconds`` (push and fetch take the longer one), and
+    each ``gh`` call by ``gh_timeout_seconds``; a timeout is a failed result, never an
+    exception."""
+    gh_timeout = float(entry.gh_timeout_seconds)
     return RoutedGhActionsBackend(
         config=EntryPushConfig(entry),
         repo=repo,
         workdir=workdir,
-        git=bounded_git_runner(),
+        git=bounded_git_runner(float(entry.git_timeout_seconds), float(entry.push_timeout_seconds)),
+        gh=lambda args: run_gh(args, timeout=gh_timeout),
         integration_branch=integration_branch,
     )

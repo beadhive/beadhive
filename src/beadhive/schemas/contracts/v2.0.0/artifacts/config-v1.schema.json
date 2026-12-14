@@ -2356,6 +2356,20 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "gh_timeout_seconds": {
+          "default": 120,
+          "description": "Seconds each gh call of the entry (run list, run view, ...) may take.",
+          "minimum": 1,
+          "title": "Gh Timeout Seconds",
+          "type": "integer"
+        },
+        "git_timeout_seconds": {
+          "default": 60,
+          "description": "Seconds each git call of the entry (rev-parse, ls-remote, ...) may take.",
+          "minimum": 1,
+          "title": "Git Timeout Seconds",
+          "type": "integer"
+        },
         "max_parallel": {
           "default": 17,
           "description": "Most jobs of this entry running at once, 1 to 20 (GitHub Free's account-wide limit); enabled entries on one owner may sum to at most 20.",
@@ -2371,9 +2385,23 @@
         },
         "prune_after_days": {
           "default": 7,
-          "description": "Days a validate ref is kept.",
+          "description": "Days a validate ref is kept before the entry's automatic prune deletes it; also how long the route ledger keeps a request whose run never finishes.",
           "minimum": 1,
           "title": "Prune After Days",
+          "type": "integer"
+        },
+        "prune_interval_hours": {
+          "default": 24,
+          "description": "Hours between the entry's automatic prune of expired validate refs (at a routed gate); one prune per host per interval, kept by a stamp file. Only refs under the entry's ref_prefix are ever deleted; a failure is a warning.",
+          "minimum": 1,
+          "title": "Prune Interval Hours",
+          "type": "integer"
+        },
+        "push_timeout_seconds": {
+          "default": 300,
+          "description": "Seconds a git push or fetch of the entry may take.",
+          "minimum": 1,
+          "title": "Push Timeout Seconds",
           "type": "integer"
         },
         "ref_prefix": {

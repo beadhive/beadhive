@@ -107,6 +107,13 @@ def test_the_documented_table_is_valid_and_equals_the_old_section_field_for_fiel
     assert entry.max_parallel == old.max_parallel
     assert entry.ref_prefix == old.ref_prefix
     assert entry.prune_after_days == old.prune_after_days
+    for name in (
+        "prune_interval_hours",
+        "git_timeout_seconds",
+        "push_timeout_seconds",
+        "gh_timeout_seconds",
+    ):
+        assert getattr(entry, name) == getattr(old, name), name
     assert table.advisory_shadow is True  # the table behaves like the landed lane
 
 

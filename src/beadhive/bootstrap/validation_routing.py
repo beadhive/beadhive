@@ -36,8 +36,9 @@ from pathlib import Path
 from ..modules.config.application import validation_routing as routing_config
 from ..modules.config.application.resolution import deep_merge
 from ..modules.config.contracts import GhActionsRoutingBackend, ValidationRoutingConfig
+from ..modules.work.application.advisory_lane import prune_if_due
 from ..modules.work.application.attested_store import AttestedStore
-from ..modules.work.application.remote_backend_routed import routed_gh_backend
+from ..modules.work.application.remote_backend_routed import EntryPushConfig, routed_gh_backend
 from ..modules.work.application.route_ledger import (
     LedgerEntry,
     Reclaimed,
@@ -75,6 +76,8 @@ __all__ = [
 #: The route ledger's directory under the hive's ``<git-private>/validation``.
 ROUTES_DIR = "routes"
 _DOWNLOADS_DIR = "route-downloads"
+#: Per-entry prune stamps live under ``<validation>/route-prune/<entry name>/``.
+_PRUNE_DIR = "route-prune"
 _DAY = 86400.0
 
 #: The executor's clock and sleeper when the caller passes none (looked up at call time, so a
@@ -350,7 +353,31 @@ def gate_router(
     if refused:
         return RoutingRefused(tuple(refused))
     _reclaim(ledger, policy, hive, table, backends, store_advisory, catalog, echo)
+    _prune_entries(table, backends, hive.validation_root, echo, warn)
     return router
+
+
+def _prune_entries(table, backends, root: Path, echo, warn) -> None:
+    """Prune each remote entry's expired validate refs, at most once per its
+    ``prune_interval_hours`` (the advisory lane's stamp mechanism, one stamp per entry).  Never
+    raises: a failure is a warning, and the gate carries on."""
+    for entry in _remote_entries(table):
+        port = backends.get(entry.name)
+        if port is None:
+            continue
+        try:
+            result = prune_if_due(
+                EntryPushConfig(entry),  # type: ignore[arg-type]
+                runs_dir=root / _PRUNE_DIR / entry.name,
+                backend=lambda port=port: port,
+            )
+        except Exception as exc:  # noqa: BLE001 -- pruning is housekeeping
+            warn(f"  ! validation routing: could not prune {entry.name}: {type(exc).__name__}")
+            continue
+        for line in result.lines:
+            echo(line)
+        for line in result.warnings:
+            warn(line)
 
 
 def unnamed_bead_health(router: ValidationRouter, reason: str) -> None:

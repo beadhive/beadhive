@@ -217,14 +217,14 @@ These are properties of the code as it stands. None is hidden by the report.
    is read, and its trust report written, by the orphan pass that opens a routed gate (any
    `bh work submit` or `merge` that runs keys under `work.gate.model: keys` with routing on).
    Nothing ingests on its own, and `bh doctor` does not.
-9. **Routed entries have fixed time bounds and never prune.** `work.validation_remote`'s
-   `prune_interval_hours`, `git_timeout_seconds`, `push_timeout_seconds` and
-   `gh_timeout_seconds` have no routing-entry counterpart. A routed `gh-actions` entry bounds each
-   git call at 60 s, a git push or fetch at 300 s, and each `gh` call at 120 s (those keys'
-   defaults), and a timeout is a failed call. Nothing on the routed path deletes old validate refs:
-   `prune_after_days` (the largest across the entries) only sets how long the route ledger keeps a
-   request whose run never finishes. Prune the refs by hand (see "Pruning by hand" in
-   [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions)).
+9. **Routed entries carry the advisory lane's bounds and prune.** A `gh-actions` entry has
+   `prune_interval_hours` (24), `git_timeout_seconds` (60), `push_timeout_seconds` (300) and
+   `gh_timeout_seconds` (120), the same names and defaults as `work.validation_remote`. Each git
+   call, git push or fetch and `gh` call is bounded by them, and a timeout is a failed call. A
+   routed gate prunes the entry's validate refs older than `prune_after_days`, at most once per
+   `prune_interval_hours` per host (a failure is a warning, and the gate carries on).
+   `prune_after_days` (the largest across the entries) also sets how long the route ledger keeps a
+   request whose run never finishes.
 10. **A timed-out phase-2 dispatch is treated as refused.** A `gh workflow run` that exceeds the
     120 s bound returns exit 124, so the router treats the dispatch as a failure before
     execution: it deletes the validate ref and routes the key again. If GitHub had already
