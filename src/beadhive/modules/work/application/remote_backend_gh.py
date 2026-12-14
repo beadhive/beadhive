@@ -57,6 +57,7 @@ from ..contracts.remote_backend import (
     Conclusion,
     RemoteBackend,
     RemoteBackendError,
+    RemoteCancelUnsupported,
     RemoteRunNotComplete,
     RemoteVerdict,
     RunRef,
@@ -246,6 +247,11 @@ class GhActionsBackend:
 
     def fetch(self, ref: RunRef) -> list[RemoteVerdict]:
         return self._fetch(ref).verdicts
+
+    def cancel(self, ref: RunRef) -> None:
+        """Not supported yet (``gh run cancel`` is bh-fax3mh's): the caller abandons the run."""
+        self._check(ref)
+        raise RemoteCancelUnsupported(f"{self.name} cannot cancel a run yet; abandon it instead")
 
     # -- beyond the port --------------------------------------------------------------------
 

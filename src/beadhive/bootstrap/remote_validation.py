@@ -3,8 +3,11 @@
 Composes the pure wire contract (:mod:`beadhive.modules.work.domain.remote_validation`) with the
 advisory verdict parser the store itself uses (:mod:`beadhive.modules.work.domain.advisory_verdict`,
 re-exported by ``beadhive.validation_records``), so a verdict written on the runner is validated
-by exactly the code that later ingests it.  Nothing here reads config, HQ, a hive or the
-environment, and it imports the standard library and those two modules only.
+by exactly the code that later ingests it, and with the signed-shape documents
+(:mod:`beadhive.modules.work.domain.remote_attestation`).  Nothing here reads config, HQ, a hive
+or the environment, and it imports the standard library and those work-domain modules only.
+Every ``beadhive`` module it imports is in the validator path set
+(``modules.work.domain.validator_digest``; remote-verdict trust ADR section 4).
 
 The workflow (bh-d0q7vs) calls, from the checkout of the validate ref's head commit (the
 wrapper W):
@@ -43,7 +46,9 @@ wrapper W):
     the request or the document would not parse.
 
 ``uv run python -m beadhive.bootstrap.remote_validation schemas docs/schemas [--check]``
-    Regenerates (or checks) the three published JSON Schemas (request, verdict, collect).
+    Regenerates (or checks) the five published JSON Schemas: the advisory v1 request, verdict
+    and collect documents, and the signed shape's ``remote-verdict-v2`` shard verdict and
+    ``remote-attestation-v1`` key attestation.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from ..modules.work.domain import advisory_verdict
+from ..modules.work.domain import advisory_verdict, remote_attestation
 from ..modules.work.domain import remote_validation as contract
 
 __all__ = ["build_verdict", "main"]
@@ -179,7 +184,8 @@ def _cmd_collect(args: argparse.Namespace) -> int:
 def _cmd_schemas(args: argparse.Namespace) -> int:
     directory = Path(args.directory)
     stale = []
-    for name, text in contract.published_schemas().items():
+    published = {**contract.published_schemas(), **remote_attestation.published_schemas()}
+    for name, text in published.items():
         path = directory / name
         if args.check:
             if not path.is_file() or path.read_text(encoding="utf-8") != text:

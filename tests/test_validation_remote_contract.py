@@ -898,6 +898,71 @@ def test_a_failing_fake_run_passes_the_conformance_kit(scenario, tmp_path):
     )
 
 
+@kit.parametrize_scenarios()
+def test_a_fake_that_cannot_cancel_still_passes_the_conformance_kit(scenario, tmp_path):
+    # The cancel scenarios skip (RemoteCancelUnsupported); every other one still runs.
+    kit.run_scenario(scenario, lambda: _FakeHarness(tmp_path, can_cancel=False))
+
+
+def test_the_kit_has_cancel_scenarios():
+    names = {scenario.name for scenario in kit.SCENARIOS}
+    assert {
+        "cancel_ends_an_open_run_as_cancelled",
+        "cancel_is_idempotent",
+        "cancel_of_a_completed_run_changes_nothing",
+    } <= names
+
+
+def test_fake_cancel_stops_an_open_run_and_is_idempotent(tmp_path):
+    backend = FakeRemoteBackend(workdir=tmp_path)
+    ref = backend.submit(contract.parse_request(_request()))
+    backend.advance(ref)
+    backend.advance(ref)
+    assert backend.poll(ref).state == "running"
+    backend.cancel(ref)
+    status = backend.poll(ref)
+    assert (status.state, status.conclusion) == ("completed", "cancelled")
+    assert status.run.run_id is not None
+    assert backend.fetch(status.run) == []
+    backend.cancel(status.run)
+    assert backend.poll(ref) == status and backend.cancels == 1
+
+
+def test_fake_cancel_before_the_run_is_visible_and_after_completion(tmp_path):
+    backend = FakeRemoteBackend(workdir=tmp_path)
+    request = contract.parse_request(_request())
+    ref = backend.submit(request)
+    backend.cancel(ref)  # pushed, no run visible yet
+    assert backend.poll(ref).conclusion == "cancelled"
+    done = backend.submit(request)  # a resubmit restarts the run (force-push)
+    backend.complete(done)
+    final = backend.poll(done)
+    backend.cancel(final.run)
+    assert backend.poll(done) == final and final.conclusion == "success"
+    assert backend.cancels == 1
+
+
+def test_fake_cancel_refuses_an_unknown_ref_and_reports_unsupported(tmp_path):
+    with pytest.raises(remote_backend.RemoteBackendError):
+        FakeRemoteBackend(workdir=tmp_path).cancel(_run_ref())
+    backend = FakeRemoteBackend(workdir=tmp_path, can_cancel=False)
+    ref = backend.submit(contract.parse_request(_request()))
+    with pytest.raises(remote_backend.RemoteCancelUnsupported):
+        backend.cancel(ref)
+    assert issubclass(remote_backend.RemoteCancelUnsupported, remote_backend.RemoteBackendError)
+
+
+def test_a_rerun_of_a_cancelled_fake_run_runs_again(tmp_path):
+    backend = FakeRemoteBackend(workdir=tmp_path)
+    ref = backend.submit(contract.parse_request(_request()))
+    backend.cancel(ref)
+    backend.rerun(ref)
+    backend.complete(ref)
+    status = backend.poll(ref)
+    assert (status.conclusion, status.run.run_attempt) == ("success", 2)
+    assert backend.fetch(status.run)
+
+
 def test_the_fake_satisfies_the_protocol_and_reports_missing_and_failing_shards(repo, tmp_path):
     backend = FakeRemoteBackend(
         workdir=tmp_path, failing=frozenset({"stateful-3-of-4"}), missing=frozenset({"docs-1-of-1"})

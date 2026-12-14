@@ -10,6 +10,7 @@ from pathlib import Path
 from ..contracts.remote_backend import (
     Conclusion,
     RemoteBackendError,
+    RemoteCancelUnsupported,
     RemoteRunNotComplete,
     RemoteVerdict,
     RunRef,
@@ -38,6 +39,7 @@ class _FakeRun:
     step: int = 0
     run_id: int | None = None
     attempt: int = 1
+    cancelled: bool = False
 
 
 #: The fake's progression, one entry per :meth:`FakeRemoteBackend.advance`.
@@ -82,6 +84,12 @@ class FakeRemoteBackend:
     than the shards ran (a test no shard ran); ``conclusion`` overrides the completed run's
     conclusion (default: ``failure`` if any job fails or is missing, else ``success`` -- every
     job of a ``dropped`` key is green).
+
+    ``cancel`` stops an open run: its next poll is ``completed`` with conclusion ``cancelled``
+    and its ``fetch`` returns no verdict (no job uploaded one before it stopped).  Cancelling a
+    completed or already-cancelled run is a no-op; :attr:`cancels` counts the calls that
+    stopped a run.  With ``can_cancel`` false the fake behaves like a backend that cannot
+    cancel (:class:`RemoteCancelUnsupported`).
     """
 
     workdir: Path
@@ -92,6 +100,8 @@ class FakeRemoteBackend:
     missing: frozenset[str] = frozenset()
     dropped: frozenset[str] = frozenset()
     conclusion: Conclusion | None = None
+    can_cancel: bool = True
+    cancels: int = field(default=0, init=False)
     _runs: dict[str, _FakeRun] = field(default_factory=dict, init=False, repr=False)
 
     # -- the port ---------------------------------------------------------------------------
@@ -127,6 +137,8 @@ class FakeRemoteBackend:
         if _FAKE_STEPS[run.step][0] != "completed":
             raise RemoteRunNotComplete(f"run for {ref.ref} has not completed")
         assert run.run_id is not None
+        if run.cancelled:
+            return []
         out = []
         for shard in run.request.shards():
             if shard.label in self.missing:
@@ -188,6 +200,18 @@ class FakeRemoteBackend:
                 out = [unreconciled(v, problems) if v.shard.key == item.key else v for v in out]
         return out
 
+    def cancel(self, ref: RunRef) -> None:
+        run = self._run(ref)
+        if not self.can_cancel:
+            raise RemoteCancelUnsupported(f"{self.name} (fake) cannot cancel; abandon the run")
+        if _FAKE_STEPS[run.step][0] == "completed":
+            return  # idempotent: a completed (or already cancelled) run is left as it is
+        if run.run_id is None:
+            run.run_id = self._next_run_id()
+        run.cancelled = True
+        run.step = len(_FAKE_STEPS) - 1
+        self.cancels += 1
+
     # -- test controls ----------------------------------------------------------------------
 
     def advance(self, ref: RunRef) -> None:
@@ -196,7 +220,7 @@ class FakeRemoteBackend:
         if run.step < len(_FAKE_STEPS) - 1:
             run.step += 1
         if _FAKE_STEPS[run.step][1] and run.run_id is None:
-            run.run_id = 1000 + len([r for r in self._runs.values() if r.run_id is not None])
+            run.run_id = self._next_run_id()
 
     def rerun(self, ref: RunRef) -> None:
         """Start the next attempt of a completed run: same run id and URL, attempt + 1."""
@@ -204,6 +228,7 @@ class FakeRemoteBackend:
         if _FAKE_STEPS[run.step][0] != "completed":
             raise RemoteBackendError(f"run for {ref.ref} has not completed; cannot re-run")
         run.attempt += 1
+        run.cancelled = False
         run.step = 1  # the run exists again, waiting for a runner
 
     def complete(self, ref: RunRef) -> None:
@@ -219,11 +244,16 @@ class FakeRemoteBackend:
             raise RemoteBackendError(f"no run submitted for {ref.ref} at {ref.head_sha[:12]}")
         return run
 
+    def _next_run_id(self) -> int:
+        return 1000 + len([r for r in self._runs.values() if r.run_id is not None])
+
     def _url(self, run: _FakeRun) -> str:
         assert run.run_id is not None
         return run_url(self.repository, run.run_id)
 
     def _conclusion(self, run: _FakeRun) -> Conclusion:
+        if run.cancelled:
+            return "cancelled"
         if self.conclusion is not None:
             return self.conclusion
         labels = {item.label for item in (*run.request.shards(), *run.request.collects())}

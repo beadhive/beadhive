@@ -26,6 +26,7 @@ from beadhive.modules.work.application import remote_push
 from beadhive.modules.work.contracts.remote_backend import (
     RemoteBackend,
     RemoteBackendError,
+    RemoteCancelUnsupported,
     RemoteRunNotComplete,
     RunRef,
     RunStatus,
@@ -149,6 +150,13 @@ def test_the_backend_is_the_port(tmp_path):
     harness = _Harness(E2E_RUN, tmp_path)
     assert isinstance(harness.backend, RemoteBackend)
     assert harness.backend.name == ghb.BACKEND == "gh-actions"
+
+
+def test_cancel_is_not_supported_yet_so_the_run_is_abandoned(tmp_path):
+    # bh-fax3mh implements gh run cancel; until then the kit's cancel scenarios skip.
+    harness = _Harness(E2E_RUN, tmp_path)
+    with pytest.raises(RemoteCancelUnsupported):
+        harness.backend.cancel(_ref(harness.fixture))
 
 
 @pytest.mark.reads_repo(paths=[".github/workflows/validate.yml"])
