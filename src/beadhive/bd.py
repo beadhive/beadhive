@@ -16,6 +16,7 @@ import contextvars
 import importlib
 import json as _json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -1084,7 +1085,60 @@ def _run_one(args, cwd, cfg=None):
             "timeout_info": info,
             "env": engine.transfer_env(args, cwd, info=info),
         }
-    return run(args, cwd, hive_aware=False, pin_process_cwd=True, forward=True, **extra).returncode
+    with contextlib.ExitStack() as held:
+        if _is_store_publish(args):
+            # A passthrough that can push the store (`bh bd dolt push`, `bh bd sync`,
+            # `bh bd federation sync`, `bh bd sql` running DOLT_PUSH) takes the same per-store
+            # push lock Engine.push_state holds (bh-x1g80e.3), so an operator push never
+            # overlaps a managed one of the same store on this host. `state_push` is resolved
+            # at the call: it imports this module.
+            state_push = importlib.import_module("beadhive.state_push")
+            try:
+                held.enter_context(state_push.store_lock(cwd))
+            except OSError as exc:
+                typer.echo(
+                    f"✗ cannot take this store's push lock, so the push did not run: {exc}",
+                    err=True,
+                )
+                return 1
+        res = run(args, cwd, hive_aware=False, pin_process_cwd=True, forward=True, **extra)
+    return res.returncode
+
+
+#: A SQL ``DOLT_PUSH(...)`` call, in any case and spacing (``call dolt_push ('origin')``).
+_DOLT_PUSH_CALL = re.compile(r"dolt_push\s*\(", re.IGNORECASE)
+#: The bd verbs that have a store-pushing shape, for the fail-closed unparsed case.
+_PUBLISH_VERBS = ("dolt", "federation", "sql", "sync")
+
+
+def _is_store_publish(args) -> bool:
+    """Whether ``args`` can push this store to a remote, so it must hold the store's push lock.
+
+    Four shapes push: ``dolt`` with ``push`` anywhere among its positionals (cobra accepts the
+    push flags first: ``dolt --remote origin push``), ``federation sync`` (it pushes to each peer
+    remote), top-level ``sync`` (pull, conflict check, then push to the configured Dolt remote;
+    ``backup sync`` is not it), and ``sql`` with a ``DOLT_PUSH(`` call in the query. bd's global
+    flags and their values are skipped (``dolt --actor x push`` is ``dolt push``). It fails
+    closed: when an unknown flag leads, so the verb is unparsed and its value may lead the
+    stream, it classifies from the first ``dolt`` / ``federation`` / ``sql`` / ``sync`` word
+    (``--unknown v dolt push`` locks). A read stays unlocked: ``dolt pull``, ``dolt status``,
+    ``list``, and ``comments add`` whose text names a push."""
+    command = _without_bd_global_flags(args)
+    words = [t for t in command if t and not t.startswith("-")]
+    if guard.bd_verb(args) == guard.UNPARSED_VERB:
+        starts = [i for i, word in enumerate(words) if word in _PUBLISH_VERBS]
+        words = words[starts[0] :] if starts else []
+    verb, rest = (words[0], words[1:]) if words else ("", [])
+    if verb == "dolt":
+        return "push" in rest
+    if verb == "federation":
+        return "sync" in rest
+    if verb == "sync":
+        return True
+    if verb == "sql":
+        # every token, flags included: a query may open with a `--` SQL comment
+        return any(_DOLT_PUSH_CALL.search(str(token)) for token in command)
+    return False
 
 
 def passthrough(mode, target, args):
