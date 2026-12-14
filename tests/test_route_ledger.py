@@ -5,11 +5,13 @@ Routing ADR D6 and D7; failure-mode rows 2, 9-13, 16, 18, 27 (the ledger's share
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import replace
 
 import pytest
 
 from beadhive.modules.config.contracts import ValidationRoutingConfig
+from beadhive.modules.work.application import route_ledger as rl
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
 from beadhive.modules.work.application.route_ledger import (
     HealthCache,
@@ -17,6 +19,8 @@ from beadhive.modules.work.application.route_ledger import (
     Owner,
     RouteLedger,
     attest_checked,
+    current_owner,
+    owner_verifiable,
     producer_problem,
 )
 from beadhive.modules.work.application.validation_routing import (
@@ -26,6 +30,7 @@ from beadhive.modules.work.application.validation_routing import (
     RouteJob,
     route,
 )
+from beadhive.modules.work.contracts.remote_backend import RemoteBackendError
 from beadhive.modules.work.contracts.trust_seam import (
     Accepted,
     Advisory,
@@ -87,7 +92,13 @@ def clock():
 
 @pytest.fixture
 def ledger(tmp_path, clock):
-    return RouteLedger(tmp_path / "routes", now=clock, owner=lambda: ME, alive=lambda o: o == ME)
+    return RouteLedger(
+        tmp_path / "routes",
+        now=clock,
+        owner=lambda: ME,
+        alive=lambda o: o == ME,
+        verifiable=lambda o: True,
+    )
 
 
 @pytest.fixture
@@ -538,3 +549,175 @@ def test_producer_problem_names_both_sides(ledger, fake):
     entry = submit(fake, ledger)
     text = producer_problem(entry, {"producer": {"backend": "x", "type": "gh-actions"}})
     assert text is not None and "'x'" in text and "'gh'" in text
+
+
+def test_producer_echoes_are_truncated(ledger, fake):
+    entry = submit(fake, ledger)
+    text = producer_problem(entry, {"producer": {"backend": "x" * 5000, "type": "gh-actions"}})
+    assert text is not None and len(text) < 300 and "..." in text
+    text = producer_problem(entry, {"producer": {"backend": "gh", "type": "y" * 5000}})
+    assert text is not None and len(text) < 300
+
+
+def test_find_selects_by_purpose(ledger, fake):
+    gate = submit(fake, ledger)
+    shadow = submit(fake, ledger, purpose="shadow")
+    assert ledger.find(gate.ref, purpose="shadow") == shadow
+    assert ledger.find(gate.ref, purpose="gate") == gate
+    ledger.close(gate)
+    assert ledger.find(gate.ref, purpose="gate") is None
+    assert ledger.find(gate.ref) == shadow
+
+
+# --- pid reuse, unverifiable owners ----------------------------------------------------------
+
+
+def test_a_reused_pid_with_a_different_start_token_is_reclaimed(tmp_path, fake):
+    """The pid is alive (it is this process) but its start token differs: another process."""
+    real = RouteLedger(tmp_path / "real")
+    entry = submit(fake, real)
+    me = current_owner()
+    assert me.start != "unavailable"
+    path = real.root / entry.name / f"{entry.job}.json"
+    data = json.loads(path.read_text())
+    data["owner"] = {"pid": me.pid, "start": me.start + "-before-reuse"}
+    path.write_text(json.dumps(data))
+    report = real.reclaim({"gh": fake}, lambda e, v: None, max_age_s=1e9)
+    assert [r.action for r in report] == ["closed"] and fake.cancels == 1
+
+
+def test_a_matching_start_token_is_the_same_process(tmp_path, fake):
+    real = RouteLedger(tmp_path / "real")
+    submit(fake, real)
+    [report] = real.reclaim({"gh": fake}, lambda e, v: None, max_age_s=1e9)
+    assert report.action == "skipped" and owner_verifiable(real.entries()[0].owner)
+
+
+def test_start_token_falls_back_to_ps_off_linux(monkeypatch):
+    class Done:
+        returncode = 0
+        stdout = "Mon Dec 14 02:00:00 2026\n"
+
+    monkeypatch.setattr(
+        rl.Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(OSError())
+    )
+    monkeypatch.setattr(rl.subprocess, "run", lambda *a, **k: Done())
+    assert rl._start_token(4242) == "ps:Mon Dec 14 02:00:00 2026"
+    Done.returncode = 1
+    assert rl._start_token(4242) == "unavailable"
+
+    def boom(*a, **k):
+        raise OSError
+
+    monkeypatch.setattr(rl.subprocess, "run", boom)
+    assert rl._start_token(4242) == "unavailable"
+
+
+def test_an_unverifiable_live_owner_expires_at_max_age(tmp_path, clock, fake):
+    """No start token on this platform: a live pid may be a reused one, so the entry is trusted
+    only until max_age_s, then reclaimed (and so stops counting toward capacity)."""
+    unverified = Owner(pid=100, start="unavailable")
+    led = RouteLedger(
+        tmp_path / "u",
+        now=clock,
+        owner=lambda: unverified,
+        alive=lambda o: True,
+        verifiable=lambda o: False,
+    )
+    submit(fake, led)
+    [young] = led.reclaim({"gh": fake}, lambda e, v: None, max_age_s=100)
+    assert young.action == "skipped" and led.in_flight() == {"gh": 1}
+    clock.at += 101
+    [old] = led.reclaim({"gh": fake}, lambda e, v: None, max_age_s=100)
+    assert old.action in ("closed", "expired") and fake.cancels == 1
+    assert led.in_flight() == {}
+
+
+def test_a_verifiable_live_owner_never_expires(ledger, fake, clock):
+    submit(fake, ledger)
+    clock.at += 10**6
+    [report] = ledger.reclaim({"gh": fake}, lambda e, v: None, max_age_s=1)
+    assert report.action == "skipped"
+
+
+# --- concurrent passes ----------------------------------------------------------------------
+
+
+def test_two_passes_cannot_both_cancel_or_ingest_one_entry(tmp_path, clock, fake):
+    """Pass A is held inside ``cancel``; pass B (another ledger object, so another file
+    description, as another process would be) must skip the entry instead of cancelling too."""
+    mk = lambda: RouteLedger(  # noqa: E731
+        tmp_path / "shared", now=clock, owner=lambda: ME, alive=lambda o: o == ME
+    )
+    first, second = mk(), mk()
+    entry = submit(fake, first)
+    kill_owner(first, entry)
+    inside, go = threading.Event(), threading.Event()
+    real_cancel = fake.cancel
+
+    def held_cancel(ref):
+        inside.set()
+        assert go.wait(10)
+        real_cancel(ref)
+
+    fake.cancel = held_cancel
+    ingested: list = []
+    done: list = []
+    worker = threading.Thread(
+        target=lambda: done.extend(
+            first.reclaim({"gh": fake}, lambda e, v: ingested.append(e), max_age_s=1e9)
+        )
+    )
+    worker.start()
+    assert inside.wait(10)
+    raced = second.reclaim({"gh": fake}, lambda e, v: ingested.append(e), max_age_s=1e9)
+    assert [r.action for r in raced] == ["skipped"] and fake.cancels == 0
+    go.set()
+    worker.join(10)
+    assert fake.cancels == 1 and [r.action for r in done] == ["closed"] and ingested == []
+    assert second.entries() == [] and not list((second.root / "gh").glob(".*.lock"))
+    assert second.reclaim({"gh": fake}, lambda e, v: None, max_age_s=1e9) == []
+
+
+def test_a_pass_that_lost_the_race_to_a_finished_one_finds_nothing(ledger, fake):
+    entry = submit(fake, ledger)
+    kill_owner(ledger, entry)
+    path = ledger.root / entry.name / f"{entry.job}.json"
+    stale = ledger.reclaim  # first pass finishes the entry ...
+    stale({"gh": fake}, lambda e, v: None, max_age_s=1e9)
+    # ... a second pass that listed the file earlier re-reads under the lock and does nothing.
+    [again] = [ledger._reclaim_entry(path, {"gh": fake}, lambda e, v: None, 1e9)]
+    assert again.action == "skipped" and fake.cancels == 1
+
+
+def test_release_never_resets_a_recorded_cancel_from_a_stale_copy(ledger, fake):
+    stale = submit(fake, ledger)
+    kill_owner(ledger, stale)
+    fake.can_cancel = True
+    ledger.reclaim({"gh": FailingPoll(fake)}, lambda e, v: None, max_age_s=1e9)
+    [stored] = ledger.entries()
+    assert stored.cancel == "cancelled"
+    kept = ledger.release(stale, "timeout")  # the owner's stale copy says cancel == none
+    assert kept.cancel == "cancelled" and ledger.entries()[0].cancel == "cancelled"
+    assert ledger.update_ref(stale, stale.ref).cancel == "cancelled"
+
+
+def test_release_and_update_ref_on_a_vanished_entry_write_nothing(ledger, fake):
+    entry = submit(fake, ledger)
+    ledger.close(entry)
+    ledger.release(entry, "timeout")
+    ledger.update_ref(entry, entry.ref)
+    assert ledger.entries() == []
+
+
+class FailingPoll:
+    """Delegates to the fake but fails ``poll``, leaving the entry pending after its cancel."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    def cancel(self, ref):
+        return self._inner.cancel(ref)
+
+    def poll(self, ref):
+        raise RemoteBackendError("network down")

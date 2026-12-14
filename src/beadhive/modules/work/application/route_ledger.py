@@ -36,6 +36,7 @@ import contextlib
 import fcntl
 import json
 import os
+import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -74,6 +75,7 @@ __all__ = [
     "attest_checked",
     "current_owner",
     "owner_alive",
+    "owner_verifiable",
     "producer_problem",
 ]
 
@@ -105,12 +107,29 @@ class Owner:
         return cls(pid=int(data["pid"]), start=str(data["start"]))
 
 
+_UNAVAILABLE = "unavailable"
+
+
 def _start_token(pid: int) -> str:
+    """A token that differs when ``pid`` is reused: Linux ``/proc`` starttime, else (macOS and
+    other BSDs) ``ps -o lstart=``.  ``unavailable`` when neither can be read."""
     try:
         raw = Path(f"/proc/{pid}/stat").read_text()
         return f"linux:{raw[raw.rfind(')') + 2 :].split()[19]}"
     except (OSError, IndexError):
-        return "unavailable"
+        pass
+    try:
+        done = subprocess.run(  # noqa: S603 -- fixed argv, integer pid
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return _UNAVAILABLE
+    started = " ".join(done.stdout.split())
+    return f"ps:{started}" if done.returncode == 0 and started else _UNAVAILABLE
 
 
 def current_owner() -> Owner:
@@ -127,7 +146,14 @@ def owner_alive(owner: Owner) -> bool:
     except PermissionError:
         pass  # exists, owned by someone else
     now = _start_token(owner.pid)
-    return "unavailable" in (now, owner.start) or now == owner.start
+    return _UNAVAILABLE in (now, owner.start) or now == owner.start
+
+
+def owner_verifiable(owner: Owner) -> bool:
+    """Whether :func:`owner_alive` could compare start tokens for ``owner``.  When it cannot, a
+    live pid might be a reused one, so ``reclaim`` lets ``max_age_s`` expire such an entry
+    instead of trusting the pid for ever."""
+    return _UNAVAILABLE not in (owner.start, _start_token(owner.pid))
 
 
 # --- entries -----------------------------------------------------------------------------
@@ -263,11 +289,13 @@ class RouteLedger:
         now: Callable[[], float] = time.time,
         owner: Callable[[], Owner] = current_owner,
         alive: Callable[[Owner], bool] = owner_alive,
+        verifiable: Callable[[Owner], bool] = owner_verifiable,
     ) -> None:
         self.root = Path(root)
         self._now = now
         self._owner = owner
         self._alive = alive
+        self._verifiable = verifiable
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -343,30 +371,47 @@ class RouteLedger:
         found = [e for e in found if name is None or e.name == name]
         return sorted(found, key=lambda e: (e.opened_at, e.job))
 
-    def find(self, ref: RunRef) -> LedgerEntry | None:
-        """The entry for ``ref``'s request (ignoring which attempt/run was found)."""
-        for purpose in ("gate", "shadow"):
-            path = self._path(ref.backend, self.job_id(ref, purpose))
-            entry = self._read(path)
+    def find(self, ref: RunRef, purpose: Purpose | None = None) -> LedgerEntry | None:
+        """The entry for ``ref``'s request (ignoring which attempt/run was found).  ``purpose``
+        selects the gate or the shadow entry; without it the gate entry wins."""
+        for wanted in (purpose,) if purpose else ("gate", "shadow"):
+            entry = self._read(self._path(ref.backend, self.job_id(ref, wanted)))
             if entry is not None and entry.ref.same_request(ref):
                 return entry
         return None
 
+    def _fresh(self, entry: LedgerEntry) -> LedgerEntry | None:
+        """The entry as stored now (call under the lock): a caller's copy may be stale."""
+        return self._read(self._path(entry.name, entry.job))
+
     def update_ref(self, entry: LedgerEntry, ref: RunRef) -> LedgerEntry:
-        """Keep the enriched ``ref`` (the run id once found) on ``entry``."""
-        updated = replace(entry, ref=ref)
+        """Keep the enriched ``ref`` (the run id once found) on ``entry``.  Applied to the stored
+        entry under the lock, so a concurrent release or cancel record is never overwritten.  A
+        no-op when the entry is already gone (closed or reclaimed by another process)."""
         with self._locked():
-            if self._path(entry.name, entry.job).exists():
-                self._write(self._path(entry.name, entry.job), updated.to_json())
+            fresh = self._fresh(entry)
+            if fresh is None:
+                return replace(entry, ref=ref)  # gone: nothing to persist
+            updated = replace(fresh, ref=ref)
+            self._write(self._path(entry.name, entry.job), updated.to_json())
         return updated
 
     def release(self, entry: LedgerEntry, reason: str, cancel: CancelState = "none") -> LedgerEntry:
         """The gate stopped waiting (timeout, run not found, fail-fast): keep the ``RunRef`` so a
-        later pass can ingest the run's results (never into the gate)."""
-        updated = replace(entry, state="released", reason=reason, cancel=cancel)
+        later pass can ingest the run's results (never into the gate).  Applied to the stored
+        entry under the lock: an already recorded cancel is kept, never reset to ``none``, and
+        an entry already gone (closed or reclaimed elsewhere) is a silent no-op."""
         with self._locked():
-            if self._path(entry.name, entry.job).exists():
-                self._write(self._path(entry.name, entry.job), updated.to_json())
+            fresh = self._fresh(entry)
+            if fresh is None:
+                return replace(entry, state="released", reason=reason, cancel=cancel)
+            updated = replace(
+                fresh,
+                state="released",
+                reason=reason if fresh.state == "open" else fresh.reason or reason,
+                cancel=cancel if cancel != "none" else fresh.cancel,
+            )
+            self._write(self._path(entry.name, entry.job), updated.to_json())
         return updated
 
     def close(self, entry: LedgerEntry) -> None:
@@ -466,14 +511,55 @@ class RouteLedger:
         for path in files:
             entry = self._read(path)
             if entry is None:
-                path.unlink(missing_ok=True)
+                with self._locked():
+                    if self._read(path) is None:  # still unreadable under the lock
+                        path.unlink(missing_ok=True)
                 results.append(Reclaimed(path.stem, path.parent.name, "discarded"))
                 continue
-            if entry.state == "open" and self._alive(entry.owner):
-                results.append(Reclaimed(entry.job, entry.name, "skipped"))
-                continue
-            results.append(self._reclaim_one(entry, backends.get(entry.name), ingest, max_age_s))
+            results.append(self._reclaim_entry(path, backends, ingest, max_age_s))
         return results
+
+    @contextlib.contextmanager
+    def _entry_lock(self, path: Path) -> Iterator[bool]:
+        """A non-blocking per-entry lock (``.<job>.lock`` beside the entry).  The cancel, poll,
+        ingest and delete of one entry are one critical section, so two processes running an
+        orphan pass cannot both cancel or both ingest it; the loser sees ``False`` and skips.
+        The ledger-wide lock is NOT held across the network calls."""
+        lock = path.with_name(f".{path.stem}.lock")
+        with open(lock, "a+") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+                if not path.exists():
+                    lock.unlink(missing_ok=True)
+
+    def _reclaim_entry(
+        self,
+        path: Path,
+        backends: Mapping[str, RemoteBackend],
+        ingest: Callable[[LedgerEntry, list[RemoteVerdict]], object],
+        max_age_s: float,
+    ) -> Reclaimed:
+        with self._entry_lock(path) as mine:
+            if not mine:
+                return Reclaimed(path.stem, path.parent.name, "skipped", note="being reclaimed")
+            with self._locked():
+                entry = self._read(path)  # re-read: another process may have finished it
+            if entry is None:
+                return Reclaimed(path.stem, path.parent.name, "skipped", note="already gone")
+            if entry.state == "open" and self._alive(entry.owner):
+                # A live pid whose start token cannot be compared might be a reused pid (no
+                # token off Linux/macOS): trust it only until max_age_s, then treat as dead.
+                unverified = not self._verifiable(entry.owner)
+                if not (unverified and self._now() - entry.opened_at > max_age_s):
+                    return Reclaimed(entry.job, entry.name, "skipped")
+            return self._reclaim_one(entry, backends.get(entry.name), ingest, max_age_s)
 
     def _reclaim_one(
         self,
@@ -533,6 +619,15 @@ class RouteLedger:
 # --- producer cross-check (trust ADR; routing ADR D7 row 13) -------------------------------
 
 
+_ECHO_MAX = 40
+
+
+def _echo(value: object) -> str:
+    """A bounded repr of an attacker-controlled attestation field, safe to put in a reason."""
+    text = repr(value)
+    return text if len(text) <= _ECHO_MAX else f"{text[: _ECHO_MAX - 3]}..."
+
+
 def producer_problem(entry: LedgerEntry | None, attestation: Mapping | None) -> str | None:
     """Why a signed attestation's ``producer`` does not match the ledger entry, or ``None``.
 
@@ -547,10 +642,11 @@ def producer_problem(entry: LedgerEntry | None, attestation: Mapping | None) -> 
         return "the attestation names no producer"
     if producer.get("backend") != entry.name:
         return (
-            f"producer.backend {producer.get('backend')!r} is not the routed entry {entry.name!r}"
+            f"producer.backend {_echo(producer.get('backend'))} is not the routed entry "
+            f"{entry.name!r}"
         )
     if producer.get("type") != entry.type:
-        return f"producer.type {producer.get('type')!r} is not the routed type {entry.type!r}"
+        return f"producer.type {_echo(producer.get('type'))} is not the routed type {entry.type!r}"
     return None
 
 
@@ -565,8 +661,10 @@ def attest_checked(
     result: RemoteResult,
 ) -> TrustDecision:
     """``policy.attest`` behind the producer cross-check: a mismatch (or a routed ``entry`` that
-    is not the ledger's) is an identity refusal -- ``Advisory`` -- and the verifier never runs."""
-    found = ledger.find(result.ref)
+    is not the ledger's) is an identity refusal -- ``Advisory`` -- and the verifier never runs.
+    Only the ``gate`` entry is consulted: attestation feeds the gate; a shadow's results go to
+    the advisory store through ``reclaim``/``ingest``, never through ``attest``."""
+    found = ledger.find(result.ref, purpose="gate")
     problem = producer_problem(found, result.attestation)
     if (
         problem is None
