@@ -1,0 +1,54 @@
+{
+ "days": 14,
+ "calls": 6312,
+ "native_eligible_hqless": 2513,
+ "version_calls_always_native": 132,
+ "ttl_30s": {
+  "native_answered": 1277,
+  "native_answered_per_day": 91.2,
+  "share_of_calls": 0.2023,
+  "share_of_eligible": 0.5082,
+  "python_live_reads": 2897,
+  "python_live_reads_today": 2897,
+  "python_live_reads_today_per_day": 206.9,
+  "python_live_reads_per_day": 206.9,
+  "python_cache_reuse": 2006,
+  "by_verb": {
+   "bh work issue": 770,
+   "bh work brief": 129,
+   "bh bd show": 105,
+   "bh config get": 77,
+   "bh bd comments": 67,
+   "bh worktree path": 42,
+   "bh work ready": 33,
+   "bh work list": 29,
+   "bh bd search": 19,
+   "bh bd list": 5,
+   "bh hive context": 1
+  }
+ },
+ "ttl_300s": {
+  "native_answered": 1940,
+  "native_answered_per_day": 138.6,
+  "share_of_calls": 0.3074,
+  "share_of_eligible": 0.772,
+  "python_live_reads": 1128,
+  "python_live_reads_today": 1128,
+  "python_live_reads_today_per_day": 80.6,
+  "python_live_reads_per_day": 80.6,
+  "python_cache_reuse": 3112,
+  "by_verb": {
+   "bh work issue": 1115,
+   "bh work brief": 248,
+   "bh bd show": 187,
+   "bh bd comments": 105,
+   "bh config get": 104,
+   "bh work list": 50,
+   "bh work ready": 49,
+   "bh worktree path": 44,
+   "bh bd search": 26,
+   "bh bd list": 9,
+   "bh hive context": 3
+  }
+ }
+}

@@ -3,18 +3,22 @@
 Behind ``work.validation_remote`` (off by default).  For a bead's exact submitted commit C this
 builds a **wrapper commit W** -- single parent C, tree = C's tree plus the request file
 (:data:`REQUEST_PATH`, from :func:`dump_request`) -- and force-pushes it to
-``refs/heads/validate/<bead>-<first 12 hex of C>`` (:func:`validate_ref_name`).  bh-ggzzgt.5's
+``<ref_prefix><bead>-<first 12 hex of C>`` (:func:`validate_ref_name`; by default
+``refs/heads/bh/validate/<bead>-<12 hex>``).  bh-ggzzgt.5's
 ``RemoteBackend.submit`` calls :func:`push_validate_ref` and gets back the :class:`RunRef` it
 needs (through :func:`push_request`, which pushes the backend's own ``RemoteRequest``); before
 trusting any result it calls :func:`verify_wrapper`, and :func:`delete_validate_ref` removes one
 ref when its results are in.  Nothing here is wired into ``bh work submit`` (bh-lzr6j6) and
 nothing polls or fetches results (that is ``remote_backend_gh``, bh-ggzzgt.5).
 
-Standing operator rule, enforced in code: **only refs under** ``refs/heads/validate/`` **are ever
+Standing operator rule, enforced in code: **only refs under the effective validate-ref base**
+(``work.validation_remote.ref_base``, default ``refs/heads/bh/validate/``, bh-am7yv4) **are ever
 pushed** (force or delete), never merged, never a PR.  Every push this module makes -- create and
 prune -- goes through the single choke point :func:`_push`, which calls
 :func:`assert_validate_target` on every destination and refuses anything else with
-:class:`RemotePushError` before git runs.
+:class:`RemotePushError` before git runs.  The one exception is the one-window migration sweep
+(:func:`sweep_legacy_refs`): it may only DELETE exact ``<bead>-<12 hex>`` lane wrappers directly
+under the legacy base ``refs/heads/validate/``, through the same choke point.
 
 Auth is whatever git already has (credential helper, ssh agent, remote config); this never
 reads, stores or prints a token.  Every command line, git message, exception and log line passes
@@ -37,8 +41,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
+from beadhive.modules.config.contracts import ref_base_problem
+
 from ..contracts.remote_backend import RunRef
 from ..domain.remote_validation import (
+    LEGACY_REF_PREFIX,
     REF_PREFIX,
     REQUEST_PATH,
     KeyRequest,
@@ -67,8 +74,10 @@ __all__ = [
     "push_request",
     "push_validate_ref",
     "redact",
+    "ref_base_of",
     "remote_url",
     "run_git",
+    "sweep_legacy_refs",
     "verify_wrapper",
 ]
 
@@ -80,10 +89,10 @@ _WRAPPER_SUBJECT = "chore(validate): request advisory remote validation"
 #: W's message for a phase-1 request (the push itself starts the ``validate`` workflow).
 WRAPPER_SUBJECT = _WRAPPER_SUBJECT
 #: The wrapper subject for a phase-2 (``dispatch: main-with-input``) request.  Its W is pushed
-#: under ``refs/heads/validate/`` only so W and C are fetchable by sha; the run that matters is
+#: under the validate-ref base only so W and C are fetchable by sha; the run that matters is
 #: the dispatched ``validate-dispatch`` workflow.  ``[skip ci]`` in the pushed head commit's
 #: message is GitHub's documented way to start no ``on: push`` workflow for that push, so the
-#: phase-1 ``validate`` workflow (``on: push: branches: ["validate/**"]``) does not also run the
+#: phase-1 ``validate`` workflow (``on: push: branches: ["bh/validate/**"]``) does not also run the
 #: request on runner budget.  ``workflow_dispatch`` runs are not affected by it.  The message is
 #: in no trust input: ``verify_wrapper`` checks W's parent and tree, and the attestation binds
 #: W's sha, never its message.
@@ -207,15 +216,29 @@ def remote_url(repository: str) -> str:
 # ---- the single choke point ------------------------------------------------------------------
 
 
-def assert_validate_target(ref: str, *, prefix: str = REF_PREFIX) -> None:
-    """Refuse (``RemotePushError``) any destination that is not a validate ref under ``prefix``."""
+def ref_base_of(config) -> str:
+    """The effective validate-ref base of ``config`` (its ``ref_base``; :data:`REF_PREFIX` for
+    a section shape that predates the field)."""
+    return str(getattr(config, "ref_base", REF_PREFIX))
+
+
+def assert_validate_target(ref: str, *, prefix: str = REF_PREFIX, base: str = REF_PREFIX) -> None:
+    """Refuse (``RemotePushError``) any destination that is not a validate ref under ``prefix``,
+    or a ``prefix`` that is not the effective ``base`` or a sub-prefix of it.
+
+    The base's full config hard limits (``ref_base_problem``: shape, a valid ref name, never
+    ``refs/heads/main`` or ``refs/heads/wt/``) are applied again here, so a base that reaches
+    this choke point without passing config validation is refused before git runs."""
     try:
-        if not prefix.startswith(REF_PREFIX) or not prefix.endswith("/"):
-            raise ValueError(f"prefix must be under {REF_PREFIX}: {prefix!r}")
+        problem = ref_base_problem(base)
+        if problem is not None:
+            raise ValueError(f"base {base!r} {problem}")
+        if not prefix.startswith(base) or not prefix.endswith("/"):
+            raise ValueError(f"prefix must be under {base}: {prefix!r}")
         parse_validate_ref(ref, prefix=prefix)
     except ValueError as exc:
         raise RemotePushError(
-            f"refusing to push {redact(ref)!r}: only {REF_PREFIX}* may be pushed ({exc})"
+            f"refusing to push {redact(ref)!r}: only {redact(base)}* may be pushed ({exc})"
         ) from None
 
 
@@ -226,14 +249,15 @@ def _push(
     targets: Sequence[tuple[str, str | None]],
     *,
     prefix: str,
+    base: str = REF_PREFIX,
 ) -> None:
     """Every push: ``targets`` are ``(ref, sha)`` (force-create) or ``(ref, None)`` (delete).
 
-    Each ref is checked by :func:`assert_validate_target` BEFORE any git invocation; one bad
-    target refuses the whole push.  Never ``--no-verify``; force is only ever applied to a
-    validate ref."""
+    Each ref is checked by :func:`assert_validate_target` against ``prefix`` and the effective
+    ``base`` BEFORE any git invocation; one bad target refuses the whole push.  Never
+    ``--no-verify``; force is only ever applied to a validate ref."""
     for ref, _ in targets:
-        assert_validate_target(ref, prefix=prefix)
+        assert_validate_target(ref, prefix=prefix, base=base)
     if not targets:
         return
     refspecs = [f"+{sha}:{ref}" if sha is not None else f":{ref}" for ref, sha in targets]
@@ -383,8 +407,9 @@ def push_request(
     if not config.enabled:
         raise RemotePushError("work.validation_remote is disabled; nothing is pushed")
     _usable(config)
-    ref_name = validate_ref_name(request.bead, request.commit, prefix=config.ref_prefix)
-    assert_validate_target(ref_name, prefix=config.ref_prefix)
+    base = ref_base_of(config)
+    ref_name = validate_ref_name(request.bead, request.commit, prefix=config.ref_prefix, base=base)
+    assert_validate_target(ref_name, prefix=config.ref_prefix, base=base)
     wrapper = build_wrapper(runner, repo, request, when=clock(), subject=subject)
     run_ref = RunRef(
         backend=config.backend,
@@ -397,7 +422,7 @@ def push_request(
     )
     verify_wrapper(runner, repo, run_ref)
     target = remote or remote_url(config.repository)
-    _push(runner, repo, target, [(ref_name, wrapper)], prefix=config.ref_prefix)
+    _push(runner, repo, target, [(ref_name, wrapper)], prefix=config.ref_prefix, base=base)
     log.info("pushed %s for %s", ref_name, request.bead)
     return run_ref
 
@@ -413,13 +438,14 @@ def delete_validate_ref(
     """Delete the one validate ``ref`` from the remote (its results are in, or it is abandoned).
 
     Like every push here it goes through :func:`_push`, so anything outside ``config.ref_prefix``
-    is refused before git runs; a failed push raises :class:`RemotePushError`, and so does a
-    disabled section (nothing touches the remote then)."""
+    (and its ``ref_base``) is refused before git runs; a failed push raises
+    :class:`RemotePushError`, and so does a disabled section (nothing touches the remote
+    then)."""
     if not config.enabled:
         raise RemotePushError("work.validation_remote is disabled; nothing is deleted")
     _usable(config)
     target = remote or remote_url(config.repository)
-    _push(runner, repo, target, [(ref, None)], prefix=config.ref_prefix)
+    _push(runner, repo, target, [(ref, None)], prefix=config.ref_prefix, base=ref_base_of(config))
     log.info("deleted %s", ref)
 
 
@@ -439,27 +465,104 @@ def prune_validate_refs(
     remote: str | None = None,
     runner: GitRunner = run_git,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    legacy: bool = False,
 ) -> list[str]:
     """Delete remote validate refs whose tip commit is older than ``prune_after_days``; return them.
 
     Age is the committer time of the ref's tip (W) against ``clock()``.  Only refs under
     ``config.ref_prefix`` that parse as validate refs are considered; everything else on the
     remote is ignored.  Deletion goes through :func:`_push`, so it too is confined to the
-    validate namespace.  Disabled returns ``[]`` without touching git."""
+    validate namespace.  ``legacy`` (the one-window migration, :func:`sweep_legacy_refs`) also
+    deletes the lane's wrappers left under the legacy base.  Disabled returns ``[]`` without
+    touching git."""
     if not config.enabled:
         return []
     _usable(config)
     prefix = config.ref_prefix
     target = remote or remote_url(config.repository)
+    cutoff = clock() - timedelta(days=config.prune_after_days)
+    expired = sorted(
+        ref
+        for ref, stamp, _subject in _remote_tips(runner, repo, target, prefix)
+        if datetime.fromtimestamp(stamp, tz=UTC) < cutoff
+    )
+    _push(
+        runner,
+        repo,
+        target,
+        [(ref, None) for ref in expired],
+        prefix=prefix,
+        base=ref_base_of(config),
+    )
+    if legacy:
+        expired += sweep_legacy_refs(config, repo=repo, remote=remote, runner=runner)
+    return expired
+
+
+#: The subjects a lane wrapper W carries: the only commits the legacy sweep will delete a ref to.
+_LANE_WRAPPER_SUBJECTS = frozenset({_WRAPPER_SUBJECT, PHASE2_WRAPPER_SUBJECT})
+
+
+def sweep_legacy_refs(
+    config,
+    *,
+    repo: Path,
+    remote: str | None = None,
+    runner: GitRunner = run_git,
+) -> list[str]:
+    """Delete the lane's own refs left under the legacy base ``refs/heads/validate/``; return them.
+
+    The one-window migration of bh-am7yv4 (docs/runbooks/validation-routing-migration.md): when
+    the effective ``ref_base`` is no longer the legacy base, refs the lane pushed there before
+    the upgrade would otherwise be stranded.  Only a ref named exactly
+    ``refs/heads/validate/<bead>-<12 hex>`` (nothing nested, so ``shadow/`` and any sub-prefix
+    are untouched) whose tip is a lane wrapper commit (its subject is the wrapper's) is deleted;
+    every other ref under the legacy base is left alone.  Deletion only, through :func:`_push`
+    with the legacy base as its root.  The caller decides when the window is open
+    (``advisory_lane.prune_if_due``).  Disabled, or a base that IS the legacy one: ``[]``."""
+    if not config.enabled:
+        return []
+    _usable(config)
+    if ref_base_of(config) == LEGACY_REF_PREFIX:
+        return []
+    target = remote or remote_url(config.repository)
+    stranded = sorted(
+        ref
+        for ref, _stamp, subject in _remote_tips(
+            runner, repo, target, LEGACY_REF_PREFIX, exact=True
+        )
+        if subject in _LANE_WRAPPER_SUBJECTS
+    )
+    _push(
+        runner,
+        repo,
+        target,
+        [(ref, None) for ref in stranded],
+        prefix=LEGACY_REF_PREFIX,
+        base=LEGACY_REF_PREFIX,
+    )
+    if stranded:
+        log.info("swept %d legacy validate ref(s)", len(stranded))
+    return stranded
+
+
+def _remote_tips(
+    runner: GitRunner, repo: Path, target: str, prefix: str, *, exact: bool = False
+) -> list[tuple[str, int, str]]:
+    """``(ref, tip committer unix time, tip subject)`` of every validate ref directly under
+    ``prefix`` on ``target``; anything that does not parse as a validate ref is skipped.  ``exact``
+    also skips ``shadow/`` names (the legacy sweep matches only exact lane names)."""
     listing = _git(runner, repo, ["ls-remote", "--refs", target, f"{prefix}*"])
-    remote_refs = []
+    remote_refs = set()
     for line in listing.splitlines():
         _sha, _, name = line.partition("\t")
+        if exact and name.removeprefix(prefix).startswith("shadow/"):
+            continue
         try:
             parse_validate_ref(name, prefix=prefix)
         except ValueError:
             continue
-        remote_refs.append(name)
+        remote_refs.add(name)
     if not remote_refs:
         return []
     # Bring the tips (and so their committer dates) in under a private local namespace.
@@ -472,22 +575,23 @@ def prune_validate_refs(
         dated = _git(
             runner,
             repo,
-            ["for-each-ref", "--format=%(refname) %(committerdate:unix)", _PRUNE_NAMESPACE],
+            [
+                "for-each-ref",
+                "--format=%(refname) %(committerdate:unix) %(subject)",
+                _PRUNE_NAMESPACE,
+            ],
         )
     finally:
         _drop_local_namespace(runner, repo)
-    cutoff = clock() - timedelta(days=config.prune_after_days)
-    expired: list[str] = []
+    tips = []
     for line in dated.splitlines():
-        local, _, stamp = line.rpartition(" ")
+        local, _, rest = line.partition(" ")
+        stamp, _, subject = rest.partition(" ")
         ref = prefix + local[len(_PRUNE_NAMESPACE) :]
         if ref not in remote_refs or not stamp.isdigit():
             continue
-        if datetime.fromtimestamp(int(stamp), tz=UTC) < cutoff:
-            expired.append(ref)
-    expired.sort()
-    _push(runner, repo, target, [(ref, None) for ref in expired], prefix=prefix)
-    return expired
+        tips.append((ref, int(stamp), subject))
+    return tips
 
 
 def _drop_local_namespace(runner: GitRunner, repo: Path) -> None:

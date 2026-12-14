@@ -93,7 +93,11 @@ def test_routing_defaults_match_the_adr():
         17,
         3600,
     )
-    assert (entry.ref_prefix, entry.prune_after_days) == ("refs/heads/validate/", 7)
+    assert (entry.ref_base, entry.ref_prefix, entry.prune_after_days) == (
+        "refs/heads/bh/validate/",
+        "refs/heads/bh/validate/",
+        7,
+    )
     assert entry.token_ref is None and entry.runner_labels == [] and entry.shards == {}
     assert entry.accepts.keys is None and entry.accepts.unknown_duration == "skip"
     local = LocalRoutingBackend.model_validate(_local())
@@ -387,18 +391,136 @@ def test_routing_refuses_shards_on_a_local_entry():
 
 
 @pytest.mark.parametrize(
-    "prefix", ["refs/bh/validate/", "refs/heads/validate", "refs/heads/main/", "refs/heads/x/"]
+    ("prefix", "rule"),
+    [
+        ("refs/bh/validate/", "must start with refs/heads/"),
+        ("refs/heads/bh/validate", "must end with '/'"),
+        ("refs/heads/main/", "must not equal, contain or sit under refs/heads/main"),
+        ("refs/heads/wt/x/", "must not equal, contain or sit under refs/heads/wt"),
+    ],
 )
-def test_routing_refuses_a_ref_prefix_outside_refs_heads_validate(prefix):
+def test_routing_refuses_a_ref_prefix_outside_the_field_limits_at_load(prefix, rule):
+    """bh-am7yv4: a prefix is a base or a namespace inside one, so the base hard limits refuse
+    it at load, whatever layer it is in."""
     message = _refused(ValidationRoutingConfig, _routing(_gh(ref_prefix=prefix)))
-    assert "backends[].ref_prefix must be refs/heads/validate/" in message
+    assert "backends[].ref_prefix" in message and rule in message
+
+
+def test_a_ref_prefix_outside_the_effective_ref_base_is_a_merged_config_problem():
+    """bh-am7yv4: whether ``ref_prefix`` sits under ``ref_base`` is judged on the effective
+    section (problems()), not per layer: it loads, and the enabled section is refused."""
+    section = ValidationRoutingConfig.model_validate(_routing(_gh(ref_prefix="refs/heads/x/")))
+    assert any(
+        "entry 'gh-actions'.ref_prefix (refs/heads/x/) must be the effective ref_base "
+        "(refs/heads/bh/validate/)" in problem
+        for problem in section.problems()
+    )
+    narrowed = ValidationRoutingConfig.model_validate(
+        _routing(_gh(ref_base="refs/heads/alice/ci/", ref_prefix="refs/heads/alice/ci/x/"))
+    )
+    assert narrowed.problems() == []
+
+
+def test_a_legacy_ref_prefix_alone_keeps_the_legacy_base():
+    """bh-am7yv4: an entry written before ``ref_base`` existed (``ref_prefix:
+    refs/heads/validate/``, no ``ref_base``) keeps loading, and keeps pushing there."""
+    section = ValidationRoutingConfig.model_validate(
+        _routing(_gh(ref_prefix="refs/heads/validate/"))
+    )
+    entry = section.backends[0]
+    assert (entry.ref_base, entry.ref_prefix) == ("refs/heads/validate/", "refs/heads/validate/")
+    assert section.problems() == []
+    sub = GhActionsRoutingBackend.model_validate(_gh(ref_prefix="refs/heads/validate/team/"))
+    assert sub.ref_base == "refs/heads/validate/"
 
 
 def test_routing_accepts_a_validate_sub_prefix():
     section = ValidationRoutingConfig.model_validate(
-        _routing(_gh(ref_prefix="refs/heads/validate/gh/"))
+        _routing(_gh(ref_prefix="refs/heads/bh/validate/gh/"))
     )
-    assert section.backends[0].ref_prefix == "refs/heads/validate/gh/"
+    assert section.backends[0].ref_prefix == "refs/heads/bh/validate/gh/"
+
+
+def test_a_routed_entry_takes_the_same_ref_base_rules_and_defaults():
+    """bh-am7yv4: a gh-actions entry carries ``ref_base`` with the section's rules."""
+    entry = GhActionsRoutingBackend.model_validate(_gh(ref_base="refs/heads/alice/ci/"))
+    assert entry.ref_prefix == "refs/heads/alice/ci/"
+    narrowed = GhActionsRoutingBackend.model_validate(
+        _gh(ref_base="refs/heads/alice/ci/", ref_prefix="refs/heads/alice/ci/m/")
+    )
+    assert narrowed.ref_prefix == "refs/heads/alice/ci/m/"
+    outside = ValidationRoutingConfig.model_validate(
+        _routing(_gh(ref_base="refs/heads/alice/ci/", ref_prefix="refs/heads/bh/validate/"))
+    )
+    assert any("must be the effective ref_base" in problem for problem in outside.problems())
+    for base in (
+        "refs/heads/",
+        "refs/heads/main/",
+        "refs/heads/wt/",
+        "refs/tags/x/",
+        "refs/heads/x",
+        "refs/heads/a..b/",
+    ):
+        message = _refused(ValidationRoutingConfig, _routing(_gh(ref_base=base)))
+        assert "backends[].ref_base must" in message, base
+
+
+@pytest.mark.parametrize(
+    ("workflow", "fine"),
+    [
+        ('on:\n  push:\n    branches: ["bh/validate/**"]\n', True),
+        ('on:\n  push:\n    branches: ["bh/**"]\n', True),
+        ("on: push\n", True),
+        ('on:\n  push:\n    branches: ["validate/**"]\n', False),
+        ('on:\n  push:\n    branches: ["bh/validate/*"]\n', False),
+        ('on:\n  push:\n    branches: ["**", "!bh/validate/**"]\n', False),
+        ('on:\n  push:\n    branches-ignore: ["bh/**"]\n', False),
+        ("on:\n  workflow_dispatch: {}\n", False),
+        ("on: [\n", False),
+    ],
+)
+def test_a_validate_workflow_trigger_not_matching_the_base_is_flagged_with_the_fix(workflow, fine):
+    found = checks.validate_trigger_problems(workflow, "refs/heads/bh/validate/")
+    if fine:
+        assert found == []
+        return
+    (problem,) = found
+    assert '(set its on.push.branches to ["bh/validate/**"])' in problem
+
+
+def test_trigger_checks_name_each_push_triggered_workflow_the_scope_relies_on():
+    remote = {"enabled": True, "repository": "example/example", "keys": ["docs"]}
+    assert checks.trigger_checks({"validation_remote": remote}) == [
+        (".github/workflows/validate.yml", "refs/heads/bh/validate/")
+    ]
+    routed = _routing(
+        _gh("a", ref_base="refs/heads/alice/ci/", max_parallel=5),
+        _gh("b", dispatch="main-with-input", workflow=".github/workflows/vd.yml", max_parallel=5),
+        _local(),
+    )
+    assert checks.trigger_checks({"validation_routing": {**routed, "enabled": True}}) == [
+        (".github/workflows/validate.yml", "refs/heads/alice/ci/")
+    ]
+    assert checks.trigger_checks({}) == []
+
+
+def test_a_legacy_ref_prefix_config_checks_its_trigger_against_the_legacy_base():
+    """bh-am7yv4 review: a pre-upgrade config (``ref_prefix: refs/heads/validate/``, no
+    ``ref_base``) is checked against the legacy base it still pushes under, so its unchanged
+    ``validate/**`` trigger is clean and a moved ``bh/validate/**`` one is flagged."""
+    remote = {
+        "enabled": True,
+        "repository": "example/example",
+        "keys": ["docs"],
+        "ref_prefix": "refs/heads/validate/",
+    }
+    [(workflow, base)] = checks.trigger_checks({"validation_remote": remote})
+    assert (workflow, base) == (".github/workflows/validate.yml", "refs/heads/validate/")
+    legacy_trigger = 'on:\n  push:\n    branches: ["validate/**"]\n'
+    assert checks.validate_trigger_problems(legacy_trigger, base) == []
+    moved = 'on:\n  push:\n    branches: ["bh/validate/**"]\n'
+    assert checks.validate_trigger_problems(moved, base) != []
+    assert _findings({"validation_remote": remote}).problems == ()
 
 
 def test_routing_refuses_a_malformed_token_ref_without_echoing_it():
@@ -422,7 +544,8 @@ _CREDENTIAL_SHAPED_ROUTING = (
     ("backends[].accepts.keys", _routing(_gh(accepts={"keys": [DUMMY_TOKEN]}))),
     ("backends[].accepts.keys", _routing(_local(accepts={"keys": ["unit", DUMMY_TOKEN]}))),
     ("backends[].shards", _routing(_gh(shards={DUMMY_TOKEN: 2}))),
-    ("backends[].ref_prefix", _routing(_gh(ref_prefix=f"refs/heads/validate/{DUMMY_TOKEN}/"))),
+    ("backends[].ref_prefix", _routing(_gh(ref_prefix=f"refs/heads/bh/validate/{DUMMY_TOKEN}/"))),
+    ("backends[].ref_base", _routing(_gh(ref_base=f"refs/heads/{DUMMY_TOKEN}/"))),
     ("fnox_config", {"fnox_config": f"/etc/{DUMMY_TOKEN}.toml"}),
 )
 
@@ -530,8 +653,8 @@ def test_a_credential_shaped_trust_entry_name_never_reaches_a_routing_finding(ba
         ),
         (
             ValidationRoutingConfig,
-            _routing(_gh(ref_prefix="refs/heads/secretish/")),
-            "backends[].ref_prefix must be refs/heads/validate/",
+            _routing(_gh(ref_prefix="refs/heads/secretish")),
+            "backends[].ref_prefix must end with '/'",
         ),
         (
             ValidationRoutingConfig,
@@ -634,7 +757,7 @@ def test_problems_refuses_shards_outside_accepts_keys():
 
 
 def test_problems_refuses_gh_actions_max_parallel_above_twenty_per_owner():
-    b = _gh("b", max_parallel=9, ref_prefix="refs/heads/validate/b/")
+    b = _gh("b", max_parallel=9, ref_prefix="refs/heads/bh/validate/b/")
     section = ValidationRoutingConfig.model_validate(
         _routing(_gh("a", max_parallel=12), b, _local())
     )
@@ -655,9 +778,10 @@ def test_problems_refuses_gh_actions_max_parallel_above_twenty_per_owner():
 @pytest.mark.parametrize(
     ("second", "shared"),
     [
-        ({}, "refs/heads/validate/"),  # both at the default prefix
-        ({"ref_prefix": "refs/heads/validate/shadow/"}, "refs/heads/validate/shadow/"),
-        ({"ref_prefix": "refs/heads/validate/b/"}, None),
+        ({}, "refs/heads/bh/validate/"),  # both at the default prefix
+        ({"ref_prefix": "refs/heads/bh/validate/shadow/"}, "refs/heads/bh/validate/shadow/"),
+        ({"ref_prefix": "refs/heads/bh/validate/b/"}, None),
+        ({"ref_base": "refs/heads/b/validate/"}, None),  # another base: other refs
         ({"repository": "example/other"}, None),  # another repository: other refs
         ({"enabled": False}, None),  # a disabled entry pushes nothing
     ],
@@ -766,6 +890,16 @@ def test_a_host_may_only_turn_routing_off_and_set_its_fnox_config():
 def test_the_reader_guard_knows_both_new_fleet_keys():
     assert KEY_MIN_READER["work.validation_routing"] == "0.49.0"
     assert KEY_MIN_READER["work.validation_trust"] == "0.49.0"
+
+
+def test_the_reader_guard_floors_the_new_ref_base_keys_above_their_sections():
+    """bh-am7yv4: a v0.49.0 reader forbids ``ref_base`` (extra keys are refused), so publishing
+    it needs the next release on every reader, on the lane and inside a routing entry."""
+    from beadhive.fleet_reader_guard import minimum_for
+
+    assert minimum_for("work.validation_remote.ref_base") == "0.50.0"
+    assert minimum_for("work.validation_routing.backends[].ref_base") == "0.50.0"
+    assert minimum_for("work.validation_remote.ref_prefix") == "0.48.0"
 
 
 def test_trust_problems_surface_through_config_validate_at_the_global_scope():

@@ -13,6 +13,33 @@ upgrade note) never appears here even when it matters for the release above it. 
 needs more than its own commit list, [`docs/UPGRADING.md`](docs/UPGRADING.md) carries the
 narrative note.
 
+## v0.49.1 (2026-12-14)
+
+### Feat
+
+- **beads**: report a wedged push lock in doctor and hive ready
+- **validation**: add work.validation_remote.ref_base (default refs/heads/bh/validate/) and root every validate ref, trigger and prune at it
+- **native**: route bh --hive/-a bd reads to the named or every hive
+- **validation**: carry the fence proof into v2 shard verdicts and the aggregate
+- **validation**: point the key run's fenced legs at DIR/fence-proof.json
+- **isolation**: run the four fence checks inside each key run and write fence-proof.json
+- **validation**: carry the advisory lane's prune and timeout settings into routed entries
+
+### Fix
+
+- **state_push**: name watched push processes so the bd boundary scan ignores them
+- **beads**: key push-lock re-entry by file identity in the canonical module
+- **native**: allow BH_DEV, BH_BD_PASS_ENABLED and BH_DEBUG through the native allow-list (bh-8snmro)
+- **test**: declare the justfile read and run just in a scratch copy for the unfenced-set test
+- **ci**: pass --backend in validate-dispatch verdict steps and keep gate and shadow runs apart
+- **work**: return at once from close --await-sync in a forwarded checkout
+- **guard**: share one store-publish matcher between the guard and the bd passthrough
+- **hub**: force bd auto-push off in the bounded aggregate bd call
+- **tests**: wait for the reaped child via pidfd instead of a sleep poll
+- **tests**: reap the bwrap-wrapped stand-in child by pid in the supervised-child test
+- **ci**: disable the microsoft apt source before apt-get update in validate-setup
+- **beads-client**: refuse userinfo in RemoteEndpoint URLs, closing the loopback-prefix bypass
+
 ## v0.49.0 (2026-12-14)
 
 ### Feat

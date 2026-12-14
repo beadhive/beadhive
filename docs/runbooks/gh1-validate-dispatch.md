@@ -27,7 +27,8 @@ may leave `mode: off`. GH1 asks for one phase-2 run:
   `remote-attestation-v1` per key
   (`python -m beadhive.bootstrap.remote_attestation_writer attestation`). It signs only when
   `sign` is true. It is the only job with `id-token: write` and `attestations: write`.
-- `GhActionsBackend.submit` (push W to `refs/heads/validate/<bead>-<short-sha>`) and
+- `GhActionsBackend.submit` (push W to `refs/heads/bh/validate/<bead>-<short-sha>`, under the
+  effective `ref_base`; `refs/heads/validate/` before bh-am7yv4) and
   `remote_backend_gh.dispatch_main_with_input` (dispatch on `main`, then the run lookup).
 - The offline verifier (`KeylessVerifier`, bh-wdeg2j), the trust seam (bh-1f99cy) and the router
   (bh-71xzhx), which dispatches phase 2 inside `bh work submit` and `merge`. There is no
@@ -73,7 +74,11 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    W="$(printf '%s' "$OUT" | jq -r .head_sha)"
    ```
 
-   To rehearse without GitHub, add `--remote /path/to/bare.git`.
+   To rehearse without GitHub, add `--remote /path/to/bare.git`. The ref is pushed under
+   `refs/heads/bh/validate/` (the `ref_base` default); `--ref-base refs/heads/<namespace>/`
+   names another, under the same hard limits. The push must be within the operator's standing
+   push grant, which bh-am7yv4 asks to restate for the new base (it was worded for
+   `refs/heads/validate/*`).
 
 3. Dispatch with signing on, and keep the correlation id:
 
@@ -184,7 +189,7 @@ push-trigger **twin** on one validate ref, which was deleted afterwards:
    the digest on bh-6l46wa, then delete the validate ref:
 
    ```sh
-   git push origin --delete "validate/<bead>-<short-sha>"
+   git push origin --delete "bh/validate/<bead>-<short-sha>"
    ```
 
    The digest stays in `validator_digests`; it is what `shadow` and `accept` verify against. A

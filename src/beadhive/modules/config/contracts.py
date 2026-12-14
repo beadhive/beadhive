@@ -42,11 +42,14 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
     StrictBool,
     TypeAdapter,
     ValidationError,
     field_serializer,
     field_validator,
+    model_serializer,
     model_validator,
 )
 from pydantic_core import PydanticCustomError, PydanticUndefined
@@ -1295,9 +1298,18 @@ class ValidationBrokerConfig(_Section):
 
 #: The remote-validation wire bounds, restated here because config contracts import nothing
 #: outside the config module; ``tests/test_validation_remote_contract.py`` pins them equal to
-#: ``beadhive.modules.work.domain.remote_validation`` (REF_PREFIX, MAX_PARALLEL,
-#: DEFAULT_MAX_PARALLEL, MAX_SHARDS).
-REMOTE_VALIDATION_REF_PREFIX = "refs/heads/validate/"
+#: ``beadhive.modules.work.domain.remote_validation`` (REF_PREFIX, LEGACY_REF_PREFIX,
+#: MAX_PARALLEL, DEFAULT_MAX_PARALLEL, MAX_SHARDS).
+#:
+#: The default ``ref_base`` (bh-am7yv4): the namespace every validate ref is pushed, force-updated
+#: and pruned under unless ``ref_base`` names another one.  ``ref_prefix`` defaults to the
+#: effective ``ref_base``, so this is also the default ref prefix.
+REMOTE_VALIDATION_REF_BASE = "refs/heads/bh/validate/"
+REMOTE_VALIDATION_REF_PREFIX = REMOTE_VALIDATION_REF_BASE
+#: The namespace the lane used before ``ref_base`` existed.  Only the one-window migration sweep
+#: (docs/runbooks/validation-routing-migration.md) ever deletes from it, and only exact
+#: ``<bead>-<12 hex>`` names directly under it.
+REMOTE_VALIDATION_LEGACY_REF_BASE = "refs/heads/validate/"
 #: The sub-prefix of a routing entry's ``ref_prefix`` its advisory SHADOW requests are pushed
 #: under, so a shadow never shares a validate ref with a gate request of the same candidate
 #: (bh-gbbdbz).  Gate requests use the ``ref_prefix`` itself.
@@ -1310,16 +1322,135 @@ _REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _REMOTE_REF_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
-def _is_validate_ref_prefix(v: str) -> bool:
-    """Whether ``v`` is ``refs/heads/validate/`` or a sub-prefix of it ending in '/'."""
-    tail = v[len(REMOTE_VALIDATION_REF_PREFIX) :]
+#: Branches a ``ref_base`` may never equal, contain or sit under: the bh worktree namespace
+#: (``wt/bead/...``) and the default integration branch.  A hive's own ``integration_branch`` is
+#: checked on the MERGED config, where a fleet ``ref_base`` meets it
+#: (:func:`ref_namespace_problems`).
+_REF_BASE_RESERVED_BRANCHES: tuple[str, ...] = ("main", "wt")
+_BRANCH_REFS = "refs/heads/"
+
+
+def _ref_segment_ok(part: str) -> bool:
+    """One ``/``-separated ref segment that ``git check-ref-format`` accepts, in the narrow
+    alphabet the lane uses (no ``..``, no trailing ``.`` or ``.lock``)."""
+    return (
+        _REMOTE_REF_PART.fullmatch(part) is not None
+        and ".." not in part
+        and not part.endswith(".")
+        and not part.endswith(".lock")
+    )
+
+
+def _refs_overlap(base: str, branch: str) -> bool:
+    """Whether a ref under ``base`` (ends in '/') could be, contain or shadow ``branch``: the
+    base names the branch itself, a namespace inside it, or a namespace that contains it."""
+    head = base[: -len("/")]
+    ref = _BRANCH_REFS + branch
+    return head == ref or head.startswith(ref + "/") or ref.startswith(base)
+
+
+def ref_base_problem(v: str, *, integration_branch: str = "main") -> str | None:
+    """Why ``v`` cannot be a ``ref_base`` (bh-am7yv4 hard limits), or ``None`` when it can.
+
+    It must start with ``refs/heads/`` and end with ``/``, have at least one non-empty segment
+    after ``refs/heads/``, pass ``git check-ref-format`` (each segment in the lane's narrow
+    alphabet), and never equal, contain or sit under the integration branch or the bh worktree
+    namespace ``refs/heads/wt/``.  ``refs/tags/`` is excluded by the first rule.  These are
+    correctness limits, not defaults: a base outside them could overwrite a real branch."""
+    if not v.startswith(_BRANCH_REFS):
+        return f"must start with {_BRANCH_REFS} (validate refs are branches; never refs/tags/)"
+    if not v.endswith("/"):
+        return "must end with '/'"
+    parts = v[len(_BRANCH_REFS) : -1].split("/")
+    if parts == [""]:
+        return f"must name at least one namespace segment after {_BRANCH_REFS}"
+    if not all(_ref_segment_ok(part) for part in parts):
+        return (
+            "must be a valid ref name: every segment non-empty, [A-Za-z0-9][A-Za-z0-9._-]*, "
+            "no '..', not ending in '.' or '.lock'"
+        )
+    for branch in dict.fromkeys((*_REF_BASE_RESERVED_BRANCHES, integration_branch)):
+        if branch and _refs_overlap(v, branch):
+            return (
+                f"must not equal, contain or sit under {_BRANCH_REFS}{branch} (the integration "
+                "branch and the bh worktree namespace refs/heads/wt/ are never pushed to)"
+            )
+    return None
+
+
+def _is_validate_ref_prefix(v: str, base: str = REMOTE_VALIDATION_REF_BASE) -> bool:
+    """Whether ``v`` is ``base`` or a sub-prefix of it ending in '/'."""
+    tail = v[len(base) :]
     return not (
-        not v.startswith(REMOTE_VALIDATION_REF_PREFIX)
+        not v.startswith(base)
         or not v.endswith("/")
-        or any(not _REMOTE_REF_PART.fullmatch(part) for part in tail.split("/")[:-1])
+        or any(not _ref_segment_ok(part) for part in tail.split("/")[:-1])
         or ".." in v
         or ".lock/" in v
     )
+
+
+#: The ``model_dump`` context key that leaves a DERIVED ``ref_base`` / ``ref_prefix`` (one no
+#: layer set) out of the dump.  Resolution dumps the defaults layer with it, so the defaults do
+#: not pin a derived value that a later layer's ``ref_base`` (or legacy ``ref_prefix``) moves.
+DUMP_OMIT_DERIVED = "beadhive.omit_derived"
+_REF_NAMESPACE_FIELDS = ("ref_base", "ref_prefix")
+
+
+def effective_ref_base(ref_base: str | None, ref_prefix: str | None) -> str:
+    """The ``ref_base`` a section uses (bh-am7yv4): its own when set; the legacy base
+    ``refs/heads/validate/`` when only a ``ref_prefix`` under that legacy base is set (a
+    configuration written before ``ref_base`` existed keeps loading and pushing where it did);
+    else the default ``refs/heads/bh/validate/``."""
+    if ref_base:
+        return ref_base
+    if ref_prefix and ref_prefix.startswith(REMOTE_VALIDATION_LEGACY_REF_BASE):
+        return REMOTE_VALIDATION_LEGACY_REF_BASE
+    return REMOTE_VALIDATION_REF_BASE
+
+
+def _derive_ref_namespace(model: BaseModel) -> None:
+    """Fill a ``ref_base`` / ``ref_prefix`` no layer set from the other (``effective_ref_base``;
+    ``ref_prefix`` defaults to the effective ``ref_base``).  Stored without marking the field
+    set, so an ``exclude_unset`` dump omits it and a re-validation derives it again.  Nothing is
+    refused here: whether the prefix sits under the base, and whether the base clears the hive's
+    integration branch, are questions about the MERGED config (:func:`ref_namespace_problems`)."""
+    fields_set = model.model_fields_set
+    prefix = model.ref_prefix if "ref_prefix" in fields_set else None  # type: ignore[attr-defined]
+    if "ref_base" not in fields_set:
+        object.__setattr__(model, "ref_base", effective_ref_base(None, prefix))
+    if prefix is None:
+        object.__setattr__(model, "ref_prefix", model.ref_base)  # type: ignore[attr-defined]
+
+
+def _dump_ref_namespace(model: BaseModel, data: Any, info: Any) -> Any:
+    """Drop the derived ``ref_base`` / ``ref_prefix`` from a dump made with
+    :data:`DUMP_OMIT_DERIVED` in its context; every other dump is unchanged."""
+    if isinstance(data, dict) and (info.context or {}).get(DUMP_OMIT_DERIVED):
+        for name in _REF_NAMESPACE_FIELDS:
+            if name not in model.model_fields_set:
+                data.pop(name, None)
+    return data
+
+
+def ref_namespace_problems(
+    field: str, ref_base: str, ref_prefix: str, *, integration_branch: str = "main"
+) -> list[str]:
+    """Why a MERGED section's validate-ref namespace cannot be pushed to (bh-am7yv4); empty
+    when it can.  ``ref_prefix`` must be the effective ``ref_base`` or a sub-prefix of it, and
+    the base must clear the hive's own ``integration_branch``.  Each layer is only checked
+    field by field at load (shape, ``main``, ``refs/heads/wt/``), because a fleet ``ref_base``
+    and a hive ``ref_prefix`` or ``integration_branch`` meet only once the layers are merged."""
+    found = []
+    if not _is_validate_ref_prefix(ref_prefix, ref_base):
+        found.append(
+            f"{field}.ref_prefix ({ref_prefix}) must be the effective ref_base ({ref_base}) or "
+            "a sub-prefix of it ending in '/'"
+        )
+    problem = ref_base_problem(ref_base, integration_branch=integration_branch)
+    if problem is not None:
+        found.append(f"{field}.ref_base ({ref_base}) {problem}")
+    return found
 
 
 class RemoteValidationConfig(_Section):
@@ -1374,11 +1505,25 @@ class RemoteValidationConfig(_Section):
             "17: the full fan-out of bh-dv4eo Recommendation item 7, leaving 3 slots free."
         ),
     )
+    ref_base: str = Field(
+        REMOTE_VALIDATION_REF_BASE,
+        description=(
+            "The namespace every validate ref is pushed, force-updated and pruned under "
+            "(default refs/heads/bh/validate/; unset with a ref_prefix under the legacy "
+            "refs/heads/validate/, it is that legacy base). Must start with refs/heads/, end with "
+            "'/', name at least one segment, be a valid ref name, and never equal, contain or sit "
+            "under refs/heads/main, refs/heads/wt/ or the hive's integration branch (checked on "
+            "the merged config). Changing it means editing the push trigger of the repository's "
+            "validate.yml to match (bh doctor flags a mismatch)."
+        ),
+    )
     ref_prefix: str = Field(
         REMOTE_VALIDATION_REF_PREFIX,
         description=(
-            "Ref prefix the validate refs are pushed under: refs/heads/validate/ or a "
-            "sub-prefix of it ending in '/'. Anything outside refs/heads/validate/ is refused."
+            "Ref prefix the validate refs are pushed under: defaults to the effective ref_base; "
+            "an explicit value must be ref_base or a sub-prefix of it ending in '/' (checked on "
+            "the merged config, so a hive may narrow a fleet ref_base). Anything outside "
+            "ref_base is refused."
         ),
     )
     prune_after_days: int = Field(
@@ -1452,27 +1597,51 @@ class RemoteValidationConfig(_Section):
             )
         return v
 
+    @field_validator("ref_base")
+    @classmethod
+    def _ref_base(cls, v: str) -> str:
+        problem = ref_base_problem(v)
+        if problem is not None:
+            raise ValueError(f"work.validation_remote.ref_base {problem}: {v!r}")
+        return v
+
     @field_validator("ref_prefix")
     @classmethod
     def _under_validate(cls, v: str) -> str:
-        if not _is_validate_ref_prefix(v):
-            raise ValueError(
-                "work.validation_remote.ref_prefix must be "
-                f"{REMOTE_VALIDATION_REF_PREFIX} or a sub-prefix ending in '/': {v!r}"
-            )
+        # A prefix is a base or a namespace inside one, so the base hard limits hold for it too;
+        # whether it sits under the EFFECTIVE base is checked on the merged section (problems()).
+        problem = ref_base_problem(v)
+        if problem is not None:
+            raise ValueError(f"work.validation_remote.ref_prefix {problem}: {v!r}")
         return v
 
-    def problems(self) -> list[str]:
+    @model_validator(mode="after")
+    def _derive_namespace(self):
+        _derive_ref_namespace(self)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> Any:
+        return _dump_ref_namespace(self, handler(self), info)
+
+    def problems(self, *, integration_branch: str = "main") -> list[str]:
         """Why this EFFECTIVE section cannot drive a remote run (empty when it can, or is off).
 
         Not a validator: a layer may legitimately carry only part of the section (a fleet
         default with ``repository``, a hive overlay with ``enabled`` and ``keys``), so the
         consumer checks the resolved section before submitting, and refuses (never guesses)
-        when this is non-empty.
+        when this is non-empty.  ``integration_branch`` is the hive's own (``work.
+        integration_branch``), which the effective ``ref_base`` must clear
+        (:func:`ref_namespace_problems`).
         """
         if not self.enabled:
             return []
-        found = []
+        found = ref_namespace_problems(
+            "work.validation_remote",
+            self.ref_base,
+            self.ref_prefix,
+            integration_branch=integration_branch,
+        )
         if not self.repository:
             found.append("work.validation_remote.repository is not set")
         if not self.keys:
@@ -1769,11 +1938,22 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
         default_factory=dict,
         description="Shards per key on this entry, 1 to 32; a key not listed runs unsharded.",
     )
+    ref_base: str = Field(
+        REMOTE_VALIDATION_REF_BASE,
+        description=(
+            "The namespace this entry's validate refs are pushed, force-updated and pruned under "
+            "(default refs/heads/bh/validate/; unset with a ref_prefix under the legacy "
+            "refs/heads/validate/, it is that legacy base); the same hard limits as "
+            "work.validation_remote.ref_base. A candidate-ref entry's workflow push trigger must "
+            "match it."
+        ),
+    )
     ref_prefix: str = Field(
         REMOTE_VALIDATION_REF_PREFIX,
         description=(
-            "Ref prefix the validate refs are pushed under: refs/heads/validate/ or a sub-prefix "
-            "of it ending in '/' (workflow_dispatch takes branches only, bh-dv4eo E6)."
+            "Ref prefix the validate refs are pushed under: defaults to the entry's ref_base; an "
+            "explicit value must be ref_base or a sub-prefix of it ending in '/' "
+            "(workflow_dispatch takes branches only, bh-dv4eo E6)."
         ),
     )
     prune_after_days: int = Field(
@@ -1884,16 +2064,43 @@ class GhActionsRoutingBackend(_RoutingBackendBase):
             )
         return v
 
+    @field_validator("ref_base")
+    @classmethod
+    def _ref_base(cls, v: str) -> str:
+        field = f"{_ROUTING_SECTION}.backends[].ref_base"
+        _refuse_token_shape(field, v)
+        problem = ref_base_problem(v)
+        if problem is not None:
+            raise ValueError(f"{field} {problem}")
+        return v
+
     @field_validator("ref_prefix")
     @classmethod
     def _under_validate(cls, v: str) -> str:
         field = f"{_ROUTING_SECTION}.backends[].ref_prefix"
         _refuse_token_shape(field, v)
-        if not _is_validate_ref_prefix(v):
-            raise ValueError(
-                f"{field} must be {REMOTE_VALIDATION_REF_PREFIX} or a sub-prefix ending in '/'"
-            )
+        problem = ref_base_problem(v)
+        if problem is not None:
+            raise ValueError(f"{field} {problem}")
         return v
+
+    @model_validator(mode="after")
+    def _derive_namespace(self):
+        _derive_ref_namespace(self)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> Any:
+        return _dump_ref_namespace(self, handler(self), info)
+
+    def ref_namespace_problems(self, *, integration_branch: str = "main") -> list[str]:
+        """:func:`ref_namespace_problems` for this entry, named by the entry."""
+        return ref_namespace_problems(
+            f"{_ROUTING_SECTION} entry {self.name!r}",
+            self.ref_base,
+            self.ref_prefix,
+            integration_branch=integration_branch,
+        )
 
     @property
     def dispatch_shape(self) -> str:
@@ -2042,14 +2249,17 @@ class ValidationRoutingConfig(_Section):
         *,
         validation_remote_enabled: bool = False,
         catalog: Collection[str] | None = None,
+        integration_branch: str = "main",
     ) -> list[str]:
         """Why this EFFECTIVE section cannot route (empty when it can, or when it is off).
 
         Not validators, for the reason ``RemoteValidationConfig.problems`` gives: a layer may
         carry only part of the section. ``validation_remote_enabled`` is the same hive's
         effective ``work.validation_remote.enabled``; ``catalog`` is that hive's attest key
-        names (None skips the catalog check). The per-hive trust cross-checks and the router's
-        static route check (routing ADR D4) are their own functions.
+        names (None skips the catalog check); ``integration_branch`` is the hive's own, which
+        every gh-actions entry's ``ref_base`` must clear (:func:`ref_namespace_problems`). The
+        per-hive trust cross-checks and the router's static route check (routing ADR D4) are
+        their own functions.
         """
         if not self.enabled:
             return []
@@ -2063,6 +2273,7 @@ class ValidationRoutingConfig(_Section):
             )
         for entry in self.backends:
             if isinstance(entry, GhActionsRoutingBackend):
+                found.extend(entry.ref_namespace_problems(integration_branch=integration_branch))
                 found.extend(self._remote_entry_problems(entry))
         if catalog is not None:
             found.extend(self._catalog_problems(set(catalog)))

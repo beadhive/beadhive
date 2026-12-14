@@ -1575,7 +1575,8 @@
               "prune_after_days": 7,
               "prune_interval_hours": 24,
               "push_timeout_seconds": 300,
-              "ref_prefix": "refs/heads/validate/",
+              "ref_base": "refs/heads/bh/validate/",
+              "ref_prefix": "refs/heads/bh/validate/",
               "repository": "",
               "shards": {}
             },
