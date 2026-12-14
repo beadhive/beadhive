@@ -67,6 +67,10 @@ KEY_MIN_READER: dict[str, str] = {
     # Keys of the 0.48.0 cycle (absent from the v0.47.0 config schema): the opt-in advisory
     # remote-validation section (bh-ggzzgt.3).
     "work.validation_remote": "0.48.0",
+    # Keys of the 0.49.0 cycle (absent from the v0.48.0 config schema): remote-validation
+    # routing and its global-only trust section (bh-nr83ti; routing ADR D1, trust ADR section 8).
+    "work.validation_routing": "0.49.0",
+    "work.validation_trust": "0.49.0",
 }
 
 #: First release whose config reader accepts a WIDENED value of an existing fleet key, by dotted key

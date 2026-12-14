@@ -163,7 +163,9 @@ jobs:
           args=(verdict --request "$work/request.json" --key "$KEY" --index "$INDEX" --count "$COUNT"
             --tree "$(git rev-parse 'HEAD^{tree}')" --sha "$(git rev-parse HEAD)"
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
-            --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict")
+            --junit-dir "$BH_TEST_REPORT_DIR" --out "$work/verdict"
+            --v2 --producer-backend gh-actions --key-log "$work/run/key.log"
+            --fence-proof "$work/run/fence-proof.json")
           if [ -n "$RC" ]; then
             args+=(--exit-code "$RC" --wall-seconds "$WALL")
           else
@@ -179,6 +181,8 @@ jobs:
           mkdir -p "$work/junit"
           cp -p "$work"/reports/pytest-*.xml "$work/junit/" 2>/dev/null || true
           cp -p "$work"/run/junit-keys.txt.gz "$work"/run/key.log "$work/junit/" 2>/dev/null || true
+          # The signed-shape verdict rides in the junit artifact (the backend ignores extras).
+          cp -p "$work"/verdict/verdict-v2-*.json "$work/junit/" 2>/dev/null || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() && steps.request.outcome == 'success' }}
         with:

@@ -213,6 +213,7 @@ PACKAGE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_validation_key_runner.py",
         "tests/test_validation_recipes.py",
         "tests/test_validation_reservations.py",
+        "tests/test_validation_routed_gate.py",
         "tests/test_validation_run_root.py",
         "tests/test_validation_side_by_side.py",
         "tests/test_validation_side_by_side_gate.py",

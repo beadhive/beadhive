@@ -23,6 +23,7 @@ from beadhive.modules.config import contracts as config_contracts
 from beadhive.modules.config.contracts import RemoteValidationConfig, WorkConfig
 from beadhive.modules.work.application.remote_backend_fake import FakeRemoteBackend
 from beadhive.modules.work.contracts import remote_backend
+from beadhive.modules.work.domain import remote_attestation as signed
 from beadhive.modules.work.domain import remote_validation as contract
 from harness import remote_backend_conformance as kit
 
@@ -31,6 +32,8 @@ pytestmark = pytest.mark.reads_repo(
         "docs/schemas/remote-validation-request-v1.schema.json",
         "docs/schemas/remote-validation-collect-v1.schema.json",
         "docs/schemas/advisory-verdict-v1.schema.json",
+        "docs/schemas/remote-verdict-v2.schema.json",
+        "docs/schemas/remote-attestation-v1.schema.json",
         "src/beadhive/modules/work/**",
         "src/beadhive/schemas/contracts/v*/artifacts/config-v1.schema.json",
     ]
@@ -568,6 +571,133 @@ def test_verdict_cli_writes_a_verdict_that_ingests(repo, tmp_path, capsys):
     assert record["outcome"] == "pass" and record["shard"] == {"index": 2, "count": 4}
 
 
+_FULL_PROOF = {
+    "state": "fenced",
+    "mechanism": "sysctl",
+    "checks": {
+        "flag": True,
+        "home_hidden": True,
+        "git_readonly": True,
+        "network_closed": True,
+    },
+}
+
+
+def _v2_run(tmp_path: Path, capsys, monkeypatch, *extra: str, proof=None, log=None) -> tuple:
+    for name, value in {
+        "RUNNER_ENVIRONMENT": "github-hosted",
+        "RUNNER_OS": "Linux",
+        "RUNNER_ARCH": "X64",
+        "ImageOS": "ubuntu24",
+        "ImageVersion": "20261201.1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "pytest-1-x.xml").write_text(PASSING)
+    flags = ["--v2", "--producer-backend", "gh-fast"]
+    if proof is not None:
+        (tmp_path / "proof.json").write_text(json.dumps(proof))
+        flags += ["--fence-proof", str(tmp_path / "proof.json")]
+    if log is not None:
+        (tmp_path / "key.log").write_text(log)
+        flags += ["--key-log", str(tmp_path / "key.log")]
+    argv = _verdict_cli(tmp_path, "--exit-code", "0", "--junit-dir", str(reports), *flags, *extra)
+    assert cli.main(argv) == 0
+    v1 = Path(capsys.readouterr().out.strip())
+    return v1, v1.with_name("verdict-v2-stateful-2-of-4.json"), reports
+
+
+def test_verdict_cli_v2_writes_a_remote_verdict_v2_beside_an_unchanged_v1(
+    repo, tmp_path, capsys, monkeypatch
+):
+    v1, v2, reports = _v2_run(tmp_path, capsys, monkeypatch, proof=_FULL_PROOF)
+    document = json.loads(v2.read_text())
+    assert _schema(signed.VERDICT_V2_SCHEMA_FILE).is_valid(document)
+    signed.parse_remote_verdict_v2(document)
+    assert document["producer"] == {"backend": "gh-fast", "type": "gh-actions"}
+    assert document["cmd"] == "just attest-stateful"
+    assert document["fence"]["state"] == "fenced" and document["fence"]["mechanism"] == "sysctl"
+    assert document["runner"]["image"] == {
+        "name": "ubuntu24",
+        "version": "20261201.1",
+        "digest": None,
+    }
+    assert document["cache"] == {"mode": "none", "entries": []}
+    assert list(document["junit_sha256"]) == ["pytest-1-x.xml"]
+    # The v1 reader keeps working: the v1 file is the one --v2 never wrote.
+    assert json.loads(v1.read_text())["schema"] == 1
+    record = validation_records.ingest_advisory(repo, v1, [reports / "pytest-1-x.xml"])
+    assert record["outcome"] == "pass"
+    assert {k: v for k, v in document.items() if k not in signed_only} == {
+        k: v for k, v in json.loads(v1.read_text()).items() if k not in ("schema", "backend")
+    }
+
+
+signed_only = {
+    "schema",
+    "producer",
+    "cmd",
+    "cmd_hash",
+    "fence",
+    "runner",
+    "cache",
+    "junit_sha256",
+    "result_protocol",
+}
+
+
+@pytest.mark.parametrize(
+    ("proof", "log", "state"),
+    [
+        (None, None, "unfenced"),
+        (_FULL_PROOF, None, "fenced"),
+        (_FULL_PROOF, "hermetic: DISABLED\n", "unfenced"),
+        (_FULL_PROOF, "x running UNFENCED y\n", "unfenced"),
+        (
+            {**_FULL_PROOF, "checks": {**_FULL_PROOF["checks"], "network_closed": False}},
+            None,
+            "unfenced",
+        ),
+        ({**_FULL_PROOF, "mechanism": None}, None, "unfenced"),
+        ({"state": "not-applicable", "mechanism": None, "checks": {}}, None, "not-applicable"),
+        ("garbage", None, "unfenced"),
+    ],
+    ids=[
+        "no-proof",
+        "proven",
+        "log-disabled",
+        "log-unfenced",
+        "one-check-false",
+        "no-mechanism",
+        "not-applicable",
+        "malformed",
+    ],
+)
+def test_the_v2_fence_is_asserted_from_the_checks_and_fails_closed(
+    tmp_path, capsys, monkeypatch, proof, log, state
+):
+    _, v2, _ = _v2_run(tmp_path, capsys, monkeypatch, proof=proof, log=log)
+    assert json.loads(v2.read_text())["fence"]["state"] == state
+
+
+def test_v2_is_not_written_without_the_flag_and_an_error_shard_still_parses(
+    tmp_path, capsys, monkeypatch
+):
+    assert cli.main(_verdict_cli(tmp_path, "--error")) == 0
+    out = Path(capsys.readouterr().out.strip()).parent
+    assert not list(out.glob("verdict-v2-*"))
+    assert cli.main(_verdict_cli(tmp_path, "--error", "--v2")) == 0
+    document = json.loads((out / "verdict-v2-stateful-2-of-4.json").read_text())
+    assert (document["outcome"], document["junit_sha256"]) == ("error", {})
+
+
+def test_the_runner_object_reads_only_its_named_variables_and_fails_to_unknown():
+    runner = cli.runner_from_env({"RUNNER_OS": "Linux", "SECRET_TOKEN": "dummy-planted"})
+    assert runner["os"] == "Linux" and runner["arch"] == "unknown"
+    assert "dummy-planted" not in json.dumps(runner)
+
+
 def test_verdict_cli_reports_an_infrastructure_error_and_refuses_unrequested_shards(
     tmp_path, capsys
 ):
@@ -896,6 +1026,71 @@ def test_a_failing_fake_run_passes_the_conformance_kit(scenario, tmp_path):
             tmp_path, failing=frozenset({"stateful-2-of-4"}), missing=frozenset({"docs-1-of-1"})
         ),
     )
+
+
+@kit.parametrize_scenarios()
+def test_a_fake_that_cannot_cancel_still_passes_the_conformance_kit(scenario, tmp_path):
+    # The cancel scenarios skip (RemoteCancelUnsupported); every other one still runs.
+    kit.run_scenario(scenario, lambda: _FakeHarness(tmp_path, can_cancel=False))
+
+
+def test_the_kit_has_cancel_scenarios():
+    names = {scenario.name for scenario in kit.SCENARIOS}
+    assert {
+        "cancel_ends_an_open_run_as_cancelled",
+        "cancel_is_idempotent",
+        "cancel_of_a_completed_run_changes_nothing",
+    } <= names
+
+
+def test_fake_cancel_stops_an_open_run_and_is_idempotent(tmp_path):
+    backend = FakeRemoteBackend(workdir=tmp_path)
+    ref = backend.submit(contract.parse_request(_request()))
+    backend.advance(ref)
+    backend.advance(ref)
+    assert backend.poll(ref).state == "running"
+    backend.cancel(ref)
+    status = backend.poll(ref)
+    assert (status.state, status.conclusion) == ("completed", "cancelled")
+    assert status.run.run_id is not None
+    assert backend.fetch(status.run) == []
+    backend.cancel(status.run)
+    assert backend.poll(ref) == status and backend.cancels == 1
+
+
+def test_fake_cancel_before_the_run_is_visible_and_after_completion(tmp_path):
+    backend = FakeRemoteBackend(workdir=tmp_path)
+    request = contract.parse_request(_request())
+    ref = backend.submit(request)
+    backend.cancel(ref)  # pushed, no run visible yet
+    assert backend.poll(ref).conclusion == "cancelled"
+    done = backend.submit(request)  # a resubmit restarts the run (force-push)
+    backend.complete(done)
+    final = backend.poll(done)
+    backend.cancel(final.run)
+    assert backend.poll(done) == final and final.conclusion == "success"
+    assert backend.cancels == 1
+
+
+def test_fake_cancel_refuses_an_unknown_ref_and_reports_unsupported(tmp_path):
+    with pytest.raises(remote_backend.RemoteBackendError):
+        FakeRemoteBackend(workdir=tmp_path).cancel(_run_ref())
+    backend = FakeRemoteBackend(workdir=tmp_path, can_cancel=False)
+    ref = backend.submit(contract.parse_request(_request()))
+    with pytest.raises(remote_backend.RemoteCancelUnsupported):
+        backend.cancel(ref)
+    assert issubclass(remote_backend.RemoteCancelUnsupported, remote_backend.RemoteBackendError)
+
+
+def test_a_rerun_of_a_cancelled_fake_run_runs_again(tmp_path):
+    backend = FakeRemoteBackend(workdir=tmp_path)
+    ref = backend.submit(contract.parse_request(_request()))
+    backend.cancel(ref)
+    backend.rerun(ref)
+    backend.complete(ref)
+    status = backend.poll(ref)
+    assert (status.conclusion, status.run.run_attempt) == ("success", 2)
+    assert backend.fetch(status.run)
 
 
 def test_the_fake_satisfies_the_protocol_and_reports_missing_and_failing_shards(repo, tmp_path):

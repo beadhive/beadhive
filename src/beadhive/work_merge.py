@@ -266,7 +266,7 @@ def impl__open_molecule_pr(
             rc = validation_bypass.BYPASSED_EXIT
         else:
             rc = api.worktree.clean_checkout(
-                entry, mol_branch, command, cfg=cfg, reuse=True, phase="molecule"
+                entry, mol_branch, command, cfg=cfg, reuse=True, phase="molecule", target_ref=base
             )
         if not getattr(rc, "bypassed", False):
             api.otel.count_validation(rc == 0, {"bh.work.phase": "molecule"})
@@ -276,7 +276,9 @@ def impl__open_molecule_pr(
     api._open_landing_pr(cfg, entry, main, epic, epic_data, mol_branch, base)
 
 
-def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override=None):
+def impl__validate_molecule_checkout(
+    api, entry, mol_branch, cfg, mode, override=None, target_ref=None
+):
     """Validate the ASSEMBLED molecule from a clean checkout before landing — the land must not
     depend on dirty local state, and a red molecule never reaches the integration line. `loose`
     trusts the per-bead submits and skips even this. Raises on a red result.
@@ -327,6 +329,7 @@ def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override
             cfg=cfg,
             reuse=False,
             phase="molecule",
+            target_ref=target_ref,
         )
     elif api.selective_validation.configured(cfg, entry):
         base = api.config.integration_branch(cfg, entry)
@@ -340,8 +343,15 @@ def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override
             phase="molecule",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, mol_branch)),
+            target_ref=target_ref,
             runner=CheckoutKeyRunner(
-                api.worktree, entry, mol_branch, cfg=cfg, reuse=True, phase="molecule"
+                api.worktree,
+                entry,
+                mol_branch,
+                cfg=cfg,
+                reuse=True,
+                phase="molecule",
+                target_ref=target_ref,
             ),
         )
     else:
@@ -352,6 +362,7 @@ def impl__validate_molecule_checkout(api, entry, mol_branch, cfg, mode, override
             cfg=cfg,
             reuse=True,
             phase="molecule",
+            target_ref=target_ref,
         )
     api.otel.record_validation_duration(
         api.time.perf_counter() - v_start,
@@ -421,8 +432,15 @@ def _postland_molecule_rc(api, cfg, entry, base, mode, stale, epic, mol_branch):
                 phase="postland",
                 legacy_cmd=command,
                 repo_path=str(api.worktree.clone_for_branch(entry, base)),
+                target_ref=base,
                 runner=CheckoutKeyRunner(
-                    api.worktree, entry, base, cfg=cfg, reuse=True, phase="postland"
+                    api.worktree,
+                    entry,
+                    base,
+                    cfg=cfg,
+                    reuse=True,
+                    phase="postland",
+                    target_ref=base,
                 ),
             )
         else:
@@ -433,6 +451,7 @@ def _postland_molecule_rc(api, cfg, entry, base, mode, stale, epic, mol_branch):
                 cfg=cfg,
                 reuse=True,
                 phase="postland",
+                target_ref=base,
             )
         if not getattr(vrc, "bypassed", False):
             api.otel.count_validation(vrc == 0, {"bh.work.phase": "postland"})
@@ -745,9 +764,9 @@ def impl__merge_molecule(api, cfg, epic, hive, override_reason="", override_acto
     started = api.time.perf_counter()
     with api.work_group.merge_slot(main, slot_attrs, cfg=cfg, entry=entry):
         if override is not None:
-            api._validate_molecule_checkout(entry, mol_branch, cfg, mode, override)
+            api._validate_molecule_checkout(entry, mol_branch, cfg, mode, override, target_ref=base)
         else:
-            api._validate_molecule_checkout(entry, mol_branch, cfg, mode)
+            api._validate_molecule_checkout(entry, mol_branch, cfg, mode, target_ref=base)
         if shared:
             pre = _land_shared_molecule(
                 api, cfg, entry, main, epic, mol_branch, base, mode, slot_attrs, merge_container
@@ -1287,7 +1306,10 @@ def _union_key_validator(api, cfg, entry):
             phase="union",
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, base)),
-            runner=CheckoutKeyRunner(api.worktree, entry, base, cfg=cfg, reuse=True, phase="union"),
+            target_ref=base,
+            runner=CheckoutKeyRunner(
+                api.worktree, entry, base, cfg=cfg, reuse=True, phase="union", target_ref=base
+            ),
         )
 
     return validate
@@ -1396,6 +1418,7 @@ def _postland_bead_rc(
             reuse=False,
             bead=bead,
             phase="merge",
+            target_ref=base,
         )
     elif api.selective_validation.configured(cfg, entry):
         from .validation_key_runner import CheckoutKeyRunner
@@ -1409,8 +1432,16 @@ def _postland_bead_rc(
             main_gate=on_main,
             legacy_cmd=command,
             repo_path=str(api.worktree.clone_for_branch(entry, base)),
+            target_ref=base,
             runner=CheckoutKeyRunner(
-                api.worktree, entry, base, cfg=cfg, reuse=True, bead=bead, phase="merge"
+                api.worktree,
+                entry,
+                base,
+                cfg=cfg,
+                reuse=True,
+                bead=bead,
+                phase="merge",
+                target_ref=base,
             ),
         )
     else:
@@ -1422,6 +1453,7 @@ def _postland_bead_rc(
             reuse=True,
             bead=bead,
             phase="merge",
+            target_ref=base,
         )
     if not getattr(vrc, "bypassed", False):
         api.otel.count_validation(vrc == 0, {"bh.work.phase": "merge"})
