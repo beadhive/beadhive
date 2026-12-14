@@ -1688,6 +1688,47 @@ See [ATTEST-KEYS.md](ATTEST-KEYS.md#runtime-catalog-drift-check).
 |---|---|---|---|
 | `work.gate.push.accept_attested_green` | `false` | bool, per hive or global | Opt in: the `push-main` pre-push hook also accepts the exact pushed tree when every active attest key is current or carried (`selective_validation.attested_green`), printing each key's state. Under `model: keys` a miss runs only the absent keys. An absent or red key, drift or any error falls through to the aggregate lookup and then the full gate; off is byte-identical to before. Rollback: `false`. See [ATTEST-KEYS.md](ATTEST-KEYS.md#accepting-per-key-proof-at-the-push-hook). |
 
+## `work.validation_disk` — free-disk admission floor {#work-validation-disk}
+
+Host-owned (bh-0mif2a). Admission refuses to start a validation run, exit `2`, when a filesystem
+the run writes to has less free space than its floor. The checked targets are `worktree` (the
+worktrees root), `uv_cache` (`UV_CACHE_DIR`, else uv's platform cache dir), `bh_home` (`BH_HOME`)
+and `tmpdir` (`TMPDIR`, often RAM). The error names each short target, its path and its free space.
+Nothing is deleted.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_disk.enabled` | `true` | `false` turns the check off. |
+| `work.validation_disk.floor` | `10G` | Minimum free space per target: bytes, `K`/`M`/`G`/`T`, or a percentage of that filesystem; `0` or `none` disables. `BH_VALIDATION_DISK_FLOOR` overrides it for one invocation (`0` skips the check). |
+| `work.validation_disk.floors` | `{}` | Per-target floor overriding `floor`; keys `worktree`, `uv_cache`, `bh_home`, `tmpdir`. |
+| `work.validation_disk.paths` | `{}` | Per-target path to measure instead of the default; same keys. |
+
+## `work.validation_uv_reclaim` — uv cache workspace-build reclaim {#work-validation-uv-reclaim}
+
+Host-owned (bh-kybeap). Each worktree builds its own workspace-package wheels into the uv cache
+and `uv cache prune` never reclaims them. When the uv cache filesystem has less than
+`trigger_free` free, admission runs `uv cache clean <names>` for the repo's own workspace
+packages only, then applies the `work.validation_disk` floor. The names are derived from
+`[tool.uv.workspace].members` plus the root project; third-party wheels and build backends are
+kept, and live `.venv` directories keep their hard-linked copies. uv waits on its own cache lock;
+`--force` is never used.
+
+The clean runs only on a quiet host (bh-55z75u.3), because `uv cache clean` racing another uv user
+of the cache breaks it: every host validation slot lock and every `quiesce_locks` file is taken
+exclusively and non-blocking and held for the clean, and on Linux no other `uv`/`uvx` process of
+the same user may be running. A held lock or a running uv process defers the reclaim with one log
+line (`uv_reclaim.status: deferred`); the disk floor still decides. A lock held by the run's own
+launcher (a lane wrapper) defers it too. It never runs on CI (`CI` or `GITHUB_ACTIONS` set), and
+the validate workflow sets `BH_VALIDATION_UV_RECLAIM=0`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `work.validation_uv_reclaim.enabled` | `true` | `false` turns the reclaim off (`BH_VALIDATION_UV_RECLAIM=0` for one invocation). |
+| `work.validation_uv_reclaim.trigger_free` | `30G` | Reclaim when the uv cache filesystem has less free space; bytes, `K`/`M`/`G`/`T` or a percentage; `0`/`none` never reclaims. |
+| `work.validation_uv_reclaim.timeout_seconds` | `600` | Longest to wait on uv's cache lock. |
+| `work.validation_uv_reclaim.extra_packages` | `[]` | Names cleaned in addition to the derived members. |
+| `work.validation_uv_reclaim.quiesce_locks` | `[]` | Lane lock files that must be free (and are held) for the clean, besides the host slots; `BH_VALIDATION_UV_RECLAIM_LOCKS` adds more (`os.pathsep`-separated). |
+
 ## `work.validation_remote` — advisory remote validation (opt-in) {#work-validation-remote}
 
 Off by default. When enabled, a submit also asks a remote backend (GitHub-hosted runners) to run
