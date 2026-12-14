@@ -31,19 +31,41 @@ ISSUER = "https://rapid-snail-6758.clerk.accounts.dev"
 AUDIENCE = "beadhive-gateway-dev"
 SUBJECT = "user_dev_demo"
 HIVE_ID = "github/beadhive/beadhive"
-TIMEOUT = 20.0
+TIMEOUT = 20.0  # loopback HTTP round trips only; never bounds setup subprocesses
+DEFAULT_TEST_BUDGET_SECONDS = 900.0
+
+
+def setup_budget_seconds(env: dict[str, str] | None = None) -> float:
+    """Upper bound for one setup subprocess (``bd init``, ``git``), from the shared test budget.
+
+    The whole test already runs under the ``BH_TEST_TIMEOUT_SECONDS`` watchdog, so a single setup
+    step may use that budget instead of a fixed number that a loaded runner can exceed.
+    """
+    raw = (env if env is not None else os.environ).get("BH_TEST_TIMEOUT_SECONDS", "")
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_TEST_BUDGET_SECONDS
+    return value if value > 0 else DEFAULT_TEST_BUDGET_SECONDS
 
 
 def _run(*argv: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        argv,
-        cwd=cwd,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=True,
-        timeout=TIMEOUT,
-    )
+    budget = setup_budget_seconds(env)
+    try:
+        return subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=budget,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"setup step {' '.join(argv[:3])!r} exceeded the shared test budget of "
+            f"{budget:g}s (BH_TEST_TIMEOUT_SECONDS); the host is overloaded or the step hung"
+        ) from exc
 
 
 def _stop(process: subprocess.Popen[bytes] | None) -> None:
