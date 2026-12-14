@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -255,3 +256,133 @@ def test_load_run_ignores_a_malformed_record(tmp_path):
     assert advisory_lane.load_run(runs, "bh-x1") is None
     assert advisory_lane.load_run(None, "bh-x1") is None
     assert advisory_lane.load_run(Path(tmp_path / "absent"), "bh-x1") is None
+
+
+# ---- bounded calls (bh-og176l) ------------------------------------------------------------
+
+
+def test_timeout_config_fields_have_documented_defaults():
+    lane = _lane()
+    assert (lane.git_timeout_seconds, lane.push_timeout_seconds, lane.gh_timeout_seconds) == (
+        60,
+        300,
+        120,
+    )
+    assert _lane(gh_timeout_seconds=5).gh_timeout_seconds == 5
+
+
+def _hanging_run(monkeypatch, calls):
+    def run(cmd, **kw):
+        calls.append((cmd, kw.get("timeout")))
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_a_hanging_gh_times_out_within_the_configured_bound_and_the_run_stays_pending(
+    tmp_path, monkeypatch
+):
+    lane = _lane(gh_timeout_seconds=7, git_timeout_seconds=3)
+    fake = FakeRemoteBackend(workdir=tmp_path / "fake", repository=REPOSITORY)
+    run = _kick(tmp_path, lane, _Spy(fake)).run
+    calls: list = []
+    _hanging_run(monkeypatch, calls)
+    real = advisory_lane.backend_for(lane, repo=tmp_path, workdir=tmp_path / "dl")
+    out = advisory_lane.refresh(run, backend=lambda: real, store=lambda *_: None)
+    assert not out.ingested and out.state == run.state
+    assert "timed out after 7s" in out.note
+    assert calls and all(bound == 7 for _cmd, bound in calls)
+
+
+def test_a_hanging_git_is_bounded_per_verb_and_surfaces_as_a_failed_result(tmp_path, monkeypatch):
+    lane = _lane(git_timeout_seconds=3, push_timeout_seconds=11)
+    real = advisory_lane.backend_for(lane, repo=tmp_path, workdir=tmp_path / "dl")
+    calls: list = []
+    _hanging_run(monkeypatch, calls)
+    pushed = real.git(["push", "x"], cwd=tmp_path)
+    listed = real.git(["ls-remote", "x"], cwd=tmp_path)
+    assert (pushed.returncode, listed.returncode) == (124, 124)
+    assert "timed out after 11s" in pushed.stderr and "timed out after 3s" in listed.stderr
+    assert [bound for _cmd, bound in calls] == [11, 3]
+
+
+def test_a_push_that_times_out_is_a_warning_and_not_started(tmp_path, monkeypatch):
+    lane = _lane(push_timeout_seconds=2)
+    real = advisory_lane.backend_for(lane, repo=tmp_path, workdir=tmp_path / "dl")
+    _hanging_run(monkeypatch, [])
+    result = _kick(tmp_path, lane, lambda: real)
+    assert (
+        result.run is None and result.warnings and "advisory lane not started" in result.warnings[0]
+    )
+
+
+# ---- automatic prune (bh-12tjl7) ----------------------------------------------------------
+
+DAY = timedelta(days=1)
+T0 = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+
+
+def _prune_world(tmp_path, **overrides):
+    clock = {"now": T0}
+    fake = FakeRemoteBackend(
+        workdir=tmp_path / "fake", repository=REPOSITORY, clock=lambda: clock["now"]
+    )
+    stale = "refs/heads/validate/bh-old-aaaaaaaaaaaa"
+    fresh = "refs/heads/validate/bh-new-bbbbbbbbbbbb"
+    outside = [
+        "refs/heads/main",
+        "refs/heads/wt/bead/bh-x",
+        "refs/tags/v1",
+        "refs/heads/validated/x",
+    ]
+    fake.remote_refs[stale] = T0 - 8 * DAY
+    fake.remote_refs[fresh] = T0 - DAY
+    for ref in outside:
+        fake.remote_refs[ref] = T0 - 400 * DAY  # ancient, still never touched
+    return clock, fake, stale, fresh, outside
+
+
+def _prune(tmp_path, clock, fake, lane=None):
+    return advisory_lane.prune_if_due(
+        lane or _lane(),
+        runs_dir=tmp_path / "runs",
+        backend=lambda: fake,
+        now=lambda: clock["now"],
+    )
+
+
+def test_prune_deletes_only_expired_validate_refs_and_never_one_outside_the_prefix(tmp_path):
+    clock, fake, stale, fresh, outside = _prune_world(tmp_path)
+    result = _prune(tmp_path, clock, fake)
+    assert "pruned 1" in result.lines[0] and not result.warnings
+    assert set(fake.remote_refs) == {fresh, *outside}
+
+
+def test_a_second_prune_within_a_day_is_a_no_op_and_the_next_day_runs(tmp_path):
+    clock, fake, stale, fresh, outside = _prune_world(tmp_path)
+    _prune(tmp_path, clock, fake)
+    clock["now"] = T0 + timedelta(hours=23)
+    again = _prune(tmp_path, clock, fake)
+    assert fake.prune_calls == 1 and again == advisory_lane.LaneResult()
+    clock["now"] = T0 + DAY
+    _prune(tmp_path, clock, fake)
+    assert fake.prune_calls == 2
+    assert _lane(prune_interval_hours=48).prune_interval_hours == 48
+
+
+def test_prune_failure_is_a_warning_only_and_still_rate_limited(tmp_path):
+    clock, fake, *_ = _prune_world(tmp_path)
+    fake.prune_error = "ls-remote timed out"
+    result = _prune(tmp_path, clock, fake)
+    assert len(result.warnings) == 1 and "could not prune" in result.warnings[0]
+    assert "timed out" in result.warnings[0]
+    _prune(tmp_path, clock, fake)
+    assert fake.prune_calls == 1  # the stamp holds back the retry until the next interval
+
+
+def test_prune_is_a_no_op_when_disabled_or_without_a_runs_dir(tmp_path):
+    clock, fake, *_ = _prune_world(tmp_path)
+    off = _lane(enabled=False)
+    assert _prune(tmp_path, clock, fake, off) == advisory_lane.LaneResult()
+    none = advisory_lane.prune_if_due(_lane(), runs_dir=None, backend=lambda: fake)
+    assert none == advisory_lane.LaneResult() and fake.prune_calls == 0

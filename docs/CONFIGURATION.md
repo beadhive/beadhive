@@ -1715,6 +1715,10 @@ to that count, every shard of the key is recorded as `error`.
 | `work.validation_remote.max_parallel` | `17` | `1`..`20` | Most remote jobs at once. GitHub Free allows 20 concurrent jobs for the whole account, shared with every other run; the default 17 is the full fan-out of spike `bh-dv4eo` Recommendation item 7 (15 key jobs plus the `collect` jobs of `stateful` and `integration`), leaving 3 slots free. A value above 20 is refused. |
 | `work.validation_remote.ref_prefix` | `refs/heads/validate/` | `refs/heads/validate/` or a sub-prefix ending in `/` | Where validate refs are pushed. A prefix outside `refs/heads/validate/` is refused. |
 | `work.validation_remote.prune_after_days` | `7` | int, `1` or more | Days a validate ref is kept before it is pruned. |
+| `work.validation_remote.prune_interval_hours` | `24` | int, `1` or more | Hours between the automatic prune that follows a successful submit push. One prune per host per interval, kept by the `prune.stamp` file in the hive's advisory runs directory; the stamp is written before the attempt, so a failing remote is retried next interval. A prune failure is a `⚠` warning and never fails the submit. |
+| `work.validation_remote.git_timeout_seconds` | `60` | int, `1` or more | Seconds each git call of the lane (rev-parse, ls-remote, cat-file, ...) may take. |
+| `work.validation_remote.push_timeout_seconds` | `300` | int, `1` or more | Seconds a git push or fetch of the lane may take (data moves, so it gets longer than a local call). |
+| `work.validation_remote.gh_timeout_seconds` | `120` | int, `1` or more | Seconds each `gh` call (run list, run view, run download) may take. A timeout is a `⚠` warning and the run stays pending for the next poll; submit, show and finish still complete. |
 
 Where the lane shows up (bh-8uqmq8; walkthrough in
 [VALIDATION-PROFILES.md](VALIDATION-PROFILES.md#the-advisory-remote-lane-github-actions)):
@@ -1729,8 +1733,10 @@ With the section off, none of the three makes a remote call.
 
 **Push rule.** The lane pushes only refs under `refs/heads/validate/`:
 `refs/heads/validate/<bead>-<first 12 hex of the commit>`, force-updated on resubmit, never
-merged, never a pull request. A ref older than `prune_after_days` is due for deletion by
-`remote_push.prune_validate_refs` (submit, show and finish do not prune). Every push and delete
+merged, never a pull request. A ref older than `prune_after_days` is deleted by
+`remote_push.prune_validate_refs`, which submit runs after a successful push at most once per
+`prune_interval_hours` per host (show and finish never prune); it deletes only refs under the
+validate prefix. Every git and gh call is bounded by the timeout fields above. Every push and delete
 goes through one choke point that refuses any other destination before git runs.
 
 **Enabling it for one hive.** Put the section in the hive's own `work` override, so other hives
