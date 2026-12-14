@@ -7,11 +7,13 @@ that rewrites ``.git/objects`` while a fixture copies or removes it (bh-55z75u, 
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from harness import tree_templates
 from harness.git_quiet import QUIET_GIT_SETTINGS, in_flight_maintenance, quiet_git_env
 from harness.tree_templates import SnapshotMutated, TreeTemplates
 from harness.world import World
@@ -77,13 +79,59 @@ def test_the_reclaim_fixture_and_anticheat_env_carry_the_settings(tmp_path, monk
         assert _effective(repo, env, key) == value
 
 
-def test_a_snapshot_is_refused_while_maintenance_holds_a_lock(tmp_path):
+def _tree(tmp_path):
     store = TreeTemplates(tmp_path / "store")
     live = store.reset_live()
     objects = live / "repo" / ".git" / "objects"
     objects.mkdir(parents=True)
-    (objects / "maintenance.lock").write_text("")
+    return store, live, objects
 
-    assert in_flight_maintenance(live) == [objects / "maintenance.lock"]
+
+def _maintenance_process(monkeypatch, running: bool):
+    monkeypatch.setattr(
+        tree_templates,
+        "in_flight_maintenance",
+        lambda root: in_flight_maintenance(root, running=lambda: running),
+    )
+
+
+def test_a_snapshot_is_refused_while_maintenance_genuinely_runs(tmp_path, monkeypatch):
+    store, live, objects = _tree(tmp_path)
+    (objects / "maintenance.lock").write_text("")
+    _maintenance_process(monkeypatch, True)
+
+    assert in_flight_maintenance(live, running=lambda: True) == [objects / "maintenance.lock"]
     with pytest.raises(SnapshotMutated):
         store.capture("busy")
+
+
+def test_a_live_gc_pid_refuses_the_snapshot(tmp_path):
+    store, live, _objects = _tree(tmp_path)
+    (live / "repo" / ".git" / "gc.pid").write_text(f"{os.getpid()} {socket.gethostname()}\n")
+
+    with pytest.raises(SnapshotMutated):
+        store.capture("busy")
+
+
+def test_stale_lock_files_are_not_maintenance(tmp_path, monkeypatch):
+    """The release-flow shape (bh-rlgnua.5): leftover locks, no process, must still snapshot."""
+    store, live, objects = _tree(tmp_path)
+    dead = subprocess.Popen(["true"])
+    dead.wait()  # reaped: its pid is dead
+    (live / "repo" / ".git" / "gc.pid").write_text(f"{dead.pid} {socket.gethostname()}\n")
+    (objects / "maintenance.lock").write_text("")
+    _maintenance_process(monkeypatch, False)
+
+    assert in_flight_maintenance(live, running=lambda: False) == []
+    store.capture("quiet")
+    assert "quiet" in store
+
+
+def test_the_release_flow_hive_fixture_runs_git_quiet(tmp_path, tmp_path_factory, monkeypatch):
+    """Every git in the release-flow fixture sees the quiet settings, not ambient config."""
+    from test_release_flow import hive
+
+    hive.__wrapped__(tmp_path, monkeypatch, tmp_path_factory)
+    repo = tmp_path / "ws" / "github" / "myorg" / "myrepo"
+    for key, value in EXPECTED.items():
+        assert _effective(repo, dict(os.environ), key) == value

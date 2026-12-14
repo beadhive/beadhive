@@ -9,6 +9,8 @@ Turn it off at the source: fixtures put these settings in their isolated global 
 
 from __future__ import annotations
 
+import os
+import socket
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -33,8 +35,58 @@ def quiet_git_env() -> dict[str, str]:
     return env
 
 
-def in_flight_maintenance(root: Path) -> list[Path]:
-    """Lock files showing git maintenance running under ``root``."""
-    return sorted(
-        p for name in ("gc.pid", "maintenance.lock") for p in Path(root).rglob(name) if p.is_file()
-    )
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _gc_pid_is_live(path: Path) -> bool:
+    """``gc.pid`` holds ``<pid> <host>``; it only means maintenance while that process lives."""
+    try:
+        fields = path.read_text().split()
+        pid = int(fields[0])
+    except (OSError, ValueError, IndexError):
+        return True  # unreadable: cannot prove it stale, so refuse
+    if len(fields) > 1 and fields[1] != socket.gethostname():
+        return True
+    return _pid_alive(pid)
+
+
+def git_maintenance_running() -> bool:
+    """Whether any ``git ... maintenance|gc`` process is alive (``/proc`` scan; with no ``/proc``
+    it cannot tell, so it answers yes)."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return True
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if argv and Path(argv[0].decode(errors="replace")).name.startswith("git"):
+            if {b"maintenance", b"gc"} & set(argv[1:]):
+                return True
+    return False
+
+
+def in_flight_maintenance(root: Path, *, running=git_maintenance_running) -> list[Path]:
+    """Lock files under ``root`` that show git maintenance genuinely running.
+
+    A lock file alone is not proof: a killed run leaves ``gc.pid`` / ``maintenance.lock`` behind.
+    ``gc.pid`` counts only while its pid is alive; ``maintenance.lock`` only while some git
+    maintenance/gc process is (bh-rlgnua.5)."""
+    busy: list[Path] = []
+    for p in Path(root).rglob("gc.pid"):
+        if p.is_file() and _gc_pid_is_live(p):
+            busy.append(p)
+    locks = [p for p in Path(root).rglob("maintenance.lock") if p.is_file()]
+    if locks and running():
+        busy.extend(locks)
+    return sorted(busy)
