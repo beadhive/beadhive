@@ -20,12 +20,13 @@ Per gate (:meth:`ValidationRouter.start`, then :class:`RoutedGate`):
    with every remote excluded.  A ``main-with-input`` dispatch that GitHub ACCEPTED but whose
    run cannot be found or verified (``RemoteRunUnobserved``) may have run: it is a
    post-execution 75 instead (every remote excluded, the request kept in the ledger).
-4. **Shadows**: one advisory request per shadow entry, never waited on, never retried.  Not
-   dispatched for a bead while the ledger holds a gate request for the same bead on a
-   ``main-with-input`` entry, when the shadow would go to a ``main-with-input`` entry too: the
-   phase-2 workflow's per-bead concurrency group (``cancel-in-progress``) would let the later
-   dispatch cancel the earlier one (review carry-over (b), stage 1 scope).  A shadow of the same
-   tree already in the ledger on that entry is not sent twice.
+4. **Shadows**: one advisory request per shadow entry, never waited on, never retried, pushed
+   through the backend's ``submit_shadow`` (its own ref namespace, ``<ref_prefix>shadow/``) and,
+   on a ``main-with-input`` entry, dispatched with ``purpose=shadow`` (its own concurrency
+   group), so a shadow and a gate run of one bead never overwrite or cancel each other
+   (bh-gbbdbz; it replaces review carry-over (b)'s rule that held such a shadow back).  A
+   backend without ``submit_shadow`` gets no shadow.  A shadow of the same tree already in the
+   ledger on that entry is not sent twice.
 5. The caller runs the **local keys** by today's loop; a local ``75`` re-runs on the same entry
    within the same ``retry_unknown`` budget (:meth:`RoutedGate.retry_local`).
 6. :meth:`RoutedGate.finish` **polls** the remote gate runs (non-blocking polls, injected
@@ -46,7 +47,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -90,7 +91,6 @@ __all__ = [
     "RoutedGate",
     "RouterIO",
     "ValidationRouter",
-    "shadow_blocked",
 ]
 
 #: Exit 75: UNKNOWN (blocks a required key, tolerated for an optional one).
@@ -136,9 +136,10 @@ class Pacing:
 
 
 class Dispatcher(Protocol):
-    """A backend that can dispatch a ``main-with-input`` run of a pushed request."""
+    """A backend that can dispatch a ``main-with-input`` run of a pushed request; ``purpose``
+    (``gate`` or ``shadow``) keys the run's concurrency group."""
 
-    def dispatch(self, ref: RunRef, *, corr: str, sign: bool) -> RunRef: ...
+    def dispatch(self, ref: RunRef, *, corr: str, sign: bool, purpose: str = "gate") -> RunRef: ...
 
 
 SignedMaterial = Callable[[RemoteBackend, RunRef, str], tuple[Mapping | None, Path | None]]
@@ -178,33 +179,6 @@ class RouterIO:
     signed_material: SignedMaterial = _no_signed_material
     new_corr: Callable[[], str] = lambda: str(uuid.uuid4())
     pacing: Pacing = field(default_factory=Pacing)
-
-
-def shadow_blocked(
-    ledger_entries: Iterable[LedgerEntry],
-    table: ValidationRoutingConfig,
-    target: RoutingEntry,
-    bead: str,
-) -> str | None:
-    """Why a shadow of ``bead`` must not go to ``target`` now, or ``None`` (review carry-over (b)).
-
-    Stage 1 scope: only a ``main-with-input`` target is checked, and it is blocked while the
-    ledger holds a ``gate`` request for the same bead on a ``main-with-input`` entry, open or
-    released (a released gate run can still be running).  The phase-2 workflow's concurrency
-    group is ``bh-validate-dispatch-<bead>`` with ``cancel-in-progress``, so a second dispatch
-    for the bead would cancel the gate's run."""
-    if target.dispatch_shape != MAIN_WITH_INPUT:
-        return None
-    for entry in ledger_entries:
-        if entry.purpose != "gate" or entry.ref.bead != bead:
-            continue
-        routed = table.backend(entry.name)
-        if routed is not None and routed.dispatch_shape == MAIN_WITH_INPUT:
-            return (
-                f"a gate run of {bead} is in flight on the main-with-input entry {entry.name!r}; "
-                "a second dispatch would cancel it (per-bead concurrency group)"
-            )
-    return None
 
 
 @dataclass
@@ -388,7 +362,7 @@ class RoutedGate:
         found: RunRef | None = None
         try:
             request = self._request(backend, names)
-            ref = port.submit(request)
+            ref = _push(port, request, purpose)
             corr = self.io.new_corr() if backend.dispatch_shape == MAIN_WITH_INPUT else None
             entry = self.router.ledger.open(
                 ref,
@@ -406,7 +380,9 @@ class RoutedGate:
                         f"{backend.name} cannot dispatch a main-with-input run"
                     )
                 try:
-                    found = dispatch(ref, corr=corr, sign=bool(self.io.signs(backend.name)))
+                    found = dispatch(
+                        ref, corr=corr, sign=bool(self.io.signs(backend.name)), purpose=purpose
+                    )
                 except RemoteRunUnobserved as exc:
                     why = f"dispatched, but its run is unobserved: {exc}"[:300]
                     with contextlib.suppress(OSError):
@@ -494,10 +470,6 @@ class RoutedGate:
         for backend_name, names in by_backend.items():
             target = entries[backend_name]
             in_ledger = self.router.ledger.entries()
-            blocked = shadow_blocked(in_ledger, self.table, target, self.candidate.bead)
-            if blocked is not None:
-                self.io.echo(f"  · advisory shadow on {backend_name} not sent: {blocked}")
-                continue
             if any(
                 e.purpose == "shadow"
                 and e.name == backend_name
@@ -734,6 +706,18 @@ def _cancel_ref(port: RemoteBackend, ref: RunRef) -> CancelState:
         return "abandoned"
     except RemoteBackendError:
         return "none"
+
+
+def _push(port: RemoteBackend, request: RemoteRequest, purpose: str) -> RunRef:
+    """Push ``request`` for ``purpose``: a gate through ``submit``, a shadow through the
+    backend's ``submit_shadow`` (its own ref namespace).  A backend without one gets no shadow:
+    sharing the gate's ref would let either overwrite the other (bh-gbbdbz)."""
+    if purpose == "gate":
+        return port.submit(request)
+    submit_shadow = getattr(port, "submit_shadow", None)
+    if not callable(submit_shadow):
+        raise RemoteBackendError("this backend cannot push a shadow apart from a gate request")
+    return submit_shadow(request)
 
 
 def _delete_ref(port: RemoteBackend, ref: RunRef) -> None:

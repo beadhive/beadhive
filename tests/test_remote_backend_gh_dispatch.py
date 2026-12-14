@@ -212,6 +212,7 @@ def test_a_run_that_is_not_the_dispatched_one_is_refused(changes):
         {"corr": CORR.upper()},
         {"backend": "two words"},
         {"sign": "true"},
+        {"purpose": "review"},
     ],
 )
 def test_malformed_inputs_are_refused_before_any_gh_call(changes):
@@ -307,4 +308,9 @@ def test_the_client_names_the_workflow_as_the_workflow_names_itself():
     assert document["name"] == ghb.DISPATCH_WORKFLOW_NAME
     assert document["run-name"] == ghb.DISPATCH_RUN_NAME.format(corr="${{ inputs.corr }}")
     inputs = document[True]["workflow_dispatch"]["inputs"]  # YAML 1.1 reads `on` as True
-    assert set(inputs) == set(ghb.dispatch_inputs(_ref(), corr=CORR, backend="b", sign=False))
+    sent = ghb.dispatch_inputs(_ref(), corr=CORR, backend="b", sign=False, purpose="shadow")
+    assert set(inputs) == set(sent)
+    # A gate dispatch omits ``purpose`` (the workflow's default), so a workflow that predates
+    # the input still takes it (bh-gbbdbz).
+    gate = ghb.dispatch_inputs(_ref(), corr=CORR, backend="b", sign=False)
+    assert set(sent) - set(gate) == {"purpose"} and inputs["purpose"]["default"] == "gate"

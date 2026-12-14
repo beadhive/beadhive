@@ -18,7 +18,10 @@ may leave `mode: off`. GH1 asks for one phase-2 run:
 
 - `.github/workflows/validate-dispatch.yml`: dispatch-only (`workflow_dispatch`). Its inputs are
   `sha` (C), `wrapper` (W), `bead`, `corr` (a lowercase UUID), `backend` (the routing entry's
-  name) and `sign` (default `false`). Every job checks out the validator at
+  name, written into every verdict and collect document), `sign` (default `false`) and `purpose`
+  (`gate` or `shadow`, default `gate`). The concurrency group is
+  `bh-validate-dispatch-<purpose>-<backend>-<bead>`, so a gate run and a shadow never cancel each
+  other. Every job checks out the validator at
   `github.workflow_sha` into `tooling/` and runs every script from there. The candidate is
   checked out by sha into `candidate/` and only tested. The `attest` job writes one
   `remote-attestation-v1` per key
