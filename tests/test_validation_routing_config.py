@@ -466,6 +466,31 @@ def test_a_credential_shaped_trust_entry_name_is_refused_without_echo():
     assert DUMMY_TOKEN not in message
 
 
+@pytest.mark.parametrize("bad_name", [DUMMY_TOKEN, "-" + DUMMY_TOKEN])
+def test_a_credential_shaped_trust_entry_name_never_reaches_a_routing_finding(bad_name):
+    # Mode accept with no digests, unrouted, in a loose hive: every path that could name the
+    # entry (problems(), the unrouted note, the condition-13 note) would fire on a valid name.
+    trust = {bad_name: _trust(mode="accept", accept_at=["submit"])}
+    cfg = {
+        "schema_version": config_contracts.SCHEMA_VERSION,
+        "work": {"validation_routing": _routing(_gh(), _local()), "validation_trust": trust},
+        "managed_repos": [
+            {"repo": "example", "prefix": "ex", "work": {"validation": "loose"}},
+        ],
+    }
+    findings = [p["message"] for p in validation_routing_problems(cfg)]
+    findings += validation_routing_notes(cfg)
+    assert not any(DUMMY_TOKEN in finding for finding in findings)
+    assert findings == []  # the name is reported by schema validation only
+    assert checks.check_scope(cfg["work"]).problems == ()
+    assert not any(
+        DUMMY_TOKEN in problem
+        for problem in config_contracts.validation_trust_problems(
+            {bad_name: ValidationTrustConfig.model_validate(trust[bad_name])}
+        )
+    )
+
+
 @pytest.mark.parametrize(
     ("model", "data", "rule"),
     [

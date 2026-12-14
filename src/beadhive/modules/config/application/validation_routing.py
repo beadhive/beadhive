@@ -26,6 +26,7 @@ from typing import Any
 from ..contracts import (
     ValidationRoutingConfig,
     ValidationTrustConfig,
+    routing_name_is_safe,
     validation_trust_problems,
 )
 from .resolution import deep_merge
@@ -87,10 +88,16 @@ def effective_routing(
 
 def global_trust(global_work: Mapping[str, Any] | None) -> dict[str, ValidationTrustConfig]:
     """The `work.validation_trust` entries of the GLOBAL layer, the only layer trust is read
-    from (trust ADR section 8). Raises ``ValidationError`` on an invalid entry."""
+    from (trust ADR section 8). Raises ``ValidationError`` on an invalid entry, and
+    ``ValueError`` (naming no entry) when an entry name is credential-shaped or breaks the name
+    rule: schema validation reports that name without echoing it, so no finding here may."""
+    section = _section(global_work, TRUST_KEY)
+    if not all(routing_name_is_safe(name) for name in section):
+        raise ValueError(
+            "work.validation_trust has an invalid entry name (reported by schema validation)"
+        )
     return {
-        str(name): ValidationTrustConfig.model_validate(entry)
-        for name, entry in _section(global_work, TRUST_KEY).items()
+        str(name): ValidationTrustConfig.model_validate(entry) for name, entry in section.items()
     }
 
 
@@ -158,7 +165,7 @@ def _unrouted_notes(
         f"work.validation_trust.{name} is inert here: no work.validation_routing entry of this "
         "hive is named so, so it is never consulted (trust ADR section 8)"
         for name in sorted(trust)
-        if name not in routed
+        if name not in routed and routing_name_is_safe(name)
     ]
 
 
@@ -209,13 +216,15 @@ def check_scope(
     ``catalog`` is the scope's attest key names (None skips the catalog check).
 
     A section that does not validate is reported by schema validation, not here, so its
-    findings are skipped rather than guessed."""
+    findings are skipped rather than guessed. That includes a trust section with a
+    credential-shaped or rule-breaking entry name: trust is then None, so no finding formats
+    the name."""
     from pydantic import ValidationError
 
     problems = trust_layer_problems(hive_work)
     try:
         trust = global_trust(global_work)
-    except ValidationError:
+    except ValueError:  # a pydantic ValidationError is a ValueError too
         trust = None
     if trust is not None and hive_work is None:
         problems.extend(validation_trust_problems(trust))

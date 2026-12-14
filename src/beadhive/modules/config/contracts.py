@@ -1425,6 +1425,17 @@ def _refuse_token_shape(field: str, value: str) -> str:
     return value
 
 
+def routing_name_is_safe(name: object) -> bool:
+    """Whether ``name`` may be printed as a routing/trust name: a string, not credential-shaped,
+    and matching ``_NAME_RULE``. A finding about any other name prints ``<name>`` instead (the
+    trust ADR D3 rule that no message echoes a value that could be a secret)."""
+    return (
+        isinstance(name, str)
+        and not _TOKEN_SHAPE.search(name)
+        and _REMOTE_NAME.fullmatch(name) is not None
+    )
+
+
 def _check_name(field: str, name: str) -> str:
     """One routing/trust name: not credential-shaped, and ``_NAME_RULE``. The refusal names the
     field and the rule, never the value."""
@@ -2159,7 +2170,7 @@ class ValidationTrustConfig(_Section):
         validators; the layer refusal and the per-hive checks need more than one entry and live
         with the effective-config checks."""
         found = []
-        where = f"{_TRUST_SECTION}.{name}"
+        where = f"{_TRUST_SECTION}.{name if routing_name_is_safe(name) else '<name>'}"
         if self.pins.seed_identity and self.pins.seed_identity == self.pins.identity:
             found.append(
                 f"{where}.pins.seed_identity equals pins.identity: a cache seed manifest must be "
@@ -6903,6 +6914,7 @@ __all__ = (
     "ValidationRoutingConfig",
     "ValidationTrustConfig",
     "routing_duration_seconds",
+    "routing_name_is_safe",
     "validation_trust_problems",
     "RepowiseConfig",
     "RoutingConfig",
